@@ -1,11 +1,13 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Instrument, WatchItem, Watchlist as WL } from '@shared/types'
 import { tasty } from '../api'
-import { cleanError, Empty, LinkPicker, PriceCell, SymbolInput, Toolbar } from '../components/common'
+import { cleanError, Empty, LinkPicker, PriceCell, SymbolInput, Toolbar, useVirtualRange } from '../components/common'
 import { fmtInt, fmtPct, fmtSigned, signClass } from '../format'
 import { setLinked, useLinked, useSettings } from '../store/app'
-import { useQuote } from '../store/quotes'
+import { useQuoteSubscriptions, useQuoteValue } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
+
+const ROW_H = 22
 
 export interface WatchlistParams extends BaseParams {
   list?: string
@@ -22,7 +24,7 @@ const Row = memo(function Row({
   onSelect: (i: WatchItem) => void
   onRemove: (i: WatchItem) => void
 }) {
-  const q = useQuote(item.streamerSymbol)
+  const q = useQuoteValue(item.streamerSymbol)
   const ref = q?.prevClose
   const last = q?.last ?? (q?.bid !== undefined && q?.ask !== undefined ? (q.bid + q.ask) / 2 : undefined)
   const chg = last !== undefined && ref ? last - ref : q?.change
@@ -60,7 +62,13 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   const linked = useLinked(params.link)
   const lists = settings?.watchlists ?? []
   const current = lists.find((l) => l.name === params.list) ?? lists[0]
+  const items = current?.items ?? []
   const [err, setErr] = useState<string | null>(null)
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
+
+  const allSyms = useMemo(() => items.map((i) => i.streamerSymbol), [items])
+  useQuoteSubscriptions(allSyms)
+  const [start, end] = useVirtualRange(scrollEl, items.length, ROW_H)
 
   useEffect(() => setTitle(current ? `Watchlist · ${current.name}` : 'Watchlist'), [current?.name, setTitle])
 
@@ -79,7 +87,10 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     mutate((items) => (items.some((i) => i.symbol === inst.symbol) ? items : [...items, toItem(inst)]))
   }
 
-  const select = (i: WatchItem) => setLinked(params.link, { symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol })
+  const select = useCallback(
+    (i: WatchItem) => setLinked(params.link, { symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol }),
+    [params.link]
+  )
 
   const importRemote = async () => {
     setErr(null)
@@ -133,7 +144,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       {!current?.items.length ? (
         <Empty>Type a symbol above: AAPL, /ES, /CL, SPY…</Empty>
       ) : (
-        <div className="scroll">
+        <div className="scroll" ref={setScrollEl}>
           <table className="grid">
             <thead>
               <tr>
@@ -150,15 +161,25 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
               </tr>
             </thead>
             <tbody>
-              {current.items.map((i) => (
+              {start > 0 && (
+                <tr className="spacer-row" aria-hidden="true">
+                  <td colSpan={10} style={{ height: start * ROW_H }} />
+                </tr>
+              )}
+              {items.slice(start, end).map((i) => (
                 <Row
                   key={i.symbol}
                   item={i}
                   selected={linked?.symbol === i.symbol}
                   onSelect={select}
-                  onRemove={(x) => mutate((items) => items.filter((y) => y.symbol !== x.symbol))}
+                  onRemove={(x) => mutate((list) => list.filter((y) => y.symbol !== x.symbol))}
                 />
               ))}
+              {end < items.length && (
+                <tr className="spacer-row" aria-hidden="true">
+                  <td colSpan={10} style={{ height: (items.length - end) * ROW_H }} />
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

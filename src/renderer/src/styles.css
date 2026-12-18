@@ -291,6 +291,16 @@ table.grid {
 .grid tbody tr:hover {
   background: rgba(255, 255, 255, 0.03);
 }
+.grid tr.spacer-row,
+.grid tr.spacer-row:hover {
+  background: transparent;
+  pointer-events: none;
+}
+.grid tr.spacer-row td {
+  padding: 0;
+  border: none;
+  height: 0;
+}
 .grid tr.selected {
   background: rgba(59, 130, 246, 0.14);
 }

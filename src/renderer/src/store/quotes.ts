@@ -110,6 +110,21 @@ export function useQuote(sym: string | undefined): Quote | undefined {
   return useSyncExternalStore(sym ? subscriber(sym) : noop, () => (sym ? quotes.get(sym) : undefined))
 }
 
+/** Read a live quote without managing its feed subscription (parent holds `useQuoteSubscriptions`). */
+export function useQuoteValue(sym: string | undefined): Quote | undefined {
+  return useSyncExternalStore(sym ? subscriber(sym) : noop, () => (sym ? quotes.get(sym) : undefined))
+}
+
+/** Subscribe to a derived value of one quote; only re-renders when `select(quote)` changes by `Object.is`. */
+export function useQuoteSelector<T>(sym: string | undefined, select: (q: Quote | undefined) => T): T {
+  useEffect(() => {
+    if (!sym) return
+    retain([sym])
+    return () => release([sym])
+  }, [sym])
+  return useSyncExternalStore(sym ? subscriber(sym) : noop, () => select(sym ? quotes.get(sym) : undefined))
+}
+
 /** Subscribe a set of symbols without reading them (e.g. a table body whose rows read individually). */
 export function useQuoteSubscriptions(symbols: string[]) {
   const key = symbols.join('\u0001')

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   CandlestickSeries,
   ColorType,
@@ -35,6 +35,18 @@ function cssVar(name: string) {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 }
 
+const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: string | undefined }) {
+  const q = useQuote(streamer)
+  const last = q?.last
+  if (last === undefined) return null
+  const chg = q?.prevClose ? last - q.prevClose : undefined
+  return (
+    <span className={`quote-head ${signClass(chg)}`}>
+      {fmtPrice(last)} {chg !== undefined && q?.prevClose ? `${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})` : ''}
+    </span>
+  )
+})
+
 export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const linked = useLinked(params.link)
   const status = useStatus()
@@ -43,7 +55,6 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const streamer = linked?.streamerSymbol ?? params.streamer
   const period = params.period ?? '5m'
   const rth = !!params.rth
-  const q = useQuote(streamer)
   const host = useRef<HTMLDivElement>(null)
   const chart = useRef<IChartApi | null>(null)
   const candles = useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -138,8 +149,6 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       })
   }, [pos?.averageOpenPrice, pos?.quantity, streamer])
 
-  const last = q?.last
-  const chg = last !== undefined && q?.prevClose ? last - q.prevClose : undefined
   return (
     <div className="panel">
       <Toolbar>
@@ -153,11 +162,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           <input type="checkbox" checked={rth} onChange={(e) => update({ rth: e.target.checked })} /> RTH
         </label>
         <span className="spacer" />
-        {last !== undefined && (
-          <span className={`quote-head ${signClass(chg)}`}>
-            {fmtPrice(last)} {chg !== undefined && q?.prevClose ? `${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})` : ''}
-          </span>
-        )}
+        <ChartQuoteHead streamer={streamer} />
       </Toolbar>
       <div className="chart-host" ref={host}>
         {!streamer && <Empty>Pick a symbol</Empty>}

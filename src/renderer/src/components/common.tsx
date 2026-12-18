@@ -2,14 +2,32 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
 import { tasty } from '../api'
 import { fmtPrice } from '../format'
+import { onQuoteFlush } from '../store/quotes'
 
 type FlashEntry = { dir: 1 | -1; expires: number }
 const activeFlashes = new Map<HTMLElement, FlashEntry>()
 let flashTimer: number | null = null
 const FLASH_MS = 260
-const FLASH_SWEEP_MS = 80
+
+function scheduleIdleSweep() {
+  if (flashTimer !== null) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
+  if (activeFlashes.size === 0) return
+  let soonest = Infinity
+  for (const entry of activeFlashes.values()) if (entry.expires < soonest) soonest = entry.expires
+  // Keep fallback slightly past the quote flush interval so active ticks sweep flashes without extra frames.
+  const delay = Math.max(120, soonest - performance.now())
+  flashTimer = window.setTimeout(sweepFlashes, delay)
+}
 
 function sweepFlashes() {
+  if (flashTimer !== null) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
+  if (activeFlashes.size === 0) return
   const now = performance.now()
   for (const [el, entry] of activeFlashes) {
     if (now >= entry.expires || !el.isConnected) {
@@ -17,11 +35,11 @@ function sweepFlashes() {
       activeFlashes.delete(el)
     }
   }
-  if (activeFlashes.size === 0 && flashTimer !== null) {
-    clearInterval(flashTimer)
-    flashTimer = null
-  }
+  if (activeFlashes.size > 0) scheduleIdleSweep()
 }
+
+// Piggyback flash expiration onto quote flushes so Blink doesn't wake up on an unaligned timer.
+onQuoteFlush(sweepFlashes)
 
 /**
  * Discrete timed tick highlight without forced reflow or per-frame CSS
@@ -37,7 +55,7 @@ export function flashCell(el: HTMLElement, dir: 1 | -1) {
     prev.dir = dir
   } else {
     activeFlashes.set(el, { dir, expires })
-    if (flashTimer === null) flashTimer = window.setInterval(sweepFlashes, FLASH_SWEEP_MS)
+    if (flashTimer === null) flashTimer = window.setTimeout(sweepFlashes, FLASH_MS)
   }
   el.classList.add(dir === 1 ? 'flash-up' : 'flash-down')
 }

@@ -14,7 +14,8 @@
     "test": "vitest run",
     "package": "electron-vite build && electron-builder --mac --dir",
     "postinstall": "install-electron",
-    "bench": "node scripts/bench.mjs"
+    "bench": "node scripts/bench.mjs",
+    "test:live": "vitest run -c vitest.live.config.ts --reporter verbose"
   },
   "dependencies": {
     "ws": "8.23.1"

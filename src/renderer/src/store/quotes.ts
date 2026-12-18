@@ -65,7 +65,7 @@ export function getQuote(sym: string | undefined): Quote | undefined {
   return sym ? quotes.get(sym) : undefined
 }
 
-const NOTIFY_INTERVAL_MS = 85
+const NOTIFY_INTERVAL_MS = 50
 const dirtySyms = new Set<string>()
 let notifyTimer: number | null = null
 let microQueued = false

@@ -32,6 +32,8 @@ function runOnce(i) {
       TASTY_BENCH_SYMBOLS: opt('symbols', '150'),
       TASTY_BENCH_OUT: resolve(root, opt('out', 'bench-results'))
     }
+    // If set (e.g. by a parent Electron tool), Electron would run as plain Node and never open windows.
+    delete env.ELECTRON_RUN_AS_NODE
     if (opt('screenshot') && i === 0) env.TASTY_SCREENSHOT = resolve(opt('screenshot'))
     const child = spawn(electron, [root], { env, stdio: ['ignore', 'pipe', 'inherit'] })
     let result = null

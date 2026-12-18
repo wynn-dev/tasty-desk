@@ -329,21 +329,13 @@ td.clickable:hover {
   outline-offset: -1px;
 }
 
-@keyframes flashUp {
-  from {
-    background: rgba(34, 181, 115, 0.45);
-  }
+.grid td.flash-up,
+.grid.chain td.itm.flash-up {
+  background-color: rgba(34, 181, 115, 0.28);
 }
-@keyframes flashDown {
-  from {
-    background: rgba(240, 82, 90, 0.45);
-  }
-}
-.flash-up {
-  animation: flashUp 0.6s ease-out;
-}
-.flash-down {
-  animation: flashDown 0.6s ease-out;
+.grid td.flash-down,
+.grid.chain td.itm.flash-down {
+  background-color: rgba(240, 82, 90, 0.28);
 }
 
 /* chain */

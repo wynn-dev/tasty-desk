@@ -3,9 +3,49 @@ import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
 import { tasty } from '../api'
 import { fmtPrice } from '../format'
 
+type FlashEntry = { dir: 1 | -1; expires: number }
+const activeFlashes = new Map<HTMLElement, FlashEntry>()
+let flashTimer: number | null = null
+const FLASH_MS = 260
+const FLASH_SWEEP_MS = 80
+
+function sweepFlashes() {
+  const now = performance.now()
+  for (const [el, entry] of activeFlashes) {
+    if (now >= entry.expires || !el.isConnected) {
+      el.classList.remove(entry.dir === 1 ? 'flash-up' : 'flash-down')
+      activeFlashes.delete(el)
+    }
+  }
+  if (activeFlashes.size === 0 && flashTimer !== null) {
+    clearInterval(flashTimer)
+    flashTimer = null
+  }
+}
+
+/**
+ * Discrete timed tick highlight without forced reflow or per-frame CSS
+ * keyframe repainting. Repeated ticks in the same direction only extend expiry.
+ */
+export function flashCell(el: HTMLElement, dir: 1 | -1) {
+  const expires = performance.now() + FLASH_MS
+  const prev = activeFlashes.get(el)
+  if (prev) {
+    prev.expires = expires
+    if (prev.dir === dir) return
+    el.classList.remove(prev.dir === 1 ? 'flash-up' : 'flash-down')
+    prev.dir = dir
+  } else {
+    activeFlashes.set(el, { dir, expires })
+    if (flashTimer === null) flashTimer = window.setInterval(sweepFlashes, FLASH_SWEEP_MS)
+  }
+  el.classList.add(dir === 1 ? 'flash-up' : 'flash-down')
+}
+
 /**
  * Price cell that flashes green/red when the value moves. The flash is a
- * direct classList toggle so it costs no extra React render.
+ * direct classList toggle managed by a shared timer so it avoids React renders,
+ * forced reflows, and continuous CSS animation repaints.
  */
 export const PriceCell = memo(function PriceCell({
   value,
@@ -27,10 +67,7 @@ export const PriceCell = memo(function PriceCell({
     const p = prev.current
     prev.current = value
     if (!el || p === undefined || value === undefined || p === value) return
-    el.classList.remove('flash-up', 'flash-down')
-    // force restart of the animation
-    void el.offsetWidth
-    el.classList.add(value > p ? 'flash-up' : 'flash-down')
+    flashCell(el, value > p ? 1 : -1)
   }, [value])
   return (
     <td ref={ref} className={`num ${className}${onClick ? ' clickable' : ''}`} onClick={onClick} title={title}>

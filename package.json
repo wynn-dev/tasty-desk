@@ -1,0 +1,39 @@
+{
+  "name": "tasty-desk",
+  "productName": "Tasty Desk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A fast, multi-monitor trading desktop for tastytrade",
+  "main": "out/main/index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "package": "electron-vite build && electron-builder --mac --dir",
+    "postinstall": "install-electron",
+    "bench": "node scripts/bench.mjs"
+  },
+  "dependencies": {
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "6.3.1",
+    "dockview-react": "8.11.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.1",
+    "electron-vite": "6.0.0",
+    "lightweight-charts": "5.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,71 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { EVT, IPC, SEND, type TastyApi } from '@shared/ipc'
+
+const events: Record<string, string> = {
+  quotes: EVT.quotes,
+  candles: EVT.candles,
+  timesales: EVT.timesales,
+  account: EVT.account,
+  status: EVT.status,
+  link: EVT.link,
+  stage: EVT.stage,
+  settings: EVT.settings,
+  addPanel: EVT.addPanel
+}
+
+const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
+
+const api: TastyApi = {
+  init: () => invoke(IPC.init),
+  saveLayout: (layout) => ipcRenderer.send(IPC.saveLayout, layout),
+  popout: (seed, x, y) => invoke(IPC.popout, seed, x, y),
+  newWindow: () => invoke(IPC.newWindow),
+
+  status: () => invoke(IPC.status),
+  settings: () => invoke(IPC.settingsGet),
+  updateSettings: (p) => invoke(IPC.settingsSet, p),
+  setCredentials: (c) => invoke(IPC.setCredentials, c),
+  clearCredentials: () => invoke(IPC.clearCredentials),
+  setEnv: (env) => invoke(IPC.setEnv, env),
+
+  resolve: (input) => invoke(IPC.resolve, input),
+  search: (q) => invoke(IPC.search, q),
+  chain: (u) => invoke(IPC.chain, u),
+
+  accountSnapshot: () => invoke(IPC.accountSnapshot),
+  selectAccount: (a) => invoke(IPC.selectAccount, a),
+
+  dryRun: (o) => invoke(IPC.dryRun, o),
+  submit: (o) => invoke(IPC.submit, o),
+  dryRunBracket: (o) => invoke(IPC.dryRunBracket, o),
+  submitBracket: (o) => invoke(IPC.submitBracket, o),
+  cancel: (id) => invoke(IPC.cancel, id),
+  cancelComplex: (id) => invoke(IPC.cancelComplex, id),
+  replace: (id, o) => invoke(IPC.replace, id, o),
+
+  remoteWatchlists: () => invoke(IPC.remoteWatchlists),
+
+  linkState: () => invoke(IPC.linkGet),
+  setLink: (color, inst) => ipcRenderer.send(SEND.linkSet, color, inst),
+  stage: (order) => ipcRenderer.send(SEND.stage, order),
+
+  subscribeQuotes: (s) => ipcRenderer.send(SEND.quoteSub, s),
+  unsubscribeQuotes: (s) => ipcRenderer.send(SEND.quoteUnsub, s),
+  subscribeCandles: (sym, period, from, rth) => ipcRenderer.send(SEND.candleSub, sym, period, from, rth),
+  unsubscribeCandles: (sym, period, rth) => ipcRenderer.send(SEND.candleUnsub, sym, period, rth),
+  subscribeTimeSales: (sym) => ipcRenderer.send(SEND.tsSub, sym),
+  unsubscribeTimeSales: (sym) => ipcRenderer.send(SEND.tsUnsub, sym),
+
+  perf: () => invoke(IPC.perf),
+  reportRendererPerf: (s) => ipcRenderer.send(SEND.rendererPerf, s),
+
+  on: ((evt: string, cb: (p: unknown) => void) => {
+    const ch = events[evt]
+    if (!ch) throw new Error(`unknown event ${evt}`)
+    const listener = (_e: IpcRendererEvent, payload: unknown) => cb(payload)
+    ipcRenderer.on(ch, listener)
+    return () => ipcRenderer.removeListener(ch, listener)
+  }) as TastyApi['on']
+}
+
+contextBridge.exposeInMainWorld('tasty', api)

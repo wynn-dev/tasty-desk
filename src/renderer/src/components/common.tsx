@@ -1,0 +1,181 @@
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
+import { tasty } from '../api'
+import { fmtPrice } from '../format'
+
+/**
+ * Price cell that flashes green/red when the value moves. The flash is a
+ * direct classList toggle so it costs no extra React render.
+ */
+export const PriceCell = memo(function PriceCell({
+  value,
+  decimals = 2,
+  className = '',
+  onClick,
+  title
+}: {
+  value: number | undefined
+  decimals?: number
+  className?: string
+  onClick?: (e: React.MouseEvent) => void
+  title?: string
+}) {
+  const ref = useRef<HTMLTableCellElement>(null)
+  const prev = useRef(value)
+  useEffect(() => {
+    const el = ref.current
+    const p = prev.current
+    prev.current = value
+    if (!el || p === undefined || value === undefined || p === value) return
+    el.classList.remove('flash-up', 'flash-down')
+    // force restart of the animation
+    void el.offsetWidth
+    el.classList.add(value > p ? 'flash-up' : 'flash-down')
+  }, [value])
+  return (
+    <td ref={ref} className={`num ${className}${onClick ? ' clickable' : ''}`} onClick={onClick} title={title}>
+      {fmtPrice(value, decimals)}
+    </td>
+  )
+})
+
+export function LinkPicker({ value, onChange }: { value: LinkColor; onChange: (c: LinkColor) => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="link-picker" title="Link color: panels with the same color follow the same symbol">
+      <button className={`link-dot link-${value}`} onClick={() => setOpen((o) => !o)} aria-label={`Link group ${value}`} />
+      {open && (
+        <div className="link-menu" onMouseLeave={() => setOpen(false)}>
+          {LINK_COLORS.map((c) => (
+            <button
+              key={c}
+              className={`link-dot link-${c}${c === value ? ' active' : ''}`}
+              onClick={() => {
+                onChange(c)
+                setOpen(false)
+              }}
+              aria-label={c}
+              title={c}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function SymbolInput({
+  onResolve,
+  placeholder = 'Symbol',
+  initial = '',
+  autoFocus
+}: {
+  onResolve: (inst: Instrument) => void
+  placeholder?: string
+  initial?: string
+  autoFocus?: boolean
+}) {
+  const [text, setText] = useState(initial)
+  const [err, setErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [hits, setHits] = useState<{ symbol: string; description: string }[]>([])
+  const [hi, setHi] = useState(0)
+  const seq = useRef(0)
+
+  useEffect(() => setText(initial), [initial])
+
+  useEffect(() => {
+    const q = text.trim()
+    if (!q || q === initial || q.length < 1 || q.includes(' ')) return setHits([])
+    const my = ++seq.current
+    const t = setTimeout(() => {
+      tasty
+        .search(q)
+        .then((r) => my === seq.current && (setHits(r.slice(0, 8)), setHi(0)))
+        .catch(() => my === seq.current && setHits([]))
+    }, 180)
+    return () => clearTimeout(t)
+  }, [text, initial])
+
+  const submit = async (value: string) => {
+    const v = value.trim()
+    if (!v) return
+    setBusy(true)
+    setErr(null)
+    setHits([])
+    try {
+      const inst = await tasty.resolve(v)
+      setText(inst.symbol)
+      onResolve(inst)
+    } catch (e) {
+      setErr(cleanError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="symbol-input">
+      <input
+        value={text}
+        placeholder={placeholder}
+        autoFocus={autoFocus}
+        spellCheck={false}
+        className={err ? 'error' : ''}
+        title={err ?? undefined}
+        onChange={(e) => {
+          setText(e.target.value.toUpperCase())
+          setErr(null)
+        }}
+        onFocus={(e) => e.target.select()}
+        onBlur={() => setTimeout(() => setHits([]), 150)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' && hits.length) {
+            e.preventDefault()
+            setHi((h) => Math.min(hits.length - 1, h + 1))
+          } else if (e.key === 'ArrowUp' && hits.length) {
+            e.preventDefault()
+            setHi((h) => Math.max(0, h - 1))
+          } else if (e.key === 'Enter') {
+            void submit(hits.length && text.trim() !== hits[hi]?.symbol && hi > 0 ? hits[hi].symbol : text)
+          } else if (e.key === 'Escape') setHits([])
+        }}
+      />
+      {busy && <span className="spinner" />}
+      {hits.length > 0 && (
+        <div className="search-hits">
+          {hits.map((h, i) => (
+            <div key={h.symbol} className={`hit${i === hi ? ' hi' : ''}`} onMouseDown={() => void submit(h.symbol)}>
+              <b>{h.symbol}</b> <span>{h.description}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Toolbar({ children }: { children: ReactNode }) {
+  return <div className="toolbar">{children}</div>
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <div className="empty">{children}</div>
+}
+
+export function cleanError(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e)
+  return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+export function Seg<T extends string>({ value, options, onChange }: { value: T; options: { v: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="seg">
+      {options.map((o) => (
+        <button key={o.v} className={o.v === value ? 'on' : ''} onClick={() => onChange(o.v)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}

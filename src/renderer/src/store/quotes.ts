@@ -1,0 +1,151 @@
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
+import type { Quote, QuotePatch } from '@shared/types'
+import { tasty } from '../api'
+
+// Per-symbol quote store. Each row subscribes only to its own symbol, so a
+// tick re-renders exactly the cells that changed.
+
+const quotes = new Map<string, Quote>()
+const listeners = new Map<string, Set<() => void>>()
+const refs = new Map<string, number>()
+let pendingSub = new Set<string>()
+let pendingUnsub = new Set<string>()
+let flushQueued = false
+export const perfCounters = { patchApplyMs: 0, patches: 0 }
+
+function queueFlush() {
+  if (flushQueued) return
+  flushQueued = true
+  queueMicrotask(() => {
+    flushQueued = false
+    if (pendingUnsub.size) tasty.unsubscribeQuotes([...pendingUnsub])
+    if (pendingSub.size) tasty.subscribeQuotes([...pendingSub])
+    pendingSub = new Set()
+    pendingUnsub = new Set()
+  })
+}
+
+export function retain(symbols: string[]) {
+  for (const s of symbols) {
+    if (!s) continue
+    const c = refs.get(s) ?? 0
+    refs.set(s, c + 1)
+    if (c === 0) {
+      if (pendingUnsub.has(s)) pendingUnsub.delete(s)
+      else pendingSub.add(s)
+    }
+  }
+  queueFlush()
+}
+
+export function release(symbols: string[]) {
+  for (const s of symbols) {
+    if (!s) continue
+    const c = refs.get(s) ?? 0
+    if (c <= 1) {
+      refs.delete(s)
+      if (c === 1) {
+        if (pendingSub.has(s)) pendingSub.delete(s)
+        else pendingUnsub.add(s)
+      }
+    } else refs.set(s, c - 1)
+  }
+  queueFlush()
+}
+
+/** After the main process rebuilt its streams, ask for everything again. */
+export function resubscribeAll() {
+  pendingSub = new Set(refs.keys())
+  pendingUnsub = new Set()
+  queueFlush()
+}
+
+export function getQuote(sym: string | undefined): Quote | undefined {
+  return sym ? quotes.get(sym) : undefined
+}
+
+function notify(sym: string) {
+  const set = listeners.get(sym)
+  if (set) for (const l of set) l()
+}
+
+tasty.on('quotes', (patches: QuotePatch[]) => {
+  const t0 = performance.now()
+  for (const [sym, p] of patches) {
+    const prev = quotes.get(sym)
+    quotes.set(sym, prev ? { ...prev, ...p } : { ...p })
+    notify(sym)
+  }
+  perfCounters.patchApplyMs += performance.now() - t0
+  perfCounters.patches += patches.length
+})
+
+function subscribeTo(sym: string) {
+  return (cb: () => void) => {
+    let set = listeners.get(sym)
+    if (!set) listeners.set(sym, (set = new Set()))
+    set.add(cb)
+    return () => {
+      set!.delete(cb)
+      if (!set!.size) listeners.delete(sym)
+    }
+  }
+}
+
+const subscribeCache = new Map<string, (cb: () => void) => () => void>()
+function subscriber(sym: string) {
+  let s = subscribeCache.get(sym)
+  if (!s) subscribeCache.set(sym, (s = subscribeTo(sym)))
+  return s
+}
+const noop = () => () => {}
+
+/** Live quote for one streamer symbol; manages the feed subscription. */
+export function useQuote(sym: string | undefined): Quote | undefined {
+  useEffect(() => {
+    if (!sym) return
+    retain([sym])
+    return () => release([sym])
+  }, [sym])
+  return useSyncExternalStore(sym ? subscriber(sym) : noop, () => (sym ? quotes.get(sym) : undefined))
+}
+
+/** Subscribe a set of symbols without reading them (e.g. a table body whose rows read individually). */
+export function useQuoteSubscriptions(symbols: string[]) {
+  const key = symbols.join('\u0001')
+  useEffect(() => {
+    const list = key ? key.split('\u0001') : []
+    retain(list)
+    return () => release(list)
+  }, [key])
+}
+
+/**
+ * Re-render at most every `ms` when any of `symbols` changes. Used for
+ * aggregates (portfolio totals) that don't need tick-by-tick updates.
+ */
+export function useThrottledQuotes(symbols: string[], ms = 250): number {
+  const key = symbols.join('\u0001')
+  const version = useRef(0)
+  const subscribe = useCallback(
+    (cb: () => void) => {
+      const list = key ? key.split('\u0001') : []
+      let timer: number | null = null
+      const fire = () => {
+        if (timer !== null) return
+        timer = window.setTimeout(() => {
+          timer = null
+          version.current++
+          cb()
+        }, ms)
+      }
+      const unsubs = list.map((s) => subscriber(s)(fire))
+      return () => {
+        unsubs.forEach((u) => u())
+        if (timer !== null) clearTimeout(timer)
+      }
+    },
+    [key, ms]
+  )
+  return useSyncExternalStore(subscribe, () => version.current)
+}

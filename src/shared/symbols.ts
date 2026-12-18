@@ -1,0 +1,104 @@
+import type { InstrumentType } from './types'
+
+export interface OccParts {
+  root: string
+  expiration: string // yyyy-mm-dd
+  type: 'C' | 'P'
+  strike: number
+}
+
+const OCC_RE = /^([A-Z0-9.]{1,6})\s*(\d{6})([CP])(\d{8})$/
+
+/** Parse an OCC option symbol such as `AAPL  230818C00197500`. */
+export function parseOcc(symbol: string): OccParts | null {
+  const m = OCC_RE.exec(symbol.trim().toUpperCase())
+  if (!m) return null
+  const [, root, ymd, type, strike] = m
+  return {
+    root,
+    expiration: `20${ymd.slice(0, 2)}-${ymd.slice(2, 4)}-${ymd.slice(4, 6)}`,
+    type: type as 'C' | 'P',
+    strike: Number(strike) / 1000
+  }
+}
+
+/** Build an OCC symbol (root padded to 6 chars). */
+export function buildOcc(p: OccParts): string {
+  const ymd = p.expiration.slice(2).replaceAll('-', '')
+  const strike = String(Math.round(p.strike * 1000)).padStart(8, '0')
+  return `${p.root.padEnd(6, ' ')}${ymd}${p.type}${strike}`
+}
+
+/** Strike rendered the way dxFeed does: no trailing zeros. 150 -> "150", 1050.55 -> "1050.55" */
+export function formatStrike(strike: number): string {
+  return String(Number(strike.toFixed(3)))
+}
+
+/** OCC -> dxFeed streamer symbol: `AAPL  230818C00197500` -> `.AAPL230818C197.5` */
+export function occToStreamer(symbol: string): string | null {
+  const p = parseOcc(symbol)
+  if (!p) return null
+  const ymd = p.expiration.slice(2).replaceAll('-', '')
+  return `.${p.root}${ymd}${p.type}${formatStrike(p.strike)}`
+}
+
+const FUTURE_CONTRACT_RE = /^\/([A-Z0-9]{1,4}?)([FGHJKMNQUVXZ])(\d{1,2})$/
+
+/** `/ESZ6` -> { product: 'ES', month: 'Z', year: '6' }; `/ES` -> null */
+export function parseFutureContract(symbol: string) {
+  const m = FUTURE_CONTRACT_RE.exec(symbol.toUpperCase())
+  if (!m) return null
+  return { product: m[1], month: m[2], year: m[3] }
+}
+
+export type InputKind =
+  | { kind: 'equity'; symbol: string }
+  | { kind: 'equity-option'; symbol: string }
+  | { kind: 'future'; symbol: string }
+  | { kind: 'future-product'; product: string }
+  | { kind: 'future-option'; symbol: string }
+  | { kind: 'crypto'; symbol: string }
+
+/** Classify free-form user input into a lookup strategy. */
+export function classifyInput(raw: string): InputKind {
+  const input = raw.trim().toUpperCase()
+  if (input.startsWith('./')) return { kind: 'future-option', symbol: input }
+  if (input.startsWith('/')) {
+    if (parseFutureContract(input)) return { kind: 'future', symbol: input }
+    return { kind: 'future-product', product: input.slice(1) }
+  }
+  if (parseOcc(input)) return { kind: 'equity-option', symbol: raw.toUpperCase() }
+  if (/^[A-Z]{2,6}\/USD$/.test(input)) return { kind: 'crypto', symbol: input }
+  return { kind: 'equity', symbol: input }
+}
+
+export function instrumentTypeOfSymbol(symbol: string): InstrumentType {
+  const k = classifyInput(symbol).kind
+  switch (k) {
+    case 'equity-option':
+      return 'Equity Option'
+    case 'future':
+    case 'future-product':
+      return 'Future'
+    case 'future-option':
+      return 'Future Option'
+    case 'crypto':
+      return 'Cryptocurrency'
+    default:
+      return 'Equity'
+  }
+}
+
+export function isOption(t: InstrumentType): boolean {
+  return t === 'Equity Option' || t === 'Future Option'
+}
+
+/** Short human label for an option symbol: `AAPL 08/18 197.5C` */
+export function optionLabel(symbol: string): string {
+  const p = parseOcc(symbol)
+  if (p) return `${p.root} ${p.expiration.slice(5, 7)}/${p.expiration.slice(8)} ${formatStrike(p.strike)}${p.type}`
+  // future option: ./ESZ2 E1AZ2 221205P3720
+  const m = /^\.\/(\S+)\s+(\S+)\s+(\d{6})([CP])(\S+)$/.exec(symbol)
+  if (m) return `${m[1]} ${m[3].slice(2, 4)}/${m[3].slice(4)} ${m[5]}${m[4]} (${m[2]})`
+  return symbol
+}

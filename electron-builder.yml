@@ -1,0 +1,11 @@
+appId: com.tastydesk.app
+productName: Tasty Desk
+directories:
+  output: dist
+files:
+  - out/**
+  - package.json
+mac:
+  category: public.app-category.finance
+  target: [dmg]
+  hardenedRuntime: true

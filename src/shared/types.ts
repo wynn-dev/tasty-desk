@@ -1,0 +1,368 @@
+// Types shared by main, preload and renderer. Keep this file free of runtime
+// imports so it can be used from any process.
+
+export type Env = 'sandbox' | 'production' | 'mock'
+
+export type InstrumentType =
+  | 'Equity'
+  | 'Equity Option'
+  | 'Future'
+  | 'Future Option'
+  | 'Cryptocurrency'
+
+/** A tradeable instrument plus the symbol DXLink streams it under. */
+export interface Instrument {
+  symbol: string
+  instrumentType: InstrumentType
+  streamerSymbol: string
+  description?: string
+  /** Underlying symbol for derivatives (e.g. AAPL for an AAPL option, /ES for /ESZ6). */
+  underlying?: string
+  multiplier?: number
+  tickSize?: number
+}
+
+/**
+ * Merged market snapshot for one streamer symbol. Built in main from DXLink
+ * Quote/Trade/Summary/Greeks events and patched into renderers.
+ */
+export interface Quote {
+  bid?: number
+  ask?: number
+  bidSize?: number
+  askSize?: number
+  last?: number
+  lastSize?: number
+  change?: number
+  volume?: number
+  open?: number
+  high?: number
+  low?: number
+  prevClose?: number
+  dayClose?: number
+  openInterest?: number
+  iv?: number
+  delta?: number
+  gamma?: number
+  theta?: number
+  vega?: number
+  rho?: number
+  theo?: number
+  /** ms epoch of the last update to any field. */
+  ts?: number
+}
+
+/** [streamerSymbol, changed fields] */
+export type QuotePatch = [string, Partial<Quote>]
+
+export interface Candle {
+  /** seconds since epoch (UTC) */
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+export interface CandleUpdate {
+  key: string
+  /** true when the payload replaces the full history */
+  snapshot: boolean
+  candles: Candle[]
+}
+
+export interface TimeSale {
+  time: number
+  price: number
+  size: number
+  bid: number
+  ask: number
+  side: 'BUY' | 'SELL' | 'UNDEFINED'
+  exchange: string
+}
+
+export interface TimeSaleUpdate {
+  symbol: string
+  items: TimeSale[]
+}
+
+export type ConnState = 'disconnected' | 'connecting' | 'connected' | 'error'
+
+export interface ConnectionStatus {
+  /** increments whenever streams are rebuilt; renderers re-subscribe on change */
+  sessionId: number
+  env: Env
+  hasCredentials: boolean
+  readOnly: boolean
+  api: ConnState
+  apiError?: string
+  marketData: ConnState
+  marketDataLevel?: string
+  marketDataError?: string
+  account: ConnState
+  accountError?: string
+}
+
+// ---------------------------------------------------------------- account
+
+export interface Account {
+  accountNumber: string
+  nickname?: string
+  accountType?: string
+  marginOrCash?: string
+}
+
+export interface Balances {
+  netLiq: number
+  cash: number
+  equityBp: number
+  derivativeBp: number
+  dayTradingBp: number
+  maintenanceReq: number
+  maintenanceExcess: number
+  pendingCash: number
+  updatedAt?: string
+}
+
+export interface Position {
+  key: string
+  accountNumber: string
+  symbol: string
+  instrumentType: InstrumentType
+  underlying: string
+  /** signed: negative for short */
+  quantity: number
+  averageOpenPrice: number
+  closePrice: number
+  multiplier: number
+  realizedDayGain: number
+  createdAt?: string
+  streamerSymbol?: string
+}
+
+export type OrderStatus =
+  | 'Received'
+  | 'Routed'
+  | 'In Flight'
+  | 'Live'
+  | 'Cancel Requested'
+  | 'Replace Requested'
+  | 'Contingent'
+  | 'Filled'
+  | 'Cancelled'
+  | 'Expired'
+  | 'Rejected'
+  | 'Removed'
+  | 'Partially Removed'
+
+export type LegAction =
+  | 'Buy to Open'
+  | 'Buy to Close'
+  | 'Sell to Open'
+  | 'Sell to Close'
+  | 'Buy'
+  | 'Sell'
+
+export type OrderType = 'Limit' | 'Market' | 'Stop' | 'Stop Limit'
+export type TimeInForce = 'Day' | 'GTC' | 'GTD' | 'Ext' | 'GTC Ext' | 'IOC'
+export type PriceEffect = 'Debit' | 'Credit'
+
+export interface OrderLeg {
+  instrumentType: InstrumentType
+  symbol: string
+  quantity: number
+  action: LegAction
+  remainingQuantity?: number
+  fills?: { price: number; quantity: number; time?: string }[]
+}
+
+export interface Order {
+  id: string
+  accountNumber: string
+  status: OrderStatus
+  orderType: OrderType | string
+  timeInForce: TimeInForce | string
+  price?: number
+  priceEffect?: PriceEffect
+  stopTrigger?: number
+  gtcDate?: string
+  underlying: string
+  legs: OrderLeg[]
+  cancellable: boolean
+  editable: boolean
+  complexOrderId?: string
+  complexOrderTag?: string
+  externalIdentifier?: string
+  receivedAt?: string
+  updatedAt?: number
+  terminalAt?: string
+  rejectReason?: string
+}
+
+export interface AccountSnapshot {
+  accounts: Account[]
+  selected?: string
+  balances?: Balances
+  positions: Position[]
+  orders: Order[]
+}
+
+// ---------------------------------------------------------------- orders
+
+/** Order as the user builds it in the ticket (camelCase; converted to API JSON in main). */
+export interface OrderRequest {
+  orderType: OrderType
+  timeInForce: TimeInForce
+  gtcDate?: string
+  price?: number
+  priceEffect?: PriceEffect
+  stopTrigger?: number
+  legs: { instrumentType: InstrumentType; symbol: string; quantity: number; action: LegAction }[]
+}
+
+export interface BracketRequest {
+  entry: OrderRequest
+  takeProfit?: number
+  stopLoss?: number
+  /** time-in-force for the exit legs */
+  exitTif: TimeInForce
+}
+
+export interface DryRunResult {
+  ok: boolean
+  errors: { code: string; message: string }[]
+  warnings: { code: string; message: string }[]
+  buyingPowerChange?: number
+  newBuyingPower?: number
+  marginChange?: number
+  fees?: number
+  /** raw server response for troubleshooting */
+  raw?: unknown
+}
+
+export interface SubmitResult {
+  ok: boolean
+  orderId?: string
+  complexOrderId?: string
+  externalIdentifier: string
+  error?: string
+  /** submission outcome unknown (timeout/5xx); we verified via order lookup */
+  verified?: boolean
+}
+
+// ---------------------------------------------------------------- chains
+
+export interface ChainStrike {
+  strike: number
+  call: string
+  callStreamer: string
+  put: string
+  putStreamer: string
+}
+
+export interface ChainExpiration {
+  date: string
+  dte: number
+  type: string
+  settlement?: string
+  /** For futures options: the underlying future contract. */
+  underlying?: string
+  underlyingStreamer?: string
+  root?: string
+  strikes: ChainStrike[]
+}
+
+export interface OptionChain {
+  underlying: string
+  instrumentType: 'Equity Option' | 'Future Option'
+  sharesPerContract: number
+  expirations: ChainExpiration[]
+}
+
+// ---------------------------------------------------------------- watchlists
+
+export interface WatchItem {
+  symbol: string
+  instrumentType: InstrumentType
+  streamerSymbol: string
+}
+
+export interface Watchlist {
+  name: string
+  items: WatchItem[]
+}
+
+// ---------------------------------------------------------------- linking
+
+export type LinkColor = 'none' | 'red' | 'green' | 'blue' | 'yellow' | 'purple'
+export const LINK_COLORS: LinkColor[] = ['none', 'red', 'green', 'blue', 'yellow', 'purple']
+
+export interface LinkState {
+  [color: string]: Instrument | undefined
+}
+
+/** An order the user staged from another panel (e.g. option chain click). */
+export interface StagedOrder {
+  color: LinkColor
+  legs: { instrument: Instrument; side: 'buy' | 'sell'; ratio: number }[]
+  price?: number
+  /** replace current legs (true) or append (false) */
+  replace: boolean
+}
+
+// ---------------------------------------------------------------- windows / layout
+
+export interface PanelSeed {
+  component: PanelKind
+  title?: string
+  params?: Record<string, unknown>
+}
+
+export type PanelKind =
+  | 'watchlist'
+  | 'positions'
+  | 'orders'
+  | 'account'
+  | 'ticket'
+  | 'chain'
+  | 'chart'
+  | 'timesales'
+
+export interface WindowInit {
+  windowId: string
+  /** serialized dockview layout, if one was saved */
+  layout?: unknown
+  /** panels to create when there is no saved layout */
+  seed?: PanelSeed[]
+  /** enable in-renderer perf instrumentation (TASTY_PERF=1) */
+  perf?: boolean
+  /** show live perf numbers in the status bar (TASTY_PERF_HUD=1) */
+  perfHud?: boolean
+}
+
+export interface Settings {
+  env: Env
+  readOnly: boolean
+  /** Show order confirmation dialog before sending (always true for production). */
+  confirmOrders: boolean
+  flushIntervalMs: number
+  watchlists: Watchlist[]
+}
+
+export interface CredentialsInput {
+  env: Exclude<Env, 'mock'>
+  clientSecret: string
+  refreshToken: string
+}
+
+export interface PerfStats {
+  ticksPerSec: number
+  patchesPerSec: number
+  dxlinkMsgsPerSec: number
+  subscriptions: number
+  mainCpu: number
+  mainMemMB: number
+  totalMemMB: number
+  processes: { type: string; cpu: number; memMB: number }[]
+}

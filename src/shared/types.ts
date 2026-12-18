@@ -55,6 +55,21 @@ export interface Quote {
 /** [streamerSymbol, changed fields] */
 export type QuotePatch = [string, Partial<Quote>]
 
+/**
+ * Compact quote update batch sent from main to a renderer window.
+ * - `reset`: true on the first batch from a new MarketDataHub instance; clears the symbol-ID table.
+ * - `defs`: optional `[id, streamerSymbol]` mappings for newly interned (or reused) symbol IDs.
+ * - `ts`: batch timestamp (ms epoch) applied to entries whose bitmask sets QF_TS.
+ * - `data`: flat Float64Array of repeated `[symId, mask, ...values]` with one float64 per set bit
+ *   (0..20) in `mask`, in ascending bit order.
+ */
+export interface QuoteBatch {
+  reset?: boolean
+  defs?: [number, string][]
+  ts: number
+  data: Float64Array
+}
+
 export interface Candle {
   /** seconds since epoch (UTC) */
   time: number

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
-import type { Quote, QuotePatch } from '@shared/types'
+import { applyQuoteMask, skipQuoteMask } from '@shared/ipc'
+import type { Quote, QuoteBatch } from '@shared/types'
 import { tasty } from '../api'
 
 // Per-symbol quote store. Each row subscribes only to its own symbol, so a
@@ -69,16 +70,38 @@ function notify(sym: string) {
   if (set) for (const l of set) l()
 }
 
-tasty.on('quotes', (patches: QuotePatch[]) => {
-  const t0 = performance.now()
-  for (const [sym, p] of patches) {
-    const prev = quotes.get(sym)
-    quotes.set(sym, prev ? { ...prev, ...p } : { ...p })
-    notify(sym)
-  }
-  perfCounters.patchApplyMs += performance.now() - t0
-  perfCounters.patches += patches.length
-})
+tasty.on(
+  'quotes',
+  (() => {
+    const syms: string[] = []
+    return (batch: QuoteBatch) => {
+      const t0 = performance.now()
+      if (batch.reset) syms.length = 0
+      const defs = batch.defs
+      if (defs) for (let k = 0; k < defs.length; k++) syms[defs[k][0]] = defs[k][1]
+      const data = batch.data
+      const ts = batch.ts
+      let i = 0
+      let count = 0
+      while (i < data.length) {
+        const sym = syms[data[i++]]
+        const mask = data[i++]
+        if (!sym) {
+          i = skipQuoteMask(i, mask)
+          continue
+        }
+        const prev = quotes.get(sym)
+        const next: Quote = prev ? { ...prev } : {}
+        i = applyQuoteMask(next, data, i, mask, ts)
+        quotes.set(sym, next)
+        notify(sym)
+        count++
+      }
+      perfCounters.patchApplyMs += performance.now() - t0
+      perfCounters.patches += count
+    }
+  })()
+)
 
 function subscribeTo(sym: string) {
   return (cb: () => void) => {

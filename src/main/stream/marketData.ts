@@ -1,6 +1,34 @@
 import type { WebContents } from 'electron'
-import { EVT, candleKey } from '@shared/ipc'
-import type { Candle, ConnState, Quote, QuotePatch, TimeSale } from '@shared/types'
+import {
+  EVT,
+  QF_ASK,
+  QF_ASK_SIZE,
+  QF_BID,
+  QF_BID_SIZE,
+  QF_CHANGE,
+  QF_DAY_CLOSE,
+  QF_DELTA,
+  QF_GAMMA,
+  QF_HIGH,
+  QF_IV,
+  QF_LAST,
+  QF_LAST_SIZE,
+  QF_LOW,
+  QF_MAX_FLOATS_PER_QUOTE,
+  QF_OPEN,
+  QF_OPEN_INTEREST,
+  QF_PREV_CLOSE,
+  QF_RHO,
+  QF_THEO,
+  QF_THETA,
+  QF_TS,
+  QF_VEGA,
+  QF_VOLUME,
+  candleKey,
+  encodeQuote,
+  quoteFieldMask
+} from '@shared/ipc'
+import type { Candle, ConnState, Quote, QuoteBatch, TimeSale } from '@shared/types'
 import { num } from './compact'
 import { DxLinkClient, type DxSub, type QuoteTokenInfo } from './dxlink'
 
@@ -12,9 +40,12 @@ const CANDLE_LIMIT = 100
 interface WindowInterest {
   wc: WebContents
   quotes: Map<string, number>
+  symToId: Map<string, number>
+  freeIds: number[]
+  nextId: number
+  needReset: boolean
   candles: Map<string, number>
   ts: Map<string, number>
-  /** quote symbols that changed since last flush, restricted to this window */
 }
 
 interface CandleSeries {
@@ -34,7 +65,8 @@ const isOptionStreamer = (s: string) => s.startsWith('.')
 export class MarketDataHub {
   private dx: DxLinkClient
   private quotes = new Map<string, Quote>()
-  private dirtyQuotes = new Map<string, Partial<Quote>>()
+  private dirtyQuotes = new Map<string, number>()
+  private scratch = new Float64Array(4096)
   private refs = new Map<string, number>() // dx sub key -> refcount
   private windows = new Map<number, WindowInterest>()
   private candles = new Map<string, CandleSeries>()
@@ -95,7 +127,7 @@ export class MarketDataHub {
   private interest(wc: WebContents): WindowInterest {
     let w = this.windows.get(wc.id)
     if (!w) {
-      w = { wc, quotes: new Map(), candles: new Map(), ts: new Map() }
+      w = { wc, quotes: new Map(), symToId: new Map(), freeIds: [], nextId: 0, needReset: true, candles: new Map(), ts: new Map() }
       this.windows.set(wc.id, w)
       wc.once('destroyed', () => this.dropWindow(wc.id))
     }
@@ -136,21 +168,57 @@ export class MarketDataHub {
     return subs
   }
 
+  private ensureScratch(minLen: number): Float64Array {
+    if (this.scratch.length < minLen) {
+      let cap = this.scratch.length
+      while (cap < minLen) cap *= 2
+      this.scratch = new Float64Array(cap)
+    }
+    return this.scratch
+  }
+
+  private sendBatch(w: WindowInterest, buf: Float64Array, pos: number, defs: [number, string][] | undefined, ts: number) {
+    const batch: QuoteBatch = { ts, data: buf.slice(0, pos) }
+    if (w.needReset) {
+      batch.reset = true
+      w.needReset = false
+    }
+    if (defs) batch.defs = defs
+    w.wc.send(EVT.quotes, batch)
+  }
+
   subscribeQuotes(wc: WebContents, symbols: string[]) {
     const w = this.interest(wc)
     const fresh: DxSub[] = []
-    const snapshot: QuotePatch[] = []
+    let snapSyms: string[] | undefined
     for (const sym of symbols) {
       if (!sym) continue
       const c = w.quotes.get(sym) ?? 0
       w.quotes.set(sym, c + 1)
       if (c > 0) continue
       fresh.push(...this.quoteSubs(sym))
-      const q = this.quotes.get(sym)
-      if (q) snapshot.push([sym, q])
+      if (this.quotes.has(sym)) (snapSyms ??= []).push(sym)
     }
     if (fresh.length) this.retain(fresh)
-    if (snapshot.length && !wc.isDestroyed()) wc.send(EVT.quotes, snapshot)
+    if (snapSyms && !wc.isDestroyed()) {
+      const buf = this.ensureScratch(snapSyms.length * QF_MAX_FLOATS_PER_QUOTE)
+      let pos = 0
+      let defs: [number, string][] | undefined
+      for (const sym of snapSyms) {
+        const q = this.quotes.get(sym)
+        if (!q) continue
+        const mask = quoteFieldMask(q)
+        if (!mask) continue
+        let id = w.symToId.get(sym)
+        if (id === undefined) {
+          id = w.freeIds.length ? w.freeIds.pop()! : w.nextId++
+          w.symToId.set(sym, id)
+          ;(defs ??= []).push([id, sym])
+        }
+        pos = encodeQuote(buf, pos, id, mask, q)
+      }
+      if (pos) this.sendBatch(w, buf, pos, defs, Date.now())
+    }
   }
 
   unsubscribeQuotes(wc: WebContents, symbols: string[]) {
@@ -162,6 +230,11 @@ export class MarketDataHub {
       if (c <= 1) {
         if (c === 1) {
           w.quotes.delete(sym)
+          const id = w.symToId.get(sym)
+          if (id !== undefined) {
+            w.symToId.delete(sym)
+            w.freeIds.push(id)
+          }
           gone.push(...this.quoteSubs(sym))
         }
       } else w.quotes.set(sym, c - 1)
@@ -241,62 +314,65 @@ export class MarketDataHub {
 
   // ------------------------------------------------------------ events
 
-  private patch(sym: string): Partial<Quote> {
-    let p = this.dirtyQuotes.get(sym)
-    if (!p) {
-      p = {}
-      this.dirtyQuotes.set(sym, p)
-    }
-    return p
+  private markDirty(sym: string, mask: number) {
+    this.dirtyQuotes.set(sym, (this.dirtyQuotes.get(sym) ?? 0) | mask)
+    this.scheduleFlush()
   }
 
   private onRow = (type: string, row: unknown[], o: number, col: Record<string, number>) => {
     const sym = row[o + col.eventSymbol] as string
-    const now = Date.now()
     switch (type) {
       case 'Quote': {
         const q = this.snap(sym)
-        const p = this.patch(sym)
-        setNum(q, p, 'bid', row[o + col.bidPrice])
-        setNum(q, p, 'ask', row[o + col.askPrice])
-        setNum(q, p, 'bidSize', row[o + col.bidSize])
-        setNum(q, p, 'askSize', row[o + col.askSize])
-        q.ts = p.ts = now
-        break
+        const m =
+          setField(q, 'bid', QF_BID, row[o + col.bidPrice]) |
+          setField(q, 'ask', QF_ASK, row[o + col.askPrice]) |
+          setField(q, 'bidSize', QF_BID_SIZE, row[o + col.bidSize]) |
+          setField(q, 'askSize', QF_ASK_SIZE, row[o + col.askSize])
+        if (m) {
+          q.ts = Date.now()
+          this.markDirty(sym, m | QF_TS)
+        }
+        return
       }
       case 'Trade':
       case 'TradeETH': {
         const q = this.snap(sym)
-        const p = this.patch(sym)
-        setNum(q, p, 'last', row[o + col.price])
-        setNum(q, p, 'change', row[o + col.change])
-        setNum(q, p, 'lastSize', row[o + col.size])
-        setNum(q, p, 'volume', row[o + col.dayVolume])
-        q.ts = p.ts = now
-        break
+        const m =
+          setField(q, 'last', QF_LAST, row[o + col.price]) |
+          setField(q, 'change', QF_CHANGE, row[o + col.change]) |
+          setField(q, 'lastSize', QF_LAST_SIZE, row[o + col.size]) |
+          setField(q, 'volume', QF_VOLUME, row[o + col.dayVolume])
+        if (m) {
+          q.ts = Date.now()
+          this.markDirty(sym, m | QF_TS)
+        }
+        return
       }
       case 'Summary': {
         const q = this.snap(sym)
-        const p = this.patch(sym)
-        setNum(q, p, 'open', row[o + col.dayOpenPrice])
-        setNum(q, p, 'high', row[o + col.dayHighPrice])
-        setNum(q, p, 'low', row[o + col.dayLowPrice])
-        setNum(q, p, 'prevClose', row[o + col.prevDayClosePrice])
-        setNum(q, p, 'dayClose', row[o + col.dayClosePrice])
-        setNum(q, p, 'openInterest', row[o + col.openInterest])
-        break
+        const m =
+          setField(q, 'open', QF_OPEN, row[o + col.dayOpenPrice]) |
+          setField(q, 'high', QF_HIGH, row[o + col.dayHighPrice]) |
+          setField(q, 'low', QF_LOW, row[o + col.dayLowPrice]) |
+          setField(q, 'prevClose', QF_PREV_CLOSE, row[o + col.prevDayClosePrice]) |
+          setField(q, 'dayClose', QF_DAY_CLOSE, row[o + col.dayClosePrice]) |
+          setField(q, 'openInterest', QF_OPEN_INTEREST, row[o + col.openInterest])
+        if (m) this.markDirty(sym, m)
+        return
       }
       case 'Greeks': {
         const q = this.snap(sym)
-        const p = this.patch(sym)
-        setNum(q, p, 'iv', row[o + col.volatility])
-        setNum(q, p, 'delta', row[o + col.delta])
-        setNum(q, p, 'gamma', row[o + col.gamma])
-        setNum(q, p, 'theta', row[o + col.theta])
-        setNum(q, p, 'rho', row[o + col.rho])
-        setNum(q, p, 'vega', row[o + col.vega])
-        setNum(q, p, 'theo', row[o + col.price])
-        break
+        const m =
+          setField(q, 'iv', QF_IV, row[o + col.volatility]) |
+          setField(q, 'delta', QF_DELTA, row[o + col.delta]) |
+          setField(q, 'gamma', QF_GAMMA, row[o + col.gamma]) |
+          setField(q, 'theta', QF_THETA, row[o + col.theta]) |
+          setField(q, 'rho', QF_RHO, row[o + col.rho]) |
+          setField(q, 'vega', QF_VEGA, row[o + col.vega]) |
+          setField(q, 'theo', QF_THEO, row[o + col.price])
+        if (m) this.markDirty(sym, m)
+        return
       }
       case 'Candle': {
         const series = this.candles.get(sym)
@@ -320,9 +396,10 @@ export class MarketDataHub {
           series.bars.set(time, bar)
           if (series.snapshotSent) series.dirty.set(time, bar)
         }
-        series.lastEventAt = now
+        series.lastEventAt = Date.now()
         if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(sym, series)
-        break
+        this.scheduleFlush()
+        return
       }
       case 'TimeAndSale': {
         const price = num(row[o + col.price])
@@ -339,10 +416,10 @@ export class MarketDataHub {
           exchange: String(row[o + col.exchangeCode] ?? '')
         })
         if (buf.length > 1000) buf.splice(0, buf.length - 1000)
-        break
+        this.scheduleFlush()
+        return
       }
     }
-    this.scheduleFlush()
   }
 
   private snap(sym: string): Quote {
@@ -369,24 +446,49 @@ export class MarketDataHub {
 
     if (this.dirtyQuotes.size) {
       const dirty = this.dirtyQuotes
-      this.dirtyQuotes = new Map()
       for (const w of this.windows.values()) {
         if (w.wc.isDestroyed() || !w.quotes.size) continue
-        const out: QuotePatch[] = []
+        const buf = this.ensureScratch(Math.min(dirty.size, w.quotes.size) * QF_MAX_FLOATS_PER_QUOTE)
+        let pos = 0
+        let count = 0
+        let defs: [number, string][] | undefined
         // Iterate the smaller set.
         if (dirty.size <= w.quotes.size) {
-          for (const [sym, p] of dirty) if (w.quotes.has(sym)) out.push([sym, p])
+          for (const [sym, mask] of dirty) {
+            if (!w.quotes.has(sym)) continue
+            const q = this.quotes.get(sym)
+            if (!q) continue
+            let id = w.symToId.get(sym)
+            if (id === undefined) {
+              id = w.freeIds.length ? w.freeIds.pop()! : w.nextId++
+              w.symToId.set(sym, id)
+              ;(defs ??= []).push([id, sym])
+            }
+            pos = encodeQuote(buf, pos, id, mask, q)
+            count++
+          }
         } else {
           for (const sym of w.quotes.keys()) {
-            const p = dirty.get(sym)
-            if (p) out.push([sym, p])
+            const mask = dirty.get(sym)
+            if (!mask) continue
+            const q = this.quotes.get(sym)
+            if (!q) continue
+            let id = w.symToId.get(sym)
+            if (id === undefined) {
+              id = w.freeIds.length ? w.freeIds.pop()! : w.nextId++
+              w.symToId.set(sym, id)
+              ;(defs ??= []).push([id, sym])
+            }
+            pos = encodeQuote(buf, pos, id, mask, q)
+            count++
           }
         }
-        if (out.length) {
-          this.patchesSinceSample += out.length
-          w.wc.send(EVT.quotes, out)
+        if (count) {
+          this.patchesSinceSample += count
+          this.sendBatch(w, buf, pos, defs, now)
         }
       }
+      dirty.clear()
     }
 
     let pendingCandles = false
@@ -415,12 +517,11 @@ export class MarketDataHub {
   }
 }
 
-function setNum<K extends keyof Quote>(q: Quote, p: Partial<Quote>, k: K, v: unknown) {
+function setField(q: Quote, k: keyof Quote, bit: number, v: unknown): number {
   const x = num(v)
-  if (!Number.isFinite(x)) return
-  if (q[k] === x) return
+  if (!Number.isFinite(x) || q[k] === x) return 0
   ;(q as Record<string, number>)[k] = x
-  ;(p as Record<string, number>)[k] = x
+  return bit
 }
 
 function sortedBars(m: Map<number, Candle>): Candle[] {

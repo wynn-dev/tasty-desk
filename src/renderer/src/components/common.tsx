@@ -2,10 +2,68 @@ import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
 import { tasty } from '../api'
 import { fmtPrice } from '../format'
+import { onQuoteFlush } from '../store/quotes'
+
+type FlashEntry = { dir: 1 | -1; expires: number }
+const activeFlashes = new Map<HTMLElement, FlashEntry>()
+let flashTimer: number | null = null
+const FLASH_MS = 260
+
+function scheduleIdleSweep() {
+  if (flashTimer !== null) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
+  if (activeFlashes.size === 0) return
+  let soonest = Infinity
+  for (const entry of activeFlashes.values()) if (entry.expires < soonest) soonest = entry.expires
+  // Keep fallback slightly past the quote flush interval so active ticks sweep flashes without extra frames.
+  const delay = Math.max(120, soonest - performance.now())
+  flashTimer = window.setTimeout(sweepFlashes, delay)
+}
+
+function sweepFlashes() {
+  if (flashTimer !== null) {
+    clearTimeout(flashTimer)
+    flashTimer = null
+  }
+  if (activeFlashes.size === 0) return
+  const now = performance.now()
+  for (const [el, entry] of activeFlashes) {
+    if (now >= entry.expires || !el.isConnected) {
+      el.classList.remove(entry.dir === 1 ? 'flash-up' : 'flash-down')
+      activeFlashes.delete(el)
+    }
+  }
+  if (activeFlashes.size > 0) scheduleIdleSweep()
+}
+
+// Piggyback flash expiration onto quote flushes so Blink doesn't wake up on an unaligned timer.
+onQuoteFlush(sweepFlashes)
+
+/**
+ * Discrete timed tick highlight without forced reflow or per-frame CSS
+ * keyframe repainting. Repeated ticks in the same direction only extend expiry.
+ */
+export function flashCell(el: HTMLElement, dir: 1 | -1) {
+  const expires = performance.now() + FLASH_MS
+  const prev = activeFlashes.get(el)
+  if (prev) {
+    prev.expires = expires
+    if (prev.dir === dir) return
+    el.classList.remove(prev.dir === 1 ? 'flash-up' : 'flash-down')
+    prev.dir = dir
+  } else {
+    activeFlashes.set(el, { dir, expires })
+    if (flashTimer === null) flashTimer = window.setTimeout(sweepFlashes, FLASH_MS)
+  }
+  el.classList.add(dir === 1 ? 'flash-up' : 'flash-down')
+}
 
 /**
  * Price cell that flashes green/red when the value moves. The flash is a
- * direct classList toggle so it costs no extra React render.
+ * direct classList toggle managed by a shared timer so it avoids React renders,
+ * forced reflows, and continuous CSS animation repaints.
  */
 export const PriceCell = memo(function PriceCell({
   value,
@@ -27,10 +85,7 @@ export const PriceCell = memo(function PriceCell({
     const p = prev.current
     prev.current = value
     if (!el || p === undefined || value === undefined || p === value) return
-    el.classList.remove('flash-up', 'flash-down')
-    // force restart of the animation
-    void el.offsetWidth
-    el.classList.add(value > p ? 'flash-up' : 'flash-down')
+    flashCell(el, value > p ? 1 : -1)
   }, [value])
   return (
     <td ref={ref} className={`num ${className}${onClick ? ' clickable' : ''}`} onClick={onClick} title={title}>
@@ -166,6 +221,35 @@ export function Empty({ children }: { children: ReactNode }) {
 export function cleanError(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e)
   return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+}
+
+export function useVirtualRange(el: HTMLElement | null, count: number, rowHeight: number, overscan = 3): [number, number] {
+  const [range, setRange] = useState<[number, number]>(() => [0, Math.min(count, 40)])
+  useEffect(() => {
+    if (!el) return
+    let raf: number | null = null
+    const compute = () => {
+      raf = null
+      const top = el.scrollTop
+      const h = el.clientHeight
+      const start = Math.max(0, Math.floor(top / rowHeight) - overscan)
+      const end = Math.min(count, Math.ceil((top + h) / rowHeight) + overscan)
+      setRange((prev) => (prev[0] === start && prev[1] === end ? prev : [start, end]))
+    }
+    compute()
+    const onScroll = () => {
+      if (raf === null) raf = requestAnimationFrame(compute)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    const ro = new ResizeObserver(compute)
+    ro.observe(el)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      ro.disconnect()
+      if (raf !== null) cancelAnimationFrame(raf)
+    }
+  }, [el, count, rowHeight, overscan])
+  return [Math.min(range[0], count), Math.min(range[1], count)]
 }
 
 export function Seg<T extends string>({ value, options, onChange }: { value: T; options: { v: T; label: string }[]; onChange: (v: T) => void }) {

@@ -65,9 +65,47 @@ export function getQuote(sym: string | undefined): Quote | undefined {
   return sym ? quotes.get(sym) : undefined
 }
 
+const NOTIFY_INTERVAL_MS = 85
+const dirtySyms = new Set<string>()
+let notifyTimer: number | null = null
+let microQueued = false
+let lastFlushAt = 0
+const flushHooks = new Set<() => void>()
+
+/** Register a callback invoked once at the end of each coalesced quote flush (e.g. flash sweep). */
+export function onQuoteFlush(cb: () => void): () => void {
+  flushHooks.add(cb)
+  return () => {
+    flushHooks.delete(cb)
+  }
+}
+
+function flushNotifications() {
+  notifyTimer = null
+  microQueued = false
+  lastFlushAt = performance.now()
+  if (dirtySyms.size) {
+    const syms = [...dirtySyms]
+    dirtySyms.clear()
+    for (let i = 0; i < syms.length; i++) {
+      const set = listeners.get(syms[i])
+      if (set) for (const l of set) l()
+    }
+  }
+  for (const h of flushHooks) h()
+}
+
 function notify(sym: string) {
-  const set = listeners.get(sym)
-  if (set) for (const l of set) l()
+  if (!listeners.has(sym)) return
+  dirtySyms.add(sym)
+  if (microQueued || notifyTimer !== null) return
+  const elapsed = performance.now() - lastFlushAt
+  if (elapsed >= NOTIFY_INTERVAL_MS) {
+    microQueued = true
+    queueMicrotask(flushNotifications)
+  } else {
+    notifyTimer = window.setTimeout(flushNotifications, NOTIFY_INTERVAL_MS - elapsed)
+  }
 }
 
 tasty.on(
@@ -131,6 +169,21 @@ export function useQuote(sym: string | undefined): Quote | undefined {
     return () => release([sym])
   }, [sym])
   return useSyncExternalStore(sym ? subscriber(sym) : noop, () => (sym ? quotes.get(sym) : undefined))
+}
+
+/** Read a live quote without managing its feed subscription (parent holds `useQuoteSubscriptions`). */
+export function useQuoteValue(sym: string | undefined): Quote | undefined {
+  return useSyncExternalStore(sym ? subscriber(sym) : noop, () => (sym ? quotes.get(sym) : undefined))
+}
+
+/** Subscribe to a derived value of one quote; only re-renders when `select(quote)` changes by `Object.is`. */
+export function useQuoteSelector<T>(sym: string | undefined, select: (q: Quote | undefined) => T): T {
+  useEffect(() => {
+    if (!sym) return
+    retain([sym])
+    return () => release([sym])
+  }, [sym])
+  return useSyncExternalStore(sym ? subscriber(sym) : noop, () => select(sym ? quotes.get(sym) : undefined))
 }
 
 /** Subscribe a set of symbols without reading them (e.g. a table body whose rows read individually). */

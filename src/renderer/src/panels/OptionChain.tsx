@@ -1,12 +1,14 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { quoteMid } from '@shared/orders'
-import type { ChainExpiration, ChainStrike, Instrument, InstrumentType, OptionChain as Chain } from '@shared/types'
+import type { ChainExpiration, ChainStrike, Instrument, InstrumentType, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
-import { cleanError, Empty, LinkPicker, PriceCell, Seg, SymbolInput, Toolbar } from '../components/common'
+import { cleanError, Empty, LinkPicker, PriceCell, Seg, SymbolInput, Toolbar, useVirtualRange } from '../components/common'
 import { fmtInt, fmtPrice } from '../format'
 import { setLinked, useLinked } from '../store/app'
-import { useQuote } from '../store/quotes'
+import { getQuote, useQuoteSelector, useQuoteSubscriptions, useQuoteValue } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
+
+const ROW_H = 22
 
 export interface ChainParams extends BaseParams {
   expiration?: string
@@ -18,6 +20,16 @@ type Pick = (inst: Instrument, side: 'buy' | 'sell', append: boolean, price?: nu
 
 const pct = (v?: number) => (v === undefined ? '—' : (v * 100).toFixed(1))
 const dlt = (v?: number) => (v === undefined ? '—' : v.toFixed(2))
+
+const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefined; label: string }) {
+  const uq = useQuoteValue(sym)
+  if (!uq) return null
+  return (
+    <span className="quote-head">
+      {fmtPrice(quoteMid(uq))} <span className="muted">{label}</span>
+    </span>
+  )
+})
 
 const StrikeRow = memo(function StrikeRow({
   s,
@@ -32,21 +44,34 @@ const StrikeRow = memo(function StrikeRow({
   atm: boolean
   onPick: Pick
 }) {
-  const c = useQuote(s.callStreamer)
-  const p = useQuote(s.putStreamer)
-  const call: Instrument = { symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }
-  const put: Instrument = { symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }
-  const click = (inst: Instrument, side: 'buy' | 'sell', price?: number) => (e: React.MouseEvent) => onPick(inst, side, e.shiftKey || e.metaKey, price)
+  const c = useQuoteValue(s.callStreamer)
+  const p = useQuoteValue(s.putStreamer)
+  const onCallBid = useCallback(
+    (e: React.MouseEvent) => onPick({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'sell', e.shiftKey || e.metaKey, getQuote(s.callStreamer)?.bid),
+    [onPick, s.call, s.callStreamer, optType]
+  )
+  const onCallAsk = useCallback(
+    (e: React.MouseEvent) => onPick({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'buy', e.shiftKey || e.metaKey, getQuote(s.callStreamer)?.ask),
+    [onPick, s.call, s.callStreamer, optType]
+  )
+  const onPutBid = useCallback(
+    (e: React.MouseEvent) => onPick({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'sell', e.shiftKey || e.metaKey, getQuote(s.putStreamer)?.bid),
+    [onPick, s.put, s.putStreamer, optType]
+  )
+  const onPutAsk = useCallback(
+    (e: React.MouseEvent) => onPick({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'buy', e.shiftKey || e.metaKey, getQuote(s.putStreamer)?.ask),
+    [onPick, s.put, s.putStreamer, optType]
+  )
   return (
     <tr className={atm ? 'atm' : ''}>
       <td className={`num muted ${itmCall ? 'itm' : ''}`}>{fmtInt(c?.openInterest)}</td>
       <td className={`num ${itmCall ? 'itm' : ''}`}>{dlt(c?.delta)}</td>
       <td className={`num muted ${itmCall ? 'itm' : ''}`}>{pct(c?.iv)}</td>
-      <PriceCell value={c?.bid} className={`bid ${itmCall ? 'itm' : ''}`} onClick={click(call, 'sell', c?.bid)} title="Sell call (shift: add leg)" />
-      <PriceCell value={c?.ask} className={`ask ${itmCall ? 'itm' : ''}`} onClick={click(call, 'buy', c?.ask)} title="Buy call (shift: add leg)" />
+      <PriceCell value={c?.bid} className={`bid ${itmCall ? 'itm' : ''}`} onClick={onCallBid} title="Sell call (shift: add leg)" />
+      <PriceCell value={c?.ask} className={`ask ${itmCall ? 'itm' : ''}`} onClick={onCallAsk} title="Buy call (shift: add leg)" />
       <td className="strike">{fmtPrice(s.strike, s.strike % 1 ? 2 : 0)}</td>
-      <PriceCell value={p?.bid} className={`bid ${!itmCall ? 'itm' : ''}`} onClick={click(put, 'sell', p?.bid)} title="Sell put (shift: add leg)" />
-      <PriceCell value={p?.ask} className={`ask ${!itmCall ? 'itm' : ''}`} onClick={click(put, 'buy', p?.ask)} title="Buy put (shift: add leg)" />
+      <PriceCell value={p?.bid} className={`bid ${!itmCall ? 'itm' : ''}`} onClick={onPutBid} title="Sell put (shift: add leg)" />
+      <PriceCell value={p?.ask} className={`ask ${!itmCall ? 'itm' : ''}`} onClick={onPutAsk} title="Buy put (shift: add leg)" />
       <td className={`num muted ${!itmCall ? 'itm' : ''}`}>{pct(p?.iv)}</td>
       <td className={`num ${!itmCall ? 'itm' : ''}`}>{dlt(p?.delta)}</td>
       <td className={`num muted ${!itmCall ? 'itm' : ''}`}>{fmtInt(p?.openInterest)}</td>
@@ -97,19 +122,54 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     if (!exp?.underlying || exp.underlying === under?.symbol) return setExpUnder(undefined)
     void tasty.resolve(exp.underlying).then((i) => setExpUnder(i.streamerSymbol)).catch(() => setExpUnder(undefined))
   }, [exp?.underlying, under?.symbol])
-  const uq = useQuote(expUnder ?? under?.streamerSymbol)
-  const spot = quoteMid(uq)
+  const underSym = expUnder ?? under?.streamerSymbol
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
+  // Only re-render OptionChain when spot crosses a strike boundary or ATM midpoint.
+  const strikeState = useQuoteSelector(
+    underSym,
+    useCallback(
+      (q: Quote | undefined) => {
+        const spot = quoteMid(q)
+        if (spot === undefined || !exp?.strikes.length) return ''
+        const step = (exp.strikes[1]?.strike ?? 1) - (exp.strikes[0]?.strike ?? 0) || 1
+        const bucket = Math.round(spot / step)
+        let firstGe = exp.strikes.length
+        let atmIdx = 0
+        let bestDiff = Infinity
+        for (let i = 0; i < exp.strikes.length; i++) {
+          const st = exp.strikes[i].strike
+          if (firstGe === exp.strikes.length && st >= spot) firstGe = i
+          const d = Math.abs(st - spot)
+          if (d < bestDiff) {
+            bestDiff = d
+            atmIdx = i
+          }
+        }
+        return `${bucket}:${firstGe}:${atmIdx}`
+      },
+      [exp]
+    )
+  )
+  const [bucketStr, firstGeStr, atmIdxStr] = strikeState ? strikeState.split(':') : ['', '', '']
+  const bucket = bucketStr ? Number(bucketStr) : undefined
+  const firstGeStrike = firstGeStr && exp ? exp.strikes[Number(firstGeStr)]?.strike : undefined
+  const atmStrike = atmIdxStr && exp ? exp.strikes[Number(atmIdxStr)]?.strike : undefined
 
   const strikes = useMemo(() => {
     if (!exp) return []
-    if (spot === undefined) return exp.strikes.slice(Math.max(0, Math.floor(exp.strikes.length / 2) - width), Math.floor(exp.strikes.length / 2) + width)
-    let atm = 0
-    for (let i = 0; i < exp.strikes.length; i++) if (Math.abs(exp.strikes[i].strike - spot) < Math.abs(exp.strikes[atm].strike - spot)) atm = i
+    if (bucket === undefined) return exp.strikes.slice(Math.max(0, Math.floor(exp.strikes.length / 2) - width), Math.floor(exp.strikes.length / 2) + width)
+    const atm = atmIdxStr ? Number(atmIdxStr) : 0
     return exp.strikes.slice(Math.max(0, atm - width), atm + width + 1)
     // Recentre only when spot crosses a strike, not on every tick.
-  }, [exp, width, spot === undefined ? undefined : Math.round(spot / ((exp?.strikes[1]?.strike ?? 1) - (exp?.strikes[0]?.strike ?? 0) || 1))])
+  }, [exp, width, bucket])
 
-  const atmStrike = spot === undefined ? undefined : strikes.reduce<number | undefined>((b, s) => (b === undefined || Math.abs(s.strike - spot) < Math.abs(b - spot) ? s.strike : b), undefined)
+  const allStrikeSyms = useMemo(() => {
+    const out: string[] = []
+    for (const s of strikes) out.push(s.callStreamer, s.putStreamer)
+    return out
+  }, [strikes])
+  useQuoteSubscriptions(allStrikeSyms)
+  const [start, end] = useVirtualRange(scrollEl, strikes.length, ROW_H)
 
   const pick = useCallback<Pick>(
     (inst, side, append, price) => tasty.stage({ color: params.link, replace: !append, legs: [{ instrument: inst, side, ratio: 1 }], price }),
@@ -127,11 +187,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
             if (params.link !== 'none') setLinked(params.link, inst)
           }}
         />
-        {uq && (
-          <span className="quote-head">
-            {fmtPrice(spot)} <span className="muted">{exp?.underlying && exp.underlying !== under?.symbol ? exp.underlying : ''}</span>
-          </span>
-        )}
+        <SpotQuote sym={underSym} label={exp?.underlying && exp.underlying !== under?.symbol ? exp.underlying : ''} />
         <span className="spacer" />
         <Seg
           value={String(width)}
@@ -161,7 +217,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       ) : !exp ? (
         <Empty>No options</Empty>
       ) : (
-        <div className="scroll">
+        <div className="scroll" ref={setScrollEl}>
           <table className="grid chain">
             <thead>
               <tr>
@@ -184,16 +240,26 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
               </tr>
             </thead>
             <tbody>
-              {strikes.map((s) => (
+              {start > 0 && (
+                <tr className="spacer-row" aria-hidden="true">
+                  <td colSpan={11} style={{ height: start * ROW_H }} />
+                </tr>
+              )}
+              {strikes.slice(start, end).map((s) => (
                 <StrikeRow
                   key={s.call}
                   s={s}
                   optType={chain!.instrumentType}
-                  itmCall={spot !== undefined && s.strike < spot}
+                  itmCall={bucket !== undefined && (firstGeStrike === undefined || s.strike < firstGeStrike)}
                   atm={s.strike === atmStrike}
                   onPick={pick}
                 />
               ))}
+              {end < strikes.length && (
+                <tr className="spacer-row" aria-hidden="true">
+                  <td colSpan={11} style={{ height: (strikes.length - end) * ROW_H }} />
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

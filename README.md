@@ -4,6 +4,8 @@
 
 A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account.
 
+> **Status: order sending is not release-ready yet.** An independent review of the order flow is still open (cross-account cancel reuse, keyboard send from the ticket, cancel/fill reconciliation and more). Until a release says otherwise, keep every device at the default `read` + `preview` permissions (do **not** run `tdsrv devices grant … trade`) and use Tasty Desk for market data, charts, analysis and order *review* only.
+
 Tasty Desk has two parts:
 
 - **`tdsrv`, the server.** You run it yourself, on a home server, a VPS or your Mac. It holds the tastytrade login and does all the work: one shared market-data stream, the account stream, orders, the agent (MCP) endpoint, and heavier analysis ("jobs").

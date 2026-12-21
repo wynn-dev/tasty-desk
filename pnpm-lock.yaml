@@ -165,17 +165,32 @@ settings:
 importers:
 
   .:
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
+
+  apps/desktop:
     dependencies:
-      '@modelcontextprotocol/sdk':
-        specifier: 1.32.2
-        version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
+      '@tasty-desk/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@tasty-desk/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
       ws:
         specifier: 8.23.1
         version: 8.23.1
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
     devDependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
       '@playwright/test':
         specifier: 1.65.2
         version: 1.65.2
@@ -215,6 +230,37 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+      vite:
+        specifier: 8.4.1
+        version: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
+
+  apps/server:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.2
+        version: 1.32.2(supports-color@7.2.0)(zod@4.6.7)
+      '@tasty-desk/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@tasty-desk/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      uqr:
+        specifier: 0.1.3
+        version: 0.1.3
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/bun':
+        specifier: 1.4.1
+        version: 1.4.1
+
+  packages/charts:
+    devDependencies:
+      playwright:
+        specifier: 1.65.2
+        version: 1.65.2
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -224,6 +270,14 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11)(jiti@2.7.0))
+
+  packages/core: {}
+
+  packages/protocol:
+    dependencies:
+      '@tasty-desk/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 
@@ -658,6 +712,9 @@ packages:
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
 
+  '@types/bun@1.4.1':
+    resolution: {integrity: sha512-0AVGiTXGajf1rgKom3N+c5L7CBxuoyyv1i44M0nX4UDK0G/fnRAMiri93nHuVPIb429KKtAgj7HatVmmOjeQLA==}
+
   '@types/cacheable-request@6.0.3':
     resolution: {integrity: sha512-IQ3EbTzGxIigb1I3qPZc1rWJnH0BmSKv5QYTalEwweFvyBDLSAe24zP0le/hyi7ecGfZVlIVAg4BZqb8WBwKqw==}
 
@@ -976,6 +1033,9 @@ packages:
   builder-util@26.18.1:
     resolution: {integrity: sha512-t+1Xnzj8jQ2FnJWtQOKVCuzv3QGjvNhE6er757omlKFysQexdrCVI9eM/uu4+39IiMCtM2l/30O1Yrqqbt4HQw==}
     engines: {node: '>=14.0.0'}
+
+  bun-types@1.4.1:
+    resolution: {integrity: sha512-loKuVrAFZKfEv+JvWkHRS9GW5IqLuLRjVXN9p+vZvBN86O5hf/pBZQ5hSoyipsrMmWObZBDvWnlmKvjKTM0PdA==}
 
   bytes@3.1.2:
     resolution: {integrity: sha512-/Nf7TyzTx6S3yRJObOAV7956r8cr2+Oj8AC5dt8wSP3BQAoeX58NoHyCU8P8zGkNXStjTSi6fzO6F0pBdcYbEg==}
@@ -2197,6 +2257,9 @@ packages:
     peerDependencies:
       browserslist: '>= 4.21.0'
 
+  uqr@0.1.3:
+    resolution: {integrity: sha512-0rjE8iEJe4YmT9TOhwsZtqCMRLc5DXZUI2UEYUUg63ikBkqqE5EYWaI0etFe/5KUcmcYwLih2RND1kq+hrUJXA==}
+
   utf8-byte-length@1.0.5:
     resolution: {integrity: sha512-Xn0w3MtiQ6zoz2vFyUVruaCL53O/DwUvkEeOvj+uulMm0BkUGYWmBYVyElqZaSLhY6ZD0ulfU3aBra2aVT4xfA==}
 
@@ -2808,6 +2871,10 @@ snapshots:
       tslib: 2.9.1
     optional: true
 
+  '@types/bun@1.4.1':
+    dependencies:
+      bun-types: 1.4.1
+
   '@types/cacheable-request@6.0.3':
     dependencies:
       '@types/http-cache-semantics': 4.2.0
@@ -3111,6 +3178,10 @@ snapshots:
       tiny-async-pool: 1.3.0
     transitivePeerDependencies:
       - supports-color
+
+  bun-types@1.4.1:
+    dependencies:
+      '@types/node': 26.6.11
 
   bytes@3.1.2: {}
 
@@ -3593,7 +3664,7 @@ snapshots:
       es6-error: 4.1.1
       matcher: 3.0.0
       roarr: 2.15.4
-      semver: 7.7.4
+      semver: 7.8.6
       serialize-error: 7.0.1
     optional: true
 
@@ -3888,11 +3959,11 @@ snapshots:
 
   node-abi@4.45.0:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   node-api-version@0.2.1:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   node-gyp@12.4.0:
     dependencies:
@@ -3901,7 +3972,7 @@ snapshots:
       graceful-fs: 4.2.12
       nopt: 9.0.0
       proc-log: 6.1.0
-      semver: 7.7.4
+      semver: 7.8.6
       tar: 7.5.24
       tinyglobby: 0.2.17
       undici: 6.29.2
@@ -4386,6 +4457,8 @@ snapshots:
       browserslist: 4.29.6
       escalade: 3.2.0
       picocolors: 1.1.1
+
+  uqr@0.1.3: {}
 
   utf8-byte-length@1.0.5: {}
 

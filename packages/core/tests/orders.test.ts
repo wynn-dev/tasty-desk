@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest'
+import { defaultPriceEffect, netMid, resolveAction, roundToTick, toApiBracket, toApiOrder, validateBracket, validateOrder } from '../src/orders'
+import type { OrderRequest } from '../src/types'
+
+const eq = (over: Partial<OrderRequest> = {}): OrderRequest => ({
+  orderType: 'Limit',
+  timeInForce: 'Day',
+  price: 100,
+  priceEffect: 'Debit',
+  legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }],
+  ...over
+})
+
+describe('actions', () => {
+  it('uses open/close intent from the position', () => {
+    expect(resolveAction('buy', 'Equity', 0)).toBe('Buy to Open')
+    expect(resolveAction('buy', 'Equity', -100)).toBe('Buy to Close')
+    expect(resolveAction('sell', 'Equity', 100)).toBe('Sell to Close')
+    expect(resolveAction('sell', 'Equity Option', 0)).toBe('Sell to Open')
+    expect(resolveAction('buy', 'Future', 3)).toBe('Buy')
+    expect(resolveAction('sell', 'Future', 3, false)).toBe('Sell to Close')
+  })
+  it('derives price effect and net mid for spreads', () => {
+    const legs = [
+      { action: 'Buy to Open' as const, quantity: 1 },
+      { action: 'Sell to Open' as const, quantity: 1 }
+    ]
+    const net = netMid(legs, [{ bid: 2.0, ask: 2.2 }, { bid: 1.0, ask: 1.1 }])!
+    expect(net).toBeCloseTo(1.05)
+    expect(defaultPriceEffect(legs, net)).toBe('Debit')
+    expect(defaultPriceEffect(legs, -0.5)).toBe('Credit')
+    expect(roundToTick(1.234, 0.05)).toBe(1.25)
+    expect(roundToTick(4512.37, 0.25)).toBe(4512.25)
+  })
+})
+
+describe('order JSON', () => {
+  it('serializes a limit order with dasherized keys and string numbers', () => {
+    expect(toApiOrder(eq(), 'ext-1')).toEqual({
+      'order-type': 'Limit',
+      'time-in-force': 'Day',
+      price: '100',
+      'price-effect': 'Debit',
+      'external-identifier': 'ext-1',
+      legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', action: 'Buy to Open' }]
+    })
+  })
+  it('omits price for market and adds stop trigger', () => {
+    const m = toApiOrder(eq({ orderType: 'Market', price: undefined, priceEffect: undefined }))
+    expect(m.price).toBeUndefined()
+    const s = toApiOrder(eq({ orderType: 'Stop', stopTrigger: 95 }))
+    expect(s['stop-trigger']).toBe('95')
+    expect(s.price).toBeUndefined()
+  })
+  it('validates', () => {
+    expect(validateOrder(eq())).toEqual([])
+    expect(validateOrder(eq({ orderType: 'Market', timeInForce: 'GTC' }))).toContain('Market orders cannot be GTC')
+    expect(validateOrder(eq({ price: undefined }))).toContain('Limit price required')
+    expect(validateOrder(eq({ timeInForce: 'GTD' }))).toContain('GTD needs a date')
+  })
+  it('builds OTOCO brackets with closing exits', () => {
+    const b = toApiBracket({ entry: eq(), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' }, 'x')
+    expect(b.type).toBe('OTOCO')
+    const orders = b.orders as any[]
+    expect(orders[0]).toMatchObject({ 'order-type': 'Limit', price: '110', 'price-effect': 'Credit' })
+    expect(orders[0].legs[0].action).toBe('Sell to Close')
+    expect(orders[1]).toMatchObject({ 'order-type': 'Stop', 'stop-trigger': '95' })
+    expect((b['trigger-order'] as any)['external-identifier']).toBe('x')
+  })
+  it('rejects mis-ordered bracket prices like the server would', () => {
+    expect(validateBracket({ entry: eq(), takeProfit: 90, stopLoss: 95, exitTif: 'GTC' })).toContain('Take-profit must be above entry (100)')
+    const short = eq({ priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Sell to Open' }] })
+    expect(validateBracket({ entry: short, takeProfit: 90, stopLoss: 105, exitTif: 'GTC' })).toEqual([])
+  })
+})
+
+describe('empty tickets', () => {
+  it('does not throw with no legs', () => {
+    expect(defaultPriceEffect([])).toBe('Debit')
+    expect(netMid([], [])).toBeUndefined()
+  })
+})

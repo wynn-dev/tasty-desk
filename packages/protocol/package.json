@@ -1,0 +1,16 @@
+{
+  "name": "@tasty-desk/protocol",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Tasty Desk client <-> server wire protocol: types, codecs, device crypto and the TastyDeskClient SDK",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json"
+  },
+  "dependencies": {
+    "@tasty-desk/core": "workspace:*"
+  }
+}

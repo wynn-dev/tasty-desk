@@ -1,0 +1,561 @@
+#!/usr/bin/env bun
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir, hostname } from 'node:os'
+import { join, resolve } from 'node:path'
+import { HttpTransport } from '@tasty-desk/core'
+import type { DevicePermission } from '@tasty-desk/core/types'
+import { DEFAULT_DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
+import { formatFingerprint, formatPairingLink } from '@tasty-desk/protocol'
+import { createPairingCode, parsePermissionList } from './auth'
+import { DEFAULT_PORT, defaultConfig, ensureDir, loadConfig, saveConfig, toCoreEnv, type ServerConfig, type ServerEnv } from './config'
+import { Store } from './db'
+import { runDoctor } from './doctor'
+import { checkListen } from './listen'
+import { CONFIG_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
+import { ask, confirm, isInteractive } from './prompt'
+import { terminalQr } from './qr'
+import { createMasterKey, loadMasterKey } from './secrets'
+import { DeskServer } from './server'
+import { installService, planService, readManifest, uninstallService, type ServiceSpec } from './service'
+import { CREDENTIALS_SECRET, loadCredentials, saveCredentials } from './session'
+import { loadTls } from './tls'
+import { RELEASES_URL, VERSION } from './version'
+
+// ------------------------------------------------------------------ args
+
+interface Args {
+  _: string[]
+  flags: Record<string, string | true>
+}
+
+const BOOLEAN = new Set([
+  'simulator',
+  'read-only',
+  'insecure',
+  'allow-private-http',
+  'json',
+  'yes',
+  'force',
+  'system',
+  'dry-run',
+  'no-verify',
+  'trust-proxy',
+  'no-qr',
+  'help',
+  'offline',
+  'replace'
+])
+
+export function parseArgs(argv: string[]): Args {
+  const out: Args = { _: [], flags: {} }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (a === '--') {
+      out._.push(...argv.slice(i + 1))
+      break
+    }
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=')
+      const name = eq > 0 ? a.slice(2, eq) : a.slice(2)
+      if (eq > 0) out.flags[name] = a.slice(eq + 1)
+      else if (BOOLEAN.has(name) || i + 1 >= argv.length || argv[i + 1].startsWith('--')) out.flags[name] = true
+      else out.flags[name] = argv[++i]
+    } else if (a === '-h') out.flags.help = true
+    else out._.push(a)
+  }
+  return out
+}
+
+const flag = (a: Args, name: string): string | undefined => (typeof a.flags[name] === 'string' ? (a.flags[name] as string) : undefined)
+const has = (a: Args, name: string) => a.flags[name] !== undefined
+
+class UsageError extends Error {}
+
+function configDirOf(a: Args) {
+  return resolve(flag(a, 'config') ?? defaultConfigDir())
+}
+
+const out = (s = '') => process.stdout.write(`${s}\n`)
+const err = (s: string) => process.stderr.write(`${s}\n`)
+
+// ------------------------------------------------------------------ help
+
+const HELP = `tdsrv ${VERSION}: Tasty Desk server
+
+Usage: tdsrv <command> [options]        (every command takes --config <dir>)
+
+Setup
+  init                 create config, data dir and master key
+                       --env production|sandbox|simulator  --host H  --port P
+                       --tls-cert F --tls-key F  --allow-private-http  --public-url URL
+                       --trust-proxy  --name NAME  --read-only  --data DIR  --yes  --force
+  login                store tastytrade client secret + refresh token (encrypted)
+                       --secret-file F --refresh-file F (or prompt / stdin)  --no-verify
+  logout               delete stored tastytrade credentials
+
+Run
+  start                run in the foreground
+                       --simulator  --read-only  --insecure  --allow-private-http  --host H  --port P
+  service install      install as a systemd (Linux) or launchd (macOS) service
+                       --system  --user-name U  --dry-run  [-- extra start flags]
+  service uninstall|start|stop|restart|status|logs
+
+Devices
+  pair                 make a one-time pairing code (and QR)
+                       --permissions read,preview,trade,modify,admin  --ttl MIN  --name LABEL  --url URL  --json  --no-qr
+  devices list         --json
+  devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all)
+  devices deny ID PERM...      remove permissions
+  devices revoke ID            revoke now (live connections drop at once)
+
+Info
+  status               --json
+  doctor               check config, files, TLS, tastytrade connectivity and clock  --offline
+  update               how to update (self-update is not implemented yet)
+  version
+`
+
+// ------------------------------------------------------------------ helpers
+
+function openStore(cfg: ServerConfig) {
+  return new Store(cfg.dataDir)
+}
+
+function runtimeInfo(cfg: ServerConfig): { url: string; pid: number; port: number } | null {
+  const p = join(cfg.dataDir, RUNTIME_FILE)
+  if (!existsSync(p)) return null
+  try {
+    const info = JSON.parse(readFileSync(p, 'utf8'))
+    process.kill(info.pid, 0)
+    return info
+  } catch {
+    return null
+  }
+}
+
+function serverUrl(cfg: ServerConfig): string {
+  if (cfg.publicUrl) return cfg.publicUrl.replace(/\/+$/, '')
+  const rt = runtimeInfo(cfg)
+  if (rt) return rt.url
+  const h = cfg.listen.host.includes(':') ? `[${cfg.listen.host}]` : cfg.listen.host
+  return `${cfg.tls ? 'https' : 'http'}://${h}:${cfg.listen.port}`
+}
+
+function table(rows: string[][]) {
+  const w = rows[0].map((_, i) => Math.max(...rows.map((r) => (r[i] ?? '').length)))
+  for (const r of rows) out(r.map((c, i) => (i === r.length - 1 ? c : c.padEnd(w[i]))).join('  ').trimEnd())
+}
+
+function ago(iso?: string) {
+  if (!iso) return 'never'
+  const s = Math.round((Date.now() - Date.parse(iso)) / 1000)
+  if (s < 60) return `${s}s ago`
+  if (s < 3600) return `${Math.round(s / 60)}m ago`
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`
+  return `${Math.round(s / 86400)}d ago`
+}
+
+// ------------------------------------------------------------------ commands
+
+async function cmdInit(a: Args) {
+  const configDir = configDirOf(a)
+  if (existsSync(join(configDir, CONFIG_FILE)) && !has(a, 'force'))
+    throw new UsageError(`${join(configDir, CONFIG_FILE)} already exists. Use --force to overwrite the config (keys and data are kept).`)
+  const interactive = isInteractive() && !has(a, 'yes')
+  let env = flag(a, 'env') as ServerEnv | undefined
+  if (!env && interactive) env = ((await ask('Environment (production, sandbox, simulator) [simulator]: ')) || 'simulator') as ServerEnv
+  env ??= 'simulator'
+  if (!['production', 'sandbox', 'simulator'].includes(env)) throw new UsageError('--env must be production, sandbox or simulator')
+  let host = flag(a, 'host')
+  if (!host && interactive) host = (await ask('Listen address (127.0.0.1, a LAN/tailnet IP, or 0.0.0.0 with TLS) [127.0.0.1]: ')) || '127.0.0.1'
+  host ??= '127.0.0.1'
+  const port = Number(flag(a, 'port') ?? DEFAULT_PORT)
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new UsageError('--port must be 0-65535')
+  const certPath = flag(a, 'tls-cert')
+  const keyPath = flag(a, 'tls-key')
+  if (!!certPath !== !!keyPath) throw new UsageError('--tls-cert and --tls-key go together')
+  const prev = existsSync(join(configDir, CONFIG_FILE)) ? (() => { try { return loadConfig(configDir) } catch { return null } })() : null
+  const cfg = defaultConfig(configDir, {
+    serverId: prev?.serverId ?? crypto.randomUUID(),
+    env,
+    name: flag(a, 'name') ?? `Tasty Desk on ${hostname()}`,
+    readOnly: has(a, 'read-only'),
+    listen: { host, port },
+    allowPrivateHttp: has(a, 'allow-private-http'),
+    tls: certPath && keyPath ? { cert: resolve(certPath), key: resolve(keyPath) } : undefined,
+    proxy: { trustForwarded: has(a, 'trust-proxy'), trustedProxies: ['127.0.0.1', '::1'] },
+    publicUrl: flag(a, 'public-url'),
+    dataDir: resolve(flag(a, 'data') ?? prev?.dataDir ?? defaultDataDir(configDir))
+  })
+  if (cfg.tls) loadTls(cfg.tls.cert, cfg.tls.key) // fail early on unreadable files
+  const listen = checkListen({ host, tls: !!cfg.tls, allowPrivateHttp: cfg.allowPrivateHttp, insecure: false })
+  ensureDir(configDir)
+  ensureDir(cfg.dataDir)
+  const keyPathOut = createMasterKey(configDir)
+  saveConfig(configDir, cfg)
+  openStore(cfg).close()
+  out(`Config     ${join(configDir, CONFIG_FILE)}`)
+  out(`Master key ${keyPathOut} (keep it out of backups of the data dir)`)
+  out(`Data       ${cfg.dataDir}`)
+  out(`Env        ${cfg.env}${cfg.readOnly ? ' (read-only)' : ''}`)
+  out(`Listen     ${listen.scheme}://${host}:${port}`)
+  if (!listen.ok) out(`\nNote: ${listen.error}`)
+  out('')
+  if (env !== 'simulator') out(`Next: tdsrv login${a.flags.config ? ` --config ${JSON.stringify(configDir)}` : ''}`)
+  out(`Then: tdsrv start   (or: tdsrv service install)`)
+}
+
+async function readSecret(file: string | undefined, prompt: string): Promise<string> {
+  if (file) {
+    const v = readFileSync(file, 'utf8').trim()
+    if (!v) throw new UsageError(`${file} is empty`)
+    return v
+  }
+  const v = await ask(prompt, { hidden: true })
+  if (!v) throw new UsageError('No value given')
+  return v
+}
+
+async function cmdLogin(a: Args) {
+  const configDir = configDirOf(a)
+  const cfg = loadConfig(configDir)
+  const env = toCoreEnv((flag(a, 'env') as ServerEnv) ?? cfg.env)
+  if (env === 'mock') throw new UsageError('The simulator needs no login. Set "env" to production or sandbox first (tdsrv init --force --env production).')
+  const { box } = loadMasterKey(configDir)
+  if (isInteractive() && !flag(a, 'secret-file'))
+    out('On my.tastytrade.com: Manage → My Profile → API → OAuth Applications (scopes read, trade), then Manage → Create Grant.')
+  const clientSecret = await readSecret(flag(a, 'secret-file'), 'Client secret: ')
+  const refreshToken = await readSecret(flag(a, 'refresh-file'), 'Refresh token: ')
+  if (!has(a, 'no-verify')) {
+    process.stdout.write('Checking with tastytrade... ')
+    try {
+      await new HttpTransport(env, { clientSecret, refreshToken }, () => {}).accessToken()
+      out('ok')
+    } catch (e) {
+      out('failed')
+      throw new Error(`tastytrade refused these credentials: ${(e as Error).message}. Nothing was saved.`)
+    }
+  }
+  const store = openStore(cfg)
+  try {
+    saveCredentials(store, box, env, { clientSecret, refreshToken })
+    store.audit({ actor: 'cli', action: 'login', args: env, outcome: 'ok' })
+  } finally {
+    store.close()
+  }
+  out(`Saved encrypted credentials for ${env}.${runtimeInfo(cfg) ? ' The running server reconnects with them now.' : ''}`)
+}
+
+async function cmdLogout(a: Args) {
+  const cfg = loadConfig(configDirOf(a))
+  const env = toCoreEnv(cfg.env)
+  const store = openStore(cfg)
+  try {
+    store.deleteSecret(`${CREDENTIALS_SECRET}:${env}`)
+    store.audit({ actor: 'cli', action: 'logout', args: env, outcome: 'ok' })
+  } finally {
+    store.close()
+  }
+  out(`Deleted stored credentials for ${env}.`)
+}
+
+async function cmdStart(a: Args) {
+  const configDir = configDirOf(a)
+  const cfg = loadConfig(configDir)
+  const forceReadOnly = process.env.TASTY_FORCE_READONLY === '1' || has(a, 'read-only')
+  const { box } = loadMasterKey(configDir)
+  const store = openStore(cfg)
+  const portFlag = flag(a, 'port')
+  const server = new DeskServer({
+    config: cfg,
+    store,
+    box,
+    forceReadOnly,
+    env: has(a, 'simulator') ? 'mock' : undefined,
+    insecure: has(a, 'insecure'),
+    allowPrivateHttp: has(a, 'allow-private-http') || cfg.allowPrivateHttp,
+    host: flag(a, 'host'),
+    port: portFlag !== undefined ? Number(portFlag) : undefined,
+    log: (l) => out(`${new Date().toISOString()} ${l}`)
+  })
+  try {
+    await server.start()
+  } catch (e) {
+    store.close()
+    throw e
+  }
+  const env = server.session.env
+  const label = env === 'mock' ? 'SIMULATOR' : env === 'sandbox' ? 'SANDBOX' : 'LIVE'
+  out(`Tasty Desk server ${VERSION}`)
+  out(`  environment  ${label}${server.session.readOnlyLocked ? ' (read-only, locked)' : server.session.readOnly ? ' (read-only)' : ''}`)
+  out(`  listening    ${server.url}`)
+  if (server.tls) out(`  tls          ${server.tls.selfSigned ? 'self-signed' : 'CA-signed'}, SHA-256 ${formatFingerprint(server.tls.fingerprint)}`)
+  out(`  devices      ${store.devices(false).length} paired`)
+  out(`  pid          ${process.pid}`)
+  out(`Pair a device: tdsrv pair${a.flags.config ? ` --config ${JSON.stringify(configDir)}` : ''}`)
+  let stopping = false
+  const shutdown = async (sig: string) => {
+    if (stopping) return
+    stopping = true
+    out(`${sig}: shutting down`)
+    await server.stop()
+    store.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', () => void shutdown('SIGINT'))
+  process.on('SIGTERM', () => void shutdown('SIGTERM'))
+  await new Promise(() => {})
+}
+
+async function cmdPair(a: Args) {
+  const configDir = configDirOf(a)
+  const cfg = loadConfig(configDir)
+  const perms: DevicePermission[] = flag(a, 'permissions') ? parsePermissionList(flag(a, 'permissions')!) : DEFAULT_DEVICE_PERMISSIONS
+  const ttlMin = Number(flag(a, 'ttl') ?? cfg.pairingTtlMinutes)
+  if (!(ttlMin > 0 && ttlMin <= 60)) throw new UsageError('--ttl must be 1-60 minutes')
+  const store = openStore(cfg)
+  let code: string
+  try {
+    code = createPairingCode(store, { ttlMs: ttlMin * 60_000, permissions: perms, label: flag(a, 'name') })
+    store.audit({ actor: 'cli', action: 'pair', args: perms.join(','), outcome: 'ok', detail: `ttl ${ttlMin}m` })
+  } finally {
+    store.close()
+  }
+  const url = flag(a, 'url') ?? serverUrl(cfg)
+  let fingerprint: string | undefined
+  if (cfg.tls) {
+    const t = loadTls(cfg.tls.cert, cfg.tls.key)
+    if (t.selfSigned || cfg.tls.pin) fingerprint = t.fingerprint
+  }
+  const link = formatPairingLink({ url, code, fingerprint, name: cfg.name })
+  const expires = new Date(Date.now() + ttlMin * 60_000)
+  if (has(a, 'json')) {
+    out(JSON.stringify({ code, url, fingerprint, link, permissions: perms, expiresAt: expires.toISOString() }))
+    return
+  }
+  if (!has(a, 'no-qr')) out(terminalQr(link))
+  out(`Pairing code  ${code}`)
+  out(`Server        ${url}`)
+  if (fingerprint) out(`Certificate   ${formatFingerprint(fingerprint)} (the client pins it)`)
+  out(`Permissions   ${perms.join(', ')}`)
+  out(`Expires       ${expires.toLocaleTimeString()} (${ttlMin} min, single use)`)
+  out('')
+  out('In Tasty Desk: Server → paste the link below, or enter the URL and code.')
+  out(link)
+  if (!runtimeInfo(cfg)) out('\nNote: the server is not running; start it before pairing.')
+}
+
+async function cmdDevices(a: Args) {
+  const sub = a._[1] ?? 'list'
+  const cfg = loadConfig(configDirOf(a))
+  const store = openStore(cfg)
+  try {
+    if (sub === 'list') {
+      const ds = store.devices()
+      if (has(a, 'json')) return out(JSON.stringify(ds.map(({ publicKey: _p, ...d }) => d)))
+      if (!ds.length) return out('No devices paired yet. Run: tdsrv pair')
+      table([
+        ['ID', 'NAME', 'PERMISSIONS', 'LAST SEEN', 'STATUS'],
+        ...ds.map((d) => [d.id, d.name, d.permissions.join(',') || '-', ago(d.lastSeenAt), d.revokedAt ? `revoked ${ago(d.revokedAt)}` : 'active'])
+      ])
+      return
+    }
+    const id = a._[2]
+    if (!id) throw new UsageError(`Usage: tdsrv devices ${sub} <device-id>${sub === 'revoke' ? '' : ' <permission...>'}`)
+    const d = store.resolveDevice(id)
+    if (sub === 'revoke') {
+      if (d.revokedAt) return out(`${d.id} was already revoked.`)
+      if (isInteractive() && !has(a, 'yes') && !(await confirm(`Revoke ${d.id} "${d.name}"? It disconnects now and must pair again.`))) return out('Cancelled.')
+      store.revokeDevice(d.id)
+      store.audit({ actor: 'cli', action: 'devices.revoke', args: d.id, outcome: 'ok' })
+      return out(`Revoked ${d.id}. A running server drops its connections within a second.`)
+    }
+    if (sub === 'grant' || sub === 'deny') {
+      if (d.revokedAt) throw new Error(`${d.id} is revoked; pair it again instead.`)
+      const perms = parsePermissionList(a._.slice(3))
+      if (!perms.length) throw new UsageError('Name at least one permission: read, preview, trade, modify, admin (or all)')
+      const next = has(a, 'replace')
+        ? perms
+        : sub === 'grant'
+          ? [...new Set([...d.permissions, ...perms])]
+          : d.permissions.filter((p) => !perms.includes(p))
+      const out2 = store.setPermissions(d.id, parsePermissionList(next))
+      store.audit({ actor: 'cli', action: `devices.${sub}`, args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
+      if (sub === 'grant' && perms.some((p) => p === 'trade' || p === 'modify'))
+        out(`Note: ${d.name} can now ${perms.includes('trade') ? 'place' : 'change and cancel'} orders${cfg.env === 'production' ? ' with real money' : ''}.`)
+      return out(`${out2.id} now has: ${out2.permissions.join(', ') || 'nothing'}`)
+    }
+    throw new UsageError(`Unknown: tdsrv devices ${sub}`)
+  } finally {
+    store.close()
+  }
+}
+
+async function cmdStatus(a: Args) {
+  const configDir = configDirOf(a)
+  const cfg = loadConfig(configDir)
+  const rt = runtimeInfo(cfg)
+  let health: string = 'not running'
+  if (rt) {
+    try {
+      const res = await fetch(`${rt.url.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(3000), tls: { rejectUnauthorized: false } } as RequestInit)
+      health = res.ok ? `running (pid ${rt.pid})` : `unhealthy (HTTP ${res.status})`
+    } catch (e) {
+      health = `not answering (${(e as Error).message})`
+    }
+  }
+  const store = openStore(cfg)
+  let creds = 'n/a (simulator)'
+  const env = toCoreEnv(cfg.env)
+  try {
+    if (env !== 'mock') {
+      try {
+        creds = loadCredentials(store, loadMasterKey(configDir).box, env) ? 'stored' : 'missing (tdsrv login)'
+      } catch (e) {
+        creds = `unreadable: ${(e as Error).message}`
+      }
+    }
+    const devices = store.devices(false)
+    const svc = readManifest(configDir)
+    const info = {
+      version: VERSION,
+      server: health,
+      url: rt?.url ?? serverUrl(cfg),
+      env: cfg.env,
+      readOnly: cfg.readOnly,
+      credentials: creds,
+      devices: devices.length,
+      pairingCodes: store.activePairingCodes(),
+      service: svc ? `${svc.platform} ${svc.scope} (installed ${svc.installedAt.slice(0, 10)})` : 'not installed',
+      config: join(configDir, CONFIG_FILE),
+      data: cfg.dataDir
+    }
+    if (has(a, 'json')) return out(JSON.stringify(info))
+    table(Object.entries(info).map(([k, v]) => [k, String(v)]))
+  } finally {
+    store.close()
+  }
+}
+
+async function cmdDoctor(a: Args) {
+  const checks = await runDoctor(configDirOf(a), { network: !has(a, 'offline') })
+  const mark = { ok: 'ok  ', warn: 'warn', fail: 'FAIL', skip: '--  ' }
+  for (const c of checks) out(`${mark[c.level]}  ${c.name.padEnd(14)} ${c.detail}`)
+  const fails = checks.filter((c) => c.level === 'fail').length
+  const warns = checks.filter((c) => c.level === 'warn').length
+  out('')
+  out(fails ? `${fails} problem${fails > 1 ? 's' : ''} to fix.` : warns ? `No failures; ${warns} warning${warns > 1 ? 's' : ''}.` : 'All good.')
+  if (fails) process.exitCode = 1
+}
+
+function serviceSpec(a: Args, cfg: ServerConfig, configDir: string, system: boolean, installing: boolean): ServiceSpec {
+  const platform = process.platform === 'darwin' ? 'darwin' : process.platform === 'linux' ? 'linux' : null
+  if (!platform) throw new Error('Service install supports Linux (systemd) and macOS (launchd).')
+  if (installing && system && process.getuid?.() !== 0) throw new Error('--system needs root (sudo).')
+  const isBun = /(^|\/)bun(-[a-z0-9]+)?$/.test(process.execPath)
+  const command = isBun ? [process.execPath, resolve(import.meta.dir, 'cli.ts')] : [process.execPath]
+  return {
+    platform,
+    scope: system ? 'system' : 'user',
+    command,
+    configDir,
+    dataDir: cfg.dataDir,
+    home: homedir(),
+    runAs: system ? (flag(a, 'user-name') ?? undefined) : undefined,
+    startArgs: a._.slice(2)
+  }
+}
+
+const runCmd = (cmd: string[]) => {
+  const r = spawnSync(cmd[0], cmd.slice(1), { encoding: 'utf8' })
+  return { code: r.status ?? 1, output: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` }
+}
+
+async function cmdService(a: Args) {
+  const sub = a._[1]
+  const configDir = configDirOf(a)
+  const cfg = loadConfig(configDir)
+  const uid = process.getuid?.() ?? 0
+  if (sub === 'install') {
+    const spec = serviceSpec(a, cfg, configDir, has(a, 'system'), true)
+    const plan = planService(spec, uid)
+    out(`Writes  ${plan.unitPath}`)
+    out(`Runs    ${plan.install.map((c) => c.join(' ')).join('\n        ')}`)
+    out('')
+    out(plan.unitContent)
+    if (has(a, 'dry-run')) return out('(dry run: nothing written)')
+    if (spec.scope === 'user' && spec.platform === 'linux')
+      out('Tip: to keep a user service running after you log out: sudo loginctl enable-linger $USER')
+    const r = installService(spec, plan, runCmd)
+    out(`Installed. Recorded in ${join(configDir, 'service.json')}.`)
+    if (plan.logPath) out(`Logs: ${plan.logPath}`)
+    return void r
+  }
+  if (sub === 'uninstall') {
+    const r = uninstallService(configDir, runCmd)
+    for (const c of r.ran) out(`Ran      ${c.join(' ')}`)
+    for (const f of r.removed) out(`Removed  ${f}`)
+    return
+  }
+  const m = readManifest(configDir)
+  if (!m) throw new UsageError('No service installed. Run: tdsrv service install')
+  const plan = planService(serviceSpec(a, cfg, configDir, m.scope === 'system', false), uid)
+  const cmds = { start: plan.start, stop: plan.stop, restart: plan.restart, status: plan.status, logs: plan.logs }[sub as 'start']
+  if (!cmds) throw new UsageError('Usage: tdsrv service install|uninstall|start|stop|restart|status|logs')
+  for (const c of cmds) {
+    const r = spawnSync(c[0], c.slice(1), { stdio: 'inherit' })
+    if (r.status) process.exitCode = r.status
+  }
+}
+
+function cmdUpdate() {
+  out(`tdsrv ${VERSION}`)
+  out('Self-update is not implemented yet (stub).')
+  out(`Download the binary for your platform from the rolling edge release:\n  ${RELEASES_URL}/tag/edge`)
+  out('then replace this binary and run: tdsrv service restart')
+}
+
+// ------------------------------------------------------------------ main
+
+export async function main(argv: string[]) {
+  const a = parseArgs(argv)
+  const cmd = a._[0]
+  if (!cmd || cmd === 'help' || (has(a, 'help') && !cmd)) return out(HELP)
+  if (has(a, 'help')) return out(HELP)
+  switch (cmd) {
+    case 'init':
+      return cmdInit(a)
+    case 'login':
+      return cmdLogin(a)
+    case 'logout':
+      return cmdLogout(a)
+    case 'start':
+      return cmdStart(a)
+    case 'pair':
+      return cmdPair(a)
+    case 'devices':
+      return cmdDevices(a)
+    case 'status':
+      return cmdStatus(a)
+    case 'doctor':
+      return cmdDoctor(a)
+    case 'service':
+      return cmdService(a)
+    case 'update':
+      return cmdUpdate()
+    case 'version':
+    case '--version':
+      return out(VERSION)
+    default:
+      throw new UsageError(`Unknown command "${cmd}". Run: tdsrv help`)
+  }
+}
+
+if (import.meta.main) {
+  main(process.argv.slice(2)).catch((e) => {
+    err(`tdsrv: ${(e as Error).message}`)
+    process.exit(e instanceof UsageError ? 2 : 1)
+  })
+}
+

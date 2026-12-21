@@ -1,0 +1,18 @@
+{
+  "name": "@tasty-desk/core",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Platform-agnostic tastytrade client: REST with OAuth refresh, DXLink, account streamer, orders, quote codec",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./symbols": "./src/symbols.ts",
+    "./orders": "./src/orders.ts",
+    "./quoteCodec": "./src/quoteCodec.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json",
+    "test:live": "vitest run -c vitest.live.config.ts --reporter verbose"
+  }
+}

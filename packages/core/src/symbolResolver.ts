@@ -1,0 +1,155 @@
+import { classifyInput, occToStreamer, parseOcc } from './symbols'
+import type { Instrument, InstrumentType } from './types'
+import { parseTickSizes } from './orders'
+import type { TickSize } from './types'
+import { futureOptionMultiplier, type TastyApi } from './api/tasty'
+
+const n = (v: unknown) => {
+  const x = Number(v)
+  return Number.isFinite(x) ? x : undefined
+}
+
+function futureInstrument(f: any): Instrument {
+  return {
+    symbol: f.symbol,
+    instrumentType: 'Future',
+    streamerSymbol: f['streamer-symbol'] ?? f.symbol,
+    description: f['future-product']?.description ?? f['product-code'],
+    underlying: `/${f['product-code']}`,
+    multiplier: n(f['notional-multiplier']),
+    tickSize: n(f['tick-size']),
+    tickSizes: parseTickSizes(f['tick-sizes'])
+  }
+}
+
+/** Resolves user input and position symbols to instruments with DXLink streamer symbols. */
+export class SymbolResolver {
+  private cache = new Map<string, Promise<Instrument>>()
+  /** underlying → option tick table / raw future, fetched once per session */
+  private optionTicks = new Map<string, Promise<TickSize[] | undefined>>()
+  private futureRaw = new Map<string, Promise<any>>()
+
+  constructor(private api: TastyApi) {}
+
+  resolve(input: string): Promise<Instrument> {
+    const key = input.trim().toUpperCase()
+    let p = this.cache.get(key)
+    if (!p) {
+      p = this.lookup(input).catch((e) => {
+        this.cache.delete(key)
+        throw e
+      })
+      this.cache.set(key, p)
+    }
+    return p
+  }
+
+  /** Resolve a known symbol + type (e.g. from a position) without guessing. */
+  resolveTyped(symbol: string, type: InstrumentType): Promise<Instrument> {
+    if (type === 'Equity Option') {
+      const streamer = occToStreamer(symbol)
+      const occ = parseOcc(symbol)
+      if (streamer && occ) return this.equityOption(symbol, streamer, occ.root)
+    }
+    return this.resolve(symbol)
+  }
+
+  private equityOptionTicks(root: string): Promise<TickSize[] | undefined> {
+    let p = this.optionTicks.get(root)
+    if (!p) {
+      p = this.api
+        .equities([root])
+        .then((items) => parseTickSizes((items.find((i) => i.symbol === root) ?? items[0])?.['option-tick-sizes']))
+        .catch(() => {
+          this.optionTicks.delete(root)
+          return undefined
+        })
+      this.optionTicks.set(root, p)
+    }
+    return p
+  }
+
+  private future(symbol: string): Promise<any> {
+    let p = this.futureRaw.get(symbol)
+    if (!p) {
+      p = this.api
+        .futures({ symbol: [symbol] })
+        .then((items) => items[0])
+        .catch(() => {
+          this.futureRaw.delete(symbol)
+          return undefined
+        })
+      this.futureRaw.set(symbol, p)
+    }
+    return p
+  }
+
+  private async equityOption(symbol: string, streamerSymbol: string, root: string): Promise<Instrument> {
+    return {
+      symbol,
+      instrumentType: 'Equity Option',
+      streamerSymbol,
+      underlying: root,
+      multiplier: 100,
+      tickSizes: await this.equityOptionTicks(root)
+    }
+  }
+
+  private async lookup(raw: string): Promise<Instrument> {
+    const c = classifyInput(raw)
+    switch (c.kind) {
+      case 'equity': {
+        const items = await this.api.equities([c.symbol])
+        const e = items.find((i) => i.symbol === c.symbol) ?? items[0]
+        if (!e) throw new Error(`Unknown symbol ${c.symbol}`)
+        return {
+          symbol: e.symbol,
+          instrumentType: 'Equity',
+          streamerSymbol: e['streamer-symbol'] || e.symbol,
+          description: e.description,
+          multiplier: 1,
+          tickSizes: parseTickSizes(e['tick-sizes'])
+        }
+      }
+      case 'equity-option': {
+        const streamer = occToStreamer(c.symbol)!
+        const occ = parseOcc(c.symbol)!
+        return this.equityOption(c.symbol, streamer, occ.root)
+      }
+      case 'future': {
+        const items = await this.api.futures({ symbol: [c.symbol] })
+        if (!items[0]) throw new Error(`Unknown future ${c.symbol}`)
+        return futureInstrument(items[0])
+      }
+      case 'future-product': {
+        const items = await this.api.futures({ 'product-code': [c.product] })
+        if (!items.length) throw new Error(`Unknown futures product /${c.product}`)
+        const today = new Date().toISOString().slice(0, 10)
+        const live = items.filter((f) => f['is-tradeable'] !== false && (f['expiration-date'] ?? '9999') >= today)
+        const front =
+          live.find((f) => f['active-month']) ??
+          live.sort((a, b) => String(a['expiration-date']).localeCompare(String(b['expiration-date'])))[0] ??
+          items[0]
+        return futureInstrument(front)
+      }
+      case 'future-option': {
+        const fo = await this.api.futureOption(c.symbol)
+        const fut = fo['underlying-symbol'] ? await this.future(fo['underlying-symbol']) : undefined
+        return {
+          symbol: fo.symbol,
+          instrumentType: 'Future Option',
+          streamerSymbol: fo['streamer-symbol'] ?? fo.symbol,
+          underlying: fo['underlying-symbol'],
+          multiplier: futureOptionMultiplier(fo, fut),
+          tickSizes: parseTickSizes(fut?.['option-tick-sizes'])
+        }
+      }
+      case 'crypto': {
+        const items = await this.api.cryptos([c.symbol])
+        const x = items[0]
+        if (!x) throw new Error(`Unknown crypto ${c.symbol}`)
+        return { symbol: x.symbol, instrumentType: 'Cryptocurrency', streamerSymbol: x['streamer-symbol'] ?? x.symbol, description: x.description, multiplier: 1 }
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+// @tasty-desk/protocol: wire types, codecs, device crypto and the client SDK.
+export * from './wire'
+export * from './binary'
+export * from './crypto'
+export * from './pairing'
+export { TastyDeskClient, type ClientOptions, type ClientState, type WebSocketLike } from './client'

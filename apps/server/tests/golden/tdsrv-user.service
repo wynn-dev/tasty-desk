@@ -1,0 +1,17 @@
+# Created by `tdsrv service install`. Remove with `tdsrv service uninstall`.
+[Unit]
+Description=Tasty Desk server (tdsrv)
+Documentation=https://github.com/wynn-dev/tasty-desk
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tdsrv start --config /home/ada/.config/tdsrv
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,108 @@
+import type { AgentApproval, DevicePermission } from '@tasty-desk/core/types'
+import type { ApprovalAsk } from './mcp/tools'
+
+/** A connected, authenticated device that might be asked to approve. */
+export interface ApprovalTarget {
+  readonly connId: number
+  readonly deviceId: string
+  permissions(): readonly DevicePermission[]
+  push(name: 'approval', data: AgentApproval): void
+  push(name: 'approvalDone', data: { id: string }): void
+}
+
+interface Pending {
+  req: AgentApproval
+  permission: DevicePermission
+  asked: Map<number, ApprovalTarget>
+  resolve(ok: boolean): void
+  cleanup(): void
+}
+
+export const APPROVAL_TIMEOUT_MS = 60_000
+
+/**
+ * Agent actions wait here for the owner. Each request is pushed to every
+ * connected device holding the needed permission (trade to place, modify to
+ * change or cancel); the first answer wins. No device online, timeout, every
+ * asked device disconnecting, or the agent going away all mean "rejected".
+ */
+export class ApprovalBroker {
+  private pending = new Map<string, Pending>()
+
+  constructor(
+    private targets: () => ApprovalTarget[],
+    private onDecision?: (req: AgentApproval, outcome: 'approved' | 'rejected' | 'expired' | 'no-device', deviceId?: string) => void,
+    private timeoutMs = APPROVAL_TIMEOUT_MS
+  ) {}
+
+  request(ask: ApprovalAsk, envLabel: string, signal?: AbortSignal): Promise<boolean> {
+    const asked = this.targets().filter((t) => t.permissions().includes(ask.permission))
+    const req: AgentApproval = { id: crypto.randomUUID(), title: ask.title, lines: ask.lines, env: envLabel, expiresAt: Date.now() + this.timeoutMs }
+    if (!asked.length) {
+      this.onDecision?.(req, 'no-device')
+      return Promise.resolve(false)
+    }
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => this.finish(req.id, false, 'expired'), this.timeoutMs)
+      const onAbort = () => this.finish(req.id, false, 'rejected')
+      const p: Pending = {
+        req,
+        permission: ask.permission,
+        asked: new Map(asked.map((t) => [t.connId, t])),
+        resolve,
+        cleanup: () => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+        }
+      }
+      this.pending.set(req.id, p)
+      if (signal?.aborted) return onAbort()
+      signal?.addEventListener('abort', onAbort)
+      for (const t of asked) t.push('approval', req)
+    })
+  }
+
+  /** A device answers. Only devices that were asked and still hold the permission count. */
+  respond(t: ApprovalTarget, id: string, approved: boolean): void {
+    const p = this.pending.get(id)
+    if (!p) throw new Error('This approval is no longer pending')
+    if (!p.asked.has(t.connId) || !t.permissions().includes(p.permission))
+      throw new Error(`Approving this needs the ${p.permission} permission`)
+    this.finish(id, approved, approved ? 'approved' : 'rejected', t.deviceId)
+  }
+
+  /** A newly connected device with the permission also gets open requests. */
+  attach(t: ApprovalTarget) {
+    for (const p of this.pending.values()) {
+      if (p.asked.has(t.connId) || !t.permissions().includes(p.permission)) continue
+      p.asked.set(t.connId, t)
+      t.push('approval', p.req)
+    }
+  }
+
+  /** A device disconnected or lost the permission. */
+  detach(t: ApprovalTarget) {
+    for (const [id, p] of this.pending) {
+      if (!p.asked.delete(t.connId)) continue
+      if (!p.asked.size) this.finish(id, false, 'rejected')
+    }
+  }
+
+  rejectAll() {
+    for (const id of [...this.pending.keys()]) this.finish(id, false, 'rejected')
+  }
+
+  get size() {
+    return this.pending.size
+  }
+
+  private finish(id: string, ok: boolean, outcome: 'approved' | 'rejected' | 'expired', deviceId?: string) {
+    const p = this.pending.get(id)
+    if (!p) return
+    this.pending.delete(id)
+    p.cleanup()
+    for (const t of p.asked.values()) t.push('approvalDone', { id })
+    this.onDecision?.(p.req, outcome, deviceId)
+    p.resolve(ok)
+  }
+}

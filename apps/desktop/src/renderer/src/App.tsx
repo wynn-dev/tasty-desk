@@ -1,0 +1,227 @@
+import { Component, useCallback, useEffect, useRef, useState, type FunctionComponent, type ReactNode } from 'react'
+import {
+  DockviewReact,
+  themeDark,
+  type DockviewApi,
+  type DockviewReadyEvent,
+  type IDockviewHeaderActionsProps,
+  type IDockviewPanelProps
+} from 'dockview-react'
+import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
+import { tasty } from './api'
+import { AccountStrip } from './components/AccountStrip'
+import { AgentApprovalPrompt } from './components/AgentApproval'
+import { AgentDialog } from './components/AgentDialog'
+import { Icon } from './components/common'
+import { ServerDialog } from './components/ServerDialog'
+import { StatusBar } from './components/StatusBar'
+import { useStatus } from './store/app'
+import { Account } from './panels/Account'
+import { Chart } from './panels/Chart'
+import { OptionChain } from './panels/OptionChain'
+import { Orders } from './panels/Orders'
+import { OrderTicket } from './panels/OrderTicket'
+import { Positions } from './panels/Positions'
+import { TimeSales } from './panels/TimeSales'
+import type { BaseParams, PanelProps } from './panels/types'
+import { Watchlist } from './panels/Watchlist'
+
+const PANELS: Record<PanelKind, { title: string; component: FunctionComponent<PanelProps<any>> }> = {
+  watchlist: { title: 'Watchlist', component: Watchlist },
+  positions: { title: 'Positions', component: Positions },
+  orders: { title: 'Orders', component: Orders },
+  account: { title: 'Account', component: Account },
+  ticket: { title: 'Order Ticket', component: OrderTicket },
+  chain: { title: 'Option Chain', component: OptionChain },
+  chart: { title: 'Chart', component: Chart },
+  timesales: { title: 'Time & Sales', component: TimeSales }
+}
+
+/** Keeps one broken panel from blanking the whole window. */
+class PanelBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  componentDidCatch(error: Error) {
+    console.error('panel crashed', error)
+  }
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <div className="empty">
+        <div>
+          <p>This panel hit an error: {this.state.error.message}</p>
+          <button onClick={() => this.setState({ error: null })}>Reload panel</button>
+        </div>
+      </div>
+    )
+  }
+}
+
+/** Adapts dockview's panel props to our simpler PanelProps. */
+function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BaseParams>> {
+  const Inner = PANELS[kind].component
+  return function Host(props: IDockviewPanelProps<BaseParams>) {
+    const [params, setParams] = useState<BaseParams>(() => ({ ...props.params, link: props.params?.link ?? 'red', kind }))
+    useEffect(() => {
+      const d = props.api.onDidParametersChange((p) => setParams((prev) => ({ ...prev, ...(p as BaseParams) })))
+      return () => d.dispose()
+    }, [props.api])
+    const update = useCallback(
+      (p: Partial<BaseParams>) => {
+        setParams((prev) => {
+          const next = { ...prev, ...p }
+          props.api.updateParameters(next)
+          return next
+        })
+      },
+      [props.api]
+    )
+    const setTitle = useCallback((t: string) => props.api.setTitle(t), [props.api])
+    return (
+      <div data-panel={kind} style={{ display: 'contents' }}>
+        <PanelBoundary>
+          <Inner params={params} update={update} setTitle={setTitle} />
+        </PanelBoundary>
+      </div>
+    )
+  }
+}
+
+const components = Object.fromEntries(Object.keys(PANELS).map((k) => [k, makeHost(k as PanelKind)]))
+
+let panelSeq = 0
+const newPanelId = (kind: string) => `${kind}-${Date.now().toString(36)}-${(panelSeq++).toString(36)}`
+
+function addPanel(api: DockviewApi, seed: PanelSeed, position?: Parameters<DockviewApi['addPanel']>[0]['position']) {
+  return api.addPanel({
+    id: newPanelId(seed.component),
+    component: seed.component,
+    title: seed.title ?? PANELS[seed.component].title,
+    params: { link: 'red', ...seed.params, kind: seed.component },
+    position
+  })
+}
+
+function seedDefault(api: DockviewApi, seed: PanelSeed[]) {
+  const kinds = seed.map((s) => s.component)
+  // Default desk: watchlist | chart | ticket on top, account tabs below.
+  if (kinds.join() === 'watchlist,chart,ticket,positions,orders,account') {
+    const wl = addPanel(api, seed[0])
+    const chart = addPanel(api, seed[1], { referencePanel: wl, direction: 'right' })
+    addPanel(api, seed[2], { referencePanel: chart, direction: 'right' })
+    const pos = addPanel(api, seed[3], { referencePanel: chart, direction: 'below' })
+    addPanel(api, seed[4], { referencePanel: pos, direction: 'within' })
+    addPanel(api, seed[5], { referencePanel: pos, direction: 'within' })
+    pos.api.setActive()
+    try {
+      wl.group.api.setSize({ width: 430 })
+      pos.group.api.setSize({ height: 280 })
+    } catch {
+      /* sizing is best-effort */
+    }
+    return
+  }
+  let prev: ReturnType<typeof addPanel> | undefined
+  for (const s of seed) prev = addPanel(api, s, prev ? { referencePanel: prev, direction: 'right' } : undefined)
+}
+
+function HeaderActions(props: IDockviewHeaderActionsProps) {
+  const [open, setOpen] = useState(false)
+  const popout = (e: React.MouseEvent) => {
+    const panel = props.group.activePanel
+    if (!panel) return
+    const params = (panel.params ?? {}) as BaseParams
+    const seed: PanelSeed = { component: params.kind as PanelKind, title: panel.title, params: { ...params } }
+    void tasty.popout(seed, e.screenX, e.screenY).then(() => panel.api.close())
+  }
+  return (
+    <div className="dv-actions">
+      <button className="icon" title="Add panel" aria-label="Add panel" onClick={() => setOpen((o) => !o)}>
+        <Icon name="plus" />
+      </button>
+      <button className="icon" title="Move to a new window (drag it to any monitor)" aria-label="Move to a new window" onClick={popout}>
+        <Icon name="popout" />
+      </button>
+      {open && (
+        <div className="add-menu" onMouseLeave={() => setOpen(false)}>
+          {(Object.keys(PANELS) as PanelKind[]).map((k) => (
+            <div
+              key={k}
+              onClick={() => {
+                setOpen(false)
+                addPanel(props.containerApi, { component: k }, { referenceGroup: props.group, direction: 'within' })
+              }}
+            >
+              {PANELS[k].title}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function App({ init }: { init: WindowInit }) {
+  const apiRef = useRef<DockviewApi | null>(null)
+  const status = useStatus()
+  const [showConn, setShowConn] = useState(false)
+  const [showAgents, setShowAgents] = useState(false)
+  const prompted = useRef(false)
+
+  useEffect(() => {
+    if (status?.server?.state === 'unpaired' && !prompted.current) {
+      prompted.current = true
+      setShowConn(true)
+    }
+  }, [status])
+
+  useEffect(
+    () =>
+      tasty.on('addPanel', (seed) => {
+        const api = apiRef.current
+        if (!api) return
+        addPanel(api, seed, api.activeGroup ? { referenceGroup: api.activeGroup, direction: 'within' } : undefined)
+      }),
+    []
+  )
+
+  const onReady = useCallback(
+    (e: DockviewReadyEvent) => {
+      const api = e.api
+      apiRef.current = api
+      let restored = false
+      if (init.layout) {
+        try {
+          api.fromJSON(init.layout as Parameters<DockviewApi['fromJSON']>[0])
+          restored = api.panels.length > 0
+        } catch (err) {
+          console.warn('layout restore failed', err)
+          api.clear()
+        }
+      }
+      if (!restored) seedDefault(api, init.seed ?? [{ component: 'watchlist' }])
+      let t: number | null = null
+      api.onDidLayoutChange(() => {
+        if (t !== null) clearTimeout(t)
+        t = window.setTimeout(() => tasty.saveLayout(api.toJSON()), 300)
+      })
+      tasty.saveLayout(api.toJSON())
+    },
+    [init]
+  )
+
+  return (
+    <div className="app">
+      <AccountStrip />
+      <div className="workspace">
+        <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+      </div>
+      <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
+      {showConn && <ServerDialog onClose={() => setShowConn(false)} />}
+      {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
+      <AgentApprovalPrompt />
+    </div>
+  )
+}

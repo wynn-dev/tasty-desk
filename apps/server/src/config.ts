@@ -1,0 +1,145 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import type { AgentSettings, Env } from '@tasty-desk/core/types'
+import { CONFIG_FILE, defaultDataDir } from './paths'
+
+export type ServerEnv = 'production' | 'sandbox' | 'simulator'
+
+export interface ServerConfig {
+  version: 1
+  /** random id; part of every signed device challenge */
+  serverId: string
+  /** shown to clients */
+  name: string
+  env: ServerEnv
+  /** locked read-only: no client can switch it off */
+  readOnly: boolean
+  listen: { host: string; port: number }
+  /** allow plain HTTP on a private LAN or tailnet address (never on a public one) */
+  allowPrivateHttp: boolean
+  tls?: {
+    cert: string
+    key: string
+    /** put the certificate fingerprint in pairing links even if it is CA-signed */
+    pin?: boolean
+  }
+  /** reverse-proxy mode: trust X-Forwarded-For / -Proto only from these peers */
+  proxy: { trustForwarded: boolean; trustedProxies: string[] }
+  /** URL clients use to reach the server (pairing links). Derived from `listen` when empty. */
+  publicUrl?: string
+  dataDir: string
+  flushIntervalMs: number
+  limits: {
+    /** auth and pairing attempts per minute per client IP */
+    authPerMinute: number
+    /** order submits, changes and cancels per minute per device */
+    orderActionsPerMinute: number
+  }
+  /** pairing code lifetime */
+  pairingTtlMinutes: number
+}
+
+export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
+  enabled: false,
+  port: 0,
+  permissions: {
+    'market:read': true,
+    'account:read': true,
+    'orders:read': true,
+    'orders:preview': true,
+    'orders:place': false,
+    'orders:modify': false
+  },
+  requireApproval: true,
+  maxNotional: 1000,
+  allowedInstrumentTypes: ['Equity'],
+  maxActionsPerMinute: 10
+}
+
+export const DEFAULT_PORT = 7420
+
+export function defaultConfig(configDir: string, patch: Partial<ServerConfig> = {}): ServerConfig {
+  return {
+    version: 1,
+    serverId: crypto.randomUUID(),
+    name: 'Tasty Desk',
+    env: 'simulator',
+    readOnly: false,
+    listen: { host: '127.0.0.1', port: DEFAULT_PORT },
+    allowPrivateHttp: false,
+    proxy: { trustForwarded: false, trustedProxies: ['127.0.0.1', '::1'] },
+    dataDir: defaultDataDir(configDir),
+    flushIntervalMs: 33,
+    limits: { authPerMinute: 20, orderActionsPerMinute: 30 },
+    pairingTtlMinutes: 10,
+    ...patch
+  }
+}
+
+export function toCoreEnv(e: ServerEnv): Env {
+  return e === 'simulator' ? 'mock' : e
+}
+
+export const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }
+
+/** Validate a parsed config. Returns readable problems (empty when fine). */
+export function validateConfig(c: ServerConfig): string[] {
+  const errs: string[] = []
+  if (c.version !== 1) errs.push(`unsupported config version ${c.version}`)
+  if (!c.serverId) errs.push('serverId is missing')
+  if (!['production', 'sandbox', 'simulator'].includes(c.env)) errs.push(`env must be production, sandbox or simulator (got ${c.env})`)
+  if (!c.listen?.host) errs.push('listen.host is missing')
+  if (!Number.isInteger(c.listen?.port) || c.listen.port < 0 || c.listen.port > 65535) errs.push('listen.port must be 0-65535')
+  if (c.tls && (!c.tls.cert || !c.tls.key)) errs.push('tls needs both cert and key')
+  if (!c.dataDir) errs.push('dataDir is missing')
+  if (c.publicUrl && !/^https?:\/\//.test(c.publicUrl)) errs.push('publicUrl must start with http:// or https://')
+  if (!(c.limits?.authPerMinute > 0)) errs.push('limits.authPerMinute must be positive')
+  if (!(c.limits?.orderActionsPerMinute > 0)) errs.push('limits.orderActionsPerMinute must be positive')
+  return errs
+}
+
+export function configPath(configDir: string) {
+  return join(configDir, CONFIG_FILE)
+}
+
+export function loadConfig(configDir: string): ServerConfig {
+  const p = configPath(configDir)
+  if (!existsSync(p)) throw new Error(`No config at ${p}. Run: tdsrv init${configDir ? ` --config ${JSON.stringify(configDir)}` : ''}`)
+  let raw: Partial<ServerConfig>
+  try {
+    raw = JSON.parse(readFileSync(p, 'utf8'))
+  } catch (e) {
+    throw new Error(`${p} is not valid JSON: ${(e as Error).message}`)
+  }
+  const base = defaultConfig(configDir)
+  const c: ServerConfig = {
+    ...base,
+    ...raw,
+    listen: { ...base.listen, ...(raw.listen ?? {}) },
+    proxy: { ...base.proxy, ...(raw.proxy ?? {}) },
+    limits: { ...base.limits, ...(raw.limits ?? {}) },
+    serverId: raw.serverId ?? ''
+  }
+  c.dataDir = resolve(configDir, c.dataDir)
+  if (c.tls) c.tls = { ...c.tls, cert: resolve(configDir, c.tls.cert), key: resolve(configDir, c.tls.key) }
+  const errs = validateConfig(c)
+  if (errs.length) throw new Error(`Config ${p} has problems:\n  - ${errs.join('\n  - ')}`)
+  return c
+}
+
+export function ensureDir(dir: string) {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
+}
+
+/** Atomic write with owner-only permissions. */
+export function writeSecretFile(path: string, data: string | Uint8Array) {
+  const tmp = `${path}.tmp-${process.pid}`
+  writeFileSync(tmp, data, { mode: 0o600 })
+  chmodSync(tmp, 0o600)
+  renameSync(tmp, path)
+}
+
+export function saveConfig(configDir: string, c: ServerConfig) {
+  ensureDir(configDir)
+  writeSecretFile(configPath(configDir), `${JSON.stringify(c, null, 2)}\n`)
+}

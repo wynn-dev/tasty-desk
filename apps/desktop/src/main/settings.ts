@@ -1,0 +1,162 @@
+import { app, safeStorage } from 'electron'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Settings } from '@shared/types'
+
+export interface WindowRecord {
+  id: string
+  bounds: { x: number; y: number; width: number; height: number }
+  maximized?: boolean
+  fullscreen?: boolean
+  layout?: unknown
+}
+
+export interface LayoutProfile {
+  updatedAt: number
+  windows: WindowRecord[]
+}
+
+/** The server this desktop is paired with. The device key is not here: it is encrypted in device-key.bin. */
+export interface ServerRecord {
+  url: string
+  deviceId: string
+  /** SHA-256 of a pinned self-signed certificate (hex) */
+  fingerprint?: string
+  name?: string
+}
+
+interface StateFile {
+  settings: Settings
+  /** keyed by display-configuration fingerprint */
+  layouts: Record<string, LayoutProfile>
+  server?: ServerRecord
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  env: 'mock',
+  readOnly: false,
+  confirmOrders: true,
+  flushIntervalMs: 33,
+  watchlists: [
+    {
+      name: 'Main',
+      items: ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL'].map((s) => ({
+        symbol: s,
+        instrumentType: 'Equity' as const,
+        streamerSymbol: s
+      }))
+    }
+  ]
+}
+
+export function dataDir() {
+  return dir()
+}
+
+function dir() {
+  const d = process.env.TASTY_DESK_HOME || app.getPath('userData')
+  if (!existsSync(d)) mkdirSync(d, { recursive: true })
+  return d
+}
+
+function atomicWrite(path: string, data: string | Buffer) {
+  const tmp = `${path}.tmp`
+  writeFileSync(tmp, data, { mode: 0o600 })
+  renameSync(tmp, path)
+}
+
+class Store {
+  private state: StateFile
+  private saveTimer: NodeJS.Timeout | null = null
+
+  constructor() {
+    const path = join(dir(), 'state.json')
+    let parsed: Partial<StateFile> = {}
+    try {
+      if (existsSync(path)) parsed = JSON.parse(readFileSync(path, 'utf8'))
+    } catch (e) {
+      console.error('state.json unreadable, starting fresh', e)
+    }
+    this.state = {
+      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+      layouts: parsed.layouts ?? {},
+      server: parsed.server
+    }
+  }
+
+  get settings(): Settings {
+    return this.state.settings
+  }
+
+  /** Local preferences. `env` and `readOnly` mirror the server and are set by main only. */
+  updateSettings(patch: Partial<Settings>) {
+    this.state.settings = { ...this.state.settings, ...patch }
+    this.scheduleSave()
+    return this.state.settings
+  }
+
+  get server(): ServerRecord | undefined {
+    return this.state.server
+  }
+
+  setServer(rec: ServerRecord | undefined) {
+    this.state.server = rec
+    this.flushSoon()
+  }
+
+  private flushSoon() {
+    this.scheduleSave()
+  }
+
+  get layouts() {
+    return this.state.layouts
+  }
+
+  setLayoutProfile(key: string, profile: LayoutProfile) {
+    this.state.layouts[key] = profile
+    this.scheduleSave()
+  }
+
+  scheduleSave() {
+    if (this.saveTimer) return
+    this.saveTimer = setTimeout(() => this.flush(), 500)
+  }
+
+  flush() {
+    if (this.saveTimer) clearTimeout(this.saveTimer)
+    this.saveTimer = null
+    atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
+  }
+
+  // ------------------------------------------------------- device key
+  // The P-256 private key that identifies this desktop to its server, as
+  // PKCS#8 encrypted with the OS keychain (safeStorage). It never leaves main.
+
+  private keyPath() {
+    return join(dir(), 'device-key.bin')
+  }
+
+  loadDeviceKey(): { privateKeyPkcs8: Uint8Array; publicKey: string } | null {
+    const p = this.keyPath()
+    if (!existsSync(p)) return null
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return null
+      const j = JSON.parse(safeStorage.decryptString(readFileSync(p))) as { pkcs8: string; publicKey: string }
+      return { privateKeyPkcs8: new Uint8Array(Buffer.from(j.pkcs8, 'base64')), publicKey: j.publicKey }
+    } catch (e) {
+      console.error('could not decrypt the device key', e)
+      return null
+    }
+  }
+
+  saveDeviceKey(k: { privateKeyPkcs8: Uint8Array; publicKey: string }) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store the device key')
+    atomicWrite(this.keyPath(), safeStorage.encryptString(JSON.stringify({ pkcs8: Buffer.from(k.privateKeyPkcs8).toString('base64'), publicKey: k.publicKey })))
+  }
+
+  clearDeviceKey() {
+    rmSync(this.keyPath(), { force: true })
+  }
+}
+
+export const store = new Store()

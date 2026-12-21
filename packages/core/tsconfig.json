@@ -1,0 +1,19 @@
+{
+  // Core must run on Node, Bun, Electron and in a JS runtime on iOS: only
+  // standard web APIs (fetch, WebSocket, crypto.randomUUID, timers). No Node
+  // types here on purpose, so a stray `node:` import fails the typecheck.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "types": []
+  },
+  "include": ["src/**/*"]
+}

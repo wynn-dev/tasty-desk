@@ -1,7 +1,8 @@
-import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
+// Node-side unit tests. The server's tests use Bun (`bun test`, see apps/server).
 export default defineConfig({
-  resolve: { alias: { '@shared': resolve(import.meta.dirname, 'src/shared') } },
-  test: { include: ['tests/**/*.test.ts'], environment: 'node' }
+  test: {
+    projects: ['packages/core', 'packages/protocol', 'packages/charts', 'apps/desktop']
+  }
 })

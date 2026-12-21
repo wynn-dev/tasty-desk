@@ -137,7 +137,14 @@ export function Chain({ wide, onTrade, testID = 'chain' }: { wide?: boolean; onT
       <UI.Sheet.Root open={risk} onOpenChange={setRisk} snapPoints={[0.62, 0.95]}>
         <UI.Sheet.Viewport>
           <UI.Sheet.Popup>
-            <div className="td sheetBody" style={{ height: 460 }}>
+            <div className="td sheetBody" style={{ height: 500 }}>
+              <div className="row" style={{ justifyContent: 'flex-end', padding: '4px 8px 0' }}>
+                <UI.Sheet.Close>
+                  <span className="iconBtn" data-testid="risk-close">
+                    DONE
+                  </span>
+                </UI.Sheet.Close>
+              </div>
               <RiskGraph draft={draft} spot={spot} multiplier={exp.multiplier ?? chain.sharesPerContract} />
             </div>
           </UI.Sheet.Popup>

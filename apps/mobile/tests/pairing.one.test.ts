@@ -7,7 +7,7 @@ test(
   'pairing: link → device key → trade key → live watchlist',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', biometry: 'pass', lock: '0', pose: 'closed' })
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', pose: 'closed' })
     await until(app, shows(app, 'Pair with your server'), 'pairing screen')
 
     // a wrong code is refused and nothing is stored
@@ -22,8 +22,8 @@ test(
     await until(app, exists(app, 'tab-watch'), 'the app')
     await until(app, async () => (await app.getByText('LIVE').count()) > 0, 'live connection')
 
-    const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { name: string; tradeKey: boolean; permissions: string[] }[]
-    const me = devices.find((d) => d.name === 'Test iPhone')
+    const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { name: string; tradeKey: boolean; permissions: string[]; createdAt: string }[]
+    const me = devices.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     expect(!!me).toBe(true)
     expect(me!.tradeKey).toBe(true)
     expect(me!.permissions).toEqual(['read', 'preview', 'trade', 'modify'])

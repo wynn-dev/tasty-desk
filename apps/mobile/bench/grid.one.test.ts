@@ -1,8 +1,10 @@
 import { expect, open, test } from 'one/test'
 
-// Dense-table renderers under streaming (docs/PERFORMANCE.md). Run with --fps on
-// the iOS Simulator to also record CPU: one test --target ios --fps -g bench
-for (const mode of ['text', 'canvas'] as const) {
+// Dense-table renderers under streaming (docs/PERFORMANCE.md). Opt-in, because
+// the streaming screen never settles and would block the cases after it:
+//   TD_BENCH=1 one test bench/grid.one.test.ts --target ios ...  (not in tests/, so the default run skips it)
+// scripts/bench-grid.sh measures the same screen with CPU sampling.
+for (const mode of process.env.TD_BENCH ? (['text', 'canvas'] as const) : []) {
   test(
     `bench: ${mode} grid, 3 dense watchlists, ~900 updates/s`,
     async () => {

@@ -38,6 +38,8 @@ import { useCandles, useQuoteSubs } from '../lib/subs'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
 import { useDark } from './theme'
+import { TEST_HOOKS } from '../lib/hooks'
+import { noCanvas } from '../lib/testing'
 
 const INTERVALS = [
   { id: '1m', period: '1m', days: 2 },
@@ -89,6 +91,7 @@ interface Prefs {
 
 export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
+  const still = useStore(noCanvas)
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
   const dark = useDark()
   const prefsKey = `td.chart.${symbol.symbol}`
@@ -310,7 +313,7 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
       </UI.Scroll>
       <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
-          {size.w > 0 && size.h > 0 ? (
+          {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
             <UI.Canvas width={size.w} height={size.h} signals={[surface.signal]} draw={(ctx) => surface.draw(ctx as never, size.w, size.h)} />
           ) : null}
         </div>

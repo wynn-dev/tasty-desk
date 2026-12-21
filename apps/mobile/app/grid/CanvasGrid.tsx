@@ -10,6 +10,9 @@ import * as UI from 'one/ui'
 import { useValue, type Value } from 'one/values'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { color, textCache, type GridPalette } from './textCache'
+import { TEST_HOOKS } from '../../lib/hooks'
+import { noCanvas } from '../../lib/testing'
+import { useStore } from '../../lib/store'
 
 export type SkContext = Parameters<ComponentProps<typeof UI.Canvas>['draw']>[0]
 type ScrollHandle = { scrollTo(o: { x: number; y: number; animated?: boolean }): void }
@@ -60,6 +63,7 @@ export function CanvasGrid(p: CanvasGridProps) {
   const propsRef = useRef(p)
   propsRef.current = p
   const redraw = useValue(0)
+  const still = useStore(noCanvas)
 
   useEffect(() => {
     const el = host.current
@@ -190,7 +194,7 @@ export function CanvasGrid(p: CanvasGridProps) {
 
   return (
     <div ref={host} data-testid={p.testID} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-      {size.w > 0 && size.h > 0 ? (
+      {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
         <div style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h }}>
           <UI.Canvas width={size.w} height={size.h} signals={signals} draw={draw} />
         </div>

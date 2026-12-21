@@ -5,6 +5,7 @@ type App = Awaited<ReturnType<typeof open>>
 
 /** Poll `fn` while the app runs (advances the clock between checks). */
 export async function until(app: App, fn: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
+  if (process.env.TD_TEST_LOG) console.log(`… ${what}`)
   const t0 = Date.now()
   for (;;) {
     if (await fn().catch(() => false)) return
@@ -36,4 +37,21 @@ export async function fixture(params: Record<string, string>): Promise<App> {
 
 export async function layoutMode(app: App): Promise<string> {
   return (await app.getByTestId('layout-mode').text()).trim()
+}
+
+/** Apply more fixtures inside the running app (the iOS runner allows one open() per test). */
+export async function refixture(app: App, params: Record<string, string>): Promise<void> {
+  const q = new URLSearchParams(params).toString()
+  await app.getByTestId('fixture-cmd').fill(q)
+  await app.getByTestId('fixture-apply').tap()
+  await until(
+    app,
+    async () => {
+      const t = await app.getByTestId('fixture-result').text()
+      if (t.startsWith('error')) throw new Error(t)
+      return t === `done ${q}`
+    },
+    `refixture ${q}`
+  )
+  await app.clock.advance(500)
 }

@@ -20,6 +20,8 @@ import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
 import type { GridPalette } from './grid/textCache'
 import { usePalette, useGridMode } from './theme'
 import { SymbolSearch } from './SymbolSearch'
+import { TEST_HOOKS } from '../lib/hooks'
+import { noCanvas } from '../lib/testing'
 
 const FLASH_MS = 350
 
@@ -216,11 +218,13 @@ function PctOrChg({ q }: { q: ReturnType<typeof getQuote> }) {
 
 function Spark({ sym, last, prevClose }: { sym: string; last?: number; prevClose?: number }) {
   const pal = usePalette()
+  const still = useStore(noCanvas)
   const bump = useValue(0)
   useEffect(() => {
     bump.set(bump.get() + 1)
   }, [last, bump])
   const signals = useMemo(() => [sparkTick, bump], [bump])
+  if (TEST_HOOKS && still) return <div style={{ width: 64, height: 24 }} />
   return (
     <div style={{ width: 64, height: 24 }}>
       <UI.Canvas width={64} height={24} signals={signals} draw={(c) => drawSpark(c, sym, 2, 2, 60, 20, prevClose, pal)} />

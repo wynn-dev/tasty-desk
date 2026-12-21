@@ -12,7 +12,6 @@ export default {
     version: '0.1.0',
     icon: { source: './assets/icon.png', backgroundColor: '#0e0e0e' },
   },
-  router: { restore: true },
   nativeCompiler: {
     define: { __TD_TEST_HOOKS__: testHooks ? 'true' : 'false' },
   },

@@ -37,6 +37,8 @@ async function start(): Promise<TestServer> {
   }
   run(['init', '--env', 'simulator', '--port', String(port), '--name', 'Test desk', '--yes'])
   child = spawn('bun', [CLI, 'start', '--simulator', '--config', config], { stdio: 'ignore' })
+  // don't keep the test runner alive; stop the server when it exits
+  child.unref()
   process.on('exit', () => {
     child?.kill()
     rmSync(root, { recursive: true, force: true })

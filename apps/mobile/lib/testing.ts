@@ -2,6 +2,13 @@
 import type { LayoutInput } from './layout'
 import { createStore } from './store'
 
+/**
+ * Tests on iOS wait for the app to settle after each touch; a canvas that
+ * redraws on every quote never settles. `canvas=0` replaces the streaming
+ * canvases (chart, canvas grid, sparklines) with placeholders.
+ */
+export const noCanvas = createStore(false)
+
 /** Force a window shape (size class, hinge, segments) for layout tests. */
 export const layoutOverride = createStore<LayoutInput | null>(null)
 

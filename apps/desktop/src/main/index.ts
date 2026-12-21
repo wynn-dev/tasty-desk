@@ -1,6 +1,8 @@
+import { enableCompileCache } from 'node:module'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
 import { EVT, IPC, SEND } from '@shared/ipc'
 import type {
   AccountSnapshot,
@@ -14,32 +16,101 @@ import type {
   PanelKind,
   PanelSeed,
   PerfStats,
+  Quote,
   Settings,
   StagedOrder
 } from '@shared/types'
-import { RpcError, type MethodName, type Params, type Result } from '@tasty-desk/protocol'
+import { ORDER_ACTIONS, RpcError, type MethodName, type Params, type Result } from '@tasty-desk/protocol'
 import { benchEnabled, runBench } from './bench'
+import { StartupCache } from './cache'
+import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator } from './lock'
 import { DesktopMarket } from './market'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
+import { UserStateSync } from './userState'
 import { WindowManager } from './windows'
+
+// Cache compiled code for modules loaded after this point (ws, dynamic imports).
+try {
+  enableCompileCache?.()
+} catch {
+  /* not fatal */
+}
+
+const startup: StartupTimes = { launchedAt: process.getCreationTime?.() ?? Date.now(), marks: {} }
 
 // Snappier UI on macOS: keep the GPU compositor busy-free and avoid
 // renderer throttling for windows on secondary monitors.
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
+// e2e windows often sit behind other windows; keep them painting so tests see real frames.
+if (testHooksEnabled()) app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.setName('Tasty Desk')
 app.setAboutPanelOptions({
   applicationName: 'Tasty Desk',
-  credits: 'Market data and brokerage by tastytrade. Charts by TradingView Lightweight Charts™ (https://www.tradingview.com).'
+  credits: 'Market data and brokerage by tastytrade.'
 })
 
 let windows: WindowManager
 let link: ServerLink
-const market = new DesktopMarket(store.settings.flushIntervalMs)
-const linkState: LinkState = {}
-const rendererPerf = new Map<number, { fps: number; longTasks: number; patchApplyMs: number }>()
 const EMPTY_ACCOUNT: AccountSnapshot = { accounts: [], positions: [], orders: [] }
-let account: AccountSnapshot = EMPTY_ACCOUNT
+let linkState: LinkState = {}
+const rendererPerf = new Map<number, { fps: number; longTasks: number; patchApplyMs: number }>()
+
+// ------------------------------------------------------------------ startup cache
+
+const cache = new StartupCache(() => ({
+  serverUrl: store.server?.url,
+  env: link?.ready ? link.connectionStatus().env : cache.data.env,
+  account: account.accounts.length || account.positions.length ? account : cache.data.account,
+  ...market.cacheSnapshot(),
+  userState: userState.all(),
+  pendingUserState: userState.pendingKeys(),
+  link: linkState
+}))
+const cached = cache.forServer(store.server?.url)
+linkState = { ...(cached.link ?? {}) }
+let account: AccountSnapshot = cached.account ?? EMPTY_ACCOUNT
+let resumeAt = 0
+const market = new DesktopMarket(store.settings.flushIntervalMs, {
+  cachedCandles: (key) => cache.forServer(store.server?.url).candles.find((c) => c.key === key)?.bars,
+  onDirty: () => cache.touch(),
+  onQuotes: () => {
+    if (resumeAt) {
+      startup.marks['resume-live'] = Date.now()
+      console.log(`[startup] wake → live quotes ${Date.now() - resumeAt} ms`)
+      resumeAt = 0
+    }
+  }
+})
+const userState = new UserStateSync(
+  { entries: cached.userState, pending: cached.pendingUserState },
+  (e, except) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents.id !== except) w.webContents.send(EVT.userState, e)
+  },
+  () => cache.touch()
+)
+
+// ------------------------------------------------------------------ freshness
+
+let freshness: Freshness = { live: false, asOf: cached.savedAt || undefined }
+let accountLive = false
+let lastLiveAt = 0
+
+function updateFreshness() {
+  const live = !!link?.ready && accountLive
+  if (live) lastLiveAt = Date.now()
+  if (live === freshness.live) return
+  freshness = live ? { live: true } : { live: false, asOf: lastLiveAt || cached.savedAt || undefined }
+  broadcast(EVT.freshness, freshness)
+}
+
+// ------------------------------------------------------------------ app lock
+
+const lock = new AppLock(
+  { ...DEFAULT_LOCK, ...(store.lock ?? {}) },
+  (s: LockSettings) => store.setLock(s),
+  (s) => broadcast(EVT.lock, s)
+)
 
 function broadcast(channel: string, payload: unknown) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload)
@@ -54,6 +125,8 @@ function settingsView(): Settings {
 let lastStatusJson = ''
 function pushStatus() {
   const st = link.connectionStatus()
+  if (!link.ready) accountLive = false
+  updateFreshness()
   const json = JSON.stringify(st)
   if (json === lastStatusJson) return
   lastStatusJson = json
@@ -61,10 +134,15 @@ function pushStatus() {
   broadcast(EVT.settings, settingsView())
 }
 
-/** Call the server. Errors keep their message so the renderer can show it. */
+/**
+ * Call the server. Errors keep their message so the renderer can show it.
+ * Order actions (send, change, cancel) pass the app lock first: Touch ID,
+ * every time or once per unlock. Enforced here in main, for every caller.
+ */
 async function call<M extends MethodName>(method: M, ...args: Params<M> extends void ? [] : [Params<M>]): Promise<Result<M>> {
   const c = link.client
   if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
+  if (ORDER_ACTIONS.includes(method)) await lock.authorizeOrder(orderPrompt(method, args[0], account.orders))
   try {
     return await c.call(method, ...args)
   } catch (e) {
@@ -83,13 +161,19 @@ async function okOrError(fn: () => Promise<{ ok: boolean; error?: string }>) {
 
 function setupLink() {
   link = new ServerLink(() => pushStatus())
+  link.cachedEnv = cached.env
   link.onClient((c) => {
     market.attach(c)
+    userState.attach(c)
     c.on('ready', () => {
+      accountLive = false
       void c.call('account.snapshot').then(
         (a) => {
           account = a
+          accountLive = true
           broadcast(EVT.account, a)
+          updateFreshness()
+          cache.touch()
         },
         () => {}
       )
@@ -101,7 +185,10 @@ function setupLink() {
     })
     c.on('account', (a) => {
       account = a
+      accountLive = true
       broadcast(EVT.account, a)
+      updateFreshness()
+      cache.touch()
     })
     c.on('agentStatus', (a) => broadcast(EVT.agentStatus, a))
     c.on('approval', (a) => {
@@ -142,8 +229,25 @@ function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEv
   ipcMain.handle(channel, async (e, ...args) => fn(e, ...(args as A)))
 }
 
+function bootState(): BootState {
+  const quotes = new Map<string, Quote>(Object.entries(cache.forServer(store.server?.url).quotes))
+  for (const [s, q] of Object.entries(market.cacheSnapshot().quotes)) quotes.set(s, q)
+  return {
+    status: link.connectionStatus(),
+    settings: settingsView(),
+    account,
+    link: linkState,
+    agent: link.ready ? null : offlineAgentStatus(),
+    quotes: [...quotes],
+    userState: userState.all(),
+    freshness,
+    lock: lock.state(),
+    testHooks: testHooksEnabled()
+  }
+}
+
 function registerIpc() {
-  handle(IPC.init, (e) => windows.initFor(e.sender.id))
+  handle(IPC.init, (e): DesktopInit => ({ ...windows.initFor(e.sender.id), boot: bootState() }))
   ipcMain.on(IPC.saveLayout, (e, layout: unknown) => {
     windows.saveLayout(e.sender.id, layout)
     const panels = (layout as { panels?: Record<string, unknown> } | null)?.panels
@@ -175,8 +279,10 @@ function registerIpc() {
   handle(IPC.serverPair, (_e, input: PairInput) => link.pair(input ?? {}))
   handle(IPC.serverForget, () => {
     market.detach()
+    userState.detach()
     link.forget()
     account = EMPTY_ACCOUNT
+    accountLive = false
     broadcast(EVT.account, account)
     return link.status()
   })
@@ -211,6 +317,8 @@ function registerIpc() {
     clipboard.writeText(kind === 'token' ? token : `claude mcp add --transport http tasty-desk ${url} --header "Authorization: Bearer ${token}"`)
   })
   handle(IPC.agentRespond, async (_e, id: string, approved: boolean) => {
+    // Approving an agent's order is placing it.
+    if (approved === true) await lock.authorizeOrder("approve the agent's order action")
     await call('approvals.respond', { id: String(id), approved: approved === true })
   })
 
@@ -219,6 +327,7 @@ function registerIpc() {
     if (color === 'none') return
     linkState[color] = inst
     broadcast(EVT.link, linkState)
+    cache.touch()
   })
   ipcMain.on(SEND.stage, (e, order: StagedOrder) => {
     // Staged orders go to the sender's window first (ticket in same window),
@@ -232,6 +341,23 @@ function registerIpc() {
   ipcMain.on(SEND.candleUnsub, (e, sym: string, period: string, rth: boolean) => market.unsubscribeCandles(e.sender, sym, period, rth))
   ipcMain.on(SEND.tsSub, (e, sym: string) => market.subscribeTimeSales(e.sender, sym))
   ipcMain.on(SEND.tsUnsub, (e, sym: string) => market.unsubscribeTimeSales(e.sender, sym))
+
+  ipcMain.on(SEND.userStateSet, (e, key: unknown, value: unknown) => {
+    if (typeof key !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(key)) return
+    userState.set(key, value === undefined ? null : value, e.sender.id)
+  })
+
+  handle(IPC.unlock, () => lock.unlock())
+  handle(IPC.lockUpdate, (_e, patch: Partial<LockSettings>) => lock.update(patch ?? {}))
+  ipcMain.on(SEND.lockNow, () => lock.lockNow('manual'))
+
+  ipcMain.on(SEND.mark, (_e, name: StartupMark, at: number) => {
+    if (startup.marks[name] || typeof at !== 'number') return
+    startup.marks[name] = at
+    console.log(`[startup] ${name} ${Math.round(at - startup.launchedAt)} ms after launch`)
+    // Touch ID right away at launch, once something is on screen behind it.
+    if (name === 'first-content' && lock.isLocked) void lock.unlock()
+  })
 
   ipcMain.on(SEND.rendererPerf, (e, s: { fps: number; longTasks: number; patchApplyMs: number }) => rendererPerf.set(e.sender.id, s))
   handle(IPC.perf, (): PerfStats => {
@@ -268,6 +394,35 @@ async function autoPair() {
   }
 }
 
+/**
+ * e2e hooks (TASTY_DESK_TEST_HOOKS=1, unpackaged builds only): a scripted
+ * Touch ID, a way to lock and to simulate waking from sleep, startup marks.
+ */
+function installTestHooks() {
+  if (!testHooksEnabled()) return
+  const t = {
+    auth: (process.env.TASTY_DESK_TEST_AUTH || 'allow') as 'allow' | 'deny' | 'wait',
+    prompts: [] as string[],
+    settle: null as null | ((ok: boolean) => void),
+    startup: () => startup,
+    lockNow: () => lock.lockNow('manual'),
+    resume: () => powerMonitor.emit('resume')
+  }
+  const auth: Authenticator = (reason) => {
+    t.prompts.push(reason)
+    if (t.auth === 'allow') return Promise.resolve({ ok: true })
+    if (t.auth === 'deny') return Promise.resolve({ ok: false, error: 'Cancelled' })
+    return new Promise((res) => {
+      t.settle = (ok) => {
+        t.settle = null
+        res(ok ? { ok: true } : { ok: false, error: 'Cancelled' })
+      }
+    })
+  }
+  lock.setAuthenticator(auth)
+  ;(globalThis as Record<string, unknown>).__tastyTest = t
+}
+
 const PANEL_MENU: [PanelKind, string, string][] = [
   ['watchlist', 'Watchlist', 'CmdOrCtrl+1'],
   ['chart', 'Chart', 'CmdOrCtrl+2'],
@@ -286,6 +441,8 @@ function buildMenu() {
       label: 'File',
       submenu: [
         { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => windows.create(undefined, [{ component: 'watchlist' }]) },
+        { type: 'separator' },
+        { label: 'Lock Tasty Desk', accelerator: 'CmdOrCtrl+Shift+L', click: () => lock.lockNow('manual') },
         { type: 'separator' },
         { role: 'close' }
       ]
@@ -317,17 +474,25 @@ app.whenReady().then(async () => {
   windows = new WindowManager()
   setupLink()
   registerIpc()
-  buildMenu()
-  if (!(await autoPair())) await link.start()
+  installTestHooks()
   if (benchEnabled()) {
+    buildMenu()
+    if (!(await autoPair())) await link.start()
     process.env.TASTY_PERF = '1'
     void runBench(windows, () => market)
     return
   }
+  lock.start()
+  // Windows first: they paint the cached desk while the device key is read
+  // from the keychain and the socket connects.
   windows.restore()
+  buildMenu()
+  if (!(await autoPair())) await link.start()
 
   powerMonitor.on('resume', () => {
     // Sockets are usually dead after sleep; reconnect promptly.
+    resumeAt = Date.now()
+    startup.marks.resume = resumeAt
     void link.reconnect()
   })
 
@@ -340,6 +505,7 @@ app.on('before-quit', () => {
   link?.client?.close()
   windows?.setQuitting()
   store.flush()
+  void cache.write(true)
 })
 
 app.on('window-all-closed', () => {

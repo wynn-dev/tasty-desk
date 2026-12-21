@@ -1,6 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { LockSettings } from '@shared/desktop'
 import type { Settings } from '@shared/types'
 
 export interface WindowRecord {
@@ -30,6 +31,8 @@ interface StateFile {
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
   server?: ServerRecord
+  /** app lock (Touch ID) preferences for this Mac */
+  lock?: LockSettings
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -80,7 +83,8 @@ class Store {
     this.state = {
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
       layouts: parsed.layouts ?? {},
-      server: parsed.server
+      server: parsed.server,
+      lock: parsed.lock
     }
   }
 
@@ -102,6 +106,15 @@ class Store {
   setServer(rec: ServerRecord | undefined) {
     this.state.server = rec
     this.flushSoon()
+  }
+
+  get lock(): LockSettings | undefined {
+    return this.state.lock
+  }
+
+  setLock(lock: LockSettings) {
+    this.state.lock = lock
+    this.scheduleSave()
   }
 
   private flushSoon() {
@@ -136,12 +149,14 @@ class Store {
     return join(dir(), 'device-key.bin')
   }
 
-  loadDeviceKey(): { privateKeyPkcs8: Uint8Array; publicKey: string } | null {
+  // The async keychain calls keep the main thread free while macOS answers.
+  async loadDeviceKey(): Promise<{ privateKeyPkcs8: Uint8Array; publicKey: string } | null> {
     const p = this.keyPath()
     if (!existsSync(p)) return null
     try {
-      if (!safeStorage.isEncryptionAvailable()) return null
-      const j = JSON.parse(safeStorage.decryptString(readFileSync(p))) as { pkcs8: string; publicKey: string }
+      if (!(await safeStorage.isAsyncEncryptionAvailable())) return null
+      const { result } = await safeStorage.decryptStringAsync(readFileSync(p))
+      const j = JSON.parse(result) as { pkcs8: string; publicKey: string }
       return { privateKeyPkcs8: new Uint8Array(Buffer.from(j.pkcs8, 'base64')), publicKey: j.publicKey }
     } catch (e) {
       console.error('could not decrypt the device key', e)
@@ -149,9 +164,9 @@ class Store {
     }
   }
 
-  saveDeviceKey(k: { privateKeyPkcs8: Uint8Array; publicKey: string }) {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store the device key')
-    atomicWrite(this.keyPath(), safeStorage.encryptString(JSON.stringify({ pkcs8: Buffer.from(k.privateKeyPkcs8).toString('base64'), publicKey: k.publicKey })))
+  async saveDeviceKey(k: { privateKeyPkcs8: Uint8Array; publicKey: string }) {
+    if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error('OS encryption is unavailable; refusing to store the device key')
+    atomicWrite(this.keyPath(), await safeStorage.encryptStringAsync(JSON.stringify({ pkcs8: Buffer.from(k.privateKeyPkcs8).toString('base64'), publicKey: k.publicKey })))
   }
 
   clearDeviceKey() {

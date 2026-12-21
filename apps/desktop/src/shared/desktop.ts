@@ -1,0 +1,65 @@
+// Types only the desktop app uses (main <-> renderer). Shared brokerage and
+// protocol types live in @tasty-desk/core and @tasty-desk/protocol.
+import type { UserStateEntry } from '@tasty-desk/protocol'
+import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
+
+export type { UserStateEntry }
+
+/** When orders need Touch ID: every send/change/cancel, or once per unlock. */
+export type OrderAuthMode = 'every' | 'unlock'
+
+export interface LockSettings {
+  /** lock on launch, on sleep / screen lock, and after `idleMinutes` without input */
+  enabled: boolean
+  idleMinutes: number
+  orderAuth: OrderAuthMode
+}
+
+export interface LockState {
+  locked: boolean
+  settings: LockSettings
+  /** this Mac can show a Touch ID prompt (otherwise macOS asks for the account password) */
+  touchId: boolean
+  /** a prompt is on screen */
+  authenticating: boolean
+  /** why it locked: launch, idle, sleep, screen, manual */
+  reason?: string
+  /** last failed attempt */
+  error?: string
+}
+
+/** Is what the windows show live, or from the cache written by the last session? */
+export interface Freshness {
+  live: boolean
+  /** ms epoch of the data shown when not live */
+  asOf?: number
+}
+
+/** Everything a window needs for its first frame, in one IPC round trip. */
+export interface BootState {
+  status: ConnectionStatus
+  settings: Settings
+  account: AccountSnapshot
+  link: LinkState
+  agent: AgentStatus | null
+  /** last known quotes (cache or live), so rows have numbers before the socket is up */
+  quotes: [string, Quote][]
+  userState: UserStateEntry[]
+  freshness: Freshness
+  lock: LockState
+  /** e2e only: expose test handles in the renderer */
+  testHooks: boolean
+}
+
+export interface DesktopInit extends WindowInit {
+  boot: BootState
+}
+
+/** Startup timing marks a renderer reports (ms epoch). */
+export type StartupMark = 'first-content' | 'first-live-quote'
+
+export interface StartupTimes {
+  /** ms epoch when the main process was created */
+  launchedAt: number
+  marks: Partial<Record<StartupMark | 'resume' | 'resume-live', number>>
+}

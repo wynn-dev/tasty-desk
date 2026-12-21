@@ -1,7 +1,8 @@
 import { useState } from 'react'
+import type { LockSettings } from '@shared/desktop'
 import type { ConnState, Env, ServerLinkStatus } from '@shared/types'
 import { tasty } from '../api'
-import { settingsBox, useSettings, useStatus } from '../store/app'
+import { lockBox, settingsBox, useLock, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 
 const ENV_NAME: Record<Env, string> = { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live (real money)' }
@@ -21,7 +22,47 @@ function State({ state }: { state: ConnState | 'unpaired' }) {
   )
 }
 
-/** Server settings: pairing, connection and device status, read-only. */
+const IDLE_CHOICES = [1, 2, 5, 10, 15, 30, 60, 0]
+
+/** App lock preferences for this Mac (kept here, not on the server). */
+function AppLockSettings() {
+  const lock = useLock()
+  if (!lock) return null
+  const s = lock.settings
+  const set = (patch: Partial<LockSettings>) => {
+    lockBox.set({ ...lock, settings: { ...s, ...patch } })
+    void tasty.updateLock(patch).then((next) => lockBox.set(next))
+  }
+  const method = lock.touchId ? 'Touch ID' : 'your Mac password'
+  return (
+    <fieldset className="lock-settings">
+      <legend>This Mac</legend>
+      <label className="check">
+        <input type="checkbox" name="lock-enabled" checked={s.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+        Lock with {method} at launch, on sleep and when idle
+      </label>
+      <div className="lock-row">
+        <span className="muted">Lock after</span>
+        <select name="lock-idle" value={s.idleMinutes} disabled={!s.enabled} onChange={(e) => set({ idleMinutes: Number(e.target.value) })}>
+          {IDLE_CHOICES.map((m) => (
+            <option key={m} value={m}>
+              {m === 0 ? 'never (sleep and screen lock only)' : `${m} min without activity`}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="lock-row">
+        <span className="muted">Orders</span>
+        <select name="lock-orders" value={s.orderAuth} onChange={(e) => set({ orderAuth: e.target.value as LockSettings['orderAuth'] })}>
+          <option value="every">{method} for every send, change and cancel</option>
+          <option value="unlock">{method} once per unlock</option>
+        </select>
+      </div>
+    </fieldset>
+  )
+}
+
+/** Server settings: pairing, connection and device status, read-only, app lock. */
 export function ServerDialog({ onClose }: { onClose: () => void }) {
   const status = useStatus()
   const settings = useSettings()
@@ -149,6 +190,7 @@ export function ServerDialog({ onClose }: { onClose: () => void }) {
           <label className="check" title={status?.readOnlyLocked ? 'Locked on the server' : undefined}>
             <input
               type="checkbox"
+              name="read-only"
               checked={!!settings?.readOnly}
               disabled={!!status?.readOnlyLocked}
               onChange={(e) => {
@@ -169,6 +211,8 @@ export function ServerDialog({ onClose }: { onClose: () => void }) {
             {status?.readOnlyLocked && <span className="muted"> (locked by the server)</span>}
           </label>
         )}
+
+        <AppLockSettings />
 
         {msg && <p className="ok-box">{msg}</p>}
         {err && <p className="error-box">{err}</p>}

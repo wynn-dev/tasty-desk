@@ -1,6 +1,6 @@
 import type { WebContents } from 'electron'
 import { EVT, applyQuoteMask, candleKey } from '@shared/ipc'
-import type { Candle, CandleUpdate, QuoteBatch, TimeSaleUpdate } from '@shared/types'
+import type { Candle, CandleUpdate, Quote, QuoteBatch, TimeSaleUpdate } from '@shared/types'
 import { QuoteFanout } from '@tasty-desk/core'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
 
@@ -41,8 +41,32 @@ export class DesktopMarket {
   private sampleAt = Date.now()
   stats = { ticksPerSec: 0, patchesPerSec: 0, dxlinkMsgsPerSec: 0 }
 
-  constructor(private flushIntervalMs = 33) {
+  constructor(
+    private flushIntervalMs = 33,
+    private hooks: {
+      /** bars from the last session for a candle key (shown until the server's arrive) */
+      cachedCandles?: (key: string) => Candle[] | undefined
+      /** something worth caching changed */
+      onDirty?: () => void
+      /** a quote batch from the server was handed to the windows */
+      onQuotes?: () => void
+    } = {}
+  ) {
     setInterval(() => this.sample(), 1000).unref?.()
+  }
+
+  /** Current quotes and bars, for the startup cache. */
+  cacheSnapshot(): { quotes: Record<string, Quote>; candles: { key: string; at: number; bars: Candle[] }[] } {
+    const quotes: Record<string, Quote> = {}
+    for (const sym of this.fan.watched()) {
+      const q = this.fan.snapshot(sym)
+      if (q.bid !== undefined || q.last !== undefined) quotes[sym] = { ...q }
+    }
+    const now = Date.now()
+    const candles = [...this.candles.entries()]
+      .filter(([, c]) => c.bars?.size)
+      .map(([key, c]) => ({ key, at: now, bars: [...c.bars!.values()].sort((a, b) => a.time - b.time).slice(-400) }))
+    return { quotes, candles }
   }
 
   setFlushInterval(ms: number) {
@@ -103,6 +127,8 @@ export class DesktopMarket {
       this.fan.touch(sym, mask)
     }
     this.scheduleFlush()
+    this.hooks.onDirty?.()
+    this.hooks.onQuotes?.()
   }
 
   private onServerCandles(u: CandleUpdate) {
@@ -111,6 +137,7 @@ export class DesktopMarket {
     if (u.snapshot) sub.bars = new Map(u.candles.map((c) => [c.time, c]))
     else if (sub.bars) for (const c of u.candles) sub.bars.set(c.time, c)
     for (const w of this.windows.values()) if (w.candles.has(u.key) && !w.wc.isDestroyed()) w.wc.send(EVT.candles, u)
+    this.hooks.onDirty?.()
   }
 
   private onServerTimeSales(u: TimeSaleUpdate) {
@@ -165,6 +192,11 @@ export class DesktopMarket {
       this.client?.subscribeCandles(symbol, period, fromTime, rth)
     } else if (sub.bars && !wc.isDestroyed()) {
       wc.send(EVT.candles, { key, snapshot: true, candles: [...sub.bars.values()].sort((a, b) => a.time - b.time) })
+    }
+    if (!sub.bars && !wc.isDestroyed()) {
+      // Paint the last session's bars now; the server's snapshot replaces them.
+      const cached = this.hooks.cachedCandles?.(key)
+      if (cached?.length) wc.send(EVT.candles, { key, snapshot: true, candles: cached, stale: true })
     }
     sub.windows++
   }

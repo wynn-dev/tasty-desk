@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { hostname } from 'node:os'
 import type { TLSSocket } from 'node:tls'
 import WebSocket from 'ws'
-import type { ConnectionStatus, DevicePermission, ServerLinkStatus } from '@shared/types'
+import type { ConnectionStatus, DevicePermission, Env, ServerLinkStatus } from '@shared/types'
 import {
   TastyDeskClient,
   generateDeviceKey,
@@ -74,6 +74,8 @@ export class ServerLink {
   private listeners = new Set<(c: TastyDeskClient) => void>()
   private lastStatus: ConnectionStatus | null = null
   private onChange: () => void
+  /** the market the cached data came from, shown until the server says (so a cached LIVE desk never reads SIMULATOR) */
+  cachedEnv: Env | undefined
 
   constructor(onChange: () => void) {
     this.onChange = onChange
@@ -86,10 +88,10 @@ export class ServerLink {
 
   private async getSigner(): Promise<DeviceSigner> {
     if (this.signer) return this.signer
-    let key = store.loadDeviceKey()
+    let key = await store.loadDeviceKey()
     if (!key) {
       key = await generateDeviceKey()
-      store.saveDeviceKey(key)
+      await store.saveDeviceKey(key)
     }
     this.signer = await softwareSigner(key.privateKeyPkcs8, key.publicKey)
     return this.signer
@@ -203,7 +205,7 @@ export class ServerLink {
     return {
       // Constant: main replays subscriptions itself, so renderers never need to.
       sessionId: 1,
-      env: s?.env ?? 'mock',
+      env: s?.env ?? this.cachedEnv ?? 'mock',
       hasCredentials: connected ? !!s?.hasCredentials : false,
       readOnly: s?.readOnly ?? false,
       readOnlyLocked: s?.readOnlyLocked,

@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react'
 import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
-import { useAccount, useAgent, useSettings, useStatus } from '../store/app'
-import { cleanError } from './common'
+import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus } from '../store/app'
+import { cleanError, Icon } from './common'
+import { fmtAsOf } from './ConnectionBanner'
 
 const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }
 
@@ -29,6 +30,8 @@ export function StatusBar({
   const agent = useAgent()
   const settings = useSettings()
   const account = useAccount()
+  const fresh = useFreshness()
+  const lock = useLock()
   const [now, setNow] = useState(Date.now())
   const [stats, setStats] = useState<PerfStats | null>(null)
 
@@ -56,6 +59,11 @@ export function StatusBar({
         {serverUp ? ENV_LABEL[status.env] : server.state === 'unpaired' ? 'NOT PAIRED' : 'OFFLINE'}
       </button>
       {settings?.readOnly && <span className="badge warn">READ-ONLY</span>}
+      {!fresh.live && fresh.asOf && server.state !== 'unpaired' && (
+        <span className="badge stale" title="The numbers on screen are from the last session; live data replaces them once the server is connected">
+          CACHED {fmtAsOf(fresh.asOf)}
+        </span>
+      )}
       <Dot
         state={server.state === 'unpaired' ? 'disconnected' : server.state}
         label="Server"
@@ -106,6 +114,11 @@ export function StatusBar({
         {agent?.running && <span className="badge on">ON</span>}
         {!agent?.running && agent?.error && <span className="badge warn">!</span>}
       </button>
+      {lock?.settings.enabled !== undefined && (
+        <button className="icon lock-btn" title="Lock Tasty Desk (⇧⌘L)" aria-label="Lock Tasty Desk" onClick={() => tasty.lockNow()}>
+          <Icon name="lock" />
+        </button>
+      )}
       <span className="clock">{fmtTimeET(now)} ET</span>
     </div>
   )

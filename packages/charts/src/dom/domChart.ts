@@ -24,69 +24,27 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
   root.className = 'tdc-chart'
   root.tabIndex = 0
   Object.assign(root.style, { position: 'relative', width: '100%', height: '100%', overflow: 'hidden', outline: 'none', touchAction: 'none', userSelect: 'none' })
-  const bgCanvas = document.createElement('canvas')
-  const mainCanvas = document.createElement('canvas')
-  const overlayCanvas = document.createElement('canvas')
-  for (const c of [bgCanvas, mainCanvas, overlayCanvas]) {
+  const canvases = [0, 1, 2].map(() => {
+    const c = document.createElement('canvas')
     Object.assign(c.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' })
     root.appendChild(c)
-  }
-  overlayCanvas.style.display = 'none'
+    return c
+  })
   container.appendChild(root)
   const family = engine.theme.fontFamily
-  const bgPainter = new CanvasPainter(bgCanvas.getContext('2d', { alpha: false }) as CanvasRenderingContext2D, 1, family)
-  bgPainter.clearOnBegin = false
-  const mainPainter = new CanvasPainter(mainCanvas.getContext('2d', { alpha: true }) as CanvasRenderingContext2D, 1, family)
-  const overlayPainter = new CanvasPainter(overlayCanvas.getContext('2d', { alpha: true }) as CanvasRenderingContext2D, 1, family)
+  const ctx = (c: HTMLCanvasElement) => c.getContext('2d', { alpha: true }) as CanvasRenderingContext2D
+  const painters = canvases.map((c) => new CanvasPainter(ctx(c), 1, family))
   let dpr = window.devicePixelRatio || 1
-  let cssW = 1
-  let cssH = 1
-  let overlayActive = false
   let raf = 0
   let destroyed = false
-
-  const setOverlayActive = (active: boolean) => {
-    overlayActive = active
-    if (active) {
-      overlayCanvas.width = Math.round(cssW * dpr)
-      overlayCanvas.height = Math.round(cssH * dpr)
-      overlayPainter.pixelRatio = dpr
-      overlayCanvas.style.display = ''
-    } else {
-      overlayCanvas.width = 0
-      overlayCanvas.height = 0
-      overlayCanvas.style.display = 'none'
-    }
-  }
 
   const paint = () => {
     raf = 0
     if (destroyed) return
-    let mask = engine.frame(performance.now() + performance.timeOrigin)
-    if (mask & LAYER_BACKGROUND) engine.paint(LAYER_BACKGROUND, bgPainter)
-    const interactive = engine.hasActiveOverlay
-    if (interactive) {
-      if (!overlayActive) {
-        setOverlayActive(true)
-        mask |= LAYER_MAIN | LAYER_OVERLAY
-      }
-      if (mask & LAYER_MAIN) {
-        mainPainter.clearOnBegin = true
-        engine.paint(LAYER_MAIN, mainPainter)
-      }
-      if (mask & LAYER_OVERLAY) engine.paint(LAYER_OVERLAY, overlayPainter)
-    } else {
-      if (overlayActive) {
-        setOverlayActive(false)
-        mask |= LAYER_MAIN | LAYER_OVERLAY
-      }
-      if (mask & (LAYER_MAIN | LAYER_OVERLAY)) {
-        mainPainter.clearOnBegin = true
-        engine.paint(LAYER_MAIN, mainPainter)
-        mainPainter.clearOnBegin = false
-        engine.paint(LAYER_OVERLAY, mainPainter)
-      }
-    }
+    const mask = engine.frame(performance.now() + performance.timeOrigin)
+    if (mask & LAYER_BACKGROUND) engine.paint(LAYER_BACKGROUND, painters[0]!)
+    if (mask & LAYER_MAIN) engine.paint(LAYER_MAIN, painters[1]!)
+    if (mask & LAYER_OVERLAY) engine.paint(LAYER_OVERLAY, painters[2]!)
     root.style.cursor = engine.cursor
     if (engine.animating) schedule()
   }
@@ -98,22 +56,14 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
   const resize = () => {
     const r = root.getBoundingClientRect()
     dpr = window.devicePixelRatio || 1
-    cssW = Math.max(1, Math.round(r.width))
-    cssH = Math.max(1, Math.round(r.height))
-    const pw = Math.round(cssW * dpr)
-    const ph = Math.round(cssH * dpr)
-    bgCanvas.width = pw
-    bgCanvas.height = ph
-    bgPainter.pixelRatio = dpr
-    mainCanvas.width = pw
-    mainCanvas.height = ph
-    mainPainter.pixelRatio = dpr
-    if (overlayActive) {
-      overlayCanvas.width = pw
-      overlayCanvas.height = ph
-      overlayPainter.pixelRatio = dpr
+    const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height))
+    for (let k = 0; k < 3; k++) {
+      const c = canvases[k]!
+      c.width = Math.round(w * dpr)
+      c.height = Math.round(h * dpr)
+      painters[k]!.pixelRatio = dpr
     }
-    engine.resize(cssW, cssH)
+    engine.resize(w, h)
     engine.invalidate(7)
   }
   const ro = new ResizeObserver(resize)

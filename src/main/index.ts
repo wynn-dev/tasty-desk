@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { EVT, IPC, SEND } from '@shared/ipc'
 import type {
@@ -204,6 +206,11 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
+  // Packaged builds get the icon from the bundle; show it in dev too.
+  if (!app.isPackaged && process.platform === 'darwin') {
+    const icon = join(import.meta.dirname, '../../assets/icon.png')
+    if (existsSync(icon)) app.dock?.setIcon(icon)
+  }
   windows = new WindowManager()
   agents = new AgentAccess(() => session, broadcast)
   registerIpc()

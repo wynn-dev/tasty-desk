@@ -1,4 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#e11d48"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">T</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- macOS icon grid: 824px tile centred on a 1024 canvas. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e2e2e"/>
+      <stop offset="1" stop-color="#0e0e0e"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="amber" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f2b84b"/>
+      <stop offset="1" stop-color="#d4922a"/>
+    </linearGradient>
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="2" seed="7" result="n"/>
+      <feColorMatrix in="n" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.05 0"/>
+    </filter>
+    <clipPath id="tileClip"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+    <filter id="blur" x="-10%" y="-10%" width="120%" height="125%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+
+  <!-- shadow drawn as its own layer so the tile gradient is not filtered (banding) -->
+  <rect x="100" y="114" width="824" height="824" rx="186" fill="#000" opacity="0.35" filter="url(#blur)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <!-- dither: hides 8-bit banding in the dark gradient -->
+  <rect x="100" y="100" width="824" height="824" filter="url(#grain)" clip-path="url(#tileClip)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+
+  <!-- faint price grid -->
+  <g stroke="#ffffff" stroke-opacity="0.06" stroke-width="4">
+    <line x1="212" y1="352" x2="812" y2="352"/>
+    <line x1="212" y1="492" x2="812" y2="492"/>
+    <line x1="212" y1="632" x2="812" y2="632"/>
+  </g>
+
+  <!-- candles: rising sequence, last one in the app accent -->
+  <g stroke-linecap="square">
+    <line x1="296" y1="548" x2="296" y2="742" stroke="#bdbdbd" stroke-width="12"/>
+    <rect x="250" y="586" width="92" height="118" fill="#d6d6d6"/>
+
+    <line x1="440" y1="460" x2="440" y2="676" stroke="#9a9a9a" stroke-width="12"/>
+    <rect x="400" y="500" width="80" height="128" fill="#111111" stroke="#9a9a9a" stroke-width="12"/>
+
+    <line x1="584" y1="398" x2="584" y2="626" stroke="#bdbdbd" stroke-width="12"/>
+    <rect x="538" y="440" width="92" height="140" fill="#d6d6d6"/>
+
+    <line x1="728" y1="268" x2="728" y2="560" stroke="#e0a336" stroke-width="12"/>
+    <rect x="682" y="312" width="92" height="196" fill="url(#amber)"/>
+  </g>
+
+  <!-- baseline -->
+  <line x1="212" y1="780" x2="812" y2="780" stroke="#ffffff" stroke-opacity="0.22" stroke-width="6"/>
 </svg>

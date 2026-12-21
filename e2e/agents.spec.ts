@@ -219,3 +219,34 @@ test('a busy port is reported in the dialog', async () => {
     blocker.close()
   }
 })
+
+test('the official MCP SDK client connects, lists tools and calls one', async () => {
+  a = await launch({ TASTY_E2E: '1' })
+  const { page } = a
+  await expectConnected(page)
+  const port = randomPort()
+  await enableAgents(page, port)
+  const tok = await token(a)
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js')
+  const c = new Client({ name: 'e2e', version: '1.0.0' })
+  await c.connect(
+    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${tok}` } }
+    })
+  )
+  expect(c.getServerVersion()?.name).toBe('tasty-desk')
+  const names = (await c.listTools()).tools.map((t) => t.name)
+  expect(names).toContain('get_quotes')
+  expect(names).toContain('preview_order')
+  expect(names).not.toContain('place_order')
+  const r = (await c.callTool({ name: 'get_quotes', arguments: { symbols: ['SPY', 'AAPL'] } })) as { isError?: boolean; content: { type: string; text: string }[] }
+  expect(r.isError).toBeFalsy()
+  expect(r.content[0].text).toContain('SPY')
+  // Wrong token: the SDK surfaces the 401.
+  const bad = new Client({ name: 'e2e-bad', version: '1.0.0' })
+  await expect(
+    bad.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { Authorization: 'Bearer nope' } } }))
+  ).rejects.toThrow()
+  await c.close()
+})

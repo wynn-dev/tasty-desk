@@ -3,11 +3,13 @@ productName: Tasty Desk
 artifactName: Tasty-Desk-${version}-${arch}.${ext}
 directories:
   output: dist
+  buildResources: build
 files:
   - out/**
   - package.json
 mac:
   category: public.app-category.finance
+  icon: build/icon.icns
   # Ad-hoc signature: no Apple Developer ID yet, but Apple Silicon needs a
   # valid signature to launch. Gatekeeper still quarantines downloads.
   identity: '-'

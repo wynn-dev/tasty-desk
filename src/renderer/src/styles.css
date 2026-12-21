@@ -26,6 +26,7 @@
   --radius: 2px;
   --row-h: 21px;
   color-scheme: dark;
+  accent-color: var(--accent); /* native checkboxes/radios: no system blue */
 }
 
 * {

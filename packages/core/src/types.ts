@@ -328,8 +328,31 @@ export interface ChainExpiration {
   tickSizes?: TickSize[]
   /** Dollar value of one point of option premium (futures options). */
   multiplier?: number
+  /** tastytrade `option-chain-type` (Standard, Non-standard, ...) */
+  chainType?: string
   strikes: ChainStrike[]
+
+  // ---- enrichment (protocol 2.1, `chain.enriched`; every field optional) ----
+  /** normalized class of `type`: W weekly, M standard monthly, Q quarterly, EOM end of month */
+  kind?: ExpirationKind
+  /** years to settlement (calendar days / 365; AM = 09:30 ET, PM = 16:00 ET on the date) */
+  t?: number
+  /** implied volatility of this expiration from tastytrade market metrics (decimal, 0.18 = 18%) */
+  iv?: number
+  /** 1σ expected move in underlying points at `spot` (S·σ·√t), when the server knew the spot */
+  expectedMove?: number
+  /** straddle-implied move: 0.85 × ATM straddle mid, when live quotes were available */
+  straddleMove?: number
+  /** underlying price the moves were computed from */
+  spot?: number
+  /** the next earnings report falls on or before this expiration (and not before today) */
+  earnings?: boolean
+  /** the next ex-dividend date falls on or before this expiration */
+  exDividend?: boolean
 }
+
+/** W weekly (incl. dailies), M standard monthly ("Regular"), Q quarterly, EOM end of month, '?' other. */
+export type ExpirationKind = 'W' | 'M' | 'Q' | 'EOM' | '?'
 
 export interface OptionChain {
   underlying: string
@@ -338,6 +361,125 @@ export interface OptionChain {
   /** Option tick table (equity options). */
   tickSizes?: TickSize[]
   expirations: ChainExpiration[]
+  /** option roots in this chain (SPX: SPXW, SPX, SPXO), protocol 2.1 */
+  roots?: string[]
+  /** market metrics of the underlying at the time of the request, protocol 2.1 */
+  metrics?: MarketMetrics
+}
+
+// ---------------------------------------------------------------- market metrics
+
+/**
+ * tastytrade `/market-metrics` for one symbol, normalized: every volatility is
+ * a decimal (0.18 = 18%), including the 30-day IV and HV fields tastytrade
+ * sends in percent. Ranks and percentiles are 0..1.
+ */
+export interface MarketMetrics {
+  symbol: string
+  /** IV index (30-day constant-maturity implied volatility) */
+  ivIndex?: number
+  ivIndex15d?: number
+  /** change of the IV index over 5 days (decimal points) */
+  ivIndex5dChange?: number
+  /** IV rank 0..1 (tastytrade's default source) */
+  ivRank?: number
+  /** IV rank as thinkorswim computes it, 0..1 */
+  ivRankTos?: number
+  ivRankSource?: string
+  ivPercentile?: number
+  iv30?: number
+  hv30?: number
+  hv60?: number
+  hv90?: number
+  /** IV30 − HV30 (decimal) */
+  ivHv30Diff?: number
+  /** 0..5, higher is more liquid */
+  liquidityRating?: number
+  liquidityRank?: number
+  beta?: number
+  corrSpy3m?: number
+  dividendYield?: number
+  dividendExDate?: string
+  dividendPayDate?: string
+  earnings?: { date?: string; estimated?: boolean; timeOfDay?: string; lateFlag?: boolean; visible?: boolean }
+  borrowRate?: number
+  lendability?: string
+  expirationIvs: { date: string; chainType?: string; settlement?: string; iv: number }[]
+  /** ms epoch when the server fetched it */
+  fetchedAt: number
+}
+
+// ---------------------------------------------------------------- volatility surface
+
+/**
+ * Data quality of a surface point or cell (`SURFACE_FLAG` in `@tasty-desk/core/options`):
+ * 0 live (fresh option IV), 1 interpolated between live points, 2 extrapolated
+ * beyond the sampled range (flat), 3 stale (older than the stale threshold),
+ * 4 missing (no data for the whole expiry: filled from neighbouring expiries).
+ */
+export type SurfaceFlag = 0 | 1 | 2 | 3 | 4
+
+/** One expiration of the surface: the sampled smile plus its summary. */
+export interface SurfaceExpiry {
+  date: string
+  dte: number
+  /** years to settlement */
+  t: number
+  kind: ExpirationKind
+  settlement?: string
+  root?: string
+  /** underlying used for this expiry (futures: the expiry's future) */
+  spot?: number
+  /** smile, ascending strike: OTM puts below spot, OTM calls above (both sides at the ATM strike are averaged) */
+  strikes: number[]
+  /** IV per strike (decimal), null while unknown */
+  ivs: (number | null)[]
+  /** call-equivalent delta per strike (put delta + 1), null while unknown */
+  deltas: (number | null)[]
+  /** SurfaceFlag per strike */
+  flags: number[]
+  /** ATM IV interpolated at the spot (decimal) */
+  atmIv?: number
+  /** tastytrade's IV for this expiration, for cross-checking */
+  metricsIv?: number
+  /** ATM call + put mid */
+  straddle?: number
+  /** 1σ move S·σ_atm·√t */
+  expectedMove?: number
+  /** 25Δ risk reversal: IV(25Δ call) − IV(25Δ put) */
+  rr25?: number
+  /** 25Δ butterfly: (IV(25Δ call) + IV(25Δ put)) / 2 − ATM IV */
+  bf25?: number
+  rr10?: number
+  bf10?: number
+  /** put-call skew: (IV(25Δ put) − IV(25Δ call)) / ATM IV */
+  pcSkew?: number
+  /** counts for data-quality display */
+  quality: { points: number; live: number; stale: number; missing: number }
+}
+
+export interface VolSurface {
+  symbol: string
+  /** state of the sampler */
+  state: 'loading' | 'live' | 'stale' | 'error'
+  error?: string
+  /** increases with every published update */
+  seq: number
+  /** ms epoch the surface was computed */
+  asOf: number
+  /** ms epoch of the newest option IV that went into it */
+  dataAt?: number
+  spot?: number
+  /** options this surface subscribes (the server's budget is ≤ 1,500 per surface) */
+  subscribed: number
+  /** grid columns: call-equivalent deltas, descending (0.95 = 5Δ put … 0.05 = 5Δ call) */
+  gridDeltas: number[]
+  /** grid rows follow `expiries`; IV per [expiry][delta] (decimal) */
+  grid: number[][]
+  /** SurfaceFlag per grid cell */
+  gridFlags: number[][]
+  expiries: SurfaceExpiry[]
+  metrics?: { ivIndex?: number; ivRank?: number; ivPercentile?: number; hv30?: number }
 }
 
 // ---------------------------------------------------------------- watchlists

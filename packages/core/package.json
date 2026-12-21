@@ -10,7 +10,8 @@
     "./symbols": "./src/symbols.ts",
     "./orders": "./src/orders.ts",
     "./quoteCodec": "./src/quoteCodec.ts",
-    "./pricing": "./src/pricing.ts"
+    "./pricing": "./src/pricing.ts",
+    "./options": "./src/options/index.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json",

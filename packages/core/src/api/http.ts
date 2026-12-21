@@ -52,36 +52,58 @@ function parseError(status: number, body: any): ApiError {
   const message =
     (typeof err?.message === 'string' && err.message) ||
     errors.map((e: { message: string }) => e.message).join('; ') ||
-    `HTTP ${status}`
+    (typeof body === 'string' && body.trim() ? `HTTP ${status}: ${body.trim().slice(0, 200)}` : `HTTP ${status}`)
   return new ApiError(message, status, typeof err?.code === 'string' ? err.code : undefined, errors, false, body)
 }
 
+/** Requests that only read. Everything else is a mutation and is never repeated. */
+export const isIdempotent = (method: string) => method === 'GET' || method === 'HEAD'
+
+/** Refresh the access token before a mutation when it has less than this left. */
+const MUTATION_TOKEN_MARGIN_MS = 5 * 60_000
+
+type FetchLike = (input: string, init: RequestInit) => Promise<Response>
+
 /**
  * Real tastytrade HTTP transport with OAuth2 refresh-token handling.
- * Never retries a mutating request automatically: order placement is not
- * idempotent. Uncertain outcomes are flagged so callers can verify.
+ *
+ * Reads (GET) are retried on network errors, 401 (once, with a fresh token),
+ * 429 and 5xx. Mutations (POST/PUT/DELETE) are sent exactly once:
+ * - the access token is refreshed *before* sending when it is close to expiry,
+ *   instead of retrying after a 401;
+ * - redirects are not followed (`redirect: 'manual'`), so a 307/308 can never
+ *   re-send the body to another URL; a 3xx is reported as an uncertain outcome;
+ * - a network error, a timeout, a 5xx, a 3xx or an unreadable/malformed 2xx
+ *   body is flagged `uncertain` so callers reconcile instead of resending.
  */
 export class HttpTransport implements Transport {
   private token: { value: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
   private closed = false
+  private fetchImpl: FetchLike
 
   constructor(
     private env: Exclude<Env, 'mock'>,
     private creds: { clientSecret: string; refreshToken: string },
-    private onAuthError: (e: Error) => void
-  ) {}
+    private onAuthError: (e: Error) => void,
+    opts: { fetch?: FetchLike; base?: string } = {}
+  ) {
+    this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init))
+    if (opts.base) this.baseOverride = opts.base
+  }
+
+  private baseOverride?: string
 
   get base() {
-    return HOSTS[this.env].api
+    return this.baseOverride ?? HOSTS[this.env].api
   }
 
   close() {
     this.closed = true
   }
 
-  async accessToken(force = false): Promise<string> {
-    if (!force && this.token && this.token.expiresAt - Date.now() > 60_000) return this.token.value
+  async accessToken(force = false, marginMs = 60_000): Promise<string> {
+    if (!force && this.token && this.token.expiresAt - Date.now() > marginMs) return this.token.value
     if (!this.refreshing) {
       this.refreshing = this.refresh().finally(() => {
         this.refreshing = null
@@ -93,8 +115,9 @@ export class HttpTransport implements Transport {
   private async refresh(): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       let res: Response
+      let body: any
       try {
-        res = await fetch(`${this.base}/oauth/token`, {
+        res = await this.fetchImpl(`${this.base}/oauth/token`, {
           method: 'POST',
           headers: { 'User-Agent': USER_AGENT, 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({
@@ -102,8 +125,10 @@ export class HttpTransport implements Transport {
             refresh_token: this.creds.refreshToken,
             client_secret: this.creds.clientSecret
           }),
+          redirect: 'manual',
           signal: AbortSignal.timeout(15_000)
         })
+        body = await res.json().catch(() => ({}))
       } catch (e) {
         if (attempt < 3 && !this.closed) {
           await sleep(backoff(attempt))
@@ -111,10 +136,9 @@ export class HttpTransport implements Transport {
         }
         throw new ApiError(`Token refresh failed: ${(e as Error).message}`, 0)
       }
-      const body = await res.json().catch(() => ({}))
-      if (res.ok && body.access_token) {
+      if (res.ok && typeof body?.access_token === 'string' && body.access_token) {
         const ttl = Number(body.expires_in ?? 900) * 1000
-        this.token = { value: body.access_token, expiresAt: Date.now() + ttl }
+        this.token = { value: body.access_token, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 900_000) }
         return body.access_token
       }
       if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed) {
@@ -130,13 +154,16 @@ export class HttpTransport implements Transport {
   }
 
   async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
-    const idempotent = method === 'GET'
+    const idempotent = isIdempotent(method)
     let authRetried = false
     for (let attempt = 0; ; attempt++) {
-      const token = await this.accessToken()
+      // A mutation never gets a second chance after a 401, so make sure the
+      // token it carries has minutes to live rather than seconds.
+      const token = await this.accessToken(false, idempotent ? 60_000 : MUTATION_TOKEN_MARGIN_MS)
       let res: Response
+      let text: string
       try {
-        res = await fetch(`${this.base}${path}${buildQuery(opts.query)}`, {
+        res = await this.fetchImpl(`${this.base}${path}${buildQuery(opts.query)}`, {
           method,
           headers: {
             Authorization: `Bearer ${token}`,
@@ -145,8 +172,11 @@ export class HttpTransport implements Transport {
             ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {})
           },
           body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+          redirect: 'manual',
           signal: AbortSignal.timeout(idempotent ? 15_000 : 20_000)
         })
+        // Reading the body can fail too (connection reset mid-response).
+        text = await res.text()
       } catch (e) {
         if (idempotent && attempt < 3 && !this.closed) {
           await sleep(backoff(attempt))
@@ -154,27 +184,44 @@ export class HttpTransport implements Transport {
         }
         throw new ApiError(`Network error: ${(e as Error).message}`, 0, 'network', [], !idempotent)
       }
-      if (res.status === 401 && !authRetried) {
-        // Token rejected before processing; safe to retry once with a fresh token.
+      if (res.status >= 300 && res.status < 400) {
+        // Never follow: a 307/308 would re-send a mutation's body.
+        throw new ApiError(`Unexpected redirect (HTTP ${res.status}) from ${path}`, res.status, 'redirect', [], !idempotent)
+      }
+      if (res.status === 401 && idempotent && !authRetried) {
+        // Token rejected before processing; safe to retry a read once with a fresh token.
         authRetried = true
         await this.accessToken(true)
         attempt--
         continue
       }
-      const text = await res.text()
       let body: any = undefined
-      try {
-        body = text ? JSON.parse(text) : undefined
-      } catch {
-        body = text
+      let malformed = false
+      if (text) {
+        try {
+          body = JSON.parse(text)
+        } catch {
+          malformed = true
+          body = text
+        }
       }
-      if (res.ok) return body as T
+      if (res.ok) {
+        if (malformed || (body !== undefined && (typeof body !== 'object' || body === null))) {
+          // 2xx with a body we cannot read: for a mutation we do not know what happened.
+          if (idempotent && attempt < 3 && !this.closed) {
+            await sleep(backoff(attempt))
+            continue
+          }
+          throw new ApiError(`Malformed response from ${path}`, res.status, 'malformed_response', [], !idempotent, text.slice(0, 500))
+        }
+        return body as T
+      }
       if (idempotent && (res.status === 429 || res.status >= 500) && attempt < 4 && !this.closed) {
         await sleep(backoff(attempt))
         continue
       }
       const err = parseError(res.status, body)
-      if (!idempotent && res.status >= 500)
+      if (!idempotent && (res.status >= 500 || res.status === 408))
         throw new ApiError(err.message, err.status, err.code, err.errors, true, body)
       throw err
     }

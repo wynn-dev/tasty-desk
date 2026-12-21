@@ -23,7 +23,7 @@ export interface IntentContext {
   legs?: { symbol: string; instrumentType: InstrumentType; streamerSymbol: string; multiplier?: number; action: LegAction; quantity: number }[]
   orderType?: string
   /** replace: the original order as reviewed */
-  original?: { status: string; updatedAt?: number; filled: number[]; remaining: (number | undefined)[]; legs: { symbol: string; quantity: number; action: string }[] }
+  original?: { status: string; updatedAt?: number; filled: number[]; remaining: (number | undefined)[]; legs: { symbol: string; quantity: number; action: string }[]; material?: unknown }
   /** bracket: position quantity in the entry symbol at review */
   positionAtReview?: number
   /** cancel: the components being cancelled */
@@ -398,6 +398,14 @@ export class IntentStore {
     if (opts.unresolved) where.push("dispatch IN ('dispatching', 'unknown')")
     args.push(opts.unresolved ? 5000 : Math.min(500, opts.limit ?? 100))
     const rows = this.db.query(`SELECT * FROM intents WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`).all(...args) as Raw[]
+    return rows.map(fromRaw)
+  }
+
+  /** Placements/brackets/replaces on an account that are being sent or whose outcome is pending. */
+  inFlight(env: Env, account: string): IntentRow[] {
+    const rows = this.db
+      .query("SELECT * FROM intents WHERE env = ? AND account = ? AND operation != 'cancel' AND dispatch IN ('dispatching', 'unknown')")
+      .all(env, account) as Raw[]
     return rows.map(fromRaw)
   }
 

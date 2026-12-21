@@ -1,4 +1,4 @@
-import { closingAction, easternDate, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder } from '@tasty-desk/core'
+import { closingAction, compareVersions, easternDate, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -54,6 +54,10 @@ export interface BrokerPort {
     order(id: string): Order | undefined
   }
   dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string): Promise<DryRunResult>
+  /** make sure the next mutation can go out at once (fresh OAuth token); runs BEFORE the claim */
+  prepareMutation?(): Promise<void>
+  /** why this account's state is not synchronized with tastytrade (failed load, stream down), if it is not */
+  accountUnavailable?(acct: string): string | undefined
   transmit(op: TransmitOp): Promise<TransmitResult>
   getOrder(acct: string, id: string): Promise<Order>
   getComplexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }>
@@ -113,6 +117,14 @@ export interface CancelParams {
   orderId?: string
   complexOrderId?: string
   clientRequestId?: string
+}
+
+/** Hooks for one submit. */
+export interface SubmitHooks {
+  /** async, before anything else (may hit the network) */
+  beforeDispatch?(row: IntentRow): Promise<void>
+  /** synchronous, at the final dispatch boundary right before the claim (premium, quote freshness): throw to refuse */
+  finalCheck?(row: IntentRow): void
 }
 
 export interface SubmitParams {
@@ -199,6 +211,27 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
   const body = toApiOrder(o, externalIdentifier)
   delete body.legs
   return body
+}
+
+interface Facts {
+  /** replace: the original order as it is now */
+  original?: Order
+}
+
+/** Statuses an original may be in when its change is sent (it may have progressed, never toward cancel/replace). */
+const REPLACEABLE = new Set(['Received', 'Routed', 'In Flight', 'Live'])
+
+/** What a replacement must not have changed under it. */
+function materialOf(o: Order) {
+  return {
+    orderType: o.orderType,
+    timeInForce: o.timeInForce,
+    price: o.price ?? null,
+    priceEffect: o.priceEffect ?? null,
+    stopTrigger: o.stopTrigger ?? null,
+    gtcDate: o.gtcDate ?? null,
+    legs: o.legs.map((l) => ({ symbol: l.symbol, quantity: l.quantity, action: l.action }))
+  }
 }
 
 /** The intent is exactly the operation, account and target the caller asked for, or nothing is sent. */
@@ -357,6 +390,8 @@ export class OrderEngine {
     const warnings: { code: string; message: string }[] = []
     if (!acct.canTrade)
       warnings.push({ code: 'authority', message: `This tastytrade login cannot trade account ${acct.accountNumber} (authority: ${acct.authorityLevel ?? 'unknown'}). It can be reviewed, not sent.` })
+    const notSynced = port.accountUnavailable?.(acct.accountNumber)
+    if (notSynced) warnings.push({ code: 'not_synchronized', message: `${notSynced}. It cannot be sent until it is.` })
     let request: Record<string, unknown>
     let summary: string[]
     let context: IntentContext = {}
@@ -380,6 +415,8 @@ export class OrderEngine {
       const f = await this.freezeOrder(port, params.bracket.entry)
       const b: BracketRequest = { ...params.bracket, entry: f.order, takeProfit: params.bracket.takeProfit !== undefined ? num8(params.bracket.takeProfit) : undefined, stopLoss: params.bracket.stopLoss !== undefined ? num8(params.bracket.stopLoss) : undefined }
       const leg = f.order.legs[0]
+      const unsynced = port.accountUnavailable?.(acct.accountNumber)
+      if (unsynced) throw new OrderError('not_connected', `${unsynced}; a bracket needs the account's positions and orders. Try again shortly.`)
       const store = port.store(acct.accountNumber)
       const pos = store.quantityOf(leg.symbol)
       if (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell') && pos !== 0)
@@ -434,7 +471,8 @@ export class OrderEngine {
           updatedAt: original.updatedAt,
           filled,
           remaining: original.legs.map((l) => l.remainingQuantity),
-          legs: original.legs.map((l) => ({ symbol: l.symbol, quantity: l.quantity, action: l.action }))
+          legs: original.legs.map((l) => ({ symbol: l.symbol, quantity: l.quantity, action: l.action })),
+          material: materialOf(original)
         }
       }
       effectivePrice = this.effectivePrice(f.order, f.legs)
@@ -600,7 +638,7 @@ export class OrderEngine {
    * idempotency lookup must be a cancel of exactly the caller's account and
    * target, or nothing is sent (finding C1).
    */
-  async cancel(p: EnginePrincipal, params: CancelParams, hooks: { beforeDispatch?(row: IntentRow): Promise<void> } = {}): Promise<OrderIntent> {
+  async cancel(p: EnginePrincipal, params: CancelParams, hooks: SubmitHooks = {}): Promise<OrderIntent> {
     const intent = await this.prepareCancel(p, params)
     const expect = { operation: 'cancel' as const, targetOrderId: params.orderId ? String(params.orderId) : undefined, targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined }
     checkExpected(intent, params.accountNumber, expect)
@@ -634,7 +672,7 @@ export class OrderEngine {
 
   // ------------------------------------------------------------ submit
 
-  async submit(p: EnginePrincipal, params: SubmitParams, hooks: { beforeDispatch?(row: IntentRow): Promise<void> } = {}): Promise<OrderIntent> {
+  async submit(p: EnginePrincipal, params: SubmitParams, hooks: SubmitHooks = {}): Promise<OrderIntent> {
     const row = typeof params.intentId === 'string' ? this.intents.get(params.intentId) : undefined
     if (!row || row.env !== this.opts.env || !p.owns(row)) throw new OrderError('not_found', 'No such order intent (or it belongs to someone else)')
     if (params.accountNumber !== row.account)
@@ -646,34 +684,54 @@ export class OrderEngine {
     // any rate limit or expiry check, so retries are free and never resend.
     if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return toView(row)
     const kind = row.operation === 'cancel' ? 'cancel' : 'place'
-    if (!p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again shortly.' : 'Rate limit for order actions reached. Try again in a minute.')
+    if (!p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again in a minute.' : 'Rate limit for order actions reached. Try again in a minute.')
     if (Date.now() >= row.expiresAt) {
       this.intents.setReview(row.id, ['reviewed', 'approved'], 'expired')
       return this.publishById(row.id)!
     }
 
-    // Async checks first (they may hit the network)...
+    // 1. Everything that awaits, first: hooks, the OAuth token for the
+    //    mutation, broker lookups (H5).
+    let facts: Facts
     try {
       await hooks.beforeDispatch?.(row)
-      await this.precheck(row)
+      const b = this.opts.broker()
+      if (!b || !b.port.isReady) throw new OrderError('not_connected', 'The server is not connected to tastytrade; nothing was sent')
+      try {
+        await b.port.prepareMutation?.()
+      } catch (e) {
+        throw new OrderError('not_connected', `Could not get a fresh tastytrade session token, so nothing was sent: ${(e as Error).message}`)
+      }
+      facts = await this.fetchFacts(row)
     } catch (e) {
+      if (e instanceof OrderError && (e.code === 'not_connected' || e.code === 'read_only' || e.code === 'forbidden')) throw e
       return this.refuseRow(row, p, (e as Error).message)
     }
 
-    // ...then, with no await until the claim, reauthorize everything.
+    // 2. The final dispatch boundary, synchronous from here to the send:
+    //    scope, approval, account, connection, expiry, exposure, quote
+    //    freshness and premium are all checked together, right now.
     const fresh = this.intents.get(row.id)
     if (!fresh || fresh.dispatch !== undefined || fresh.review === 'expired' || fresh.review === 'denied') return toView(fresh ?? row)
     let port: BrokerPort
     try {
       port = this.reauthorize(p, fresh)
     } catch (e) {
-      // Who may send (permissions, read-only, connection, account authority):
-      // refuse this call but keep the review, so it can be sent once that is
-      // fixed (until it expires). Facts about the order itself refuse it for good.
+      // Who may send (permissions, read-only, connection, account authority,
+      // an unsynchronized account): refuse this call but keep the review, so it
+      // can be sent once that is fixed (until it expires). Facts about the
+      // order itself refuse it for good.
       if (e instanceof OrderError && (e.code === 'read_only' || e.code === 'forbidden' || e.code === 'not_connected')) {
         this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
         throw e
       }
+      return this.refuseRow(fresh, p, (e as Error).message)
+    }
+    try {
+      this.finalChecks(fresh, port, facts)
+      hooks.finalCheck?.(fresh)
+    } catch (e) {
+      if (e instanceof OrderError && (e.code === 'forbidden' || e.code === 'read_only' || e.code === 'not_connected')) throw e
       return this.refuseRow(fresh, p, (e as Error).message)
     }
     let claimed: boolean
@@ -684,16 +742,70 @@ export class OrderEngine {
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
     if (!claimed) return toView(this.intents.get(fresh.id) ?? fresh)
-    this.publishById(fresh.id)
 
-    // Exactly the stored request, exactly once.
+    // 3. Exactly the stored request, exactly once, started in this same turn.
+    let sending: Promise<TransmitResult>
+    try {
+      sending = port.transmit(this.opFor(fresh))
+    } catch (e) {
+      sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
+    }
+    this.publishSafely(fresh.id)
     let res: TransmitResult
     try {
-      res = await port.transmit(this.opFor(fresh))
+      res = await sending
     } catch (e) {
       res = { kind: 'unknown', reason: (e as Error).message }
     }
     return this.record(fresh, p.ref, res)
+  }
+
+  private publishSafely(id: string) {
+    try {
+      this.publishById(id)
+    } catch (e) {
+      this.opts.log?.(`publish ${id}: ${(e as Error).message}`)
+    }
+  }
+
+  /** Broker facts that need the network, fetched before the final boundary. */
+  private async fetchFacts(r: IntentRow): Promise<Facts> {
+    const { port } = this.port()
+    if (r.operation === 'replace' && r.context.original) {
+      const o = await port.getOrder(r.account, r.targetOrderId!)
+      port.store(r.account).observeOrder(o)
+      // the freshest version we know (the stream may be ahead of the GET)
+      const cached = port.store(r.account).order(o.id)
+      return { original: cached && compareVersions(o, cached) === 'take' ? cached : o }
+    }
+    return {}
+  }
+
+  /** Facts about the order itself that must still hold, checked synchronously at the boundary (H7). */
+  private finalChecks(r: IntentRow, port: BrokerPort, facts: Facts) {
+    if (r.operation === 'replace' && r.context.original) {
+      const o = facts.original
+      if (!o) throw new Error(`Order ${r.targetOrderId} could not be loaded; nothing was sent`)
+      const before = r.context.original
+      if (isTerminal(o.status) || !o.editable || !REPLACEABLE.has(o.status))
+        throw new Error(`Order ${o.id} is now ${o.status}; the change was not sent. Review it again.`)
+      const filled = o.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      const remaining = o.legs.map((l) => l.remainingQuantity)
+      if (canonical(filled) !== canonical(before.filled) || canonical(remaining) !== canonical(before.remaining))
+        throw new Error(`Order ${o.id} filled (partly) since the change was reviewed; nothing was sent. Review it again.`)
+      if (before.material && canonical(materialOf(o)) !== canonical(before.material))
+        throw new Error(`Order ${o.id} changed since the change was reviewed (price, type, time in force or legs); nothing was sent. Review it again.`)
+    }
+    if (r.operation === 'bracket' && r.context.legs?.[0]) {
+      const leg = r.context.legs[0]
+      const store = port.store(r.account)
+      const now = store.quantityOf(leg.symbol)
+      if (now !== (r.context.positionAtReview ?? 0)) throw new Error(`The ${leg.symbol} position changed since review (${r.context.positionAtReview ?? 0} → ${now}); nothing was sent. Review it again.`)
+      const working = store.workingOrders().filter((o) => o.legs.some((l) => l.symbol === leg.symbol))
+      if (working.length) throw new Error(`There are working orders in ${leg.symbol} (${working.map((o) => `#${o.id}`).join(', ')}); the bracket was not sent. Cancel them first.`)
+      const pending = this.intents.inFlight(r.env, r.account).filter((x) => x.id !== r.id && (x.context.legs ?? []).some((l) => l.symbol === leg.symbol))
+      if (pending.length) throw new Error(`An order in ${leg.symbol} is still being sent or its outcome is pending (intent ${pending[0].id}); the bracket was not sent.`)
+    }
   }
 
   private refuseRow(row: IntentRow, p: EnginePrincipal, message: string): OrderIntent {
@@ -712,26 +824,6 @@ export class OrderEngine {
         return { kind: 'replace', account: r.account, orderId: r.targetOrderId!, body: r.request! }
       case 'cancel':
         return r.targetComplexId ? { kind: 'cancelComplex', account: r.account, complexOrderId: r.targetComplexId } : { kind: 'cancel', account: r.account, orderId: r.targetOrderId! }
-    }
-  }
-
-  /** Facts that may have changed since review and need the network to check. */
-  private async precheck(r: IntentRow) {
-    const { port } = this.port()
-    if (r.operation === 'replace' && r.context.original) {
-      const o = await port.getOrder(r.account, r.targetOrderId!)
-      port.store(r.account).observeOrder(o)
-      const filled = o.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
-      const remaining = o.legs.map((l) => l.remainingQuantity)
-      const before = r.context.original
-      if (isTerminal(o.status) || !o.editable) throw new Error(`Order ${o.id} is now ${o.status}; nothing was sent`)
-      if (canonical(filled) !== canonical(before.filled) || canonical(remaining) !== canonical(before.remaining))
-        throw new Error(`Order ${o.id} filled (partly) since the change was reviewed; nothing was sent. Review it again.`)
-    }
-    if (r.operation === 'bracket' && r.context.legs?.[0]) {
-      const leg = r.context.legs[0]
-      const now = port.store(r.account).quantityOf(leg.symbol)
-      if (now !== (r.context.positionAtReview ?? 0)) throw new Error(`The ${leg.symbol} position changed since review (${r.context.positionAtReview ?? 0} → ${now}); nothing was sent. Review it again.`)
     }
   }
 
@@ -754,6 +846,8 @@ export class OrderEngine {
     const acct = b.port.account(r.account)
     if (!acct) throw new OrderError('forbidden', `Account ${r.account} is no longer on this login; nothing was sent`)
     if (!acct.canTrade) throw new OrderError('forbidden', `This login cannot trade account ${r.account} (authority: ${acct.authorityLevel ?? 'unknown'}); nothing was sent`)
+    const unsynced = b.port.accountUnavailable?.(r.account)
+    if (unsynced) throw new OrderError('not_connected', `${unsynced}; nothing was sent. Try again once it is.`)
     if (Date.now() >= r.expiresAt) throw new OrderError('bad_request', 'The review expired; nothing was sent')
     return b.port
   }
@@ -813,11 +907,16 @@ export class OrderEngine {
         dispatch = 'unknown'
         error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
         break
+      case 'not_sent':
+        // Definitely never left the server (e.g. no fresh token at send time).
+        dispatch = 'refused'
+        error = res.reason
+        break
     }
     // Consume broker evidence already observed (the account stream can beat
     // the HTTP answer, e.g. a Rejected before an older ack) before anything
     // is persisted or published (H9).
-    if (dispatch !== 'rejected') {
+    if (dispatch !== 'rejected' && dispatch !== 'refused') {
       try {
         const folded = fold({ ...r, dispatch, broker, error }, this.observed(r, broker))
         dispatch = folded.dispatch ?? dispatch
@@ -841,7 +940,7 @@ export class OrderEngine {
       action: `orders.${r.operation === 'cancel' ? 'cancel' : 'submit'}`,
       permission: r.operation === 'place' || r.operation === 'bracket' ? 'trade' : 'modify',
       args: `${r.operation} ${r.account} ${r.id}`,
-      outcome: dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : 'unknown',
+      outcome: dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : dispatch === 'refused' ? 'denied' : 'unknown',
       detail: [broker?.orderId && `order ${broker.orderId}`, broker?.complexOrderId && `complex ${broker.complexOrderId}`, r.externalId, error].filter(Boolean).join(' ')
     })
     const latest = this.intents.get(r.id)

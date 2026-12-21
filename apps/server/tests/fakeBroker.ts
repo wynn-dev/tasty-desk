@@ -73,6 +73,17 @@ export class FakeBroker implements BrokerPort {
   script: TransmitScript | null = null
   scanScript: ((acct: string) => { live: ScanResult; history: ScanResult }) | null = null
   dryRunResult: DryRunResult = { ok: true, errors: [], warnings: [], buyingPowerChange: -100 }
+  /** accounts whose state is not synchronized (failed load, stream down) */
+  unsynced = new Set<string>()
+  /** token preparation before a mutation (tests may slow it down) */
+  prepare: () => Promise<void> = async () => {}
+
+  async prepareMutation() {
+    await this.prepare()
+  }
+  accountUnavailable(acct: string): string | undefined {
+    return this.unsynced.has(acct) ? `Account ${acct} is not synchronized with tastytrade` : undefined
+  }
 
   account(acct: string) {
     return this.accounts.find((a) => a.accountNumber === acct)

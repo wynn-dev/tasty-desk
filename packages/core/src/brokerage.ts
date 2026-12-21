@@ -46,6 +46,8 @@ export type TransmitResult =
   | { kind: 'rejected'; status: number; errors: { code: string; message: string }[]; message: string }
   /** we cannot know: network error, timeout, 5xx, redirect, or a 2xx we cannot read */
   | { kind: 'unknown'; reason: string }
+  /** definitely never left this process (e.g. no fresh token at send time) */
+  | { kind: 'not_sent'; reason: string }
 
 const n = (v: unknown) => {
   const x = Number(v)
@@ -276,6 +278,26 @@ export class Brokerage {
     return this.api.quoteToken()
   }
 
+  /** Before an order's dispatch claim: a token good for the mutation (H5). */
+  async prepareMutation(): Promise<void> {
+    await this.opts.transport.prepareMutation?.()
+  }
+
+  /**
+   * Why an account is not synchronized enough to trade (H7): its state never
+   * loaded (or the last resync failed), or its account stream is not
+   * acknowledged, so fills and new orders could be missing. undefined = ok.
+   */
+  accountUnavailable(acct: string): string | undefined {
+    const s = this.stores.get(acct)
+    if (!s) return `Account ${acct} is not on this tastytrade login`
+    if (!this.isReady) return 'Not connected to tastytrade'
+    if (!s.loaded) return `Account ${acct} did not load${s.lastError ? ` (${s.lastError})` : ''}`
+    if (s.lastError) return `Account ${acct} did not load its latest state (${s.lastError})`
+    if (!this.acctStream?.subscribed.includes(acct)) return `The account stream for ${acct} is not connected`
+    return undefined
+  }
+
   private need<T>(v: T): T {
     if (!this.isReady) throw new Error('Not connected to tastytrade yet')
     return v
@@ -376,24 +398,26 @@ export class Brokerage {
     const api = this.need(this.api)
     let res: any
     try {
+      // `prepared`: the token was readied before the claim; the request starts in this turn.
       switch (op.kind) {
         case 'place':
-          res = await api.submit(op.account, op.body)
+          res = await api.submit(op.account, op.body, true)
           break
         case 'bracket':
-          res = await api.submitComplex(op.account, op.body)
+          res = await api.submitComplex(op.account, op.body, true)
           break
         case 'replace':
-          res = await api.replace(op.account, op.orderId, op.body)
+          res = await api.replace(op.account, op.orderId, op.body, true)
           break
         case 'cancel':
-          res = await api.cancel(op.account, op.orderId)
+          res = await api.cancel(op.account, op.orderId, true)
           break
         case 'cancelComplex':
-          res = await api.cancelComplex(op.account, op.complexOrderId)
+          res = await api.cancelComplex(op.account, op.complexOrderId, true)
           break
       }
     } catch (e) {
+      if (e instanceof ApiError && e.code === 'token_not_ready') return { kind: 'not_sent', reason: e.message }
       if (e instanceof ApiError && !e.uncertain && e.status >= 400 && e.status < 500)
         return {
           kind: 'rejected',

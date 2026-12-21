@@ -14,7 +14,7 @@ import type {
   OrderRequest,
   Quote
 } from '@tasty-desk/core/types'
-import type { CancelParams, PreviewParams, SubmitParams } from '../orders/engine'
+import type { CancelParams, PreviewParams, SubmitHooks, SubmitParams } from '../orders/engine'
 import type { IntentRow } from '../orders/intents'
 import { checkInstrumentTypes, checkPremium } from './guards'
 
@@ -48,7 +48,7 @@ export interface TradingSession {
 export interface AgentEngine {
   preview(p: PreviewParams): Promise<OrderIntent>
   prepareCancel(p: CancelParams): Promise<OrderIntent>
-  submit(p: SubmitParams, hooks?: { beforeDispatch?(row: IntentRow): Promise<void> }): Promise<OrderIntent>
+  submit(p: SubmitParams, hooks?: SubmitHooks): Promise<OrderIntent>
   /** this agent's intent, or throws */
   get(intentId: string): OrderIntent
   list(accountNumber?: string): OrderIntent[]
@@ -303,8 +303,9 @@ async function sendIntent(
   const res = await e.submit(
     { intentId: intent.id, accountNumber: a.accountNumber, expect: a.expect },
     {
-      // Market orders: the quote must still be fresh after the (possibly long) approval.
-      beforeDispatch: async (row) => {
+      // At the final dispatch boundary, after every await (approval, token,
+      // broker lookups): instrument types, a fresh quote and the premium cap (H5).
+      finalCheck: (row) => {
         if (row.operation !== 'cancel') checkLimits(ctx, row.id)
       }
     }

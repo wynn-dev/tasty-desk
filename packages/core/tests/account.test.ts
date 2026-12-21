@@ -129,6 +129,22 @@ describe('Brokerage accounts (findings #1, #7)', () => {
     })
   }
 
+  it('an account that failed to load is not available for trading even though the brokerage is ready (H7)', async () => {
+    const t = twoAccounts()
+    const orig = t.request.bind(t)
+    t.request = (async (m: string, p: string, o?: any) => {
+      if (p === '/accounts/B2/positions') throw new Error('HTTP 500')
+      return orig(m, p, o)
+    }) as typeof t.request
+    const b = new Brokerage({ env: 'mock', transport: t, streamerUrl: 'ws://127.0.0.1:1/none', onStatus: () => {}, onAccount: () => {} })
+    await b.start()
+    expect(b.isReady).toBe(true)
+    expect(b.accountUnavailable('B2')).toMatch(/did not load/)
+    // A1 loaded, but its account stream is not connected: not synchronized either
+    expect(b.accountUnavailable('A1')).toMatch(/account stream/)
+    b.stop()
+  })
+
   it('keeps one store per account; a snapshot never mixes accounts', async () => {
     const b = new Brokerage({ env: 'mock', transport: twoAccounts(), streamerUrl: 'ws://127.0.0.1:1/none', onStatus: () => {}, onAccount: () => {} })
     await b.start()

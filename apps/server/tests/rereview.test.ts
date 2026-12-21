@@ -286,3 +286,129 @@ describe('H10: unresolved intents never disappear', () => {
     expect(f.engine.list({ unresolved: true }).map((v) => v.id)).toContain(i.id)
   })
 })
+
+describe('H5: every final check at the dispatch boundary; nothing async between claim and send', () => {
+  const mkt = { orderType: 'Market' as const, timeInForce: 'Day' as const, legs: [{ instrumentType: 'Equity' as const, symbol: 'AAPL', quantity: 10, action: 'Buy to Open' as const }] }
+
+  it('token preparation and broker lookups run first; the final check sees the state after them', async () => {
+    f = fixture()
+    const me = device()
+    f.quotes.set('AAPL:ask', { price: 100, ageMs: 10 })
+    const i = await f.engine.preview(me, place('A1', mkt))
+    // the token refresh takes a while; meanwhile the quote goes stale
+    f.broker.prepare = async () => {
+      await new Promise((r) => setTimeout(r, 20))
+      f.quotes.set('AAPL:ask', { reason: 'stale', ageMs: 9000 })
+    }
+    const order: string[] = []
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' }, {
+      finalCheck: (row) => {
+        order.push('final')
+        const v = f.engine.premium(row.id)
+        if ('error' in v) throw new Error(v.error)
+      }
+    })
+    expect(order).toEqual(['final'])
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/No fresh ask/)
+    expect(f.broker.transmits).toHaveLength(0)
+  })
+
+  it('the claim is followed by the send in the same turn (no await in between)', async () => {
+    f = fixture()
+    const me = device()
+    const i = await f.engine.preview(me, place('A1'))
+    let turnEnded = false
+    const claim = f.engine.intents.claim.bind(f.engine.intents)
+    f.engine.intents.claim = (id, now) => {
+      const ok = claim(id, now)
+      queueMicrotask(() => (turnEnded = true))
+      return ok
+    }
+    let sawTurnEnd: boolean | undefined
+    f.broker.script = (op, b) => {
+      sawTurnEnd = turnEnded
+      return b.accept(op)
+    }
+    await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(sawTurnEnd).toBe(false)
+  })
+
+  it('a token that is not ready at send time is "not sent", never an unknown that waits on OAuth', async () => {
+    f = fixture()
+    const me = device()
+    const i = await f.engine.preview(me, place('A1'))
+    f.broker.script = () => ({ kind: 'not_sent', reason: 'The access token was not ready; nothing was sent' })
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('refused')
+    expect(r.dispatch).toBe('refused')
+  })
+})
+
+describe('H7: brackets and replacements re-checked at dispatch', () => {
+  const bracket = () => ({
+    accountNumber: 'A1',
+    operation: 'bracket' as const,
+    bracket: { entry: limitBuy('SPY', 10, 100), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' as const }
+  })
+
+  it('a new resting order in the symbol after review refuses the bracket', async () => {
+    f = fixture()
+    const me = device()
+    const i = await f.engine.preview(me, bracket())
+    f.broker.hold('A1', { 'underlying-symbol': 'SPY', legs: [{ 'instrument-type': 'Equity', symbol: 'SPY', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open', fills: [] }] })
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/working orders in SPY/)
+    expect(f.broker.transmits).toHaveLength(0)
+  })
+
+  it('an order in the symbol still being sent (pending intent) refuses the bracket', async () => {
+    f = fixture()
+    const me = device()
+    const b = await f.engine.preview(me, bracket())
+    const p = await f.engine.preview(me, place('A1', limitBuy('SPY', 1, 1)))
+    f.broker.script = (op, br) => (op.kind === 'place' ? new Promise(() => {}) : br.accept(op))
+    void f.engine.submit(me, { intentId: p.id, accountNumber: 'A1' })
+    await until(() => f.engine.view(p.id)?.dispatch === 'dispatching', 2000, 'claim')
+    f.broker.script = null
+    const r = await f.engine.submit(me, { intentId: b.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/being sent|pending/)
+    expect(f.broker.transmits.filter((t) => t.kind === 'bracket')).toHaveLength(0)
+  })
+
+  it('an account that is not synchronized refuses dispatch (the review stays)', async () => {
+    f = fixture()
+    const me = device()
+    const i = await f.engine.preview(me, place('A1'))
+    f.broker.unsynced.add('A1')
+    await expect(f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).rejects.toMatchObject({ code: 'not_connected' })
+    expect(f.broker.transmits).toHaveLength(0)
+    f.broker.unsynced.clear()
+    expect((await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('accepted')
+  })
+
+  it('a replacement whose original went to Cancel Requested after review is refused', async () => {
+    f = fixture()
+    const me = device()
+    const held = f.broker.hold('A1')
+    const i = await f.engine.preview(me, { accountNumber: 'A1', operation: 'replace', orderId: String(held.id), changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.1 } })
+    Object.assign(held, { status: 'Cancel Requested', 'updated-at': Date.now() + 5 })
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/Cancel Requested/)
+    expect(f.broker.transmits).toHaveLength(0)
+  })
+
+  it('a replacement whose original changed materially (price) after review is refused', async () => {
+    f = fixture()
+    const me = device()
+    const held = f.broker.hold('A1')
+    const i = await f.engine.preview(me, { accountNumber: 'A1', operation: 'replace', orderId: String(held.id), changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.1 } })
+    Object.assign(held, { price: '0.9', 'updated-at': Date.now() + 5 })
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/changed since/)
+  })
+})

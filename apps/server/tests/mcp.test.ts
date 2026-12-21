@@ -312,6 +312,21 @@ describe('preview_order / place_order', () => {
     expect(c.f.broker.transmits).toHaveLength(0)
   })
 
+  it('values the premium at the final dispatch boundary, after the token and broker lookups (H5)', async () => {
+    const c = toolContext(placing)
+    const mkt: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'A', quantity: 1, action: 'Buy to Open' }] }
+    const id = await previewId(c, mkt)
+    c.f.quotes.set('A:ask', { price: 100, ageMs: 10 })
+    c.f.broker.prepare = async () => {
+      await new Promise((r) => setTimeout(r, 10))
+      c.f.quotes.set('A:ask', { reason: 'stale', ageMs: 9000 })
+    }
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/No fresh ask/)
+    expect(c.f.broker.transmits).toHaveLength(0)
+  })
+
   it('obeys read-only before asking', async () => {
     const c = toolContext(placing)
     const id = await previewId(c)

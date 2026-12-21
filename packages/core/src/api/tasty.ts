@@ -268,23 +268,24 @@ export class TastyApi {
   dryRun(acct: string, body: unknown) {
     return this.t.request('POST', `/accounts/${enc(acct)}/orders/dry-run`, { body })
   }
-  submit(acct: string, body: unknown) {
-    return this.t.request('POST', `/accounts/${enc(acct)}/orders`, { body })
+  // Mutations: `prepared` = the token was made ready before the dispatch claim (see Transport).
+  submit(acct: string, body: unknown, prepared = false) {
+    return this.t.request('POST', `/accounts/${enc(acct)}/orders`, { body, prepared })
   }
   dryRunComplex(acct: string, body: unknown) {
     return this.t.request('POST', `/accounts/${enc(acct)}/complex-orders/dry-run`, { body })
   }
-  submitComplex(acct: string, body: unknown) {
-    return this.t.request('POST', `/accounts/${enc(acct)}/complex-orders`, { body })
+  submitComplex(acct: string, body: unknown, prepared = false) {
+    return this.t.request('POST', `/accounts/${enc(acct)}/complex-orders`, { body, prepared })
   }
-  cancel(acct: string, id: string) {
-    return this.t.request('DELETE', `/accounts/${enc(acct)}/orders/${enc(id)}`)
+  cancel(acct: string, id: string, prepared = false) {
+    return this.t.request('DELETE', `/accounts/${enc(acct)}/orders/${enc(id)}`, { prepared })
   }
-  cancelComplex(acct: string, id: string) {
-    return this.t.request('DELETE', `/accounts/${enc(acct)}/complex-orders/${enc(id)}`)
+  cancelComplex(acct: string, id: string, prepared = false) {
+    return this.t.request('DELETE', `/accounts/${enc(acct)}/complex-orders/${enc(id)}`, { prepared })
   }
-  replace(acct: string, id: string, body: unknown) {
-    return this.t.request('PUT', `/accounts/${enc(acct)}/orders/${enc(id)}`, { body })
+  replace(acct: string, id: string, body: unknown, prepared = false) {
+    return this.t.request('PUT', `/accounts/${enc(acct)}/orders/${enc(id)}`, { body, prepared })
   }
   dryRunReplace(acct: string, id: string, body: unknown) {
     return this.t.request('POST', `/accounts/${enc(acct)}/orders/${enc(id)}/dry-run`, { body })

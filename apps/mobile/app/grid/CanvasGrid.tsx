@@ -9,7 +9,7 @@ import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useValue, type Value } from 'one/values'
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react'
-import { textCache, type GridPalette } from './textCache'
+import { color, textCache, type GridPalette } from './textCache'
 
 export type SkContext = Parameters<ComponentProps<typeof UI.Canvas>['draw']>[0]
 type ScrollHandle = { scrollTo(o: { x: number; y: number; animated?: boolean }): void }
@@ -111,13 +111,13 @@ export function CanvasGrid(p: CanvasGridProps) {
     const last = Math.min(q.rows, Math.ceil((top + size.h) / q.rowHeight))
     const D = UI.Drawing
     const paint = textCache.fillPaint()
-    paint.setColor(D.Color(pal.panel))
+    paint.setColor(color(pal.panel))
     canvas.drawRect(D.XYWHRect(0, 0, size.w, size.h), paint)
     for (let r = first; r < last; r++) {
       const y = r * q.rowHeight - top
       const bg = q.rowBackground?.(r)
       if (bg) {
-        paint.setColor(D.Color(bg))
+        paint.setColor(color(bg))
         canvas.drawRect(D.XYWHRect(0, y, size.w, q.rowHeight), paint)
       }
       let x = 0
@@ -126,7 +126,7 @@ export function CanvasGrid(p: CanvasGridProps) {
         const cell = q.cell(r, c)
         if (cell) {
           if (cell.bg) {
-            paint.setColor(D.Color(cell.bg))
+            paint.setColor(color(cell.bg))
             canvas.drawRect(D.XYWHRect(x + 1, y + 2, w - 2, q.rowHeight - 4), paint)
           }
           textCache.draw(canvas, cell.text, cell.color, cell.size ?? 13, cell.bold ? 700 : 500, x + 6, w - 12, y, q.rowHeight, q.columns[c].align)
@@ -134,10 +134,10 @@ export function CanvasGrid(p: CanvasGridProps) {
         x += w
       }
       q.paintRow?.(canvas, r, y, size.w)
-      paint.setColor(D.Color(pal.line))
+      paint.setColor(color(pal.line))
       canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1, size.w, 1), paint)
       if (q.markerAfterRow === r) {
-        paint.setColor(D.Color(pal.accent))
+        paint.setColor(color(pal.accent))
         canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1.5, size.w, 2), paint)
       }
     }

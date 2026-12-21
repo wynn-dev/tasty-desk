@@ -191,7 +191,8 @@ const WatchRow = memo(function WatchRow({
       ) : null}
     </div>
   )
-  if (editing) return row
+  // dense (desk) rows use EDIT for removal; swipe actions are for the phone layout
+  if (editing || dense) return row
   return (
     <UI.Swipeable.Root>
       {row}

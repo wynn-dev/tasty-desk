@@ -1,0 +1,10 @@
+import { useSearchParams } from 'one'
+import { Bench } from '../app/Bench'
+import { TEST_HOOKS } from '../lib/hooks'
+
+// Benchmark route; only in test builds (TD_TEST_HOOKS=1).
+export default function BenchRoute() {
+  const p = useSearchParams()
+  if (!TEST_HOOKS) return null
+  return <Bench mode={p.get('mode') === 'text' ? 'text' : 'canvas'} seconds={Number(p.get('seconds')) || 10} rate={Number(p.get('rate')) || 900} />
+}

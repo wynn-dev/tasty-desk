@@ -62,8 +62,17 @@ export const LIGHT: GridPalette = {
   stale: '#9a9a9a'
 }
 
+const colorOf = (c: string) => color(c)
 const FONTS = ['SF Pro Text', 'Helvetica Neue', 'Helvetica', 'sans-serif']
 const MAX = 1500
+
+const colors = new Map<string, ReturnType<typeof UI.Drawing.Color>>()
+/** Parsed Skia colors, cached: parsing a CSS color string on every draw call is measurable. */
+export function color(c: string) {
+  let v = colors.get(c)
+  if (!v) colors.set(c, (v = UI.Drawing.Color(c)))
+  return v
+}
 
 class TextCache {
   private paras = new Map<string, { p: Paragraph; w: number; h: number }>()
@@ -90,7 +99,7 @@ class TextCache {
     }
     this.stats.misses++
     const b = UI.Drawing.ParagraphBuilder.Make({
-      textStyle: { color: UI.Drawing.Color(color), fontFamilies: FONTS, fontSize: size, fontStyle: { weight: weight as 500 } },
+      textStyle: { color: colorOf(color), fontFamilies: FONTS, fontSize: size, fontStyle: { weight: weight as 500 } },
       maxLines: 1
     })
     b.addText(text)

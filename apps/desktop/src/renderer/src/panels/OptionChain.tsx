@@ -1,11 +1,11 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { quoteMid } from '@shared/orders'
 import type { ChainExpiration, ChainStrike, Instrument, InstrumentType, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
-import { cleanError, Empty, LinkPicker, PriceCell, Seg, SymbolInput, Toolbar, useVirtualRange } from '../components/common'
+import { cleanError, Empty, flashCell, LinkPicker, Seg, SymbolInput, Toolbar, useVirtualRange } from '../components/common'
 import { fmtInt, fmtPrice } from '../format'
 import { setLinked, useLinked } from '../store/app'
-import { getQuote, useQuoteSelector, useQuoteSubscriptions, useQuoteValue } from '../store/quotes'
+import { getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
 const ROW_H = 22
@@ -21,12 +21,45 @@ type Pick = (inst: Instrument, side: 'buy' | 'sell', append: boolean, price?: nu
 const pct = (v?: number) => (v === undefined ? '—' : (v * 100).toFixed(1))
 const dlt = (v?: number) => (v === undefined ? '—' : v.toFixed(2))
 
+function setCellText(el: HTMLElement, text: string) {
+  const n = el.firstChild
+  if (n && n.nodeType === 3) (n as Text).data = text
+  else el.textContent = text
+}
+
 const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefined; label: string }) {
-  const uq = useQuoteValue(sym)
-  if (!uq) return null
+  const spanRef = useRef<HTMLSpanElement>(null)
+  const txtRef = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const wrap = spanRef.current
+    const txtEl = txtRef.current
+    if (!wrap || !txtEl) return
+    let prev = ''
+    let shown = false
+    const apply = (uq: Quote | undefined) => {
+      if (!uq) {
+        if (shown) {
+          wrap.style.display = 'none'
+          shown = false
+        }
+        return
+      }
+      if (!shown) {
+        wrap.style.display = ''
+        shown = true
+      }
+      const next = fmtPrice(quoteMid(uq))
+      if (next !== prev) {
+        prev = next
+        setCellText(txtEl, next)
+      }
+    }
+    apply(getQuote(sym))
+    return sym ? subscribeQuote(sym, apply) : undefined
+  }, [sym])
   return (
-    <span className="quote-head">
-      {fmtPrice(quoteMid(uq))} <span className="muted">{label}</span>
+    <span ref={spanRef} className="quote-head" style={{ display: 'none' }}>
+      <span ref={txtRef} /> {label ? <span className="muted">{label}</span> : null}
     </span>
   )
 })
@@ -44,8 +77,141 @@ const StrikeRow = memo(function StrikeRow({
   atm: boolean
   onPick: Pick
 }) {
-  const c = useQuoteValue(s.callStreamer)
-  const p = useQuoteValue(s.putStreamer)
+  const cOiRef = useRef<HTMLTableCellElement>(null)
+  const cDltRef = useRef<HTMLTableCellElement>(null)
+  const cIvRef = useRef<HTMLTableCellElement>(null)
+  const cBidRef = useRef<HTMLTableCellElement>(null)
+  const cAskRef = useRef<HTMLTableCellElement>(null)
+  const pBidRef = useRef<HTMLTableCellElement>(null)
+  const pAskRef = useRef<HTMLTableCellElement>(null)
+  const pIvRef = useRef<HTMLTableCellElement>(null)
+  const pDltRef = useRef<HTMLTableCellElement>(null)
+  const pOiRef = useRef<HTMLTableCellElement>(null)
+
+  useLayoutEffect(() => {
+    let prevBid: number | undefined
+    let prevAsk: number | undefined
+    let prevOiTxt = ''
+    let prevDltTxt = ''
+    let prevIvTxt = ''
+    let prevBidTxt = ''
+    let prevAskTxt = ''
+    let seeded = false
+    const apply = (q: Quote | undefined) => {
+      const oiEl = cOiRef.current
+      if (oiEl) {
+        const t = fmtInt(q?.openInterest)
+        if (t !== prevOiTxt) {
+          prevOiTxt = t
+          setCellText(oiEl, t)
+        }
+      }
+      const dltEl = cDltRef.current
+      if (dltEl) {
+        const t = dlt(q?.delta)
+        if (t !== prevDltTxt) {
+          prevDltTxt = t
+          setCellText(dltEl, t)
+        }
+      }
+      const ivEl = cIvRef.current
+      if (ivEl) {
+        const t = pct(q?.iv)
+        if (t !== prevIvTxt) {
+          prevIvTxt = t
+          setCellText(ivEl, t)
+        }
+      }
+      const bid = q?.bid
+      const bidEl = cBidRef.current
+      if (bidEl) {
+        const t = fmtPrice(bid)
+        if (t !== prevBidTxt) {
+          prevBidTxt = t
+          setCellText(bidEl, t)
+        }
+        if (seeded && prevBid !== undefined && bid !== undefined && bid !== prevBid) flashCell(bidEl, bid > prevBid ? 1 : -1)
+        prevBid = bid
+      }
+      const ask = q?.ask
+      const askEl = cAskRef.current
+      if (askEl) {
+        const t = fmtPrice(ask)
+        if (t !== prevAskTxt) {
+          prevAskTxt = t
+          setCellText(askEl, t)
+        }
+        if (seeded && prevAsk !== undefined && ask !== undefined && ask !== prevAsk) flashCell(askEl, ask > prevAsk ? 1 : -1)
+        prevAsk = ask
+      }
+      seeded = true
+    }
+    apply(getQuote(s.callStreamer))
+    return subscribeQuote(s.callStreamer, apply)
+  }, [s.callStreamer])
+
+  useLayoutEffect(() => {
+    let prevBid: number | undefined
+    let prevAsk: number | undefined
+    let prevBidTxt = ''
+    let prevAskTxt = ''
+    let prevIvTxt = ''
+    let prevDltTxt = ''
+    let prevOiTxt = ''
+    let seeded = false
+    const apply = (q: Quote | undefined) => {
+      const bid = q?.bid
+      const bidEl = pBidRef.current
+      if (bidEl) {
+        const t = fmtPrice(bid)
+        if (t !== prevBidTxt) {
+          prevBidTxt = t
+          setCellText(bidEl, t)
+        }
+        if (seeded && prevBid !== undefined && bid !== undefined && bid !== prevBid) flashCell(bidEl, bid > prevBid ? 1 : -1)
+        prevBid = bid
+      }
+      const ask = q?.ask
+      const askEl = pAskRef.current
+      if (askEl) {
+        const t = fmtPrice(ask)
+        if (t !== prevAskTxt) {
+          prevAskTxt = t
+          setCellText(askEl, t)
+        }
+        if (seeded && prevAsk !== undefined && ask !== undefined && ask !== prevAsk) flashCell(askEl, ask > prevAsk ? 1 : -1)
+        prevAsk = ask
+      }
+      const ivEl = pIvRef.current
+      if (ivEl) {
+        const t = pct(q?.iv)
+        if (t !== prevIvTxt) {
+          prevIvTxt = t
+          setCellText(ivEl, t)
+        }
+      }
+      const dltEl = pDltRef.current
+      if (dltEl) {
+        const t = dlt(q?.delta)
+        if (t !== prevDltTxt) {
+          prevDltTxt = t
+          setCellText(dltEl, t)
+        }
+      }
+      const oiEl = pOiRef.current
+      if (oiEl) {
+        const t = fmtInt(q?.openInterest)
+        if (t !== prevOiTxt) {
+          prevOiTxt = t
+          setCellText(oiEl, t)
+        }
+      }
+      seeded = true
+    }
+    apply(getQuote(s.putStreamer))
+    return subscribeQuote(s.putStreamer, apply)
+  }, [s.putStreamer])
+
   const onCallBid = useCallback(
     (e: React.MouseEvent) => onPick({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'sell', e.shiftKey || e.metaKey, getQuote(s.callStreamer)?.bid),
     [onPick, s.call, s.callStreamer, optType]
@@ -62,19 +228,21 @@ const StrikeRow = memo(function StrikeRow({
     (e: React.MouseEvent) => onPick({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'buy', e.shiftKey || e.metaKey, getQuote(s.putStreamer)?.ask),
     [onPick, s.put, s.putStreamer, optType]
   )
+  const cItm = itmCall ? ' itm' : ''
+  const pItm = !itmCall ? ' itm' : ''
   return (
     <tr className={atm ? 'atm' : ''}>
-      <td className={`num muted ${itmCall ? 'itm' : ''}`}>{fmtInt(c?.openInterest)}</td>
-      <td className={`num ${itmCall ? 'itm' : ''}`}>{dlt(c?.delta)}</td>
-      <td className={`num muted ${itmCall ? 'itm' : ''}`}>{pct(c?.iv)}</td>
-      <PriceCell value={c?.bid} className={`bid ${itmCall ? 'itm' : ''}`} onClick={onCallBid} title="Sell call (shift: add leg)" />
-      <PriceCell value={c?.ask} className={`ask ${itmCall ? 'itm' : ''}`} onClick={onCallAsk} title="Buy call (shift: add leg)" />
+      <td ref={cOiRef} className={`num muted${cItm}`}>—</td>
+      <td ref={cDltRef} className={`num${cItm}`}>—</td>
+      <td ref={cIvRef} className={`num muted${cItm}`}>—</td>
+      <td ref={cBidRef} className={`num bid${cItm} clickable`} onClick={onCallBid} title="Sell call (shift: add leg)">—</td>
+      <td ref={cAskRef} className={`num ask${cItm} clickable`} onClick={onCallAsk} title="Buy call (shift: add leg)">—</td>
       <td className="strike">{fmtPrice(s.strike, s.strike % 1 ? 2 : 0)}</td>
-      <PriceCell value={p?.bid} className={`bid ${!itmCall ? 'itm' : ''}`} onClick={onPutBid} title="Sell put (shift: add leg)" />
-      <PriceCell value={p?.ask} className={`ask ${!itmCall ? 'itm' : ''}`} onClick={onPutAsk} title="Buy put (shift: add leg)" />
-      <td className={`num muted ${!itmCall ? 'itm' : ''}`}>{pct(p?.iv)}</td>
-      <td className={`num ${!itmCall ? 'itm' : ''}`}>{dlt(p?.delta)}</td>
-      <td className={`num muted ${!itmCall ? 'itm' : ''}`}>{fmtInt(p?.openInterest)}</td>
+      <td ref={pBidRef} className={`num bid${pItm} clickable`} onClick={onPutBid} title="Sell put (shift: add leg)">—</td>
+      <td ref={pAskRef} className={`num ask${pItm} clickable`} onClick={onPutAsk} title="Buy put (shift: add leg)">—</td>
+      <td ref={pIvRef} className={`num muted${pItm}`}>—</td>
+      <td ref={pDltRef} className={`num${pItm}`}>—</td>
+      <td ref={pOiRef} className={`num muted${pItm}`}>—</td>
     </tr>
   )
 })
@@ -125,12 +293,18 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   const underSym = expUnder ?? under?.streamerSymbol
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
   // Only re-render OptionChain when spot crosses a strike boundary or ATM midpoint.
-  const strikeState = useQuoteSelector(
-    underSym,
-    useCallback(
-      (q: Quote | undefined) => {
-        const spot = quoteMid(q)
-        if (spot === undefined || !exp?.strikes.length) return ''
+  const [strikeState, setStrikeState] = useState('')
+  useEffect(() => {
+    if (!underSym) {
+      setStrikeState('')
+      return
+    }
+    retain([underSym])
+    let prev = ''
+    const compute = (q: Quote | undefined) => {
+      const spot = quoteMid(q)
+      let next = ''
+      if (spot !== undefined && exp?.strikes.length) {
         const step = (exp.strikes[1]?.strike ?? 1) - (exp.strikes[0]?.strike ?? 0) || 1
         const bucket = Math.round(spot / step)
         let firstGe = exp.strikes.length
@@ -145,11 +319,20 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
             atmIdx = i
           }
         }
-        return `${bucket}:${firstGe}:${atmIdx}`
-      },
-      [exp]
-    )
-  )
+        next = `${bucket}:${firstGe}:${atmIdx}`
+      }
+      if (next !== prev) {
+        prev = next
+        setStrikeState(next)
+      }
+    }
+    compute(getQuote(underSym))
+    const off = subscribeQuote(underSym, compute)
+    return () => {
+      off()
+      release([underSym])
+    }
+  }, [underSym, exp])
   const [bucketStr, firstGeStr, atmIdxStr] = strikeState ? strikeState.split(':') : ['', '', '']
   const bucket = bucketStr ? Number(bucketStr) : undefined
   const firstGeStrike = firstGeStr && exp ? exp.strikes[Number(firstGeStr)]?.strike : undefined

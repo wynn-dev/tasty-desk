@@ -1,8 +1,13 @@
-const cache = new Map<number, Intl.NumberFormat>()
-function nf(decimals: number) {
-  let f = cache.get(decimals)
-  if (!f) cache.set(decimals, (f = new Intl.NumberFormat('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })))
-  return f
+function fmtFixed(v: number, decimals: number): string {
+  const s = v.toFixed(decimals)
+  const neg = s.charCodeAt(0) === 45 ? 1 : 0
+  const dot = decimals > 0 ? s.length - decimals - 1 : s.length
+  if (dot - neg <= 3) return s
+  let out = s.slice(0, neg)
+  const first = (dot - neg) % 3 || 3
+  out += s.slice(neg, neg + first)
+  for (let i = neg + first; i < dot; i += 3) out += ',' + s.slice(i, i + 3)
+  return decimals > 0 ? out + s.slice(dot) : out
 }
 
 export function decimalsFor(tick?: number, price?: number): number {
@@ -17,34 +22,36 @@ export function decimalsFor(tick?: number, price?: number): number {
 
 export function fmtPrice(v: number | undefined, decimals = 2): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
-  return nf(decimals).format(v)
+  return fmtFixed(v, decimals)
 }
 
 export function fmtSigned(v: number | undefined, decimals = 2): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
-  return (v > 0 ? '+' : '') + nf(decimals).format(v)
+  return (v > 0 ? '+' : '') + fmtFixed(v, decimals)
 }
 
 export function fmtPct(v: number | undefined): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
-  return (v > 0 ? '+' : '') + nf(2).format(v * 100) + '%'
+  return (v > 0 ? '+' : '') + fmtFixed(v * 100, 2) + '%'
 }
 
 export function fmtMoney(v: number | undefined): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
-  return (v < 0 ? '-$' : '$') + nf(2).format(Math.abs(v))
+  return (v < 0 ? '-$' : '$') + fmtFixed(Math.abs(v), 2)
 }
 
 export function fmtInt(v: number | undefined): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
-  if (Math.abs(v) >= 1e9) return nf(2).format(v / 1e9) + 'B'
-  if (Math.abs(v) >= 1e6) return nf(2).format(v / 1e6) + 'M'
-  if (Math.abs(v) >= 1e4) return nf(1).format(v / 1e3) + 'K'
-  return nf(0).format(v)
+  const a = Math.abs(v)
+  if (a >= 1e9) return fmtFixed(v / 1e9, 2) + 'B'
+  if (a >= 1e6) return fmtFixed(v / 1e6, 2) + 'M'
+  if (a >= 1e4) return fmtFixed(v / 1e3, 1) + 'K'
+  return fmtFixed(v, 0)
 }
 
 export function fmtQty(v: number): string {
-  return Number.isInteger(v) ? String(v) : nf(4).format(v)
+  if (Number.isInteger(v)) return String(v)
+  return fmtFixed(v, 4).replace(/\.?0+$/, '')
 }
 
 export const signClass = (v: number | undefined) => (v === undefined || !Number.isFinite(v) || v === 0 ? '' : v > 0 ? 'up' : 'down')

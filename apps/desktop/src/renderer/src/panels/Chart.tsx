@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CME_SESSION,
   darkTheme,
@@ -20,7 +20,7 @@ import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtPct, fmtPrice, fmtQty, signClass } from '../format'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
-import { useQuote } from '../store/quotes'
+import { getQuote, release, retain, subscribeQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import {
@@ -67,15 +67,56 @@ const MORE_INTERVALS = INTERVALS.filter((i) => !FAVORITE_INTERVALS.includes(i))
 const sessionFor = (streamer: string | undefined) => (streamer?.startsWith('/') ? CME_SESSION : US_EQUITY_SESSION)
 
 const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: string | undefined }) {
-  const q = useQuote(streamer)
-  const last = q?.last
-  if (last === undefined) return null
-  const chg = q?.prevClose ? last - q.prevClose : undefined
-  return (
-    <span className={`quote-head ${signClass(chg)}`}>
-      {fmtPrice(last)} {chg !== undefined && q?.prevClose ? `${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})` : ''}
-    </span>
-  )
+  const ref = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    if (!streamer) {
+      if (ref.current) ref.current.style.display = 'none'
+      return
+    }
+    retain([streamer])
+    let prevTxt = ''
+    let prevCls = ''
+    let shown = false
+    const apply = (q: import('@shared/types').Quote | undefined) => {
+      const el = ref.current
+      if (!el) return
+      const last = q?.last
+      if (last === undefined) {
+        if (shown) {
+          el.style.display = 'none'
+          shown = false
+        }
+        return
+      }
+      if (!shown) {
+        el.style.display = ''
+        shown = true
+      }
+      const chg = q?.prevClose ? last - q.prevClose : undefined
+      const cls = signClass(chg)
+      if (cls !== prevCls) {
+        el.className = cls ? `quote-head ${cls}` : 'quote-head'
+        prevCls = cls
+      }
+      const txt =
+        chg !== undefined && q?.prevClose
+          ? `${fmtPrice(last)} ${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})`
+          : fmtPrice(last)
+      if (txt !== prevTxt) {
+        prevTxt = txt
+        const n = el.firstChild
+        if (n && n.nodeType === 3) (n as Text).data = txt
+        else el.textContent = txt
+      }
+    }
+    apply(getQuote(streamer))
+    const off = subscribeQuote(streamer, apply)
+    return () => {
+      off()
+      release([streamer])
+    }
+  }, [streamer])
+  return <span ref={ref} className="quote-head" style={{ display: 'none' }} />
 })
 
 type Pending = { kind: 'replace'; order: Order; price: number; from?: number } | { kind: 'cancel'; order: Order }

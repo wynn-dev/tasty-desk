@@ -1,0 +1,31 @@
+# Desktop Performance Log (Neon)
+
+Branch: `t3/desktop-perf-hill-climb` (from `34a123e`)
+Bench command: `pnpm bench -- --runs 3` (20s measurement, 5s warmup, 150 watchlist syms, 2 chains ±40, 399 feed subs, mock rate 10/s/sym, medians of 3 runs; CPU is % of one core).
+Startup command: `pnpm startup -- --no-build` (medians of 5 warm runs).
+
+## Initial Chrome Trace & Memory Profile (at `34a123e`)
+
+- **Process split (baseline median):**
+  - `Tab 1` (Watchlist + SPY Chain + SPY Chart + SPY T&S): `15.3%` CPU, `215 MB` (`10 MB` JS heap)
+  - `Tab 2` (QQQ Chain + QQQ Chart + Positions + Orders + Ticket): `10.2%` CPU, `212 MB` (`10 MB` JS heap)
+  - `GPU Process`: `11.3%` CPU, `97 MB` (`205 MB` IOSurfaces across 97 surfaces)
+  - `Browser (Main)`: `1.4%` CPU, `233 MB`
+  - `Utility (NetworkService)`: `0.0%` CPU, `47 MB`
+  - **Total:** `38.3%` CPU, `804 MB` mem, `120 fps`, `0.00` longTasks/2s
+  - **Startup (median of 5):** `firstContent=371 ms`, `liveQuotes=424 ms`, `wakeToLive=6 ms`
+- **3.51s Chrome Trace hotspots (Renderer 1 `CrRendererMain` = 11.0% CPU, `Compositor` = 1.88%, `ThreadPool` = ~2.5%; `GPU CrGpuMain` = 6.05%, `Viz` = 1.37%):**
+  1. **React reconciliation + `useEffect` (`PriceCell` flash)**: `65 ms` (`1.9%` CPU). `PriceCell` uses `useEffect`, firing AFTER paint in a separate task and triggering a second Blink Paint + GPU raster frame per quote flush.
+  2. **Blink `Layout` (`LocalFrameView::performLayout`)**: `77 ms` (`2.2%` CPU, `15.1/s`), `partialLayout: false`, `520 dirtyObjects` per flush on auto-layout `<table>`s.
+  3. **Blink `Paint` + `Layerize` + `Commit` + `PrePaint`**: `113 + 12 + 39 + 10 ms` (`5.0%` CPU). `Paint` runs `52.4/s` (15.1 top-level frames/s), `Layerize` `99.4/s`, `Commit` `120/s` (including empty 120Hz `startPerfProbe` rAF frames).
+  4. **Staggered frame cadence**: `quotes` (10/s), `PriceCell useEffect` (+8ms), `candles` (10/s, 2 full Retina canvases repainted + 2 `RasterCHROMIUM` flushes + 2 `SharedImage` swaps), `timesales` (3.4/s), `StatusBar`/`AccountStrip`/`LockScreen` 1Hz timers all trigger separate compositor commits (`CommitPresentedFrameToCA` = `47.6/s`!).
+  5. **GPU Raster + SharedImage churn**: `DoEndRasterCHROMIUM::Flush` (`65.5 ms`, `120/s`), `DoRasterCHROMIUM::Deserializing` (`59.4 ms`), `OnCreateSharedImageWithData` / `OnDestroySharedImage` (`29.8 ms`, `~59/s`), `CommitPresentedFrameToCA` (`28.1 ms`, `48/s`).
+
+## Experiments
+
+| # | Experiment | Status | maxRendererCpu | renderersCpu | mainCpu | gpuCpu | totalCpu | totalMemMB | rendererMemMB | fps | Startup (1st / live) | Notes |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+| 0 | Baseline (`34a123e`) | baseline | 15.3 | 25.5 | 1.4 | 11.3 | 38.3 | 804 | 427 | 120 | 371 / 424 ms | Median of 3 (`15.3 / 14.8 / 17.0` maxRenderer; `38.3 / 37.6 / 42.7` total) |
+| 1 | `PriceCell` `useLayoutEffect` + shared 50ms flush for `Chart`/`TimeSales` + `TimeSales` virtualization + `LockScreen`/`StatusBar` clock isolation | **reverted** | 15.8 (+3.3%) | 27.1 (+6.3%) | 1.4 | 10.9 (-3.5%) | 39.4 (+2.9%) | 800 (-0.5%) | 423 (-0.9%) | 120 | — | Leading-edge 50ms flush fired on `candles` (t=0) then `quotes` (t=50ms), doubling flushes instead of merging them |
+| 2 | Direct-DOM `Text.data` updates (`Watchlist`, `OptionChain`, `SpotQuote`, `ChartQuoteHead`) + zero-clone quotes + fast `format.ts` | **kept** | 15.9* | 27.0* | 1.7* | 12.9* | 41.6* | 795 (-1.1%) | 416 (-2.6%) | 120 | — | *DVFS shifted (`main` 1.4→1.7%); clock-normalized `maxRenderer/main` dropped `10.9×→9.4×` (-14%), trace `FunctionCall` 156.8→83.0ms (-47%), `patchApplyMs` -33%, JS heap -26% (`-11MB` renderer RSS) |
+| 3 | CSS Grid + `display: flex` cells + `contain: strict` on `Watchlist`/`OptionChain` `<tr>`s (on top of Exp 2) | **reverted** | 17.5 (+14%) | 29.2 | 1.6 | 12.5 | 43.2 | 789 | 411 | 120 | — | 800 `display: flex` cells inside CSS Grid `<tr>`s was slower than `display: table-cell` (even on clean run 1 `main=1.3%`: `16.8%` vs `14.8%`) |

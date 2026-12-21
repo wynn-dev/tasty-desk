@@ -8,6 +8,7 @@ import { tasty } from '../api'
 
 const quotes = new Map<string, Quote>()
 const listeners = new Map<string, Set<() => void>>()
+const directListeners = new Map<string, Set<(q: Quote | undefined) => void>>()
 const refs = new Map<string, number>()
 let pendingSub = new Set<string>()
 let pendingUnsub = new Set<string>()
@@ -87,6 +88,17 @@ export function onQuoteFlush(cb: () => void): () => void {
   }
 }
 
+/** Subscribe directly to coalesced 50 ms quote flushes without triggering React re-renders. */
+export function subscribeQuote(sym: string, cb: (q: Quote | undefined) => void): () => void {
+  let set = directListeners.get(sym)
+  if (!set) directListeners.set(sym, (set = new Set()))
+  set.add(cb)
+  return () => {
+    set!.delete(cb)
+    if (!set!.size) directListeners.delete(sym)
+  }
+}
+
 function flushNotifications() {
   notifyTimer = null
   microQueued = false
@@ -95,7 +107,13 @@ function flushNotifications() {
     const syms = [...dirtySyms]
     dirtySyms.clear()
     for (let i = 0; i < syms.length; i++) {
-      const set = listeners.get(syms[i])
+      const sym = syms[i]
+      const dl = directListeners.get(sym)
+      if (dl) {
+        const q = quotes.get(sym)
+        for (const l of dl) l(q)
+      }
+      const set = listeners.get(sym)
       if (set) for (const l of set) l()
     }
   }
@@ -103,7 +121,7 @@ function flushNotifications() {
 }
 
 function notify(sym: string) {
-  if (!listeners.has(sym)) return
+  if (!directListeners.has(sym) && !listeners.has(sym)) return
   dirtySyms.add(sym)
   if (microQueued || notifyTimer !== null) return
   const elapsed = performance.now() - lastFlushAt
@@ -140,9 +158,14 @@ tasty.on(
           continue
         }
         const prev = quotes.get(sym)
-        const next: Quote = prev ? { ...prev } : {}
-        i = applyQuoteMask(next, data, i, mask, ts)
-        quotes.set(sym, next)
+        // Only clone when React useSyncExternalStore listeners need a fresh object identity.
+        if (prev && !listeners.has(sym)) {
+          i = applyQuoteMask(prev, data, i, mask, ts)
+        } else {
+          const next: Quote = prev ? { ...prev } : {}
+          i = applyQuoteMask(next, data, i, mask, ts)
+          quotes.set(sym, next)
+        }
         notify(sym)
         count++
       }

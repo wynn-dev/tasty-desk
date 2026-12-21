@@ -85,11 +85,21 @@ interface SideState {
 
 export interface ExecutableQuote {
   price?: number
-  /** why there is no usable price */
-  reason?: 'disconnected' | 'missing' | 'stale'
+  /**
+   * why there is no usable price: disconnected, missing side, stale,
+   * delayed (no real-time entitlement), no_timestamp (no valid exchange
+   * time), crossed (bid above ask)
+   */
+  reason?: 'disconnected' | 'missing' | 'stale' | 'delayed' | 'no_timestamp' | 'crossed'
   /** age of the side in ms, when present */
   ageMs?: number
 }
+
+/** A quote-token entitlement level that is real-time (anything not marked delayed; unknown is not). */
+export const isRealtimeLevel = (level: string | undefined) => !!level && !/delay/i.test(level)
+
+/** Exchange times this far ahead of our clock are not believed. */
+const FUTURE_SKEW_MS = 2000
 
 /** Default freshness for valuing market orders. */
 export const DEFAULT_QUOTE_MAX_AGE_MS = 5000
@@ -115,6 +125,8 @@ export class MarketDataHub {
   /** bumps on every DXLink disconnect; quotes from older generations are not executable */
   private gen = 1
   private connected = false
+  /** quote entitlement of the current connection (from the quote token) */
+  private level: string | undefined
   private flushTimer: Timer | null = null
   private statsTimer: Timer | null = null
   private eventsSinceSample = 0
@@ -132,7 +144,7 @@ export class MarketDataHub {
       getToken,
       this.onRow,
       (s, info) => {
-        this.onConnState(s)
+        this.onConnState(s, info)
         onState(s, info)
       },
       (n) => (this.eventsSinceSample += n)
@@ -144,9 +156,10 @@ export class MarketDataHub {
    * sizes) are cleared and the clear is pushed to every sink, so no client or
    * guard can mistake a cached price for a live one.
    */
-  private onConnState(s: ConnState) {
+  private onConnState(s: ConnState, info?: { level?: string }) {
     const was = this.connected
     this.connected = s === 'connected'
+    if (this.connected) this.level = info?.level
     if (was && !this.connected) {
       this.gen++
       this.sides.clear()
@@ -167,20 +180,32 @@ export class MarketDataHub {
 
   /**
    * The price you would trade at right now: the ask to buy, the bid to sell.
-   * Only when DXLink is connected, the side arrived in this connection, and
-   * its exchange time (or arrival time when DXLink gives none) is at most
-   * `maxAgeMs` old. Never falls back to the last trade or the other side.
+   * This is the GUARDED valuation (H6); display quotes are separate (the
+   * fan-out snapshot). Only when:
+   * - DXLink is connected with a real-time entitlement (not delayed/unknown),
+   * - the side arrived in this connection,
+   * - it has a valid exchange timestamp (no fallback to arrival time) that is
+   *   at most `maxAgeMs` old (and not in the future),
+   * - the book is not crossed (bid ≤ ask when both sides are present).
+   * Never falls back to the last trade or the other side.
    */
   executable(sym: string, side: 'bid' | 'ask', maxAgeMs = DEFAULT_QUOTE_MAX_AGE_MS, now = Date.now()): ExecutableQuote {
     if (!this.connected) return { reason: 'disconnected' }
+    if (!isRealtimeLevel(this.level)) return { reason: 'delayed' }
     const st = this.sides.get(sym)
-    const price = this.fan.quotes.get(sym)?.[side]
+    const q = this.fan.quotes.get(sym)
+    const price = q?.[side]
     if (!st || st.gen !== this.gen || price === undefined || !(price > 0)) return { reason: 'missing' }
     const at = side === 'bid' ? st.bidAt : st.askAt
     const ex = side === 'bid' ? st.bidEx : st.askEx
     if (!at) return { reason: 'missing' }
-    // Exchange time when we have it, but never older than when it reached us.
-    const age = now - (ex > 0 ? Math.min(ex, at) : at)
+    if (!(ex > 0) || ex > now + FUTURE_SKEW_MS) return { reason: 'no_timestamp' }
+    const bid = q?.bid
+    const ask = q?.ask
+    // A crossed book (bid above ask) prices nothing; a one-sided book cannot be crossed.
+    if (bid !== undefined && ask !== undefined && bid > 0 && ask > 0 && bid > ask) return { reason: 'crossed' }
+    // Exchange time, but never older than when it reached us.
+    const age = now - Math.min(ex, at)
     if (age > maxAgeMs) return { reason: 'stale', ageMs: age }
     return { price, ageMs: Math.max(0, age) }
   }

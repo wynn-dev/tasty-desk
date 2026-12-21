@@ -57,8 +57,7 @@ test(`live ${env}: connects read-only and every panel shows real data`, async ()
   await expect(page.locator('.statusbar')).toContainText('READ-ONLY')
 
   // Watchlist: real-time quotes.
-  const spy = panel(page, 'watchlist').locator('tr', { hasText: /^SPY/ }).first()
-  await expect(spy.locator('td.num').first()).toHaveText(/\d+\.\d{2}/, { timeout: 20_000 })
+  await expect.poll(() => panel(page, 'watchlist').locator('canvas.grid-canvas').evaluate((el: any) => el.__grid?.getRow('SPY')?.last ?? ''), { timeout: 20_000 }).toMatch(/\d+\.\d{2}/)
 
   // Positions with marks.
   await showTab(page, 'Positions')
@@ -97,6 +96,6 @@ test(`live ${env}: connects read-only and every panel shows real data`, async ()
   await page.locator('.add-menu').getByText('Option Chain').click()
   const chain = panel(page, 'chain')
   await pickSymbol(chain, 'SPY')
-  await expect(chain.locator('tbody tr:not(.spacer-row) td.ask').nth(5)).toHaveText(/\d+\.\d{2}/, { timeout: 20_000 })
+  await expect.poll(() => chain.locator('canvas.grid-canvas').evaluate((el: any) => el.__grid?.getRow(5)?.cAsk ?? ''), { timeout: 20_000 }).toMatch(/\d+\.\d{2}/)
   await page.screenshot({ path: `${shots}/chain.png` })
 })

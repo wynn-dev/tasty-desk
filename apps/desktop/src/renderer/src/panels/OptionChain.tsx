@@ -1,14 +1,19 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { quoteMid } from '@shared/orders'
-import type { ChainExpiration, ChainStrike, Instrument, InstrumentType, OptionChain as Chain, Quote } from '@shared/types'
+import type { ChainExpiration, Instrument, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
-import { cleanError, Empty, flashCell, LinkPicker, Seg, SymbolInput, Toolbar, useVirtualRange } from '../components/common'
+import { getGridTheme, GRID_FLASH_MS, snapH } from '../components/canvasGrid'
+import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPrice } from '../format'
 import { setLinked, useLinked } from '../store/app'
-import { getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
+import { getQuote, onQuoteFlush, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
 const ROW_H = 22
+const HEAD_TOP_H = 23
+const HEAD_SUB_H = 17
+const HEADER_H = HEAD_TOP_H + HEAD_SUB_H
+const PAD_X = 6
 
 export interface ChainParams extends BaseParams {
   expiration?: string
@@ -64,193 +69,63 @@ const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefi
   )
 })
 
-const StrikeRow = memo(function StrikeRow({
-  s,
-  optType,
-  itmCall,
-  atm,
-  onPick
-}: {
-  s: ChainStrike
-  optType: InstrumentType
-  itmCall: boolean
-  atm: boolean
-  onPick: Pick
-}) {
-  const cOiRef = useRef<HTMLTableCellElement>(null)
-  const cDltRef = useRef<HTMLTableCellElement>(null)
-  const cIvRef = useRef<HTMLTableCellElement>(null)
-  const cBidRef = useRef<HTMLTableCellElement>(null)
-  const cAskRef = useRef<HTMLTableCellElement>(null)
-  const pBidRef = useRef<HTMLTableCellElement>(null)
-  const pAskRef = useRef<HTMLTableCellElement>(null)
-  const pIvRef = useRef<HTMLTableCellElement>(null)
-  const pDltRef = useRef<HTMLTableCellElement>(null)
-  const pOiRef = useRef<HTMLTableCellElement>(null)
+type ChainColId = 'cOi' | 'cDlt' | 'cIv' | 'cBid' | 'cAsk' | 'strike' | 'pBid' | 'pAsk' | 'pIv' | 'pDlt' | 'pOi'
+interface ChainCol {
+  id: ChainColId
+  label: string
+  align: 'right' | 'center'
+  side: 'call' | 'strike' | 'put'
+  clickable?: 'cBid' | 'cAsk' | 'pBid' | 'pAsk'
+  x: number
+  w: number
+}
 
-  useLayoutEffect(() => {
-    let prevBid: number | undefined
-    let prevAsk: number | undefined
-    let prevOiTxt = ''
-    let prevDltTxt = ''
-    let prevIvTxt = ''
-    let prevBidTxt = ''
-    let prevAskTxt = ''
-    let seeded = false
-    const apply = (q: Quote | undefined) => {
-      const oiEl = cOiRef.current
-      if (oiEl) {
-        const t = fmtInt(q?.openInterest)
-        if (t !== prevOiTxt) {
-          prevOiTxt = t
-          setCellText(oiEl, t)
-        }
-      }
-      const dltEl = cDltRef.current
-      if (dltEl) {
-        const t = dlt(q?.delta)
-        if (t !== prevDltTxt) {
-          prevDltTxt = t
-          setCellText(dltEl, t)
-        }
-      }
-      const ivEl = cIvRef.current
-      if (ivEl) {
-        const t = pct(q?.iv)
-        if (t !== prevIvTxt) {
-          prevIvTxt = t
-          setCellText(ivEl, t)
-        }
-      }
-      const bid = q?.bid
-      const bidEl = cBidRef.current
-      if (bidEl) {
-        const t = fmtPrice(bid)
-        if (t !== prevBidTxt) {
-          prevBidTxt = t
-          setCellText(bidEl, t)
-        }
-        if (seeded && prevBid !== undefined && bid !== undefined && bid !== prevBid) flashCell(bidEl, bid > prevBid ? 1 : -1)
-        prevBid = bid
-      }
-      const ask = q?.ask
-      const askEl = cAskRef.current
-      if (askEl) {
-        const t = fmtPrice(ask)
-        if (t !== prevAskTxt) {
-          prevAskTxt = t
-          setCellText(askEl, t)
-        }
-        if (seeded && prevAsk !== undefined && ask !== undefined && ask !== prevAsk) flashCell(askEl, ask > prevAsk ? 1 : -1)
-        prevAsk = ask
-      }
-      seeded = true
-    }
-    apply(getQuote(s.callStreamer))
-    return subscribeQuote(s.callStreamer, apply)
-  }, [s.callStreamer])
+function layoutChainCols(width: number): { cols: ChainCol[]; strikeX: number; strikeW: number } {
+  const showOi = width > 640
+  const showIv = width > 520
+  const strikeW = width <= 520 ? 52 : 56
+  const callDefs: { id: ChainColId; label: string; clickable?: ChainCol['clickable'] }[] = []
+  if (showOi) callDefs.push({ id: 'cOi', label: 'OI' })
+  callDefs.push({ id: 'cDlt', label: 'Δ' })
+  if (showIv) callDefs.push({ id: 'cIv', label: 'IV' })
+  callDefs.push({ id: 'cBid', label: 'BID', clickable: 'cBid' })
+  callDefs.push({ id: 'cAsk', label: 'ASK', clickable: 'cAsk' })
 
-  useLayoutEffect(() => {
-    let prevBid: number | undefined
-    let prevAsk: number | undefined
-    let prevBidTxt = ''
-    let prevAskTxt = ''
-    let prevIvTxt = ''
-    let prevDltTxt = ''
-    let prevOiTxt = ''
-    let seeded = false
-    const apply = (q: Quote | undefined) => {
-      const bid = q?.bid
-      const bidEl = pBidRef.current
-      if (bidEl) {
-        const t = fmtPrice(bid)
-        if (t !== prevBidTxt) {
-          prevBidTxt = t
-          setCellText(bidEl, t)
-        }
-        if (seeded && prevBid !== undefined && bid !== undefined && bid !== prevBid) flashCell(bidEl, bid > prevBid ? 1 : -1)
-        prevBid = bid
-      }
-      const ask = q?.ask
-      const askEl = pAskRef.current
-      if (askEl) {
-        const t = fmtPrice(ask)
-        if (t !== prevAskTxt) {
-          prevAskTxt = t
-          setCellText(askEl, t)
-        }
-        if (seeded && prevAsk !== undefined && ask !== undefined && ask !== prevAsk) flashCell(askEl, ask > prevAsk ? 1 : -1)
-        prevAsk = ask
-      }
-      const ivEl = pIvRef.current
-      if (ivEl) {
-        const t = pct(q?.iv)
-        if (t !== prevIvTxt) {
-          prevIvTxt = t
-          setCellText(ivEl, t)
-        }
-      }
-      const dltEl = pDltRef.current
-      if (dltEl) {
-        const t = dlt(q?.delta)
-        if (t !== prevDltTxt) {
-          prevDltTxt = t
-          setCellText(dltEl, t)
-        }
-      }
-      const oiEl = pOiRef.current
-      if (oiEl) {
-        const t = fmtInt(q?.openInterest)
-        if (t !== prevOiTxt) {
-          prevOiTxt = t
-          setCellText(oiEl, t)
-        }
-      }
-      seeded = true
-    }
-    apply(getQuote(s.putStreamer))
-    return subscribeQuote(s.putStreamer, apply)
-  }, [s.putStreamer])
+  const putDefs: { id: ChainColId; label: string; clickable?: ChainCol['clickable'] }[] = [
+    { id: 'pBid', label: 'BID', clickable: 'pBid' },
+    { id: 'pAsk', label: 'ASK', clickable: 'pAsk' }
+  ]
+  if (showIv) putDefs.push({ id: 'pIv', label: 'IV' })
+  putDefs.push({ id: 'pDlt', label: 'Δ' })
+  if (showOi) putDefs.push({ id: 'pOi', label: 'OI' })
 
-  const onCallBid = useCallback(
-    (e: React.MouseEvent) => onPick({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'sell', e.shiftKey || e.metaKey, getQuote(s.callStreamer)?.bid),
-    [onPick, s.call, s.callStreamer, optType]
-  )
-  const onCallAsk = useCallback(
-    (e: React.MouseEvent) => onPick({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'buy', e.shiftKey || e.metaKey, getQuote(s.callStreamer)?.ask),
-    [onPick, s.call, s.callStreamer, optType]
-  )
-  const onPutBid = useCallback(
-    (e: React.MouseEvent) => onPick({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'sell', e.shiftKey || e.metaKey, getQuote(s.putStreamer)?.bid),
-    [onPick, s.put, s.putStreamer, optType]
-  )
-  const onPutAsk = useCallback(
-    (e: React.MouseEvent) => onPick({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'buy', e.shiftKey || e.metaKey, getQuote(s.putStreamer)?.ask),
-    [onPick, s.put, s.putStreamer, optType]
-  )
-  const cItm = itmCall ? ' itm' : ''
-  const pItm = !itmCall ? ' itm' : ''
-  return (
-    <tr className={atm ? 'atm' : ''}>
-      <td ref={cOiRef} className={`num muted${cItm}`}>—</td>
-      <td ref={cDltRef} className={`num${cItm}`}>—</td>
-      <td ref={cIvRef} className={`num muted${cItm}`}>—</td>
-      <td ref={cBidRef} className={`num bid${cItm} clickable`} onClick={onCallBid} title="Sell call (shift: add leg)">—</td>
-      <td ref={cAskRef} className={`num ask${cItm} clickable`} onClick={onCallAsk} title="Buy call (shift: add leg)">—</td>
-      <td className="strike">{fmtPrice(s.strike, s.strike % 1 ? 2 : 0)}</td>
-      <td ref={pBidRef} className={`num bid${pItm} clickable`} onClick={onPutBid} title="Sell put (shift: add leg)">—</td>
-      <td ref={pAskRef} className={`num ask${pItm} clickable`} onClick={onPutAsk} title="Buy put (shift: add leg)">—</td>
-      <td ref={pIvRef} className={`num muted${pItm}`}>—</td>
-      <td ref={pDltRef} className={`num${pItm}`}>—</td>
-      <td ref={pOiRef} className={`num muted${pItm}`}>—</td>
-    </tr>
-  )
-})
+  const sideW = Math.max(60, (width - strikeW) / 2)
+  const perCol = sideW / callDefs.length
+  const cols: ChainCol[] = []
+  let x = 0
+  for (const d of callDefs) {
+    const w = Math.round(x + perCol) - Math.round(x)
+    cols.push({ id: d.id, label: d.label, align: 'right', side: 'call', clickable: d.clickable, x: Math.round(x), w })
+    x += perCol
+  }
+  const strikeX = Math.round(x)
+  cols.push({ id: 'strike', label: 'STRIKE', align: 'center', side: 'strike', x: strikeX, w: strikeW })
+  x = strikeX + strikeW
+  const rem = width - x
+  const perPut = rem / putDefs.length
+  for (let i = 0; i < putDefs.length; i++) {
+    const d = putDefs[i]
+    const cx = Math.round(x)
+    const nx = i === putDefs.length - 1 ? width : Math.round(x + perPut)
+    cols.push({ id: d.id, label: d.label, align: 'right', side: 'put', clickable: d.clickable, x: cx, w: nx - cx })
+    x += perPut
+  }
+  return { cols, strikeX, strikeW }
+}
 
 export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams>) {
   const linked = useLinked(params.link)
   const [local, setLocal] = useState<Instrument | undefined>()
-  // Options themselves can't be an underlying: when an option is linked, keep the last underlying.
   const under = linked && linked.instrumentType !== 'Equity Option' && linked.instrumentType !== 'Future Option' ? linked : local
   const [chain, setChain] = useState<Chain | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -284,15 +159,13 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     return chain.expirations.find((e) => `${e.date}|${e.root ?? ''}` === params.expiration) ?? chain.expirations.find((e) => e.dte > 0) ?? chain.expirations[0]
   }, [chain, params.expiration])
 
-  // Futures options price off their own future contract, not the front month.
   const [expUnder, setExpUnder] = useState<string | undefined>()
   useEffect(() => {
     if (!exp?.underlying || exp.underlying === under?.symbol) return setExpUnder(undefined)
     void tasty.resolve(exp.underlying).then((i) => setExpUnder(i.streamerSymbol)).catch(() => setExpUnder(undefined))
   }, [exp?.underlying, under?.symbol])
   const underSym = expUnder ?? under?.streamerSymbol
-  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
-  // Only re-render OptionChain when spot crosses a strike boundary or ATM midpoint.
+
   const [strikeState, setStrikeState] = useState('')
   useEffect(() => {
     if (!underSym) {
@@ -333,6 +206,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       release([underSym])
     }
   }, [underSym, exp])
+
   const [bucketStr, firstGeStr, atmIdxStr] = strikeState ? strikeState.split(':') : ['', '', '']
   const bucket = bucketStr ? Number(bucketStr) : undefined
   const firstGeStrike = firstGeStr && exp ? exp.strikes[Number(firstGeStr)]?.strike : undefined
@@ -343,7 +217,6 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     if (bucket === undefined) return exp.strikes.slice(Math.max(0, Math.floor(exp.strikes.length / 2) - width), Math.floor(exp.strikes.length / 2) + width)
     const atm = atmIdxStr ? Number(atmIdxStr) : 0
     return exp.strikes.slice(Math.max(0, atm - width), atm + width + 1)
-    // Recentre only when spot crosses a strike, not on every tick.
   }, [exp, width, bucket])
 
   const allStrikeSyms = useMemo(() => {
@@ -352,7 +225,6 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     return out
   }, [strikes])
   useQuoteSubscriptions(allStrikeSyms)
-  const [start, end] = useVirtualRange(scrollEl, strikes.length, ROW_H)
 
   const tickSizes = exp?.tickSizes ?? chain?.tickSizes
   const multiplier = exp?.multiplier ?? chain?.sharesPerContract
@@ -366,6 +238,467 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       }),
     [params.link, tickSizes, multiplier, exp?.underlying, chain?.underlying]
   )
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const pickRef = useRef(pick)
+  pickRef.current = pick
+  const optTypeRef = useRef(chain?.instrumentType)
+  optTypeRef.current = chain?.instrumentType
+  const stateRef = useRef({ bucket, firstGeStrike, atmStrike })
+  const redrawRef = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    const prev = stateRef.current
+    if (prev.bucket !== bucket || prev.firstGeStrike !== firstGeStrike || prev.atmStrike !== atmStrike) {
+      stateRef.current = { bucket, firstGeStrike, atmStrike }
+      redrawRef.current()
+    }
+  }, [bucket, firstGeStrike, atmStrike])
+
+  useLayoutEffect(() => {
+    const scrollEl = scrollRef.current
+    const canvas = canvasRef.current
+    if (!scrollEl || !canvas || !strikes.length) return
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) return
+    const theme = getGridTheme()
+
+    const n = strikes.length
+    // 4 flash slots per row: [cBid, cAsk, pBid, pAsk]
+    const prevVals = new Float64Array(n * 4).fill(NaN)
+    const flashDir = new Int8Array(n * 4)
+    const flashExp = new Float64Array(n * 4)
+    const seededC = new Uint8Array(n)
+    const seededP = new Uint8Array(n)
+    const dirtyRows = new Set<number>()
+
+    let w = 0
+    let h = 0
+    let dpr = window.devicePixelRatio || 1
+    let layout = layoutChainCols(400)
+    let scrollTop = scrollEl.scrollTop
+    let hoverRow = -1
+    let hoverCol: ChainCol['clickable'] | null = null
+    let fullDirty = true
+    let raf = 0
+    let flashTimer: number | null = null
+    let destroyed = false
+
+    const schedule = () => {
+      if (!raf && !destroyed) raf = requestAnimationFrame(paint)
+    }
+
+    const scheduleFlashFallback = () => {
+      if (flashTimer !== null) return
+      let soonest = Infinity
+      for (let i = 0; i < flashExp.length; i++) {
+        if (flashDir[i] !== 0 && flashExp[i] < soonest) soonest = flashExp[i]
+      }
+      if (soonest === Infinity) return
+      const delay = Math.max(120, soonest - performance.now())
+      flashTimer = window.setTimeout(() => {
+        flashTimer = null
+        sweepExpired()
+      }, delay)
+    }
+
+    const sweepExpired = () => {
+      if (flashTimer !== null) {
+        clearTimeout(flashTimer)
+        flashTimer = null
+      }
+      const now = performance.now()
+      let anyActive = false
+      let changed = false
+      for (let r = 0; r < n; r++) {
+        const base = r * 4
+        let rowExpired = false
+        for (let k = 0; k < 4; k++) {
+          const idx = base + k
+          if (flashDir[idx] !== 0) {
+            if (now >= flashExp[idx]) {
+              flashDir[idx] = 0
+              rowExpired = true
+            } else {
+              anyActive = true
+            }
+          }
+        }
+        if (rowExpired) {
+          dirtyRows.add(r)
+          changed = true
+        }
+      }
+      if (changed) schedule()
+      if (anyActive) scheduleFlashFallback()
+    }
+
+    const updateFlash = (idx: number, val: number | undefined, isSeeded: boolean, now: number) => {
+      const prev = prevVals[idx]
+      const cur = val !== undefined && Number.isFinite(val) ? val : NaN
+      prevVals[idx] = cur
+      if (isSeeded && prev === prev && cur === cur && cur !== prev) {
+        flashDir[idx] = cur > prev ? 1 : -1
+        flashExp[idx] = now + GRID_FLASH_MS
+        scheduleFlashFallback()
+      }
+    }
+
+    const drawHeader = () => {
+      const { cols, strikeX, strikeW } = layout
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, w, HEADER_H)
+      ctx.fillStyle = theme.panel2
+      ctx.fillRect(strikeX, 0, strikeW, HEAD_TOP_H)
+
+      ctx.font = theme.fontHead
+      ctx.textBaseline = 'middle'
+      const topMid = HEAD_TOP_H / 2
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i]
+        ctx.fillStyle = theme.muted
+        ctx.textAlign = c.align
+        const tx = c.align === 'center' ? c.x + c.w / 2 : c.x + c.w - PAD_X
+        ctx.fillText(c.label, tx, topMid)
+      }
+
+      ctx.strokeStyle = theme.lineStrong
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      const y1 = snapH(HEAD_TOP_H, dpr)
+      ctx.moveTo(0, y1)
+      ctx.lineTo(w, y1)
+      ctx.stroke()
+
+      // Sub-header: CALLS / PUTS
+      ctx.font = theme.fontSub
+      ctx.fillStyle = theme.muted
+      ctx.textAlign = 'center'
+      const subMid = HEAD_TOP_H + HEAD_SUB_H / 2
+      ctx.fillText('CALLS', strikeX / 2, subMid)
+      ctx.fillText('PUTS', strikeX + strikeW + (w - strikeX - strikeW) / 2, subMid)
+
+      ctx.strokeStyle = theme.lineStrong
+      ctx.beginPath()
+      const y2 = snapH(HEADER_H, dpr)
+      ctx.moveTo(0, y2)
+      ctx.lineTo(w, y2)
+      ctx.stroke()
+    }
+
+    const drawRow = (r: number, y: number) => {
+      const s = strikes[r]
+      const c = getQuote(s.callStreamer)
+      const p = getQuote(s.putStreamer)
+      const st = stateRef.current
+      const itmCall = st.bucket !== undefined && (st.firstGeStrike === undefined || s.strike < st.firstGeStrike)
+      const isAtm = s.strike === st.atmStrike
+      const isHover = hoverRow === r
+      const { cols, strikeX, strikeW } = layout
+
+      // Row base background
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, y, w, ROW_H)
+
+      // ITM shading
+      ctx.fillStyle = theme.itm
+      if (itmCall) ctx.fillRect(0, y, strikeX, ROW_H - 1)
+      else ctx.fillRect(strikeX + strikeW, y, w - strikeX - strikeW, ROW_H - 1)
+
+      // Strike column background
+      ctx.fillStyle = theme.panel2
+      ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
+
+      if (isHover) {
+        ctx.fillStyle = theme.hover
+        ctx.fillRect(0, y, w, ROW_H - 1)
+      }
+
+      const base = r * 4
+      const midY = y + ROW_H / 2
+      ctx.textBaseline = 'middle'
+      let curFont = ''
+      let curAlign: CanvasTextAlign | '' = ''
+
+      for (let i = 0; i < cols.length; i++) {
+        const col = cols[i]
+        // Flash fill
+        let fDir = 0
+        if (col.id === 'cBid') fDir = flashDir[base]
+        else if (col.id === 'cAsk') fDir = flashDir[base + 1]
+        else if (col.id === 'pBid') fDir = flashDir[base + 2]
+        else if (col.id === 'pAsk') fDir = flashDir[base + 3]
+        if (fDir !== 0) {
+          ctx.fillStyle = fDir > 0 ? theme.upFlash : theme.downFlash
+          ctx.fillRect(col.x, y, col.w, ROW_H - 1)
+        }
+
+        // Hover outline on clickable bid/ask
+        if (isHover && col.clickable && col.clickable === hoverCol) {
+          ctx.strokeStyle = col.clickable === 'cBid' || col.clickable === 'pBid' ? theme.down : theme.up
+          ctx.lineWidth = 1
+          ctx.strokeRect(col.x + 0.5, y + 0.5, col.w - 1, ROW_H - 2)
+        }
+
+        let txt = '—'
+        let color = theme.text
+        let bold = false
+        switch (col.id) {
+          case 'cOi':
+            txt = fmtInt(c?.openInterest)
+            color = theme.muted
+            break
+          case 'cDlt':
+            txt = dlt(c?.delta)
+            break
+          case 'cIv':
+            txt = pct(c?.iv)
+            color = theme.muted
+            break
+          case 'cBid':
+            txt = fmtPrice(c?.bid)
+            color = theme.textStrong
+            break
+          case 'cAsk':
+            txt = fmtPrice(c?.ask)
+            color = theme.textStrong
+            break
+          case 'strike':
+            txt = fmtPrice(s.strike, s.strike % 1 ? 2 : 0)
+            color = theme.textStrong
+            bold = true
+            break
+          case 'pBid':
+            txt = fmtPrice(p?.bid)
+            color = theme.textStrong
+            break
+          case 'pAsk':
+            txt = fmtPrice(p?.ask)
+            color = theme.textStrong
+            break
+          case 'pIv':
+            txt = pct(p?.iv)
+            color = theme.muted
+            break
+          case 'pDlt':
+            txt = dlt(p?.delta)
+            break
+          case 'pOi':
+            txt = fmtInt(p?.openInterest)
+            color = theme.muted
+            break
+        }
+        const f = bold ? theme.fontBold : theme.font
+        if (f !== curFont) ctx.font = curFont = f
+        ctx.fillStyle = color
+        if (col.align !== curAlign) ctx.textAlign = curAlign = col.align
+        const tx = col.align === 'center' ? col.x + col.w / 2 : col.x + col.w - PAD_X
+        ctx.fillText(txt, tx, midY)
+      }
+
+      ctx.fillStyle = isAtm ? theme.accent : theme.rowBorder
+      ctx.fillRect(0, y + ROW_H - 1, w, 1)
+    }
+
+    const paint = () => {
+      raf = 0
+      if (destroyed || w <= 0 || h <= 0) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const bodyH = Math.max(0, h - HEADER_H)
+      const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H))
+      const lastRow = Math.min(n - 1, Math.ceil((scrollTop + bodyH) / ROW_H))
+
+      if (fullDirty) {
+        fullDirty = false
+        dirtyRows.clear()
+        ctx.fillStyle = theme.panel
+        ctx.fillRect(0, HEADER_H, w, bodyH)
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, HEADER_H, w, bodyH)
+        ctx.clip()
+        for (let r = firstRow; r <= lastRow; r++) {
+          drawRow(r, HEADER_H + r * ROW_H - scrollTop)
+        }
+        ctx.restore()
+        drawHeader()
+        return
+      }
+
+      if (!dirtyRows.size) return
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, HEADER_H, w, bodyH)
+      ctx.clip()
+      for (const r of dirtyRows) {
+        if (r < firstRow || r > lastRow) continue
+        drawRow(r, HEADER_H + r * ROW_H - scrollTop)
+      }
+      ctx.restore()
+      dirtyRows.clear()
+    }
+
+    const resize = () => {
+      dpr = window.devicePixelRatio || 1
+      w = Math.max(1, scrollEl.clientWidth)
+      h = Math.max(1, scrollEl.clientHeight)
+      canvas.width = Math.round(w * dpr)
+      canvas.height = Math.round(h * dpr)
+      canvas.style.width = `${w}px`
+      canvas.style.height = `${h}px`
+      layout = layoutChainCols(w)
+      fullDirty = true
+      schedule()
+    }
+
+    redrawRef.current = () => {
+      fullDirty = true
+      schedule()
+    }
+
+    const unsubs: (() => void)[] = []
+    for (let r = 0; r < n; r++) {
+      const s = strikes[r]
+      const onCall = (q: Quote | undefined) => {
+        const now = performance.now()
+        const isSeeded = seededC[r] === 1
+        const base = r * 4
+        updateFlash(base, q?.bid, isSeeded, now)
+        updateFlash(base + 1, q?.ask, isSeeded, now)
+        seededC[r] = 1
+        const bodyH = Math.max(0, h - HEADER_H)
+        const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H))
+        const lastRow = Math.min(n - 1, Math.ceil((scrollTop + bodyH) / ROW_H))
+        if (r >= firstRow && r <= lastRow) {
+          dirtyRows.add(r)
+          schedule()
+        }
+      }
+      const onPut = (q: Quote | undefined) => {
+        const now = performance.now()
+        const isSeeded = seededP[r] === 1
+        const base = r * 4
+        updateFlash(base + 2, q?.bid, isSeeded, now)
+        updateFlash(base + 3, q?.ask, isSeeded, now)
+        seededP[r] = 1
+        const bodyH = Math.max(0, h - HEADER_H)
+        const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H))
+        const lastRow = Math.min(n - 1, Math.ceil((scrollTop + bodyH) / ROW_H))
+        if (r >= firstRow && r <= lastRow) {
+          dirtyRows.add(r)
+          schedule()
+        }
+      }
+      onCall(getQuote(s.callStreamer))
+      onPut(getQuote(s.putStreamer))
+      unsubs.push(subscribeQuote(s.callStreamer, onCall))
+      unsubs.push(subscribeQuote(s.putStreamer, onPut))
+    }
+    const offFlush = onQuoteFlush(sweepExpired)
+
+    const onScroll = () => {
+      scrollTop = scrollEl.scrollTop
+      fullDirty = true
+      schedule()
+    }
+
+    const hitTest = (clientX: number, clientY: number) => {
+      const rect = canvas.getBoundingClientRect()
+      const x = clientX - rect.left
+      const y = clientY - rect.top
+      if (y < HEADER_H) return { r: -1, col: null as ChainCol['clickable'] | null }
+      const r = Math.floor((y - HEADER_H + scrollTop) / ROW_H)
+      if (r < 0 || r >= n) return { r: -1, col: null as ChainCol['clickable'] | null }
+      for (const c of layout.cols) {
+        if (x >= c.x && x < c.x + c.w) return { r, col: c.clickable ?? null }
+      }
+      return { r, col: null as ChainCol['clickable'] | null }
+    }
+
+    const onMove = (e: MouseEvent) => {
+      const { r, col } = hitTest(e.clientX, e.clientY)
+      if (r !== hoverRow || col !== hoverCol) {
+        if (hoverRow >= 0) dirtyRows.add(hoverRow)
+        hoverRow = r
+        hoverCol = col
+        if (hoverRow >= 0) dirtyRows.add(hoverRow)
+        canvas.style.cursor = col ? 'pointer' : ''
+        canvas.title =
+          col === 'cBid'
+            ? 'Sell call (shift: add leg)'
+            : col === 'cAsk'
+              ? 'Buy call (shift: add leg)'
+              : col === 'pBid'
+                ? 'Sell put (shift: add leg)'
+                : col === 'pAsk'
+                  ? 'Buy put (shift: add leg)'
+                  : ''
+        schedule()
+      }
+    }
+
+    const onLeave = () => {
+      if (hoverRow >= 0) {
+        dirtyRows.add(hoverRow)
+        hoverRow = -1
+        hoverCol = null
+        canvas.style.cursor = ''
+        canvas.title = ''
+        schedule()
+      }
+    }
+
+    const onClick = (e: MouseEvent) => {
+      const { r, col } = hitTest(e.clientX, e.clientY)
+      if (r < 0 || !col || !optTypeRef.current) return
+      const s = strikes[r]
+      const append = e.shiftKey || e.metaKey
+      const optType = optTypeRef.current
+      if (col === 'cBid') pickRef.current({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'sell', append, getQuote(s.callStreamer)?.bid)
+      else if (col === 'cAsk') pickRef.current({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'buy', append, getQuote(s.callStreamer)?.ask)
+      else if (col === 'pBid') pickRef.current({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'sell', append, getQuote(s.putStreamer)?.bid)
+      else if (col === 'pAsk') pickRef.current({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'buy', append, getQuote(s.putStreamer)?.ask)
+    }
+
+    ;(canvas as unknown as Record<string, unknown>).__grid = {
+      rowCount: () => n,
+      cellPoint: (row: number, id: ChainColId) => {
+        const col = layout.cols.find((c) => c.id === id)
+        if (!col || row < 0 || row >= n) return null
+        return { x: col.x + col.w / 2, y: HEADER_H + row * ROW_H - scrollTop + ROW_H / 2 }
+      },
+      getRow: (row: number) => {
+        const s = strikes[row]
+        if (!s) return null
+        const c = getQuote(s.callStreamer)
+        const p = getQuote(s.putStreamer)
+        return { strike: s.strike, cBid: fmtPrice(c?.bid), cAsk: fmtPrice(c?.ask), pBid: fmtPrice(p?.bid), pAsk: fmtPrice(p?.ask) }
+      }
+    }
+
+    scrollEl.addEventListener('scroll', onScroll, { passive: true })
+    canvas.addEventListener('mousemove', onMove)
+    canvas.addEventListener('mouseleave', onLeave)
+    canvas.addEventListener('click', onClick)
+    const ro = new ResizeObserver(resize)
+    ro.observe(scrollEl)
+    resize()
+    paint()
+
+    return () => {
+      destroyed = true
+      if (raf) cancelAnimationFrame(raf)
+      if (flashTimer !== null) clearTimeout(flashTimer)
+      offFlush()
+      for (const u of unsubs) u()
+      scrollEl.removeEventListener('scroll', onScroll)
+      canvas.removeEventListener('mousemove', onMove)
+      canvas.removeEventListener('mouseleave', onLeave)
+      canvas.removeEventListener('click', onClick)
+      ro.disconnect()
+    }
+  }, [strikes])
 
   return (
     <div className="panel">
@@ -408,51 +741,11 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       ) : !exp ? (
         <Empty>No options</Empty>
       ) : (
-        <div className="scroll" ref={setScrollEl}>
-          <table className="grid chain">
-            <thead>
-              <tr>
-                <th className="num">OI</th>
-                <th className="num">Δ</th>
-                <th className="num">IV</th>
-                <th className="num">Bid</th>
-                <th className="num">Ask</th>
-                <th className="strike">Strike</th>
-                <th className="num">Bid</th>
-                <th className="num">Ask</th>
-                <th className="num">IV</th>
-                <th className="num">Δ</th>
-                <th className="num">OI</th>
-              </tr>
-              <tr className="sub">
-                <th colSpan={5}>Calls</th>
-                <th />
-                <th colSpan={5}>Puts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {start > 0 && (
-                <tr className="spacer-row" aria-hidden="true">
-                  <td colSpan={11} style={{ height: start * ROW_H }} />
-                </tr>
-              )}
-              {strikes.slice(start, end).map((s) => (
-                <StrikeRow
-                  key={s.call}
-                  s={s}
-                  optType={chain!.instrumentType}
-                  itmCall={bucket !== undefined && (firstGeStrike === undefined || s.strike < firstGeStrike)}
-                  atm={s.strike === atmStrike}
-                  onPick={pick}
-                />
-              ))}
-              {end < strikes.length && (
-                <tr className="spacer-row" aria-hidden="true">
-                  <td colSpan={11} style={{ height: (strikes.length - end) * ROW_H }} />
-                </tr>
-              )}
-            </tbody>
-          </table>
+        <div className="scroll grid-scroll" ref={scrollRef}>
+          <div className="grid-sticky">
+            <canvas className="grid-canvas" ref={canvasRef} aria-label="Option Chain" />
+          </div>
+          <div className="grid-spacer" style={{ height: HEADER_H + strikes.length * ROW_H }} />
         </div>
       )}
     </div>

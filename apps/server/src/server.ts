@@ -94,7 +94,7 @@ interface SockData {
   conn?: Conn
 }
 
-class Conn implements MarketSink, ApprovalTarget {
+export class Conn implements MarketSink, ApprovalTarget {
   private static seq = 0
   readonly connId = ++Conn.seq
   readonly nonce = randomBase64Url(32)
@@ -104,6 +104,8 @@ class Conn implements MarketSink, ApprovalTarget {
   /** quote symbols this connection subscribed (set-based: duplicates do not count twice) */
   quoteSubs = new Set<string>()
   private held = new Map<string, { name: EventName; data: unknown }>()
+  /** while events are held: re-check congestion (Bun only calls drain after real backpressure) */
+  private heldTimer: ReturnType<typeof setInterval> | null = null
   authTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
@@ -133,6 +135,12 @@ class Conn implements MarketSink, ApprovalTarget {
       // Re-insert so the order of delivery follows the latest update.
       this.held.delete(key)
       this.held.set(key, { name, data })
+      // Congested is a soft threshold far below Bun's backpressure limit, so
+      // its drain callback may never come: poll until the buffer has room.
+      if (!this.heldTimer)
+        this.heldTimer = setInterval(() => {
+          if (!this.congested()) this.drain()
+        }, 50)
       return
     }
     this.send({ t: 'evt', name, data } as ServerMsg)
@@ -140,6 +148,8 @@ class Conn implements MarketSink, ApprovalTarget {
 
   /** Socket drained: send what was held back. */
   drain() {
+    if (this.heldTimer) clearInterval(this.heldTimer)
+    this.heldTimer = null
     if (!this.held.size) return
     const held = this.held
     this.held = new Map()
@@ -160,7 +170,16 @@ class Conn implements MarketSink, ApprovalTarget {
     return this.ws.getBufferedAmount() > SOFT_BUFFER
   }
 
+  /** The socket closed: nothing more to send. */
+  dispose() {
+    if (this.heldTimer) clearInterval(this.heldTimer)
+    this.heldTimer = null
+    this.held.clear()
+  }
+
   kick(code: number, reason: string) {
+    if (this.heldTimer) clearInterval(this.heldTimer)
+    this.heldTimer = null
     try {
       this.send({ t: 'error', code: String(code), message: reason })
       this.ws.close(code, reason)
@@ -523,6 +542,7 @@ export class DeskServer {
     const c = ws.data.conn
     if (!c) return
     if (c.authTimer) clearTimeout(c.authTimer)
+    c.dispose()
     this.conns.delete(c.connId)
     this.session.hub.dropSink(c)
     this.approvals.detach(c)

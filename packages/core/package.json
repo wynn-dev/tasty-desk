@@ -9,7 +9,8 @@
     "./types": "./src/types.ts",
     "./symbols": "./src/symbols.ts",
     "./orders": "./src/orders.ts",
-    "./quoteCodec": "./src/quoteCodec.ts"
+    "./quoteCodec": "./src/quoteCodec.ts",
+    "./pricing": "./src/pricing.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tests/tsconfig.json",

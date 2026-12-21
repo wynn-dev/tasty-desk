@@ -9,6 +9,7 @@ import type {
   Position,
   Watchlist
 } from '@shared/types'
+import { parseTickSizes } from '@shared/orders'
 import type { Transport } from './http'
 
 const n = (v: unknown): number => {
@@ -115,6 +116,20 @@ function mapExpirations(raw: any[], extra?: (e: any) => Partial<ChainExpiration>
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 }
 
+/**
+ * Dollars per point of futures-option premium. tastytrade's `notional-value`
+ * is in display units (0.5 for /ES with display-factor 0.01), so prefer the
+ * underlying future's notional multiplier and only fall back to the ratio.
+ */
+export function futureOptionMultiplier(opt: any, future?: any): number | undefined {
+  const nm = Number(future?.['notional-multiplier'])
+  if (nm > 0) return nm
+  const nv = Number(opt?.['notional-value'])
+  const df = Number(opt?.['display-factor'])
+  if (nv > 0 && df > 0) return Math.round((nv / df) * 1e6) / 1e6
+  return undefined
+}
+
 // ----------------------------------------------------------------- service
 
 export class TastyApi {
@@ -214,12 +229,16 @@ export class TastyApi {
     // Prefer the standard chain; merge others (e.g. SPXW alongside SPX) into one view.
     const expirations: ChainExpiration[] = []
     let shares = 100
+    let tickSizes = parseTickSizes(items[0]?.['tick-sizes'])
     for (const it of items) {
-      if (it['option-chain-type'] === 'Standard') shares = n(it['shares-per-contract']) || 100
+      if (it['option-chain-type'] === 'Standard') {
+        shares = n(it['shares-per-contract']) || 100
+        tickSizes = parseTickSizes(it['tick-sizes']) ?? tickSizes
+      }
       expirations.push(...mapExpirations(it.expirations, () => ({ root: it['root-symbol'] })))
     }
     expirations.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.root ?? '').localeCompare(b.root ?? '')))
-    return { underlying: symbol, instrumentType: 'Equity Option', sharesPerContract: shares, expirations }
+    return { underlying: symbol, instrumentType: 'Equity Option', sharesPerContract: shares, tickSizes, expirations }
   }
 
   async futuresChain(product: string): Promise<OptionChain> {
@@ -230,10 +249,16 @@ export class TastyApi {
     const expirations: ChainExpiration[] = []
     for (const chain of r.data?.['option-chains'] ?? []) {
       expirations.push(
-        ...mapExpirations(chain.expirations, (e) => ({
-          underlying: e['underlying-symbol'],
-          root: e['option-root-symbol'] ?? chain['root-symbol']
-        }))
+        ...mapExpirations(chain.expirations, (e) => {
+          const fut = futuresBySymbol.get(e['underlying-symbol'])
+          return {
+            underlying: e['underlying-symbol'],
+            underlyingStreamer: fut?.['streamer-symbol'],
+            root: e['option-root-symbol'] ?? chain['root-symbol'],
+            tickSizes: parseTickSizes(e['tick-sizes']),
+            multiplier: futureOptionMultiplier(e, fut)
+          }
+        })
       )
     }
     expirations.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))

@@ -4,7 +4,7 @@ import type { Order, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtQty } from '../format'
-import { useAccount } from '../store/app'
+import { useAccount, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
@@ -41,6 +41,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
   const [price, setPrice] = useState(o.price?.toString() ?? '')
   const [err, setErr] = useState<string | null>(null)
   const working = WORKING.has(o.status)
+  const readOnly = !!useSettings()?.readOnly
 
   const replace = async () => {
     const p = Number(price)
@@ -78,7 +79,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
             }}
           />
         ) : (
-          <span className={o.editable ? 'clickable' : ''} onClick={() => o.editable && working && setEditing(true)} title={o.editable ? 'Click to change price' : undefined}>
+          <span className={o.editable ? 'clickable' : ''} onClick={() => o.editable && working && !readOnly && setEditing(true)} title={o.editable ? 'Click to change price' : undefined}>
             {priceText(o)}
           </span>
         )}
@@ -94,6 +95,8 @@ const Row = memo(function Row({ o }: { o: Order }) {
         {working && o.cancellable && (
           <button
             className="small danger"
+            disabled={readOnly}
+            title={readOnly ? 'Read-only mode' : undefined}
             onClick={() => void tasty.cancel(o.id).then((r) => !r.ok && setErr(r.error ?? 'Cancel failed'))}
           >
             Cancel
@@ -102,7 +105,8 @@ const Row = memo(function Row({ o }: { o: Order }) {
         {working && o.complexOrderId && (
           <button
             className="small"
-            title="Cancel the whole bracket"
+            disabled={readOnly}
+            title={readOnly ? 'Read-only mode' : 'Cancel the whole bracket'}
             onClick={() => void tasty.cancelComplex(o.complexOrderId!).then((r) => !r.ok && setErr(r.error ?? 'Cancel failed'))}
           >
             ⊘ all
@@ -121,6 +125,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     filter === 'all' ? true : filter === 'working' ? WORKING.has(o.status) : o.status === 'Filled'
   )
   const working = orders.filter((o) => WORKING.has(o.status) && o.cancellable)
+  const readOnly = !!useSettings()?.readOnly
 
   const cancelAll = async () => {
     if (!working.length || !confirm(`Cancel ${working.length} working order(s)?`)) return
@@ -143,7 +148,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           ]}
         />
         <span className="spacer" />
-        <button className="danger" disabled={!working.length} onClick={() => void cancelAll().catch((e) => setErr(cleanError(e)))}>
+        <button className="danger" disabled={!working.length || readOnly} title={readOnly ? 'Read-only mode' : undefined} onClick={() => void cancelAll().catch((e) => setErr(cleanError(e)))}>
           Cancel all
         </button>
       </Toolbar>

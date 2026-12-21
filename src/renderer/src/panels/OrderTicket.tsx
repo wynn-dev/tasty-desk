@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { defaultPriceEffect, isBuy, netMid, quoteMid, resolveAction, roundToTick } from '@shared/orders'
+import { defaultPriceEffect, isBuy, netMid, quoteMid, resolveAction, roundToTick, tickFor } from '@shared/orders'
 import { isOption, optionLabel } from '@shared/symbols'
 import type {
   DryRunResult,
@@ -104,7 +104,27 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   const single = legs.length === 1
-  const first = legs[0]?.instrument
+  const staged = legs[0]?.instrument
+  // Panels like Positions/Watchlist stage bare instruments; fetch the full one
+  // (tick table, multiplier) so prices snap to valid increments.
+  const [full, setFull] = useState<Instrument | undefined>()
+  const needsLookup = !!staged && !staged.tickSizes && !staged.tickSize
+  useEffect(() => {
+    if (!staged || !needsLookup) return
+    let live = true
+    tasty
+      .resolve(staged.symbol)
+      .then((i) => live && i.symbol === staged.symbol && setFull(i))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staged?.symbol, needsLookup])
+  const first: Instrument | undefined =
+    staged && needsLookup && full?.symbol === staged.symbol
+      ? { ...staged, tickSizes: full.tickSizes, tickSize: full.tickSize, multiplier: staged.multiplier ?? full.multiplier }
+      : staged
 
   useEffect(() => setTitle(first ? `Ticket · ${first.symbol}${legs.length > 1 ? ` +${legs.length - 1}` : ''}` : 'Order Ticket'), [first?.symbol, legs.length, setTitle])
 
@@ -152,11 +172,15 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const quotes: (Quote | undefined)[] = legs.map((l) => getQuote(l.instrument.streamerSymbol))
   const apiLegs = legs.map((l) => ({ action: legAction(l, single), quantity: l.ratio }))
   const mid = single ? quoteMid(quotes[0]) : netMid(apiLegs, quotes)
-  const tick = first?.tickSize ?? (isOption(first?.instrumentType ?? 'Equity') && Math.abs(mid ?? 0) >= 3 ? 0.05 : 0.01)
+  // Tick tables are price-tiered (e.g. 0.05 below $3, 0.10 above), so look the
+  // tick up at the price being quoted. Spreads use the first leg's table.
+  const midTick = tickFor(first, mid ?? 0)
   const autoEffect = defaultPriceEffect(apiLegs, mid)
   const priceEffect = single ? autoEffect : effect ?? autoEffect
-  const autoPrice = mid !== undefined ? roundToTick(Math.abs(mid), tick) : undefined
+  const autoPrice = mid !== undefined ? roundToTick(Math.abs(mid), midTick) : undefined
   const limitPrice = price !== '' ? Number(price) : autoPrice
+  const tick = tickFor(first, limitPrice ?? mid ?? 0)
+  const tickDown = limitPrice !== undefined ? tickFor(first, Math.max(0, limitPrice - tick / 2) - 1e-9) : tick
 
   const nat = (side: 'bid' | 'ask') => {
     if (single) return quotes[0]?.[side]
@@ -238,7 +262,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }
 
   const posQty = first ? positionQty(first.symbol) : 0
-  const est = limitPrice !== undefined && first ? limitPrice * qty * (legs[0].ratio || 1) * (isOption(first.instrumentType) ? 100 : first.multiplier ?? 1) : undefined
+  const est = limitPrice !== undefined && first ? limitPrice * qty * (legs[0].ratio || 1) * (first.multiplier ?? (isOption(first.instrumentType) ? 100 : 1)) : undefined
 
   return (
     <div className="panel ticket" onKeyDown={onKey}>
@@ -348,7 +372,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   <button className="small" onClick={() => setPrice(String(nat('ask') ?? ''))}>
                     Ask
                   </button>
-                  <button className="small" title="Down one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tick, tick)))}>
+                  <button className="small" title="Down one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
                     −
                   </button>
                   <button className="small" title="Up one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>

@@ -20,6 +20,13 @@ export interface Instrument {
   underlying?: string
   multiplier?: number
   tickSize?: number
+  /** tastytrade tick table: use `value` while price < `threshold`; last entry has no threshold. */
+  tickSizes?: TickSize[]
+}
+
+export interface TickSize {
+  threshold?: number
+  value: number
 }
 
 /**
@@ -285,6 +292,10 @@ export interface ChainExpiration {
   underlying?: string
   underlyingStreamer?: string
   root?: string
+  /** Option tick table for this expiration (futures options). */
+  tickSizes?: TickSize[]
+  /** Dollar value of one point of option premium (futures options). */
+  multiplier?: number
   strikes: ChainStrike[]
 }
 
@@ -292,6 +303,8 @@ export interface OptionChain {
   underlying: string
   instrumentType: 'Equity Option' | 'Future Option'
   sharesPerContract: number
+  /** Option tick table (equity options). */
+  tickSizes?: TickSize[]
   expirations: ChainExpiration[]
 }
 

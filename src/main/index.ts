@@ -74,7 +74,7 @@ function registerIpc() {
     const { env: _ignored, ...rest } = patch
     const s = store.updateSettings(rest)
     if (rest.flushIntervalMs) session.md.setFlushInterval(rest.flushIntervalMs)
-    if (rest.readOnly !== undefined) session.status = { ...session.status, readOnly: rest.readOnly }
+    if (rest.readOnly !== undefined) session.status = { ...session.status, readOnly: s.readOnly }
     broadcast(EVT.settings, s)
     broadcast(EVT.status, session.status)
     return s

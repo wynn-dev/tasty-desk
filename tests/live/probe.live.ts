@@ -163,8 +163,32 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
 
     // Future option symbol must resolve through the instruments endpoint too.
     const fo = await resolver.resolve(fm.call)
-    log(`resolve future option ${fm.call} → streamer ${fo.streamerSymbol} mult ${fo.multiplier}`)
+    log(`resolve future option ${fm.call} → streamer ${fo.streamerSymbol} mult ${fo.multiplier} ticks ${JSON.stringify(fo.tickSizes)}`)
     expect(fo.streamerSymbol).toBe(fm.callStreamer)
+    expect(fo.multiplier).toBe(50)
+    expect(fe.multiplier).toBe(50)
+    expect(fo.tickSizes?.length).toBeGreaterThan(1)
+    expect(fe.tickSizes?.length).toBeGreaterThan(1)
+    expect(spyChain.tickSizes?.length).toBeGreaterThan(0)
+
+    // Every futures-option product: chain multiplier must equal the future's point value.
+    for (const prod of ['/CL', '/GC', '/ZB', '/NQ', '/MES']) {
+      const fut = instruments.get(prod)
+      const ch = await api.futuresChain(prod)
+      const ex = ch.expirations.find((x) => x.underlying === fut?.symbol) ?? ch.expirations[0]
+      const st = ex?.strikes[Math.floor((ex?.strikes.length ?? 0) / 2)]
+      const r = st ? await resolver.resolve(st.call) : undefined
+      log(`${prod} options: chain mult ${ex?.multiplier} resolved mult ${r?.multiplier} future mult ${fut?.multiplier} (${ex?.underlying})`)
+      if (ex?.underlying === fut?.symbol) expect(ex?.multiplier).toBe(fut?.multiplier)
+      expect(r?.multiplier).toBe(ex?.multiplier)
+    }
+
+    // Position options get a tick table too.
+    for (const p of positions.filter((x) => x.instrumentType === 'Equity Option')) {
+      const i = await resolver.resolveTyped(p.symbol, p.instrumentType)
+      log(`position ${p.symbol} ticks ${JSON.stringify(i.tickSizes)}`)
+      expect(i.tickSizes?.length).toBeGreaterThan(0)
+    }
   })
 
   it('streams live market data over DXLink', async () => {
@@ -308,6 +332,16 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
         orderType: 'Limit', timeInForce: 'Day', price: 0.25, priceEffect: 'Debit',
         legs: [{ instrumentType: 'Future Option', symbol: fo.symbol, quantity: 1, action: 'Buy to Open' }]
       }))))
+    // Does the server enforce tiered option ticks? CHRW options: 0.05 below $3, 0.10 above.
+    const chrw = await api.equityChain('CHRW')
+    const ce = chrw.expirations.find((x) => x.dte >= 20) ?? chrw.expirations[0]
+    const cs = ce.strikes[Math.floor(ce.strikes.length / 2)]
+    const mk = (price: number) => toApiOrder({
+      orderType: 'Limit', timeInForce: 'Day', price, priceEffect: 'Debit',
+      legs: [{ instrumentType: 'Equity Option', symbol: cs.call, quantity: 1, action: 'Buy to Open' }]
+    })
+    await run('CHRW option @0.07 (off-tick)', api.dryRun(acct, mk(0.07)))
+    await run('CHRW option @0.05 (on-tick)', api.dryRun(acct, mk(0.05)))
     ok.push(await run('SPY OTOCO bracket', api.dryRunComplex(acct, toApiBracket({
       entry: { orderType: 'Limit', timeInForce: 'Day', price: spyPx, priceEffect: 'Debit',
         legs: [{ instrumentType: 'Equity', symbol: spy.symbol, quantity: 1, action: 'Buy to Open' }] },

@@ -45,6 +45,12 @@ const DEFAULT_SETTINGS: Settings = {
   ]
 }
 
+/**
+ * Hard read-only switch (TASTY_FORCE_READONLY=1): read-only cannot be turned
+ * off from the UI for the life of the process. Used for live e2e runs.
+ */
+export const FORCE_READ_ONLY = process.env.TASTY_FORCE_READONLY === '1'
+
 function dir() {
   const d = process.env.TASTY_DESK_HOME || app.getPath('userData')
   if (!existsSync(d)) mkdirSync(d, { recursive: true })
@@ -76,6 +82,7 @@ class Store {
     }
     if (process.env.TASTY_ENV === 'mock' || process.env.TASTY_ENV === 'sandbox' || process.env.TASTY_ENV === 'production')
       this.state.settings.env = process.env.TASTY_ENV
+    if (FORCE_READ_ONLY) this.state.settings.readOnly = true
   }
 
   get settings(): Settings {
@@ -84,6 +91,7 @@ class Store {
 
   updateSettings(patch: Partial<Settings>) {
     this.state.settings = { ...this.state.settings, ...patch }
+    if (FORCE_READ_ONLY) this.state.settings.readOnly = true
     this.scheduleSave()
     return this.state.settings
   }

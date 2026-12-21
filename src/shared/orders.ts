@@ -4,7 +4,8 @@ import type {
   LegAction,
   OrderRequest,
   PriceEffect,
-  Quote
+  Quote,
+  TickSize
 } from './types'
 
 /**
@@ -60,10 +61,40 @@ export function defaultPriceEffect(legs: { action: LegAction; quantity: number }
   return isBuy(legs[0].action) ? 'Debit' : 'Credit'
 }
 
+/** Parse a tastytrade `tick-sizes` array. */
+export function parseTickSizes(raw: unknown): TickSize[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: TickSize[] = []
+  for (const t of raw) {
+    const value = Number(t?.value)
+    if (!(value > 0)) continue
+    const th = t?.threshold === undefined || t?.threshold === null ? undefined : Number(t.threshold)
+    out.push(th !== undefined && Number.isFinite(th) ? { threshold: th, value } : { value })
+  }
+  out.sort((a, b) => (a.threshold ?? Infinity) - (b.threshold ?? Infinity))
+  return out.length ? out : undefined
+}
+
+/**
+ * Minimum price increment at `price`. Uses the instrument's tick table when
+ * known, else its flat tick, else a cent (sub-dollar stocks: 0.0001).
+ */
+export function tickFor(inst: { tickSizes?: TickSize[]; tickSize?: number; instrumentType?: string } | undefined, price: number): number {
+  const p = Math.abs(price)
+  const table = inst?.tickSizes
+  if (table?.length) {
+    for (const t of table) if (t.threshold === undefined || p < t.threshold) return t.value
+    return table[table.length - 1].value
+  }
+  if (inst?.tickSize) return inst.tickSize
+  return 0.01
+}
+
 /** Round to the instrument tick (defaults to a cent). */
 export function roundToTick(price: number, tick = 0.01): number {
   const r = Math.round(price / tick) * tick
-  const decimals = Math.max(0, Math.ceil(-Math.log10(tick)) + 1)
+  // Keep every decimal the tick has: 1/32 (0.03125) needs five.
+  const decimals = (String(tick).split('.')[1] ?? '').length
   return Number(r.toFixed(Math.min(decimals, 8)))
 }
 

@@ -1,6 +1,8 @@
 import { classifyInput, occToStreamer, parseOcc } from '@shared/symbols'
 import type { Instrument, InstrumentType } from '@shared/types'
-import type { TastyApi } from './api/tasty'
+import { parseTickSizes } from '@shared/orders'
+import type { TickSize } from '@shared/types'
+import { futureOptionMultiplier, type TastyApi } from './api/tasty'
 
 const n = (v: unknown) => {
   const x = Number(v)
@@ -15,13 +17,17 @@ function futureInstrument(f: any): Instrument {
     description: f['future-product']?.description ?? f['product-code'],
     underlying: `/${f['product-code']}`,
     multiplier: n(f['notional-multiplier']),
-    tickSize: n(f['tick-size'])
+    tickSize: n(f['tick-size']),
+    tickSizes: parseTickSizes(f['tick-sizes'])
   }
 }
 
 /** Resolves user input and position symbols to instruments with DXLink streamer symbols. */
 export class SymbolResolver {
   private cache = new Map<string, Promise<Instrument>>()
+  /** underlying → option tick table / raw future, fetched once per session */
+  private optionTicks = new Map<string, Promise<TickSize[] | undefined>>()
+  private futureRaw = new Map<string, Promise<any>>()
 
   constructor(private api: TastyApi) {}
 
@@ -43,9 +49,50 @@ export class SymbolResolver {
     if (type === 'Equity Option') {
       const streamer = occToStreamer(symbol)
       const occ = parseOcc(symbol)
-      if (streamer) return Promise.resolve({ symbol, instrumentType: type, streamerSymbol: streamer, underlying: occ?.root, multiplier: 100 })
+      if (streamer && occ) return this.equityOption(symbol, streamer, occ.root)
     }
     return this.resolve(symbol)
+  }
+
+  private equityOptionTicks(root: string): Promise<TickSize[] | undefined> {
+    let p = this.optionTicks.get(root)
+    if (!p) {
+      p = this.api
+        .equities([root])
+        .then((items) => parseTickSizes((items.find((i) => i.symbol === root) ?? items[0])?.['option-tick-sizes']))
+        .catch(() => {
+          this.optionTicks.delete(root)
+          return undefined
+        })
+      this.optionTicks.set(root, p)
+    }
+    return p
+  }
+
+  private future(symbol: string): Promise<any> {
+    let p = this.futureRaw.get(symbol)
+    if (!p) {
+      p = this.api
+        .futures({ symbol: [symbol] })
+        .then((items) => items[0])
+        .catch(() => {
+          this.futureRaw.delete(symbol)
+          return undefined
+        })
+      this.futureRaw.set(symbol, p)
+    }
+    return p
+  }
+
+  private async equityOption(symbol: string, streamerSymbol: string, root: string): Promise<Instrument> {
+    return {
+      symbol,
+      instrumentType: 'Equity Option',
+      streamerSymbol,
+      underlying: root,
+      multiplier: 100,
+      tickSizes: await this.equityOptionTicks(root)
+    }
   }
 
   private async lookup(raw: string): Promise<Instrument> {
@@ -60,13 +107,14 @@ export class SymbolResolver {
           instrumentType: 'Equity',
           streamerSymbol: e['streamer-symbol'] || e.symbol,
           description: e.description,
-          multiplier: 1
+          multiplier: 1,
+          tickSizes: parseTickSizes(e['tick-sizes'])
         }
       }
       case 'equity-option': {
         const streamer = occToStreamer(c.symbol)!
         const occ = parseOcc(c.symbol)!
-        return { symbol: c.symbol, instrumentType: 'Equity Option', streamerSymbol: streamer, underlying: occ.root, multiplier: 100 }
+        return this.equityOption(c.symbol, streamer, occ.root)
       }
       case 'future': {
         const items = await this.api.futures({ symbol: [c.symbol] })
@@ -86,12 +134,14 @@ export class SymbolResolver {
       }
       case 'future-option': {
         const fo = await this.api.futureOption(c.symbol)
+        const fut = fo['underlying-symbol'] ? await this.future(fo['underlying-symbol']) : undefined
         return {
           symbol: fo.symbol,
           instrumentType: 'Future Option',
           streamerSymbol: fo['streamer-symbol'] ?? fo.symbol,
           underlying: fo['underlying-symbol'],
-          multiplier: n(fo['notional-value']) ?? n(fo.multiplier)
+          multiplier: futureOptionMultiplier(fo, fut),
+          tickSizes: parseTickSizes(fut?.['option-tick-sizes'])
         }
       }
       case 'crypto': {

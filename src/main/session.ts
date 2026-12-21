@@ -16,7 +16,7 @@ import { AccountStore } from './account'
 import { ApiError, HOSTS, HttpTransport, type Transport } from './api/http'
 import { TastyApi } from './api/tasty'
 import { MockTransport } from './mock/transport'
-import { store } from './settings'
+import { FORCE_READ_ONLY, store } from './settings'
 import { AccountStreamer } from './stream/accountStreamer'
 import { MarketDataHub } from './stream/marketData'
 import { SymbolResolver } from './symbols'
@@ -189,7 +189,9 @@ export class Session {
     return a
   }
 
+  /** Blocks every state-changing order call: submit, replace and cancel. */
   private guardTrading() {
+    if (FORCE_READ_ONLY) throw new Error('This session was started read-only (TASTY_FORCE_READONLY); orders cannot be sent, changed or cancelled.')
     if (store.settings.readOnly) throw new Error('Read-only mode is on. Disable it in Connection settings to trade.')
   }
 
@@ -322,6 +324,7 @@ export class Session {
 
   async cancel(orderId: string) {
     try {
+      this.guardTrading()
       const res = await this.need(this.api).cancel(this.acct(), orderId)
       if (res?.data) this.account?.upsertOrder(res.data)
       return { ok: true }
@@ -332,6 +335,7 @@ export class Session {
 
   async cancelComplex(id: string) {
     try {
+      this.guardTrading()
       await this.need(this.api).cancelComplex(this.acct(), id)
       return { ok: true }
     } catch (e) {

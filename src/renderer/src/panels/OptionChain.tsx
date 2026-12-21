@@ -171,9 +171,17 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   useQuoteSubscriptions(allStrikeSyms)
   const [start, end] = useVirtualRange(scrollEl, strikes.length, ROW_H)
 
+  const tickSizes = exp?.tickSizes ?? chain?.tickSizes
+  const multiplier = exp?.multiplier ?? chain?.sharesPerContract
   const pick = useCallback<Pick>(
-    (inst, side, append, price) => tasty.stage({ color: params.link, replace: !append, legs: [{ instrument: inst, side, ratio: 1 }], price }),
-    [params.link]
+    (inst, side, append, price) =>
+      tasty.stage({
+        color: params.link,
+        replace: !append,
+        legs: [{ instrument: { ...inst, underlying: exp?.underlying ?? chain?.underlying, tickSizes, multiplier }, side, ratio: 1 }],
+        price
+      }),
+    [params.link, tickSizes, multiplier, exp?.underlying, chain?.underlying]
   )
 
   return (

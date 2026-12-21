@@ -1,6 +1,11 @@
 // Synthetic market used by the simulator environment (tests, demos, benchmarks).
 // Prices follow a random walk; options are priced with Black-Scholes off
-// their underlying so a chain moves coherently.
+// their underlying so a chain moves coherently. Implied volatility has a
+// realistic shape: an ATM term structure with an earnings bump in total
+// variance, and a skewed smile in standardized moneyness (puts rich for
+// equities and indexes, flatter for commodities).
+
+import { easternDateOf, settlementTime, yearsToExpiry } from '@tasty-desk/core/options'
 
 export interface Underlying {
   symbol: string
@@ -53,6 +58,12 @@ const KNOWN: Record<string, [number, string]> = {
   JPM: [315, 'JPMorgan Chase'],
   XOM: [118, 'Exxon Mobil'],
   SPX: [6850, 'S&P 500 Index']
+}
+
+/** Base (30-day ATM) volatility for well-known names; others get a stable random one. */
+const VOLS: Record<string, number> = {
+  SPY: 0.155, SPX: 0.16, QQQ: 0.205, IWM: 0.235, AAPL: 0.255, MSFT: 0.235, NVDA: 0.47, TSLA: 0.58, AMZN: 0.31,
+  META: 0.36, GOOGL: 0.29, AMD: 0.52, NFLX: 0.37, JPM: 0.22, XOM: 0.25
 }
 
 const MONTHS = 'FGHJKMNQUVXZ'
@@ -111,6 +122,94 @@ export interface OptionRef {
   expiration: string // yyyy-mm-dd
   call: boolean
   strike: number
+  /** AM for SPX / SPXO roots (settle at the open) */
+  settlement?: 'AM' | 'PM'
+}
+
+/** Index-like underlyings with daily expirations, quarterlies and end-of-month. */
+const DAILY = new Set(['SPX', 'SPY', 'QQQ', 'IWM'])
+const NO_EARNINGS = new Set(['SPX', 'SPY', 'QQQ', 'IWM'])
+const DIVIDENDS: Record<string, number> = { SPY: 0.012, QQQ: 0.006, IWM: 0.011, AAPL: 0.0042, MSFT: 0.0068, JPM: 0.021, XOM: 0.034, SPX: 0 }
+
+export interface SimExpiration {
+  date: string
+  type: 'Weekly' | 'Regular' | 'Quarterly' | 'End-Of-Month'
+  settlement: 'AM' | 'PM'
+  root: string
+}
+
+const ymd = (d: Date) => d.toISOString().slice(0, 10)
+const utcDate = (s: string) => new Date(s + 'T00:00:00Z')
+/** fixed-date exchange holidays (enough for a simulator) */
+const HOLIDAYS = new Set(['01-01', '06-19', '07-04', '12-25'])
+const isWeekday = (d: Date) => d.getUTCDay() >= 1 && d.getUTCDay() <= 5 && !HOLIDAYS.has(d.toISOString().slice(5, 10))
+
+/** Third Friday of a month. */
+export function thirdFriday(y: number, m: number): string {
+  const first = new Date(Date.UTC(y, m, 1)).getUTCDay()
+  return ymd(new Date(Date.UTC(y, m, 1 + ((5 - first + 7) % 7) + 14)))
+}
+
+/** Last weekday of a month. */
+export function lastBusinessDay(y: number, m: number): string {
+  const d = new Date(Date.UTC(y, m + 1, 0))
+  while (!isWeekday(d)) d.setUTCDate(d.getUTCDate() - 1)
+  return ymd(d)
+}
+
+/**
+ * Expirations the simulator lists, shaped like tastytrade's: dailies and
+ * weeklies ("Weekly"), third-Friday monthlies ("Regular"), quarter-end
+ * "Quarterly" and "End-Of-Month" for index products, Jan LEAPS. SPX has three
+ * roots: SPXW (PM: dailies, weeklies, quarterlies, EOM), SPX (AM monthlies)
+ * and SPXO (a few AM weeklies).
+ */
+export function simExpirations(symbol: string, now = Date.now()): SimExpiration[] {
+  const today = easternDateOf(now)
+  const out = new Map<string, SimExpiration>()
+  const add = (e: SimExpiration) => {
+    if (e.date < today || (e.date === today && settlementTime(e.date, e.settlement) <= now)) return
+    const k = `${e.date}|${e.root}`
+    const prev = out.get(k)
+    // a monthly / quarterly beats a weekly on the same date and root
+    if (!prev || prev.type === 'Weekly') out.set(k, e)
+  }
+  const index = symbol === 'SPX'
+  const daily = DAILY.has(symbol)
+  const pmRoot = index ? 'SPXW' : symbol
+  const d = utcDate(today)
+  const t0 = utcDate(today)
+  // dailies (index products: the next 10 weekdays) and Friday weeklies
+  let weekdays = 0
+  for (let i = 0; i < 70 && (weekdays < 10 || i < 56); i++) {
+    const day = new Date(t0.getTime() + i * 86_400_000)
+    if (!isWeekday(day)) continue
+    weekdays++
+    const next = new Date(day.getTime() + 86_400_000)
+    // the week's last trading day (Thursday when Friday is a holiday)
+    const friday = day.getUTCDay() === 5 || (day.getUTCDay() === 4 && next.getUTCDay() === 5 && !isWeekday(next))
+    if ((daily && weekdays <= 10) || (friday && i < (daily ? 56 : 42))) add({ date: ymd(day), type: 'Weekly', settlement: 'PM', root: pmRoot })
+  }
+  // monthlies: third Fridays (SPX: AM-settled on the SPX root), 9 months; Jan LEAPS
+  const y0 = d.getUTCFullYear()
+  const m0 = d.getUTCMonth()
+  for (let k = 0; k < 9; k++) {
+    const y = y0 + Math.floor((m0 + k) / 12)
+    const m = (m0 + k) % 12
+    add({ date: thirdFriday(y, m), type: 'Regular', settlement: index ? 'AM' : 'PM', root: index ? 'SPX' : symbol })
+    if (daily) {
+      const lbd = lastBusinessDay(y, m)
+      if (m % 3 === 2) add({ date: lbd, type: 'Quarterly', settlement: 'PM', root: pmRoot })
+      else if (k < 3) add({ date: lbd, type: 'End-Of-Month', settlement: 'PM', root: pmRoot })
+    }
+  }
+  for (let k = 1; k <= 2; k++) add({ date: thirdFriday(y0 + k, 0), type: 'Regular', settlement: index ? 'AM' : 'PM', root: index ? 'SPX' : symbol })
+  // SPXO: a couple of AM-settled weeklies alongside SPXW
+  if (index) {
+    const fridays = [...out.values()].filter((e) => e.root === 'SPXW' && e.type === 'Weekly' && utcDate(e.date).getUTCDay() === 5).slice(1, 3)
+    for (const f of fridays) add({ date: f.date, type: 'Weekly', settlement: 'AM', root: 'SPXO' })
+  }
+  return [...out.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.root.localeCompare(b.root)))
 }
 
 export function roundTick(p: number, tick: number) {
@@ -158,7 +257,7 @@ export class MockMarket {
       high: Math.max(price, prevClose),
       low: Math.min(price, prevClose),
       volume: Math.floor(1e6 + hash(symbol + 'v') * 5e7),
-      vol: 0.18 + hash(symbol + 'iv') * 0.45,
+      vol: VOLS[symbol] ?? 0.22 + hash(symbol + 'iv') * 0.35,
       tick: 0.01,
       multiplier: 1,
       description
@@ -235,8 +334,9 @@ export class MockMarket {
   parseOptionStreamer(s: string): OptionRef | undefined {
     let m = /^\.([A-Z0-9]+)(\d{6})([CP])([\d.]+)$/.exec(s)
     if (m) {
-      const root = m[1] === 'SPXW' ? 'SPX' : m[1]
-      return { underlying: root, expiration: `20${m[2].slice(0, 2)}-${m[2].slice(2, 4)}-${m[2].slice(4)}`, call: m[3] === 'C', strike: Number(m[4]) }
+      const root = m[1] === 'SPXW' || m[1] === 'SPXO' ? 'SPX' : m[1]
+      const settlement = m[1] === 'SPX' || m[1] === 'SPXO' ? 'AM' : 'PM'
+      return { underlying: root, expiration: `20${m[2].slice(0, 2)}-${m[2].slice(2, 4)}-${m[2].slice(4)}`, call: m[3] === 'C', strike: Number(m[4]), settlement }
     }
     // mock future-option streamer: ./ESH27C6800:XCME@2027-03-19
     m = /^\.\/([A-Z]+[FGHJKMNQUVXZ]\d{2}:\w+)([CP])([\d.]+)@(\d{4}-\d{2}-\d{2})$/.exec(s)
@@ -244,12 +344,59 @@ export class MockMarket {
     return undefined
   }
 
+  /** Next earnings date (yyyy-mm-dd) for single stocks: 6-60 days out, stable per symbol and day. */
+  earningsDate(symbol: string, now = Date.now()): string | undefined {
+    if (NO_EARNINGS.has(symbol) || symbol.startsWith('/')) return undefined
+    const days = 6 + Math.floor(hash(symbol + 'earn') * 54)
+    const d = utcDate(easternDateOf(now + days * 86_400_000))
+    while (!isWeekday(d)) d.setUTCDate(d.getUTCDate() + 1)
+    return ymd(d)
+  }
+
+  /** Earnings move (one-day σ of the announcement jump), as a fraction of price. */
+  earningsMove(symbol: string) {
+    return 0.03 + hash(symbol + 'em') * 0.05
+  }
+
+  dividend(symbol: string, now = Date.now()): { yield: number; exDate?: string; payDate?: string } {
+    const y = DIVIDENDS[symbol] ?? 0
+    if (!y) return { yield: 0 }
+    const days = 3 + Math.floor(hash(symbol + 'div') * 80)
+    const ex = utcDate(easternDateOf(now + days * 86_400_000))
+    while (!isWeekday(ex)) ex.setUTCDate(ex.getUTCDate() + 1)
+    return { yield: y, exDate: ymd(ex), payDate: easternDateOf(ex.getTime() + 14 * 86_400_000) }
+  }
+
+  /** ATM implied volatility for a horizon: gentle term structure plus the earnings jump in total variance. */
+  atmVol(u: Underlying, T: number, expiration?: string) {
+    const commodity = u.kind === 'future' && /^\/(CL|GC|ZB)/.test(u.symbol)
+    // short end a bit below / above the long end depending on the name (contango for most)
+    const slope = commodity ? 0.06 : 0.12 * (hash(u.symbol + 'term') - 0.25)
+    const base = u.vol * (1 + slope * (Math.min(1, Math.sqrt(T / 0.5)) - 0.6))
+    let w = base * base * T
+    const e = u.kind === 'equity' ? this.earningsDate(u.symbol) : undefined
+    if (e && expiration && expiration >= e) w += this.earningsMove(u.symbol) ** 2
+    return Math.sqrt(w / Math.max(T, 1e-6))
+  }
+
+  /** IV at strike K: skewed smile in standardized moneyness x = ln(K/S)/(σ√T). */
+  ivFor(u: Underlying, K: number, T: number, expiration?: string) {
+    const atm = this.atmVol(u, T, expiration)
+    const sq = Math.sqrt(Math.max(T, 1 / 365 / 24))
+    const x = Math.log(K / u.price) / (atm * sq)
+    const index = u.kind === 'future' ? /^\/(ES|NQ|RTY|MES)/.test(u.symbol) : DAILY.has(u.symbol)
+    const commodity = u.kind === 'future' && !index
+    const skew = commodity ? (u.symbol.startsWith('/GC') ? 0.03 : -0.03) : index ? -0.16 : -0.09
+    const curv = commodity ? 0.045 : index ? 0.025 : 0.035
+    const xc = Math.max(-4, Math.min(4, x))
+    return Math.max(atm * 0.45, atm * (1 + skew * xc + curv * xc * xc))
+  }
+
   optionQuote(ref: OptionRef) {
     const u = this.underlyingByStreamer(ref.underlying)
     if (!u) return undefined
-    const T = Math.max(0, (Date.parse(ref.expiration + 'T21:00:00Z') - Date.now()) / (365 * 86400_000))
-    const moneyness = Math.log(ref.strike / u.price)
-    const iv = Math.max(0.05, u.vol * (1 + 0.8 * moneyness * moneyness - 0.25 * moneyness))
+    const T = Math.max(0, yearsToExpiry(ref.expiration, ref.settlement))
+    const iv = this.ivFor(u, ref.strike, T, ref.expiration)
     const g = blackScholes(u.price, ref.strike, T, iv, ref.call)
     const tick = g.price < 3 ? 0.01 : 0.05
     const spread = Math.max(tick, g.price * 0.015)

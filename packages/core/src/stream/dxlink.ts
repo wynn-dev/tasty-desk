@@ -82,6 +82,11 @@ export class DxLinkClient {
     this.setState('disconnected')
   }
 
+  /** Forget the cached quote token (new credentials or a new brokerage session). */
+  invalidateToken() {
+    this.token = null
+  }
+
   add(subs: DxSub[]) {
     for (const s of subs) {
       const k = subKey(s)

@@ -29,7 +29,9 @@ export class SkiaChartSurface {
   constructor(engine: ChartEngine, D: OneDrawing, opts: SkiaPainterOptions = {}) {
     this.engine = engine
     this.D = D
-    this.painter = new SkiaPainter(D, opts)
+    // Layers are separate pictures replayed in order; a clear recorded in one would
+    // erase the layers under it on replay (found running in One 3.18 on macOS).
+    this.painter = new SkiaPainter(D, { ...opts, clearOnBegin: false })
     this.signal = {
       subscribe: (listener) => {
         this.listeners.add(listener)

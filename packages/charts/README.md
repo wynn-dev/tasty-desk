@@ -251,7 +251,7 @@ Indicators over 100k bars take 0.5–9 ms for a full compute; Ichimoku takes 27 
 
 ## Not done yet / known limits
 
-- **One adapters not run on a device.** The Skia adapter and the One gesture plan are tested only against a mock `UI.Drawing` (`tests/skia.test.ts`). They have not been run inside a One app on iOS. Trackpad wheel scrolling on One/macOS is not mapped: only pinch-with-wheel is. Paragraph vertical metrics may need a small baseline adjustment on device.
+- **One adapters: run on macOS, not yet on iOS.** `SkiaChartSurface` and the gesture plan run in a One 3.18 macOS app (`spikes/one-desktop`, see its REPORT.md): candles, EMA, VWAP, volume, position lines and the countdown tag draw correctly, and a mouse drag pans. Running it there found one bug, now fixed: `SkiaPainter.beginFrame()` cleared the canvas, and inside a layer Picture that clear replays as a full clear that wiped the layers below (only the overlay was visible). The surface now records layers with `clearOnBegin: false`. Not yet run on iOS. Trackpad wheel scrolling on One/macOS is not mapped: only pinch-with-wheel is. On macOS the chart surfaces add about 240 MB of physical footprint for two charts, most of it outside the paragraph cache (likely Skia's GPU resource cache).
 - **Drawings:**
   - Drawings live in the main pane only.
   - No undo/redo.

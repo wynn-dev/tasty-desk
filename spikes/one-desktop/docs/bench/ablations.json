@@ -1,0 +1,202 @@
+{
+  "abl-TD_BOUND-1": {
+    "env": {
+      "TD_BOUND": "1"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 46.35,
+      "busiestProcessCpuPct": 46.349999999999994,
+      "cpuByKind": {
+        "main": 46.349999999999994
+      },
+      "footprintMB": 393.5795211791992,
+      "rssMB": 289.459375,
+      "processes": 1,
+      "fps": 104.85,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 16.75,
+      "p99FrameMs": 25.25,
+      "framesOver25msPer20s": 17,
+      "launchToWindowsMs": 365,
+      "launchToFirstContentMs": 319,
+      "eventsPerSec": 6722.100487140271,
+      "subscriptions": 1429
+    }
+  },
+  "abl-TD_CHAIN_HALF-40": {
+    "env": {
+      "TD_CHAIN_HALF": "40"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 43.2,
+      "busiestProcessCpuPct": 43.2,
+      "cpuByKind": {
+        "main": 43.2
+      },
+      "footprintMB": 405.7982940673828,
+      "rssMB": 295.10390625,
+      "processes": 1,
+      "fps": 113,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 16.75,
+      "p99FrameMs": 16.75,
+      "framesOver25msPer20s": 1,
+      "launchToWindowsMs": 378,
+      "launchToFirstContentMs": 319,
+      "eventsPerSec": 8279.215399027818,
+      "subscriptions": 1749
+    }
+  },
+  "abl-TD_FLUSH-paced": {
+    "env": {
+      "TD_FLUSH": "paced"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 44.2,
+      "busiestProcessCpuPct": 44.2,
+      "cpuByKind": {
+        "main": 44.2
+      },
+      "footprintMB": 398.2045440673828,
+      "rssMB": 288.5890625,
+      "processes": 1,
+      "fps": 101.1,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 16.75,
+      "p99FrameMs": 16.75,
+      "framesOver25msPer20s": 1,
+      "launchToWindowsMs": 540,
+      "launchToFirstContentMs": 414,
+      "eventsPerSec": 6760.530209436573,
+      "subscriptions": 1429
+    }
+  },
+  "abl-TD_LIST-virtual": {
+    "env": {
+      "TD_LIST": "virtual"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 72.55,
+      "busiestProcessCpuPct": 72.55000000000001,
+      "cpuByKind": {
+        "main": 72.55000000000001
+      },
+      "footprintMB": 450.2671127319336,
+      "rssMB": 374.93203125,
+      "processes": 1,
+      "fps": 73.35,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 58.25,
+      "p99FrameMs": 58.25,
+      "framesOver25msPer20s": 138,
+      "launchToWindowsMs": 456,
+      "launchToFirstContentMs": 365,
+      "eventsPerSec": 6181.889591653392,
+      "subscriptions": 1429
+    }
+  },
+  "abl-TD_NO_CHART-1": {
+    "env": {
+      "TD_NO_CHART": "1"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 36.550000000000004,
+      "busiestProcessCpuPct": 36.55000000000001,
+      "cpuByKind": {
+        "main": 36.55000000000001
+      },
+      "footprintMB": 156.17322540283203,
+      "rssMB": 252.51875,
+      "processes": 1,
+      "fps": 108.6,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 16.75,
+      "p99FrameMs": 25.25,
+      "framesOver25msPer20s": 1,
+      "launchToWindowsMs": 337,
+      "launchToFirstContentMs": 296,
+      "eventsPerSec": 6750.04118630657,
+      "subscriptions": 1429
+    }
+  },
+  "abl-TD_NO_LISTS-1": {
+    "env": {
+      "TD_NO_LISTS": "1"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 20.150000000000002,
+      "busiestProcessCpuPct": 20.150000000000002,
+      "cpuByKind": {
+        "main": 20.150000000000002
+      },
+      "footprintMB": 320.34510040283203,
+      "rssMB": 199.60546875,
+      "processes": 1,
+      "fps": 120.95,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 8.25,
+      "p99FrameMs": 8.25,
+      "framesOver25msPer20s": 0,
+      "launchToWindowsMs": 403,
+      "launchToFirstContentMs": 295,
+      "eventsPerSec": 6763.159078734572,
+      "subscriptions": 1429
+    }
+  },
+  "abl-TD_RATE-0": {
+    "env": {
+      "TD_RATE": "0"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 3.0999999999999988,
+      "busiestProcessCpuPct": 3.1000000000000005,
+      "cpuByKind": {
+        "main": 3.1000000000000005
+      },
+      "footprintMB": 323.9857711791992,
+      "rssMB": 219.5640625,
+      "processes": 1,
+      "fps": 119.8,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 8.25,
+      "p99FrameMs": 8.25,
+      "framesOver25msPer20s": 0,
+      "launchToWindowsMs": 365,
+      "launchToFirstContentMs": 310,
+      "eventsPerSec": 0,
+      "subscriptions": 1429
+    }
+  },
+  "scale-4windows": {
+    "env": {
+      "TD_EXTRA_WINDOWS": "2"
+    },
+    "one": {
+      "runs": 1,
+      "totalCpuPct": 77.29999999999998,
+      "busiestProcessCpuPct": 77.29999999999998,
+      "cpuByKind": {
+        "main": 77.29999999999998
+      },
+      "footprintMB": 570.345329284668,
+      "rssMB": 477.91015625,
+      "processes": 1,
+      "fps": 79.94736842105263,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 33.25,
+      "p99FrameMs": 41.75,
+      "framesOver25msPer20s": 137,
+      "launchToWindowsMs": 1545,
+      "launchToFirstContentMs": 1310,
+      "eventsPerSec": 6428.1183538287305,
+      "subscriptions": 1429
+    }
+  }
+}

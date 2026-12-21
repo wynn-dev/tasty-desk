@@ -1,0 +1,3250 @@
+{
+  "label": "final",
+  "env": {},
+  "seconds": 20,
+  "warmup": 5,
+  "cores": 18,
+  "cpu": "Apple M5 Pro",
+  "summary": {
+    "electron": {
+      "runs": 3,
+      "totalCpuPct": 40.95,
+      "busiestProcessCpuPct": 15.800000000000002,
+      "cpuByKind": {
+        "main": 2.2999999999999994,
+        "renderer": 27.650000000000013,
+        "network": 0,
+        "gpu": 10.999999999999998
+      },
+      "footprintMB": 873.7419281005859,
+      "rssMB": 850.1484375,
+      "processes": 5,
+      "fps": 120.00614399632899,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 9.25,
+      "p99FrameMs": 9.25,
+      "framesOver25msPer20s": 0,
+      "launchToWindowsMs": 517,
+      "launchToFirstContentMs": 469.800048828125,
+      "eventsPerSec": 6723.086956521739,
+      "subscriptions": 1436
+    },
+    "one": {
+      "runs": 3,
+      "totalCpuPct": 44.29999999999999,
+      "busiestProcessCpuPct": 44.3,
+      "cpuByKind": {
+        "main": 44.3
+      },
+      "footprintMB": 405.9076919555664,
+      "rssMB": 310.38515625,
+      "processes": 1,
+      "fps": 109.05,
+      "p50FrameMs": 8.25,
+      "p95FrameMs": 16.75,
+      "p99FrameMs": 24.75,
+      "framesOver25msPer20s": 6,
+      "launchToWindowsMs": 372,
+      "launchToFirstContentMs": 309,
+      "eventsPerSec": 6758.407271832542,
+      "subscriptions": 1429
+    }
+  },
+  "results": [
+    {
+      "app": "electron",
+      "run": 0,
+      "load": {
+        "loadavg": [
+          4.0576171875,
+          3.74609375,
+          3.58203125
+        ]
+      },
+      "launch": {
+        "toWindowsMs": 467,
+        "toFirstContentMs": 434.699951171875
+      },
+      "cpu": {
+        "totalPct": 39.65,
+        "busiestProcessPct": 15.200000000000001,
+        "busiestProcessKind": "renderer",
+        "maxBusiestSamplePct": 18.000000000000014,
+        "byKind": {
+          "main": 2.7499999999999996,
+          "renderer": 26.599999999999994,
+          "network": 0,
+          "gpu": 10.299999999999999
+        }
+      },
+      "mem": {
+        "footprintMidMB": 841.4917907714844,
+        "footprintEndMB": 885.429313659668,
+        "rssMB": 845.190625,
+        "processes": 5
+      },
+      "frames": {
+        "perWindow": [
+          {
+            "fps": 120.05943536404159,
+            "p50FrameMs": 8.25,
+            "p95FrameMs": 9.25,
+            "p99FrameMs": 9.25,
+            "frames": 2424,
+            "framesOver25ms": 0,
+            "framesOver50ms": 0,
+            "maxFrameMs": 9.400000000001455
+          },
+          {
+            "fps": 119.9615647493843,
+            "p50FrameMs": 8.25,
+            "p95FrameMs": 9.25,
+            "p99FrameMs": 9.25,
+            "frames": 2422,
+            "framesOver25ms": 0,
+            "framesOver50ms": 0,
+            "maxFrameMs": 16.700000000000728
+          }
+        ],
+        "fps": 120.05943536404159,
+        "p50FrameMs": 8.25,
+        "p95FrameMs": 9.25,
+        "p99FrameMs": 9.25,
+        "frames": 2424,
+        "framesOver25ms": 0,
+        "framesOver50ms": 0,
+        "maxFrameMs": 9.400000000001455
+      },
+      "electronSelfReport": {
+        "seconds": 23,
+        "mockRate": 10,
+        "watchlistSymbols": 150,
+        "subscriptions": 1436,
+        "cpu": {
+          "main": 2.6241770168614322,
+          "renderers": 26.548489272682854,
+          "gpu": 10.261880122560015,
+          "total": 39.43916061894553
+        },
+        "memMB": {
+          "main": 253.2955163043478,
+          "renderers": 454.6875,
+          "gpu": 95.0523097826087,
+          "total": 850.6311141304348
+        },
+        "maxRendererCpu": 15.218293265439511,
+        "renderer": {
+          "fps": 120.0909090909091,
+          "minFps": 120,
+          "longTasksPer2s": 0,
+          "patchApplyMsPerSec": 0.590926634306683
+        },
+        "hub": {
+          "eventsPerSec": 6682.086956521739,
+          "patchesPerSec": 3932.695652173913,
+          "dxlinkMsgsPerSec": 9.869565217391305
+        }
+      },
+      "samples": [
+        {
+          "t": 1,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 251.484375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 14.000000000000002,
+              "rssMB": 205.5625
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 17.000000000000014,
+              "rssMB": 214.625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.999999999999998,
+              "rssMB": 93.453125
+            }
+          ]
+        },
+        {
+          "t": 2,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 251.578125
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 206.5625
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 17.999999999999993,
+              "rssMB": 215.125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 9.999999999999998,
+              "rssMB": 94.03125
+            }
+          ]
+        },
+        {
+          "t": 3,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 251.609375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 212.921875
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 15.999999999999993,
+              "rssMB": 215.03125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 92.890625
+            }
+          ]
+        },
+        {
+          "t": 4,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 251.625
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 11.99999999999999,
+              "rssMB": 213.578125
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 18.000000000000014,
+              "rssMB": 215.890625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 9.999999999999986,
+              "rssMB": 94.203125
+            }
+          ]
+        },
+        {
+          "t": 5,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 251.578125
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 213.265625
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 14.999999999999991,
+              "rssMB": 218.328125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 93.078125
+            }
+          ]
+        },
+        {
+          "t": 6,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 4.0000000000000036,
+              "rssMB": 252.484375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 11.99999999999999,
+              "rssMB": 213.984375
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 218.71875
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 93.609375
+            }
+          ]
+        },
+        {
+          "t": 7,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 252.5
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 214.40625
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 14.999999999999991,
+              "rssMB": 219.515625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 94.65625
+            }
+          ]
+        },
+        {
+          "t": 8,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 252.5
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 213.703125
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 222.015625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 95.046875
+            }
+          ]
+        },
+        {
+          "t": 9,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 252.53125
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 214.234375
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 222.640625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 11.99999999999999,
+              "rssMB": 95.609375
+            }
+          ]
+        },
+        {
+          "t": 10,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 252.546875
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 11.99999999999999,
+              "rssMB": 214.6875
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 18.000000000000014,
+              "rssMB": 231.125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 96.0625
+            }
+          ]
+        },
+        {
+          "t": 11,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 252.484375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 214.71875
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 238
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 9.999999999999986,
+              "rssMB": 95.546875
+            }
+          ]
+        },
+        {
+          "t": 12,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 252.546875
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 8.999999999999986,
+              "rssMB": 214.375
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 13.999999999999968,
+              "rssMB": 245.578125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 9.999999999999986,
+              "rssMB": 95.09375
+            }
+          ]
+        },
+        {
+          "t": 13,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 1.0000000000000009,
+              "rssMB": 252.5625
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 214.28125
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 17.000000000000036,
+              "rssMB": 245.828125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 11.000000000000032,
+              "rssMB": 95
+            }
+          ]
+        },
+        {
+          "t": 14,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 252.5625
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 10.999999999999988,
+              "rssMB": 214.625
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 13.999999999999968,
+              "rssMB": 249.125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 95.3125
+            }
+          ]
+        },
+        {
+          "t": 15,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 252.625
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 11.000000000000032,
+              "rssMB": 215.03125
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 14.999999999999991,
+              "rssMB": 254.46875
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 95.0625
+            }
+          ]
+        },
+        {
+          "t": 16,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.9999999999999916,
+              "rssMB": 253.546875
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 10.999999999999988,
+              "rssMB": 215.734375
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 15.000000000000036,
+              "rssMB": 255.03125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 94.859375
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 4.0000000000000036,
+              "rssMB": 253.59375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 8.999999999999986,
+              "rssMB": 215.84375
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 11.999999999999966,
+              "rssMB": 255.390625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 7.999999999999963,
+              "rssMB": 94.703125
+            }
+          ]
+        },
+        {
+          "t": 18,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 7.000000000000006,
+              "rssMB": 255.84375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 8.000000000000007,
+              "rssMB": 216.46875
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 255.953125
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 9.00000000000003,
+              "rssMB": 95.765625
+            }
+          ]
+        },
+        {
+          "t": 19,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 255.9375
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 221.25
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 255.5625
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 94.96875
+            }
+          ]
+        },
+        {
+          "t": 20,
+          "procs": [
+            {
+              "pid": 49499,
+              "kind": "main",
+              "cpu": 2.9999999999999805,
+              "rssMB": 255.953125
+            },
+            {
+              "pid": 49537,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 230.53125
+            },
+            {
+              "pid": 49535,
+              "kind": "renderer",
+              "cpu": 15.000000000000036,
+              "rssMB": 255.859375
+            },
+            {
+              "pid": 49522,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.59375
+            },
+            {
+              "pid": 49521,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 95.3125
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "app": "one",
+      "run": 0,
+      "load": {
+        "loadavg": [
+          3.77001953125,
+          3.7177734375,
+          3.5771484375
+        ]
+      },
+      "launch": {
+        "toWindowsMs": 453,
+        "toFirstContentMs": 304
+      },
+      "cpu": {
+        "totalPct": 44.49999999999999,
+        "busiestProcessPct": 44.49999999999999,
+        "busiestProcessKind": "main",
+        "maxBusiestSamplePct": 46.999999999999886,
+        "byKind": {
+          "main": 44.49999999999999
+        }
+      },
+      "mem": {
+        "footprintMidMB": 406.1732940673828,
+        "footprintEndMB": 410.2357940673828,
+        "rssMB": 312.42578125,
+        "processes": 1
+      },
+      "frames": {
+        "perWindow": null,
+        "fps": 110.9,
+        "p50FrameMs": 8.25,
+        "p95FrameMs": 16.75,
+        "p99FrameMs": 24.75,
+        "frames": 2218,
+        "framesOver25ms": 9,
+        "framesOver50ms": 0,
+        "maxFrameMs": 28.1886248588562,
+        "eventsPerSec": 6724.259127594135,
+        "patchesPerSec": 1977.5972080267354,
+        "genMsPerSec": 1.5220782735170137,
+        "subscriptions": 1429
+      },
+      "electronSelfReport": null,
+      "samples": [
+        {
+          "t": 1,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 41.99999999999999,
+              "rssMB": 296.96875
+            }
+          ]
+        },
+        {
+          "t": 2,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 41.99999999999999,
+              "rssMB": 299.125
+            }
+          ]
+        },
+        {
+          "t": 3,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 43.000000000000014,
+              "rssMB": 300.40625
+            }
+          ]
+        },
+        {
+          "t": 4,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 300.921875
+            }
+          ]
+        },
+        {
+          "t": 5,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 43.00000000000006,
+              "rssMB": 303.109375
+            }
+          ]
+        },
+        {
+          "t": 6,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 46,
+              "rssMB": 303.4375
+            }
+          ]
+        },
+        {
+          "t": 7,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 46,
+              "rssMB": 304.9375
+            }
+          ]
+        },
+        {
+          "t": 8,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 45.000000000000014,
+              "rssMB": 305.25
+            }
+          ]
+        },
+        {
+          "t": 9,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 305.96875
+            }
+          ]
+        },
+        {
+          "t": 10,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.00000000000004,
+              "rssMB": 306.828125
+            }
+          ]
+        },
+        {
+          "t": 11,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 308.0625
+            }
+          ]
+        },
+        {
+          "t": 12,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 46.000000000000085,
+              "rssMB": 311.921875
+            }
+          ]
+        },
+        {
+          "t": 13,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 46.999999999999886,
+              "rssMB": 314.390625
+            }
+          ]
+        },
+        {
+          "t": 14,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.00000000000013,
+              "rssMB": 320.390625
+            }
+          ]
+        },
+        {
+          "t": 15,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 326.09375
+            }
+          ]
+        },
+        {
+          "t": 16,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 46.000000000000085,
+              "rssMB": 327.96875
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 327.921875
+            }
+          ]
+        },
+        {
+          "t": 18,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 327.921875
+            }
+          ]
+        },
+        {
+          "t": 19,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 44.00000000000013,
+              "rssMB": 328.03125
+            }
+          ]
+        },
+        {
+          "t": 20,
+          "procs": [
+            {
+              "pid": 50046,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 328.859375
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "app": "electron",
+      "run": 1,
+      "load": {
+        "loadavg": [
+          3.998046875,
+          3.7626953125,
+          3.59716796875
+        ]
+      },
+      "launch": {
+        "toWindowsMs": 517,
+        "toFirstContentMs": 469.800048828125
+      },
+      "cpu": {
+        "totalPct": 40.95,
+        "busiestProcessPct": 15.800000000000002,
+        "busiestProcessKind": "renderer",
+        "maxBusiestSamplePct": 17.99999999999997,
+        "byKind": {
+          "main": 2.2999999999999994,
+          "renderer": 27.650000000000013,
+          "network": 0,
+          "gpu": 10.999999999999998
+        }
+      },
+      "mem": {
+        "footprintMidMB": 828.46044921875,
+        "footprintEndMB": 830.4760971069336,
+        "rssMB": 850.1484375,
+        "processes": 5
+      },
+      "frames": {
+        "perWindow": [
+          {
+            "fps": 120.00614399632899,
+            "p50FrameMs": 8.25,
+            "p95FrameMs": 9.25,
+            "p99FrameMs": 9.25,
+            "frames": 2422,
+            "framesOver25ms": 0,
+            "framesOver50ms": 0,
+            "maxFrameMs": 9.400000000001455
+          },
+          {
+            "fps": 120.00614399632899,
+            "p50FrameMs": 8.25,
+            "p95FrameMs": 9.25,
+            "p99FrameMs": 9.25,
+            "frames": 2422,
+            "framesOver25ms": 0,
+            "framesOver50ms": 0,
+            "maxFrameMs": 9.400000000001455
+          }
+        ],
+        "fps": 120.00614399632899,
+        "p50FrameMs": 8.25,
+        "p95FrameMs": 9.25,
+        "p99FrameMs": 9.25,
+        "frames": 2422,
+        "framesOver25ms": 0,
+        "framesOver50ms": 0,
+        "maxFrameMs": 9.400000000001455
+      },
+      "electronSelfReport": {
+        "seconds": 23,
+        "mockRate": 10,
+        "watchlistSymbols": 150,
+        "subscriptions": 1436,
+        "cpu": {
+          "main": 2.2723195752352714,
+          "renderers": 28.08720419897668,
+          "gpu": 11.010041686386407,
+          "total": 41.369960119034296
+        },
+        "memMB": {
+          "main": 258.3858695652174,
+          "renderers": 447.43002717391306,
+          "gpu": 100.62092391304348,
+          "total": 853.9857336956521
+        },
+        "maxRendererCpu": 16.140056189209748,
+        "renderer": {
+          "fps": 120,
+          "minFps": 120,
+          "longTasksPer2s": 0,
+          "patchApplyMsPerSec": 0.586368464258524
+        },
+        "hub": {
+          "eventsPerSec": 6726.347826086957,
+          "patchesPerSec": 3932.4347826086955,
+          "dxlinkMsgsPerSec": 9.91304347826087
+        }
+      },
+      "samples": [
+        {
+          "t": 1,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 257.3125
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 13,
+              "rssMB": 208.421875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 219.359375
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 99.765625
+            }
+          ]
+        },
+        {
+          "t": 2,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 257.421875
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 208.46875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 221.53125
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 12,
+              "rssMB": 99.265625
+            }
+          ]
+        },
+        {
+          "t": 3,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.421875
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 13.99999999999999,
+              "rssMB": 214.96875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 17.000000000000014,
+              "rssMB": 221.625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 98.25
+            }
+          ]
+        },
+        {
+          "t": 4,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.421875
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 215.328125
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 13.99999999999999,
+              "rssMB": 221.90625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 98.59375
+            }
+          ]
+        },
+        {
+          "t": 5,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.453125
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 215.796875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 225.140625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 11.99999999999999,
+              "rssMB": 99.15625
+            }
+          ]
+        },
+        {
+          "t": 6,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.9999999999999916,
+              "rssMB": 257.40625
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 13.00000000000001,
+              "rssMB": 215.390625
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 15.99999999999997,
+              "rssMB": 225.796875
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 99.1875
+            }
+          ]
+        },
+        {
+          "t": 7,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 257.859375
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 11.99999999999999,
+              "rssMB": 215.09375
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 13.000000000000034,
+              "rssMB": 226.4375
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 99.609375
+            }
+          ]
+        },
+        {
+          "t": 8,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.859375
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 215.765625
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 14.999999999999991,
+              "rssMB": 226.609375
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 9.999999999999986,
+              "rssMB": 101.3125
+            }
+          ]
+        },
+        {
+          "t": 9,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.875
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 215.234375
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 226.25
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 100.078125
+            }
+          ]
+        },
+        {
+          "t": 10,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.8125
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 13.00000000000001,
+              "rssMB": 215.703125
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 227.109375
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 101.34375
+            }
+          ]
+        },
+        {
+          "t": 11,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.828125
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 8.999999999999986,
+              "rssMB": 215.328125
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 15.99999999999997,
+              "rssMB": 227.265625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 100.5
+            }
+          ]
+        },
+        {
+          "t": 12,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 257.84375
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 10.999999999999988,
+              "rssMB": 215.59375
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 15.000000000000036,
+              "rssMB": 231.234375
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 100.65625
+            }
+          ]
+        },
+        {
+          "t": 13,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.84375
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 215.53125
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 231.078125
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 11.999999999999966,
+              "rssMB": 100.59375
+            }
+          ]
+        },
+        {
+          "t": 14,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.84375
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 215.875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 14.999999999999991,
+              "rssMB": 231.390625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 101.125
+            }
+          ]
+        },
+        {
+          "t": 15,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.90625
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 216.390625
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 236.140625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 101.625
+            }
+          ]
+        },
+        {
+          "t": 16,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.90625
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 10.999999999999988,
+              "rssMB": 215.859375
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 236.171875
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 100.390625
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.90625
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 10.999999999999988,
+              "rssMB": 216.21875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 17.99999999999997,
+              "rssMB": 237.046875
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 101.296875
+            }
+          ]
+        },
+        {
+          "t": 18,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 4.0000000000000036,
+              "rssMB": 260.203125
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 215.953125
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 15.000000000000036,
+              "rssMB": 236.421875
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 100.5
+            }
+          ]
+        },
+        {
+          "t": 19,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 260.203125
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 12.99999999999999,
+              "rssMB": 216.453125
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 236.921875
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 101.21875
+            }
+          ]
+        },
+        {
+          "t": 20,
+          "procs": [
+            {
+              "pid": 50445,
+              "kind": "main",
+              "cpu": 2.9999999999999805,
+              "rssMB": 260.25
+            },
+            {
+              "pid": 50483,
+              "kind": "renderer",
+              "cpu": 13.000000000000034,
+              "rssMB": 218.546875
+            },
+            {
+              "pid": 50481,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 237.390625
+            },
+            {
+              "pid": 50468,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.546875
+            },
+            {
+              "pid": 50467,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 101.234375
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "app": "one",
+      "run": 1,
+      "load": {
+        "loadavg": [
+          3.63720703125,
+          3.677734375,
+          3.5703125
+        ]
+      },
+      "launch": {
+        "toWindowsMs": 353,
+        "toFirstContentMs": 309
+      },
+      "cpu": {
+        "totalPct": 44.2,
+        "busiestProcessPct": 44.199999999999996,
+        "busiestProcessKind": "main",
+        "maxBusiestSamplePct": 46.000000000000085,
+        "byKind": {
+          "main": 44.199999999999996
+        }
+      },
+      "mem": {
+        "footprintMidMB": 405.3451690673828,
+        "footprintEndMB": 405.2514190673828,
+        "rssMB": 310.38515625,
+        "processes": 1
+      },
+      "frames": {
+        "perWindow": null,
+        "fps": 109.05,
+        "p50FrameMs": 8.25,
+        "p95FrameMs": 16.75,
+        "p99FrameMs": 24.75,
+        "frames": 2181,
+        "framesOver25ms": 4,
+        "framesOver50ms": 0,
+        "maxFrameMs": 25.000000476837158,
+        "eventsPerSec": 6758.6422514637725,
+        "patchesPerSec": 1987.5640647142723,
+        "genMsPerSec": 1.8361885327262304,
+        "subscriptions": 1429
+      },
+      "electronSelfReport": null,
+      "samples": [
+        {
+          "t": 1,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999999,
+              "rssMB": 289.109375
+            }
+          ]
+        },
+        {
+          "t": 2,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999999,
+              "rssMB": 290.296875
+            }
+          ]
+        },
+        {
+          "t": 3,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999999,
+              "rssMB": 297.296875
+            }
+          ]
+        },
+        {
+          "t": 4,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.00000000000004,
+              "rssMB": 301.28125
+            }
+          ]
+        },
+        {
+          "t": 5,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 306.265625
+            }
+          ]
+        },
+        {
+          "t": 6,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.00000000000004,
+              "rssMB": 308.8125
+            }
+          ]
+        },
+        {
+          "t": 7,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 311.109375
+            }
+          ]
+        },
+        {
+          "t": 8,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.00000000000004,
+              "rssMB": 311.703125
+            }
+          ]
+        },
+        {
+          "t": 9,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 312.15625
+            }
+          ]
+        },
+        {
+          "t": 10,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.00000000000004,
+              "rssMB": 312.546875
+            }
+          ]
+        },
+        {
+          "t": 11,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 42.99999999999997,
+              "rssMB": 313.5625
+            }
+          ]
+        },
+        {
+          "t": 12,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 45.000000000000014,
+              "rssMB": 314.296875
+            }
+          ]
+        },
+        {
+          "t": 13,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 314.484375
+            }
+          ]
+        },
+        {
+          "t": 14,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 46.000000000000085,
+              "rssMB": 315.265625
+            }
+          ]
+        },
+        {
+          "t": 15,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 315.796875
+            }
+          ]
+        },
+        {
+          "t": 16,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.00000000000013,
+              "rssMB": 317.53125
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 317.5625
+            }
+          ]
+        },
+        {
+          "t": 18,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 317.453125
+            }
+          ]
+        },
+        {
+          "t": 19,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 42.99999999999997,
+              "rssMB": 319.453125
+            }
+          ]
+        },
+        {
+          "t": 20,
+          "procs": [
+            {
+              "pid": 50857,
+              "kind": "main",
+              "cpu": 45.00000000000011,
+              "rssMB": 321.71875
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "app": "electron",
+      "run": 2,
+      "load": {
+        "loadavg": [
+          3.98583984375,
+          3.74267578125,
+          3.5966796875
+        ]
+      },
+      "launch": {
+        "toWindowsMs": 653,
+        "toFirstContentMs": 545.89990234375
+      },
+      "cpu": {
+        "totalPct": 43.65,
+        "busiestProcessPct": 16.95,
+        "busiestProcessKind": "renderer",
+        "maxBusiestSamplePct": 20.999999999999996,
+        "byKind": {
+          "main": 2.2500000000000004,
+          "renderer": 29.349999999999998,
+          "network": 0,
+          "gpu": 12.05
+        }
+      },
+      "mem": {
+        "footprintMidMB": 857.8200073242188,
+        "footprintEndMB": 873.7419281005859,
+        "rssMB": 856.89140625,
+        "processes": 5
+      },
+      "frames": {
+        "perWindow": [
+          {
+            "fps": 120.00217915523574,
+            "p50FrameMs": 8.25,
+            "p95FrameMs": 9.25,
+            "p99FrameMs": 9.25,
+            "frames": 2423,
+            "framesOver25ms": 0,
+            "framesOver50ms": 0,
+            "maxFrameMs": 9.400000000001455
+          },
+          {
+            "fps": 119.95324696020441,
+            "p50FrameMs": 8.25,
+            "p95FrameMs": 9.25,
+            "p99FrameMs": 9.25,
+            "frames": 2422,
+            "framesOver25ms": 0,
+            "framesOver50ms": 0,
+            "maxFrameMs": 16.69999999999891
+          }
+        ],
+        "fps": 120.00217915523574,
+        "p50FrameMs": 8.25,
+        "p95FrameMs": 9.25,
+        "p99FrameMs": 9.25,
+        "frames": 2423,
+        "framesOver25ms": 0,
+        "framesOver50ms": 0,
+        "maxFrameMs": 9.400000000001455
+      },
+      "electronSelfReport": {
+        "seconds": 23,
+        "mockRate": 10,
+        "watchlistSymbols": 150,
+        "subscriptions": 1436,
+        "cpu": {
+          "main": 2.20918913068095,
+          "renderers": 28.947535404043315,
+          "gpu": 11.890493137025839,
+          "total": 43.04879062173863
+        },
+        "memMB": {
+          "main": 257.7697010869565,
+          "renderers": 456.2248641304348,
+          "gpu": 100.3756793478261,
+          "total": 862.0251358695652
+        },
+        "maxRendererCpu": 16.64933284982708,
+        "renderer": {
+          "fps": 120,
+          "minFps": 120,
+          "longTasksPer2s": 0,
+          "patchApplyMsPerSec": 0.5636494722066239
+        },
+        "hub": {
+          "eventsPerSec": 6723.086956521739,
+          "patchesPerSec": 3932.782608695652,
+          "dxlinkMsgsPerSec": 9.91304347826087
+        }
+      },
+      "samples": [
+        {
+          "t": 1,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 256.5625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 13,
+              "rssMB": 207.25
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 17.000000000000014,
+              "rssMB": 215.34375
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.6875
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 10.999999999999998,
+              "rssMB": 99.78125
+            }
+          ]
+        },
+        {
+          "t": 2,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 256.640625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 13.99999999999999,
+              "rssMB": 207.296875
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 15.999999999999993,
+              "rssMB": 219
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.6875
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 13.00000000000001,
+              "rssMB": 99.390625
+            }
+          ]
+        },
+        {
+          "t": 3,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 256.640625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 214.390625
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 18.999999999999993,
+              "rssMB": 219.71875
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.6875
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 100.109375
+            }
+          ]
+        },
+        {
+          "t": 4,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 256.65625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 9.999999999999986,
+              "rssMB": 214.40625
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 17.000000000000014,
+              "rssMB": 220.40625
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.6875
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 99.75
+            }
+          ]
+        },
+        {
+          "t": 5,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 256.625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 214.953125
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 220.9375
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.6875
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 12.99999999999999,
+              "rssMB": 100.546875
+            }
+          ]
+        },
+        {
+          "t": 6,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.015625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 11.99999999999999,
+              "rssMB": 214.609375
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 221.078125
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 11.00000000000001,
+              "rssMB": 99.984375
+            }
+          ]
+        },
+        {
+          "t": 7,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 3.0000000000000027,
+              "rssMB": 257.046875
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 15.000000000000014,
+              "rssMB": 215.015625
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 17.99999999999997,
+              "rssMB": 221.359375
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 11.99999999999999,
+              "rssMB": 100.109375
+            }
+          ]
+        },
+        {
+          "t": 8,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.046875
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 10.999999999999988,
+              "rssMB": 215.5
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 18.000000000000014,
+              "rssMB": 221.234375
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 14.000000000000012,
+              "rssMB": 100.34375
+            }
+          ]
+        },
+        {
+          "t": 9,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.25
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 13.00000000000001,
+              "rssMB": 215.453125
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 221.9375
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 11.99999999999999,
+              "rssMB": 100.4375
+            }
+          ]
+        },
+        {
+          "t": 10,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 257.265625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 215.96875
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 18.999999999999993,
+              "rssMB": 221.671875
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 11.99999999999999,
+              "rssMB": 100.078125
+            }
+          ]
+        },
+        {
+          "t": 11,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.265625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 9.999999999999964,
+              "rssMB": 215.609375
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 222.78125
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 13.000000000000034,
+              "rssMB": 101
+            }
+          ]
+        },
+        {
+          "t": 12,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.296875
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 216.53125
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 241.203125
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 10.999999999999988,
+              "rssMB": 100.125
+            }
+          ]
+        },
+        {
+          "t": 13,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.296875
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 216.875
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 15.99999999999997,
+              "rssMB": 244.84375
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 101.125
+            }
+          ]
+        },
+        {
+          "t": 14,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.234375
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 10.000000000000009,
+              "rssMB": 216.921875
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 18.000000000000014,
+              "rssMB": 256.40625
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 11.999999999999966,
+              "rssMB": 100.796875
+            }
+          ]
+        },
+        {
+          "t": 15,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.34375
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 11.999999999999966,
+              "rssMB": 216.421875
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 14.000000000000012,
+              "rssMB": 257.0625
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 100.375
+            }
+          ]
+        },
+        {
+          "t": 16,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 1.9999999999999907,
+              "rssMB": 257.359375
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 13.000000000000034,
+              "rssMB": 216.84375
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 20.999999999999996,
+              "rssMB": 259.015625
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 12.99999999999999,
+              "rssMB": 100.0625
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 257.40625
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 13.999999999999968,
+              "rssMB": 217.15625
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 19.99999999999997,
+              "rssMB": 259.671875
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 13.000000000000034,
+              "rssMB": 100.890625
+            }
+          ]
+        },
+        {
+          "t": 18,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 4.0000000000000036,
+              "rssMB": 259.671875
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 11.000000000000032,
+              "rssMB": 216.875
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 15.000000000000036,
+              "rssMB": 260.203125
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 11.999999999999966,
+              "rssMB": 100.9375
+            }
+          ]
+        },
+        {
+          "t": 19,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 259.671875
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 11.999999999999966,
+              "rssMB": 217.34375
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 16.999999999999993,
+              "rssMB": 259.78125
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 12.00000000000001,
+              "rssMB": 100.453125
+            }
+          ]
+        },
+        {
+          "t": 20,
+          "procs": [
+            {
+              "pid": 51220,
+              "kind": "main",
+              "cpu": 2.0000000000000018,
+              "rssMB": 259.703125
+            },
+            {
+              "pid": 51268,
+              "kind": "renderer",
+              "cpu": 12.00000000000001,
+              "rssMB": 219.375
+            },
+            {
+              "pid": 51256,
+              "kind": "renderer",
+              "cpu": 16.000000000000014,
+              "rssMB": 260.8125
+            },
+            {
+              "pid": 51244,
+              "kind": "network",
+              "cpu": 0,
+              "rssMB": 47.640625
+            },
+            {
+              "pid": 51243,
+              "kind": "gpu",
+              "cpu": 10.000000000000009,
+              "rssMB": 100.21875
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "app": "one",
+      "run": 2,
+      "load": {
+        "loadavg": [
+          3.91455078125,
+          3.74951171875,
+          3.6025390625
+        ]
+      },
+      "launch": {
+        "toWindowsMs": 372,
+        "toFirstContentMs": 343
+      },
+      "cpu": {
+        "totalPct": 44.29999999999999,
+        "busiestProcessPct": 44.3,
+        "busiestProcessKind": "main",
+        "maxBusiestSamplePct": 46.000000000000085,
+        "byKind": {
+          "main": 44.3
+        }
+      },
+      "mem": {
+        "footprintMidMB": 405.0014419555664,
+        "footprintEndMB": 405.9076919555664,
+        "rssMB": 309.378125,
+        "processes": 1
+      },
+      "frames": {
+        "perWindow": null,
+        "fps": 108.9,
+        "p50FrameMs": 8.25,
+        "p95FrameMs": 16.75,
+        "p99FrameMs": 16.75,
+        "frames": 2178,
+        "framesOver25ms": 6,
+        "framesOver50ms": 1,
+        "maxFrameMs": 58.33333349227905,
+        "eventsPerSec": 6758.407271832542,
+        "patchesPerSec": 1986.8908069680936,
+        "genMsPerSec": 1.6290232060841128,
+        "subscriptions": 1429
+      },
+      "electronSelfReport": null,
+      "samples": [
+        {
+          "t": 1,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 43.000000000000014,
+              "rssMB": 286.9375
+            }
+          ]
+        },
+        {
+          "t": 2,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 43.99999999999999,
+              "rssMB": 289.265625
+            }
+          ]
+        },
+        {
+          "t": 3,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 43.000000000000014,
+              "rssMB": 298.90625
+            }
+          ]
+        },
+        {
+          "t": 4,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 303.515625
+            }
+          ]
+        },
+        {
+          "t": 5,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 45.000000000000014,
+              "rssMB": 308.09375
+            }
+          ]
+        },
+        {
+          "t": 6,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 45.000000000000014,
+              "rssMB": 309.28125
+            }
+          ]
+        },
+        {
+          "t": 7,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 41.000000000000014,
+              "rssMB": 310.03125
+            }
+          ]
+        },
+        {
+          "t": 8,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 310.5625
+            }
+          ]
+        },
+        {
+          "t": 9,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 44.00000000000004,
+              "rssMB": 311.078125
+            }
+          ]
+        },
+        {
+          "t": 10,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 45.000000000000014,
+              "rssMB": 311.90625
+            }
+          ]
+        },
+        {
+          "t": 11,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 46,
+              "rssMB": 312.4375
+            }
+          ]
+        },
+        {
+          "t": 12,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 41.99999999999999,
+              "rssMB": 312.890625
+            }
+          ]
+        },
+        {
+          "t": 13,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 45.99999999999991,
+              "rssMB": 313.234375
+            }
+          ]
+        },
+        {
+          "t": 14,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 45.00000000000011,
+              "rssMB": 315.09375
+            }
+          ]
+        },
+        {
+          "t": 15,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 315.59375
+            }
+          ]
+        },
+        {
+          "t": 16,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 46.000000000000085,
+              "rssMB": 315.578125
+            }
+          ]
+        },
+        {
+          "t": 17,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 315.59375
+            }
+          ]
+        },
+        {
+          "t": 18,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 43.99999999999995,
+              "rssMB": 315.75
+            }
+          ]
+        },
+        {
+          "t": 19,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 44.00000000000013,
+              "rssMB": 315.84375
+            }
+          ]
+        },
+        {
+          "t": 20,
+          "procs": [
+            {
+              "pid": 51650,
+              "kind": "main",
+              "cpu": 44.99999999999993,
+              "rssMB": 315.96875
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

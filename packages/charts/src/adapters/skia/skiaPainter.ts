@@ -37,6 +37,12 @@ export interface SkiaPainterOptions {
   fontFamilies?: string[]
   /** Max cached paragraphs (each holds a native object). */
   paragraphCache?: number
+  /**
+   * Clear the target at beginFrame (default true). Must be false when the target is a
+   * PictureRecorder canvas whose pictures are layered: a recorded clear() replays as a
+   * full clear and wipes every layer drawn before it.
+   */
+  clearOnBegin?: boolean
 }
 
 export class SkiaPainter implements Painter {
@@ -52,6 +58,7 @@ export class SkiaPainter implements Painter {
   private readonly widths = new Map<string, number>()
   private readonly fontFamilies: string[]
   private readonly maxParagraphs: number
+  private readonly clearOnBegin: boolean
   private readonly transparent = new Float32Array(4)
   private st: PaintState
   private readonly stack: PaintState[] = []
@@ -64,6 +71,7 @@ export class SkiaPainter implements Painter {
     this.pixelRatio = opts.pixelRatio ?? 3
     this.fontFamilies = opts.fontFamilies ?? ['SF Pro Text', 'Helvetica Neue', 'Helvetica', 'sans-serif']
     this.maxParagraphs = opts.paragraphCache ?? 600
+    this.clearOnBegin = opts.clearOnBegin ?? true
     this.fillPaint = drawing.Paint()
     this.fillPaint.setStyle(drawing.PaintStyle.Fill)
     this.fillPaint.setAntiAlias(true)
@@ -122,7 +130,7 @@ export class SkiaPainter implements Painter {
   beginFrame(): void {
     this.depth = 0
     this.st = this.freshState()
-    this.c.clear(this.transparent)
+    if (this.clearOnBegin) this.c.clear(this.transparent)
   }
 
   endFrame(): void {

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
-import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, getNumericAtlas, snapH } from '../components/canvasGrid'
+import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtPrice, fmtTime } from '../format'
 import { setLinked, useLinked, useStatus } from '../store/app'
@@ -79,7 +79,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     let w = 0
     let h = 0
     let dpr = window.devicePixelRatio || 1
-    let atlas = getNumericAtlas(dpr, theme)
+    let atlas: NumericAtlas | null = tryGetNumericAtlas(dpr, theme)
     let scrollTop = scrollEl.scrollTop
     let raf = 0
     let destroyed = false
@@ -133,9 +133,10 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         ctx.textAlign = 'left'
         ctx.fillText(fmtTimeCached(r.time), xTime, midY)
 
+        const a = atlas ?? (atlas = tryGetNumericAtlas(dpr, theme))
         const priceTxt = fmtPrice(r.price)
         const priceColorRow = dir > 0 ? COLOR_UP : dir < 0 ? COLOR_DOWN : COLOR_TEXT
-        if (!drawNumericRight(ctx, atlas, priceTxt, priceColorRow, xPrice, midY)) {
+        if (!a || !drawNumericRight(ctx, a, priceTxt, priceColorRow, xPrice, midY)) {
           ctx.font = theme.font
           ctx.fillStyle = dir > 0 ? theme.up : dir < 0 ? theme.down : theme.text
           ctx.textAlign = 'right'
@@ -143,7 +144,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         }
 
         const sizeTxt = String(r.size)
-        if (!drawNumericRight(ctx, atlas, sizeTxt, COLOR_TEXT, xSize, midY)) {
+        if (!a || !drawNumericRight(ctx, a, sizeTxt, COLOR_TEXT, xSize, midY)) {
           ctx.font = theme.font
           ctx.fillStyle = theme.text
           ctx.textAlign = 'right'
@@ -191,7 +192,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
     const resize = () => {
       dpr = window.devicePixelRatio || 1
-      atlas = getNumericAtlas(dpr, theme)
+      atlas = tryGetNumericAtlas(dpr, theme)
       w = Math.max(1, scrollEl.clientWidth)
       h = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(w * dpr)

@@ -55,6 +55,16 @@ export class DesktopMarket {
     setInterval(() => this.sample(), 1000).unref?.()
   }
 
+  /** Live quotes currently known in memory, without copying candle histories. */
+  liveQuoteEntries(): [string, Quote][] {
+    const out: [string, Quote][] = []
+    for (const sym of this.fan.watched()) {
+      const q = this.fan.snapshot(sym)
+      if (q.bid !== undefined || q.last !== undefined) out.push([sym, { ...q }])
+    }
+    return out
+  }
+
   /** Current quotes and bars, for the startup cache. */
   cacheSnapshot(): { quotes: Record<string, Quote>; candles: { key: string; at: number; bars: Candle[] }[] } {
     const quotes: Record<string, Quote> = {}

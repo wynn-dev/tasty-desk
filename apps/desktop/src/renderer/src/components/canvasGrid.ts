@@ -94,6 +94,24 @@ export interface NumericAtlas {
 }
 
 const atlasCache = new Map<number, NumericAtlas>()
+const atlasWarming = new Set<number>()
+
+/**
+ * Return the pre-rendered Retina glyph atlas if already built, or null while
+ * deferring its creation until after first paint so startup is not delayed.
+ */
+export function tryGetNumericAtlas(dpr: number, theme: GridTheme): NumericAtlas | null {
+  const hit = atlasCache.get(dpr)
+  if (hit) return hit
+  if (!atlasWarming.has(dpr)) {
+    atlasWarming.add(dpr)
+    setTimeout(() => {
+      atlasWarming.delete(dpr)
+      getNumericAtlas(dpr, theme)
+    }, 80)
+  }
+  return null
+}
 
 /**
  * Pre-rendered Retina glyph atlas for numeric/tabular market cells.

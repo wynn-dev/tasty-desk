@@ -19,7 +19,7 @@ import type {
   Settings,
   StagedOrder
 } from '@shared/types'
-import { ORDER_ACTIONS, type MethodName, type Params, type PreviewParams, type Result, type SubmitParams } from '@tasty-desk/protocol'
+import { ORDER_ACTIONS, parsePairingLink, type MethodName, type Params, type PreviewParams, type Result, type SubmitParams } from '@tasty-desk/protocol'
 import { benchEnabled, runBench } from './bench'
 import { StartupCache } from './cache'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator } from './lock'
@@ -282,7 +282,7 @@ function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEv
 
 function bootState(): BootState {
   const quotes = new Map<string, Quote>(Object.entries(cache.forServer(store.server?.url).quotes))
-  for (const [s, q] of Object.entries(market.cacheSnapshot().quotes)) quotes.set(s, q)
+  for (const [s, q] of market.liveQuoteEntries()) quotes.set(s, q)
   return {
     status: link.connectionStatus(),
     settings: settingsView(),
@@ -483,7 +483,6 @@ async function autoPair() {
   const linkText = process.env.TASTY_DESK_PAIR
   if (!linkText) return false
   try {
-    const { parsePairingLink } = await import('@tasty-desk/protocol')
     const l = parsePairingLink(linkText)
     if (store.server?.url === l.url) return false
     await link.pair({ link: linkText, name: process.env.TASTY_DESK_DEVICE_NAME })
@@ -583,11 +582,12 @@ app.whenReady().then(async () => {
     return
   }
   lock.start()
-  // Windows first: they paint the cached desk while the device key is read
-  // from the keychain and the socket connects.
+  // Start key decryption + WebSocket connect in parallel with window creation,
+  // and build the native menu right after windows are queued.
+  const linkBoot = autoPair().then((paired) => (paired ? undefined : link.start()))
   windows.restore()
-  buildMenu()
-  if (!(await autoPair())) await link.start()
+  setImmediate(buildMenu)
+  await linkBoot
 
   powerMonitor.on('resume', () => {
     // Sockets are usually dead after sleep; reconnect promptly.

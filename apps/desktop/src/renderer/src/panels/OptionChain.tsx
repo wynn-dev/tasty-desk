@@ -8,9 +8,9 @@ import {
   COLOR_TEXT,
   drawNumericRight,
   getGridTheme,
-  getNumericAtlas,
   GRID_FLASH_MS,
   snapH,
+  tryGetNumericAtlas,
   type NumericAtlas
 } from '../components/canvasGrid'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
@@ -310,7 +310,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     let w = 0
     let h = 0
     let dpr = window.devicePixelRatio || 1
-    let atlas: NumericAtlas = getNumericAtlas(dpr, theme)
+    let atlas: NumericAtlas | null = tryGetNumericAtlas(dpr, theme)
     let layout = layoutChainCols(400)
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
@@ -566,7 +566,8 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
         }
 
         const tx = col.align === 'center' ? col.x + col.w / 2 : col.x + col.w - PAD_X
-        if (!bold && col.align === 'right' && drawNumericRight(ctx, atlas, txt, colorRow, tx, midY)) continue
+        const a = atlas ?? (atlas = tryGetNumericAtlas(dpr, theme))
+        if (!bold && col.align === 'right' && a && drawNumericRight(ctx, a, txt, colorRow, tx, midY)) continue
         const f = bold ? theme.fontBold : theme.font
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
@@ -621,7 +622,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
 
     const resize = () => {
       dpr = window.devicePixelRatio || 1
-      atlas = getNumericAtlas(dpr, theme)
+      atlas = tryGetNumericAtlas(dpr, theme)
       w = Math.max(1, scrollEl.clientWidth)
       h = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(w * dpr)

@@ -8,9 +8,9 @@ import {
   COLOR_UP,
   drawNumericRight,
   getGridTheme,
-  getNumericAtlas,
   GRID_FLASH_MS,
   snapH,
+  tryGetNumericAtlas,
   type NumericAtlas
 } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
@@ -165,7 +165,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     let width = 0
     let height = 0
     let dpr = window.devicePixelRatio || 1
-    let atlas: NumericAtlas = getNumericAtlas(dpr, theme)
+    let atlas: NumericAtlas | null = tryGetNumericAtlas(dpr, theme)
     let cols: ColSpec[] = []
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
@@ -392,7 +392,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         }
 
         const tx = c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
-        if (!bold && c.align === 'right' && drawNumericRight(ctx, atlas, txt, colorRow, tx, midY)) continue
+        const a = atlas ?? (atlas = tryGetNumericAtlas(dpr, theme))
+        if (!bold && c.align === 'right' && a && drawNumericRight(ctx, a, txt, colorRow, tx, midY)) continue
         const f = bold ? theme.fontBold : theme.font
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
@@ -447,7 +448,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
     const resize = () => {
       dpr = window.devicePixelRatio || 1
-      atlas = getNumericAtlas(dpr, theme)
+      atlas = tryGetNumericAtlas(dpr, theme)
       width = Math.max(1, scrollEl.clientWidth)
       height = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(width * dpr)

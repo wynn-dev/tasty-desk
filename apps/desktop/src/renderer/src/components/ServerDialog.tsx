@@ -1,0 +1,208 @@
+import { useState } from 'react'
+import type { ConnState, Env, ServerLinkStatus } from '@shared/types'
+import { tasty } from '../api'
+import { settingsBox, useSettings, useStatus } from '../store/app'
+import { cleanError } from './common'
+
+const ENV_NAME: Record<Env, string> = { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live (real money)' }
+
+function fp(hex?: string) {
+  return hex ? (hex.toUpperCase().match(/.{2}/g) ?? []).slice(0, 8).join(':') + '…' : ''
+}
+
+function State({ state }: { state: ConnState | 'unpaired' }) {
+  const s: ConnState = state === 'unpaired' ? 'disconnected' : state
+  const label = state === 'unpaired' ? 'not paired' : state
+  return (
+    <span className={`conn conn-${s}`}>
+      <i />
+      {label}
+    </span>
+  )
+}
+
+/** Server settings: pairing, connection and device status, read-only. */
+export function ServerDialog({ onClose }: { onClose: () => void }) {
+  const status = useStatus()
+  const settings = useSettings()
+  const server: ServerLinkStatus = status?.server ?? { state: 'unpaired', permissions: [] }
+  const paired = server.state !== 'unpaired'
+  const connected = server.state === 'connected'
+  const [pairing, setPairing] = useState(!paired)
+  const [linkOrCode, setLinkOrCode] = useState('')
+  const [url, setUrl] = useState(server.url ?? '')
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+
+  const isLink = linkOrCode.trim().toLowerCase().startsWith('tastydesk:')
+
+  const run = async (fn: () => Promise<unknown>, done?: string, close = false) => {
+    setBusy(true)
+    setErr(null)
+    setMsg(null)
+    try {
+      await fn()
+      if (done) setMsg(done)
+      if (close) onClose()
+    } catch (e) {
+      setErr(cleanError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const pair = () =>
+    run(
+      async () => {
+        await tasty.pairServer(isLink ? { link: linkOrCode, name } : { url, code: linkOrCode, name })
+        setPairing(false)
+        setLinkOrCode('')
+      },
+      'Paired. This device starts with read and preview permissions unless the code granted more.'
+    )
+
+  const canTrade = server.permissions.includes('trade')
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal server-dialog">
+        <h2>Server</h2>
+        <p className="muted">
+          Tasty Desk runs against your own Tasty Desk server, which holds the tastytrade login and streams to this app.
+          No brokerage secrets are stored here.
+        </p>
+
+        {paired && (
+          <dl className="server-info">
+            <dt>Server</dt>
+            <dd>
+              <State state={server.state} /> {server.serverName ? `${server.serverName} · ` : ''}
+              <code>{server.url}</code>
+              {server.serverVersion ? <span className="muted"> v{server.serverVersion}</span> : null}
+            </dd>
+            {connected && status && (
+              <>
+                <dt>Market</dt>
+                <dd>
+                  {ENV_NAME[status.env]}
+                  {!status.hasCredentials && <span className="muted"> · the server has no tastytrade login (run tdsrv login there)</span>}
+                </dd>
+              </>
+            )}
+            <dt>This device</dt>
+            <dd>
+              {server.deviceName ? `${server.deviceName} · ` : ''}
+              <code>{server.deviceId}</code>
+            </dd>
+            <dt>Permissions</dt>
+            <dd className="server-perms">{server.permissions.length ? server.permissions.join(', ') : connected ? 'none' : '—'}</dd>
+            {server.pinnedFingerprint && (
+              <>
+                <dt>Certificate</dt>
+                <dd title={server.pinnedFingerprint}>pinned {fp(server.pinnedFingerprint)}</dd>
+              </>
+            )}
+          </dl>
+        )}
+        {paired && server.error && server.state !== 'connected' && <p className="error-box">{server.error}</p>}
+        {connected && !canTrade && (
+          <p className="muted">
+            This device can review orders but not send them. To allow it, on the server run{' '}
+            <code>tdsrv devices grant {server.deviceId} trade modify</code>.
+          </p>
+        )}
+
+        {pairing ? (
+          <>
+            <ol className="help">
+              <li>
+                On the server, run <code>tdsrv pair</code>.
+              </li>
+              <li>Paste the link it prints, or enter the server URL and the code.</li>
+            </ol>
+            <label>
+              Pairing link or code
+              <input
+                name="pair-input"
+                value={linkOrCode}
+                onChange={(e) => setLinkOrCode(e.target.value)}
+                placeholder="tastydesk://pair?… or 7KQ2M-9XD4P"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            {!isLink && (
+              <label>
+                Server URL
+                <input name="server-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://desk.example.com or http://100.x.y.z:7420" spellCheck={false} />
+              </label>
+            )}
+            <label>
+              Name for this device
+              <input name="device-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Defaults to this computer's name" />
+            </label>
+          </>
+        ) : null}
+
+        {connected && (
+          <label className="check" title={status?.readOnlyLocked ? 'Locked on the server' : undefined}>
+            <input
+              type="checkbox"
+              checked={!!settings?.readOnly}
+              disabled={!!status?.readOnlyLocked}
+              onChange={(e) => {
+                const readOnly = e.target.checked
+                const cur = settingsBox.get()
+                if (cur) settingsBox.set({ ...cur, readOnly })
+                setErr(null)
+                void tasty.updateSettings({ readOnly }).then(
+                  (next) => settingsBox.set(next),
+                  (x) => {
+                    setErr(cleanError(x))
+                    void tasty.settings().then((next) => settingsBox.set(next))
+                  }
+                )
+              }}
+            />
+            Read-only mode: review orders, never send, change or cancel
+            {status?.readOnlyLocked && <span className="muted"> (locked by the server)</span>}
+          </label>
+        )}
+
+        {msg && <p className="ok-box">{msg}</p>}
+        {err && <p className="error-box">{err}</p>}
+        <div className="modal-actions">
+          {paired && (
+            <button
+              className="danger"
+              disabled={busy}
+              onClick={() => {
+                if (confirm('Forget this server? This device must be paired again to reconnect.')) void run(() => tasty.forgetServer(), undefined)
+              }}
+            >
+              Forget server
+            </button>
+          )}
+          {paired && !pairing && (
+            <button disabled={busy} onClick={() => setPairing(true)}>
+              Pair again…
+            </button>
+          )}
+          <span className="spacer" />
+          {paired && !connected && !pairing && (
+            <button disabled={busy} onClick={() => void run(() => tasty.reconnectServer())}>
+              Reconnect
+            </button>
+          )}
+          <button onClick={onClose}>{pairing ? 'Cancel' : 'Close'}</button>
+          {pairing && (
+            <button className="primary" disabled={busy || !linkOrCode.trim()} onClick={() => void pair()}>
+              {busy ? 'Pairing…' : 'Pair'}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

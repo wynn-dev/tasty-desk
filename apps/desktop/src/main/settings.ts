@@ -1,12 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentSettings, Env, Settings } from '@shared/types'
-
-export interface StoredCredentials {
-  clientSecret: string
-  refreshToken: string
-}
+import type { Settings } from '@shared/types'
 
 export interface WindowRecord {
   id: string
@@ -21,30 +16,20 @@ export interface LayoutProfile {
   windows: WindowRecord[]
 }
 
+/** The server this desktop is paired with. The device key is not here: it is encrypted in device-key.bin. */
+export interface ServerRecord {
+  url: string
+  deviceId: string
+  /** SHA-256 of a pinned self-signed certificate (hex) */
+  fingerprint?: string
+  name?: string
+}
+
 interface StateFile {
   settings: Settings
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
-  selectedAccount?: Partial<Record<Env, string>>
-  /** Agent access (MCP). The token is not here: it is encrypted in mcp-token.bin. */
-  agent?: AgentSettings
-}
-
-export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
-  enabled: false,
-  port: 7457,
-  permissions: {
-    'market:read': true,
-    'account:read': true,
-    'orders:read': true,
-    'orders:preview': true,
-    'orders:place': false,
-    'orders:modify': false
-  },
-  requireApproval: true,
-  maxNotional: 1000,
-  allowedInstrumentTypes: ['Equity'],
-  maxActionsPerMinute: 10
+  server?: ServerRecord
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -63,12 +48,6 @@ const DEFAULT_SETTINGS: Settings = {
     }
   ]
 }
-
-/**
- * Hard read-only switch (TASTY_FORCE_READONLY=1): read-only cannot be turned
- * off from the UI for the life of the process. Used for live e2e runs.
- */
-export const FORCE_READ_ONLY = process.env.TASTY_FORCE_READONLY === '1'
 
 export function dataDir() {
   return dir()
@@ -101,38 +80,32 @@ class Store {
     this.state = {
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
       layouts: parsed.layouts ?? {},
-      selectedAccount: parsed.selectedAccount ?? {},
-      agent: {
-        ...DEFAULT_AGENT_SETTINGS,
-        ...(parsed.agent ?? {}),
-        permissions: { ...DEFAULT_AGENT_SETTINGS.permissions, ...(parsed.agent?.permissions ?? {}) }
-      }
+      server: parsed.server
     }
-    if (process.env.TASTY_ENV === 'mock' || process.env.TASTY_ENV === 'sandbox' || process.env.TASTY_ENV === 'production')
-      this.state.settings.env = process.env.TASTY_ENV
-    if (FORCE_READ_ONLY) this.state.settings.readOnly = true
   }
 
   get settings(): Settings {
     return this.state.settings
   }
 
+  /** Local preferences. `env` and `readOnly` mirror the server and are set by main only. */
   updateSettings(patch: Partial<Settings>) {
     this.state.settings = { ...this.state.settings, ...patch }
-    if (FORCE_READ_ONLY) this.state.settings.readOnly = true
     this.scheduleSave()
     return this.state.settings
   }
 
-  get agent(): AgentSettings {
-    return this.state.agent ?? DEFAULT_AGENT_SETTINGS
+  get server(): ServerRecord | undefined {
+    return this.state.server
   }
 
-  updateAgent(patch: Partial<AgentSettings>) {
-    const cur = this.agent
-    this.state.agent = { ...cur, ...patch, permissions: { ...cur.permissions, ...(patch.permissions ?? {}) } }
+  setServer(rec: ServerRecord | undefined) {
+    this.state.server = rec
+    this.flushSoon()
+  }
+
+  private flushSoon() {
     this.scheduleSave()
-    return this.state.agent
   }
 
   get layouts() {
@@ -141,15 +114,6 @@ class Store {
 
   setLayoutProfile(key: string, profile: LayoutProfile) {
     this.state.layouts[key] = profile
-    this.scheduleSave()
-  }
-
-  selectedAccount(env: Env) {
-    return this.state.selectedAccount?.[env]
-  }
-
-  setSelectedAccount(env: Env, acct: string) {
-    this.state.selectedAccount = { ...this.state.selectedAccount, [env]: acct }
     this.scheduleSave()
   }
 
@@ -164,55 +128,34 @@ class Store {
     atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
   }
 
-  // ------------------------------------------------------- credentials
-  // Secrets are encrypted with the macOS keychain-backed safeStorage key and
-  // never leave the main process.
+  // ------------------------------------------------------- device key
+  // The P-256 private key that identifies this desktop to its server, as
+  // PKCS#8 encrypted with the OS keychain (safeStorage). It never leaves main.
 
-  private credPath(env: Exclude<Env, 'mock'>) {
-    return join(dir(), `credentials.${env}.bin`)
+  private keyPath() {
+    return join(dir(), 'device-key.bin')
   }
 
-  loadCredentials(env: Env): StoredCredentials | null {
-    if (env === 'mock') return null
-    const p = this.credPath(env)
-    if (!existsSync(p)) return null
-    try {
-      const raw = readFileSync(p)
-      const json = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(raw) : raw.toString('utf8')
-      return JSON.parse(json)
-    } catch (e) {
-      console.error('could not decrypt credentials', e)
-      return null
-    }
-  }
-
-  saveCredentials(env: Exclude<Env, 'mock'>, c: StoredCredentials) {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store secrets')
-    atomicWrite(this.credPath(env), safeStorage.encryptString(JSON.stringify(c)))
-  }
-
-  clearCredentials(env: Exclude<Env, 'mock'>) {
-    rmSync(this.credPath(env), { force: true })
-  }
-
-  // ------------------------------------------------------- agent token
-  // The MCP bearer token is stored the same way and never sent to a renderer.
-
-  loadAgentToken(): string | null {
-    const p = join(dir(), 'mcp-token.bin')
+  loadDeviceKey(): { privateKeyPkcs8: Uint8Array; publicKey: string } | null {
+    const p = this.keyPath()
     if (!existsSync(p)) return null
     try {
       if (!safeStorage.isEncryptionAvailable()) return null
-      return safeStorage.decryptString(readFileSync(p)) || null
+      const j = JSON.parse(safeStorage.decryptString(readFileSync(p))) as { pkcs8: string; publicKey: string }
+      return { privateKeyPkcs8: new Uint8Array(Buffer.from(j.pkcs8, 'base64')), publicKey: j.publicKey }
     } catch (e) {
-      console.error('could not decrypt agent token', e)
+      console.error('could not decrypt the device key', e)
       return null
     }
   }
 
-  saveAgentToken(token: string) {
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store the agent token')
-    atomicWrite(join(dir(), 'mcp-token.bin'), safeStorage.encryptString(token))
+  saveDeviceKey(k: { privateKeyPkcs8: Uint8Array; publicKey: string }) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store the device key')
+    atomicWrite(this.keyPath(), safeStorage.encryptString(JSON.stringify({ pkcs8: Buffer.from(k.privateKeyPkcs8).toString('base64'), publicKey: k.publicKey })))
+  }
+
+  clearDeviceKey() {
+    rmSync(this.keyPath(), { force: true })
   }
 }
 

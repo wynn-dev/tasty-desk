@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@shared/types'
 import { tasty } from '../api'
-import { useAgent, useSettings, useStatus } from '../store/app'
+import { agentBox, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 
 const INSTRUMENTS: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
@@ -60,13 +60,23 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
 
   if (!agent) return null
   const s = agent.settings
+  const admin = !!agent.canAdmin
+  const deviceId = status?.server?.deviceId ?? '<device-id>'
 
   const update = async (patch: Partial<AgentSettings>) => {
     setErr(null)
+    // Show the change at once; the server's answer (or a refetch on error) settles it.
+    const cur = agentBox.get()
+    if (cur)
+      agentBox.set({
+        ...cur,
+        settings: { ...cur.settings, ...patch, permissions: { ...cur.settings.permissions, ...(patch.permissions ?? {}) } }
+      })
     try {
-      await tasty.updateAgent(patch)
+      agentBox.set(await tasty.updateAgent(patch))
     } catch (e) {
       setErr(cleanError(e))
+      void tasty.agentStatus().then((a) => agentBox.set(a), () => {})
       throw e
     }
   }
@@ -90,9 +100,15 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
       <div className="modal agent-dialog">
         <h2>Agent access</h2>
         <p className="muted">
-          Lets AI agents on this Mac (for example Claude Code) use Tasty Desk through a local MCP server. Only programs
-          with the token can connect.
+          Lets AI agents (for example Claude Code) use your Tasty Desk server through MCP. Only programs with the token
+          can connect, and order actions wait for your approval on a paired device.
         </p>
+        {!admin && (
+          <p className="muted agent-locked">
+            Changing agent access needs the admin permission on this device. On the server run{' '}
+            <code>tdsrv devices grant {deviceId} admin</code>.
+          </p>
+        )}
         {status?.env === 'production' && trading && (
           <p className="warn-box">Connected to your live account. Agents that can place or change orders use real money.</p>
         )}
@@ -100,6 +116,7 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           <p className="muted">Read-only mode is on, so agents cannot place, change or cancel orders.</p>
         )}
 
+        <fieldset className="agent-fields" disabled={!admin}>
         <label className="check">
           <input type="checkbox" name="agent-enabled" checked={s.enabled} onChange={(e) => void update({ enabled: e.target.checked }).catch(() => {})} />
           Allow agent access
@@ -112,8 +129,6 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           ) : (
             <span className="muted">{s.enabled ? 'Not running' : 'Off'}</span>
           )}
-          <span className="spacer" />
-          <NumberField name="agent-port" label="Port" value={s.port} onCommit={(port) => update({ port })} />
         </div>
         {agent.error && <p className="error-box">{agent.error}</p>}
 
@@ -189,6 +204,8 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
             </label>
           ))}
         </div>
+
+        </fieldset>
 
         <h3>Recent activity</h3>
         {agent.audit.length ? (

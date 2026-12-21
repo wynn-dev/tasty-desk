@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import electron from 'electron'
+import { startSimServer } from './sim-server.mjs'
 
 const args = process.argv.slice(2)
 const opt = (name, def) => {
@@ -19,12 +20,16 @@ if (!args.includes('--no-build')) {
   if (b.status !== 0) process.exit(b.status ?? 1)
 }
 
-function runOnce(i) {
+async function runOnce(i) {
+  // The desktop is a thin client: run a simulator server at the requested tick rate.
+  const server = await startSimServer({ env: { TASTY_MOCK_RATE: opt('rate', '10') } })
+  const pairing = server.pair('read,preview')
   return new Promise((done) => {
     const home = mkdtempSync(join(tmpdir(), 'tasty-bench-'))
     const env = {
       ...process.env,
       TASTY_BENCH: '1',
+      TASTY_DESK_PAIR: pairing.link,
       TASTY_DESK_HOME: home,
       TASTY_BENCH_SECONDS: opt('seconds', '20'),
       TASTY_BENCH_WARMUP: opt('warmup', '5'),
@@ -45,7 +50,7 @@ function runOnce(i) {
     })
     child.on('exit', () => {
       rmSync(home, { recursive: true, force: true })
-      done(result)
+      void server.stop().then(() => done(result))
     })
   })
 }

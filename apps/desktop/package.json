@@ -1,9 +1,9 @@
 {
   "name": "tasty-desk",
   "productName": "Tasty Desk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "A fast, multi-monitor trading desktop for tastytrade",
+  "description": "A fast, multi-monitor trading desktop for tastytrade (thin client for the Tasty Desk server)",
   "main": "out/main/index.js",
   "type": "module",
   "scripts": {
@@ -11,20 +11,19 @@
     "build": "electron-vite build",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run",
     "package": "electron-vite build && electron-builder --mac --dir",
     "postinstall": "install-electron",
     "bench": "node scripts/bench.mjs",
-    "test:live": "vitest run -c vitest.live.config.ts --reporter verbose",
     "test:e2e": "electron-vite build && playwright test",
     "test:e2e:live": "electron-vite build && playwright test e2e/live.spec.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "ws": "8.23.1",
-    "zod": "4.6.7"
+    "@tasty-desk/core": "workspace:*",
+    "@tasty-desk/protocol": "workspace:*",
+    "ws": "8.23.1"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",
@@ -38,12 +37,6 @@
     "lightweight-charts": "5.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "typescript": "7.0.2",
-    "vite": "8.4.1",
-    "vitest": "5.1.2"
-  },
-  "packageManager": "pnpm@12.6.0",
-  "engines": {
-    "node": ">=22"
+    "vite": "8.4.1"
   }
 }

@@ -4,13 +4,13 @@ import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { SEND } from '@shared/ipc'
 import type { PanelSeed } from '@shared/types'
-import type { MarketDataHub } from './stream/marketData'
+import type { DesktopMarket } from './market'
 import { store } from './settings'
 import type { WindowManager } from './windows'
 
 /**
  * Deterministic load test (TASTY_BENCH=1). Opens a heavy two-window desk on
- * the simulator, samples process metrics and renderer frame stats, writes
+ * a simulator server (scripts/bench.mjs starts one and pairs via TASTY_DESK_PAIR), samples process metrics and renderer frame stats, writes
  * JSON to TASTY_BENCH_OUT (default ./bench-results) and quits.
  *
  * Env knobs: TASTY_BENCH_SECONDS (default 20), TASTY_BENCH_WARMUP (5),
@@ -26,7 +26,7 @@ export function benchEnabled() {
   return process.env.TASTY_BENCH === '1'
 }
 
-export async function runBench(windows: WindowManager, hub: () => MarketDataHub) {
+export async function runBench(windows: WindowManager, hub: () => DesktopMarket) {
   const seconds = Number(process.env.TASTY_BENCH_SECONDS || 20)
   const warmup = Number(process.env.TASTY_BENCH_WARMUP || 5)
   const nSyms = Number(process.env.TASTY_BENCH_SYMBOLS || 150)
@@ -71,7 +71,7 @@ export async function runBench(windows: WindowManager, hub: () => MarketDataHub)
   renderer.clear()
   app.getAppMetrics() // prime CPU counters
 
-  const samples: { t: number; procs: { type: string; pid: number; cpu: number; memMB: number }[]; hub: MarketDataHub['stats'] }[] = []
+  const samples: { t: number; procs: { type: string; pid: number; cpu: number; memMB: number }[]; hub: DesktopMarket['stats'] }[] = []
   for (let i = 0; i < seconds; i++) {
     await new Promise((r) => setTimeout(r, 1000))
     samples.push({

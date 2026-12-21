@@ -3,11 +3,13 @@ import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 
 const shared = { '@shared': resolve(import.meta.dirname, 'src/shared') }
+// Workspace packages ship TypeScript sources: bundle them instead of loading them at runtime.
+const workspace = ['@tasty-desk/core', '@tasty-desk/protocol']
 
 export default defineConfig({
   main: {
     resolve: { alias: shared },
-    build: { externalizeDeps: true, sourcemap: true }
+    build: { externalizeDeps: { exclude: workspace }, sourcemap: true }
   },
   preload: {
     resolve: { alias: shared },

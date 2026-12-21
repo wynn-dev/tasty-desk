@@ -1,11 +1,15 @@
 import { expect, test } from '@playwright/test'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
+import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
 /**
  * Live smoke test against a real tastytrade account. READ-ONLY by construction:
- * the app runs with TASTY_FORCE_READONLY=1 (main refuses submit/replace/cancel),
+ * the server runs with `start --read-only` (the TASTY_FORCE_READONLY equivalent:
+ * it refuses every submit, replace and cancel, and no client can switch it off),
  * and this spec only ever clicks Review (a dry-run). Never Send, never Cancel.
+ * The credentials go to the server with `tdsrv login --secret-file/--refresh-file`;
+ * the app never sees them.
  *
  *   TASTY_LIVE_SECRET_FILE=... TASTY_LIVE_REFRESH_FILE=... pnpm test:e2e:live
  */
@@ -18,34 +22,30 @@ test.skip(!secretFile || !refreshFile, 'set TASTY_LIVE_SECRET_FILE and TASTY_LIV
 test.use({ trace: 'off', screenshot: 'off' })
 
 let a: Launched
+let server: SimServer
 test.afterAll(async () => {
-  await a?.close() // also deletes the temp profile holding the encrypted credentials
+  await a?.close()
+  await server?.stop() // also deletes the server config holding the encrypted credentials
 })
 
 test(`live ${env}: connects read-only and every panel shows real data`, async () => {
   test.setTimeout(150_000)
-  a = await launch({ TASTY_ENV: env, TASTY_FORCE_READONLY: '1' })
+  server = await startSimServer({
+    readOnly: true,
+    initArgs: ['--env', env],
+    setup: (cli) => cli(['login', '--secret-file', secretFile!, '--refresh-file', refreshFile!])
+  })
+  a = await launch({ server, env: { TASTY_DESK_PAIR: server.pair('all').link } })
   const { page } = a
   const shots = 'e2e-results/live'
   mkdirSync(shots, { recursive: true })
 
-  // Safety first: prove the hard read-only switch is active before any credentials exist.
-  await expect(page.locator('.statusbar')).toContainText('READ-ONLY')
+  // Safety first: prove the hard read-only switch is active.
+  await expect(page.locator('.statusbar')).toContainText('READ-ONLY', { timeout: 30_000 })
+  await expect.poll(() => page.evaluate(() => (window as any).tasty.status().then((s: any) => s.readOnlyLocked))).toBe(true)
   const refused = await page.evaluate(() => (window as any).tasty.cancel('0'))
   expect(refused.ok).toBe(false)
   expect(refused.error).toMatch(/read-only/i)
-
-  // With no saved credentials the app opens the Connection dialog by itself.
-  const modal = page.locator('.modal')
-  await modal.waitFor({ timeout: 3000 }).catch(() => {})
-  if (!(await modal.isVisible())) await page.locator('.statusbar .env').click()
-  await modal.getByRole('button', { name: env === 'production' ? 'Live' : 'Sandbox', exact: true }).click()
-  const inputs = modal.locator('input[type="password"]')
-  await inputs.nth(0).fill(readFileSync(secretFile!, 'utf8').trim())
-  await inputs.nth(1).fill(readFileSync(refreshFile!, 'utf8').trim())
-  await expect(modal.locator('input[type="checkbox"]')).toBeChecked()
-  await modal.getByRole('button', { name: 'Connect' }).click()
-  await expect(modal).toHaveCount(0, { timeout: 30_000 })
 
   await expect(page.locator('.statusbar .env')).toHaveText(env === 'production' ? 'LIVE' : 'SANDBOX')
   await expectConnected(page)

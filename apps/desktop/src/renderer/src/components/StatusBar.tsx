@@ -44,12 +44,23 @@ export function StatusBar({
   }, [perf])
 
   if (!status) return <div className="statusbar" />
+  const server = status.server ?? { state: 'unpaired' as const, permissions: [] }
+  const serverUp = server.state === 'connected'
   return (
     <div className="statusbar">
-      <button className={`env env-${status.env}`} onClick={onOpenConnection} title="Connection settings">
-        {ENV_LABEL[status.env]}
+      <button
+        className={`env ${serverUp ? `env-${status.env}` : 'env-offline'}`}
+        onClick={onOpenConnection}
+        title={server.url ? `Server: ${server.url}` : 'Server settings'}
+      >
+        {serverUp ? ENV_LABEL[status.env] : server.state === 'unpaired' ? 'NOT PAIRED' : 'OFFLINE'}
       </button>
       {settings?.readOnly && <span className="badge warn">READ-ONLY</span>}
+      <Dot
+        state={server.state === 'unpaired' ? 'disconnected' : server.state}
+        label="Server"
+        title={server.error ?? (server.url ? `${server.url}: ${server.state}` : 'Not paired with a server')}
+      />
       <Dot state={status.api} label="API" title={status.apiError ?? `API: ${status.api}`} />
       <Dot
         state={status.marketData}
@@ -70,10 +81,15 @@ export function StatusBar({
           ))}
         </select>
       ) : null}
-      {!status.hasCredentials && (
+      {server.state === 'unpaired' && (
         <button className="link-btn" onClick={onOpenConnection}>
-          Connect your tastytrade account…
+          Pair with your Tasty Desk server…
         </button>
+      )}
+      {serverUp && !status.hasCredentials && (
+        <span className="muted" title="Run tdsrv login on the server">
+          The server has no tastytrade login
+        </span>
       )}
       <span className="spacer" />
       {stats && (
@@ -84,7 +100,7 @@ export function StatusBar({
       <button
         className={`agents-btn${agent?.running ? ' on' : ''}`}
         onClick={onOpenAgents}
-        title={agent?.running ? `Agent access is on: ${agent.url}` : agent?.error ?? 'Agent access (MCP) is off'}
+        title={agent?.running ? `Agent access is on: ${agent.url}` : (agent?.error ?? 'Agent access (MCP) is off')}
       >
         Agents
         {agent?.running && <span className="badge on">ON</span>}

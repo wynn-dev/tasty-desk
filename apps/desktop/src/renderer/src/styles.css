@@ -1035,6 +1035,10 @@ td.status-contingent {
   color: white;
   border-color: var(--down) !important;
 }
+.env-offline {
+  color: var(--down);
+  border-color: var(--line-strong) !important;
+}
 .badge.warn {
   border: 1px solid var(--warn);
   border-radius: var(--radius);
@@ -1275,4 +1279,45 @@ td.status-contingent {
   gap: 3px;
   color: var(--text-strong);
   user-select: text;
+}
+
+/* server dialog */
+.server-info {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 5px 14px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: 12px;
+}
+.server-info dt {
+  color: var(--muted);
+}
+.server-info dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.server-info .conn {
+  margin-right: 4px;
+}
+.server-perms {
+  font-variant-numeric: tabular-nums;
+}
+
+/* agents dialog: read-only for devices without admin */
+.agent-fields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-fields:disabled {
+  opacity: 0.6;
 }

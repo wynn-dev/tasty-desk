@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
-// Everything here runs against the built-in simulator: no network, no account.
+// Everything here runs against a simulator server (tdsrv start, env simulator): no network, no account.
 
 let a: Launched
 test.afterEach(async () => {
@@ -35,9 +35,15 @@ test('buys, fills, rests and cancels an order', async () => {
 
   // Marketable limit: fills.
   await ticket.getByRole('button', { name: 'Buy', exact: true }).click()
-  await ticket.getByRole('button', { name: 'Ask', exact: true }).click()
-  const askPx = Number(await ticket.locator('.price-row input').inputValue())
-  expect(askPx).toBeGreaterThan(0)
+  // Symbol lookups go through the server now; click Ask once the ticket has a quote.
+  const priceInput = ticket.locator('.price-row input')
+  await expect
+    .poll(async () => {
+      await ticket.getByRole('button', { name: 'Ask', exact: true }).click()
+      return Number(await priceInput.inputValue())
+    })
+    .toBeGreaterThan(0)
+  const askPx = Number(await priceInput.inputValue())
   await ticket.locator('.price-row input').fill(String(Math.round(askPx * 1.02 * 100) / 100))
   await ticket.getByRole('button', { name: 'Review' }).click()
   await expect(ticket.locator('.review.ok')).toBeVisible()
@@ -76,8 +82,8 @@ test('option chain stages a leg into the linked ticket', async () => {
   await expect(ticket.locator('.review.ok')).toBeVisible()
 })
 
-test('read-only switch blocks sending and cancelling', async () => {
-  a = await launch({ TASTY_FORCE_READONLY: '1' })
+test('a read-only server blocks sending and cancelling', async () => {
+  a = await launch({ readOnly: true })
   const { page } = a
   await expectConnected(page)
   await expect(page.locator('.statusbar')).toContainText('READ-ONLY')
@@ -88,7 +94,7 @@ test('read-only switch blocks sending and cancelling', async () => {
   await expect(ticket.getByRole('button', { name: /^Send/ })).toHaveCount(0)
   await showTab(page, 'Orders')
   await expect(panel(page, 'orders').getByRole('button', { name: 'Cancel all' })).toBeDisabled()
-  // Even a direct IPC call from the page is refused by main.
+  // Even a direct IPC call from the page is refused by the server.
   const res = await page.evaluate(() => (window as any).tasty.cancel('1'))
   expect(res.ok).toBe(false)
   expect(res.error).toMatch(/read-only/i)
@@ -104,6 +110,7 @@ test('read-only switch blocks sending and cancelling', async () => {
   const box = page.locator('.modal input[type="checkbox"]')
   await box.uncheck({ force: true }).catch(() => {})
   await expect(box).toBeChecked()
+  await expect(page.locator('.modal')).toContainText('locked by the server')
 })
 
 test('pops a panel into a second window and restores both after restart', async () => {
@@ -115,12 +122,19 @@ test('pops a panel into a second window and restores both after restart', async 
   const w2 = await popped
   await expect(w2.locator('[data-panel="positions"] tbody tr').first()).toBeVisible()
   expect(app.windows().length).toBe(2)
-  const home = a.home
-  await a.close({ keepHome: true })
-  a = await launch({}, home)
+  const { home, server } = a
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ home, server })
   await expect.poll(() => a.app.windows().length, { timeout: 15_000 }).toBe(2)
-  const pages = a.app.windows()
-  const kinds = await Promise.all(pages.map((p) => p.locator('[data-panel]').evaluateAll((els) => els.map((e) => e.getAttribute('data-panel')))))
-  expect(kinds.flat()).toContain('positions')
-  expect(kinds.find((k) => k.length === 1)).toEqual(['positions'])
+  // Windows render their saved layouts asynchronously; wait until both have.
+  const kinds = async () =>
+    Promise.all(a.app.windows().map((p) => p.locator('[data-panel]').evaluateAll((els) => els.map((e) => e.getAttribute('data-panel')))))
+  await expect.poll(async () => (await kinds()).every((k) => k.length > 0), { timeout: 15_000 }).toBe(true)
+  const restored = await kinds()
+  expect(restored.flat()).toContain('positions')
+  expect(restored.find((k) => k.length === 1)).toEqual(['positions'])
+  // Reconnected with the stored device key, no new pairing.
+  await expectConnected(a.page)
+  await a.close()
+  await server.stop()
 })

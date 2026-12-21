@@ -128,6 +128,8 @@ export interface ConnectionStatus {
   marketDataError?: string
   account: ConnState
   accountError?: string
+  /** clients only: their link to the Tasty Desk server */
+  server?: ServerLinkStatus
 }
 
 // ---------------------------------------------------------------- account

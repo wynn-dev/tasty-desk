@@ -13,7 +13,7 @@ import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
 import { Icon } from './components/common'
-import { ConnectionDialog } from './components/ConnectionDialog'
+import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
 import { useStatus } from './store/app'
 import { Account } from './panels/Account'
@@ -171,7 +171,7 @@ export function App({ init }: { init: WindowInit }) {
   const prompted = useRef(false)
 
   useEffect(() => {
-    if (status && !status.hasCredentials && status.env !== 'mock' && !prompted.current) {
+    if (status?.server?.state === 'unpaired' && !prompted.current) {
       prompted.current = true
       setShowConn(true)
     }
@@ -219,7 +219,7 @@ export function App({ init }: { init: WindowInit }) {
         <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
       </div>
       <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
-      {showConn && <ConnectionDialog onClose={() => setShowConn(false)} />}
+      {showConn && <ServerDialog onClose={() => setShowConn(false)} />}
       {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
       <AgentApprovalPrompt />
     </div>

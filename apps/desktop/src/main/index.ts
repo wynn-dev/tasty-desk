@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { EVT, IPC, SEND } from '@shared/ipc'
 import type {
+  AccountSnapshot,
   AgentSettings,
+  AgentStatus,
   BracketRequest,
-  CredentialsInput,
-  Env,
   Instrument,
   LinkColor,
   LinkState,
@@ -17,9 +17,10 @@ import type {
   Settings,
   StagedOrder
 } from '@shared/types'
+import { RpcError, type MethodName, type Params, type Result } from '@tasty-desk/protocol'
 import { benchEnabled, runBench } from './bench'
-import { AgentAccess } from './mcp/agentAccess'
-import { Session } from './session'
+import { DesktopMarket } from './market'
+import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
 import { WindowManager } from './windows'
 
@@ -33,30 +34,108 @@ app.setAboutPanelOptions({
 })
 
 let windows: WindowManager
-let session: Session
-let agents: AgentAccess
+let link: ServerLink
+const market = new DesktopMarket(store.settings.flushIntervalMs)
 const linkState: LinkState = {}
 const rendererPerf = new Map<number, { fps: number; longTasks: number; patchApplyMs: number }>()
+const EMPTY_ACCOUNT: AccountSnapshot = { accounts: [], positions: [], orders: [] }
+let account: AccountSnapshot = EMPTY_ACCOUNT
 
 function broadcast(channel: string, payload: unknown) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload)
 }
 
-function startSession() {
-  session?.stop()
-  session = new Session({
-    status: (s) => broadcast(EVT.status, s),
-    account: (s) => broadcast(EVT.account, s)
-  })
-  broadcast(EVT.status, session.status)
-  void session.start()
+/** Settings as the renderers see them: local preferences plus the server's env and read-only. */
+function settingsView(): Settings {
+  const st = link.connectionStatus()
+  return { ...store.settings, env: st.env, readOnly: st.readOnly }
 }
 
-/** Restart streams after a network change or sleep, keeping windows intact. */
-function restartSessionPreservingSubscriptions() {
-  // Renderers re-subscribe when they see a fresh status with a new session.
-  startSession()
-  broadcast(EVT.settings, store.settings)
+let lastStatusJson = ''
+function pushStatus() {
+  const st = link.connectionStatus()
+  const json = JSON.stringify(st)
+  if (json === lastStatusJson) return
+  lastStatusJson = json
+  broadcast(EVT.status, st)
+  broadcast(EVT.settings, settingsView())
+}
+
+/** Call the server. Errors keep their message so the renderer can show it. */
+async function call<M extends MethodName>(method: M, ...args: Params<M> extends void ? [] : [Params<M>]): Promise<Result<M>> {
+  const c = link.client
+  if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
+  try {
+    return await c.call(method, ...args)
+  } catch (e) {
+    throw new Error((e as Error).message)
+  }
+}
+
+/** Cancel-style calls answer {ok, error} instead of throwing, as they always did. */
+async function okOrError(fn: () => Promise<{ ok: boolean; error?: string }>) {
+  try {
+    return await fn()
+  } catch (e) {
+    return { ok: false, error: e instanceof RpcError || e instanceof Error ? e.message : String(e) }
+  }
+}
+
+function setupLink() {
+  link = new ServerLink(() => pushStatus())
+  link.onClient((c) => {
+    market.attach(c)
+    c.on('ready', () => {
+      void c.call('account.snapshot').then(
+        (a) => {
+          account = a
+          broadcast(EVT.account, a)
+        },
+        () => {}
+      )
+      void c.call('agent.status').then(
+        (a) => broadcast(EVT.agentStatus, a),
+        () => {}
+      )
+      pushStatus()
+    })
+    c.on('account', (a) => {
+      account = a
+      broadcast(EVT.account, a)
+    })
+    c.on('agentStatus', (a) => broadcast(EVT.agentStatus, a))
+    c.on('approval', (a) => {
+      broadcast(EVT.agentApproval, a)
+      const w = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.isVisible())
+      if (w && !w.isDestroyed()) {
+        if (w.isMinimized()) w.restore()
+        w.flashFrame(true)
+        setTimeout(() => !w.isDestroyed() && w.flashFrame(false), 10_000)
+      }
+    })
+    c.on('approvalDone', ({ id }) => broadcast(EVT.agentApprovalDone, id))
+  })
+}
+
+/** Without a server, agent settings show as off and read-only. */
+function offlineAgentStatus(): AgentStatus {
+  return {
+    settings: {
+      enabled: false,
+      port: 0,
+      permissions: { 'market:read': false, 'account:read': false, 'orders:read': false, 'orders:preview': false, 'orders:place': false, 'orders:modify': false },
+      requireApproval: true,
+      maxNotional: 0,
+      allowedInstrumentTypes: [],
+      maxActionsPerMinute: 10
+    },
+    running: false,
+    error: 'Not connected to a Tasty Desk server',
+    url: '',
+    forceReadOnly: false,
+    audit: [],
+    canAdmin: false
+  }
 }
 
 function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
@@ -77,55 +156,63 @@ function registerIpc() {
     windows.create(undefined, [{ component: 'watchlist' }])
   })
 
-  handle(IPC.status, () => session.status)
-  handle(IPC.settingsGet, () => store.settings)
-  handle(IPC.settingsSet, (_e, patch: Partial<Settings>) => {
-    const { env: _ignored, ...rest } = patch
-    const s = store.updateSettings(rest)
-    if (rest.flushIntervalMs) session.md.setFlushInterval(rest.flushIntervalMs)
-    if (rest.readOnly !== undefined) session.status = { ...session.status, readOnly: s.readOnly }
-    broadcast(EVT.settings, s)
-    broadcast(EVT.status, session.status)
-    return s
-  })
-  handle(IPC.setCredentials, (_e, c: CredentialsInput) => {
-    if (!c.clientSecret?.trim() || !c.refreshToken?.trim()) throw new Error('Client secret and refresh token are required')
-    store.saveCredentials(c.env, { clientSecret: c.clientSecret.trim(), refreshToken: c.refreshToken.trim() })
-    store.updateSettings({ env: c.env })
-    restartSessionPreservingSubscriptions()
-    return session.status
-  })
-  handle(IPC.clearCredentials, () => {
-    if (session.env !== 'mock') store.clearCredentials(session.env)
-    restartSessionPreservingSubscriptions()
-    return session.status
-  })
-  handle(IPC.setEnv, (_e, env: Env) => {
-    store.updateSettings({ env })
-    restartSessionPreservingSubscriptions()
-    return session.status
+  handle(IPC.status, () => link.connectionStatus())
+  handle(IPC.settingsGet, () => settingsView())
+  handle(IPC.settingsSet, async (_e, patch: Partial<Settings>) => {
+    const { env: _env, readOnly, ...rest } = patch ?? {}
+    if (Object.keys(rest).length) store.updateSettings(rest)
+    if (rest.flushIntervalMs) market.setFlushInterval(rest.flushIntervalMs)
+    try {
+      if (typeof readOnly === 'boolean' && readOnly !== link.connectionStatus().readOnly) await call('server.setReadOnly', { readOnly })
+    } finally {
+      lastStatusJson = ''
+      pushStatus()
+    }
+    return settingsView()
   })
 
-  handle(IPC.resolve, (_e, input: string) => session.resolve(input))
-  handle(IPC.search, (_e, q: string) => session.search(q))
-  handle(IPC.chain, (_e, u: Instrument) => session.chain(u))
-  handle(IPC.accountSnapshot, () => session.account?.snapshot() ?? { accounts: [], positions: [], orders: [] })
-  handle(IPC.selectAccount, (_e, acct: string) => session.selectAccount(acct))
+  handle(IPC.serverStatus, () => link.status())
+  handle(IPC.serverPair, (_e, input: PairInput) => link.pair(input ?? {}))
+  handle(IPC.serverForget, () => {
+    market.detach()
+    link.forget()
+    account = EMPTY_ACCOUNT
+    broadcast(EVT.account, account)
+    return link.status()
+  })
+  handle(IPC.serverReconnect, async () => {
+    await link.reconnect()
+    return link.status()
+  })
 
-  handle(IPC.dryRun, (_e, o: OrderRequest) => session.dryRun(o))
-  handle(IPC.submit, (_e, o: OrderRequest) => session.submit(o))
-  handle(IPC.dryRunBracket, (_e, b: BracketRequest) => session.dryRunBracket(b))
-  handle(IPC.submitBracket, (_e, b: BracketRequest) => session.submitBracket(b))
-  handle(IPC.cancel, (_e, id: string) => session.cancel(id))
-  handle(IPC.cancelComplex, (_e, id: string) => session.cancelComplex(id))
-  handle(IPC.replace, (_e, id: string, o: OrderRequest) => session.replace(id, o))
-  handle(IPC.remoteWatchlists, () => session.remoteWatchlists())
+  handle(IPC.resolve, (_e, input: string) => call('symbols.resolve', { input }))
+  handle(IPC.search, (_e, query: string) => call('symbols.search', { query }))
+  handle(IPC.chain, (_e, underlying: Instrument) => call('chain.get', { underlying }))
+  handle(IPC.accountSnapshot, () => (link.ready ? call('account.snapshot') : account))
+  handle(IPC.selectAccount, async (_e, accountNumber: string) => {
+    await call('account.select', { accountNumber })
+  })
 
-  handle(IPC.agentStatus, () => agents.status())
-  handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => agents.update(patch ?? {}))
-  handle(IPC.agentRegenerateToken, () => agents.regenerateToken())
-  handle(IPC.agentCopy, (_e, kind: 'token' | 'command') => agents.copy(kind === 'token' ? 'token' : 'command'))
-  handle(IPC.agentRespond, (e, id: string, approved: boolean) => agents.respond(String(id), approved === true, e.sender.id))
+  handle(IPC.dryRun, (_e, order: OrderRequest) => call('orders.dryRun', { order }))
+  handle(IPC.submit, (_e, order: OrderRequest) => call('orders.submit', { order }))
+  handle(IPC.dryRunBracket, (_e, bracket: BracketRequest) => call('orders.dryRunBracket', { bracket }))
+  handle(IPC.submitBracket, (_e, bracket: BracketRequest) => call('orders.submitBracket', { bracket }))
+  handle(IPC.cancel, (_e, orderId: string) => okOrError(() => call('orders.cancel', { orderId: String(orderId) })))
+  handle(IPC.cancelComplex, (_e, complexOrderId: string) => okOrError(() => call('orders.cancelComplex', { complexOrderId: String(complexOrderId) })))
+  handle(IPC.replace, (_e, orderId: string, order: OrderRequest) => call('orders.replace', { orderId: String(orderId), order }))
+  handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
+
+  handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : offlineAgentStatus()))
+  handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => call('agent.update', { patch: patch ?? {} }))
+  handle(IPC.agentRegenerateToken, () => call('agent.regenerateToken'))
+  handle(IPC.agentCopy, async (_e, kind: 'token' | 'command') => {
+    // The token goes from the server straight to the clipboard; never to a renderer.
+    const { token, url } = await call('agent.token')
+    clipboard.writeText(kind === 'token' ? token : `claude mcp add --transport http tasty-desk ${url} --header "Authorization: Bearer ${token}"`)
+  })
+  handle(IPC.agentRespond, async (_e, id: string, approved: boolean) => {
+    await call('approvals.respond', { id: String(id), approved: approved === true })
+  })
 
   handle(IPC.linkGet, () => linkState)
   ipcMain.on(SEND.linkSet, (_e, color: LinkColor, inst: Instrument) => {
@@ -139,30 +226,46 @@ function registerIpc() {
     broadcast(EVT.stage, { ...order, origin: e.sender.id })
   })
 
-  ipcMain.on(SEND.quoteSub, (e, syms: string[]) => session.md.subscribeQuotes(e.sender, syms))
-  ipcMain.on(SEND.quoteUnsub, (e, syms: string[]) => session.md.unsubscribeQuotes(e.sender, syms))
-  ipcMain.on(SEND.candleSub, (e, sym: string, period: string, from: number, rth: boolean) =>
-    session.md.subscribeCandles(e.sender, sym, period, from, rth)
-  )
-  ipcMain.on(SEND.candleUnsub, (e, sym: string, period: string, rth: boolean) => session.md.unsubscribeCandles(e.sender, sym, period, rth))
-  ipcMain.on(SEND.tsSub, (e, sym: string) => session.md.subscribeTimeSales(e.sender, sym))
-  ipcMain.on(SEND.tsUnsub, (e, sym: string) => session.md.unsubscribeTimeSales(e.sender, sym))
+  ipcMain.on(SEND.quoteSub, (e, syms: string[]) => market.subscribeQuotes(e.sender, syms))
+  ipcMain.on(SEND.quoteUnsub, (e, syms: string[]) => market.unsubscribeQuotes(e.sender, syms))
+  ipcMain.on(SEND.candleSub, (e, sym: string, period: string, from: number, rth: boolean) => market.subscribeCandles(e.sender, sym, period, from, rth))
+  ipcMain.on(SEND.candleUnsub, (e, sym: string, period: string, rth: boolean) => market.unsubscribeCandles(e.sender, sym, period, rth))
+  ipcMain.on(SEND.tsSub, (e, sym: string) => market.subscribeTimeSales(e.sender, sym))
+  ipcMain.on(SEND.tsUnsub, (e, sym: string) => market.unsubscribeTimeSales(e.sender, sym))
 
   ipcMain.on(SEND.rendererPerf, (e, s: { fps: number; longTasks: number; patchApplyMs: number }) => rendererPerf.set(e.sender.id, s))
   handle(IPC.perf, (): PerfStats => {
     const metrics = app.getAppMetrics()
     const procs = metrics.map((m) => ({ type: m.type, cpu: m.cpu.percentCPUUsage, memMB: m.memory.workingSetSize / 1024 }))
     const main = metrics.find((m) => m.type === 'Browser')
-    const md = session.md.stats
     return {
-      ...md,
-      subscriptions: session.md.subscriptionCount,
+      ...market.stats,
+      subscriptions: market.subscriptionCount,
       mainCpu: main?.cpu.percentCPUUsage ?? 0,
       mainMemMB: (main?.memory.workingSetSize ?? 0) / 1024,
       totalMemMB: procs.reduce((a, p) => a + p.memMB, 0),
       processes: procs
     }
   })
+}
+
+/**
+ * Provisioning (also used by tests and the benchmark): TASTY_DESK_PAIR=<tastydesk:// link>
+ * pairs at startup unless this app is already paired with that server.
+ */
+async function autoPair() {
+  const linkText = process.env.TASTY_DESK_PAIR
+  if (!linkText) return false
+  try {
+    const { parsePairingLink } = await import('@tasty-desk/protocol')
+    const l = parsePairingLink(linkText)
+    if (store.server?.url === l.url) return false
+    await link.pair({ link: linkText, name: process.env.TASTY_DESK_DEVICE_NAME })
+    return true
+  } catch (e) {
+    console.error('[server] automatic pairing failed:', (e as Error).message)
+    return false
+  }
 }
 
 const PANEL_MENU: [PanelKind, string, string][] = [
@@ -205,30 +308,27 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   // Packaged builds get the icon from the bundle; show it in dev too.
   if (!app.isPackaged && process.platform === 'darwin') {
-    const icon = join(import.meta.dirname, '../../assets/icon.png')
+    const icon = join(import.meta.dirname, '../../../../assets/icon.png')
     if (existsSync(icon)) app.dock?.setIcon(icon)
   }
   windows = new WindowManager()
-  agents = new AgentAccess(() => session, broadcast)
+  setupLink()
   registerIpc()
   buildMenu()
+  if (!(await autoPair())) await link.start()
   if (benchEnabled()) {
     process.env.TASTY_PERF = '1'
-    store.updateSettings({ env: 'mock', readOnly: false })
-    startSession()
-    void runBench(windows, () => session.md)
+    void runBench(windows, () => market)
     return
   }
-  startSession()
-  void agents.apply()
   windows.restore()
 
   powerMonitor.on('resume', () => {
     // Sockets are usually dead after sleep; reconnect promptly.
-    restartSessionPreservingSubscriptions()
+    void link.reconnect()
   })
 
   app.on('activate', () => {
@@ -237,7 +337,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
-  agents?.stop()
+  link?.client?.close()
   windows?.setQuitting()
   store.flush()
 })

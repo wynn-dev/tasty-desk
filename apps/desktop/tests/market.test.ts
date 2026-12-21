@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from 'vitest'
+import { EVT, QF_ASK, QF_BID, applyQuoteMask, encodeQuote } from '@shared/ipc'
+import type { CandleUpdate, Quote, QuoteBatch } from '@shared/types'
+import { DesktopMarket } from '../src/main/market'
+
+/** A stand-in for Electron's WebContents. */
+function fakeWindow(id: number) {
+  const sent: [string, unknown][] = []
+  let destroyed: (() => void) | null = null
+  return {
+    id,
+    sent,
+    isDestroyed: () => false,
+    send: (ch: string, p: unknown) => sent.push([ch, p]),
+    once: (_e: string, cb: () => void) => (destroyed = cb),
+    destroy: () => destroyed?.()
+  }
+}
+
+/** A stand-in for TastyDeskClient: records subscriptions, lets the test push server events. */
+function fakeClient() {
+  const handlers = new Map<string, (p: any) => void>()
+  return {
+    subs: new Map<string, number>(),
+    candleSubs: [] as string[],
+    on: (e: string, cb: (p: any) => void) => (handlers.set(e, cb), () => handlers.delete(e)),
+    emit: (e: string, p: unknown) => handlers.get(e)?.(p),
+    subscribeQuotes(s: string[]) {
+      for (const x of s) this.subs.set(x, (this.subs.get(x) ?? 0) + 1)
+    },
+    unsubscribeQuotes(s: string[]) {
+      for (const x of s) this.subs.set(x, (this.subs.get(x) ?? 0) - 1)
+    },
+    subscribeCandles(sym: string) {
+      this.candleSubs.push(sym)
+    },
+    unsubscribeCandles: vi.fn(),
+    subscribeTimeSales: vi.fn(),
+    unsubscribeTimeSales: vi.fn()
+  }
+}
+
+function serverBatch(defs: [number, string][], entries: [number, Quote][], reset = false): QuoteBatch {
+  const buf = new Float64Array(64)
+  let i = 0
+  for (const [id, q] of entries) i = encodeQuote(buf, i, id, (q.bid !== undefined ? QF_BID : 0) | (q.ask !== undefined ? QF_ASK : 0), q)
+  return { reset, defs, ts: 1, data: buf.slice(0, i) }
+}
+
+function decode(win: ReturnType<typeof fakeWindow>) {
+  const ids = new Map<number, string>()
+  const out = new Map<string, Quote>()
+  for (const [ch, p] of win.sent) {
+    if (ch !== EVT.quotes) continue
+    const b = p as QuoteBatch
+    if (b.reset) ids.clear()
+    for (const [id, s] of b.defs ?? []) ids.set(id, s)
+    let i = 0
+    while (i < b.data.length) {
+      const id = b.data[i++]
+      const mask = b.data[i++]
+      const q = out.get(ids.get(id)!) ?? {}
+      i = applyQuoteMask(q, b.data, i, mask, b.ts)
+      out.set(ids.get(id)!, q)
+    }
+  }
+  return out
+}
+
+describe('DesktopMarket', () => {
+  it('sends the server only the union of window interest and re-packs per window', async () => {
+    vi.useFakeTimers()
+    const m = new DesktopMarket(10)
+    const c = fakeClient()
+    m.attach(c as never)
+    const w1 = fakeWindow(1)
+    const w2 = fakeWindow(2)
+    m.subscribeQuotes(w1 as never, ['SPY', 'AAPL'])
+    m.subscribeQuotes(w2 as never, ['SPY'])
+    expect(Object.fromEntries(c.subs)).toEqual({ SPY: 1, AAPL: 1 })
+    // Server ids differ from window ids.
+    c.emit('quotes', serverBatch([[7, 'AAPL'], [9, 'SPY']], [[7, { bid: 1, ask: 2 }], [9, { bid: 3 }]], true))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(Object.fromEntries(decode(w1))).toEqual({ AAPL: { bid: 1, ask: 2, ts: undefined }, SPY: { bid: 3, ts: undefined } })
+    expect(Object.fromEntries(decode(w2))).toEqual({ SPY: { bid: 3, ts: undefined } })
+    // Closing a window releases only what nobody else watches.
+    w1.destroy()
+    expect(Object.fromEntries(c.subs)).toEqual({ SPY: 1, AAPL: 0 })
+    vi.useRealTimers()
+  })
+
+  it('replays interest into a new client and caches candle history for late windows', () => {
+    const m = new DesktopMarket(10)
+    const w1 = fakeWindow(1)
+    m.subscribeQuotes(w1 as never, ['QQQ'])
+    m.subscribeCandles(w1 as never, 'QQQ', '5m', 0, false)
+    const c = fakeClient()
+    m.attach(c as never)
+    expect(c.subs.get('QQQ')).toBe(1)
+    expect(c.candleSubs).toEqual(['QQQ'])
+    const snap: CandleUpdate = { key: 'QQQ{=5m}', snapshot: true, candles: [{ time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 }] }
+    c.emit('candles', snap)
+    expect(w1.sent.find(([ch]) => ch === EVT.candles)?.[1]).toEqual(snap)
+    const w2 = fakeWindow(2)
+    m.subscribeCandles(w2 as never, 'QQQ', '5m', 0, false)
+    expect(c.candleSubs).toEqual(['QQQ']) // not asked twice
+    expect(w2.sent[0]).toEqual([EVT.candles, snap])
+  })
+})

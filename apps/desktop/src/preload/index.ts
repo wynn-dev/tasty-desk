@@ -27,9 +27,10 @@ const api: TastyApi = {
   status: () => invoke(IPC.status),
   settings: () => invoke(IPC.settingsGet),
   updateSettings: (p) => invoke(IPC.settingsSet, p),
-  setCredentials: (c) => invoke(IPC.setCredentials, c),
-  clearCredentials: () => invoke(IPC.clearCredentials),
-  setEnv: (env) => invoke(IPC.setEnv, env),
+  server: () => invoke(IPC.serverStatus),
+  pairServer: (input) => invoke(IPC.serverPair, input),
+  forgetServer: () => invoke(IPC.serverForget),
+  reconnectServer: () => invoke(IPC.serverReconnect),
 
   resolve: (input) => invoke(IPC.resolve, input),
   search: (q) => invoke(IPC.search, q),

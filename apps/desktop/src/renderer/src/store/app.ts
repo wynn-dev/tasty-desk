@@ -36,8 +36,13 @@ export function onStage(cb: (o: StagedOrder & { origin?: number }) => void) {
 }
 
 let lastSession = 0
+let serverWasUp = false
 export async function initAppStores() {
   tasty.on('status', (s) => {
+    // Agent settings come from the server: refresh them whenever the link comes up.
+    const up = s.server?.state === 'connected'
+    if (up && !serverWasUp) void tasty.agentStatus().then((a) => agentBox.set(a), () => {})
+    serverWasUp = up
     if (lastSession && s.sessionId !== lastSession) {
       resubscribeAll()
       void tasty.accountSnapshot().then((a) => accountBox.set(a))
@@ -60,6 +65,7 @@ export async function initAppStores() {
     tasty.linkState()
   ])
   lastSession = status.sessionId
+  serverWasUp = status.server?.state === 'connected'
   statusBox.set(status)
   settingsBox.set(settings)
   accountBox.set(account)

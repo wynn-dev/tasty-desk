@@ -1,40 +1,38 @@
 import { expect, test, type Page } from '@playwright/test'
 import { expectConnected, launch, panel, showTab, type Launched } from './app'
 
-// Agent access (MCP) against the simulator. The token is read from main via a
-// TASTY_E2E-only hook; the renderer never has it.
+// Agent access (MCP) now lives on the server (/mcp on the same listener). The
+// app configures it (admin devices only) and shows the approval prompts. The
+// token goes from the server to the clipboard; the renderer never has it.
 
 let a: Launched
 test.afterEach(async () => {
   await a?.close()
 })
 
-const randomPort = () => 30000 + Math.floor(Math.random() * 20000)
-
-async function enableAgents(page: Page, port: number, perms: string[] = []) {
+async function enableAgents(page: Page, perms: string[] = []) {
   await page.locator('.statusbar .agents-btn').click()
   const dialog = page.locator('.agent-dialog')
   await expect(dialog).toBeVisible()
-  const portInput = dialog.locator('input[name="agent-port"]')
-  await portInput.fill(String(port))
-  await portInput.press('Enter')
   await dialog.locator('input[name="agent-enabled"]').check()
-  await expect(dialog.locator('.agent-running')).toContainText(`127.0.0.1:${port}/mcp`)
+  await expect(dialog.locator('.agent-running')).toContainText('/mcp')
   for (const p of perms) await dialog.locator(`input[name="perm-${p}"]`).check()
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toBeVisible()
   return dialog
 }
 
+/** Click "Copy token" and read it back from the clipboard, like a user pasting it. */
 async function token(a: Launched): Promise<string> {
-  const t = await a.app.evaluate(() => (globalThis as any).__tastyE2E?.agentToken() as string | null)
-  expect(t).toMatch(/^[A-Za-z0-9_-]{43}$/)
-  return t!
+  await a.app.evaluate(({ clipboard }) => clipboard.writeText(''))
+  await a.page.locator('.agent-dialog').getByRole('button', { name: 'Copy token' }).click()
+  await expect.poll(() => a.app.evaluate(({ clipboard }) => clipboard.readText())).toMatch(/^[A-Za-z0-9_-]{43}$/)
+  return a.app.evaluate(({ clipboard }) => clipboard.readText())
 }
 
-function client(port: number, tok: string | null) {
+function client(url: string, tok: string | null) {
   let id = 0
   const post = (method: string, params: unknown) =>
-    fetch(`http://127.0.0.1:${port}/mcp`, {
+    fetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -64,18 +62,21 @@ const limitBuy = (symbol: string, qty: number, price: number) => ({
 })
 
 test('agents read data, need the token, and every order is approved in the app', async () => {
-  a = await launch({ TASTY_E2E: '1' })
+  a = await launch()
   const { page } = a
   await expectConnected(page)
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toHaveCount(0)
-  const port = randomPort()
-  const dialog = await enableAgents(page, port)
+  const mcpUrl = `${a.server.url}/mcp`
+  // Off: the endpoint does not exist.
+  expect((await fetch(mcpUrl, { method: 'POST' })).status).toBe(404)
+  const dialog = await enableAgents(page)
+  await expect(dialog.locator('.agent-running')).toContainText(mcpUrl)
   const tok = await token(a)
   // The renderer only ever sees the last four characters.
   expect(await page.content()).not.toContain(tok)
   await expect(dialog.locator('.agent-token code')).toHaveText(`••••${tok.slice(-4)}`)
 
-  const mcp = client(port, tok)
+  const mcp = client(mcpUrl, tok)
   const init = await mcp.post('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } })
   expect(init.status).toBe(200)
   expect((await init.json()).result.serverInfo.name).toBe('tasty-desk')
@@ -111,8 +112,8 @@ test('agents read data, need the token, and every order is approved in the app',
   expect(preview.json()).toMatchObject({ ok: true, agentLimits: { ok: true, value: 1 } })
 
   // No token, wrong token.
-  expect((await client(port, null).post('tools/list', {})).status).toBe(401)
-  expect((await client(port, 'x'.repeat(43)).post('tools/list', {})).status).toBe(401)
+  expect((await client(mcpUrl, null).post('tools/list', {})).status).toBe(401)
+  expect((await client(mcpUrl, 'x'.repeat(43)).post('tools/list', {})).status).toBe(401)
 
   // Disabled permission.
   const denied = await mcp.call('place_order', limitBuy('AAPL', 1, 1))
@@ -169,23 +170,22 @@ test('agents read data, need the token, and every order is approved in the app',
   await expect.poll(async () => (await mcp.post('tools/list', {})).status).toBe(401)
   const fresh = await token(a)
   expect(fresh).not.toBe(tok)
-  expect((await client(port, fresh).post('tools/list', {})).status).toBe(200)
+  expect((await client(mcpUrl, fresh).post('tools/list', {})).status).toBe(200)
 
-  // Turning it off stops the server.
+  // Turning it off hides the endpoint.
   await page.locator('.agent-dialog input[name="agent-enabled"]').uncheck()
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toHaveCount(0)
-  await expect(client(port, fresh).post('tools/list', {})).rejects.toThrow()
+  expect((await client(mcpUrl, fresh).post('tools/list', {})).status).toBe(404)
 })
 
-test('agents cannot trade when the app is forced read-only', async () => {
-  a = await launch({ TASTY_E2E: '1', TASTY_FORCE_READONLY: '1' })
+test('agents cannot trade when the server is forced read-only', async () => {
+  a = await launch({ readOnly: true })
   const { page } = a
   await expectConnected(page)
-  const port = randomPort()
-  const dialog = await enableAgents(page, port, ['orders:place', 'orders:modify'])
+  const dialog = await enableAgents(page, ['orders:place', 'orders:modify'])
   await expect(dialog).toContainText('Read-only mode is on')
+  const mcp = client(`${a.server.url}/mcp`, await token(a))
   await dialog.getByRole('button', { name: 'Done' }).click()
-  const mcp = client(port, await token(a))
   const r = await mcp.call('place_order', limitBuy('AAPL', 1, 1))
   expect(r.isError).toBe(true)
   expect(r.text).toMatch(/read-only/i)
@@ -194,44 +194,32 @@ test('agents cannot trade when the app is forced read-only', async () => {
   expect((await mcp.call('get_balances', {})).isError).toBe(false)
 })
 
-test('a busy port is reported in the dialog', async () => {
-  a = await launch({ TASTY_E2E: '1' })
+test('a device without admin sees agent settings but cannot change them', async () => {
+  a = await launch({ permissions: 'read,preview' })
   const { page } = a
   await expectConnected(page)
-  const net = await import('node:net')
-  const blocker = net.createServer()
-  const port = randomPort()
-  await new Promise<void>((r) => blocker.listen(port, '127.0.0.1', () => r()))
-  try {
-    await page.locator('.statusbar .agents-btn').click()
-    const dialog = page.locator('.agent-dialog')
-    await dialog.locator('input[name="agent-port"]').fill(String(port))
-    await dialog.locator('input[name="agent-port"]').press('Enter')
-    await dialog.locator('input[name="agent-enabled"]').check()
-    await expect(dialog.locator('.error-box')).toContainText(`Port ${port} is already in use`)
-    await expect(page.locator('.statusbar .agents-btn .badge.on')).toHaveCount(0)
-    // Changing the port recovers without a restart.
-    const port2 = port + 1
-    await dialog.locator('input[name="agent-port"]').fill(String(port2))
-    await dialog.locator('input[name="agent-port"]').press('Enter')
-    await expect(dialog.locator('.agent-running')).toContainText(`127.0.0.1:${port2}/mcp`)
-  } finally {
-    blocker.close()
-  }
+  await page.locator('.statusbar .agents-btn').click()
+  const dialog = page.locator('.agent-dialog')
+  await expect(dialog.locator('.agent-locked')).toContainText('tdsrv devices grant')
+  await expect(dialog.locator('input[name="agent-enabled"]')).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Copy token' })).toBeDisabled()
+  // Even a direct IPC call is refused by the server.
+  const err = await page.evaluate(() => (window as any).tasty.updateAgent({ enabled: true }).then(() => null, (e: Error) => e.message))
+  expect(err).toMatch(/admin/)
 })
 
 test('the official MCP SDK client connects, lists tools and calls one', async () => {
-  a = await launch({ TASTY_E2E: '1' })
+  a = await launch()
   const { page } = a
   await expectConnected(page)
-  const port = randomPort()
-  await enableAgents(page, port)
+  await enableAgents(page)
   const tok = await token(a)
+  const mcpUrl = new URL(`${a.server.url}/mcp`)
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
   const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js')
   const c = new Client({ name: 'e2e', version: '1.0.0' })
   await c.connect(
-    new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+    new StreamableHTTPClientTransport(mcpUrl, {
       requestInit: { headers: { Authorization: `Bearer ${tok}` } }
     })
   )
@@ -246,7 +234,7 @@ test('the official MCP SDK client connects, lists tools and calls one', async ()
   // Wrong token: the SDK surfaces the 401.
   const bad = new Client({ name: 'e2e-bad', version: '1.0.0' })
   await expect(
-    bad.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { Authorization: 'Bearer nope' } } }))
+    bad.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { Authorization: 'Bearer nope' } } }))
   ).rejects.toThrow()
   await c.close()
 })

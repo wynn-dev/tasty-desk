@@ -294,6 +294,7 @@ export class Brokerage {
     if (!this.isReady) return 'Not connected to tastytrade'
     if (!s.loaded) return `Account ${acct} did not load${s.lastError ? ` (${s.lastError})` : ''}`
     if (s.lastError) return `Account ${acct} did not load its latest state (${s.lastError})`
+    if (s.unavailable) return s.unavailable
     if (!this.acctStream?.subscribed.includes(acct)) return `The account stream for ${acct} is not connected`
     return undefined
   }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import { mapOrder } from '@tasty-desk/core'
 import type { OrderRequest } from '@tasty-desk/core/types'
-import { device, fixture, limitBuy, type Fixture } from './fakeBroker'
+import { device, fixture, limitBuy, until, type Fixture } from './fakeBroker'
 
 // Regression tests for the adversarial re-review of the order-safety
 // redesign. Each `describe` names the finding it reproduces.
@@ -98,3 +99,137 @@ describe('M1: concurrent cancels', () => {
     else expect(b.id).toBe(a.id)
   })
 })
+
+describe('H8: cancellation evidence', () => {
+  const unknownCancel = (f: Fixture) => {
+    f.broker.script = (op, b) => {
+      if (op.kind === 'cancel' || op.kind === 'cancelComplex') return { kind: 'unknown', reason: 'HTTP 503' }
+      return b.accept(op)
+    }
+  }
+
+  it('a 503 and then a Filled target is not an accepted cancel: filled before cancel, never "accepted"', async () => {
+    f = fixture()
+    const me = device()
+    const held = f.broker.hold('A1')
+    unknownCancel(f)
+    const c = await f.engine.cancel(me, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'c503' })
+    expect(c.outcome).toBe('unknown')
+    Object.assign(held, { status: 'Filled', 'updated-at': Date.now() + 5, legs: [{ ...(held.legs as any[])[0], 'remaining-quantity': '0', fills: [{ 'fill-price': '1', quantity: '1' }] }] })
+    const v = await until(() => (f.engine.view(c.id)?.broker?.cancelResult ? f.engine.view(c.id) : undefined), 3000, 'settled')
+    expect(v.dispatch).toBe('unknown')
+    expect(v.outcome).toBe('settled')
+    expect(v.broker?.cancelResult).toBe('filled')
+    expect(v.error).toMatch(/filled before/i)
+    expect(v.error).not.toMatch(/Checking with tastytrade/)
+    expect(f.engine.reconciler.isTracked(c.id)).toBe(false)
+  })
+
+  it('an uncertain cancel becomes acknowledged only on Cancel Requested / Cancelled of that order, and the warning clears', async () => {
+    f = fixture()
+    const me = device()
+    const held = f.broker.hold('A1')
+    unknownCancel(f)
+    const c = await f.engine.cancel(me, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'c-ok' })
+    Object.assign(held, { status: 'Cancelled', 'updated-at': Date.now() + 5 })
+    const v = await until(() => (f.engine.view(c.id)?.outcome === 'accepted' ? f.engine.view(c.id) : undefined), 3000, 'acknowledged')
+    expect(v.broker?.cancelResult).toBe('cancelled')
+    expect(v.error).toBeUndefined()
+  })
+
+  it('a complex cancel needs every component cancelled; mixed fills are surfaced, not "accepted"', async () => {
+    f = fixture()
+    const me = device()
+    const trig = f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', status: 'Filled' })
+    const tp = f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', status: 'Live' })
+    const sl = f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', status: 'Live' })
+    unknownCancel(f)
+    const c = await f.engine.cancel(me, { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'cx-mixed' })
+    expect(c.outcome).toBe('unknown')
+    // the take-profit fills, the OCO sibling is cancelled by the exchange: not our cancel's evidence
+    Object.assign(tp, { status: 'Filled', 'updated-at': Date.now() + 5 })
+    Object.assign(sl, { status: 'Cancelled', 'updated-at': Date.now() + 5 })
+    const v = await until(() => (f.engine.view(c.id)?.broker?.cancelResult ? f.engine.view(c.id) : undefined), 3000, 'settled')
+    expect(v.dispatch).toBe('unknown')
+    expect(v.outcome).toBe('settled')
+    expect(v.broker?.cancelResult).toBe('mixed')
+    expect(trig.status).toBe('Filled')
+  })
+
+  it('an acknowledged cancel whose order then fills reports "filled before cancel"', async () => {
+    f = fixture()
+    const me = device()
+    const held = f.broker.hold('A1')
+    const c = await f.engine.cancel(me, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'c-late-fill' })
+    expect(c.outcome).toBe('accepted')
+    f.engine.onOrder('A1', mapOrder({ ...held, status: 'Filled', 'updated-at': Date.now() + 50 }))
+    expect(f.engine.view(c.id)?.broker?.cancelResult).toBe('filled')
+  })
+})
+
+describe('H9: monotonic merge of broker evidence', () => {
+  it('a streamed Rejected that arrives before an older HTTP ack wins', async () => {
+    f = fixture()
+    const me = device()
+    f.broker.script = (op, b) => {
+      const res = b.accept(op)
+      if (res.kind !== 'acknowledged') return res
+      const raw = b.held.get('A1')!.at(-1)
+      const rejected = mapOrder({ ...raw, status: 'Rejected', 'reject-reason': 'Exchange closed', 'updated-at': Number(raw['updated-at']) + 10 })
+      b.store('A1').observeOrder(rejected)
+      f.engine.onOrder('A1', rejected)
+      return res
+    }
+    const i = await f.engine.preview(me, place('A1'))
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('rejected')
+    expect(f.engine.view(i.id)).toMatchObject({ outcome: 'rejected', broker: { status: 'Rejected', rejectReason: 'Exchange closed' } })
+  })
+
+  it('history Rejected and live Live with equal timestamps: Rejected (terminal) wins', async () => {
+    f = fixture()
+    const me = device()
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    const i = await f.engine.preview(me, place('A1'))
+    const ts = Date.now()
+    const raw = { id: 777, 'account-number': 'A1', status: 'Rejected', 'external-identifier': `td-${i.id}`, 'order-type': 'Limit', 'time-in-force': 'Day', 'updated-at': ts, legs: [] }
+    f.broker.scanScript = () => ({ live: { orders: [mapOrder({ ...raw, status: 'Live' })], complete: true }, history: { orders: [mapOrder(raw)], complete: true } })
+    await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    const v = await until(() => (f.engine.view(i.id)?.dispatch !== 'unknown' ? f.engine.view(i.id) : undefined), 3000, 'resolved')
+    expect(v.outcome).toBe('rejected')
+  })
+
+  it('an unknown bracket found via a Filled trigger stays watched until its group is known', async () => {
+    f = fixture()
+    const me = device()
+    const bracketReq = {
+      accountNumber: 'A1',
+      operation: 'bracket' as const,
+      bracket: { entry: limitBuy('AAPL', 10, 100), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' as const }
+    }
+    const i = await f.engine.preview(me, bracketReq)
+    f.broker.script = (_op, b) => {
+      b.held.get('A1')!.push({ ...rawOrderFor(i.externalIdentifier!), status: 'Filled', 'complex-order-id': 91, 'complex-order-tag': 'OTOCO::trigger-order' })
+      return { kind: 'unknown', reason: 'timeout' }
+    }
+    const realGroup = f.broker.getComplexOrder.bind(f.broker)
+    f.broker.getComplexOrder = async () => {
+      throw new Error('not found')
+    }
+    await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    await until(() => f.engine.view(i.id)?.dispatch === 'acknowledged', 3000, 'trigger found')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(f.engine.reconciler.isTracked(i.id)).toBe(true)
+    // the exits appear and the group can be fetched
+    f.broker.hold('A1', { 'complex-order-id': 91, 'complex-order-tag': 'OTOCO::order', status: 'Live' })
+    f.broker.hold('A1', { 'complex-order-id': 91, 'complex-order-tag': 'OTOCO::order', status: 'Live' })
+    f.broker.getComplexOrder = realGroup
+    const v = await until(() => ((f.engine.view(i.id)?.broker?.orders.filter((o) => o.role === 'exit').length ?? 0) >= 2 ? f.engine.view(i.id) : undefined), 3000, 'group')
+    expect(v.broker?.complexOrderId).toBe('91')
+    expect(f.engine.reconciler.isTracked(i.id)).toBe(true)
+  })
+})
+
+function rawOrderFor(ext: string) {
+  return { id: Math.floor(Math.random() * 1e6) + 10_000, 'account-number': 'A1', status: 'Live', 'order-type': 'Limit', 'time-in-force': 'Day', price: '100', 'price-effect': 'Debit', 'external-identifier': ext, 'updated-at': Date.now(), legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '0', action: 'Buy to Open', fills: [] }] }
+}

@@ -163,7 +163,8 @@ export function outcomeOf(r: Pick<IntentRow, 'review' | 'dispatch' | 'broker'>):
     case 'rejected':
       return 'rejected'
     case 'unknown':
-      return 'unknown'
+      // a cancel whose targets are all done: the exposure is known, the attempt is not
+      return r.broker?.cancelResult && r.broker.cancelResult !== 'requested' ? 'settled' : 'unknown'
     case 'acknowledged':
       return r.broker?.status === 'Rejected' ? 'rejected' : 'accepted'
   }
@@ -204,11 +205,19 @@ export function toView(r: IntentRow): OrderIntent {
 
 /** Is there more broker lifecycle to watch for this intent? */
 export function needsWatching(r: IntentRow): boolean {
-  if (r.dispatch === 'unknown' || r.dispatch === 'dispatching') return true
-  if (r.dispatch !== 'acknowledged') return false
+  if (r.dispatch === 'dispatching') return true
   const b = r.broker
+  // An unknown cancel stops needing watching once every target is done:
+  // nothing the cancel request did (or did not do) can change that any more.
+  if (r.dispatch === 'unknown') return !(r.operation === 'cancel' && b?.cancelResult && b.cancelResult !== 'requested')
+  if (r.dispatch !== 'acknowledged') return false
   if (!b) return true
   if (r.operation === 'cancel') return b.orders.some((o) => !TERMINAL.has(o.status))
+  // A bracket is open until its whole group is known (H9), then until every component is done.
+  if (r.operation === 'bracket') {
+    const expected = Array.isArray(r.request?.orders) ? (r.request!.orders as unknown[]).length : 0
+    if (!b.complexOrderId || b.orders.filter((o) => o.role === 'exit').length < expected) return true
+  }
   if (!b.orders.length) return !TERMINAL.has(b.status ?? '')
   return b.orders.some((o) => !TERMINAL.has(o.status))
 }
@@ -320,10 +329,14 @@ export class IntentStore {
   }
 
   /** Broker lifecycle update (and, for an unknown, the evidence that resolved it). */
-  updateBroker(id: string, broker: IntentBroker, dispatch?: IntentDispatch) {
+  /** `error`: undefined keeps it, null clears it (a resolved unknown drops its "checking" message). */
+  updateBroker(id: string, broker: IntentBroker, dispatch?: IntentDispatch, error?: string | null) {
     const now = Date.now()
-    if (dispatch) this.db.query('UPDATE intents SET broker = ?, dispatch = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(broker), dispatch, now, id)
-    else this.db.query('UPDATE intents SET broker = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(broker), now, id)
+    const sets = ['broker = ?', 'updated_at = ?']
+    const args: (string | number | null)[] = [JSON.stringify(broker), now]
+    if (dispatch) sets.push('dispatch = ?'), args.push(dispatch)
+    if (error !== undefined) sets.push('error = ?'), args.push(error)
+    this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ?`).run(...args, id)
   }
 
   markChecked(id: string, complete: boolean) {

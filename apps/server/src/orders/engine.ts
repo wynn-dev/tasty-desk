@@ -23,7 +23,7 @@ import type {
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
 import { IntentStore, needsWatching, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
-import { Reconciler } from './reconciler'
+import { Reconciler, fold } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
 // devices and agents alike:
@@ -814,6 +814,19 @@ export class OrderEngine {
         error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
         break
     }
+    // Consume broker evidence already observed (the account stream can beat
+    // the HTTP answer, e.g. a Rejected before an older ack) before anything
+    // is persisted or published (H9).
+    if (dispatch !== 'rejected') {
+      try {
+        const folded = fold({ ...r, dispatch, broker, error }, this.observed(r, broker))
+        dispatch = folded.dispatch ?? dispatch
+        broker = folded.broker
+        error = folded.error
+      } catch (e) {
+        this.opts.log?.(`could not fold observed evidence into ${r.id}: ${(e as Error).message}`)
+      }
+    }
     let alarm: string | undefined
     try {
       this.intents.finish(r.id, dispatch, broker, error)
@@ -837,6 +850,20 @@ export class OrderEngine {
     } else this.reconciler.track({ ...r, dispatch, broker, error })
     this.opts.publish(view)
     return view
+  }
+
+  /** Order versions the account store already holds for this intent. */
+  private observed(r: IntentRow, broker: IntentBroker | undefined): Order[] {
+    const b = this.opts.broker()
+    if (!b) return []
+    const store = b.port.store(r.account)
+    const out = new Map<string, Order>()
+    if (r.externalId) for (const o of store.findOrderByExternalId(r.externalId)) out.set(o.id, o)
+    for (const id of [r.targetOrderId, ...(r.context.components ?? []), ...(broker?.orders.map((o) => o.id) ?? [])]) {
+      const o = id ? store.order(id) : undefined
+      if (o) out.set(o.id, o)
+    }
+    return [...out.values()]
   }
 
   private retryPersist(id: string, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined, alarm: string, attempt = 0) {

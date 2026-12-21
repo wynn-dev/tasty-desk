@@ -152,7 +152,18 @@ const OUTCOME_TEXT: Record<string, string> = {
   expired: 'Review expired: review again',
   denied: 'Not sent',
   unknown: 'Outcome unknown: checking with tastytrade (it will not be resent)',
+  settled: 'Cancel outcome unknown, but the order is done',
   reviewed: 'Reviewed'
+}
+
+/** What a cancel achieved, in words (the cancel request and the order's fate are separate). */
+export const CANCEL_RESULT_TEXT: Record<string, string> = {
+  requested: 'cancel requested',
+  cancelled: 'cancelled',
+  filled: 'FILLED before the cancel took effect',
+  partial: 'partly filled, rest cancelled',
+  mixed: 'group ended mixed (some filled, some cancelled): check positions',
+  other: 'ended without a confirmed cancel (expired, rejected or removed)'
 }
 
 export function OrderTicket({ params, update, setTitle }: PanelProps) {

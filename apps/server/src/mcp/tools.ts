@@ -217,6 +217,7 @@ function intentView(i: OrderIntent) {
     outcome: i.outcome,
     review: i.review,
     dispatch: i.dispatch,
+    cancelResult: i.broker?.cancelResult,
     expiresAt: new Date(i.expiresAt).toISOString(),
     summary: i.summary,
     request: i.request,
@@ -257,7 +258,11 @@ function finish(i: OrderIntent) {
         ? 'The outcome is UNKNOWN (the connection to tastytrade failed mid-request). It was NOT resent and will not be. Call get_intent to follow it; do not place it again.'
         : i.outcome === 'pending'
           ? 'Being sent. Call get_intent for the result. Calling again with the same intentId never sends twice.'
-          : undefined
+          : i.outcome === 'settled'
+            ? `The cancel's outcome was unknown, but the order is done: ${i.broker?.cancelResult === 'filled' ? 'it FILLED before the cancel took effect' : `result "${i.broker?.cancelResult}"`}. Check positions.`
+            : i.broker?.cancelResult === 'filled' || i.broker?.cancelResult === 'partial' || i.broker?.cancelResult === 'mixed'
+              ? `The cancel was acknowledged, but the order ${i.broker.cancelResult === 'filled' ? 'filled before it took effect' : 'partly filled'}. Check positions.`
+              : undefined
   }
 }
 

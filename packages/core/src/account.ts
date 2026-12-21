@@ -39,14 +39,20 @@ const ts = (v: unknown): number | undefined => {
 export type OrderSource = 'stream' | 'rest' | 'ack'
 
 /**
- * Decide whether an incoming order version may replace the cached one.
- * - terminal never regresses to working;
- * - newer `updated-at` wins, older loses;
- * - equal or missing timestamps: the further-along status wins (never a
- *   regression), and a genuine tie with a different status is a conflict
- *   (the caller refetches).
+ * THE order-version merge policy, shared by the account store and intent
+ * reconciliation (finding H9). Monotonic:
+ * 1. terminal (Filled, Cancelled, Expired, Rejected, Removed, Partially
+ *    Removed) never regresses to working, whatever the timestamps say;
+ * 2. otherwise a newer `updated-at` wins and an older one loses;
+ * 3. equal or missing timestamps: the further-along status wins (working
+ *    ranks Received < Routed < In Flight/Contingent < Live < Cancel/Replace
+ *    Requested < any terminal);
+ * 4. two different terminal statuses (e.g. Rejected vs Filled) with equal or
+ *    missing timestamps, or two different same-rank working statuses, are a
+ *    conflict: keep what we have and refetch the order from tastytrade.
+ * Applies to anything with a status and an optional `updatedAt`.
  */
-export function compareOrder(prev: Order | undefined, next: Order): 'take' | 'keep' | 'conflict' {
+export function compareVersions(prev: { status: string; updatedAt?: number } | undefined, next: { status: string; updatedAt?: number }): 'take' | 'keep' | 'conflict' {
   if (!prev) return 'take'
   if (isTerminal(prev.status) && !isTerminal(next.status)) return 'keep'
   const a = prev.updatedAt
@@ -58,6 +64,11 @@ export function compareOrder(prev: Order | undefined, next: Order): 'take' | 'ke
   if (rb > ra) return 'take'
   if (rb < ra) return 'keep'
   return 'conflict'
+}
+
+/** Decide whether an incoming order version may replace the cached one (see compareVersions). */
+export function compareOrder(prev: Order | undefined, next: Order): 'take' | 'keep' | 'conflict' {
+  return compareVersions(prev, next)
 }
 
 interface Tomb {

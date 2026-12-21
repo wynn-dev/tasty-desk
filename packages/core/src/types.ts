@@ -566,7 +566,23 @@ export type IntentDispatch = 'dispatching' | 'acknowledged' | 'rejected' | 'refu
  * - expired / denied: never sent
  * - unknown: sent, outcome not known yet; reconciling, never resent
  */
-export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown'
+/**
+ * `settled`: a cancel whose request had an unknown outcome, but whose
+ * target(s) are all done (filled before the cancel, mixed, expired): the
+ * order's fate is known (see `broker.cancelResult`); whether the cancel
+ * request itself reached tastytrade is unknown and no longer matters.
+ */
+export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown' | 'settled'
+
+/**
+ * What a cancel achieved, from the target orders' states (separate from
+ * whether the cancel request was acknowledged):
+ * requested: Cancel Requested, nothing filled yet · cancelled: every target cancelled ·
+ * filled: filled before the cancel took effect · partial: partly filled, rest cancelled ·
+ * mixed: a group whose components ended differently (some filled, some cancelled) ·
+ * other: expired, rejected or removed
+ */
+export type CancelResult = 'requested' | 'cancelled' | 'filled' | 'partial' | 'mixed' | 'other'
 
 export interface IntentPrincipal {
   kind: 'device' | 'agent'
@@ -595,6 +611,8 @@ export interface IntentBroker {
   status?: string
   rejectReason?: string
   orders: IntentBrokerOrder[]
+  /** cancel intents: what the cancel achieved, from the targets' states */
+  cancelResult?: CancelResult
   updatedAt?: number
 }
 

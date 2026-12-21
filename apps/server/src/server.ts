@@ -299,7 +299,11 @@ export class DeskServer {
     })
     this.agents.attachEngine(this.engine)
     this.session.on({
-      status: (s) => this.broadcast('status', s),
+      status: (s) => {
+        this.broadcast('status', s)
+        // `tdsrv status` reads the runtime file: keep the effective mode current (M7).
+        if (this.server && (s.readOnly !== this.runtimeMode?.readOnly || s.readOnlyLocked !== this.runtimeMode?.readOnlyLocked || s.env !== this.runtimeMode?.env)) this.writeRuntime()
+      },
       account: (s) => this.broadcast('account', s),
       order: (acct, o) => this.engine.onOrder(acct, o),
       resynced: (acct) => this.engine.onResynced(acct)
@@ -414,20 +418,8 @@ export class DeskServer {
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
-    writeSecretFile(
-      join(cfg.dataDir, RUNTIME_FILE),
-      JSON.stringify({
-        pid: process.pid,
-        url: this.url,
-        port: this.port,
-        startedAt: new Date().toISOString(),
-        version: VERSION,
-        // effective mode (status shows configured vs effective)
-        env: this.session.env,
-        readOnly: this.session.readOnly,
-        readOnlyLocked: this.session.readOnlyLocked
-      })
-    )
+    this.startedAt = new Date().toISOString()
+    this.writeRuntime()
     this.engine.start()
     this.timers.push(
       setInterval(() => {
@@ -440,6 +432,23 @@ export class DeskServer {
       }, 3600_000)
     )
     void this.session.start().catch(() => {})
+  }
+
+  private startedAt = ''
+  private runtimeMode: { env: string; readOnly: boolean; readOnlyLocked: boolean } | null = null
+
+  /** The runtime file the CLI reads: where we listen and the EFFECTIVE mode, rewritten when it changes. */
+  private writeRuntime() {
+    const mode = { env: this.session.env, readOnly: this.session.readOnly, readOnlyLocked: this.session.readOnlyLocked }
+    this.runtimeMode = mode
+    try {
+      writeSecretFile(
+        join(this.opts.config.dataDir, RUNTIME_FILE),
+        JSON.stringify({ pid: process.pid, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
+      )
+    } catch (e) {
+      this.log(`could not write the runtime file: ${(e as Error).message}`)
+    }
   }
 
   async stop() {

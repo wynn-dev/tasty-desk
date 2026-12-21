@@ -422,13 +422,16 @@ async function cmdStatus(a: Args) {
     // like --simulator / --read-only / TASTY_FORCE_READONLY can differ).
     const eff = rt as (typeof rt & { env?: string; readOnly?: boolean; readOnlyLocked?: boolean }) | null
     const effEnv = eff?.env === 'mock' ? 'simulator' : eff?.env
+    // Effective read-only of a running server: locked at start, or switched at
+    // runtime by a device (kept in the shared store), never the stale start value (M7).
+    const effReadOnly = rt ? !!eff?.readOnlyLocked || store.getKv<boolean>('readOnly') === true : undefined
     const info = {
       version: VERSION,
       server: health,
       url: rt?.url ?? serverUrl(cfg),
       env: rt ? `${effEnv ?? 'unknown'} (configured: ${cfg.env})` : `${cfg.env} (configured; not running)`,
       readOnly: rt
-        ? `${eff?.readOnly === undefined ? 'unknown' : eff.readOnly ? `on${eff.readOnlyLocked ? ' (locked)' : ''}` : 'off'} (configured: ${cfg.readOnly ? 'on' : 'off'})`
+        ? `${effReadOnly ? `on${eff?.readOnlyLocked ? ' (locked)' : ''}` : 'off'} (configured: ${cfg.readOnly ? 'on' : 'off'})`
         : `${cfg.readOnly ? 'on' : 'off'} (configured; not running)`,
       credentials: creds,
       devices: devices.length,

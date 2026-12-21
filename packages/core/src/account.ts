@@ -91,6 +91,8 @@ export class AccountStore {
   seq = 0
   /** a resync finished at least once */
   loaded = false
+  /** the brokerage session this store belongs to (see AccountSnapshot.epoch) */
+  epoch = ''
   lastError?: string
   private positions = new Map<string, Position>()
   private tombstones = new Map<string, Tomb>()
@@ -337,6 +339,7 @@ export class AccountStore {
       balances: this.balances,
       positions: [...this.positions.values()],
       orders: orders.map(({ localAt: _l, ...o }) => o),
+      epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,
       loaded: this.loaded

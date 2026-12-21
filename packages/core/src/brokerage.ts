@@ -199,6 +199,8 @@ export class Brokerage {
   readonly api: TastyApi
   readonly resolver: SymbolResolver
   accounts: Account[] = []
+  /** unique per brokerage session: snapshots carry it so clients never compare seq across sessions (H2) */
+  readonly epoch = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   private stores = new Map<string, AccountStore>()
   private acctStream: AccountStreamer | null = null
   private disposed = false
@@ -231,6 +233,7 @@ export class Brokerage {
       if (this.disposed) return
       for (const a of this.accounts) {
         const store = new AccountStore(a.accountNumber, this.api, this.resolver, () => this.accounts, (s) => !this.disposed && this.opts.onAccount(s))
+        store.epoch = this.epoch
         store.onOrder = (o, source) => !this.disposed && this.opts.onOrder?.(a.accountNumber, o, source)
         store.onConflict = (id) => void this.refetchOrder(a.accountNumber, id)
         this.stores.set(a.accountNumber, store)

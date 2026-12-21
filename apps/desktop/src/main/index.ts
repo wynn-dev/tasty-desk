@@ -67,17 +67,35 @@ function shown(): AccountSnapshot {
   return any ? { ...EMPTY_ACCOUNT, accounts: any.accounts, accountNumber: selected, selected } : EMPTY_ACCOUNT
 }
 
-/** `live` = from the server (not the startup cache): marks the desk fresh. */
+/** accounts whose shown state came from the startup cache (display only) */
+const fromCache = new Set<string>()
+/** accounts with an authoritative, loaded snapshot on the current connection */
+const liveAccounts = new Set<string>()
+
+/**
+ * `live` = from the server (not the startup cache). The first authoritative
+ * snapshot always replaces cached data; within one server epoch, events
+ * that arrive out of order never go back in seq. Freshness is per account:
+ * the desk is live only when the selected account is loaded on this
+ * connection (H2).
+ */
 function noteAccount(s: AccountSnapshot, live = true) {
-  if (!s.accountNumber) return
-  const prev = accounts.get(s.accountNumber)
-  // events can arrive out of order across a reconnect: never go back in seq within a generation
-  if (prev && prev.generation === s.generation && (prev.seq ?? 0) > (s.seq ?? 0)) return
-  accounts.set(s.accountNumber, s)
-  if (!selected) selected = s.accountNumber
-  if (s.accountNumber === selected) broadcast(EVT.account, s)
+  const acct = s.accountNumber
+  if (!acct) return
+  const prev = accounts.get(acct)
+  if (!live) {
+    if (prev) return
+    fromCache.add(acct)
+  } else {
+    const sameEpoch = !!prev && !fromCache.has(acct) && prev.epoch === s.epoch
+    if (sameEpoch && (prev!.seq ?? 0) > (s.seq ?? 0)) return
+    fromCache.delete(acct)
+    if (s.loaded !== false) liveAccounts.add(acct)
+  }
+  accounts.set(acct, s)
+  if (!selected) selected = acct
+  if (acct === selected) broadcast(EVT.account, s)
   if (live) {
-    accountLive = true
     updateFreshness()
     cache.touch()
   }
@@ -140,11 +158,10 @@ const userState = new UserStateSync(
 // ------------------------------------------------------------------ freshness
 
 let freshness: Freshness = { live: false, asOf: cached.savedAt || undefined }
-let accountLive = false
 let lastLiveAt = 0
 
 function updateFreshness() {
-  const live = !!link?.ready && accountLive
+  const live = !!link?.ready && !!selected && liveAccounts.has(selected) && !fromCache.has(selected)
   if (live) lastLiveAt = Date.now()
   if (live === freshness.live) return
   freshness = live ? { live: true } : { live: false, asOf: lastLiveAt || cached.savedAt || undefined }
@@ -173,7 +190,7 @@ function settingsView(): Settings {
 let lastStatusJson = ''
 function pushStatus() {
   const st = link.connectionStatus()
-  if (!link.ready) accountLive = false
+  if (!link.ready) liveAccounts.clear()
   updateFreshness()
   const json = JSON.stringify(st)
   if (json === lastStatusJson) return
@@ -260,7 +277,9 @@ function setupLink() {
     market.attach(c)
     userState.attach(c)
     c.on('ready', () => {
-      accountLive = false
+      // A new connection: every account needs a fresh snapshot before it counts as live.
+      liveAccounts.clear()
+      updateFreshness()
       // This device's default account (kept on the server), then every account.
       void c
         .call('account.snapshot')
@@ -395,7 +414,9 @@ function registerIpc() {
     intents.clear()
     selected = undefined
     broadcast(EVT.account, EMPTY_ACCOUNT)
-    accountLive = false
+    liveAccounts.clear()
+    fromCache.clear()
+    updateFreshness()
     return link.status()
   })
   handle(IPC.serverReconnect, async () => {
@@ -412,8 +433,9 @@ function registerIpc() {
     // The server checks the account is on the login and remembers this device's choice.
     await call('account.select', { accountNumber: acct })
     selected = acct
-    if (!accounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
+    if (!accounts.has(acct) || !liveAccounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
     broadcast(EVT.account, shown())
+    updateFreshness()
   })
 
   // Orders (protocol v2): preview into a server-stored intent, then submit

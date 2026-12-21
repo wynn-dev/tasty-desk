@@ -259,6 +259,13 @@ export interface AccountSnapshot {
   balances?: Balances
   positions: Position[]
   orders: Order[]
+  /**
+   * The brokerage session that produced `seq` and `generation` (unique per
+   * server start and per rebuilt session). seq/generation only compare
+   * within one epoch; a snapshot from another epoch (or a client's cache)
+   * never outranks a fresh one (H2).
+   */
+  epoch?: string
   /** bumps on every change of this account's state */
   seq?: number
   /** bumps every time a full REST snapshot was installed */

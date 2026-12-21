@@ -197,3 +197,26 @@ test('H8: Cancel All reports an unknown cancel outcome as unknown, not as failed
   await a.close()
   await server.stop()
 })
+
+test('H2: after a server restart, the cached desk never outranks the fresh snapshot', async () => {
+  const server = await startSimServer()
+  a = await launch({ server })
+  await expectConnected(a.page)
+  // raise this session's seq well above what a fresh server starts with
+  for (const sym of ['AAPL', 'MSFT', 'NVDA', 'AMD']) expect((await placeOrder(a.page, order(1, sym))).ok).toBe(true)
+  await showTab(a.page, 'Orders')
+  await panel(a.page, 'orders').getByRole('button', { name: /^Working/ }).click()
+  await expect(panel(a.page, 'orders').locator('tbody tr')).toHaveCount(4)
+  const { home } = a
+  await a.close({ keepHome: true, keepServer: true })
+  // a new server process: the simulator starts over (no working orders), seq starts low
+  await server.restart()
+  a = await launch({ server, home })
+  await expectConnected(a.page)
+  await showTab(a.page, 'Orders')
+  await panel(a.page, 'orders').getByRole('button', { name: /^Working/ }).click()
+  await expect(panel(a.page, 'orders').locator('tbody tr')).toHaveCount(0)
+  await expect(a.page.locator('.conn-banner')).toHaveCount(0)
+  await a.close()
+  await server.stop()
+})

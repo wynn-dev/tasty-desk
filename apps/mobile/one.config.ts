@@ -18,12 +18,16 @@ export default {
   native: {
     app: {
       userInterfaceStyle: 'dark',
+      // every orientation: the Duo's tabletop posture puts the fold horizontal
+      orientation: 'default',
       splash: { source: './assets/splash.png', backgroundColor: '#121212', width: 72 },
       imagePicker: { camera: 'Scan the pairing QR code that tdsrv pair shows on your server.' },
       ios: {
         bundleId: 'dev.wynn.tastydesk',
         teamId: 'G6U9X94K54',
         deploymentTarget: '18.0',
+        // native iPad layout (the desk) instead of the scaled iPhone app
+        tablet: true,
         usesNonExemptEncryption: false,
         faceIdUsageDescription: 'Unlock Tasty Desk and confirm every order with Face ID.',
         diagnostics: testHooks,

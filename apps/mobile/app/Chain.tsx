@@ -4,7 +4,7 @@
 import { isOption } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { call, conn } from '../lib/conn'
 import { fixed, ivPct, px } from '../lib/format'
 import { haptic } from '../lib/haptics'
@@ -28,7 +28,11 @@ function underlyingOf(i: Instrument): Instrument {
   return { symbol: i.underlying, instrumentType: i.instrumentType === 'Future Option' ? 'Future' : 'Equity', streamerSymbol: i.underlying }
 }
 
-export function Chain({ wide, onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
+export function Chain({ wide: wideProp, onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
+  // greeks and IV columns only when there is room for them (the desk's side panel is ~340 pt)
+  const box = useRef<HTMLDivElement | null>(null)
+  const [width, setWidth] = useState(0)
+  const wide = !!wideProp && width >= 520
   const symbol = useStore(ui, (s) => s.symbol)
   const und = useMemo(() => underlyingOf(symbol), [symbol])
   const online = useStore(conn, (c) => c.state === 'ready')
@@ -60,6 +64,16 @@ export function Chain({ wide, onTrade, testID = 'chain' }: { wide?: boolean; onT
     }
   }, [und.symbol, online])
 
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const m = () => setWidth(Math.round(el.getBoundingClientRect().width))
+    m()
+    const ro = new ResizeObserver(m)
+    ro.observe(el)
+    return () => ro.disconnect()
+    // the outer element changes between the loading and loaded states
+  }, [chain === null])
   const exp: ChainExpiration | undefined = chain?.expirations[Math.min(expIdx, (chain?.expirations.length ?? 1) - 1)]
   const spotSym = exp?.underlyingStreamer ?? und.streamerSymbol
   const spotQ = useQuote(spotSym)
@@ -75,12 +89,24 @@ export function Chain({ wide, onTrade, testID = 'chain' }: { wide?: boolean; onT
     editTicket((d) => withMid(stageLeg({ ...d, limit: undefined }, inst, side, multi || d.legs.some((l) => l.instrument.symbol === inst.symbol && d.legs.length > 1))))
   }
 
-  if (error) return <Empty>Could not load the chain: {error}</Empty>
-  if (!chain) return <Empty>{online ? `Loading the ${und.symbol} chain…` : 'Offline. The chain needs the server.'}</Empty>
-  if (!chain.expirations.length || !exp) return <Empty>{und.symbol} has no listed options.</Empty>
+  const status = error
+    ? `Could not load the chain: ${error}`
+    : !chain
+      ? online
+        ? `Loading the ${und.symbol} chain…`
+        : 'Offline. The chain needs the server.'
+      : !chain.expirations.length || !exp
+        ? `${und.symbol} has no listed options.`
+        : null
+  if (status || !chain || !exp)
+    return (
+      <div ref={box} className="panel grow">
+        <Empty>{status}</Empty>
+      </div>
+    )
 
   return (
-    <div className="panel grow" data-testid={testID}>
+    <div ref={box} className="panel grow" data-testid={testID}>
       <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
         <div className="row" style={{ gap: 4, padding: '6px 8px' }}>
           {chain.expirations.map((e, i) => (

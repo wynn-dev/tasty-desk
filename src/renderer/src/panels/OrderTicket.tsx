@@ -26,7 +26,7 @@ interface TicketLeg {
   action?: LegAction
 }
 
-const TIFS: TimeInForce[] = ['Day', 'GTC', 'GTD', 'Ext', 'GTC Ext', 'IOC']
+const TIFS: TimeInForce[] = ['Day', 'GTC', 'GTD', 'Ext', 'GTC Ext', 'Ext Overnight', 'GTC Ext Overnight', 'IOC']
 const TYPES: OrderType[] = ['Limit', 'Market', 'Stop', 'Stop Limit']
 
 function legAction(l: TicketLeg, single: boolean): LegAction {
@@ -238,7 +238,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     }
   }
 
-  const quickSend = settings && !settings.confirmOrders && status?.env !== 'production'
+  const readOnly = !!settings?.readOnly
+  const quickSend = settings && !settings.confirmOrders && status?.env !== 'production' && !readOnly
   const reviewThenSend = async () => {
     await doReview()
   }
@@ -257,7 +258,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (e.key !== 'Enter' || (e.target as HTMLElement).tagName === 'SELECT') return
     if ((e.target as HTMLElement).closest('.symbol-input')) return
     e.preventDefault()
-    if (review?.ok) void doSend()
+    if (review?.ok && !readOnly) void doSend()
     else void reviewThenSend()
   }
 
@@ -448,8 +449,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           {msg && <div className={msg.ok ? 'ok-box' : 'error-box'}>{msg.text}</div>}
 
           <div className="ticket-actions">
-            {settings?.readOnly ? (
-              <span className="warn">Read-only mode: sending disabled</span>
+            {readOnly ? (
+              <>
+                <span className="warn">Read-only: review only</span>
+                <button className="primary" disabled={busy || qty <= 0} onClick={() => void doReview()}>
+                  {busy ? 'Checking…' : 'Review'}
+                </button>
+              </>
             ) : review?.ok && !quickSend ? (
               <>
                 <button onClick={() => setReview(null)}>Edit</button>

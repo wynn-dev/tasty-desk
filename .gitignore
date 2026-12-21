@@ -4,3 +4,5 @@ dist/
 *.log
 .DS_Store
 bench-results/
+e2e-results/
+e2e-report/

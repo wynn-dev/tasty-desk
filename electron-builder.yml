@@ -1,5 +1,6 @@
 appId: com.tastydesk.app
 productName: Tasty Desk
+artifactName: Tasty-Desk-${version}-${arch}.${ext}
 directories:
   output: dist
 files:
@@ -7,5 +8,15 @@ files:
   - package.json
 mac:
   category: public.app-category.finance
-  target: [dmg]
-  hardenedRuntime: true
+  # Ad-hoc signature: no Apple Developer ID yet, but Apple Silicon needs a
+  # valid signature to launch. Gatekeeper still quarantines downloads.
+  identity: '-'
+  hardenedRuntime: false
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+dmg:
+  writeUpdateInfo: false
+publish: null

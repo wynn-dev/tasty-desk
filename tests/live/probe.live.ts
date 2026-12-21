@@ -332,6 +332,11 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
         orderType: 'Limit', timeInForce: 'Day', price: 0.25, priceEffect: 'Debit',
         legs: [{ instrumentType: 'Future Option', symbol: fo.symbol, quantity: 1, action: 'Buy to Open' }]
       }))))
+    for (const tif of ['Ext Overnight', 'GTC Ext Overnight', 'GTC Ext'])
+      await run(`SPY buy 1 TIF "${tif}"`, api.dryRun(acct, toApiOrder({
+        orderType: 'Limit', timeInForce: tif as any, price: spyPx, priceEffect: 'Debit',
+        legs: [{ instrumentType: 'Equity', symbol: spy.symbol, quantity: 1, action: 'Buy to Open' }]
+      })))
     // Does the server enforce tiered option ticks? CHRW options: 0.05 below $3, 0.10 above.
     const chrw = await api.equityChain('CHRW')
     const ce = chrw.expirations.find((x) => x.dte >= 20) ?? chrw.expirations[0]

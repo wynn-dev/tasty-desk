@@ -76,9 +76,11 @@ function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BasePa
     )
     const setTitle = useCallback((t: string) => props.api.setTitle(t), [props.api])
     return (
-      <PanelBoundary>
-        <Inner params={params} update={update} setTitle={setTitle} />
-      </PanelBoundary>
+      <div data-panel={kind} style={{ display: 'contents' }}>
+        <PanelBoundary>
+          <Inner params={params} update={update} setTitle={setTitle} />
+        </PanelBoundary>
+      </div>
     )
   }
 }

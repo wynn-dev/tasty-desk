@@ -187,7 +187,7 @@ export type LegAction =
   | 'Sell'
 
 export type OrderType = 'Limit' | 'Market' | 'Stop' | 'Stop Limit'
-export type TimeInForce = 'Day' | 'GTC' | 'GTD' | 'Ext' | 'GTC Ext' | 'IOC'
+export type TimeInForce = 'Day' | 'GTC' | 'GTD' | 'Ext' | 'GTC Ext' | 'Ext Overnight' | 'GTC Ext Overnight' | 'IOC'
 export type PriceEffect = 'Debit' | 'Credit'
 
 export interface OrderLeg {

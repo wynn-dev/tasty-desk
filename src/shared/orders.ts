@@ -119,7 +119,7 @@ export function validateOrder(o: OrderRequest): string[] {
   }
   if (o.orderType === 'Market') {
     if (o.legs.length > 1) errs.push('Market orders must be single-leg')
-    if (o.timeInForce === 'GTC' || o.timeInForce === 'GTC Ext') errs.push('Market orders cannot be GTC')
+    if (o.timeInForce.startsWith('GTC')) errs.push('Market orders cannot be GTC')
   }
   if (o.timeInForce === 'GTD' && !o.gtcDate) errs.push('GTD needs a date')
   return errs

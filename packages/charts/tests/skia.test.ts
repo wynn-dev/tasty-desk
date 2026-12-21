@@ -37,7 +37,7 @@ function mockDrawing() {
     Color: (c) => new Float32Array([c === '#ff0000' ? 1 : 0.5, 0, 0, 1]),
     XYWHRect: (x, y, width, height) => ({ x, y, width, height }),
     Paint: paint,
-    PictureRecorder: () => ({ ...disposable('recorder'), beginRecording: () => canvas(), finishRecordingAsPicture: () => disposable('picture') }),
+    PictureRecorder: () => ({ ...disposable('recorder'), beginRecording: () => (log.push('beginRecording'), canvas()), finishRecordingAsPicture: () => disposable('picture') }),
     PathBuilder: {
       Make: () => {
         const b = {
@@ -124,12 +124,15 @@ describe('SkiaChartSurface', () => {
     surface.signal.subscribe(() => redraws++)
     surface.draw(canvas(), 390, 600, 0)
     expect(log.filter((l) => l === 'drawPicture')).toHaveLength(3)
-    expect(log.filter((l) => l === 'clear')).toHaveLength(3)
+    // no clear inside layer pictures: replaying it would wipe the layers below
+    expect(log.filter((l) => l === 'clear')).toHaveLength(0)
+    const recordings = () => log.filter((l) => l === 'beginRecording').length
+    expect(recordings()).toBe(3)
     log.length = 0
     engine.handleGesture({ type: 'pointer-move', x: 100, y: 100, pointer: 'mouse', time: 0 })
     expect(redraws).toBeGreaterThan(0)
     surface.draw(canvas(), 390, 600, 0)
-    expect(log.filter((l) => l === 'clear')).toHaveLength(1) // only the overlay re-recorded
+    expect(recordings()).toBe(1) // only the overlay re-recorded
     expect(log.filter((l) => l === 'drawPicture')).toHaveLength(3)
     surface.dispose()
   })

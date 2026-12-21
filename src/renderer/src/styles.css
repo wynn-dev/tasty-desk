@@ -841,3 +841,142 @@ td.status-contingent {
   align-items: center;
   margin-top: 6px;
 }
+
+/* agent access */
+.agents-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.agents-btn.on {
+  color: var(--text);
+}
+.badge.on {
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  color: var(--accent);
+  letter-spacing: 0.05em;
+  font-weight: 600;
+  padding: 0 4px;
+  font-size: 9px;
+}
+.agent-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.agent-dialog h3 {
+  margin: 6px 0 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.agent-dialog p {
+  margin: 0;
+}
+.agent-dialog .warn-box,
+.agent-dialog .error-box,
+.agent-dialog .ok-box {
+  margin: 0;
+}
+.agent-state,
+.agent-token,
+.agent-limits,
+.agent-instruments {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-running code {
+  user-select: text;
+}
+.modal label.agent-num {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.agent-num span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--text);
+}
+.modal .agent-num input {
+  width: 90px;
+  padding: 3px 6px;
+}
+.agent-snippet {
+  margin: 0;
+  padding: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: 11px/1.4 ui-monospace, 'SF Mono', Menlo, monospace;
+  color: var(--muted);
+  user-select: text;
+  overflow: auto;
+}
+.agent-perms {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-perm b {
+  font-weight: 600;
+  min-width: 120px;
+}
+.agent-perm .muted {
+  margin-left: 4px;
+}
+.agent-audit {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.agent-audit td {
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+.agent-audit td.agent-detail {
+  white-space: normal;
+  user-select: text;
+}
+.audit-ok {
+  color: var(--up);
+}
+.audit-error,
+.audit-denied,
+.audit-rejected {
+  color: var(--down);
+}
+.approval-backdrop {
+  z-index: 3000;
+}
+.approval {
+  border-color: var(--accent);
+}
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.approval-env {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.approval-lines {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-strong);
+  user-select: text;
+}

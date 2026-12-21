@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
-import { useAccount, useSettings, useStatus } from '../store/app'
+import { useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 
 const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }
@@ -16,8 +16,17 @@ function Dot({ state, label, title }: { state: ConnState; label: string; title?:
   )
 }
 
-export function StatusBar({ onOpenConnection, perf }: { onOpenConnection: () => void; perf: boolean }) {
+export function StatusBar({
+  onOpenConnection,
+  onOpenAgents,
+  perf
+}: {
+  onOpenConnection: () => void
+  onOpenAgents: () => void
+  perf: boolean
+}) {
   const status = useStatus()
+  const agent = useAgent()
   const settings = useSettings()
   const account = useAccount()
   const [now, setNow] = useState(Date.now())
@@ -74,6 +83,15 @@ export function StatusBar({ onOpenConnection, perf }: { onOpenConnection: () => 
           {stats.ticksPerSec} ev/s · {stats.patchesPerSec} p/s · {stats.subscriptions} subs · main {stats.mainCpu.toFixed(1)}% · {stats.totalMemMB.toFixed(0)} MB
         </span>
       )}
+      <button
+        className={`agents-btn${agent?.running ? ' on' : ''}`}
+        onClick={onOpenAgents}
+        title={agent?.running ? `Agent access is on: ${agent.url}` : agent?.error ?? 'Agent access (MCP) is off'}
+      >
+        Agents
+        {agent?.running && <span className="badge on">ON</span>}
+        {!agent?.running && agent?.error && <span className="badge warn">!</span>}
+      </button>
       <span className="clock">{fmtTimeET(now)} ET</span>
     </div>
   )

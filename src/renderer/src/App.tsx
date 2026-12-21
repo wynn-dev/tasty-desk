@@ -9,6 +9,8 @@ import {
 } from 'dockview-react'
 import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { tasty } from './api'
+import { AgentApprovalPrompt } from './components/AgentApproval'
+import { AgentDialog } from './components/AgentDialog'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { StatusBar } from './components/StatusBar'
 import { useStatus } from './store/app'
@@ -163,6 +165,7 @@ export function App({ init }: { init: WindowInit }) {
   const apiRef = useRef<DockviewApi | null>(null)
   const status = useStatus()
   const [showConn, setShowConn] = useState(false)
+  const [showAgents, setShowAgents] = useState(false)
   const prompted = useRef(false)
 
   useEffect(() => {
@@ -213,8 +216,10 @@ export function App({ init }: { init: WindowInit }) {
       <div className="workspace">
         <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
       </div>
-      <StatusBar onOpenConnection={() => setShowConn(true)} perf={!!init.perfHud} />
+      <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
       {showConn && <ConnectionDialog onClose={() => setShowConn(false)} />}
+      {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
+      <AgentApprovalPrompt />
     </div>
   )
 }

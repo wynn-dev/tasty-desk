@@ -1,4 +1,6 @@
-# Tasty Desk wire protocol (v1)
+# Tasty Desk wire protocol (v2)
+
+**v2 (order safety).** Every order action names its account; orders are previewed into server-stored *intents* and submitted by intent id; one `account` event per account; new `intent` and `alarm` events. The server's minimum is v2: v1 clients are refused at the handshake (4400), and the v1 order methods answer `bad_request` with a pointer here.
 
 Clients (the desktop app, later iOS) talk to a Tasty Desk server over **one WebSocket**. JSON text frames carry the handshake, RPC and events; binary frames carry quote batches. The reference implementation is `packages/protocol` (`TastyDeskClient`, codecs, types). This document is what another client needs to interoperate.
 
@@ -67,9 +69,11 @@ server → {"t":"res","id":7,"ok":true,"result":{…}}
 server → {"t":"res","id":7,"ok":false,"error":{"code":"forbidden","message":"…"}}
 ```
 
-Omit `id` for fire-and-forget calls (subscriptions); the server then sends no response. **Clients never retry a call.** If the connection drops while an order action is in flight, its outcome is unknown: the reference client fails it with `connection_lost` and tells the user to check Orders.
+Omit `id` for fire-and-forget calls; the server then sends no response. Clients do not retry calls in general. The two order actions are the exception, because they are idempotent on the server: `orders.submit` (keyed by `intentId`) and `orders.cancel` (keyed by `clientRequestId`). If the connection drops before the answer, the reference client reconnects and sends the **same** call again; the server answers with the stored outcome and never dispatches twice.
 
-Error codes: `forbidden`, `bad_request`, `unknown_method`, `rate_limited`, `read_only`, `not_connected` (server has no tastytrade session), `internal`. Client-side only: `connection_lost`, `timeout`.
+Quote subscriptions carry at most `MAX_SUBSCRIPTION_BATCH` (1,000) symbols per request; larger sets (including the replay after a reconnect) go out as several acknowledged requests. Each connection's quote interest is a set: re-sending a symbol does not count twice.
+
+Error codes: `forbidden`, `bad_request`, `unknown_method`, `rate_limited`, `read_only`, `not_connected` (server has no tastytrade session), `not_found`, `internal`. Client-side only: `connection_lost`, `timeout`.
 
 ### Methods and permissions
 
@@ -82,21 +86,22 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `symbols.resolve` | `{input}` | read |
 | `symbols.search` | `{query}` | read |
 | `chain.get` | `{underlying: Instrument}` | read |
-| `account.snapshot` | – | read |
-| `account.todayOrders` | – | read |
-| `account.select` | `{accountNumber}` | trade |
+| `account.snapshot` | `{accountNumber?}` (default: this device's chosen account, else the first) | read |
+| `account.snapshots` | – (every account) | read |
+| `account.todayOrders` | `{accountNumber}` (all pages) | read |
+| `account.select` | `{accountNumber}`: this device's default account. **View state only**: no order ever uses it | read |
 | `watchlists.remote` | – | read |
 | `quotes.sub` / `quotes.unsub` | `{symbols: string[]}` (streamer symbols) | read |
 | `candles.sub` | `{symbol, period, fromTime, rth}` | read |
 | `candles.unsub` | `{symbol, period, rth}` | read |
 | `ts.sub` / `ts.unsub` | `{symbol}` | read |
-| `orders.dryRun` | `{order: OrderRequest}` | preview |
-| `orders.dryRunBracket` | `{bracket: BracketRequest}` | preview |
-| `orders.submit` | `{order}` | trade |
-| `orders.submitBracket` | `{bracket}` | trade |
-| `orders.replace` | `{orderId, order}` | modify |
-| `orders.cancel` | `{orderId}` | modify |
-| `orders.cancelComplex` | `{complexOrderId}` | modify |
+| `orders.preview` | `{accountNumber, operation?: place\|bracket\|replace, order? \| bracket? \| (orderId, changes)?, clientRequestId?, submit?}` → `OrderIntent` | preview |
+| `orders.submit` | `{intentId, accountNumber, request?}` → `OrderIntent` | trade (place, bracket) / modify (replace), checked per intent |
+| `orders.cancel` | `{accountNumber, orderId? \| complexOrderId?, clientRequestId}` → `OrderIntent` | modify |
+| `intents.get` | `{intentId}` | read |
+| `intents.list` | `{accountNumber?, limit?, since?}` | read |
+| `intents.recheck` | `{intentId}`: look for evidence of an unknown outcome now | read |
+| `intents.acknowledge` | `{intentId}`: the user saw the unknown-outcome warning (kept, not erased) | read |
 | `server.setReadOnly` | `{readOnly}` | read to turn on; admin to turn off; never when locked |
 | `devices.list` / `devices.grant` / `devices.revoke` | `{deviceId, permissions?}` (`grant` sets the exact list) | admin |
 | `agent.status` | – | read |
@@ -108,9 +113,21 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `jobs.start` | `{kind, params}` → `{jobId}` | read |
 | `jobs.cancel` | `{jobId}` | read |
 
-Types (`OrderRequest`, `Instrument`, `ConnectionStatus`, …) are in `packages/core/src/types.ts`. Order params are validated on the server; every order action is rate limited per device and written to the audit log with the device id.
+Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are in `packages/core/src/types.ts`; params in `packages/protocol/src/wire.ts`. Placements and changes are rate limited per device; cancels have their own, larger budget so getting out is never starved. Every dispatch is audited with the device id.
 
-Order safety is the server's job, not the client's: each submission gets a unique `external-identifier`, order POSTs are never retried, and an uncertain outcome (timeout, 5xx) is verified by looking the order up before answering.
+### Order intents
+
+Order safety is the server's job. The flow, for devices and agents alike (`apps/server/src/orders/`):
+
+1. **Preview** (`orders.preview`). The server validates the order (GTD needs a future date; brackets v1 are single-leg *opening* entries with exits on the right side; …), resolves aliases (`/ES` → the front month), normalizes decimals, and **freezes the exact tastytrade request** with `external-identifier: td-<intentId>`. It dry-runs that request (required for place, bracket and replace; a malformed dry-run answer is an error, never a pass) and stores the intent: account, environment, principal (device or agent), operation, target order, the dry-run, expiry (120 s by default, `orders.intentTtlSeconds`). The answer is the `OrderIntent` the client renders: `request`, `summary`, `effectivePrice`, `warnings`, `dryRun`, `expiresAt`. A replace is reviewed against a fresh fetch of the original (`POST …/orders/{id}/dry-run`); a partially filled order cannot be changed. `submit: true` reviews and sends in one action and is refused in production.
+2. **Submit** (`orders.submit {intentId, accountNumber}`). The server sends exactly the stored request. In order: unknown intent / other principal → `not_found`; account mismatch or a `request` that differs from the frozen one → `bad_request` (nothing sent); **an intent already decided returns its stored state** (before any rate limit or expiry check, so retries are free); rate limit; expiry; async re-checks (the original of a replace has not filled since review; a bracket's position has not changed); then, with no await in between, **reauthorization** (fresh device permissions or agent settings and approval, read-only, the account's tastytrade `authority-level`, the same tastytrade session generation and environment) and the **durable claim**: a conditional `reviewed → dispatching` update in one SQLite transaction (`synchronous=FULL`). Only the caller that wins the claim transmits; if the claim cannot be written, nothing is sent. Permission and read-only failures leave the review usable (until it expires); facts about the order refuse it for good (`outcome: refused`).
+3. **Result.** The broker's answer is classified per endpoint: `acknowledged` (2xx with the order id; a 2xx without one is *unknown*), `rejected` (4xx), or `unknown` (network error, timeout, 5xx, redirect, unreadable body). The result is persisted before it is published; if that write fails after tastytrade answered, the caller still gets the answer, an `alarm` goes out, the write is retried and reconciliation settles it.
+4. **Reconciliation.** `unknown` intents (and any left `dispatching` by a crash) are never resent. The reconciler looks for positive evidence: an order with our external identifier in the account stream, or in REST scans of live orders and history from the submission date (US/Eastern, one day of overlap), **every page**, each list used on its own (a failed list contributes nothing, the other still counts). A match in `Rejected` means rejected. Several orders with our identifier raise an alarm. A scan that could not see every page is never "not found"; even a complete scan without a match leaves the intent `unknown` (with `lastCheckAt`, `lastCheckComplete`) until the user acknowledges it. Polling is every 5 s for 10 minutes, then every minute; scans are coalesced per account and resume after a restart.
+5. **Lifecycle.** Accepted intents follow the broker: fills, late rejections, a replacement aborted by a fill of the original, cancels that race a fill. Cancels are asynchronous (`Cancel Requested` first); a complex cancel tracks each component.
+
+Outcomes (`OrderIntent.outcome`): `reviewed`, `pending` (being sent), `accepted` (see `broker.status`), `rejected`, `refused` (nothing sent), `expired`, `denied` (dry-run failed or approval rejected), `unknown`. The three underlying dimensions are `review` (reviewed, approved, expired, denied), `dispatch` (dispatching, acknowledged, rejected, refused, unknown) and `broker` (statuses, ids, fills, reject reasons, original/replacement ids).
+
+The REST transport never retries a mutation: no retry after a 401 (the access token is refreshed *before* a mutation instead), redirects are not followed (`redirect: 'manual'`; a 3xx is unknown), body read errors are handled like network errors.
 
 ## 3. Events
 
@@ -121,7 +138,9 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | Name | Data | Sent to |
 | --- | --- | --- |
 | `status` | `ConnectionStatus` | everyone |
-| `account` | `AccountSnapshot` | everyone |
+| `account` | `AccountSnapshot` of **one** account (`accountNumber`, `seq` bumps per change, `generation` per REST resync) | everyone; clients show the account they selected |
+| `intent` | `OrderIntent` whenever it changes | everyone |
+| `alarm` | `ServerAlarm` (`level`, `message`, `intentId?`) | everyone |
 | `candles` | `{key, snapshot, candles}` | subscribers (`key` = `SYM{=5m}` or `SYM{=5m,tho=true}`) |
 | `timesales` | `{symbol, items}` | subscribers |
 | `approval` | `AgentApproval` | devices holding the needed permission |
@@ -148,12 +167,14 @@ offset  size  field
 
 Mask bits (`QF_*` in `packages/core/src/quoteCodec.ts`): 0 bid, 1 ask, 2 bidSize, 3 askSize, 4 last, 5 lastSize, 6 change, 7 volume, 8 open, 9 high, 10 low, 11 prevClose, 12 dayClose, 13 openInterest, 14 iv, 15 delta, 16 gamma, 17 theta, 18 vega, 19 rho, 20 theo, 21 ts (no value: take the batch timestamp). The first batch on a connection has `reset`. Ids are reused after an unsubscribe, always re-announced in `defs` before use.
 
+**A NaN value clears the field** (v2). The server sends it when DXLink reports a side as gone (non-finite) and, for bid, ask and their sizes, for every symbol when its DXLink connection drops: a client never keeps showing a price from a dead feed. The server values market orders only from a fresh executable side (ask to buy, bid to sell) of the current DXLink connection, using DXLink's `bidTime`/`askTime` (default max age 5 s, `orders.quoteMaxAgeMs`), never the last trade.
+
 ## 5. Heartbeat, reconnect, backpressure
 
 - The server sends `{"t":"ping","ts":…}` every `heartbeatMs`; clients answer `{"t":"pong","ts":…}` and also ping the server. The server drops a connection silent for 3 intervals (4408); the reference client reconnects when the server is silent for 2.5.
 - Reconnect with exponential backoff and jitter (30 s base after a 4429). After reconnecting, replay every subscription; the first quote batch resets the id table.
 - Do not reconnect after 4400, 4401 or 4403: the device needs the user (re-pair, update, or it was revoked).
-- **Backpressure.** Above 256 KiB of unsent data the server treats a connection as congested: quotes are coalesced per symbol (only the latest value of each changed field is kept), candle updates are merged by bar, T&S keeps the latest 1,000 prints per symbol, and `status`/`account`/`agentStatus`/`device` keep only the latest value. What is held is bounded by what the client subscribed to. At 8 MiB the server closes the connection (4009) and the client reconnects.
+- **Backpressure.** Above 256 KiB of unsent data the server treats a connection as congested: quotes are coalesced per symbol (only the latest value of each changed field is kept), candle updates are merged by bar, T&S keeps the latest 1,000 prints per symbol, and `status`/`agentStatus`/`device` keep only the latest value, `account` the latest per account and `intent` the latest per intent (held events are keyed by what they describe, never by event name alone). What is held is bounded by what the client subscribed to. At 8 MiB the server closes the connection (4009) and the client reconnects.
 
 ## 6. Close codes
 
@@ -173,4 +194,4 @@ Revoking a device (`tdsrv devices revoke`, or an admin device) closes its live c
 
 ## 7. MCP
 
-Agents use `POST /mcp` on the same listener (Streamable HTTP, stateless, JSON responses) with `Authorization: Bearer <token>`. It answers 404 while agent access is off. Tools, permissions and guards are listed in the README. Order tools that need approval push an `approval` event to the owner's devices and wait up to 60 s.
+Agents use `POST /mcp` on the same listener (Streamable HTTP, stateless, JSON responses) with `Authorization: Bearer <token>`. It answers 404 while agent access is off. Tools, permissions and guards are listed in the README. Agents use the same intents: `preview_order` returns an `intentId`; `place_order {intentId, accountNumber}` sends it. Approvals push an `approval` event naming the intent (`intentId`, `accountNumber`, `operation`) to devices with the needed permission and wait up to 60 s; a retried call joins the pending approval. Right before sending, the server re-checks the approving device (not revoked, still has the permission), the agent settings, the account being enabled for agents, and the token (intents are bound to the token they were made with).

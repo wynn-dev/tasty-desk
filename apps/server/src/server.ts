@@ -223,6 +223,11 @@ function guessReachableHost(): string {
 
 type Handler = (c: Conn, p: Record<string, unknown>) => unknown | Promise<unknown>
 
+function simReconcile(v: string) {
+  const [fastMs, slowMs] = v.split(',').map(Number)
+  return Number.isFinite(fastMs) && Number.isFinite(slowMs) ? { fastMs, slowMs, fastForMs: 0 } : undefined
+}
+
 /**
  * The Tasty Desk server: one Bun.serve with
  *   /v1/ws    the client protocol (see PROTOCOL.md)
@@ -288,6 +293,8 @@ export class DeskServer {
       audit: (row) => opts.store.audit(row),
       intentTtlMs: cfg.orders?.intentTtlSeconds ? cfg.orders.intentTtlSeconds * 1000 : undefined,
       quoteMaxAgeMs: cfg.orders?.quoteMaxAgeMs,
+      // Test-only, simulator only: "fastMs,slowMs" reconciliation timing.
+      reconcile: this.session.env === 'mock' && process.env.TDSRV_SIM_RECONCILE ? simReconcile(process.env.TDSRV_SIM_RECONCILE) : undefined,
       log: (l) => this.log(l)
     })
     this.agents.attachEngine(this.engine)
@@ -814,7 +821,8 @@ export class DeskServer {
       this.engine.list({
         account: p.accountNumber === undefined ? undefined : str(p.accountNumber, 'accountNumber', 32),
         limit: Number.isInteger(p.limit) ? (p.limit as number) : undefined,
-        since: Number.isFinite(p.since) ? (p.since as number) : undefined
+        since: Number.isFinite(p.since) ? (p.since as number) : undefined,
+        unresolved: p.unresolved === true
       }),
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {

@@ -277,7 +277,7 @@ describe('reconciliation (findings #4, #14, E)', () => {
     expect(f.engine.view(i.id)?.outcome).toBe('unknown')
     expect(f.engine.view(i.id)?.lastCheckComplete).toBe(true)
     const acked = f.engine.acknowledge(i.id, 'dev_a')
-    expect(acked.acknowledgedBy).toBe('dev_a')
+    expect(acked.acknowledgements?.[0]?.by).toBe('dev_a')
     expect(acked.outcome).toBe('unknown')
     expect(f.broker.transmits).toHaveLength(1)
   })

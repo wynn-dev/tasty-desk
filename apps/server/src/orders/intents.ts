@@ -73,6 +73,8 @@ export interface IntentRow {
   checks: number
   ackBy?: string
   ackAt?: number
+  /** per-device acknowledgements of an unknown outcome */
+  acks?: { by: string; at: number }[]
   alarm?: string
 }
 
@@ -108,6 +110,7 @@ interface Raw {
   ack_at: number | null
   alarm: string | null
   request_fingerprint: string | null
+  acks: string | null
 }
 
 const j = <T>(s: string | null): T | undefined => (s ? (JSON.parse(s) as T) : undefined)
@@ -143,6 +146,7 @@ function fromRaw(r: Raw): IntentRow {
     checks: r.checks,
     ackBy: u(r.ack_by),
     ackAt: u(r.ack_at),
+    acks: j(r.acks),
     alarm: u(r.alarm)
   }
 }
@@ -196,8 +200,7 @@ export function toView(r: IntentRow): OrderIntent {
     lastCheckAt: r.lastCheckAt,
     lastCheckComplete: r.lastCheckComplete,
     checks: r.checks,
-    acknowledgedAt: r.ackAt,
-    acknowledgedBy: r.ackBy,
+    acknowledgements: r.acks,
     alarm: r.alarm,
     updatedAt: r.updatedAt
   }
@@ -344,9 +347,16 @@ export class IntentStore {
     this.db.query('UPDATE intents SET last_check_at = ?, last_check_complete = ?, checks = checks + 1, updated_at = ? WHERE id = ?').run(now, complete ? 1 : 0, now, id)
   }
 
+  /** Record that a device saw the unknown-outcome warning. Per device: nobody else's view changes, nothing is erased. */
   acknowledge(id: string, by: string) {
     const now = Date.now()
-    this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, updated_at = ? WHERE id = ?').run(by, now, now, id)
+    this.db.transaction(() => {
+      const cur = this.db.query('SELECT acks FROM intents WHERE id = ?').get(id) as { acks: string | null } | null
+      if (!cur) return
+      const acks = (j<{ by: string; at: number }[]>(cur.acks) ?? []).filter((a) => a.by !== by)
+      acks.push({ by, at: now })
+      this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, acks = ?, updated_at = ? WHERE id = ?').run(by, now, JSON.stringify(acks), now, id)
+    }).immediate()
   }
 
   setAlarm(id: string, alarm: string) {
@@ -364,21 +374,29 @@ export class IntentStore {
     return rows.map((r) => r.id)
   }
 
-  /** Intents whose broker lifecycle (or unknown outcome) still needs watching. */
-  open(env: Env): IntentRow[] {
-    const rows = this.db
-      .query("SELECT * FROM intents WHERE env = ? AND dispatch IN ('dispatching', 'unknown', 'acknowledged') AND created_at > ? ORDER BY created_at")
-      .all(env, Date.now() - 7 * 86400_000) as Raw[]
-    return rows.map(fromRaw).filter(needsWatching)
+  /**
+   * Intents whose broker lifecycle (or unknown outcome) still needs watching,
+   * unknown/dispatching first. Unresolved ones have NO age cutoff (H10);
+   * acknowledged ones are followed while they can still be working (they are
+   * pruned after 90 days anyway).
+   */
+  open(env: Env, opts: { limit?: number } = {}): IntentRow[] {
+    const unresolved = this.db.query("SELECT * FROM intents WHERE env = ? AND dispatch IN ('dispatching', 'unknown') ORDER BY created_at").all(env) as Raw[]
+    const acked = this.db
+      .query("SELECT * FROM intents WHERE env = ? AND dispatch = 'acknowledged' AND created_at > ? ORDER BY created_at DESC LIMIT ?")
+      .all(env, Date.now() - 90 * 86400_000, Math.max(0, (opts.limit ?? 100_000) - unresolved.length)) as Raw[]
+    return [...unresolved, ...acked].map(fromRaw).filter(needsWatching)
   }
 
-  list(env: Env, opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number } = {}): IntentRow[] {
+  list(env: Env, opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean } = {}): IntentRow[] {
     const where = ['env = ?']
     const args: (string | number)[] = [env]
     if (opts.account) where.push('account = ?'), args.push(opts.account)
     if (opts.principal) where.push('principal_kind = ? AND principal_id = ?'), args.push(opts.principal.kind, opts.principal.id)
     if (opts.since) where.push('updated_at >= ?'), args.push(opts.since)
-    args.push(Math.min(500, opts.limit ?? 100))
+    // Unresolved: every unknown or in-flight intent, however old or buried under newer ones.
+    if (opts.unresolved) where.push("dispatch IN ('dispatching', 'unknown')")
+    args.push(opts.unresolved ? 5000 : Math.min(500, opts.limit ?? 100))
     const rows = this.db.query(`SELECT * FROM intents WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`).all(...args) as Raw[]
     return rows.map(fromRaw)
   }

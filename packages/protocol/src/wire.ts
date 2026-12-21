@@ -289,7 +289,8 @@ export interface Methods {
   /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId */
   'orders.cancel': { params: CancelParams; result: OrderIntent }
   'intents.get': { params: { intentId: string }; result: OrderIntent }
-  'intents.list': { params: { accountNumber?: string; limit?: number; since?: number } | void; result: OrderIntent[] }
+  /** recent intents; `unresolved: true` lists every unknown/pending one regardless of age (no recency limit) */
+  'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
   /** look for evidence of an unknown outcome now */
   'intents.recheck': { params: { intentId: string }; result: OrderIntent }
   /** the user saw the unknown-outcome warning (kept, not erased) */

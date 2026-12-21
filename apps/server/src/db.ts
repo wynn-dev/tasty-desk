@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS intents (
   ack_at INTEGER,
   alarm TEXT,
   request_fingerprint TEXT,
+  acks TEXT,
   UNIQUE (principal_kind, principal_id, client_request_id)
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
@@ -232,6 +233,8 @@ export class Store {
     const cols = new Set((this.db.query('PRAGMA table_info(intents)').all() as { name: string }[]).map((c) => c.name))
     // The canonical fingerprint an idempotency key is bound to (operation, account, target, payload).
     if (!cols.has('request_fingerprint')) this.db.exec('ALTER TABLE intents ADD COLUMN request_fingerprint TEXT')
+    // Per-device acknowledgements of an unknown outcome (JSON list); they never hide it from anyone else.
+    if (!cols.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
   }
 
   close() {

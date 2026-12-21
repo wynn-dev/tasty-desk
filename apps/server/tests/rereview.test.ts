@@ -233,3 +233,56 @@ describe('H9: monotonic merge of broker evidence', () => {
 function rawOrderFor(ext: string) {
   return { id: Math.floor(Math.random() * 1e6) + 10_000, 'account-number': 'A1', status: 'Live', 'order-type': 'Limit', 'time-in-force': 'Day', price: '100', 'price-effect': 'Debit', 'external-identifier': ext, 'updated-at': Date.now(), legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '0', action: 'Buy to Open', fills: [] }] }
 }
+
+describe('H10: unresolved intents never disappear', () => {
+  const unknownPlace = async (f: Fixture, me = device()) => {
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    f.broker.scanScript = () => ({ live: { orders: [], complete: true }, history: { orders: [], complete: true } })
+    const i = await f.engine.preview(me, place('A1'))
+    await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    f.broker.script = null
+    return i
+  }
+
+  it('an 8-day-old unknown is recovered at startup', async () => {
+    f = fixture()
+    const i = await unknownPlace(f)
+    f.store.db.query('UPDATE intents SET created_at = ?, dispatched_at = ? WHERE id = ?').run(Date.now() - 8 * 86400_000, Date.now() - 8 * 86400_000, i.id)
+    expect(f.engine.intents.open('mock').map((r) => r.id)).toContain(i.id)
+    f.engine.stop()
+    const e2 = f.restart()
+    expect(e2.reconciler.isTracked(i.id)).toBe(true)
+  })
+
+  it('an unknown behind 101 newer reviews is still listed as unresolved', async () => {
+    f = fixture()
+    const me = device()
+    const i = await unknownPlace(f, me)
+    for (let n = 0; n < 101; n++) await f.engine.preview(me, place('A1'))
+    expect(f.engine.list({ limit: 100 }).some((v) => v.id === i.id)).toBe(false)
+    expect(f.engine.list({ unresolved: true }).map((v) => v.id)).toContain(i.id)
+  })
+
+  it('the reconciler always admits unknowns, even with 1,000 acknowledged intents tracked', async () => {
+    f = fixture()
+    const rec = f.engine.reconciler
+    for (let n = 0; n < 1000; n++)
+      rec.track({ id: `ack-${n}`, account: 'A1', dispatch: 'acknowledged', createdAt: Date.now(), broker: { orders: [{ id: String(n), status: 'Live' }] }, operation: 'place', context: {} } as never)
+    expect(rec.size).toBe(1000)
+    const i = await unknownPlace(f)
+    expect(rec.isTracked(i.id)).toBe(true)
+    expect(f.alarms.some((a) => /need watching/.test(a.message))).toBe(true)
+  })
+
+  it('acknowledging is per device and never changes the outcome', async () => {
+    f = fixture()
+    const i = await unknownPlace(f)
+    const a = f.engine.acknowledge(i.id, 'dev_a')
+    expect(a.outcome).toBe('unknown')
+    expect(a.acknowledgements?.map((x) => x.by)).toEqual(['dev_a'])
+    const b = f.engine.acknowledge(i.id, 'dev_b')
+    expect(b.acknowledgements?.map((x) => x.by).sort()).toEqual(['dev_a', 'dev_b'])
+    // the server keeps the warning: still unresolved and listed
+    expect(f.engine.list({ unresolved: true }).map((v) => v.id)).toContain(i.id)
+  })
+})

@@ -83,12 +83,23 @@ function noteAccount(s: AccountSnapshot, live = true) {
   }
 }
 
-function noteIntent(i: OrderIntent) {
+/** Unresolved intents (unknown or in flight) are never evicted from the desk's list (H10). */
+const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
+
+function noteIntent(raw: OrderIntent) {
+  // Acknowledging an unknown outcome is per device: only this device's own
+  // acknowledgement hides the warning here; the server never erases it.
+  const me = link?.client?.deviceId
+  const ack = me ? raw.acknowledgements?.find((a) => a.by === me) : undefined
+  const i: OrderIntent = { ...raw, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by }
   const prev = intents.get(i.id)
   if (prev && prev.updatedAt > i.updatedAt) return
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
-    const oldest = [...intents.values()].sort((a, b) => a.updatedAt - b.updatedAt).slice(0, intents.size - MAX_INTENTS)
+    const oldest = [...intents.values()]
+      .filter((x) => !unresolved(x))
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, intents.size - MAX_INTENTS)
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
@@ -222,9 +233,16 @@ function setupLink() {
           broadcast(EVT.account, shown())
         })
         .catch(() => {})
+      // Recent intents, and separately every unresolved one however old (H10).
       void c.call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
+        },
+        () => {}
+      )
+      void c.call('intents.list', { unresolved: true }).then(
+        (list) => {
+          for (const i of list) noteIntent(i)
         },
         () => {}
       )

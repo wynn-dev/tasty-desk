@@ -892,7 +892,7 @@ export class OrderEngine {
     return toView(r)
   }
 
-  list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number } = {}): OrderIntent[] {
+  list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean } = {}): OrderIntent[] {
     return this.intents.list(this.opts.env, opts).map(toView)
   }
 

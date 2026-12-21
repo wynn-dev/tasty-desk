@@ -36,7 +36,8 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
   const childEnv: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE') childEnv[k] = v
   const pairEnv: Record<string, string> = {}
-  if (!opts.server && opts.permissions !== false) pairEnv.TASTY_DESK_PAIR = server.pair(opts.permissions ?? 'all').link
+  // A fresh profile pairs (also with a server the test started itself); a reused profile is already paired.
+  if (!opts.home && opts.permissions !== false) pairEnv.TASTY_DESK_PAIR = server.pair(opts.permissions ?? 'all').link
   const app = await electron.launch({
     args: [join(ROOT, 'out/main/index.js')],
     cwd: ROOT,

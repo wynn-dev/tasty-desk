@@ -35,6 +35,8 @@ interface Tracked {
   account: string
   since: number
   nextAt: number
+  /** unknown/dispatching: always admitted, never evicted */
+  unknown: boolean
 }
 
 const MAX_TRACKED = 1000
@@ -71,23 +73,56 @@ export class Reconciler {
     return this.tracked.has(id)
   }
 
-  /** Watch an intent until it no longer needs it. */
+  /**
+   * Watch an intent until it no longer needs it. The in-memory set is a
+   * bounded window onto the persistent queue (SQLite): unknown outcomes are
+   * always admitted (evicting an acknowledged one if full); acknowledged ones
+   * that do not fit are picked up again by refill() when there is room.
+   */
   track(r: IntentRow) {
     if (!needsWatching(r)) {
       this.tracked.delete(r.id)
       return
     }
-    if (this.tracked.has(r.id)) return
-    if (this.tracked.size >= MAX_TRACKED) {
-      this.d.alarm({ level: 'warning', message: `More than ${MAX_TRACKED} order intents need watching; the oldest acknowledged ones are only checked on resync.` })
+    const unknown = r.dispatch === 'unknown' || r.dispatch === 'dispatching'
+    const cur = this.tracked.get(r.id)
+    if (cur) {
+      cur.unknown = unknown
       return
     }
-    const unknown = r.dispatch === 'unknown' || r.dispatch === 'dispatching'
-    this.tracked.set(r.id, { id: r.id, account: r.account, since: r.dispatchedAt ?? r.createdAt, nextAt: Date.now() + (unknown ? Math.min(this.fastMs, 2000) : this.slowMs) })
+    if (this.tracked.size >= MAX_TRACKED) {
+      const victim = unknown ? [...this.tracked.values()].filter((t) => !t.unknown).sort((a, b) => a.since - b.since)[0] : undefined
+      if (victim) this.tracked.delete(victim.id)
+      if (!this.overflowWarned) {
+        this.overflowWarned = true
+        this.d.alarm({ level: 'warning', message: `More than ${MAX_TRACKED} order intents need watching; unknown outcomes come first, the oldest acknowledged ones are checked as room frees up.` })
+      }
+      if (!unknown) return
+    }
+    this.tracked.set(r.id, { id: r.id, account: r.account, since: r.dispatchedAt ?? r.createdAt, nextAt: Date.now() + (unknown ? Math.min(this.fastMs, 2000) : this.slowMs), unknown })
+  }
+
+  private overflowWarned = false
+  private lastRefill = Date.now()
+
+  /** Top the window up from the persistent queue (unknowns first). */
+  private refill() {
+    this.lastRefill = Date.now()
+    if (this.tracked.size >= MAX_TRACKED) return
+    try {
+      for (const r of this.d.intents.open(this.d.env, { limit: MAX_TRACKED * 2 })) {
+        if (this.tracked.size >= MAX_TRACKED && r.dispatch === 'acknowledged') break
+        this.track(r)
+      }
+      if (this.tracked.size < MAX_TRACKED) this.overflowWarned = false
+    } catch (e) {
+      this.d.log?.(`reconcile refill: ${(e as Error).message}`)
+    }
   }
 
   private tick() {
     const now = Date.now()
+    if (now - this.lastRefill > this.slowMs) this.refill()
     const due = new Set<string>()
     for (const t of this.tracked.values()) if (t.nextAt <= now) due.add(t.account)
     for (const acct of due) void this.scan(acct)
@@ -193,7 +228,8 @@ export class Reconciler {
         this.d.intents.markChecked(r.id, complete)
         this.d.publish(r.id)
       }
-      if (after && needsWatching(after)) this.schedule(t, after.dispatch === 'unknown' || after.dispatch === 'dispatching')
+      if (after) t.unknown = after.dispatch === 'unknown' || after.dispatch === 'dispatching'
+      if (after && needsWatching(after)) this.schedule(t, t.unknown)
       else this.tracked.delete(t.id)
       if (unknownBefore && after?.dispatch !== 'unknown') this.d.log?.(`reconciled intent ${r.id}: ${after?.dispatch}`)
     }

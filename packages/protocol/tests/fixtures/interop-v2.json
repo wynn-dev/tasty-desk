@@ -1,0 +1,136 @@
+{
+  "protocol": 2,
+  "minProtocol": 2,
+  "handshake": {
+    "hello": {
+      "t": "hello",
+      "protocol": 2,
+      "minProtocol": 2,
+      "server": {
+        "id": "srv_example",
+        "name": "Desk",
+        "version": "0.2.0"
+      },
+      "nonce": "bm9uY2Utbm9uY2Utbm9uY2Utbm9uY2Utbm9uY2U"
+    },
+    "pair": {
+      "t": "pair",
+      "protocol": 2,
+      "code": "7KQ2M-9XD4P",
+      "publicKey": "<b64url SPKI>",
+      "name": "Ada's MacBook",
+      "signature": "<b64url>",
+      "client": {
+        "name": "Tasty Desk",
+        "version": "0.2.0",
+        "platform": "darwin"
+      }
+    },
+    "auth": {
+      "t": "auth",
+      "protocol": 2,
+      "deviceId": "dev_example",
+      "signature": "<b64url>",
+      "client": {
+        "name": "Tasty Desk",
+        "version": "0.2.0",
+        "platform": "darwin"
+      }
+    },
+    "ready": {
+      "t": "ready",
+      "protocol": 2,
+      "paired": false,
+      "heartbeatMs": 15000,
+      "device": {
+        "id": "dev_example",
+        "name": "Ada's MacBook",
+        "permissions": [
+          "read",
+          "preview"
+        ],
+        "createdAt": "2026-12-21T00:00:00.000Z",
+        "connected": true
+      },
+      "status": {
+        "sessionId": 1,
+        "env": "mock"
+      }
+    }
+  },
+  "requests": [
+    {
+      "t": "req",
+      "id": 1,
+      "method": "orders.preview",
+      "params": {
+        "accountNumber": "5WT00001",
+        "operation": "place",
+        "order": {
+          "orderType": "Limit",
+          "timeInForce": "Day",
+          "price": 1.23456789,
+          "priceEffect": "Debit",
+          "legs": [
+            {
+              "instrumentType": "Equity",
+              "symbol": "AAPL",
+              "quantity": 1,
+              "action": "Buy to Open"
+            }
+          ]
+        },
+        "clientRequestId": "6f1c2a4e-0000-4000-8000-000000000001"
+      }
+    },
+    {
+      "t": "req",
+      "id": 2,
+      "method": "orders.submit",
+      "params": {
+        "intentId": "intent-example",
+        "accountNumber": "5WT00001"
+      }
+    },
+    {
+      "t": "req",
+      "id": 3,
+      "method": "orders.cancel",
+      "params": {
+        "accountNumber": "5WT00001",
+        "orderId": "1000",
+        "clientRequestId": "6f1c2a4e-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "t": "req",
+      "id": 4,
+      "method": "intents.list",
+      "params": {
+        "unresolved": true
+      }
+    },
+    {
+      "t": "req",
+      "method": "candles.sub",
+      "params": {
+        "symbol": "AAPL",
+        "period": "1h",
+        "fromTime": 1766275200000,
+        "rth": false,
+        "extend": true
+      }
+    }
+  ],
+  "close": {
+    "badRequest": 4400,
+    "authFailed": 4401,
+    "revoked": 4403,
+    "timeout": 4408,
+    "tooLarge": 4413,
+    "rateLimited": 4429,
+    "tooSlow": 4009,
+    "shutdown": 4001,
+    "internal": 4500
+  }
+}

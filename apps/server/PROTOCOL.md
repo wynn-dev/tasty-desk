@@ -12,10 +12,12 @@ Clients (the desktop app, later iOS) talk to a Tasty Desk server over **one WebS
 ## 1. Handshake
 
 ```
-server → {"t":"hello","protocol":1,"minProtocol":1,"server":{"id":"<serverId>","name":"…","version":"0.2.0"},"nonce":"<32 random bytes, base64url>"}
+server → {"t":"hello","protocol":2,"minProtocol":2,"server":{"id":"<serverId>","name":"…","version":"0.2.0"},"nonce":"<32 random bytes, base64url>"}
 client → {"t":"auth", …}   or   {"t":"pair", …}
 server → {"t":"ready", …}  or   {"t":"error","code":"4401","message":"…"} and close
 ```
+
+A machine-readable example of every handshake message, built from the current types, is in `packages/protocol/tests/fixtures/interop-v2.json` (a test keeps it, and the examples here, in step with `PROTOCOL_VERSION`).
 
 The client must answer within 15 s. `protocol` in the client's message must be within `[minProtocol, protocol]` of the hello, else the server closes with 4400.
 
@@ -39,7 +41,7 @@ Signatures may be raw `r||s` (64 bytes, what WebCrypto produces) or DER (what th
 ### Pair (first connection)
 
 ```json
-{"t":"pair","protocol":1,"code":"7KQ2M-9XD4P","publicKey":"<b64url SPKI>","name":"Ada's MacBook",
+{"t":"pair","protocol":2,"code":"7KQ2M-9XD4P","publicKey":"<b64url SPKI>","name":"Ada's MacBook",
  "signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{"name":"Tasty Desk","version":"0.2.0","platform":"darwin"}}
 ```
 
@@ -50,13 +52,13 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 ### Auth (every later connection)
 
 ```json
-{"t":"auth","protocol":1,"deviceId":"dev_…","signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{…}}
+{"t":"auth","protocol":2,"deviceId":"dev_…","signature":"<b64url>","tlsFingerprint":"<hex, optional>","client":{…}}
 ```
 
 ### Ready
 
 ```json
-{"t":"ready","protocol":1,"paired":false,"heartbeatMs":15000,
+{"t":"ready","protocol":2,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
  "status":{ConnectionStatus}}
 ```
@@ -92,16 +94,16 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `account.select` | `{accountNumber}`: this device's default account. **View state only**: no order ever uses it | read |
 | `watchlists.remote` | – | read |
 | `quotes.sub` / `quotes.unsub` | `{symbols: string[]}` (streamer symbols) | read |
-| `candles.sub` | `{symbol, period, fromTime, rth}` | read |
+| `candles.sub` | `{symbol, period, fromTime, rth, extend?}`; `extend: true` = an existing subscription now needs history from an earlier `fromTime` (the server backfills and sends a new snapshot; the subscription count does not change) | read |
 | `candles.unsub` | `{symbol, period, rth}` | read |
 | `ts.sub` / `ts.unsub` | `{symbol}` | read |
 | `orders.preview` | `{accountNumber, operation?: place\|bracket\|replace, order? \| bracket? \| (orderId, changes)?, clientRequestId?, submit?}` → `OrderIntent` | preview |
 | `orders.submit` | `{intentId, accountNumber, request?}` → `OrderIntent` | trade (place, bracket) / modify (replace), checked per intent |
 | `orders.cancel` | `{accountNumber, orderId? \| complexOrderId?, clientRequestId}` → `OrderIntent` | modify |
 | `intents.get` | `{intentId}` | read |
-| `intents.list` | `{accountNumber?, limit?, since?}` | read |
+| `intents.list` | `{accountNumber?, limit?, since?, unresolved?}`; `unresolved: true` lists **every** unknown or in-flight intent regardless of age or how many newer ones exist (clients load it separately at startup) | read |
 | `intents.recheck` | `{intentId}`: look for evidence of an unknown outcome now | read |
-| `intents.acknowledge` | `{intentId}`: the user saw the unknown-outcome warning (kept, not erased) | read |
+| `intents.acknowledge` | `{intentId}`: this device saw the unknown-outcome warning. Recorded **per device** in `acknowledgements`; it never hides the warning for anyone else and never changes the outcome | read |
 | `server.setReadOnly` | `{readOnly}` | read to turn on; admin to turn off; never when locked |
 | `devices.list` / `devices.grant` / `devices.revoke` | `{deviceId, permissions?}` (`grant` sets the exact list) | admin |
 | `agent.status` | – | read |
@@ -135,13 +137,17 @@ interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: 
 
 Order safety is the server's job. The flow, for devices and agents alike (`apps/server/src/orders/`):
 
-1. **Preview** (`orders.preview`). The server validates the order (GTD needs a future date; brackets v1 are single-leg *opening* entries with exits on the right side; …), resolves aliases (`/ES` → the front month), normalizes decimals, and **freezes the exact tastytrade request** with `external-identifier: td-<intentId>`. It dry-runs that request (required for place, bracket and replace; a malformed dry-run answer is an error, never a pass) and stores the intent: account, environment, principal (device or agent), operation, target order, the dry-run, expiry (120 s by default, `orders.intentTtlSeconds`). The answer is the `OrderIntent` the client renders: `request`, `summary`, `effectivePrice`, `warnings`, `dryRun`, `expiresAt`. A replace is reviewed against a fresh fetch of the original (`POST …/orders/{id}/dry-run`); a partially filled order cannot be changed. `submit: true` reviews and sends in one action and is refused in production.
-2. **Submit** (`orders.submit {intentId, accountNumber}`). The server sends exactly the stored request. In order: unknown intent / other principal → `not_found`; account mismatch or a `request` that differs from the frozen one → `bad_request` (nothing sent); **an intent already decided returns its stored state** (before any rate limit or expiry check, so retries are free); rate limit; expiry; async re-checks (the original of a replace has not filled since review; a bracket's position has not changed); then, with no await in between, **reauthorization** (fresh device permissions or agent settings and approval, read-only, the account's tastytrade `authority-level`, the same tastytrade session generation and environment) and the **durable claim**: a conditional `reviewed → dispatching` update in one SQLite transaction (`synchronous=FULL`). Only the caller that wins the claim transmits; if the claim cannot be written, nothing is sent. Permission and read-only failures leave the review usable (until it expires); facts about the order refuse it for good (`outcome: refused`).
-3. **Result.** The broker's answer is classified per endpoint: `acknowledged` (2xx with the order id; a 2xx without one is *unknown*), `rejected` (4xx), or `unknown` (network error, timeout, 5xx, redirect, unreadable body). The result is persisted before it is published; if that write fails after tastytrade answered, the caller still gets the answer, an `alarm` goes out, the write is retried and reconciliation settles it.
-4. **Reconciliation.** `unknown` intents (and any left `dispatching` by a crash) are never resent. The reconciler looks for positive evidence: an order with our external identifier in the account stream, or in REST scans of live orders and history from the submission date (US/Eastern, one day of overlap), **every page**, each list used on its own (a failed list contributes nothing, the other still counts). A match in `Rejected` means rejected. Several orders with our identifier raise an alarm. A scan that could not see every page is never "not found"; even a complete scan without a match leaves the intent `unknown` (with `lastCheckAt`, `lastCheckComplete`) until the user acknowledges it. Polling is every 5 s for 10 minutes, then every minute; scans are coalesced per account and resume after a restart.
-5. **Lifecycle.** Accepted intents follow the broker: fills, late rejections, a replacement aborted by a fill of the original, cancels that race a fill. Cancels are asynchronous (`Cancel Requested` first); a complex cancel tracks each component.
+**Idempotency keys are bound to one request.** A `clientRequestId` (preview, cancel) is bound to a canonical fingerprint of environment, account, operation, target and payload. The same request again returns the same intent; reusing the key for anything else is refused with `bad_request` before any network call. `orders.cancel` only ever sends an intent that is exactly a cancel of the named account and target. Two cancels of one order (even with different keys) send one DELETE: a cancel already on its way is joined (same device) or reported.
 
-Outcomes (`OrderIntent.outcome`): `reviewed`, `pending` (being sent), `accepted` (see `broker.status`), `rejected`, `refused` (nothing sent), `expired`, `denied` (dry-run failed or approval rejected), `unknown`. The three underlying dimensions are `review` (reviewed, approved, expired, denied), `dispatch` (dispatching, acknowledged, rejected, refused, unknown) and `broker` (statuses, ids, fills, reject reasons, original/replacement ids).
+1. **Preview** (`orders.preview`). The server validates the order (GTD needs a future date; brackets v1 are single-leg *opening* entries with exits on the right side; …), resolves aliases (`/ES` → the front month), normalizes decimals, and **freezes the exact tastytrade request** with `external-identifier: td-<intentId>`. It dry-runs that request (required for place, bracket and replace; a malformed dry-run answer is an error, never a pass) and stores the intent: account, environment, principal (device or agent), operation, target order, the dry-run, expiry (120 s by default, `orders.intentTtlSeconds`). The answer is the `OrderIntent` the client renders: `request`, `summary`, `effectivePrice`, `warnings`, `dryRun`, `expiresAt`. A replace is reviewed against a fresh fetch of the original (`POST …/orders/{id}/dry-run`); a partially filled order cannot be changed. `submit: true` reviews and sends in one action and is refused in production.
+2. **Submit** (`orders.submit {intentId, accountNumber}`). The server sends exactly the stored request. In order: unknown intent / other principal → `not_found`; account mismatch or a `request` that differs from the frozen one → `bad_request` (nothing sent); **an intent already decided returns its stored state** (before any rate limit or expiry check, so retries are free); rate limit; expiry. Then **everything that awaits, first**: a fresh OAuth token for the mutation and the broker lookups (the current original of a replace). Then the **final dispatch boundary**, synchronous up to the send: reauthorization (fresh device permissions or agent settings, scope and approval, read-only, the account's tastytrade `authority-level`, the same tastytrade session generation and environment, expiry), the account must be **synchronized** (loaded, last resync ok, account stream acknowledged, no ambiguous position), the order's facts (a replace's original is still Received/Routed/In Flight/Live, unfilled and materially unchanged; a bracket's position is unchanged and there are no working orders or in-flight intents in the symbol), and for agents the instrument types, a fresh quote and the premium cap. Then the **durable claim**: a conditional `reviewed → dispatching` update in one SQLite transaction (`synchronous=FULL`), and the send starts in the same turn (the token is not refreshed after the claim: without a ready token the intent is `refused`, nothing sent). Only the caller that wins the claim transmits; if the claim cannot be written, nothing is sent. Permission, read-only and synchronization failures leave the review usable (until it expires); facts about the order refuse it for good (`outcome: refused`).
+3. **Result.** The broker's answer is validated per endpoint and correlated with what was sent: `acknowledged` needs the order (or complex order) id, the account we sent to and our external identifier (a replace must answer with a *new* order; a cancel must answer with the target order); anything that does not correlate is *unknown*. Dry-runs need a numeric buying-power effect and the order (or bracket trigger) on the expected account. `rejected` = 4xx; `unknown` = network error, timeout, 5xx, redirect, unreadable or uncorrelated body. Evidence the account stream already delivered (e.g. a `Rejected` that beat the HTTP answer) is folded in before the result is persisted and published. If that write fails after tastytrade answered, the caller still gets the answer, an `alarm` goes out, the write is retried and reconciliation settles it; no bookkeeping failure after the answer ever becomes an error for the caller.
+4. **Reconciliation.** `unknown` intents (and any left `dispatching` by a crash) are never resent. The reconciler looks for positive evidence: an order with our external identifier in the account stream, or in REST scans of live orders and history from the submission date (US/Eastern, one day of overlap), **every page**, each list used on its own (a failed list contributes nothing, the other still counts). A match in `Rejected` means rejected. Several orders with our identifier raise an alarm. A scan that could not see every page is never "not found" (pages must be the ones asked for, totals must not change while paging, no order may appear twice); even a complete scan without a match leaves the intent `unknown` (with `lastCheckAt`, `lastCheckComplete`). Acknowledging it hides the warning on that device only. Polling is every 5 s for 10 minutes, then every minute; scans are coalesced per account and resume after a restart. Unresolved intents are recovered at startup with **no age cutoff**; the in-memory watch list is a bounded window onto the database that always admits unknowns first.
+
+   Versions of one order merge by one monotonic policy (account store and intents alike): terminal never regresses to working; otherwise newer `updated-at` wins; equal or missing timestamps go to the further-along status; two different terminal statuses with equal or missing timestamps are a conflict (keep, refetch).
+5. **Lifecycle.** Accepted intents follow the broker: fills, late rejections, a replacement aborted by a fill of the original, cancels that race a fill. A bracket stays watched until its whole group (trigger and every exit) is known. Cancels are asynchronous (`Cancel Requested` first). **A cancel attempt is kept apart from its result**: an unknown cancel becomes acknowledged only on `Cancel Requested`/`Cancelled` of its target (for a complex order: of every component). `broker.cancelResult` says what happened to the orders: `requested`, `cancelled`, `filled` (filled before the cancel took effect), `partial`, `mixed` (a group whose components ended differently), `other`.
+
+Outcomes (`OrderIntent.outcome`): `reviewed`, `pending` (being sent), `accepted` (see `broker.status`, and `broker.cancelResult` for cancels), `rejected`, `refused` (nothing sent), `expired`, `denied` (dry-run failed or approval rejected), `unknown`, `settled` (a cancel whose request had an unknown outcome but whose targets are all done: the exposure is known from `cancelResult`, the attempt is not and no longer matters). Summaries show prices exactly as frozen (2 to 8 decimals), since agents' approvals and the desktop's Touch ID prompt are built from them. The three underlying dimensions are `review` (reviewed, approved, expired, denied), `dispatch` (dispatching, acknowledged, rejected, refused, unknown) and `broker` (statuses, ids, fills, reject reasons, original/replacement ids).
 
 The REST transport never retries a mutation: no retry after a 401 (the access token is refreshed *before* a mutation instead), redirects are not followed (`redirect: 'manual'`; a 3xx is unknown), body read errors are handled like network errors.
 
@@ -154,10 +160,10 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | Name | Data | Sent to |
 | --- | --- | --- |
 | `status` | `ConnectionStatus` | everyone |
-| `account` | `AccountSnapshot` of **one** account (`accountNumber`, `seq` bumps per change, `generation` per REST resync) | everyone; clients show the account they selected |
+| `account` | `AccountSnapshot` of **one** account (`accountNumber`; `epoch` identifies the server's tastytrade session; `seq` bumps per change and `generation` per REST resync, both comparable only within one `epoch`; `loaded`) | everyone; clients show the account they selected. A client's cached copy never outranks the first snapshot from the server |
 | `intent` | `OrderIntent` whenever it changes | everyone |
 | `alarm` | `ServerAlarm` (`level`, `message`, `intentId?`) | everyone |
-| `candles` | `{key, snapshot, candles}` | subscribers (`key` = `SYM{=5m}` or `SYM{=5m,tho=true}`) |
+| `candles` | `{key, snapshot, candles, partial?}`; `partial`: the history may be incomplete (truncated, or cut off by a quiet period rather than an explicit end) | subscribers (`key` = `SYM{=5m}` or `SYM{=5m,tho=true}`) |
 | `timesales` | `{symbol, items}` | subscribers |
 | `approval` | `AgentApproval` | devices holding the needed permission |
 | `approvalDone` | `{id}` | devices that were asked |
@@ -184,7 +190,7 @@ offset  size  field
 
 Mask bits (`QF_*` in `packages/core/src/quoteCodec.ts`): 0 bid, 1 ask, 2 bidSize, 3 askSize, 4 last, 5 lastSize, 6 change, 7 volume, 8 open, 9 high, 10 low, 11 prevClose, 12 dayClose, 13 openInterest, 14 iv, 15 delta, 16 gamma, 17 theta, 18 vega, 19 rho, 20 theo, 21 ts (no value: take the batch timestamp). The first batch on a connection has `reset`. Ids are reused after an unsubscribe, always re-announced in `defs` before use.
 
-**A NaN value clears the field** (v2). The server sends it when DXLink reports a side as gone (non-finite) and, for bid, ask and their sizes, for every symbol when its DXLink connection drops: a client never keeps showing a price from a dead feed. The server values market orders only from a fresh executable side (ask to buy, bid to sell) of the current DXLink connection, using DXLink's `bidTime`/`askTime` (default max age 5 s, `orders.quoteMaxAgeMs`), never the last trade.
+**A NaN value clears the field** (v2). The server sends it when DXLink reports a side as gone (non-finite) and, for bid, ask and their sizes, for every symbol when its DXLink connection drops: a client never keeps showing a price from a dead feed. The server values market orders only from a guarded executable side (ask to buy, bid to sell) of the current DXLink connection: real-time entitlement (not delayed), a valid exchange `bidTime`/`askTime` (no fallback to arrival time; default max age 5 s, `orders.quoteMaxAgeMs`), and a book that is not crossed; never the last trade. Display quotes are separate.
 
 ## 5. Heartbeat, reconnect, backpressure
 

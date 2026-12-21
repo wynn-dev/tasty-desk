@@ -1,0 +1,39 @@
+// Helpers for driving the app in `one test --target ios`.
+import { open } from 'one/test'
+
+type App = Awaited<ReturnType<typeof open>>
+
+/** Poll `fn` while the app runs (advances the clock between checks). */
+export async function until(app: App, fn: () => Promise<boolean>, what: string, ms = 15_000): Promise<void> {
+  const t0 = Date.now()
+  for (;;) {
+    if (await fn().catch(() => false)) return
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`)
+    await app.clock.advance(250)
+  }
+}
+
+export const exists = (app: App, id: string) => async () => (await app.getByTestId(id).count()) > 0
+export const shows = (app: App, text: string) => async () => (await app.getByText(text).count()) > 0
+
+/** Apply a fixture (see routes/fixture.tsx) and wait until it is done. */
+export async function fixture(params: Record<string, string>): Promise<App> {
+  const q = new URLSearchParams(params).toString()
+  const app = await open(`/fixture?${q}`)
+  await until(
+    app,
+    async () => {
+      const t = await app.getByTestId('fixture-status').text().catch(() => '')
+      if (t.includes('error')) throw new Error(t)
+      return t.includes('done') || (await app.getByTestId('fixture-status').count()) === 0
+    },
+    `fixture ${q}`,
+    30_000
+  )
+  await app.clock.advance(800)
+  return app
+}
+
+export async function layoutMode(app: App): Promise<string> {
+  return (await app.getByTestId('layout-mode').text()).trim()
+}

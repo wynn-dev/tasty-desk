@@ -13,8 +13,10 @@ import { useQuoteSubs } from '../lib/subs'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
 import { chooseLayout, clampSplit, type Layout, type LayoutInput, type Rect } from '../lib/layout'
+import { TEST_HOOKS } from '../lib/hooks'
 import { ui, type CompactTab, type SideTab } from '../lib/state'
 import { useStore } from '../lib/store'
+import { layoutOverride } from '../lib/testing'
 import { AccountLine, AccountScreen, Orders, Positions } from './Account'
 import { EnvTag } from './bits'
 import { Chain } from './Chain'
@@ -24,7 +26,9 @@ import { Ticket } from './Ticket'
 import { Watchlist } from './Watchlist'
 
 /** Needs a UI.ReservedRegions.Provider around the window (App does that). */
-export function Shell({ force }: { force?: LayoutInput }) {
+export function Shell({ force: forced }: { force?: LayoutInput }) {
+  const override = useStore(layoutOverride)
+  const force = forced ?? (TEST_HOOKS ? (override ?? undefined) : undefined)
   const win = useWindowSize()
   const sc = useSizeClass()
   const hinge = useHinge()
@@ -59,9 +63,15 @@ export function Shell({ force }: { force?: LayoutInput }) {
   else if (layout.mode === 'desk') body = <Desk columns={layout.columns} occlusion={layout.occlusion} width={force?.width ?? win.width} onSettings={openSettings} />
   else body = <Split first={layout.first} second={layout.second} axis={layout.axis} occlusion={layout.occlusion} onSettings={openSettings} />
 
+  const mode = fullscreen ? 'fullscreen' : layout.mode === 'split' ? `split-${layout.axis}` : layout.mode === 'desk' ? `desk-${layout.columns}` : 'compact'
   return (
-    <div className="col grow" data-testid={`layout-${fullscreen ? 'fullscreen' : layout.mode}`}>
+    <div className="col grow" data-testid={`layout-${mode}`}>
       {body}
+      {TEST_HOOKS ? (
+        <button type="button" data-testid="layout-mode" style={{ position: 'absolute', left: 0, bottom: 0, width: 2, height: 2, opacity: 0.02, fontSize: 1 }}>
+          {mode}
+        </button>
+      ) : null}
       <SettingsSheet open={settingsOpen} onClose={() => setSettings(false)} />
     </div>
   )

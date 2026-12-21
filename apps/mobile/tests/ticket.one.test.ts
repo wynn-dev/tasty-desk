@@ -1,0 +1,66 @@
+import { expect, test } from 'one/test'
+import { exists, fixture, shows, until } from './support/app'
+import { testServer } from './support/server'
+
+// Review first, then a send that spells out the order and is signed with the trade key.
+test(
+  'ticket: dry run, exact send text, confirmed with the trade key',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
+    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
+    await app.getByTestId('ticket-buy-symbol').tap()
+    await until(app, exists(app, 'ticket-limit'), 'limit field')
+    await app.getByTestId('ticket-limit').fill('1')
+    await app.getByTestId('ticket-review').tap()
+    await until(app, exists(app, 'ticket-send'), 'reviewed order')
+    expect((await app.getByTestId('ticket-send').text()).includes('BUY 1 SPY · LMT 1 · DAY · SIM')).toBe(true)
+
+    // an edit drops the review
+    await app.getByTestId('ticket-limit').fill('1.01')
+    await until(app, exists(app, 'ticket-review'), 'review again')
+    expect(await app.getByTestId('ticket-send').count()).toBe(0)
+    await app.getByTestId('ticket-review').tap()
+    await until(app, exists(app, 'ticket-send'), 'reviewed again')
+    await app.getByTestId('ticket-send').tap()
+    await until(app, shows(app, 'Sent'), 'sent')
+
+    const row = s.audit(5).find((a) => a.action === 'orders.submit' && a.outcome === 'ok')
+    expect(!!row && row.detail.includes('confirmed with trade key')).toBe(true)
+    // the dry run that preceded it went through the server too, and nothing was sent twice
+    expect(s.audit(20).filter((a) => a.action === 'orders.submit').length).toBe(1)
+  },
+  { targets: ['ios'] }
+)
+
+test(
+  'ticket: read-only disables sending and says why; review still works',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
+    await until(app, exists(app, 'open-settings'), 'app')
+    await app.getByTestId('open-settings').tap()
+    await until(app, shows(app, 'Turn on'), 'read-only control')
+    await app.getByText('Turn on').tap()
+    await until(app, async () => (await app.getByText('READ-ONLY').count()) > 0, 'read-only badge')
+    await app.getByText('DONE').tap()
+    await app.clock.advance(600)
+
+    await app.getByTestId('ticket-buy-symbol').tap()
+    await until(app, exists(app, 'trade-disabled-reason'), 'disabled reason')
+    expect((await app.getByTestId('trade-disabled-reason').text()).includes('Read-only')).toBe(true)
+    await app.getByTestId('ticket-limit').fill('1')
+    await app.getByTestId('ticket-review').tap()
+    await until(app, exists(app, 'ticket-send'), 'review passes in read-only')
+    expect((await app.getByTestId('ticket-send').text()).includes('Trading disabled')).toBe(true)
+    await app.getByTestId('ticket-send').tap()
+    await app.clock.advance(800)
+    expect(s.audit(5).filter((a) => a.action === 'orders.submit').length).toBe(0)
+
+    // turn it off again (this device holds admin)
+    await app.getByTestId('open-settings').tap()
+    await until(app, shows(app, 'Turn off'), 'turn off control')
+    await app.getByText('Turn off').tap()
+  },
+  { targets: ['ios'] }
+)

@@ -9,6 +9,7 @@ declare module 'one' {
       StaticRoutes:
         | `/`
         | `/bench`
+        | `/fixture`
       DynamicRoutes: never
       DynamicRouteTemplate: never
       IsTyped: true

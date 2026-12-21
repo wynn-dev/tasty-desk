@@ -16,7 +16,7 @@ import type {
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { onStage, positionQty, putIntent, setLinked, useAccount, useIntents, useLinked, useSettings, useStatus } from '../store/app'
+import { onStage, positionQty, putIntent, setLinked, useAccount, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { getQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
@@ -297,7 +297,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (lastKey.current === key) return
     lastKey.current = key
     reviewSeq.current++
-    setPhase((p) => (p.kind === 'reviewing' || p.kind === 'reviewed' ? { kind: 'editing' } : p))
+    setPhase((p) => {
+      if (p.kind === 'reviewing' || p.kind === 'reviewed') return { kind: 'editing' }
+      // A review that failed before anything was sent is about the old draft: clear it.
+      if (p.kind === 'outcome' && (!p.intentId || intentsBox.get().get(p.intentId)?.dispatch === undefined)) return { kind: 'editing' }
+      return p
+    })
   }, [key])
 
   const readOnly = !!settings?.readOnly
@@ -307,6 +312,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const current = phase.kind === 'outcome' ? intents.get(phase.intentId) : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
   const reviewed = phase.kind === 'reviewed' && phase.key === key && phase.intent.accountNumber === acct ? phase.intent : undefined
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
+  // Limit orders need a price: the field or, once a quote arrives, the mid.
+  const missingPrice = priced && !(limitPrice !== undefined && Number.isFinite(limitPrice) && limitPrice >= 0)
+  const waitHint = missingPrice ? (price === '' ? 'Waiting for a quote… or enter a limit price' : 'Enter a valid limit price') : undefined
 
   const doReview = async () => {
     if (!legs.length || !acct || busy) return
@@ -627,9 +635,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           <div className="ticket-actions">
             {readOnly ? (
               <>
-                <button className="primary" disabled={busy || qty <= 0} onClick={() => void doReview()}>
+                <button className="primary" disabled={busy || qty <= 0 || missingPrice} onClick={() => void doReview()}>
                   {busy ? 'Checking…' : 'Review'}
-                  <small>{describe()}</small>
+                  <small>{waitHint ?? describe()}</small>
                 </button>
                 <div className="note warn">Read-only: orders can be reviewed, not sent.</div>
               </>
@@ -646,9 +654,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 </button>
               </>
             ) : (
-              <button className="primary" disabled={busy || qty <= 0 || !acct} onClick={() => void doReview()}>
+              <button className="primary" disabled={busy || qty <= 0 || !acct || missingPrice} onClick={() => void doReview()}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
-                <small>{describe()}</small>
+                <small>{waitHint ?? describe()}</small>
               </button>
             )}
           </div>

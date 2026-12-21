@@ -1,39 +1,71 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  CandlestickSeries,
-  ColorType,
-  createChart,
-  HistogramSeries,
-  type IChartApi,
-  type IPriceLine,
-  type ISeriesApi,
-  type UTCTimestamp
-} from 'lightweight-charts'
+  CME_SESSION,
+  darkTheme,
+  newId,
+  SERIES_TYPES,
+  US_EQUITY_SESSION,
+  type ChartEngine,
+  type DrawingType,
+  type IndicatorConfig,
+  type MagnetMode,
+  type OrderLine,
+  type SeriesType
+} from '@tasty-desk/charts'
+import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
 import { candleKey } from '@shared/ipc'
-import type { Candle } from '@shared/types'
+import type { Order } from '@shared/types'
 import { tasty } from '../api'
-import { Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtInt, fmtPct, fmtPrice, fmtSigned, signClass } from '../format'
-import { setLinked, useAccount, useLinked, useStatus } from '../store/app'
+import { Confirm } from '../components/Confirm'
+import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
+import { fmtPct, fmtPrice, fmtQty, signClass } from '../format'
+import { replaceRequest } from '../orders'
+import { setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { useQuote } from '../store/quotes'
+import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
+import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
+import {
+  DEFAULT_SYMBOL_STATE,
+  FAVORITE_INTERVALS,
+  INTERVAL_LABEL,
+  INTERVALS,
+  isSymbolState,
+  lookbackFrom,
+  MonthBuilder,
+  normalizeInterval,
+  orderLines,
+  pickSymbolState,
+  positionLines,
+  serverPeriod,
+  toEngineState,
+  type ChartInterval,
+  type SymbolChartState
+} from './chart/data'
 import type { BaseParams, PanelProps } from './types'
 
 export interface ChartParams extends BaseParams {
   period?: string
+  /** regular trading hours only (extended hours off) */
   rth?: boolean
   symbol?: string
   streamer?: string
+  tick?: number
+  magnet?: MagnetMode
+  compare?: { symbol: string; streamer: string } | null
 }
 
-const PERIODS = ['1m', '5m', '15m', '30m', '1h', '1d', '1w'] as const
-const LOOKBACK_DAYS: Record<string, number> = { '1m': 3, '5m': 12, '15m': 30, '30m': 45, '1h': 120, '1d': 730, '1w': 3650 }
-
-// lightweight-charts renders in UTC; shift timestamps so the axis reads local time.
-const tzShift = (t: number) => (t - new Date(t * 1000).getTimezoneOffset() * 60) as UTCTimestamp
-
-function cssVar(name: string) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+const SERIES_LABEL: Record<SeriesType, string> = {
+  candles: 'Candles',
+  hollow: 'Hollow candles',
+  'heikin-ashi': 'Heikin Ashi',
+  bars: 'OHLC bars',
+  line: 'Line',
+  area: 'Area',
+  baseline: 'Baseline'
 }
+
+const MORE_INTERVALS = INTERVALS.filter((i) => !FAVORITE_INTERVALS.includes(i))
+const sessionFor = (streamer: string | undefined) => (streamer?.startsWith('/') ? CME_SESSION : US_EQUITY_SESSION)
 
 const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: string | undefined }) {
   const q = useQuote(streamer)
@@ -47,148 +79,482 @@ const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: st
   )
 })
 
+type Pending = { kind: 'replace'; order: Order; price: number; from?: number } | { kind: 'cancel'; order: Order }
+
+const orderTitle = (o: Order) => {
+  const l = o.legs[0]
+  return l ? `${/^Buy/.test(l.action) ? 'BUY' : 'SELL'} ${fmtQty(l.remainingQuantity ?? l.quantity)} ${l.symbol} ${o.orderType.toUpperCase()}` : o.id
+}
+
 export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const linked = useLinked(params.link)
   const status = useStatus()
-  const { positions } = useAccount()
+  const settings = useSettings()
+  const lock = useLock()
+  const { positions, orders } = useAccount()
   const symbol = linked?.symbol ?? params.symbol
   const streamer = linked?.streamerSymbol ?? params.streamer
-  const period = params.period ?? '5m'
+  const tick = linked?.tickSize ?? params.tick
+  const interval = normalizeInterval(params.period)
   const rth = !!params.rth
-  const host = useRef<HTMLDivElement>(null)
-  const chart = useRef<IChartApi | null>(null)
-  const candles = useRef<ISeriesApi<'Candlestick'> | null>(null)
-  const volume = useRef<ISeriesApi<'Histogram'> | null>(null)
-  const avgLine = useRef<IPriceLine | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [legend, setLegend] = useState<{ o: number; h: number; l: number; c: number; v?: number } | null>(null)
+  const compare = params.compare ?? null
+  const magnet = params.magnet ?? 'off'
 
-  useEffect(() => setTitle(symbol ? `${symbol} · ${period}` : 'Chart'), [symbol, period, setTitle])
+  const hostRef = useRef<HTMLDivElement>(null)
+  const domRef = useRef<DomChart | null>(null)
+  const [engine, setEngine] = useState<ChartEngine | null>(null)
+  const [tool, setTool] = useState<DrawingType | null>(null)
+  const [selected, setSelected] = useState<string | null>(null)
+  const [ui, setUi] = useState({ indicators: [] as IndicatorConfig[], seriesType: 'candles' as SeriesType, mode: 'normal', auto: true, drawings: 0 })
+  const [loading, setLoading] = useState(true)
+  const [staleBars, setStaleBars] = useState(false)
+  const [indMenu, setIndMenu] = useState(false)
+  const [comparing, setComparing] = useState(false)
+  const [pending, setPending] = useState<Pending | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const [editText, setEditText] = useState<{ id: string; text: string } | null>(null)
 
-  // create chart once
-  useEffect(() => {
-    if (!host.current) return
-    const up = cssVar('--up') || '#26a269'
-    const down = cssVar('--down') || '#e5484d'
-    const c = createChart(host.current, {
-      autoSize: true,
-      // Attribution for TradingView Lightweight Charts is in the About panel and README.
-      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: cssVar('--muted') || '#8a8a8a', fontSize: 11, attributionLogo: false },
-      grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
-      rightPriceScale: { borderVisible: false },
-      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4 },
-      crosshair: {
-        mode: 0,
-        vertLine: { color: 'rgba(255,255,255,0.25)', labelBackgroundColor: '#2a2a2a' },
-        horzLine: { color: 'rgba(255,255,255,0.25)', labelBackgroundColor: '#2a2a2a' }
-      }
-    })
-    c.subscribeCrosshairMove((p) => {
-      const bar = p.seriesData.get(candles.current!) as { open: number; high: number; low: number; close: number } | undefined
-      const vol = p.seriesData.get(volume.current!) as { value: number } | undefined
-      setLegend(bar && 'open' in bar ? { o: bar.open, h: bar.high, l: bar.low, c: bar.close, v: vol?.value } : null)
-    })
-    candles.current = c.addSeries(CandlestickSeries, {
-      upColor: up,
-      downColor: down,
-      wickUpColor: up,
-      wickDownColor: down,
-      borderVisible: false
-    })
-    volume.current = c.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false })
-    c.priceScale('vol').applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
-    chart.current = c
-    return () => {
-      c.remove()
-      chart.current = candles.current = volume.current = null
-      avgLine.current = null
-    }
+  const stateKey = useRef<string | null>(null)
+  const applying = useRef(false)
+  const lastSaved = useRef('')
+  const saveTimer = useRef<number | null>(null)
+  const crosshair = useRef<{ time: number; price: number; pane: number } | null>(null)
+  const ordersRef = useRef(orders)
+  ordersRef.current = orders
+  const linesRef = useRef<OrderLine[]>([])
+
+  useEffect(() => setTitle(symbol ? `${symbol} · ${INTERVAL_LABEL[interval]}` : 'Chart'), [symbol, interval, setTitle])
+
+  // ---------------------------------------------------------------- persistence (chart/<symbol>, shared via the server)
+
+  const refreshUi = useCallback(() => {
+    const e = domRef.current?.engine
+    if (!e) return
+    const next = { indicators: e.getIndicators(), seriesType: e.seriesType, mode: e.mainScale.mode, auto: e.mainScale.autoScale, drawings: e.getDrawings().length }
+    setUi((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
   }, [])
 
-  // subscribe candles
+  const saveNow = useCallback(() => {
+    if (saveTimer.current !== null) clearTimeout(saveTimer.current)
+    saveTimer.current = null
+    const e = domRef.current?.engine
+    const key = stateKey.current
+    if (!e || !key) return
+    const s = pickSymbolState(e.getState())
+    const json = JSON.stringify(s)
+    if (json === lastSaved.current) return
+    lastSaved.current = json
+    setUserState(key, s)
+  }, [])
+
+  const apply = useCallback(
+    (s: SymbolChartState) => {
+      const e = domRef.current?.engine
+      if (!e) return
+      applying.current = true
+      try {
+        e.setState(toEngineState(s))
+      } finally {
+        applying.current = false
+      }
+      lastSaved.current = JSON.stringify(pickSymbolState(e.getState()))
+      refreshUi()
+    },
+    [refreshUi]
+  )
+
+  // Engine callbacks read the latest closures through this ref.
+  const handlers = useRef({
+    stateChange: () => {},
+    orderDrag: (_id: string, _price: number) => {},
+    orderCancel: (_id: string) => {},
+    editText: (_id: string) => {}
+  })
+  handlers.current = {
+    stateChange: () => {
+      refreshUi()
+      if (applying.current || !stateKey.current) return
+      if (saveTimer.current !== null) clearTimeout(saveTimer.current)
+      saveTimer.current = window.setTimeout(saveNow, 250)
+    },
+    orderDrag: (id, price) => {
+      const o = ordersRef.current.find((x) => x.id === id)
+      if (!o) return domRef.current?.engine.setOrders(linesRef.current)
+      setPending({ kind: 'replace', order: o, price, from: o.orderType === 'Stop' ? o.stopTrigger : o.price })
+    },
+    orderCancel: (id) => {
+      const o = ordersRef.current.find((x) => x.id === id)
+      if (o) setPending({ kind: 'cancel', order: o })
+    },
+    editText: (id) => {
+      const d = domRef.current?.engine.getDrawings().find((x) => x.id === id)
+      if (d?.type === 'text') setEditText({ id, text: d.text ?? '' })
+    }
+  }
+
+  // ---------------------------------------------------------------- engine lifetime
+
   useEffect(() => {
-    if (!streamer || !candles.current) return
+    const host = hostRef.current
+    if (!host) return
+    const panelBg = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim() || '#111111'
+    const dom = createDomChart(host, {
+      theme: { ...darkTheme, background: panelBg },
+      interval,
+      symbol: symbol ?? '',
+      session: sessionFor(streamer),
+      tickSize: tick ?? 0.01,
+      magnet,
+      onStateChange: () => handlers.current.stateChange(),
+      onOrderDrag: (id, price) => handlers.current.orderDrag(id, price),
+      onOrderCancel: (id) => handlers.current.orderCancel(id),
+      onSelectionChange: (id) => setSelected(id),
+      onToolDone: (type) => {
+        setTool(null)
+        if (type === 'text') {
+          const id = dom.engine.selectedDrawing
+          if (id) handlers.current.editText(id)
+        }
+      },
+      onCrosshairMove: (info) => (crosshair.current = info ? { time: info.time, price: info.price, pane: info.pane } : null),
+      onDrawingDoubleClick: (id) => handlers.current.editText(id)
+    })
+    domRef.current = dom
+    if (testHooks()) Object.assign(host, { __chart: dom, __engine: dom.engine })
+
+    // TradingView-style shortcuts. Escape and Delete are the engine's own.
+    const onKey = (e: KeyboardEvent) => {
+      const eng = dom.engine
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
+        const n = eng.series.length
+        const at = crosshair.current && crosshair.current.pane === 0 ? crosshair.current : n ? { time: eng.series.time[n - 1]!, price: eng.series.close[n - 1]! } : null
+        const snap = (p: number) => Math.round(p / eng.tickSize) * eng.tickSize
+        const place = (type: DrawingType) => at && eng.addDrawing({ id: newId('d'), type, points: [{ time: at.time, price: snap(at.price) }] })
+        const arm = (type: DrawingType) => {
+          eng.setDrawingTool(type)
+          setTool(type)
+        }
+        const actions: Record<string, () => void> = {
+          KeyH: () => place('hline'),
+          KeyJ: () => place('hray'),
+          KeyV: () => place('vline'),
+          KeyT: () => arm('trend'),
+          KeyF: () => arm('fib-retracement'),
+          KeyR: () => arm('rect')
+        }
+        const act = actions[e.code]
+        if (act) {
+          e.preventDefault()
+          act()
+        }
+        return
+      }
+      // keep the rail in step with Escape inside the engine
+      queueMicrotask(() => setTool(eng.drawingTool))
+    }
+    dom.element.addEventListener('keydown', onKey)
+    setEngine(dom.engine)
+    return () => {
+      saveNow()
+      dom.element.removeEventListener('keydown', onKey)
+      dom.destroy()
+      domRef.current = null
+    }
+    // The engine lives as long as the panel; later changes go through the effects below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // symbol, session, tick size
+  useEffect(() => {
+    if (!engine) return
+    engine.setSymbol(symbol ?? '')
+    engine.setSession(sessionFor(streamer))
+    engine.setTickSize(tick ?? 0.01)
+  }, [engine, symbol, streamer, tick])
+
+  // indicators, drawings and series type follow the symbol (and the owner's other devices)
+  useEffect(() => {
+    if (!engine || !symbol) return
+    saveNow()
+    const key = userStateKey('chart', symbol)
+    stateKey.current = key
+    const v = getUserState(key)
+    apply(isSymbolState(v) ? v : DEFAULT_SYMBOL_STATE)
+    const off = onUserState(key, (next) => {
+      if (isSymbolState(next)) {
+        if (JSON.stringify(next) !== lastSaved.current) apply(next)
+      } else if (next === undefined) apply(DEFAULT_SYMBOL_STATE)
+    })
+    return () => {
+      off()
+      saveNow()
+      stateKey.current = null
+    }
+  }, [engine, symbol, apply, saveNow])
+
+  // bars
+  useEffect(() => {
+    if (!engine || !streamer) return
+    engine.setInterval(interval)
+    const period = serverPeriod(interval)
     const key = candleKey(streamer, period, rth)
-    const up = cssVar('--up-dim') || 'rgba(38,162,105,0.35)'
-    const down = cssVar('--down-dim') || 'rgba(229,72,77,0.35)'
-    const vol = (b: Candle) => ({ time: tzShift(b.time), value: b.volume, color: b.close >= b.open ? up : down })
-    const bar = (b: Candle) => ({ time: tzShift(b.time), open: b.open, high: b.high, low: b.low, close: b.close })
-    candles.current.setData([])
-    volume.current?.setData([])
+    const months = interval === '1M' ? new MonthBuilder() : null
     setLoading(true)
     let last = 0
     const off = tasty.on('candles', (u) => {
-      if (u.key !== key || !candles.current || !volume.current) return
+      if (u.key !== key) return
       if (u.snapshot) {
-        candles.current.setData(u.candles.map(bar))
-        volume.current.setData(u.candles.map(vol))
-        last = u.candles.at(-1)?.time ?? 0
-        chart.current?.timeScale().scrollToRealTime()
+        const bars = months ? months.set(u.candles) : u.candles
+        engine.setBars(bars)
+        last = bars.at(-1)?.time ?? 0
         setLoading(false)
+        setStaleBars(!!u.stale)
         return
       }
-      for (const b of u.candles) {
+      for (const b of months ? months.update(u.candles) : u.candles) {
         if (b.time < last) continue
-        candles.current.update(bar(b))
-        volume.current.update(vol(b))
+        engine.updateBar(b)
         last = b.time
       }
     })
-    const from = Date.now() - (LOOKBACK_DAYS[period] ?? 10) * 86400_000
-    tasty.subscribeCandles(streamer, period, from, rth)
+    tasty.subscribeCandles(streamer, period, lookbackFrom(interval), rth)
     return () => {
       off()
       tasty.unsubscribeCandles(streamer, period, rth)
     }
-  }, [streamer, period, rth, status?.sessionId])
+  }, [engine, streamer, interval, rth, status?.sessionId])
 
-  // position average-price line
-  const pos = positions.find((p) => p.streamerSymbol === streamer)
+  // compare symbol (one, in percent)
   useEffect(() => {
-    const s = candles.current
-    if (!s) return
-    if (avgLine.current) s.removePriceLine(avgLine.current)
-    avgLine.current = null
-    if (pos)
-      avgLine.current = s.createPriceLine({
-        price: pos.averageOpenPrice,
-        color: pos.quantity > 0 ? cssVar('--up') || '#26b67c' : cssVar('--down') || '#f0444f',
-        lineStyle: 2,
-        lineWidth: 1,
-        axisLabelVisible: true,
-        title: `${pos.quantity > 0 ? 'L' : 'S'} ${Math.abs(pos.quantity)}`
-      })
-  }, [pos?.averageOpenPrice, pos?.quantity, streamer])
+    if (!engine || !compare?.streamer) return
+    const period = serverPeriod(interval)
+    const key = candleKey(compare.streamer, period, rth)
+    const months = interval === '1M' ? new MonthBuilder() : null
+    const off = tasty.on('candles', (u) => {
+      if (u.key !== key) return
+      if (u.snapshot) engine.setCompare(months ? months.set(u.candles) : u.candles, { symbol: compare.symbol })
+      else for (const b of months ? months.update(u.candles) : u.candles) engine.updateCompareBar(b)
+    })
+    tasty.subscribeCandles(compare.streamer, period, lookbackFrom(interval), rth)
+    return () => {
+      off()
+      tasty.unsubscribeCandles(compare.streamer, period, rth)
+      engine.setCompare(null)
+    }
+  }, [engine, compare?.streamer, compare?.symbol, interval, rth, status?.sessionId])
+
+  // ---------------------------------------------------------------- trading overlays
+
+  const rights = { canModify: !!status?.server?.permissions.includes('modify'), readOnly: !!settings?.readOnly, locked: !!lock?.locked }
+  const posLines = useMemo(() => positionLines(positions, symbol, streamer), [positions, symbol, streamer])
+  const ordLines = useMemo(() => orderLines(orders, symbol, rights), [orders, symbol, rights.canModify, rights.readOnly, rights.locked]) // eslint-disable-line react-hooks/exhaustive-deps
+  const posKey = JSON.stringify(posLines)
+  const ordKey = JSON.stringify(ordLines)
+  linesRef.current = ordLines
+  useEffect(() => engine?.setPositions(posLines), [engine, posKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => engine?.setOrders(ordLines), [engine, ordKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  // TODO(alerts): the server has no price alerts yet. When it does, map them to
+  // engine.setAlerts() here and handle onAlertDrag like order drags.
+
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), notice.ok ? 3500 : 8000)
+    return () => clearTimeout(t)
+  }, [notice])
+
+  const settle = async () => {
+    const p = pending
+    if (!p || !engine) return
+    setBusy(true)
+    try {
+      if (p.kind === 'replace') {
+        const res = await tasty.replace(p.order.id, replaceRequest(p.order, p.price))
+        if (res.ok) setNotice({ ok: true, text: `Order changed to ${engine.formatPrice(p.price)}` })
+        else {
+          setNotice({ ok: false, text: res.error ?? 'The order was not changed' })
+          engine.setOrders(linesRef.current)
+        }
+      } else {
+        const res = await tasty.cancel(p.order.id)
+        setNotice(res.ok ? { ok: true, text: 'Cancel sent' } : { ok: false, text: res.error ?? 'The order was not cancelled' })
+      }
+    } catch (e) {
+      setNotice({ ok: false, text: cleanError(e) })
+      engine.setOrders(linesRef.current)
+    } finally {
+      setBusy(false)
+      setPending(null)
+    }
+  }
+
+  const keep = () => {
+    // Put a dragged line back where the order really is.
+    engine?.setOrders(linesRef.current)
+    setPending(null)
+  }
+
+  // ---------------------------------------------------------------- toolbar actions
+
+  const pickTool = (t: DrawingType | null) => {
+    engine?.setDrawingTool(t)
+    setTool(t)
+    domRef.current?.element.focus({ preventScroll: true })
+  }
+  const cycleMagnet = () => {
+    const next: MagnetMode = magnet === 'off' ? 'weak' : magnet === 'weak' ? 'strong' : 'off'
+    engine?.setMagnet(next)
+    update({ magnet: next })
+  }
+  const live = status?.env === 'production'
 
   return (
-    <div className="panel">
+    <div className="panel chart-panel">
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <SymbolInput
           initial={symbol ?? ''}
-          onResolve={(inst) => (params.link !== 'none' ? setLinked(params.link, inst) : update({ symbol: inst.symbol, streamer: inst.streamerSymbol }))}
+          onResolve={(inst) =>
+            params.link !== 'none' ? setLinked(params.link, inst) : update({ symbol: inst.symbol, streamer: inst.streamerSymbol, tick: inst.tickSize })
+          }
         />
-        <Seg value={period} onChange={(p) => update({ period: p })} options={PERIODS.map((p) => ({ v: p, label: p }))} />
-        <label className="check small" title="Regular trading hours only">
-          <input type="checkbox" checked={rth} onChange={(e) => update({ rth: e.target.checked })} /> RTH
-        </label>
+        <Seg value={FAVORITE_INTERVALS.includes(interval) ? interval : ('' as ChartInterval)} onChange={(p) => update({ period: p })} options={FAVORITE_INTERVALS.map((p) => ({ v: p, label: INTERVAL_LABEL[p] }))} />
+        <select
+          className={`iv-more${MORE_INTERVALS.includes(interval) ? ' on' : ''}`}
+          title="More intervals"
+          aria-label="More intervals"
+          value={MORE_INTERVALS.includes(interval) ? interval : ''}
+          onChange={(e) => e.target.value && update({ period: e.target.value })}
+        >
+          <option value="">⋯</option>
+          {MORE_INTERVALS.map((i) => (
+            <option key={i} value={i}>
+              {INTERVAL_LABEL[i]}
+            </option>
+          ))}
+        </select>
+        <button className={`toggle${rth ? '' : ' on'}`} title="Extended hours (pre- and post-market bars)" aria-pressed={!rth} onClick={() => update({ rth: !rth })}>
+          ETH
+        </button>
+        <span className="tb-sep" />
+        <select className="series-type" title="Series type" aria-label="Series type" value={ui.seriesType} onChange={(e) => engine?.setSeriesType(e.target.value as SeriesType)}>
+          {SERIES_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {SERIES_LABEL[t]}
+            </option>
+          ))}
+        </select>
+        <div className="ind-anchor">
+          <button className={`ind-btn${indMenu ? ' on' : ''}`} onClick={() => setIndMenu((o) => !o)} title="Indicators">
+            <Icon name="indicators" />
+            Indicators{ui.indicators.length ? <span className="count">{ui.indicators.length}</span> : null}
+          </button>
+          {indMenu && engine && <IndicatorMenu engine={engine} indicators={ui.indicators} onClose={() => setIndMenu(false)} />}
+        </div>
+        {compare ? (
+          <span className="compare-chip" title={`Compared in percent with ${compare.symbol}`}>
+            vs {compare.symbol}
+            <button className="icon" aria-label="Remove compare" onClick={() => update({ compare: null })}>
+              <Icon name="close" size={10} />
+            </button>
+          </span>
+        ) : comparing ? (
+          <div className="compare-input">
+            <SymbolInput
+              placeholder="Compare"
+              autoFocus
+              onResolve={(inst) => {
+                setComparing(false)
+                update({ compare: { symbol: inst.symbol, streamer: inst.streamerSymbol } })
+              }}
+            />
+            <button className="icon" aria-label="Cancel compare" onClick={() => setComparing(false)}>
+              <Icon name="close" size={10} />
+            </button>
+          </div>
+        ) : (
+          <button className="ghost" title="Compare with another symbol (percent scale)" onClick={() => setComparing(true)}>
+            <Icon name="compare" />
+          </button>
+        )}
+        <span className="tb-sep" />
+        <div className="seg scale-seg">
+          <button className={ui.mode === 'log' ? 'on' : ''} title="Logarithmic price scale" disabled={!!compare} onClick={() => engine?.setPriceScaleMode(ui.mode === 'log' ? 'normal' : 'log')}>
+            Log
+          </button>
+          <button className={ui.mode === 'percent' ? 'on' : ''} title="Percent price scale" disabled={!!compare} onClick={() => engine?.setPriceScaleMode(ui.mode === 'percent' ? 'normal' : 'percent')}>
+            %
+          </button>
+          <button className={ui.auto ? 'on' : ''} title="Auto-fit the price scale (double-click the axis also resets it)" onClick={() => engine?.setAutoScale(!ui.auto)}>
+            Auto
+          </button>
+        </div>
         <span className="spacer" />
         <ChartQuoteHead streamer={streamer} />
       </Toolbar>
-      <div className="chart-host" ref={host}>
-        {!streamer && <Empty>Enter a symbol</Empty>}
-        {streamer && loading && <div className="overlay-note">Loading history…</div>}
-        {legend && (
-          <div className={`chart-legend ${legend.c >= legend.o ? 'up' : 'down'}`}>
-            <span>O <b>{fmtPrice(legend.o)}</b></span>
-            <span>H <b>{fmtPrice(legend.h)}</b></span>
-            <span>L <b>{fmtPrice(legend.l)}</b></span>
-            <span>C <b>{fmtPrice(legend.c)}</b></span>
-            <span>{fmtSigned(legend.c - legend.o)}</span>
-            {legend.v !== undefined && <span className="muted">Vol <b>{fmtInt(legend.v)}</b></span>}
-          </div>
-        )}
+      <div className="chart-body">
+        <DrawingRail
+          tool={tool}
+          onTool={pickTool}
+          magnet={magnet}
+          onMagnet={cycleMagnet}
+          selected={!!selected}
+          onDelete={() => selected && engine?.removeDrawing(selected)}
+          onClear={() => {
+            if (engine && confirm(`Remove all ${ui.drawings} drawing(s) on ${symbol}?`)) engine.setDrawings([])
+            // setDrawings is silent in the engine; persist it.
+            handlers.current.stateChange()
+          }}
+          drawingCount={ui.drawings}
+        />
+        <div className={`chart-host${staleBars ? ' stale' : ''}${streamer ? '' : ' no-symbol'}`} data-drawings={ui.drawings}>
+          <div className="chart-canvas" ref={hostRef} />
+          {!streamer && <Empty>Enter a symbol</Empty>}
+          {streamer && loading && <div className="overlay-note">Loading history…</div>}
+          {notice && <div className={`chart-notice ${notice.ok ? 'ok' : 'bad'}`}>{notice.text}</div>}
+          {editText && (
+            <div className="chart-text-edit">
+              <input
+                autoFocus
+                value={editText.text}
+                placeholder="Note"
+                onChange={(e) => setEditText({ ...editText, text: e.target.value })}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    engine?.updateDrawing(editText.id, { text: editText.text || 'Note' })
+                    setEditText(null)
+                  } else if (e.key === 'Escape') setEditText(null)
+                  e.stopPropagation()
+                }}
+                onBlur={() => {
+                  engine?.updateDrawing(editText.id, { text: editText.text || 'Note' })
+                  setEditText(null)
+                }}
+              />
+            </div>
+          )}
+        </div>
       </div>
+      {pending && engine && (
+        <Confirm
+          title={pending.kind === 'replace' ? 'Change order price?' : 'Cancel order?'}
+          confirmLabel={pending.kind === 'replace' ? `Change to ${engine.formatPrice(pending.price)}` : 'Cancel order'}
+          danger={pending.kind === 'cancel'}
+          busy={busy}
+          onConfirm={() => void settle()}
+          onCancel={keep}
+        >
+          <p className="confirm-order">{orderTitle(pending.order)}</p>
+          {pending.kind === 'replace' ? (
+            <p className="confirm-price">
+              <span className="muted">{pending.from !== undefined ? engine.formatPrice(pending.from) : '—'}</span> → <b>{engine.formatPrice(pending.price)}</b>
+            </p>
+          ) : (
+            <p className="muted">at {pending.order.orderType === 'Stop' ? engine.formatPrice(pending.order.stopTrigger ?? 0) : engine.formatPrice(pending.order.price ?? 0)}</p>
+          )}
+          {live && <p className="warn-box">Live account: this goes to the exchange.</p>}
+        </Confirm>
+      )}
     </div>
   )
 }

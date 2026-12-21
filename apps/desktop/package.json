@@ -18,6 +18,7 @@
     "test:e2e:live": "electron-vite build && playwright test e2e/live.spec.ts"
   },
   "dependencies": {
+    "@tasty-desk/charts": "workspace:*",
     "@tasty-desk/core": "workspace:*",
     "@tasty-desk/protocol": "workspace:*",
     "ws": "8.23.1"
@@ -34,7 +35,6 @@
     "electron": "45.6.1",
     "electron-builder": "26.18.1",
     "electron-vite": "6.0.0",
-    "lightweight-charts": "5.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "vite": "8.4.1"

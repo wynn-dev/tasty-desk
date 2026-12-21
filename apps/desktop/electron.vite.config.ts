@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react'
 
 const shared = { '@shared': resolve(import.meta.dirname, 'src/shared') }
 // Workspace packages ship TypeScript sources: bundle them instead of loading them at runtime.
-const workspace = ['@tasty-desk/core', '@tasty-desk/protocol']
+const workspace = ['@tasty-desk/core', '@tasty-desk/protocol', '@tasty-desk/charts']
 
 export default defineConfig({
   main: {

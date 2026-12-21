@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
-import { getGridTheme, snapH } from '../components/canvasGrid'
+import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, getNumericAtlas, snapH } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtPrice, fmtTime } from '../format'
 import { setLinked, useLinked, useStatus } from '../store/app'
+import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
 const MAX = 300
@@ -43,6 +44,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     if (!streamer) return
     buf.current = []
     setHasRows(false)
+    const flushTs = () => scheduleRef.current()
     tasty.subscribeTimeSales(streamer)
     const off = tasty.on('timesales', (u) => {
       if (u.symbol !== streamer || !u.items.length) return
@@ -55,10 +57,11 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       for (let i = 0; i < cur.length && k < nextLen; i++) next[k++] = cur[i]
       buf.current = next
       if (!cur.length) setHasRows(true)
-      else scheduleRef.current()
+      else scheduleTrailingFlush(flushTs)
     })
     return () => {
       off()
+      cancelTrailingFlush(flushTs)
       tasty.unsubscribeTimeSales(streamer)
     }
   }, [streamer, status?.sessionId])
@@ -76,6 +79,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     let w = 0
     let h = 0
     let dpr = window.devicePixelRatio || 1
+    let atlas = getNumericAtlas(dpr, theme)
     let scrollTop = scrollEl.scrollTop
     let raf = 0
     let destroyed = false
@@ -129,14 +133,24 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         ctx.textAlign = 'left'
         ctx.fillText(fmtTimeCached(r.time), xTime, midY)
 
+        const priceTxt = fmtPrice(r.price)
+        const priceColorRow = dir > 0 ? COLOR_UP : dir < 0 ? COLOR_DOWN : COLOR_TEXT
+        if (!drawNumericRight(ctx, atlas, priceTxt, priceColorRow, xPrice, midY)) {
+          ctx.font = theme.font
+          ctx.fillStyle = dir > 0 ? theme.up : dir < 0 ? theme.down : theme.text
+          ctx.textAlign = 'right'
+          ctx.fillText(priceTxt, xPrice, midY)
+        }
+
+        const sizeTxt = String(r.size)
+        if (!drawNumericRight(ctx, atlas, sizeTxt, COLOR_TEXT, xSize, midY)) {
+          ctx.font = theme.font
+          ctx.fillStyle = theme.text
+          ctx.textAlign = 'right'
+          ctx.fillText(sizeTxt, xSize, midY)
+        }
+
         ctx.font = theme.font
-        ctx.fillStyle = dir > 0 ? theme.up : dir < 0 ? theme.down : theme.text
-        ctx.textAlign = 'right'
-        ctx.fillText(fmtPrice(r.price), xPrice, midY)
-
-        ctx.fillStyle = theme.text
-        ctx.fillText(String(r.size), xSize, midY)
-
         ctx.fillStyle = theme.muted
         ctx.textAlign = 'left'
         ctx.fillText(r.exchange ?? '', xEx, midY)
@@ -177,6 +191,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
     const resize = () => {
       dpr = window.devicePixelRatio || 1
+      atlas = getNumericAtlas(dpr, theme)
       w = Math.max(1, scrollEl.clientWidth)
       h = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(w * dpr)

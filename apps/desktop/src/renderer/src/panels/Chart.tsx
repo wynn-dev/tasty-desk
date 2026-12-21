@@ -21,7 +21,7 @@ import { getGridTheme } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtPct, fmtPrice, fmtQty } from '../format'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
-import { getQuote, release, retain, subscribeQuote } from '../store/quotes'
+import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import {
@@ -357,9 +357,17 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     const months = interval === '1M' ? new MonthBuilder() : null
     setLoading(true)
     let last = 0
+    const pendingBars = new Map<number, import('@shared/types').Candle>()
+    const flushBars = () => {
+      if (!pendingBars.size) return
+      for (const b of pendingBars.values()) engine.updateBar(b)
+      pendingBars.clear()
+    }
     const off = tasty.on('candles', (u) => {
       if (u.key !== key) return
       if (u.snapshot) {
+        pendingBars.clear()
+        cancelTrailingFlush(flushBars)
         const bars = months ? months.set(u.candles) : u.candles
         engine.setBars(bars)
         last = bars.at(-1)?.time ?? 0
@@ -367,15 +375,20 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
         setStaleBars(!!u.stale)
         return
       }
+      let added = false
       for (const b of months ? months.update(u.candles) : u.candles) {
         if (b.time < last) continue
-        engine.updateBar(b)
+        pendingBars.set(b.time, b)
         last = b.time
+        added = true
       }
+      if (added) scheduleTrailingFlush(flushBars)
     })
     tasty.subscribeCandles(streamer, period, lookbackFrom(interval), rth)
     return () => {
       off()
+      cancelTrailingFlush(flushBars)
+      pendingBars.clear()
       tasty.unsubscribeCandles(streamer, period, rth)
     }
   }, [engine, streamer, interval, rth, status?.sessionId])

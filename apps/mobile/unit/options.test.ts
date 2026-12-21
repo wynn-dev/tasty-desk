@@ -1,0 +1,93 @@
+import type { OptionChain } from '@tasty-desk/core/types'
+import { describe, expect, it } from 'vitest'
+import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, type RiskInput } from '../lib/options'
+
+const strikes = [580, 585, 590, 595, 600, 605, 610, 615, 620].map((k) => ({
+  strike: k,
+  call: `SPY   261218C00${k}000`,
+  callStreamer: `.SPY261218C${k}`,
+  put: `SPY   261218P00${k}000`,
+  putStreamer: `.SPY261218P${k}`
+}))
+const chain: OptionChain = { underlying: 'SPY', instrumentType: 'Equity Option', sharesPerContract: 100, expirations: [{ date: '2026-12-18', dte: 30, type: 'Regular', strikes }] }
+
+describe('Black-Scholes', () => {
+  it('matches textbook values and put-call parity', () => {
+    expect(normCdf(0)).toBeCloseTo(0.5, 6)
+    expect(normCdf(1.96)).toBeCloseTo(0.975, 3)
+    // Hull: S=42, K=40, r=10%, sigma=20%, T=0.5 -> C=4.76, P=0.81
+    expect(blackScholes('C', 42, 40, 0.5, 0.2, 0.1).price).toBeCloseTo(4.76, 2)
+    expect(blackScholes('P', 42, 40, 0.5, 0.2, 0.1).price).toBeCloseTo(0.81, 2)
+    const c = blackScholes('C', 100, 100, 0.25, 0.3, 0.04)
+    const p = blackScholes('P', 100, 100, 0.25, 0.3, 0.04)
+    expect(c.price - p.price).toBeCloseTo(100 - 100 * Math.exp(-0.04 * 0.25), 6)
+    expect(c.delta - p.delta).toBeCloseTo(1, 6)
+  })
+})
+
+describe('strategies', () => {
+  it('builds around the money', () => {
+    expect(atmIndex(strikes, 601)).toBe(4)
+    const v = buildStrategy('call-vertical', chain, chain.expirations[0], 601)
+    expect(v.map((l) => [l.instrument.symbol.slice(-8), l.side])).toEqual([
+      ['00600000', 'buy'],
+      ['00605000', 'sell']
+    ])
+    const ic = buildStrategy('iron-condor', chain, chain.expirations[0], 601)
+    expect(ic.map((l) => `${l.side} ${l.instrument.symbol.slice(12, 13)}${Number(l.instrument.symbol.slice(-8)) / 1000}`)).toEqual([
+      'sell P595',
+      'buy P590',
+      'sell C605',
+      'buy C610'
+    ])
+    expect(ic[0].instrument.multiplier).toBe(100)
+  })
+})
+
+describe('risk graph', () => {
+  const vertical: RiskInput = {
+    legs: [
+      { side: 'buy', ratio: 1, option: { type: 'C', strike: 600, expiration: '2026-12-18' }, iv: 0.2 },
+      { side: 'sell', ratio: 1, option: { type: 'C', strike: 605, expiration: '2026-12-18' }, iv: 0.2 }
+    ],
+    quantity: 1,
+    multiplier: 100,
+    netPrice: 2,
+    spot: 601,
+    now: Date.parse('2026-11-18T15:00:00Z')
+  }
+
+  it('computes P/L at expiry, breakeven, and bounded max profit/loss for a debit vertical', () => {
+    expect(pnlAt(vertical, 590, 'expiry')).toBeCloseTo(-200, 6)
+    expect(pnlAt(vertical, 620, 'expiry')).toBeCloseTo(300, 6)
+    const r = riskCurve(vertical)
+    expect(r.breakevens).toHaveLength(1)
+    expect(r.breakevens[0]).toBeCloseTo(602, 0)
+    expect(r.maxProfit).toBeCloseTo(300, 6)
+    expect(r.maxLoss).toBeCloseTo(-200, 6)
+    // with a month to go, today's curve sits between the extremes
+    const today = pnlAt(vertical, 602, 'today')
+    expect(today).toBeGreaterThan(-200)
+    expect(today).toBeLessThan(300)
+  })
+
+  it('flags unlimited profit for a long call and unlimited loss for a short one', () => {
+    const long: RiskInput = { ...vertical, legs: [vertical.legs[0]], netPrice: 10 }
+    expect(riskCurve(long).maxProfit).toBeNull()
+    expect(riskCurve(long).maxLoss).toBeCloseTo(-1000, 6)
+    const short: RiskInput = { ...long, legs: [{ ...vertical.legs[0], side: 'sell' }], netPrice: -10 }
+    expect(riskCurve(short).maxLoss).toBeNull()
+  })
+
+  it('finds both breakevens of a straddle', () => {
+    const straddle: RiskInput = {
+      ...vertical,
+      legs: [vertical.legs[0], { side: 'buy', ratio: 1, option: { type: 'P', strike: 600, expiration: '2026-12-18' }, iv: 0.2 }],
+      netPrice: 20
+    }
+    const be = riskCurve(straddle).breakevens
+    expect(be).toHaveLength(2)
+    expect(be[0]).toBeCloseTo(580, 0)
+    expect(be[1]).toBeCloseTo(620, 0)
+  })
+})

@@ -1,0 +1,42 @@
+import type { OneProjectOptions } from 'one'
+
+// Test hooks (stubbed biometrics, fixture routes) exist only in builds made
+// with TD_TEST_HOOKS=1. Release builds compile them out.
+const testHooks = process.env.TD_TEST_HOOKS === '1'
+
+export default {
+  web: { defaultRenderMode: 'spa' },
+  app: {
+    name: 'Tasty Desk',
+    scheme: 'tastydesk',
+    version: '0.1.0',
+    icon: { source: './assets/icon.png', backgroundColor: '#0e0e0e' },
+  },
+  router: { restore: true },
+  nativeCompiler: {
+    define: { __TD_TEST_HOOKS__: testHooks ? 'true' : 'false' },
+  },
+  native: {
+    app: {
+      userInterfaceStyle: 'dark',
+      splash: { source: './assets/splash.png', backgroundColor: '#121212', width: 72 },
+      imagePicker: { camera: 'Scan the pairing QR code that tdsrv pair shows on your server.' },
+      ios: {
+        bundleId: 'dev.wynn.tastydesk',
+        teamId: 'G6U9X94K54',
+        deploymentTarget: '18.0',
+        usesNonExemptEncryption: false,
+        faceIdUsageDescription: 'Unlock Tasty Desk and confirm every order with Face ID.',
+        diagnostics: testHooks,
+        infoPlist: {
+          NSLocalNetworkUsageDescription: 'Connect to your Tasty Desk server on your home network or tailnet.',
+        },
+        appTransportSecurity: {
+          // Plain HTTP only to local-network and tailnet addresses (the server
+          // itself refuses plain HTTP anywhere else); TLS everywhere else.
+          NSAllowsLocalNetworking: true,
+        },
+      },
+    },
+  },
+} satisfies OneProjectOptions

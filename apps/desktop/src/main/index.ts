@@ -6,18 +6,17 @@ import type {
   AccountSnapshot,
   AgentSettings,
   AgentStatus,
-  BracketRequest,
   Instrument,
   LinkColor,
   LinkState,
-  OrderRequest,
+  OrderIntent,
   PanelKind,
   PanelSeed,
   PerfStats,
   Settings,
   StagedOrder
 } from '@shared/types'
-import { RpcError, type MethodName, type Params, type Result } from '@tasty-desk/protocol'
+import { type MethodName, type Params, type PreviewParams, type Result, type SubmitParams } from '@tasty-desk/protocol'
 import { benchEnabled, runBench } from './bench'
 import { DesktopMarket } from './market'
 import { ServerLink, type PairInput } from './serverLink'
@@ -39,7 +38,41 @@ const market = new DesktopMarket(store.settings.flushIntervalMs)
 const linkState: LinkState = {}
 const rendererPerf = new Map<number, { fps: number; longTasks: number; patchApplyMs: number }>()
 const EMPTY_ACCOUNT: AccountSnapshot = { accounts: [], positions: [], orders: [] }
-let account: AccountSnapshot = EMPTY_ACCOUNT
+/** every account's latest state, from the server's per-account events */
+const accounts = new Map<string, AccountSnapshot>()
+/** the account this app shows: view state only (orders always carry their account) */
+let selected: string | undefined
+/** recent order intents (all devices and agents), newest state wins */
+const intents = new Map<string, OrderIntent>()
+const MAX_INTENTS = 300
+
+function shown(): AccountSnapshot {
+  const s = selected ? accounts.get(selected) : undefined
+  if (s) return s
+  const any = accounts.values().next().value as AccountSnapshot | undefined
+  return any ? { ...EMPTY_ACCOUNT, accounts: any.accounts, accountNumber: selected, selected } : EMPTY_ACCOUNT
+}
+
+function noteAccount(s: AccountSnapshot) {
+  if (!s.accountNumber) return
+  const prev = accounts.get(s.accountNumber)
+  // events can arrive out of order across a reconnect: never go back in seq within a generation
+  if (prev && prev.generation === s.generation && (prev.seq ?? 0) > (s.seq ?? 0)) return
+  accounts.set(s.accountNumber, s)
+  if (!selected) selected = s.accountNumber
+  if (s.accountNumber === selected) broadcast(EVT.account, s)
+}
+
+function noteIntent(i: OrderIntent) {
+  const prev = intents.get(i.id)
+  if (prev && prev.updatedAt > i.updatedAt) return
+  intents.set(i.id, i)
+  if (intents.size > MAX_INTENTS) {
+    const oldest = [...intents.values()].sort((a, b) => a.updatedAt - b.updatedAt).slice(0, intents.size - MAX_INTENTS)
+    for (const o of oldest) intents.delete(o.id)
+  }
+  broadcast(EVT.intent, i)
+}
 
 function broadcast(channel: string, payload: unknown) {
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload)
@@ -72,13 +105,10 @@ async function call<M extends MethodName>(method: M, ...args: Params<M> extends 
   }
 }
 
-/** Cancel-style calls answer {ok, error} instead of throwing, as they always did. */
-async function okOrError(fn: () => Promise<{ ok: boolean; error?: string }>) {
-  try {
-    return await fn()
-  } catch (e) {
-    return { ok: false, error: e instanceof RpcError || e instanceof Error ? e.message : String(e) }
-  }
+function client() {
+  const c = link.client
+  if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
+  return c
 }
 
 function setupLink() {
@@ -86,10 +116,22 @@ function setupLink() {
   link.onClient((c) => {
     market.attach(c)
     c.on('ready', () => {
-      void c.call('account.snapshot').then(
-        (a) => {
-          account = a
-          broadcast(EVT.account, a)
+      // This device's default account (kept on the server), then every account.
+      void c
+        .call('account.snapshot')
+        .then((a) => {
+          if (!selected || !accounts.has(selected)) selected = a.accountNumber
+          noteAccount(a)
+          return c.call('account.snapshots')
+        })
+        .then((all) => {
+          for (const a of all) noteAccount(a)
+          broadcast(EVT.account, shown())
+        })
+        .catch(() => {})
+      void c.call('intents.list', { limit: 100 }).then(
+        (list) => {
+          for (const i of list.reverse()) noteIntent(i)
         },
         () => {}
       )
@@ -99,9 +141,11 @@ function setupLink() {
       )
       pushStatus()
     })
-    c.on('account', (a) => {
-      account = a
-      broadcast(EVT.account, a)
+    c.on('account', (a) => noteAccount(a))
+    c.on('intent', (i) => noteIntent(i))
+    c.on('alarm', (a) => {
+      console.error(`[server alarm] ${a.message}`)
+      broadcast(EVT.alarm, a)
     })
     c.on('agentStatus', (a) => broadcast(EVT.agentStatus, a))
     c.on('approval', (a) => {
@@ -127,7 +171,8 @@ function offlineAgentStatus(): AgentStatus {
       requireApproval: true,
       maxNotional: 0,
       allowedInstrumentTypes: [],
-      maxActionsPerMinute: 10
+      maxActionsPerMinute: 10,
+      accounts: []
     },
     running: false,
     error: 'Not connected to a Tasty Desk server',
@@ -176,8 +221,10 @@ function registerIpc() {
   handle(IPC.serverForget, () => {
     market.detach()
     link.forget()
-    account = EMPTY_ACCOUNT
-    broadcast(EVT.account, account)
+    accounts.clear()
+    intents.clear()
+    selected = undefined
+    broadcast(EVT.account, EMPTY_ACCOUNT)
     return link.status()
   })
   handle(IPC.serverReconnect, async () => {
@@ -188,18 +235,60 @@ function registerIpc() {
   handle(IPC.resolve, (_e, input: string) => call('symbols.resolve', { input }))
   handle(IPC.search, (_e, query: string) => call('symbols.search', { query }))
   handle(IPC.chain, (_e, underlying: Instrument) => call('chain.get', { underlying }))
-  handle(IPC.accountSnapshot, () => (link.ready ? call('account.snapshot') : account))
+  handle(IPC.accountSnapshot, () => shown())
   handle(IPC.selectAccount, async (_e, accountNumber: string) => {
-    await call('account.select', { accountNumber })
+    const acct = String(accountNumber)
+    // The server checks the account is on the login and remembers this device's choice.
+    await call('account.select', { accountNumber: acct })
+    selected = acct
+    if (!accounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
+    broadcast(EVT.account, shown())
   })
 
-  handle(IPC.dryRun, (_e, order: OrderRequest) => call('orders.dryRun', { order }))
-  handle(IPC.submit, (_e, order: OrderRequest) => call('orders.submit', { order }))
-  handle(IPC.dryRunBracket, (_e, bracket: BracketRequest) => call('orders.dryRunBracket', { bracket }))
-  handle(IPC.submitBracket, (_e, bracket: BracketRequest) => call('orders.submitBracket', { bracket }))
-  handle(IPC.cancel, (_e, orderId: string) => okOrError(() => call('orders.cancel', { orderId: String(orderId) })))
-  handle(IPC.cancelComplex, (_e, complexOrderId: string) => okOrError(() => call('orders.cancelComplex', { complexOrderId: String(complexOrderId) })))
-  handle(IPC.replace, (_e, orderId: string, order: OrderRequest) => call('orders.replace', { orderId: String(orderId), order }))
+  // Orders (protocol v2): preview into a server-stored intent, then submit
+  // that intent. Every call names its account; nothing is rebuilt here.
+  handle(IPC.preview, async (_e, p: PreviewParams) => {
+    const i = await call('orders.preview', p)
+    noteIntent(i)
+    return i
+  })
+  handle(IPC.submitIntent, async (_e, p: SubmitParams) => {
+    const c = client()
+    try {
+      // The SDK retries with the same intent id across reconnects; never sends twice.
+      const i = await c.submitIntent({ intentId: String(p.intentId), accountNumber: String(p.accountNumber) })
+      noteIntent(i)
+      return i
+    } catch (e) {
+      throw new Error((e as Error).message)
+    }
+  })
+  handle(IPC.cancelOrder, async (_e, p: { accountNumber: string; orderId?: string; complexOrderId?: string }) => {
+    const c = client()
+    try {
+      const i = await c.cancelOrder({
+        accountNumber: String(p.accountNumber),
+        orderId: p.orderId !== undefined ? String(p.orderId) : undefined,
+        complexOrderId: p.complexOrderId !== undefined ? String(p.complexOrderId) : undefined,
+        clientRequestId: crypto.randomUUID()
+      })
+      noteIntent(i)
+      return i
+    } catch (e) {
+      throw new Error((e as Error).message)
+    }
+  })
+  handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
+  handle(IPC.recheckIntent, async (_e, id: string) => {
+    const i = await call('intents.recheck', { intentId: String(id) })
+    noteIntent(i)
+    return i
+  })
+  handle(IPC.acknowledgeIntent, async (_e, id: string) => {
+    const i = await call('intents.acknowledge', { intentId: String(id) })
+    noteIntent(i)
+    return i
+  })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
 
   handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : offlineAgentStatus()))

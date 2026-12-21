@@ -13,7 +13,9 @@ const events: Record<string, string> = {
   addPanel: EVT.addPanel,
   agentStatus: EVT.agentStatus,
   agentApproval: EVT.agentApproval,
-  agentApprovalDone: EVT.agentApprovalDone
+  agentApprovalDone: EVT.agentApprovalDone,
+  intent: EVT.intent,
+  alarm: EVT.alarm
 }
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
@@ -39,13 +41,12 @@ const api: TastyApi = {
   accountSnapshot: () => invoke(IPC.accountSnapshot),
   selectAccount: (a) => invoke(IPC.selectAccount, a),
 
-  dryRun: (o) => invoke(IPC.dryRun, o),
-  submit: (o) => invoke(IPC.submit, o),
-  dryRunBracket: (o) => invoke(IPC.dryRunBracket, o),
-  submitBracket: (o) => invoke(IPC.submitBracket, o),
-  cancel: (id) => invoke(IPC.cancel, id),
-  cancelComplex: (id) => invoke(IPC.cancelComplex, id),
-  replace: (id, o) => invoke(IPC.replace, id, o),
+  preview: (p) => invoke(IPC.preview, p),
+  submitIntent: (p) => invoke(IPC.submitIntent, p),
+  cancelOrder: (p) => invoke(IPC.cancelOrder, p),
+  intents: () => invoke(IPC.intents),
+  recheckIntent: (id) => invoke(IPC.recheckIntent, id),
+  acknowledgeIntent: (id) => invoke(IPC.acknowledgeIntent, id),
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
 

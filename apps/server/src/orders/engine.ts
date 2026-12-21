@@ -455,6 +455,9 @@ export class OrderEngine {
       const existing = this.intents.byClientRequest(p.ref, params.clientRequestId)
       if (existing) return toView(existing)
     }
+    // Read-only applies to cancels too, and is answered before anything else.
+    const blocked = this.tradingBlocked()
+    if (blocked) throw new OrderError('read_only', blocked)
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
     if (!params.orderId === !params.complexOrderId) throw new OrderError('bad_request', 'Pass exactly one of orderId or complexOrderId')

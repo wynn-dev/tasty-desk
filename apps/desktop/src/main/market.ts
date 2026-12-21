@@ -6,6 +6,8 @@ import type { TastyDeskClient } from '@tasty-desk/protocol'
 
 interface WindowInterest {
   wc: WebContents
+  /** set-based: a window re-sending its subscriptions (after a session change) never double counts */
+  quotes: Set<string>
   candles: Map<string, number>
   ts: Map<string, number>
 }
@@ -130,7 +132,7 @@ export class DesktopMarket {
   private interest(wc: WebContents): WindowInterest {
     let w = this.windows.get(wc.id)
     if (!w) {
-      w = { wc, candles: new Map(), ts: new Map() }
+      w = { wc, quotes: new Set(), candles: new Map(), ts: new Map() }
       this.windows.set(wc.id, w)
       wc.once('destroyed', () => this.dropWindow(wc.id))
     }
@@ -142,13 +144,20 @@ export class DesktopMarket {
   }
 
   subscribeQuotes(wc: WebContents, symbols: string[]) {
-    this.interest(wc)
-    const { added } = this.fan.subscribe(wc.id, this.sink(wc), symbols)
+    const w = this.interest(wc)
+    const fresh = [...new Set(symbols)].filter((s) => s && !w.quotes.has(s))
+    for (const s of fresh) w.quotes.add(s)
+    if (!fresh.length) return
+    const { added } = this.fan.subscribe(wc.id, this.sink(wc), fresh)
     if (added.length) this.client?.subscribeQuotes(added)
   }
 
   unsubscribeQuotes(wc: WebContents, symbols: string[]) {
-    const { removed } = this.fan.unsubscribe(wc.id, symbols)
+    const w = this.windows.get(wc.id)
+    if (!w) return
+    const gone = [...new Set(symbols)].filter((s) => w.quotes.delete(s))
+    if (!gone.length) return
+    const { removed } = this.fan.unsubscribe(wc.id, gone)
     if (removed.length) this.client?.unsubscribeQuotes(removed)
   }
 

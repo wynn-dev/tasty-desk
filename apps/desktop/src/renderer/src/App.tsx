@@ -15,6 +15,25 @@ import { AgentDialog } from './components/AgentDialog'
 import { Icon } from './components/common'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
+import { dismissAlarm, useAlarms } from './store/app'
+
+/** Server alarms (e.g. an order result that could not be saved): shown until dismissed. */
+function AlarmBar() {
+  const alarms = useAlarms()
+  if (!alarms.length) return null
+  return (
+    <div className="alarm-bar">
+      {alarms.map((a, i) => (
+        <div key={`${a.time}-${i}`} className={`alarm alarm-${a.level}`}>
+          <b>{a.level === 'critical' ? 'ALARM' : 'Warning'}</b> {new Date(a.time).toLocaleTimeString([], { hour12: false })} {a.message}
+          <button className="small ghost" onClick={() => dismissAlarm(a)}>
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
 import { useStatus } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
@@ -215,6 +234,7 @@ export function App({ init }: { init: WindowInit }) {
   return (
     <div className="app">
       <AccountStrip />
+      <AlarmBar />
       <div className="workspace">
         <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
       </div>

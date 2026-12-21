@@ -116,7 +116,8 @@ export type ConnState = 'disconnected' | 'connecting' | 'connected' | 'error'
 export interface ConnectionStatus {
   /** increments whenever streams are rebuilt; renderers re-subscribe on change */
   sessionId: number
-  env: Env
+  /** 'unknown' on clients that have not heard from the server: never assume the simulator */
+  env: Env | 'unknown'
   hasCredentials: boolean
   readOnly: boolean
   /** read-only is set by server config or TASTY_FORCE_READONLY and cannot be switched off remotely */
@@ -401,7 +402,8 @@ export interface WindowInit {
 }
 
 export interface Settings {
-  env: Env
+  /** 'unknown' until the server has said which environment it runs */
+  env: Env | 'unknown'
   readOnly: boolean
   /** Show order confirmation dialog before sending (always true for production). */
   confirmOrders: boolean

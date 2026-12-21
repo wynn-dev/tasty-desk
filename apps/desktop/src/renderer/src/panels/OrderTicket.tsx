@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
-import { defaultPriceEffect, isBuy, netMid, quoteMid, resolveAction, roundToTick, tickFor } from '@shared/orders'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { isBuy, resolveAction, roundToTick, tickFor } from '@shared/orders'
+import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { isOption, optionLabel } from '@shared/symbols'
 import type {
-  DryRunResult,
+  BracketRequest,
   Instrument,
   LegAction,
+  OrderIntent,
   OrderRequest,
   OrderType,
   PriceEffect,
@@ -14,7 +16,7 @@ import type {
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { onStage, positionQty, setLinked, useAccount, useLinked, useSettings, useStatus } from '../store/app'
+import { onStage, positionQty, putIntent, setLinked, useAccount, useIntents, useLinked, useSettings, useStatus } from '../store/app'
 import { getQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
@@ -122,11 +124,43 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
   )
 }
 
+/**
+ * The ticket is an explicit state machine:
+ *   editing → reviewing → reviewed (the server's frozen request) → sending → outcome
+ * Any edit (fields, legs, price, account, linked symbol, auto price or auto
+ * action) moves back to editing; a review that comes back after an edit is
+ * ignored. Send submits the reviewed intent by id: the server sends exactly
+ * what it froze, at most once.
+ */
+type Phase =
+  | { kind: 'editing' }
+  | { kind: 'reviewing'; token: number; key: string }
+  | { kind: 'reviewed'; key: string; intent: OrderIntent }
+  | { kind: 'sending'; key: string; intent: OrderIntent }
+  | { kind: 'outcome'; intentId: string; error?: string }
+
+/** Stable key of everything that would go into the order. */
+function draftKey(v: unknown): string {
+  return JSON.stringify(v, (_k, x) => (typeof x === 'number' && !Number.isFinite(x) ? String(x) : x))
+}
+
+const OUTCOME_TEXT: Record<string, string> = {
+  pending: 'Sending…',
+  accepted: 'Sent',
+  rejected: 'Rejected',
+  refused: 'Not sent',
+  expired: 'Review expired: review again',
+  denied: 'Not sent',
+  unknown: 'Outcome unknown: checking with tastytrade (it will not be resent)',
+  reviewed: 'Reviewed'
+}
+
 export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const linked = useLinked(params.link)
   const settings = useSettings()
   const status = useStatus()
   const account = useAccount()
+  const intents = useIntents()
   const [legs, setLegs] = useState<TicketLeg[]>([])
   const [qty, setQty] = useState(1)
   const [orderType, setOrderType] = useState<OrderType>('Limit')
@@ -138,9 +172,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const [bracket, setBracket] = useState(false)
   const [tp, setTp] = useState('')
   const [sl, setSl] = useState('')
-  const [review, setReview] = useState<DryRunResult | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [phase, setPhase] = useState<Phase>({ kind: 'editing' })
+  const reviewSeq = useRef(0)
+  /** synchronous lock: a second Enter/click before React re-renders cannot send again */
+  const sendLock = useRef(false)
 
   const single = legs.length === 1
   const staged = legs[0]?.instrument
@@ -173,8 +208,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (legs[0]?.instrument.symbol === linked.symbol) return
     setLegs([{ instrument: linked, side: legs[0]?.side ?? 'buy', ratio: 1 }])
     setPrice('')
-    setReview(null)
-    setMsg(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked?.symbol])
 
@@ -184,8 +217,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       onStage((o) => {
         if (o.color !== params.link) return
         if (o.color === 'none' && !document.hasFocus()) return
-        setReview(null)
-        setMsg(null)
         setLegs((prev) => {
           if (o.replace) return o.legs.map((l) => ({ instrument: l.instrument, side: l.side, ratio: 1 }))
           const next = [...prev]
@@ -210,36 +241,42 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useThrottledQuotes(legSyms, 150)
   const quotes: (Quote | undefined)[] = legs.map((l) => getQuote(l.instrument.streamerSymbol))
   const apiLegs = legs.map((l) => ({ action: legAction(l, single), quantity: l.ratio }))
-  const mid = single ? quoteMid(quotes[0]) : netMid(apiLegs, quotes)
+  // Shared pricing model: signed net per gcd unit, two-sided quotes only.
+  const midSigned = single ? (strictMid(quotes[0]) !== undefined ? { net: strictMid(quotes[0])!, magnitude: strictMid(quotes[0])!, effect: (isBuy(apiLegs[0].action) ? 'Debit' : 'Credit') as PriceEffect } : undefined) : midNet(apiLegs, quotes)
+  const mid = midSigned?.magnitude
   // Tick tables are price-tiered (e.g. 0.05 below $3, 0.10 above), so look the
   // tick up at the price being quoted. Spreads use the first leg's table.
   const midTick = tickFor(first, mid ?? 0)
-  const autoEffect = defaultPriceEffect(apiLegs, mid)
-  const priceEffect = single ? autoEffect : effect ?? autoEffect
-  const autoPrice = mid !== undefined ? roundToTick(Math.abs(mid), midTick) : undefined
+  const autoEffect: PriceEffect = single ? (isBuy(apiLegs[0]?.action ?? 'Buy to Open') ? 'Debit' : 'Credit') : (midSigned?.effect ?? (isBuy(apiLegs[0]?.action ?? 'Buy to Open') ? 'Debit' : 'Credit'))
+  const priceEffect = single ? autoEffect : (effect ?? autoEffect)
+  const autoPrice = mid !== undefined ? roundToTick(mid, midTick) : undefined
   const limitPrice = price !== '' ? Number(price) : autoPrice
   const tick = tickFor(first, limitPrice ?? mid ?? 0)
   const tickDown = limitPrice !== undefined ? tickFor(first, Math.max(0, limitPrice - tick / 2) - 1e-9) : tick
 
-  const nat = (side: 'bid' | 'ask') => {
-    if (single) return quotes[0]?.[side]
-    let n = 0
-    for (let i = 0; i < legs.length; i++) {
-      const buy = isBuy(apiLegs[i].action)
-      const q = quotes[i]
-      const v = side === 'ask' ? (buy ? q?.ask : q?.bid) : buy ? q?.bid : q?.ask
-      if (v === undefined) return undefined
-      n += (buy ? 1 : -1) * v * apiLegs[i].quantity
+  /** Natural (cross the market) and far side, per spread unit, signed. */
+  const sidePrice = (which: 'natural' | 'far') => (single ? undefined : naturalNet(apiLegs, quotes, which))
+  const setFromSide = (which: 'bid' | 'ask') => {
+    if (single) {
+      const v = quotes[0]?.[which]
+      if (v !== undefined) setPrice(String(v))
+      return
     }
-    return Math.abs(n)
+    // Ask = natural (pay up / sell down), Bid = far side. Keep the sign: a
+    // spread can flip between debit and credit.
+    const p = sidePrice(which === 'ask' ? 'natural' : 'far')
+    if (!p) return
+    setPrice(String(roundToTick(p.magnitude, tickFor(first, p.magnitude))))
+    setEffect(p.effect)
   }
 
-  const request = (): OrderRequest => ({
+  const priced = orderType === 'Limit' || orderType === 'Stop Limit'
+  const request = (px = limitPrice): OrderRequest => ({
     orderType,
     timeInForce: tif,
     gtcDate: tif === 'GTD' ? gtcDate : undefined,
-    price: orderType === 'Limit' || orderType === 'Stop Limit' ? limitPrice : undefined,
-    priceEffect: orderType === 'Limit' || orderType === 'Stop Limit' ? priceEffect : undefined,
+    price: priced ? px : undefined,
+    priceEffect: priced ? priceEffect : undefined,
     stopTrigger: orderType === 'Stop' || orderType === 'Stop Limit' ? Number(stop) : undefined,
     legs: legs.map((l) => ({
       instrumentType: l.instrument.instrumentType,
@@ -249,62 +286,96 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     }))
   })
   const useBracket = bracket && single && orderType !== 'Market'
-  const bracketReq = () => ({ entry: request(), takeProfit: tp ? Number(tp) : undefined, stopLoss: sl ? Number(sl) : undefined, exitTif: 'GTC' as TimeInForce })
+  const bracketReq = (px = limitPrice): BracketRequest => ({ entry: request(px), takeProfit: tp ? Number(tp) : undefined, stopLoss: sl ? Number(sl) : undefined, exitTif: 'GTC' })
+  const acct = account.accountNumber ?? account.selected
+  // Everything that defines the order, including the account it goes to.
+  const key = draftKey({ acct, bracket: useBracket ? bracketReq() : null, order: useBracket ? null : request() })
+
+  // ANY change to the draft invalidates a review in flight or on screen.
+  const lastKey = useRef(key)
+  useEffect(() => {
+    if (lastKey.current === key) return
+    lastKey.current = key
+    reviewSeq.current++
+    setPhase((p) => (p.kind === 'reviewing' || p.kind === 'reviewed' ? { kind: 'editing' } : p))
+  }, [key])
+
+  const readOnly = !!settings?.readOnly
+  // Review + send in one action only where the server allows it (never production,
+  // and never when the environment is not known).
+  const quickSend = !!settings && !settings.confirmOrders && (status?.env === 'mock' || status?.env === 'sandbox') && !readOnly
+  const current = phase.kind === 'outcome' ? intents.get(phase.intentId) : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
+  const reviewed = phase.kind === 'reviewed' && phase.key === key && phase.intent.accountNumber === acct ? phase.intent : undefined
+  const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
 
   const doReview = async () => {
-    if (!legs.length) return
-    setBusy(true)
-    setMsg(null)
+    if (!legs.length || !acct || busy) return
+    // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
+    const px = priced ? limitPrice : undefined
+    if (priced && price === '' && px !== undefined) setPrice(String(px))
+    const frozenKey = draftKey({ acct, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
+    lastKey.current = frozenKey
+    const token = ++reviewSeq.current
+    setPhase({ kind: 'reviewing', token, key: frozenKey })
+    const send = quickSend
     try {
-      setReview(useBracket ? await tasty.dryRunBracket(bracketReq()) : await tasty.dryRun(request()))
+      const intent = await tasty.preview({
+        accountNumber: acct,
+        ...(useBracket ? { operation: 'bracket' as const, bracket: bracketReq(px) } : { operation: 'place' as const, order: request(px) }),
+        clientRequestId: crypto.randomUUID(),
+        submit: send || undefined
+      })
+      putIntent(intent)
+      // An answer to an out-of-date review is ignored.
+      if (token !== reviewSeq.current) return
+      if (send && intent.dispatch !== undefined) setPhase({ kind: 'outcome', intentId: intent.id })
+      else setPhase(intent.outcome === 'reviewed' ? { kind: 'reviewed', key: frozenKey, intent } : { kind: 'outcome', intentId: intent.id })
     } catch (e) {
-      setReview({ ok: false, errors: [{ code: 'client', message: cleanError(e) }], warnings: [] })
-    } finally {
-      setBusy(false)
+      if (token !== reviewSeq.current) return
+      setPhase({ kind: 'outcome', intentId: '', error: cleanError(e) })
     }
   }
 
   const doSend = async () => {
-    setBusy(true)
+    if (sendLock.current || !reviewed || readOnly) return
+    sendLock.current = true
+    const intent = reviewed
+    setPhase({ kind: 'sending', key, intent })
     try {
-      const res = useBracket ? await tasty.submitBracket(bracketReq()) : await tasty.submit(request())
-      setMsg(res.ok ? { ok: true, text: `Sent${res.orderId ? ` #${res.orderId}` : ''}${res.verified ? ' (verified)' : ''}` } : { ok: false, text: res.error ?? 'Rejected' })
-      if (res.ok) setReview(null)
+      // Exactly the reviewed intent, on its own account. Never rebuilt here.
+      const res = await tasty.submitIntent({ intentId: intent.id, accountNumber: intent.accountNumber })
+      putIntent(res)
+      setPhase({ kind: 'outcome', intentId: res.id })
     } catch (e) {
-      setMsg({ ok: false, text: cleanError(e) })
+      // e.g. a permission problem: the review stays valid on the server until it expires
+      setPhase(Date.now() < intent.expiresAt ? { kind: 'reviewed', key, intent } : { kind: 'outcome', intentId: intent.id, error: cleanError(e) })
+      setSendError(cleanError(e))
     } finally {
-      setBusy(false)
+      sendLock.current = false
     }
   }
-
-  const readOnly = !!settings?.readOnly
-  const quickSend = settings && !settings.confirmOrders && status?.env !== 'production' && !readOnly
-  const reviewThenSend = async () => {
-    await doReview()
-  }
-  useEffect(() => {
-    // one-click mode: send immediately after a clean dry-run
-    if (quickSend && review?.ok && busy === false && !msg) void doSend()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [review])
+  const [sendError, setSendError] = useState<string | null>(null)
+  useEffect(() => setSendError(null), [key])
 
   const flipSide = (side: 'buy' | 'sell') => {
     setLegs((ls) => ls.map((l, i) => (i === 0 ? { ...l, side, action: undefined } : l)))
-    setReview(null)
   }
 
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'Enter' || (e.target as HTMLElement).tagName === 'SELECT') return
     if ((e.target as HTMLElement).closest('.symbol-input')) return
     e.preventDefault()
-    if (review?.ok && !readOnly) void doSend()
-    else void reviewThenSend()
+    // Holding Enter must not review-and-send: ignore auto-repeat, and anything while busy.
+    if (e.repeat || busy || sendLock.current) return
+    if (reviewed && !readOnly) void doSend()
+    else void doReview()
   }
 
   const posQty = first ? positionQty(first.symbol) : 0
-  const est = limitPrice !== undefined && first ? limitPrice * qty * (legs[0].ratio || 1) * (first.multiplier ?? (isOption(first.instrumentType) ? 100 : 1)) : undefined
+  const units = spreadUnits(request().legs)
+  const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (isOption(l.instrument.instrumentType) ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
+  const est = limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
 
-  const priced = orderType === 'Limit' || orderType === 'Stop Limit'
   const sideWord = single ? (legs[0]?.side === 'sell' ? 'SELL' : 'BUY') : priceEffect === 'Credit' ? 'CREDIT' : 'DEBIT'
   const symLabel = first ? (isOption(first.instrumentType) ? optionLabel(first.symbol) : first.symbol) : ''
   const describe = () => {
@@ -316,6 +387,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }
   const live = status?.env === 'production'
   const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'
+  const review = reviewed?.dryRun ?? (phase.kind === 'sending' ? phase.intent.dryRun : undefined)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!reviewed) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [reviewed])
+  const expiresIn = reviewed ? Math.max(0, Math.round((reviewed.expiresAt - now) / 1000)) : 0
 
   return (
     <div className="panel ticket" onKeyDown={onKey}>
@@ -328,11 +407,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             if (params.link !== 'none') setLinked(params.link, inst)
             setLegs([{ instrument: inst, side: legs[0]?.side ?? 'buy', ratio: 1 }])
             setPrice('')
-            setReview(null)
           }}
         />
         <span className="spacer" />
-        <span className="muted mono">{account.selected}</span>
+        <span className="muted mono" title="Orders from this ticket go to this account">{acct}</span>
       </Toolbar>
       {!legs.length ? (
         <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
@@ -367,10 +445,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                     key={l.instrument.symbol}
                     leg={l}
                     single={false}
-                    onChange={(nl) => {
-                      setLegs((ls) => ls.map((x, j) => (j === i ? nl : x)))
-                      setReview(null)
-                    }}
+                    onChange={(nl) => setLegs((ls) => ls.map((x, j) => (j === i ? nl : x)))}
                     onRemove={() => setLegs((ls) => ls.filter((_, j) => j !== i))}
                   />
                 ))}
@@ -382,22 +457,16 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             {single && (
               <label>
                 <span>Action</span>
-                <ActionSelect
-                  leg={legs[0]}
-                  onChange={(nl) => {
-                    setLegs((ls) => ls.map((x, j) => (j === 0 ? nl : x)))
-                    setReview(null)
-                  }}
-                />
+                <ActionSelect leg={legs[0]} onChange={(nl) => setLegs((ls) => ls.map((x, j) => (j === 0 ? nl : x)))} />
               </label>
             )}
             <label>
               <span>Quantity</span>
-              <input className="num" type="number" min={1} value={qty} onChange={(e) => (setQty(Math.max(0, Number(e.target.value) || 0)), setReview(null))} />
+              <input className="num" type="number" min={1} value={qty} onChange={(e) => setQty(Math.max(0, Number(e.target.value) || 0))} />
             </label>
             <label>
               <span>Order type</span>
-              <select value={orderType} onChange={(e) => (setOrderType(e.target.value as OrderType), setReview(null))}>
+              <select value={orderType} onChange={(e) => setOrderType(e.target.value as OrderType)}>
                 {TYPES.filter((t) => single || t === 'Limit').map((t) => (
                   <option key={t}>{t}</option>
                 ))}
@@ -405,7 +474,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             </label>
             <label>
               <span>Time in force</span>
-              <select value={tif} onChange={(e) => (setTif(e.target.value as TimeInForce), setReview(null))}>
+              <select value={tif} onChange={(e) => setTif(e.target.value as TimeInForce)}>
                 {TIFS.map((t) => (
                   <option key={t}>{t}</option>
                 ))}
@@ -420,7 +489,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             {(orderType === 'Stop' || orderType === 'Stop Limit') && (
               <label>
                 <span>Stop trigger</span>
-                <input className="num" value={stop} onChange={(e) => (setStop(e.target.value), setReview(null))} placeholder="0.00" />
+                <input className="num" value={stop} onChange={(e) => setStop(e.target.value)} placeholder="0.00" />
               </label>
             )}
             {!single && (
@@ -439,25 +508,28 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             {priced && (
               <label className="span-all">
                 <span>
-                  Limit price{!single && ' (net)'} <em className="faint">tick {tick}</em>
+                  Limit price{!single && ' (net per spread unit)'} <em className="faint">tick {tick}</em>
                 </span>
                 <div className="price-row">
                   <button className="step" title="Down one tick" aria-label="Down one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
                     <Icon name="minus" />
                   </button>
-                  <input
-                    className="num"
-                    value={price}
-                    placeholder={autoPrice !== undefined ? String(autoPrice) : '0.00'}
-                    onChange={(e) => (setPrice(e.target.value), setReview(null))}
-                  />
+                  <input className="num" value={price} placeholder={autoPrice !== undefined ? String(autoPrice) : '0.00'} onChange={(e) => setPrice(e.target.value)} />
                   <button className="step" title="Up one tick" aria-label="Up one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>
                     <Icon name="plus" />
                   </button>
                   <div className="seg chips">
-                    <button onClick={() => setPrice(String(nat('bid') ?? ''))}>Bid</button>
-                    <button onClick={() => setPrice(autoPrice !== undefined ? String(autoPrice) : '')}>Mid</button>
-                    <button onClick={() => setPrice(String(nat('ask') ?? ''))}>Ask</button>
+                    <button onClick={() => setFromSide('bid')}>Bid</button>
+                    <button
+                      onClick={() => {
+                        if (autoPrice === undefined) return
+                        setPrice(String(autoPrice))
+                        if (!single && midSigned) setEffect(midSigned.effect)
+                      }}
+                    >
+                      Mid
+                    </button>
+                    <button onClick={() => setFromSide('ask')}>Ask</button>
                   </div>
                 </div>
               </label>
@@ -467,18 +539,18 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           {single && orderType !== 'Market' && (
             <div className="bracket">
               <label className="check">
-                <input type="checkbox" checked={bracket} onChange={(e) => (setBracket(e.target.checked), setReview(null))} />
+                <input type="checkbox" checked={bracket} onChange={(e) => setBracket(e.target.checked)} />
                 Attach take-profit / stop-loss (OTOCO)
               </label>
               {bracket && (
                 <div className="form-grid">
                   <label>
                     <span>Take profit</span>
-                    <input className="num" value={tp} onChange={(e) => (setTp(e.target.value), setReview(null))} placeholder="limit" />
+                    <input className="num" value={tp} onChange={(e) => setTp(e.target.value)} placeholder="limit" />
                   </label>
                   <label>
                     <span>Stop loss</span>
-                    <input className="num" value={sl} onChange={(e) => (setSl(e.target.value), setReview(null))} placeholder="stop" />
+                    <input className="num" value={sl} onChange={(e) => setSl(e.target.value)} placeholder="stop" />
                   </label>
                 </div>
               )}
@@ -487,7 +559,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <dl className="facts">
             <dt>{priceEffect === 'Credit' ? 'Est. credit' : 'Est. cost'}</dt>
-            <dd>{orderType !== 'Market' && est !== undefined && single ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
+            <dd>{orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
             {review?.ok && (
               <>
                 <dt>Buying power effect</dt>
@@ -508,22 +580,49 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             )}
           </dl>
 
-          {review && (review.errors.length > 0 || review.warnings.length > 0) && (
-            <div className={`review ${review.ok ? 'ok' : 'bad'}`}>
-              {review.errors.map((e, i) => (
+          {reviewed && (
+            <div className="review-frozen" title="Exactly what the server will send to tastytrade">
+              {reviewed.summary.map((l, i) => (
+                <div key={i} className={i === reviewed.summary.length - 1 ? 'muted' : ''}>
+                  {l}
+                </div>
+              ))}
+              {reviewed.effectivePrice && (
+                <div className="muted">
+                  Effective price {fmtPrice(reviewed.effectivePrice.price)} {reviewed.effectivePrice.effect.toLowerCase()} ({reviewed.effectivePrice.basis})
+                </div>
+              )}
+              <div className="faint">Review valid {expiresIn}s</div>
+            </div>
+          )}
+          {reviewed && (reviewed.warnings.length > 0 || !reviewed.dryRun?.ok) && (
+            <div className={`review ${reviewed.dryRun?.ok ? 'ok' : 'bad'}`}>
+              {reviewed.dryRun?.errors.map((e, i) => (
                 <div key={i} className="down">
                   {e.message}
                 </div>
               ))}
-              {review.warnings.map((w, i) => (
+              {reviewed.warnings.map((w, i) => (
                 <div key={i} className="warn">
                   {w.message}
                 </div>
               ))}
             </div>
           )}
-          {review?.ok && review.errors.length === 0 && review.warnings.length === 0 && <div className="review ok">Order checked by tastytrade. No warnings.</div>}
-          {msg && <div className={msg.ok ? 'ok-box' : 'error-box'}>{msg.text}</div>}
+          {reviewed?.dryRun?.ok && reviewed.warnings.length === 0 && <div className="review ok">Order checked by tastytrade. No warnings.</div>}
+          {phase.kind === 'outcome' && phase.error && !phase.intentId && <div className="review bad">{phase.error}</div>}
+          {phase.kind === 'outcome' && !phase.error && current?.outcome === 'denied' && current.dispatch === undefined ? (
+            <div className="review bad">
+              {(current.dryRun?.errors.length ? current.dryRun.errors.map((e) => e.message) : [current.error ?? 'Did not pass review']).map((m, i) => (
+                <div key={i} className="down">
+                  {m}
+                </div>
+              ))}
+            </div>
+          ) : (
+            phase.kind === 'outcome' && (phase.intentId || !phase.error) && (phase.error || current) && <OutcomeBox intent={phase.error ? undefined : current} error={phase.error} />
+          )}
+          {sendError && <div className="error-box">{sendError}</div>}
 
           <div className="ticket-actions">
             {readOnly ? (
@@ -534,18 +633,20 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 </button>
                 <div className="note warn">Read-only: orders can be reviewed, not sent.</div>
               </>
-            ) : review?.ok && !quickSend ? (
+            ) : reviewed || phase.kind === 'sending' ? (
               <>
-                <button className={`primary ${sideClass}`} disabled={busy} onClick={() => void doSend()}>
-                  {busy ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
-                  <small>{describe()}</small>
+                <button className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} onClick={() => void doSend()}>
+                  {phase.kind === 'sending' ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
+                  <small>
+                    {describe()} · {(reviewed ?? (phase.kind === 'sending' ? phase.intent : undefined))?.accountNumber}
+                  </small>
                 </button>
-                <button className="ghost" onClick={() => setReview(null)}>
+                <button className="ghost" disabled={phase.kind === 'sending'} onClick={() => setPhase({ kind: 'editing' })}>
                   Edit order
                 </button>
               </>
             ) : (
-              <button className="primary" disabled={busy || qty <= 0} onClick={() => void reviewThenSend()}>
+              <button className="primary" disabled={busy || qty <= 0 || !acct} onClick={() => void doReview()}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{describe()}</small>
               </button>
@@ -555,4 +656,40 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       )}
     </div>
   )
+}
+
+/** The outcome of a sent intent, live from server events; unknown outcomes can be rechecked. */
+export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: string }) {
+  const [busy, setBusy] = useState(false)
+  if (error || !intent) return <div className="error-box">{error ?? 'Failed'}</div>
+  const o = intent.outcome
+  const id = intent.broker?.orderId
+  const text = `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
+  if (o === 'accepted' || o === 'pending') return <div className="ok-box">{text}</div>
+  if (o === 'unknown')
+    return (
+      <div className="warn-box outcome-unknown">
+        <div>
+          <b>{text}</b>
+        </div>
+        <div className="muted">
+          Account {intent.accountNumber} · ref {intent.externalIdentifier}
+          {intent.lastCheckAt ? ` · last checked ${new Date(intent.lastCheckAt).toLocaleTimeString([], { hour12: false })}${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
+        </div>
+        <button
+          className="small"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            void tasty
+              .recheckIntent(intent.id)
+              .then(putIntent, () => {})
+              .finally(() => setBusy(false))
+          }}
+        >
+          Recheck
+        </button>
+      </div>
+    )
+  return <div className="error-box">{`${text}${intent.error ? `: ${intent.error}` : intent.broker?.rejectReason ? `: ${intent.broker.rejectReason}` : ''}`}</div>
 }

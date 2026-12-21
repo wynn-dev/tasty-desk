@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { mapOrder } from '@tasty-desk/core'
+import type { OrderRequest } from '@tasty-desk/core/types'
 import { OrderError } from '../src/orders/engine'
 import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
 
@@ -9,7 +10,7 @@ import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fake
 let f: Fixture
 afterEach(() => f?.close())
 
-const place = (acct = 'A1', order = limitBuy()) => ({ accountNumber: acct, operation: 'place' as const, order })
+const place = (acct = 'A1', order: OrderRequest = limitBuy()) => ({ accountNumber: acct, operation: 'place' as const, order })
 
 describe('at-most-once dispatch', () => {
   it('simultaneous duplicate sends of one intent transmit once (finding #2)', async () => {
@@ -365,8 +366,9 @@ describe('replace (findings #11, G)', () => {
     const me = device()
     const held = f.broker.hold('A1', { legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '10', action: 'Buy to Open', fills: [] }] })
     const i = await f.engine.preview(me, { accountNumber: 'A1', operation: 'replace', orderId: String(held.id), changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.1 } })
-    held.legs[0]['remaining-quantity'] = '6'
-    held.legs[0].fills = [{ 'fill-price': '1', quantity: '4' }]
+    const leg = (held.legs as any[])[0]
+    leg['remaining-quantity'] = '6'
+    leg.fills = [{ 'fill-price': '1', quantity: '4' }]
     const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
     expect(r.outcome).toBe('refused')
     expect(r.error).toMatch(/filled/)

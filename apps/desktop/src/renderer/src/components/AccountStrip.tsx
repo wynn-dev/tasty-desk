@@ -18,7 +18,7 @@ export function AccountStrip() {
     open += r.open ?? 0
   }
   if (!status) return <div className="titlebar" />
-  const env = status.env === 'production' ? 'LIVE' : status.env === 'sandbox' ? 'SANDBOX' : 'SIMULATOR'
+  const env = status.env === 'production' ? 'LIVE' : status.env === 'sandbox' ? 'SANDBOX' : status.env === 'mock' ? 'SIMULATOR' : 'UNKNOWN'
   const items: [string, string, string?][] = balances
     ? [
         ['Net liq', fmtMoney(balances.netLiq)],

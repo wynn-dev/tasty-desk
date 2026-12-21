@@ -201,9 +201,11 @@ export class ServerLink {
     const s = this.lastStatus
     const connected = server.state === 'connected'
     return {
-      // Constant: main replays subscriptions itself, so renderers never need to.
-      sessionId: 1,
-      env: s?.env ?? 'mock',
+      // The server's session id: it changes when the server rebuilds its
+      // tastytrade session, so renderers refetch; 0 until we have heard from it.
+      sessionId: s?.sessionId ?? 0,
+      // Never assume the simulator: until the server says, the env is unknown.
+      env: s?.env ?? 'unknown',
       hasCredentials: connected ? !!s?.hasCredentials : false,
       readOnly: s?.readOnly ?? false,
       readOnlyLocked: s?.readOnlyLocked,

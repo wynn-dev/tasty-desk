@@ -201,7 +201,7 @@ describe('orders, permissions and read-only (protocol v2)', () => {
   })
 
   it('refuses the v1 account-less order methods', async () => {
-    await expect(t.client.call('orders.dryRun' as never, { order: limitBuy('AAPL', 1, 1) } as never)).rejects.toThrow(/protocol v2/)
+    await expect((t.client.call as (m: string, p: unknown) => Promise<unknown>).call(t.client, 'orders.dryRun', { order: limitBuy('AAPL', 1, 1) })).rejects.toThrow(/protocol v2/)
     await expect(t.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) } as never)).rejects.toThrow(/intentId/)
     await expect(t.client.call('orders.preview', { order: limitBuy('AAPL', 1, 1) } as never)).rejects.toThrow(/accountNumber/)
   })
@@ -223,8 +223,8 @@ describe('orders, permissions and read-only (protocol v2)', () => {
     expect(snap.orders.find((o) => o.id === orderId)?.externalIdentifier).toBe(`td-${i.id}`)
     const c = await t.client.cancelOrder({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
     expect(c.outcome).toBe('accepted')
-    expect(['Cancel Requested', 'Cancelled']).toContain(c.broker?.status)
-    await waitFor(async () => (await t.client.call('intents.get', { intentId: c.id })).broker?.status === 'Cancelled', 5000, 'cancelled')
+    expect(['Cancel Requested', 'Cancelled']).toContain(c.broker?.status ?? '')
+    await waitFor(async () => (await t.client.call('intents.get', { intentId: c.id })).broker?.status === 'Cancelled' || undefined, 5000, 'cancelled')
     const audit = h.store.recentAudit('device', 10)
     expect(audit.find((e) => e.tool === 'orders.submit' && e.outcome === 'ok')).toMatchObject({ deviceId: t.deviceId })
     expect(audit.find((e) => e.tool === 'orders.cancel' && e.outcome === 'ok')).toMatchObject({ deviceId: t.deviceId })

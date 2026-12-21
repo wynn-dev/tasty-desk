@@ -1,13 +1,15 @@
 import { memo, useState } from 'react'
 import { isOption, optionLabel } from '@shared/symbols'
-import type { Order, OrderType, TimeInForce } from '@shared/types'
+import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtQty } from '../format'
-import { useAccount, useSettings } from '../store/app'
+import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
+/** at most this many cancel requests in flight from "Cancel all" */
+const CANCEL_CONCURRENCY = 4
 
 export interface OrdersParams extends BaseParams {
   filter?: 'working' | 'filled' | 'all'
@@ -29,35 +31,82 @@ function priceText(o: Order) {
 function avgFill(o: Order): string {
   let qty = 0
   let notional = 0
-  for (const l of o.legs) for (const f of l.fills ?? []) {
-    qty += f.quantity
-    notional += f.price * f.quantity
-  }
+  for (const l of o.legs)
+    for (const f of l.fills ?? []) {
+      qty += f.quantity
+      notional += f.price * f.quantity
+    }
   return qty ? (notional / qty).toFixed(2) : ''
 }
+
+const outcomeText = (i: OrderIntent) =>
+  i.outcome === 'accepted' ? (i.broker?.status ?? 'accepted') : i.outcome === 'unknown' ? 'unknown, checking' : i.outcome === 'pending' ? 'sending' : `${i.outcome}${i.error ? `: ${i.error}` : ''}`
 
 const Row = memo(function Row({ o }: { o: Order }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState(o.price?.toString() ?? '')
   const [err, setErr] = useState<string | null>(null)
+  const [change, setChange] = useState<OrderIntent | null>(null)
+  const [busy, setBusy] = useState(false)
   const working = WORKING.has(o.status)
   const readOnly = !!useSettings()?.readOnly
 
-  const replace = async () => {
+  // Step 1: review the change on the server (a replace intent with its dry-run).
+  const reviewChange = async () => {
     const p = Number(price)
-    if (!(p >= 0)) return
+    if (!(p >= 0) || busy) return
     setErr(null)
-    const res = await tasty.replace(o.id, {
-      orderType: o.orderType as OrderType,
-      timeInForce: o.timeInForce as TimeInForce,
-      price: o.orderType === 'Stop' ? undefined : p,
-      priceEffect: o.priceEffect,
-      stopTrigger: o.orderType === 'Stop' ? p : o.stopTrigger,
-      gtcDate: o.gtcDate,
-      legs: o.legs.map((l) => ({ instrumentType: l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
-    })
-    if (!res.ok) setErr(res.error ?? 'Replace failed')
-    else setEditing(false)
+    setBusy(true)
+    try {
+      const i = await tasty.preview({
+        accountNumber: o.accountNumber,
+        operation: 'replace',
+        orderId: o.id,
+        changes: {
+          orderType: o.orderType as OrderType,
+          timeInForce: o.timeInForce as TimeInForce,
+          price: o.orderType === 'Stop' ? undefined : p,
+          priceEffect: o.priceEffect,
+          stopTrigger: o.orderType === 'Stop' ? p : o.stopTrigger,
+          gtcDate: o.gtcDate
+        },
+        clientRequestId: crypto.randomUUID()
+      })
+      if (i.outcome !== 'reviewed') setErr(i.error ?? 'The change did not pass review')
+      else setChange(i)
+    } catch (e) {
+      setErr(cleanError(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Step 2: send exactly the reviewed change.
+  const sendChange = async () => {
+    if (!change || busy) return
+    setBusy(true)
+    try {
+      const r = await tasty.submitIntent({ intentId: change.id, accountNumber: change.accountNumber })
+      putIntent(r)
+      if (r.outcome === 'accepted' || r.outcome === 'pending') setEditing(false)
+      else setErr(r.error ?? `Change ${r.outcome}`)
+    } catch (e) {
+      setErr(cleanError(e))
+    } finally {
+      setChange(null)
+      setBusy(false)
+    }
+  }
+
+  const cancel = async (target: { orderId?: string; complexOrderId?: string }) => {
+    setErr(null)
+    try {
+      const r = await tasty.cancelOrder({ accountNumber: o.accountNumber, ...target })
+      putIntent(r)
+      if (r.outcome !== 'accepted' && r.outcome !== 'pending') setErr(`Cancel ${outcomeText(r)}`)
+    } catch (e) {
+      setErr(cleanError(e))
+    }
   }
 
   const time = o.receivedAt ? new Date(o.receivedAt).toLocaleTimeString([], { hour12: false }) : ''
@@ -68,16 +117,27 @@ const Row = memo(function Row({ o }: { o: Order }) {
       <td>{o.orderType}</td>
       <td className="num">
         {editing ? (
-          <input
-            className="inline-num"
-            autoFocus
-            value={price}
-            onChange={(e) => setPrice(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void replace()
-              if (e.key === 'Escape') setEditing(false)
-            }}
-          />
+          change ? (
+            <span className="inline-confirm" title={change.summary.join('\n')}>
+              <button className="small primary" disabled={busy} onClick={() => void sendChange()}>
+                Send change
+              </button>
+              <button className="small ghost" disabled={busy} onClick={() => (setChange(null), setEditing(false))}>
+                ✕
+              </button>
+            </span>
+          ) : (
+            <input
+              className="inline-num"
+              autoFocus
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.repeat) void reviewChange()
+                if (e.key === 'Escape') setEditing(false)
+              }}
+            />
+          )
         ) : (
           <span className={o.editable ? 'clickable' : ''} onClick={() => o.editable && working && !readOnly && setEditing(true)} title={o.editable ? 'Click to change price' : undefined}>
             {priceText(o)}
@@ -93,12 +153,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
       <td className="num">{avgFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button
-            className="small danger"
-            disabled={readOnly}
-            title={readOnly ? 'Read-only mode' : undefined}
-            onClick={() => void tasty.cancel(o.id).then((r) => !r.ok && setErr(r.error ?? 'Cancel failed'))}
-          >
+          <button className="small danger" disabled={readOnly} title={readOnly ? 'Read-only mode' : undefined} onClick={() => void cancel({ orderId: o.id })}>
             Cancel
           </button>
         )}
@@ -107,7 +162,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
             className="small"
             disabled={readOnly}
             title={readOnly ? 'Read-only mode' : 'Cancel the whole bracket'}
-            onClick={() => void tasty.cancelComplex(o.complexOrderId!).then((r) => !r.ok && setErr(r.error ?? 'Cancel failed'))}
+            onClick={() => void cancel({ complexOrderId: o.complexOrderId })}
           >
             Cancel bracket
           </button>
@@ -117,21 +172,87 @@ const Row = memo(function Row({ o }: { o: Order }) {
   )
 })
 
+/** Order actions sent but not settled (pending, or unknown and being reconciled), plus unacknowledged unknowns. */
+function InFlight({ account }: { account?: string }) {
+  const intents = useIntents()
+  const [busy, setBusy] = useState<string | null>(null)
+  const open = [...intents.values()]
+    .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && !i.acknowledgedAt)))
+    .sort((a, b) => b.createdAt - a.createdAt)
+  if (!open.length) return null
+  const act = (id: string, fn: () => Promise<OrderIntent>) => {
+    setBusy(id)
+    void fn()
+      .then(putIntent, () => {})
+      .finally(() => setBusy(null))
+  }
+  return (
+    <div className="inflight">
+      {open.map((i) => (
+        <div key={i.id} className={`inflight-row ${i.outcome === 'unknown' ? 'warn-box' : ''}`} data-intent={i.id}>
+          <b>{i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b> {i.operation} · {i.summary[0]}
+          <span className="muted">
+            {' '}
+            · account {i.accountNumber} · ref {i.externalIdentifier ?? i.id}
+            {i.lastCheckAt ? ` · checked ${new Date(i.lastCheckAt).toLocaleTimeString([], { hour12: false })}${i.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
+          </span>
+          {i.outcome === 'unknown' && (
+            <>
+              <span className="muted"> · never resent automatically</span>
+              <button className="small" disabled={busy === i.id} onClick={() => act(i.id, () => tasty.recheckIntent(i.id))}>
+                Recheck
+              </button>
+              <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id))}>
+                Acknowledge
+              </button>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export function Orders({ params, update }: PanelProps<OrdersParams>) {
-  const { orders } = useAccount()
+  const { orders, accountNumber, selected } = useAccount()
+  const account = accountNumber ?? selected
   const filter = params.filter ?? 'working'
   const [err, setErr] = useState<string | null>(null)
-  const shown = orders.filter((o) =>
-    filter === 'all' ? true : filter === 'working' ? WORKING.has(o.status) : o.status === 'Filled'
-  )
-  const working = orders.filter((o) => WORKING.has(o.status) && o.cancellable)
+  const [cancelling, setCancelling] = useState(false)
+  const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? WORKING.has(o.status) : o.status === 'Filled'))
+  const working = orders.filter((o) => WORKING.has(o.status) && o.cancellable && o.status !== 'Cancel Requested')
   const readOnly = !!useSettings()?.readOnly
 
   const cancelAll = async () => {
-    if (!working.length || !confirm(`Cancel ${working.length} working order(s)?`)) return
-    const results = await Promise.all(working.map((o) => tasty.cancel(o.id)))
-    const failed = results.filter((r) => !r.ok)
-    setErr(failed.length ? `${failed.length} cancel(s) failed: ${failed[0].error}` : null)
+    if (!working.length || cancelling || !confirm(`Cancel ${working.length} working order(s)?`)) return
+    setCancelling(true)
+    // One request per bracket (its complex id), one per standalone order: never a sibling twice.
+    const jobs: { label: string; accountNumber: string; orderId?: string; complexOrderId?: string }[] = []
+    const groups = new Set<string>()
+    for (const o of working) {
+      if (o.complexOrderId) {
+        if (groups.has(o.complexOrderId)) continue
+        groups.add(o.complexOrderId)
+        jobs.push({ label: `bracket ${o.complexOrderId}`, accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })
+      } else jobs.push({ label: `#${o.id}`, accountNumber: o.accountNumber, orderId: o.id })
+    }
+    const failures: string[] = []
+    let next = 0
+    const worker = async () => {
+      while (next < jobs.length) {
+        const j = jobs[next++]
+        try {
+          const r = await tasty.cancelOrder({ accountNumber: j.accountNumber, orderId: j.orderId, complexOrderId: j.complexOrderId })
+          putIntent(r)
+          if (r.outcome !== 'accepted' && r.outcome !== 'pending') failures.push(`${j.label}: ${outcomeText(r)}`)
+        } catch (e) {
+          failures.push(`${j.label}: ${cleanError(e)}`)
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(CANCEL_CONCURRENCY, jobs.length) }, worker))
+    setErr(failures.length ? `${failures.length} of ${jobs.length} cancel(s) did not go through: ${failures.join('; ')}` : null)
+    setCancelling(false)
   }
 
   return (
@@ -148,10 +269,16 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           ]}
         />
         <span className="spacer" />
-        <button className="danger" disabled={!working.length || readOnly} title={readOnly ? 'Read-only mode' : undefined} onClick={() => void cancelAll().catch((e) => setErr(cleanError(e)))}>
-          Cancel all
+        <button
+          className="danger"
+          disabled={!working.length || readOnly || cancelling}
+          title={readOnly ? 'Read-only mode' : undefined}
+          onClick={() => void cancelAll().catch((e) => setErr(cleanError(e)))}
+        >
+          {cancelling ? 'Cancelling…' : 'Cancel all'}
         </button>
       </Toolbar>
+      <InFlight account={account} />
       {err && <div className="error-box">{err}</div>}
       {!shown.length ? (
         <Empty>No {filter === 'all' ? '' : filter} orders</Empty>

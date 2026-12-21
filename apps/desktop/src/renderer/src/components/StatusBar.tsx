@@ -5,7 +5,7 @@ import { fmtTimeET } from '../format'
 import { useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 
-const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }
+const ENV_LABEL: Record<Env | 'unknown', string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE', unknown: 'UNKNOWN' }
 
 function Dot({ state, label, title }: { state: ConnState; label: string; title?: string }) {
   return (

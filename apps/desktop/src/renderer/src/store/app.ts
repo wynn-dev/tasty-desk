@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { AccountSnapshot, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, Settings, StagedOrder } from '@shared/types'
+import type { AccountSnapshot, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import { tasty } from '../api'
 import { resubscribeAll } from './quotes'
 
@@ -26,6 +26,22 @@ export const settingsBox = new Box<Settings | null>(null)
 export const accountBox = new Box<AccountSnapshot>({ accounts: [], positions: [], orders: [] })
 export const linkBox = new Box<LinkState>({})
 export const agentBox = new Box<AgentStatus | null>(null)
+/** order intents by id (this device's, other devices' and agents'), kept fresh by server events */
+export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
+/** server alarms the owner has not dismissed */
+export const alarmsBox = new Box<ServerAlarm[]>([])
+
+export function putIntent(i: OrderIntent) {
+  const cur = intentsBox.get().get(i.id)
+  if (cur && cur.updatedAt > i.updatedAt) return
+  const m = new Map(intentsBox.get())
+  m.set(i.id, i)
+  intentsBox.set(m)
+}
+
+export function dismissAlarm(a: ServerAlarm) {
+  alarmsBox.set(alarmsBox.get().filter((x) => x !== a))
+}
 
 const stageListeners = new Set<(o: StagedOrder & { origin?: number }) => void>()
 export function onStage(cb: (o: StagedOrder & { origin?: number }) => void) {
@@ -55,6 +71,11 @@ export async function initAppStores() {
   tasty.on('link', (l) => linkBox.set({ ...l }))
   tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
   tasty.on('agentStatus', (a) => agentBox.set(a))
+  tasty.on('intent', (i) => putIntent(i))
+  tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
+  void tasty.intents().then((list) => {
+    for (const i of list) putIntent(i)
+  }, () => {})
   void tasty.agentStatus().then((a) => {
     if (!agentBox.get()) agentBox.set(a)
   })
@@ -76,6 +97,8 @@ export const useStatus = () => statusBox.use()
 export const useSettings = () => settingsBox.use()
 export const useAccount = () => accountBox.use()
 export const useAgent = () => agentBox.use()
+export const useIntents = () => intentsBox.use()
+export const useAlarms = () => alarmsBox.use()
 
 export function useLinked(color: LinkColor): Instrument | undefined {
   const l = linkBox.use()

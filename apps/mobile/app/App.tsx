@@ -10,6 +10,7 @@ import { useStore } from '../lib/store'
 import { ApprovalSheet, LockCover } from './Overlays'
 import { Pairing, TradeKeySetup } from './Pairing'
 import { Shell } from './Shell'
+import * as UI from 'one/ui'
 import { useDark } from './theme'
 
 export function App() {
@@ -38,6 +39,7 @@ export function App() {
   }, [paired])
 
   return (
+    <UI.ReservedRegions.Provider style={{ flex: 1 }}>
     <div className={dark ? 'td' : 'td td-light'} onPointerDown={noteActivity} style={{ position: 'relative' }}>
       {paired ? <Shell /> : <Pairing initialLink={link} />}
       {paired && tradeKey === 'setup' && !keyLater && !locked ? (
@@ -51,5 +53,6 @@ export function App() {
       {paired ? <ApprovalSheet /> : null}
       <LockCover />
     </div>
+    </UI.ReservedRegions.Provider>
   )
 }

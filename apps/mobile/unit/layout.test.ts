@@ -3,7 +3,8 @@ import { chooseLayout, clampSplit, type LayoutInput } from '../lib/layout'
 
 // Values read from the iPhone Duo simulator (iOS 27.2) in each pose.
 const camera = { x: 867, y: 0, width: 84, height: 124 }
-const closed: LayoutInput = { width: 466, height: 678, horizontal: 'compact', hinge: { status: 'closed' }, segments: [{ x: 0, y: 0, width: 466, height: 678 }], occlusions: [] }
+const island = { x: 382, y: 0, width: 84, height: 174 }
+const closed: LayoutInput = { width: 466, height: 678, horizontal: 'compact', hinge: { status: 'closed' }, segments: [{ x: 0, y: 0, width: 466, height: 678 }], occlusions: [island] }
 const flat: LayoutInput = { width: 951, height: 669, horizontal: 'regular', hinge: { status: 'fullyOpen' }, segments: [{ x: 0, y: 0, width: 951, height: 669 }], occlusions: [camera] }
 const half: LayoutInput = {
   ...flat,
@@ -16,8 +17,8 @@ const half: LayoutInput = {
 
 describe('Duo layouts', () => {
   it('uses the compact tab layout on the outer screen and on a normal iPhone', () => {
-    expect(chooseLayout(closed)).toEqual({ mode: 'compact' })
-    expect(chooseLayout({ ...closed, width: 402, height: 874, hinge: null })).toEqual({ mode: 'compact' })
+    expect(chooseLayout(closed)).toEqual({ mode: 'compact', occlusion: island })
+    expect(chooseLayout({ ...closed, width: 402, height: 874, hinge: null, occlusions: [] })).toEqual({ mode: 'compact', occlusion: null })
   })
 
   it('opens flat into a three-pane desk that keeps clear of the camera', () => {

@@ -2,6 +2,7 @@
 //
 // iPhone Duo (measured on the iOS 27.2 simulator):
 //   closed      outer panel 466x678 pt, size class compact/regular        -> compact (tab bar)
+//   outer island an active occlusion at the top right (84x174 pt)          -> header kept clear
 //   open flat   inner panel 951x669 pt, regular/regular, one segment       -> desk (3 panes)
 //   half open   951x669, an active division at x 455.5..495.5 (40 pt)      -> split across the fold
 //   camera      an active occlusion at the top right (84x124 pt)           -> kept clear
@@ -26,12 +27,12 @@ export interface LayoutInput {
 }
 
 export type Layout =
-  | { mode: 'compact' }
+  | { mode: 'compact'; occlusion: Rect | null }
   | { mode: 'desk'; columns: 2 | 3; occlusion: Rect | null }
   | { mode: 'split'; axis: 'row' | 'column'; first: Rect; second: Rect; occlusion: Rect | null }
 
-/** The occlusion in the top-right corner, if any (where the desk's top bar must end early). */
-function topRight(input: LayoutInput): Rect | null {
+/** The occlusion in the top-right corner, if any (where top bars must end early). */
+export function topRight(input: Pick<LayoutInput, 'width' | 'occlusions'>): Rect | null {
   let best: Rect | null = null
   for (const o of input.occlusions) {
     if (o.y > 8 || o.x + o.width < input.width * 0.6) continue
@@ -49,7 +50,7 @@ export function chooseLayout(input: LayoutInput): Layout {
     const min = axis === 'row' ? Math.min(a.width, b.width) : Math.min(a.height, b.height)
     if (min >= 280) return { mode: 'split', axis, first: a, second: b, occlusion }
   }
-  if (input.horizontal !== 'regular' || input.width < 600) return { mode: 'compact' }
+  if (input.horizontal !== 'regular' || input.width < 600) return { mode: 'compact', occlusion }
   return { mode: 'desk', columns: input.width >= 880 ? 3 : 2, occlusion }
 }
 

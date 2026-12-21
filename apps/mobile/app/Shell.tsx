@@ -6,8 +6,10 @@
 //   split (half open)                      chart on one side of the fold, trading on the other
 import { useHinge, useReservedRegions, useSizeClass, useWindowSegments, useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
-import * as UI from 'one/ui'
 import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
+import { useFresh, useQuote } from '../lib/quotes'
+import { useQuoteSubs } from '../lib/subs'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
 import { chooseLayout, clampSplit, type Layout, type LayoutInput, type Rect } from '../lib/layout'
@@ -21,15 +23,8 @@ import { SettingsSheet } from './Settings'
 import { Ticket } from './Ticket'
 import { Watchlist } from './Watchlist'
 
+/** Needs a UI.ReservedRegions.Provider around the window (App does that). */
 export function Shell({ force }: { force?: LayoutInput }) {
-  return (
-    <UI.ReservedRegions.Provider style={{ flex: 1 }}>
-      <ShellInner force={force} />
-    </UI.ReservedRegions.Provider>
-  )
-}
-
-function ShellInner({ force }: { force?: LayoutInput }) {
   const win = useWindowSize()
   const sc = useSizeClass()
   const hinge = useHinge()
@@ -60,7 +55,7 @@ function ShellInner({ force }: { force?: LayoutInput }) {
         <ChartPanel testID="chart-full" />
       </div>
     )
-  else if (layout.mode === 'compact') body = <Compact onSettings={openSettings} />
+  else if (layout.mode === 'compact') body = <Compact onSettings={openSettings} occlusion={layout.occlusion} />
   else if (layout.mode === 'desk') body = <Desk columns={layout.columns} occlusion={layout.occlusion} width={force?.width ?? win.width} onSettings={openSettings} />
   else body = <Split first={layout.first} second={layout.second} axis={layout.axis} occlusion={layout.occlusion} onSettings={openSettings} />
 
@@ -111,23 +106,34 @@ const TABS: { id: CompactTab; label: string }[] = [
   { id: 'account', label: 'Account' }
 ]
 
-function Compact({ onSettings }: { onSettings: () => void }) {
+function Compact({ onSettings, occlusion }: { onSettings: () => void; occlusion: Rect | null }) {
   const tab = useStore(ui, (s) => s.tab)
+  // Keep the header's content clear of the status/camera island (outer Duo screen: 84x174 at
+  // the top right); the header is at least as tall as the island and padded on the right.
+  const reserve = occlusion ? occlusion.width + 8 : 0
+  const minHeader = occlusion ? occlusion.y + occlusion.height : 0
   return (
     <div className="col grow">
-      <div className="topbar" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', height: 'calc(env(safe-area-inset-top, 0px) + 44px)' }}>
-        <ConnBadge />
-        <span className="grow" />
-        <button type="button" className="iconBtn" onClick={onSettings} aria-label="Settings" data-testid="open-settings">
-          ⚙
-        </button>
+      <div
+        className="col"
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingRight: reserve, minHeight: minHeader, justifyContent: 'flex-end', borderBottom: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}
+        data-testid="compact-header"
+      >
+        <div className="row" style={{ height: 44, gap: 10, paddingLeft: 12 }}>
+          <ConnBadge />
+          <span className="grow" />
+          <button type="button" className="iconBtn" onClick={onSettings} aria-label="Settings" data-testid="open-settings">
+            ⚙
+          </button>
+        </div>
+        {tab !== 'chart' ? <SymbolStrip /> : null}
+        {tab !== 'account' ? (
+          <div style={{ padding: '6px 12px 10px' }}>
+            <AccountLine compactLine />
+          </div>
+        ) : null}
       </div>
       <FailedBanner />
-      {tab !== 'account' ? (
-        <div className="section" style={{ paddingTop: 8, paddingBottom: 8 }}>
-          <AccountLine compactLine />
-        </div>
-      ) : null}
       <div className="col grow">
         {tab === 'watch' ? <Watchlist openTab="chart" /> : null}
         {tab === 'chart' ? <ChartPanel compact /> : null}
@@ -153,6 +159,34 @@ function Compact({ onSettings }: { onSettings: () => void }) {
         ))}
       </nav>
     </div>
+  )
+}
+
+/** The followed symbol with its live price; tap for the chart. */
+function SymbolStrip() {
+  const inst = useStore(ui, (s) => s.symbol)
+  const q = useQuote(inst.streamerSymbol)
+  const fresh = useFresh(inst.streamerSymbol)
+  useQuoteSubs([inst.streamerSymbol])
+  const ch = dayChange(q)
+  return (
+    <button
+      type="button"
+      className="row"
+      style={{ height: 40, gap: 10, paddingLeft: 12, background: 'transparent', border: 0 }}
+      onClick={() => ui.set((s) => ({ ...s, tab: 'chart' }))}
+      data-testid="symbol-strip"
+    >
+      <span className="sym" style={{ fontSize: 17 }}>
+        {inst.symbol}
+      </span>
+      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: 17 }}>
+        {px(q?.last)}
+      </span>
+      <span className={fresh ? dir(ch) : 'stale'} style={{ fontWeight: 600 }}>
+        {signed(ch)} {pct(dayChangePct(q))}
+      </span>
+    </button>
   )
 }
 

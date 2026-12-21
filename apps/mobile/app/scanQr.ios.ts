@@ -2,8 +2,13 @@
 import { iOS } from 'one/ios'
 
 export function canScan(): boolean {
-  const S = iOS.DataScannerViewController
-  return !!S && S.isSupported && S.isAvailable
+  try {
+    // throws where VisionKit's scanner does not exist (the Simulator)
+    const S = iOS.DataScannerViewController
+    return !!S && S.isSupported && S.isAvailable
+  } catch {
+    return false
+  }
 }
 
 /** Resolves with the first QR payload, or null when the user closes the scanner. */

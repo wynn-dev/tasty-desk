@@ -6,6 +6,7 @@ import { conn, pair, setUpTradeKey } from '../lib/conn'
 import { biometry } from '../lib/device'
 import { haptic } from '../lib/haptics'
 import { useStore } from '../lib/store'
+import { useTopRight } from './reserve'
 import { canScan, scanQr } from './scanQr'
 
 export function Pairing({ initialLink }: { initialLink?: string }) {
@@ -39,9 +40,11 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialLink])
 
+  const island = useTopRight()
   return (
     <div className="td" data-testid="pairing">
-      <div className="col scroll" style={{ flex: 1, padding: 24, paddingTop: 'calc(env(safe-area-inset-top, 0px) + 40px)', gap: 18, maxWidth: 520, alignSelf: 'center', width: '100%' }}>
+      <div className="col scroll" style={{ flex: 1 }}>
+      <div className="col" style={{ paddingLeft: 24, paddingRight: 24, paddingBottom: 24, paddingTop: island ? island.y + island.height + 12 : 60, gap: 18, maxWidth: 560, alignSelf: 'center', width: '100%', boxSizing: 'border-box' }}>
         <span className="brandMark">Tasty Desk</span>
         <span className="strong" style={{ fontSize: 22 }}>
           Pair with your server
@@ -127,6 +130,7 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
         <button type="button" className="btn btnGhost" onClick={() => setManual((m) => !m)}>
           {manual ? 'Use a pairing link instead' : 'Enter the address and code instead'}
         </button>
+      </div>
       </div>
     </div>
   )

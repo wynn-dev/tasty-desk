@@ -23,11 +23,12 @@ export class SkiaChartSurface {
   private w = 0
   private h = 0
 
-  constructor(
-    readonly engine: ChartEngine,
-    private readonly D: OneDrawing,
-    opts: SkiaPainterOptions = {}
-  ) {
+  readonly engine: ChartEngine
+  private readonly D: OneDrawing
+
+  constructor(engine: ChartEngine, D: OneDrawing, opts: SkiaPainterOptions = {}) {
+    this.engine = engine
+    this.D = D
     this.painter = new SkiaPainter(D, opts)
     this.signal = {
       subscribe: (listener) => {

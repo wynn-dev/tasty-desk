@@ -20,12 +20,13 @@ export class CanvasPainter implements Painter {
   private baseline: CanvasTextBaseline | '' = ''
   private dash: readonly number[] = []
 
-  constructor(
-    readonly ctx: Ctx,
-    pixelRatio = 1,
-    readonly fontFamily = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif"
-  ) {
+  readonly ctx: Ctx
+  readonly fontFamily: string
+
+  constructor(ctx: Ctx, pixelRatio = 1, fontFamily = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif") {
+    this.ctx = ctx
     this.pixelRatio = pixelRatio
+    this.fontFamily = fontFamily
   }
 
   beginFrame(width: number, height: number): void {

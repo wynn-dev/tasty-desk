@@ -73,7 +73,10 @@ export class TimeZone {
   private readonly fmt: Intl.DateTimeFormat | null
   readonly isUtc: boolean
 
-  constructor(readonly name: string = 'UTC') {
+  readonly name: string
+
+  constructor(name = 'UTC') {
+    this.name = name
     this.isUtc = name === 'UTC' || name === 'Etc/UTC'
     this.fmt =
       this.isUtc || name === 'local'

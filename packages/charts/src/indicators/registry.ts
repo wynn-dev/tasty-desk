@@ -53,14 +53,17 @@ export class IndicatorInstance {
   /** Pane index assigned by the chart. */
   pane = 0
 
+  readonly id: string
+
   constructor(
-    readonly id: string,
+    id: string,
     def: IndicatorDef,
     params: Params | undefined,
     style: Record<string, OutputStyleOverride> | undefined,
     hidden: boolean | undefined,
     theme: ChartTheme
   ) {
+    this.id = id
     this.def = def
     this.params = { ...def.defaults, ...params }
     this.style = { ...style }

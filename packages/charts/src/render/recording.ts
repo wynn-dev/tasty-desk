@@ -24,11 +24,14 @@ export class RecordingPainter implements Painter {
   private segments = 0
   private stack: [string, string, number, readonly number[], number][] = []
 
-  constructor(
-    readonly pixelRatio = 1,
-    /** Average glyph advance relative to the font size, for measureText. */
-    readonly advance = 0.6
-  ) {}
+  readonly pixelRatio: number
+  /** Average glyph advance relative to the font size, for measureText. */
+  readonly advance: number
+
+  constructor(pixelRatio = 1, advance = 0.6) {
+    this.pixelRatio = pixelRatio
+    this.advance = advance
+  }
 
   beginFrame(): void {
     this.ops = []
@@ -107,7 +110,10 @@ export class RecordingPainter implements Painter {
 export class NullPainter implements Painter {
   vertices = 0
   texts = 0
-  constructor(readonly pixelRatio = 2) {}
+  readonly pixelRatio: number
+  constructor(pixelRatio = 2) {
+    this.pixelRatio = pixelRatio
+  }
   beginFrame(): void {}
   endFrame(): void {}
   save(): void {}

@@ -79,10 +79,12 @@ export class Pane {
   prevMin = NaN
   prevMax = NaN
   decimals = 2
-  constructor(
-    public stretch: number,
-    readonly main: boolean
-  ) {}
+  stretch: number
+  readonly main: boolean
+  constructor(stretch: number, main: boolean) {
+    this.stretch = stretch
+    this.main = main
+  }
   get bottom(): number {
     return this.top + this.height
   }
@@ -182,6 +184,7 @@ export class ChartEngine {
 
   // frame state
   private dirty = LAYER_ALL
+  private pendingShowLast = 0
   private lastSecond = -1
   private userMode: PriceScaleMode = 'normal'
   readonly coords: DrawingCoords
@@ -371,8 +374,8 @@ export class ChartEngine {
 
   /** Show the last `bars` bars. */
   showLast(bars: number): void {
-    const last = this.series.length - 1
-    this.timeScale.setVisibleRange(Math.max(0, last - bars + 1), last + this.timeScale.rightMargin)
+    // applied in frame(), after layout and data preparation, so width and last index are current
+    this.pendingShowLast = bars
     this.invalidate(LAYER_ALL)
   }
 
@@ -623,6 +626,12 @@ export class ChartEngine {
     if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) {
       this.layout()
       this.prepare()
+      if (this.pendingShowLast > 0 && this.width > 0) {
+        const last = this.series.length - 1
+        this.timeScale.setVisibleRange(Math.max(0, last - this.pendingShowLast + 1), last + this.timeScale.rightMargin)
+        this.pendingShowLast = 0
+        this.updateVisible()
+      }
       this.autoscale()
     }
     return this.dirty
@@ -692,6 +701,10 @@ export class ChartEngine {
       for (const ind of this.indicators) if (ind.valid < s.length) ind.update(s, s.flags, ind.valid)
     }
     if (this.compare && this.compare.aligned.length !== s.capacity) this.alignCompare()
+    this.updateVisible()
+  }
+
+  private updateVisible(): void {
     if (this.timeScale.visibleRange(range)) {
       this.i0 = range[0]!
       this.i1 = range[1]!

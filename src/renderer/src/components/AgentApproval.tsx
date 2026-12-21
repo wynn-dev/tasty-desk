@@ -21,6 +21,7 @@ export function AgentApprovalPrompt() {
   const current = queue[0]
   useEffect(() => {
     if (!current) return
+    setNow(Date.now())
     const t = setInterval(() => setNow(Date.now()), 500)
     return () => clearInterval(t)
   }, [current])
@@ -30,7 +31,7 @@ export function AgentApprovalPrompt() {
     setQueue((q) => q.filter((x) => x.id !== current.id))
     void tasty.respondApproval(current.id, ok)
   }
-  const left = Math.max(0, Math.ceil((current.expiresAt - now) / 1000))
+  const left = Math.min(60, Math.max(0,Math.ceil((current.expiresAt - now) / 1000)))
   return (
     <div className="modal-backdrop approval-backdrop">
       <div className="modal approval" role="alertdialog" aria-label="Approve agent action">

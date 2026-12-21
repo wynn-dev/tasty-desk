@@ -124,7 +124,8 @@ const orderInput = z
 const OPTION_TYPES = new Set(['Equity Option', 'Future Option'])
 const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 
-const money = (x: number) => `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const money = (x: number) =>
+  `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 function quoteView(q: Quote | undefined, option: boolean) {
   if (!q) return { available: false }

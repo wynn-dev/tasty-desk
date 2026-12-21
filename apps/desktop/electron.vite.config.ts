@@ -4,7 +4,7 @@ import react from '@vitejs/plugin-react'
 
 const shared = { '@shared': resolve(import.meta.dirname, 'src/shared') }
 // Workspace packages ship TypeScript sources: bundle them instead of loading them at runtime.
-const workspace = ['@tasty-desk/core', '@tasty-desk/protocol']
+const workspace = ['@tasty-desk/core', '@tasty-desk/protocol', '@tasty-desk/charts']
 
 export default defineConfig({
   main: {
@@ -22,6 +22,7 @@ export default defineConfig({
   renderer: {
     resolve: { alias: { ...shared, '@renderer': resolve(import.meta.dirname, 'src/renderer/src') } },
     plugins: [react()],
-    build: { target: 'chrome140', sourcemap: true }
+    // Minified: less to parse on the first launch after an update (V8's code cache covers later ones).
+    build: { target: 'chrome140', sourcemap: true, minify: true }
   }
 })

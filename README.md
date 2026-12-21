@@ -170,6 +170,8 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 - **Read-only.** Any device can turn it on; only an `admin` device can turn it off. `readOnly: true` in `config.json`, `tdsrv start --read-only` or `TASTY_FORCE_READONLY=1` lock it on: no client can switch it off. Review (dry-run) still works. It blocks agents too.
 - **Network.** HTTP only on loopback, or on a private/tailnet address with `--allow-private-http`; TLS (built-in or via a proxy) otherwise. On a loopback listener the server checks the `Host` header (DNS rebinding); browsers from other origins are refused. Frames are capped at 1 MiB, slow clients cannot grow server memory (see PROTOCOL.md).
 - **What the audit log does not contain:** tokens, secrets or signatures.
+- **App lock (desktop).** Touch ID at launch, when the Mac sleeps or locks its screen, and after 5 minutes without keyboard or mouse input (Server dialog → *This Mac*: 1–60 minutes, sleep/screen-lock only, or off). macOS offers your account password when Touch ID is unavailable. While locked, the window shows a lock screen and nothing of the account; quotes keep streaming behind it so unlocking is instant. Sending, changing or cancelling an order, and approving an agent's order, asks for Touch ID again: every time (default) or once per unlock. This is enforced in the app's main process, not in the window. The device stays paired until you revoke it; you never type a password or a brokerage credential into the app.
+- **Startup cache (desktop).** To paint the last desk instantly, the app keeps what its windows last showed (account line, positions, orders, quotes, recent bars, chart drawings) in `cache.json` (mode 0600) in its data folder. It holds no credentials or keys; FileVault protects it at rest.
 
 ## Using it
 
@@ -182,7 +184,12 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
   - Brackets are sent as OTOCO orders: an entry plus a take-profit/stop-loss OCO pair.
   - In the Orders panel, click a working order's price to change it.
   - Read-only mode (Server dialog) blocks sending, changing and cancelling; Review still works.
-- **Status bar:** the badge shows the server's market (SIMULATOR, SANDBOX, LIVE) or OFFLINE / NOT PAIRED; the dots show the link to the server, tastytrade's API, quotes and the account stream.
+- **Charts** run on the in-house engine ([`packages/charts`](packages/charts/README.md)): candles, hollow, Heikin Ashi, bars, line, area and baseline; 18 indicators with parameters; 17 drawing tools on the left rail (click the small corner of a tool for its group); magnet; log, percent and auto scales; one compare symbol; 1m to monthly; **ETH** shows extended hours.
+  - Keyboard: <kbd>Esc</kbd> drops the tool or the selection, <kbd>Delete</kbd> removes the selected drawing, <kbd>⌥H</kbd> / <kbd>⌥J</kbd> / <kbd>⌥V</kbd> put a horizontal line, horizontal ray or vertical line at the crosshair, <kbd>⌥T</kbd> / <kbd>⌥F</kbd> / <kbd>⌥R</kbd> pick the trend line, fib retracement or rectangle.
+  - Your positions show as average-price lines and working orders as lines. Drag an order's line to change its price, or click its × to cancel. Both ask you to confirm (and for Touch ID), and need the `modify` permission and a writable server.
+  - Indicators, drawings, series type and scale are saved per symbol **on your server**, so they follow you to every window and device, live.
+- **Startup:** the app opens on your last desk at once, from its cache, with the numbers dimmed and a **CACHED** badge until the server connects. A line under the account strip says what it is waiting for.
+- **Status bar:** the badge shows the server's market (SIMULATOR, SANDBOX, LIVE) or OFFLINE / NOT PAIRED; the dots show the link to the server, tastytrade's API, quotes and the account stream. The padlock (⇧⌘L) locks the app.
 
 ## Agent access (MCP)
 
@@ -251,6 +258,7 @@ pnpm server start --simulator --config /tmp/tdsrv     # run the server from sour
 pnpm dev              # desktop with hot reload (set TASTY_DESK_PAIR=<link> to pair on start)
 pnpm server:build     # tdsrv binaries in apps/server/dist
 pnpm bench            # simulator load test (starts its own server)
+pnpm startup          # launch → first content, → live quotes, and wake → live, against a local simulator server
 ```
 
 ### Testing against a real account (read-only)

@@ -14,7 +14,8 @@
     "build": "pnpm --filter tasty-desk run build",
     "server": "bun apps/server/src/cli.ts",
     "server:build": "pnpm --filter @tasty-desk/server run build",
-    "bench": "pnpm --filter tasty-desk run bench"
+    "bench": "pnpm --filter tasty-desk run bench",
+    "startup": "pnpm --filter tasty-desk run startup"
   },
   "devDependencies": {
     "@types/node": "26.6.11",

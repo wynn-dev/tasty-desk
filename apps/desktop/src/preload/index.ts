@@ -13,7 +13,10 @@ const events: Record<string, string> = {
   addPanel: EVT.addPanel,
   agentStatus: EVT.agentStatus,
   agentApproval: EVT.agentApproval,
-  agentApprovalDone: EVT.agentApprovalDone
+  agentApprovalDone: EVT.agentApprovalDone,
+  lock: EVT.lock,
+  userState: EVT.userState,
+  freshness: EVT.freshness
 }
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
@@ -68,6 +71,13 @@ const api: TastyApi = {
 
   perf: () => invoke(IPC.perf),
   reportRendererPerf: (s) => ipcRenderer.send(SEND.rendererPerf, s),
+  mark: (name, at) => ipcRenderer.send(SEND.mark, name, at),
+
+  unlock: () => invoke(IPC.unlock),
+  lockNow: () => ipcRenderer.send(SEND.lockNow),
+  updateLock: (p) => invoke(IPC.lockUpdate, p),
+
+  setUserState: (key, value) => ipcRenderer.send(SEND.userStateSet, key, value),
 
   on: ((evt: string, cb: (p: unknown) => void) => {
     const ch = events[evt]

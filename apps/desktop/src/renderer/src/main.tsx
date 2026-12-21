@@ -7,7 +7,9 @@ import { initAppStores } from './store/app'
 import { perfCounters } from './store/quotes'
 
 async function boot() {
-  const [init] = await Promise.all([tasty.init(), initAppStores()])
+  // One round trip for the layout and the data of the first frame (cached or live).
+  const init = await tasty.init()
+  initAppStores(init.boot)
   if (init.perf) startPerfProbe()
   createRoot(document.getElementById('root')!).render(<App init={init} />)
 }

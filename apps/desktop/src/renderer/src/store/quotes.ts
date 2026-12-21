@@ -61,6 +61,13 @@ export function resubscribeAll() {
   queueFlush()
 }
 
+/** Last known quotes (startup cache) so rows show numbers before the socket is up. */
+export function seedQuotes(list: [string, Quote][]) {
+  for (const [sym, q] of list) if (!quotes.has(sym)) quotes.set(sym, q)
+}
+
+let firstLive = true
+
 export function getQuote(sym: string | undefined): Quote | undefined {
   return sym ? quotes.get(sym) : undefined
 }
@@ -114,6 +121,10 @@ tasty.on(
     const syms: string[] = []
     return (batch: QuoteBatch) => {
       const t0 = performance.now()
+      if (firstLive) {
+        firstLive = false
+        tasty.mark('first-live-quote', Date.now())
+      }
       if (batch.reset) syms.length = 0
       const defs = batch.defs
       if (defs) for (let k = 0; k < defs.length; k++) syms[defs[k][0]] = defs[k][1]

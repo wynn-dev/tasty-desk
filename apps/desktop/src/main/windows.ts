@@ -92,7 +92,7 @@ export class WindowManager {
       minWidth: 320,
       minHeight: 200,
       show: false,
-      backgroundColor: '#0d1117',
+      backgroundColor: '#0a0a0a',
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: { x: 10, y: 9 },
       title: 'Tasty Desk',

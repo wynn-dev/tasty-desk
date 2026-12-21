@@ -7,15 +7,18 @@ import {
   type IDockviewHeaderActionsProps,
   type IDockviewPanelProps
 } from 'dockview-react'
-import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
+import type { DesktopInit } from '@shared/desktop'
+import type { PanelKind, PanelSeed } from '@shared/types'
 import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
 import { Icon } from './components/common'
+import { ConnectionBanner } from './components/ConnectionBanner'
+import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
-import { useStatus } from './store/app'
+import { useFreshness, useLock, useStatus } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -163,9 +166,17 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
   )
 }
 
-export function App({ init }: { init: WindowInit }) {
+/** After the frame that shows the restored desk has been painted. */
+function markFirstContent() {
+  requestAnimationFrame(() => setTimeout(() => tasty.mark('first-content', Date.now()), 0))
+}
+
+export function App({ init }: { init: DesktopInit }) {
   const apiRef = useRef<DockviewApi | null>(null)
   const status = useStatus()
+  const lock = useLock()
+  const fresh = useFreshness()
+  const locked = !!lock?.locked
   const [showConn, setShowConn] = useState(false)
   const [showAgents, setShowAgents] = useState(false)
   const prompted = useRef(false)
@@ -208,20 +219,26 @@ export function App({ init }: { init: WindowInit }) {
         t = window.setTimeout(() => tasty.saveLayout(api.toJSON()), 300)
       })
       tasty.saveLayout(api.toJSON())
+      markFirstContent()
     },
     [init]
   )
 
   return (
-    <div className="app">
-      <AccountStrip />
-      <div className="workspace">
-        <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+    <div className={`app${locked ? ' locked' : ''}${fresh.live ? '' : ' stale'}`}>
+      {/* While locked the desk stays mounted (unlock is instant) but is not painted: no account data on screen. */}
+      <div className="desk" aria-hidden={locked || undefined} inert={locked || undefined}>
+        <AccountStrip />
+        <ConnectionBanner />
+        <div className="workspace">
+          <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+        </div>
+        <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
+        {showConn && <ServerDialog onClose={() => setShowConn(false)} />}
+        {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
+        <AgentApprovalPrompt />
       </div>
-      <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
-      {showConn && <ServerDialog onClose={() => setShowConn(false)} />}
-      {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
-      <AgentApprovalPrompt />
+      <LockScreen />
     </div>
   )
 }

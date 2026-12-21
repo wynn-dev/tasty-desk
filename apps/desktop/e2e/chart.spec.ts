@@ -1,0 +1,203 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import type { TastyDeskClient, UserStateEntry } from '@tasty-desk/protocol'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, type Launched, type TestHooks } from './app'
+
+// The chart panel on @tasty-desk/charts against a simulator server: drawings
+// (tools, keyboard), live sync with another device through the server, and
+// dragging a working order's line to change its price.
+
+let a: Launched
+let phone: TastyDeskClient | null = null
+test.afterEach(async () => {
+  phone?.close()
+  phone = null
+  await a?.close()
+})
+
+type Engine = {
+  series: { length: number; close: Float64Array; time: Float64Array }
+  mainScale: { toY(p: number): number; fromY(y: number): number }
+  mainPane: { top: number; height: number }
+  plotWidth: number
+  getDrawings(): { id: string; type: string; points: { time: number; price: number }[] }[]
+  getIndicators(): { type: string }[]
+  hitTest(x: number, y: number): { kind: string; id?: string }
+  formatPrice(p: number): string
+}
+
+/** Evaluate `fn` with the chart engine in the page: write it as `({ __engine: e }) => …` (no closures). */
+function engine<T, A = undefined>(chart: Locator, fn: (el: { __engine: Engine }, arg: A) => T, arg?: A): Promise<T> {
+  return chart.locator('.chart-canvas').evaluate(fn as never, arg) as Promise<T>
+}
+
+async function canvasBox(chart: Locator) {
+  const b = await chart.locator('.chart-canvas').boundingBox()
+  if (!b) throw new Error('chart not laid out')
+  return b
+}
+
+async function openChart(page: Page, symbol: string) {
+  const chart = panel(page, 'chart')
+  await pickSymbol(chart, symbol)
+  await expect(chart.locator('.overlay-note')).toHaveCount(0, { timeout: 20_000 })
+  await expect.poll(() => engine(chart, ({ __engine: e }) => e.series.length), { timeout: 20_000 }).toBeGreaterThan(50)
+  // painted at least once with these bars (scales are only valid after a frame)
+  await expect.poll(() => engine(chart, ({ __engine: e }) => (e.hitTest(0, 0), e.mainPane.height))).toBeGreaterThan(50)
+  return chart
+}
+
+test('draws with tools and shortcuts, and syncs drawings with another device', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = await openChart(page, 'SPY')
+  phone = await pairPhone(a.server)
+  const seen: UserStateEntry[] = []
+  phone.on('userState', (e) => seen.push(e))
+  const count = () => chart.locator('.chart-host').getAttribute('data-drawings').then(Number)
+  const b = await canvasBox(chart)
+
+  // Horizontal line: one click.
+  await chart.getByRole('button', { name: 'Horizontal line' }).click()
+  await page.mouse.click(b.x + b.width * 0.4, b.y + b.height * 0.3)
+  await expect.poll(count).toBe(1)
+
+  // Trend line: drag from one point to another.
+  await chart.getByRole('button', { name: 'Trend line' }).click()
+  await page.mouse.move(b.x + b.width * 0.3, b.y + b.height * 0.6)
+  await page.mouse.down()
+  await page.mouse.move(b.x + b.width * 0.55, b.y + b.height * 0.4, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(count).toBe(2)
+
+  // Tools from a group's flyout: fib retracement, then Escape disarms a tool.
+  await chart.getByRole('button', { name: 'More tools' }).nth(2).click()
+  await page.getByRole('menuitem', { name: /Trend-based fib extension/ }).click()
+  await expect(chart.getByRole('button', { name: 'Trend-based fib extension' })).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Escape')
+  await expect(chart.getByRole('button', { name: 'Pointer' })).toHaveClass(/on/)
+
+  // Alt+H: a horizontal line at the crosshair, Alt+V a vertical one.
+  await page.mouse.move(b.x + b.width * 0.5, b.y + b.height * 0.5)
+  await page.keyboard.press('Alt+KeyH')
+  await page.keyboard.press('Alt+KeyV')
+  await expect.poll(count).toBe(4)
+
+  // Select the first line by clicking it, delete it with the keyboard.
+  const y = await engine(chart, ({ __engine: e }) => e.mainScale.toY(e.getDrawings()[0]!.points[0]!.price))
+  await page.mouse.click(b.x + b.width * 0.2, b.y + y)
+  await page.keyboard.press('Delete')
+  await expect.poll(count).toBe(3)
+
+  // The other device got every change through the server.
+  await expect.poll(() => (seen.filter((e) => e.key === 'chart/SPY').at(-1)?.value as { drawings?: unknown[] } | undefined)?.drawings?.length, { timeout: 10_000 }).toBe(3)
+  const stored = await phone.call('state.get', { keys: ['chart/SPY'] })
+  expect((stored.entries[0]!.value as { drawings: { type: string }[] }).drawings.map((d) => d.type).sort()).toEqual(['hline', 'trend', 'vline'])
+
+  // Indicators: add RSI from the picker; it follows the symbol too.
+  await chart.getByRole('button', { name: 'Indicators' }).click()
+  await page.locator('.ind-menu').getByRole('button', { name: /Relative Strength Index/ }).click()
+  await page.keyboard.press('Escape')
+  await expect.poll(() => engine(chart, ({ __engine: e }) => e.getIndicators().map((i) => i.type))).toEqual(['rsi'])
+  await expect.poll(async () => ((await phone!.call('state.get', { keys: ['chart/SPY'] })).entries[0]!.value as { indicators: unknown[] }).indicators.length).toBe(1)
+
+  // The phone draws: the desktop shows it live.
+  const cur = (await phone.call('state.get', { keys: ['chart/SPY'] })).entries[0]!.value as { drawings: unknown[] }
+  const t = await engine(chart, ({ __engine: e }) => e.series.time[e.series.length - 20]!)
+  await phone.call('state.set', { key: 'chart/SPY', value: { ...cur, drawings: [...cur.drawings, { id: 'from-phone', type: 'hline', points: [{ time: t, price: 1 }] }] } })
+  await expect.poll(count).toBe(4)
+  expect(await engine(chart, ({ __engine: e }) => e.getDrawings().some((d) => d.id === 'from-phone'))).toBe(true)
+
+  // Series type and scale persist per symbol.
+  await chart.getByRole('combobox', { name: 'Series type' }).selectOption('heikin-ashi')
+  await chart.getByRole('button', { name: 'Log' }).click()
+  await expect.poll(async () => ((await phone!.call('state.get', { keys: ['chart/SPY'] })).entries[0]!.value as { seriesType: string; priceMode: string })).toMatchObject({ seriesType: 'heikin-ashi', priceMode: 'log' })
+
+  // Another symbol starts clean; coming back restores SPY's chart.
+  await pickSymbol(chart, 'QQQ')
+  await expect.poll(count).toBe(0)
+  await pickSymbol(chart, 'SPY')
+  await expect.poll(count).toBe(4)
+  expect(await engine(chart, ({ __engine: e }) => e.getIndicators().length)).toBe(1)
+
+  // Monthly bars come from daily history.
+  await chart.getByRole('button', { name: 'M', exact: true }).click()
+  await expect.poll(() => engine(chart, ({ __engine: e }) => e.series.length), { timeout: 20_000 }).toBeGreaterThan(12)
+})
+
+test('drags a working order line to a new price (confirmed, with Touch ID) and cancels it from the chart', async () => {
+  a = await launch()
+  const { page, app } = a
+  await expectConnected(page)
+  const chart = await openChart(page, 'AAPL')
+
+  // A resting buy limit inside the visible price range, below the market.
+  const px = await engine(chart, ({ __engine: e }) => {
+    const p = e.mainScale.fromY(e.mainPane.top + e.mainPane.height * 0.8)
+    return Math.round(Math.min(p, e.series.close[e.series.length - 1]! * 0.995) * 100) / 100
+  })
+  const sent = await page.evaluate(
+    (price) =>
+      (window as any).tasty.submit({
+        orderType: 'Limit',
+        timeInForce: 'Day',
+        price,
+        priceEffect: 'Debit',
+        legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 3, action: 'Buy to Open' }]
+      }),
+    px
+  )
+  expect(sent.ok).toBe(true)
+  const working = () =>
+    page.evaluate(() =>
+      (window as any).tasty.accountSnapshot().then((s: any) => s.orders.filter((o: any) => o.status === 'Live' && o.legs[0].symbol === 'AAPL' && o.legs[0].quantity === 3))
+    )
+  await expect.poll(async () => (await working()).length, { timeout: 10_000 }).toBe(1)
+
+  // The order line is on the chart, at its price.
+  const b = await canvasBox(chart)
+  await expect.poll(() => engine(chart, ({ __engine: e }, price) => e.hitTest(100, e.mainScale.toY(price)).kind, px)).toBe('order')
+  const lineY = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), px)
+
+  // Drag it 40 px down: a confirmation shows the old and new price.
+  const before = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts.length)) as number
+  await page.mouse.move(b.x + 100, b.y + lineY)
+  await page.mouse.down()
+  await page.mouse.move(b.x + 100, b.y + lineY + 40, { steps: 8 })
+  await page.mouse.up()
+  const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('BUY 3 AAPL LIMIT')
+  const first = Number((await dialog.getByRole('button', { name: /^Change to / }).textContent())!.replace('Change to ', ''))
+  expect(first).toBeLessThan(px)
+
+  // "Keep" puts the line back and sends nothing.
+  await dialog.getByRole('button', { name: 'Keep' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect((await working())[0].price).toBe(px)
+
+  // Again, and confirm: the order is replaced at the new price after Touch ID.
+  await page.mouse.move(b.x + 100, b.y + lineY)
+  await page.mouse.down()
+  await page.mouse.move(b.x + 100, b.y + lineY + 40, { steps: 8 })
+  await page.mouse.up()
+  const change = page.getByRole('alertdialog').getByRole('button', { name: /^Change to / })
+  const target = Number((await change.textContent())!.replace('Change to ', ''))
+  expect(target).toBeLessThan(px)
+  await change.click()
+  await expect.poll(async () => (await working()).map((o: any) => o.price), { timeout: 10_000 }).toEqual([target])
+  const prompts = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts)) as TestHooks['prompts']
+  expect(prompts.length).toBe(before + 1)
+  expect(prompts.at(-1)).toMatch(/^change an order: buy 3 AAPL limit/)
+
+  // Cancel from the line's ×, confirmed.
+  const newY = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), target)
+  const cancelX = await engine(chart, ({ __engine: e }, yy) => {
+    for (let x = e.plotWidth - 4; x > e.plotWidth - 60; x--) if (e.hitTest(x, yy).kind === 'order-cancel') return x
+    return -1
+  }, newY)
+  expect(cancelX).toBeGreaterThan(0)
+  await page.mouse.click(b.x + cancelX, b.y + newY)
+  await page.getByRole('alertdialog', { name: 'Cancel order?' }).getByRole('button', { name: 'Cancel order' }).click()
+  await expect.poll(async () => (await working()).length, { timeout: 10_000 }).toBe(0)
+})

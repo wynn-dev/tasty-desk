@@ -189,7 +189,7 @@ The adapter is written against the `UI.Drawing` contract that ships with one 3.1
 
 ## Integrating into the desktop app
 
-`src/renderer/src/panels/Chart.tsx` would replace lightweight-charts like this:
+This is how `apps/desktop/src/renderer/src/panels/Chart.tsx` uses it:
 
 1. **Mount.** Call `createDomChart(host.current, { symbol, interval: period, session: US_EQUITY_SESSION, tickSize, … })` on mount, and `destroy()` on unmount. The engine draws its own legend, so the panel's HTML legend and the `tzShift` hack go away. The engine formats times in the session's time zone.
 2. **Candles.** On `tasty.on('candles')`, call `engine.setBars(u.candles)` for a snapshot and `engine.updateBar(b)` for each streamed candle. The `Candle` shape already matches `{ time (s), open, high, low, close, volume }`.
@@ -266,7 +266,7 @@ Indicators over 100k bars take 0.5–9 ms for a full compute; Ichimoku takes 27 
   - Sessions have no holiday calendar.
   - `1M` uses a nominal month to extrapolate drawing times into the future.
 - **Demo data:** the demo makes intraday data from 1-minute bars only, so the engine's `1s` support is exercised in unit tests but not in the demo.
-- **Desktop:** the engine is not wired into the desktop app yet.
+- **Desktop:** wired into the desktop's Chart panel (`apps/desktop/src/renderer/src/panels/Chart.tsx`). Price alerts are not, because the server has no alerts yet.
 
 ## Repo notes
 

@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react'
+import type { BootState, Freshness, LockState } from '@shared/desktop'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, Settings, StagedOrder } from '@shared/types'
 import { tasty } from '../api'
-import { resubscribeAll } from './quotes'
+import { resubscribeAll, seedQuotes } from './quotes'
+import { initUserState } from './userState'
 
 /** Minimal observable value for app-wide state. */
 class Box<T> {
@@ -26,6 +28,8 @@ export const settingsBox = new Box<Settings | null>(null)
 export const accountBox = new Box<AccountSnapshot>({ accounts: [], positions: [], orders: [] })
 export const linkBox = new Box<LinkState>({})
 export const agentBox = new Box<AgentStatus | null>(null)
+export const lockBox = new Box<LockState | null>(null)
+export const freshnessBox = new Box<Freshness>({ live: false })
 
 const stageListeners = new Set<(o: StagedOrder & { origin?: number }) => void>()
 export function onStage(cb: (o: StagedOrder & { origin?: number }) => void) {
@@ -35,9 +39,17 @@ export function onStage(cb: (o: StagedOrder & { origin?: number }) => void) {
   }
 }
 
+let hooks = false
+/** e2e builds: panels expose handles for the tests. */
+export const testHooks = () => hooks
+
 let lastSession = 0
 let serverWasUp = false
-export async function initAppStores() {
+/**
+ * Listen first, then seed everything from the boot payload (one IPC round
+ * trip). Events that raced the payload are older than it, so it wins.
+ */
+export function initAppStores(boot: BootState) {
   tasty.on('status', (s) => {
     // Agent settings come from the server: refresh them whenever the link comes up.
     const up = s.server?.state === 'connected'
@@ -55,27 +67,30 @@ export async function initAppStores() {
   tasty.on('link', (l) => linkBox.set({ ...l }))
   tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
   tasty.on('agentStatus', (a) => agentBox.set(a))
-  void tasty.agentStatus().then((a) => {
-    if (!agentBox.get()) agentBox.set(a)
-  })
-  const [status, settings, account, link] = await Promise.all([
-    tasty.status(),
-    tasty.settings(),
-    tasty.accountSnapshot(),
-    tasty.linkState()
-  ])
+  tasty.on('lock', (l) => lockBox.set(l))
+  tasty.on('freshness', (f) => freshnessBox.set(f))
+  const { status } = boot
+  hooks = boot.testHooks
   lastSession = status.sessionId
   serverWasUp = status.server?.state === 'connected'
   statusBox.set(status)
-  settingsBox.set(settings)
-  accountBox.set(account)
-  linkBox.set(link)
+  settingsBox.set(boot.settings)
+  accountBox.set(boot.account)
+  linkBox.set({ ...boot.link })
+  lockBox.set(boot.lock)
+  freshnessBox.set(boot.freshness)
+  if (boot.agent) agentBox.set(boot.agent)
+  else void tasty.agentStatus().then((a) => !agentBox.get() && agentBox.set(a), () => {})
+  seedQuotes(boot.quotes)
+  initUserState(boot.userState)
 }
 
 export const useStatus = () => statusBox.use()
 export const useSettings = () => settingsBox.use()
 export const useAccount = () => accountBox.use()
 export const useAgent = () => agentBox.use()
+export const useLock = () => lockBox.use()
+export const useFreshness = () => freshnessBox.use()
 
 export function useLinked(color: LinkColor): Instrument | undefined {
   const l = linkBox.use()

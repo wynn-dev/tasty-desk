@@ -280,3 +280,19 @@ describe('drawing geometry', () => {
     expect(riskReward(long)).toBe(3)
   })
 })
+
+describe('input before the first frame', () => {
+  it('lays out before hit testing, so a click right after new data lands where it is drawn', () => {
+    const e = new ChartEngine({ interval: '5m', now: () => T0 * 1000 })
+    e.resize(800, 400)
+    e.setBars(randomBars(300, 3, T0, 300))
+    // no frame() yet: the host has not painted since the data arrived
+    e.setDrawingTool('hline')
+    e.handleGesture(down(300, 120))
+    e.handleGesture(up(300, 120))
+    const d = e.getDrawings()
+    expect(d).toHaveLength(1)
+    expect(e.mainScale.toY(d[0]!.points[0]!.price)).toBeCloseTo(120, 0)
+    expect(e.hitTest(300, 120).kind).toBe('drawing')
+  })
+})

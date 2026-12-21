@@ -13,6 +13,9 @@ import {
   ORDER_ACTIONS,
   PROTOCOL_VERSION,
   RpcError,
+  USER_STATE_KEY_RE,
+  USER_STATE_MAX_KEYS,
+  USER_STATE_MAX_VALUE_BYTES,
   WS_PATH,
   encodeQuoteFrame,
   randomBase64Url,
@@ -155,6 +158,10 @@ const strList = (v: unknown, name: string, max = 5000): string[] => {
   if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 128))
     throw new RpcError(ERR.badRequest, `${name} must be a list of symbols`)
   return v as string[]
+}
+const stateKey = (v: unknown): string => {
+  if (typeof v !== 'string' || !USER_STATE_KEY_RE.test(v)) throw new RpcError(ERR.badRequest, 'key must be 1-128 characters of letters, digits and ._:/-')
+  return v
 }
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
 
@@ -526,8 +533,8 @@ export class DeskServer {
     }
   }
 
-  private broadcast<E extends EventName>(name: E, data: EventMap[E]) {
-    for (const c of this.conns.values()) if (c.device) c.push(name, data)
+  private broadcast<E extends EventName>(name: E, data: EventMap[E], except?: Conn) {
+    for (const c of this.conns.values()) if (c.device && c !== except) c.push(name, data)
   }
 
   private pushAgentStatus() {
@@ -739,6 +746,34 @@ export class DeskServer {
       } catch (e) {
         throw new RpcError(ERR.badRequest, (e as Error).message)
       }
+    },
+    'state.get': (_c, p) => {
+      const store = this.opts.store
+      let entries
+      if (p.keys !== undefined) {
+        if (!Array.isArray(p.keys) || p.keys.length > 500) throw new RpcError(ERR.badRequest, 'keys must be a list of at most 500 keys')
+        entries = store.getState({ keys: p.keys.map(stateKey) })
+      } else if (p.prefix !== undefined && p.prefix !== '') {
+        if (typeof p.prefix !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(p.prefix)) throw new RpcError(ERR.badRequest, 'prefix must be 1-128 characters of letters, digits and ._:/-')
+        entries = store.getState({ prefix: p.prefix })
+      } else entries = store.getState()
+      return { entries, rev: store.stateRev() }
+    },
+    'state.set': (c, p) => {
+      const key = stateKey(p.key)
+      if (p.value === undefined) throw new RpcError(ERR.badRequest, 'value is required (use state.delete to remove a key)')
+      const json = JSON.stringify(p.value)
+      if (Buffer.byteLength(json) > USER_STATE_MAX_VALUE_BYTES) throw new RpcError(ERR.badRequest, `value is larger than ${USER_STATE_MAX_VALUE_BYTES / 1024} KiB`)
+      const store = this.opts.store
+      if (store.stateCount() >= USER_STATE_MAX_KEYS && !store.getState({ keys: [key] }).length) throw new RpcError(ERR.badRequest, `at most ${USER_STATE_MAX_KEYS} keys`)
+      const entry = store.setState(key, json, c.deviceId)
+      this.broadcast('userState', entry, c)
+      return entry
+    },
+    'state.delete': (c, p) => {
+      const entry = this.opts.store.deleteState(stateKey(p.key), c.deviceId)
+      this.broadcast('userState', entry, c)
+      return entry
     },
     'jobs.cancel': (c, p) => {
       try {

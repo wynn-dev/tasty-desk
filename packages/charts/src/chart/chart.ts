@@ -623,18 +623,21 @@ export class ChartEngine {
         this.dirty |= LAYER_OVERLAY
       }
     }
-    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) {
-      this.layout()
-      this.prepare()
-      if (this.pendingShowLast > 0 && this.width > 0) {
-        const last = this.series.length - 1
-        this.timeScale.setVisibleRange(Math.max(0, last - this.pendingShowLast + 1), last + this.timeScale.rightMargin)
-        this.pendingShowLast = 0
-        this.updateVisible()
-      }
-      this.autoscale()
-    }
+    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
     return this.dirty
+  }
+
+  /** Layout, data and scales up to date (frame() does this; input may arrive before a frame). */
+  private sync(): void {
+    this.layout()
+    this.prepare()
+    if (this.pendingShowLast > 0 && this.width > 0) {
+      const last = this.series.length - 1
+      this.timeScale.setVisibleRange(Math.max(0, last - this.pendingShowLast + 1), last + this.timeScale.rightMargin)
+      this.pendingShowLast = 0
+      this.updateVisible()
+    }
+    this.autoscale()
   }
 
   /** Paint one layer. Call after frame(). */
@@ -1424,6 +1427,7 @@ export class ChartEngine {
   }
 
   hitTest(x: number, y: number): HitTarget {
+    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
     const plotW = this.plotWidth
     if (y >= this.height - TIME_AXIS_H) return x < plotW ? { kind: 'time-axis' } : { kind: 'none' }
     for (let k = 1; k < this.panes.length; k++) if (Math.abs(y - (this.panes[k]!.top - 1)) <= 3) return { kind: 'separator', index: k }
@@ -1534,6 +1538,9 @@ export class ChartEngine {
   }
 
   handleGesture(e: GestureEvent): void {
+    // Hit testing and coordinates need the current layout, even if no frame ran since the
+    // last data change (a host that paints lazily, or a window the OS is not painting).
+    if (this.dirty & (LAYER_BACKGROUND | LAYER_MAIN)) this.sync()
     switch (e.type) {
       case 'pointer-down':
         return this.onDown(e.x, e.y, e.pointer, e.time, e.button ?? 0)

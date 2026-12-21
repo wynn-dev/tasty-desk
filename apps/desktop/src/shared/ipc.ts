@@ -21,8 +21,8 @@ import type {
   SubmitResult,
   TimeSaleUpdate,
   Watchlist,
-  WindowInit
 } from './types'
+import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
 
 /** invoke() channels: renderer -> main request/response */
 export const IPC = {
@@ -56,7 +56,9 @@ export const IPC = {
   agentUpdate: 'agent:update',
   agentRegenerateToken: 'agent:regenerateToken',
   agentCopy: 'agent:copy',
-  agentRespond: 'agent:respond'
+  agentRespond: 'agent:respond',
+  unlock: 'lock:unlock',
+  lockUpdate: 'lock:update'
 } as const
 
 /** send() channels: renderer -> main fire-and-forget */
@@ -69,7 +71,10 @@ export const SEND = {
   tsUnsub: 'md:tsUnsub',
   linkSet: 'link:set',
   stage: 'link:stage',
-  rendererPerf: 'perf:renderer'
+  rendererPerf: 'perf:renderer',
+  mark: 'perf:mark',
+  lockNow: 'lock:now',
+  userStateSet: 'ustate:set'
 } as const
 
 /** main -> renderer events */
@@ -85,11 +90,18 @@ export const EVT = {
   addPanel: 'win:addPanel',
   agentStatus: 'agent:statusUpdate',
   agentApproval: 'agent:approval',
-  agentApprovalDone: 'agent:approvalDone'
+  agentApprovalDone: 'agent:approvalDone',
+  lock: 'lock:update',
+  userState: 'ustate:update',
+  freshness: 'fresh:update'
 } as const
 
+/** A candle update; `stale` marks bars from the startup cache. */
+export type DesktopCandleUpdate = CandleUpdate & { stale?: boolean }
+
 export interface TastyApi {
-  init(): Promise<WindowInit>
+  /** Layout plus everything the first frame needs (one round trip). */
+  init(): Promise<DesktopInit>
   saveLayout(layout: unknown): void
   popout(seed: PanelSeed, screenX: number, screenY: number): Promise<void>
   newWindow(): Promise<void>
@@ -145,9 +157,19 @@ export interface TastyApi {
 
   perf(): Promise<PerfStats>
   reportRendererPerf(stats: { fps: number; longTasks: number; patchApplyMs: number }): void
+  /** startup timing (ms epoch) */
+  mark(name: StartupMark, at: number): void
+
+  /** App lock: Touch ID (or the macOS password) to unlock. */
+  unlock(): Promise<LockState>
+  lockNow(): void
+  updateLock(patch: Partial<LockSettings>): Promise<LockState>
+
+  /** Shared through the server with the owner's other devices; null deletes. */
+  setUserState(key: string, value: unknown): void
 
   on(evt: 'quotes', cb: (p: QuoteBatch) => void): () => void
-  on(evt: 'candles', cb: (p: CandleUpdate) => void): () => void
+  on(evt: 'candles', cb: (p: DesktopCandleUpdate) => void): () => void
   on(evt: 'timesales', cb: (p: TimeSaleUpdate) => void): () => void
   on(evt: 'account', cb: (p: AccountSnapshot) => void): () => void
   on(evt: 'status', cb: (p: ConnectionStatus) => void): () => void
@@ -158,6 +180,9 @@ export interface TastyApi {
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
   on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void
   on(evt: 'agentApprovalDone', cb: (id: string) => void): () => void
+  on(evt: 'lock', cb: (p: LockState) => void): () => void
+  on(evt: 'userState', cb: (p: UserStateEntry) => void): () => void
+  on(evt: 'freshness', cb: (p: Freshness) => void): () => void
 }
 
 export {

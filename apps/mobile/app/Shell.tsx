@@ -192,25 +192,41 @@ function SymbolStrip() {
 
 // ------------------------------------------------------------------ side panel (desk and split)
 
-function SidePanel({ withWatch, reserveRight = 0, onSettings }: { withWatch?: boolean; reserveRight?: number; onSettings?: () => void }) {
+function SidePanel({
+  withWatch,
+  reserveRight = 0,
+  headMinHeight = 0,
+  withAccount,
+  onSettings
+}: {
+  withWatch?: boolean
+  /** points to keep clear on the right of the head (camera housing) */
+  reserveRight?: number
+  /** the head is at least this tall, so nothing below it sits under the housing */
+  headMinHeight?: number
+  withAccount?: boolean
+  onSettings?: () => void
+}) {
   const side = useStore(ui, (s) => s.side)
   const tabs: { id: SideTab | 'watch'; label: string }[] = [
     ...(withWatch ? [{ id: 'watch' as const, label: 'WATCH' }] : []),
     { id: 'ticket', label: 'TICKET' },
     { id: 'chain', label: 'CHAIN' },
     { id: 'positions', label: 'POS' },
-    { id: 'orders', label: 'ORDERS' }
+    { id: 'orders', label: 'ORD' }
   ]
   const [watch, setWatch] = useState(false)
   const current = watch && withWatch ? 'watch' : side
   return (
     <div className="panel grow" data-testid="side-panel">
-      <div className="paneHead" style={{ paddingRight: 10 + reserveRight, gap: 4 }}>
+      <div className="col" style={{ minHeight: headMinHeight, paddingRight: reserveRight, justifyContent: 'space-between', borderBottom: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}>
+      <div className="row" style={{ height: 40, gap: 4, paddingLeft: 10, paddingRight: 6 }}>
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             className={t.id === current ? 'chip chipOn' : 'chip'}
+            style={{ paddingLeft: 8, paddingRight: 8 }}
             data-testid={`side-${t.id}`}
             onClick={() => {
               haptic.select()
@@ -230,6 +246,10 @@ function SidePanel({ withWatch, reserveRight = 0, onSettings }: { withWatch?: bo
             ⚙
           </button>
         ) : null}
+      </div>
+      {headMinHeight > 60 ? (
+        <div style={{ padding: '4px 10px 8px' }}>{withAccount ? <AccountLine compactLine /> : <SymbolStrip />}</div>
+      ) : null}
       </div>
       <div className="col grow">
         {current === 'watch' ? <Watchlist dense /> : null}
@@ -327,7 +347,7 @@ function Desk({ columns, occlusion, width, onSettings }: { columns: 2 | 3; occlu
         </div>
         <Sash onDrag={dragB} testID="sash-side" />
         <div className="col grow">
-          <SidePanel withWatch={columns === 2} reserveRight={reserveSide} onSettings={onSettings} />
+          <SidePanel withWatch={columns === 2} reserveRight={reserveSide} headMinHeight={reserveSide && occlusion ? occlusion.y + occlusion.height - topbarH : 0} onSettings={onSettings} />
         </div>
       </div>
     </div>
@@ -338,21 +358,21 @@ function Desk({ columns, occlusion, width, onSettings }: { columns: 2 | 3; occlu
 
 function Split({ first, second, axis, occlusion, onSettings }: { first: Rect; second: Rect; axis: 'row' | 'column'; occlusion: Rect | null; onSettings: () => void }) {
   const place = (r: Rect) => ({ position: 'absolute' as const, left: r.x, top: r.y, width: r.width, height: r.height, display: 'flex', flexDirection: 'column' as const })
-  const inSecond = occlusion && occlusion.x >= second.x && occlusion.y < second.y + 60 ? occlusion.width : 0
+  const hit = !!occlusion && occlusion.x >= second.x && occlusion.y < second.y + 60
+  const inSecond = hit ? occlusion!.width + 6 : 0
+  const headMin = hit ? occlusion!.y + occlusion!.height - second.y : 0
   return (
     <div className="grow" style={{ position: 'relative' }} data-testid={`split-${axis}`}>
       <div style={place(first)} data-testid="segment-first">
         <div className="topbar">
           <ConnBadge />
           <span className="grow" />
-        </div>
-        <div className="section" style={{ paddingTop: 6, paddingBottom: 6 }}>
-          <AccountLine compactLine />
+          {!hit ? <AccountLine compactLine /> : null}
         </div>
         <ChartPanel compact={axis === 'column'} />
       </div>
       <div style={place(second)} data-testid="segment-second">
-        <SidePanel withWatch reserveRight={inSecond} onSettings={onSettings} />
+        <SidePanel withWatch reserveRight={inSecond} headMinHeight={headMin} withAccount onSettings={onSettings} />
       </div>
     </div>
   )

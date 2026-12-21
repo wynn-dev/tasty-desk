@@ -404,7 +404,12 @@ export class DeskServer {
         backpressureLimit: HARD_BUFFER,
         closeOnBackpressureLimit: true,
         idleTimeout: 120,
-        sendPings: true,
+        // No protocol-level ping frames: the application heartbeat (ping/pong
+        // messages, see heartbeat()) already detects dead peers, and under load
+        // WebSocket clients (Bun's among them) dropped the connection on ping
+        // control frames with 1002 "unsupported control frame", losing events
+        // (the flaky "one account event per account" test).
+        sendPings: false,
         perMessageDeflate: false,
         open: (ws) => this.onOpen(ws),
         message: (ws, m) => this.onMessage(ws, m),

@@ -380,6 +380,8 @@ describe('release gates over the real stack', () => {
   })
 
   it('pushes one account event per account', async () => {
+    // Events are not replayed across a reconnect: both devices must be on the line.
+    await waitFor(() => x.client.state === 'ready' && y.client.state === 'ready', 8000, 'x and y ready')
     const seen = new Map<string, number>()
     const off = x.client.on('account', (s) => seen.set(s.accountNumber!, s.seq ?? 0))
     const i = await previewed(y, limitBuy('MSFT', 1, 1), B2)

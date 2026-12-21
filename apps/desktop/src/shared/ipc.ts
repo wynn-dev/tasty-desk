@@ -44,6 +44,7 @@ export const IPC = {
   preview: 'order:preview',
   submitIntent: 'order:submitIntent',
   cancelOrder: 'order:cancel',
+  cancelOrders: 'order:cancelMany',
   intents: 'intent:list',
   recheckIntent: 'intent:recheck',
   acknowledgeIntent: 'intent:acknowledge',
@@ -99,6 +100,21 @@ export const EVT = {
 /** A candle update; `stale` marks bars from the startup cache. */
 export type DesktopCandleUpdate = CandleUpdate & { stale?: boolean }
 
+/** One cancel of a Cancel All batch. */
+export interface CancelJob {
+  accountNumber: string
+  orderId?: string
+  complexOrderId?: string
+  /** what the authorization prompt and the result call it, e.g. "#123 Buy 1 AAPL" */
+  label: string
+}
+
+export interface CancelJobResult {
+  label: string
+  intent?: OrderIntent
+  error?: string
+}
+
 export interface TastyApi {
   /** Layout plus everything the first frame needs (one round trip). */
   init(): Promise<DesktopInit>
@@ -133,6 +149,8 @@ export interface TastyApi {
   submitIntent(p: SubmitParams): Promise<OrderIntent>
   /** Cancel an order or a complex order (main adds the idempotency key). */
   cancelOrder(p: { accountNumber: string; orderId?: string; complexOrderId?: string }): Promise<OrderIntent>
+  /** Cancel All: ONE authorization prompt listing every order, then one cancel each (at most 4 at a time). */
+  cancelOrders(jobs: CancelJob[]): Promise<CancelJobResult[]>
   /** Recent intents (all devices and agents), newest first. */
   intents(): Promise<OrderIntent[]>
   recheckIntent(intentId: string): Promise<OrderIntent>

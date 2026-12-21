@@ -388,6 +388,25 @@ describe('release gates over the real stack', () => {
     await waitFor(() => y.client.state === 'ready', 8000, 'y back')
   })
 
+  it('H4: an order retry after a reconnect only proceeds while the caller still allows it', async () => {
+    const i = await previewed(x)
+    let calls = 0
+    const p = x.client.submitIntent(
+      { intentId: i.id, accountNumber: A1 },
+      {
+        beforeRetry: () => {
+          calls++
+          throw new Error('Tasty Desk is locked. Unlock it first.')
+        }
+      }
+    )
+    h.server.dropConnections(CLOSE.tooSlow, 'test drop during submit')
+    await expect(p).rejects.toThrow(/locked/)
+    expect(calls).toBe(1)
+    await waitFor(() => x.client.state === 'ready', 8000, 'x back')
+    await waitFor(() => y.client.state === 'ready', 8000, 'y back')
+  })
+
   it('an uncertain broker reply is reconciled (never resent) and the client sees it settle', async () => {
     const i = await previewed(x)
     const before = posts()

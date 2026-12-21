@@ -16,3 +16,13 @@ export function replaceRequest(o: Order, price: number): OrderRequest {
     legs: o.legs.map((l) => ({ instrumentType: l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
   }
 }
+
+/** What a cancel achieved, in words (the cancel request and the order's fate are separate). */
+export const CANCEL_RESULT_TEXT: Record<string, string> = {
+  requested: 'cancel requested',
+  cancelled: 'cancelled',
+  filled: 'FILLED before the cancel took effect',
+  partial: 'partly filled, rest cancelled',
+  mixed: 'group ended mixed (some filled, some cancelled): check positions',
+  other: 'ended without a confirmed cancel (expired, rejected or removed)'
+}

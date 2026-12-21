@@ -1,15 +1,14 @@
-import { memo, useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import { isOption, optionLabel } from '@shared/symbols'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtQty } from '../format'
+import { CANCEL_RESULT_TEXT } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
-/** at most this many cancel requests in flight from "Cancel all" */
-const CANCEL_CONCURRENCY = 4
 
 export interface OrdersParams extends BaseParams {
   filter?: 'working' | 'filled' | 'all'
@@ -40,7 +39,15 @@ function avgFill(o: Order): string {
 }
 
 const outcomeText = (i: OrderIntent) =>
-  i.outcome === 'accepted' ? (i.broker?.status ?? 'accepted') : i.outcome === 'unknown' ? 'unknown, checking' : i.outcome === 'pending' ? 'sending' : `${i.outcome}${i.error ? `: ${i.error}` : ''}`
+  i.broker?.cancelResult && i.broker.cancelResult !== 'requested' && i.broker.cancelResult !== 'cancelled'
+    ? CANCEL_RESULT_TEXT[i.broker.cancelResult]
+    : i.outcome === 'accepted'
+      ? (i.broker?.status ?? 'accepted')
+      : i.outcome === 'unknown'
+        ? 'outcome unknown, checking (never resent)'
+        : i.outcome === 'pending'
+          ? 'sending'
+          : `${i.outcome}${i.error ? `: ${i.error}` : ''}`
 
 const Row = memo(function Row({ o }: { o: Order }) {
   const [editing, setEditing] = useState(false)
@@ -98,14 +105,24 @@ const Row = memo(function Row({ o }: { o: Order }) {
     }
   }
 
+  /** synchronous per-row latch: a double click sends one cancel (M1) */
+  const cancelling = useRef(false)
+  const [cancelBusy, setCancelBusy] = useState(false)
   const cancel = async (target: { orderId?: string; complexOrderId?: string }) => {
+    if (cancelling.current) return
+    cancelling.current = true
+    setCancelBusy(true)
     setErr(null)
     try {
       const r = await tasty.cancelOrder({ accountNumber: o.accountNumber, ...target })
       putIntent(r)
-      if (r.outcome !== 'accepted' && r.outcome !== 'pending') setErr(`Cancel ${outcomeText(r)}`)
+      if ((r.outcome !== 'accepted' && r.outcome !== 'pending') || (r.broker?.cancelResult && r.broker.cancelResult !== 'requested' && r.broker.cancelResult !== 'cancelled'))
+        setErr(`Cancel: ${outcomeText(r)}`)
     } catch (e) {
       setErr(cleanError(e))
+    } finally {
+      cancelling.current = false
+      setCancelBusy(false)
     }
   }
 
@@ -153,14 +170,14 @@ const Row = memo(function Row({ o }: { o: Order }) {
       <td className="num">{avgFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={readOnly} title={readOnly ? 'Read-only mode' : undefined} onClick={() => void cancel({ orderId: o.id })}>
+          <button className="small danger" disabled={readOnly || cancelBusy} title={readOnly ? 'Read-only mode' : undefined} onClick={() => void cancel({ orderId: o.id })}>
             Cancel
           </button>
         )}
         {working && o.complexOrderId && (
           <button
             className="small"
-            disabled={readOnly}
+            disabled={readOnly || cancelBusy}
             title={readOnly ? 'Read-only mode' : 'Cancel the whole bracket'}
             onClick={() => void cancel({ complexOrderId: o.complexOrderId })}
           >
@@ -233,25 +250,31 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
       if (o.complexOrderId) {
         if (groups.has(o.complexOrderId)) continue
         groups.add(o.complexOrderId)
-        jobs.push({ label: `bracket ${o.complexOrderId}`, accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })
-      } else jobs.push({ label: `#${o.id}`, accountNumber: o.accountNumber, orderId: o.id })
+        jobs.push({ label: `bracket ${o.complexOrderId} (${legText(o)})`, accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })
+      } else jobs.push({ label: `#${o.id} ${legText(o)}`, accountNumber: o.accountNumber, orderId: o.id })
     }
-    const failures: string[] = []
-    let next = 0
-    const worker = async () => {
-      while (next < jobs.length) {
-        const j = jobs[next++]
-        try {
-          const r = await tasty.cancelOrder({ accountNumber: j.accountNumber, orderId: j.orderId, complexOrderId: j.complexOrderId })
-          putIntent(r)
-          if (r.outcome !== 'accepted' && r.outcome !== 'pending') failures.push(`${j.label}: ${outcomeText(r)}`)
-        } catch (e) {
-          failures.push(`${j.label}: ${cleanError(e)}`)
-        }
+    // One authorization for exactly this list (main shows every order in the prompt).
+    const failed: string[] = []
+    const unknown: string[] = []
+    const filled: string[] = []
+    try {
+      for (const r of await tasty.cancelOrders(jobs)) {
+        if (r.intent) putIntent(r.intent)
+        const i = r.intent
+        if (!i) failed.push(`${r.label}: ${r.error ?? 'not sent'}`)
+        else if (i.outcome === 'unknown' || i.outcome === 'settled') unknown.push(`${r.label}: ${outcomeText(i)}`)
+        else if (i.outcome !== 'accepted' && i.outcome !== 'pending') failed.push(`${r.label}: ${outcomeText(i)}`)
+        else if (i.broker?.cancelResult && i.broker.cancelResult !== 'requested' && i.broker.cancelResult !== 'cancelled') filled.push(`${r.label}: ${outcomeText(i)}`)
       }
+    } catch (e) {
+      failed.push(cleanError(e))
     }
-    await Promise.all(Array.from({ length: Math.min(CANCEL_CONCURRENCY, jobs.length) }, worker))
-    setErr(failures.length ? `${failures.length} of ${jobs.length} cancel(s) did not go through: ${failures.join('; ')}` : null)
+    const parts = [
+      failed.length && `${failed.length} of ${jobs.length} cancel(s) did not go through: ${failed.join('; ')}`,
+      unknown.length && `${unknown.length} cancel outcome(s) unknown (being checked with tastytrade, never resent): ${unknown.join('; ')}`,
+      filled.length && `${filled.length} order(s) filled before the cancel: ${filled.join('; ')}`
+    ].filter(Boolean)
+    setErr(parts.length ? parts.join(' · ') : null)
     setCancelling(false)
   }
 

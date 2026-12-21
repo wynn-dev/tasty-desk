@@ -29,7 +29,11 @@ export function LockScreen() {
     if (!lock?.authenticating) void tasty.unlock()
   }
 
+  // Enter/Space unlock ONLY while locked. Listening always would swallow
+  // every Enter in the app and break native button activation (C2).
+  const locked = !!lock?.locked
   useEffect(() => {
+    if (!locked) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()

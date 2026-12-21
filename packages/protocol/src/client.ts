@@ -72,7 +72,16 @@ export interface ClientOptions {
   log?: (msg: string) => void
 }
 
-const FINAL_OUTCOMES = new Set(['accepted', 'rejected', 'refused', 'expired', 'denied'])
+const FINAL_OUTCOMES = new Set(['accepted', 'rejected', 'refused', 'expired', 'denied', 'settled'])
+
+export interface OrderCallOptions {
+  /**
+   * Called before every retry after a dropped connection; throw to stop
+   * (e.g. the user's authorization was revoked by locking the app). The
+   * first attempt is the caller's own decision.
+   */
+  beforeRetry?: () => void
+}
 
 type Events = EventMap & {
   state: { state: ClientState; error?: string; closeCode?: number }
@@ -497,11 +506,15 @@ export class TastyDeskClient {
    * the reconnect and ask again with the same id: the server answers with
    * the stored outcome and never sends the order twice.
    */
-  private async orderCall<M extends 'orders.submit' | 'orders.cancel'>(method: M, params: Params<M>): Promise<Result<M>> {
+  private async orderCall<M extends 'orders.submit' | 'orders.cancel'>(method: M, params: Params<M>, opts: OrderCallOptions = {}): Promise<Result<M>> {
     const deadline = Date.now() + (this.opts.orderRetryMs ?? 60_000)
     for (let attempt = 0; ; attempt++) {
+      if (attempt > 0) {
+        await this.whenReady(Math.max(0, deadline - Date.now()))
+        // Still allowed to act (e.g. the app was not locked meanwhile)? Throws to stop.
+        opts.beforeRetry?.()
+      }
       try {
-        if (attempt > 0) await this.whenReady(Math.max(0, deadline - Date.now()))
         return (await (this.call as (m: string, p: unknown) => Promise<unknown>).call(this, method, params)) as Result<M>
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
@@ -549,16 +562,16 @@ export class TastyDeskClient {
   }
 
   /** Send a reviewed intent. At most once, whatever happens to the connection. */
-  async submitIntent(params: SubmitParams): Promise<OrderIntent> {
+  async submitIntent(params: SubmitParams, opts?: OrderCallOptions): Promise<OrderIntent> {
     this.inflight.set(params.intentId, params.accountNumber)
-    const i = await this.orderCall('orders.submit', params)
+    const i = await this.orderCall('orders.submit', params, opts)
     this.noteIntent(i)
     return i
   }
 
   /** Cancel an order (or complex order). `clientRequestId` makes retries safe. */
-  async cancelOrder(params: CancelParams): Promise<OrderIntent> {
-    const i = await this.orderCall('orders.cancel', params)
+  async cancelOrder(params: CancelParams, opts?: OrderCallOptions): Promise<OrderIntent> {
+    const i = await this.orderCall('orders.cancel', params, opts)
     this.inflight.set(i.id, i.accountNumber)
     this.noteIntent(i)
     return i

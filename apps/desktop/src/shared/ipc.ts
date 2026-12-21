@@ -8,6 +8,7 @@ import type {
   Instrument,
   LinkColor,
   LinkState,
+  MarketMetrics,
   OptionChain,
   OrderIntent,
   PanelSeed,
@@ -18,6 +19,7 @@ import type {
   ServerAlarm,
   StagedOrder,
   TimeSaleUpdate,
+  VolSurface,
   Watchlist,
 } from './types'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
@@ -39,6 +41,7 @@ export const IPC = {
   resolve: 'sym:resolve',
   search: 'sym:search',
   chain: 'sym:chain',
+  metrics: 'sym:metrics',
   accountSnapshot: 'acct:snapshot',
   selectAccount: 'acct:select',
   preview: 'order:preview',
@@ -72,7 +75,11 @@ export const SEND = {
   rendererPerf: 'perf:renderer',
   mark: 'perf:mark',
   lockNow: 'lock:now',
-  userStateSet: 'ustate:set'
+  userStateSet: 'ustate:set',
+  metricsSub: 'an:metricsSub',
+  metricsUnsub: 'an:metricsUnsub',
+  surfaceSub: 'an:surfaceSub',
+  surfaceUnsub: 'an:surfaceUnsub'
 } as const
 
 /** main -> renderer events */
@@ -93,7 +100,9 @@ export const EVT = {
   userState: 'ustate:update',
   freshness: 'fresh:update',
   intent: 'intent:update',
-  alarm: 'server:alarm'
+  alarm: 'server:alarm',
+  metrics: 'an:metrics',
+  surface: 'an:surface'
 } as const
 
 /** A candle update; `stale` marks bars from the startup cache. */
@@ -122,6 +131,14 @@ export interface TastyApi {
   resolve(input: string): Promise<Instrument>
   search(q: string): Promise<{ symbol: string; description: string }[]>
   chain(underlying: Instrument): Promise<OptionChain>
+  /** tastytrade market metrics (cached ~60 s on the server) */
+  metrics(symbols: string[]): Promise<MarketMetrics[]>
+  /** `metrics` events for these symbols while subscribed (refcounted per window) */
+  subscribeMetrics(symbols: string[]): void
+  unsubscribeMetrics(symbols: string[]): void
+  /** `surface` events for an underlying while subscribed (refcounted per window) */
+  subscribeSurface(symbol: string): void
+  unsubscribeSurface(symbol: string): void
 
   /** The account this app shows (view state; every order names its own account). */
   accountSnapshot(): Promise<AccountSnapshot>
@@ -189,6 +206,8 @@ export interface TastyApi {
   on(evt: 'freshness', cb: (p: Freshness) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
+  on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void
+  on(evt: 'surface', cb: (p: VolSurface) => void): () => void
 }
 
 export {

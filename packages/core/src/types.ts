@@ -530,6 +530,7 @@ export type PanelKind =
   | 'chain'
   | 'chart'
   | 'timesales'
+  | 'surface'
 
 export interface WindowInit {
   windowId: string

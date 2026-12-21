@@ -20,6 +20,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ORDER_ACTIONS, parsePairingLink, type MethodName, type Params, type PreviewParams, type Result, type SubmitParams } from '@tasty-desk/protocol'
+import { DesktopAnalytics } from './analytics'
 import { benchEnabled, runBench } from './bench'
 import { StartupCache } from './cache'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator } from './lock'
@@ -118,6 +119,7 @@ const market = new DesktopMarket(store.settings.flushIntervalMs, {
   cachedCandles: (key) => cache.forServer(store.server?.url).candles.find((c) => c.key === key)?.bars,
   onDirty: () => cache.touch()
 })
+const analytics = new DesktopAnalytics()
 const userState = new UserStateSync(
   { entries: cached.userState, pending: cached.pendingUserState },
   (e, except) => {
@@ -206,6 +208,7 @@ function setupLink() {
       resumeAt = 0
     })
     market.attach(c)
+    analytics.attach(c)
     userState.attach(c)
     c.on('ready', () => {
       accountLive = false
@@ -347,6 +350,13 @@ function registerIpc() {
   handle(IPC.resolve, (_e, input: string) => call('symbols.resolve', { input }))
   handle(IPC.search, (_e, query: string) => call('symbols.search', { query }))
   handle(IPC.chain, (_e, underlying: Instrument) => call('chain.get', { underlying }))
+  handle(IPC.metrics, (_e, symbols: string[]) => call('market.metrics', { symbols: Array.isArray(symbols) ? symbols.slice(0, 100).map(String) : [] }))
+  const symList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 32).slice(0, 100) : [])
+  const sym = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 32 ? v : '')
+  ipcMain.on(SEND.metricsSub, (e, s: unknown) => analytics.subscribeMetrics(e.sender, symList(s)))
+  ipcMain.on(SEND.metricsUnsub, (e, s: unknown) => analytics.unsubscribeMetrics(e.sender, symList(s)))
+  ipcMain.on(SEND.surfaceSub, (e, s: unknown) => sym(s) && analytics.subscribeSurface(e.sender, sym(s)))
+  ipcMain.on(SEND.surfaceUnsub, (e, s: unknown) => sym(s) && analytics.unsubscribeSurface(e.sender, sym(s)))
   handle(IPC.accountSnapshot, () => shown())
   handle(IPC.selectAccount, async (_e, accountNumber: string) => {
     const acct = String(accountNumber)
@@ -530,7 +540,8 @@ const PANEL_MENU: [PanelKind, string, string][] = [
   ['positions', 'Positions', 'CmdOrCtrl+5'],
   ['orders', 'Orders', 'CmdOrCtrl+6'],
   ['account', 'Account', 'CmdOrCtrl+7'],
-  ['timesales', 'Time & Sales', 'CmdOrCtrl+8']
+  ['timesales', 'Time & Sales', 'CmdOrCtrl+8'],
+  ['surface', 'Vol Surface', 'CmdOrCtrl+9']
 ]
 
 function buildMenu() {

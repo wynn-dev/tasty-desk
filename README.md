@@ -2,51 +2,175 @@
 
 # Tasty Desk
 
-A fast, multi-monitor trading desktop for [tastytrade](https://tastytrade.com), built with Electron.
-You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account.
+A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account.
 
-## Install
+Tasty Desk has two parts:
 
-Download the latest **edge** build (rebuilt on every push to `main`) from [Releases](../../releases/tag/edge): the `.dmg` for your Mac (`arm64` = Apple Silicon, `x64` = Intel).
+- **`tdsrv`, the server.** You run it yourself, on a home server, a VPS or your Mac. It holds the tastytrade login and does all the work: one shared market-data stream, the account stream, orders, the agent (MCP) endpoint, and heavier analysis ("jobs").
+- **Clients.** The desktop app (macOS) today, an iOS app later. They pair with your server and hold no brokerage secrets.
 
-The app is not notarized by Apple (it has an ad-hoc signature only), so macOS quarantines it after download. Either right-click the app → **Open** the first time, or run:
+## Architecture
+
+```
+                      tastytrade
+        REST (OAuth)  │   DXLink   │  account streamer
+                      ▼            ▼
+┌──────────────────────── tdsrv (Bun, one binary) ────────────────────────┐
+│ session: brokerage + order guards, read-only     jobs: worker threads   │
+│ one DXLink hub → per-connection fan-out          SQLite: devices, audit,│
+│ device pairing + P-256 challenge auth                    secrets, candles│
+│ /v1/ws  client protocol (JSON RPC + binary quotes)                      │
+│ /mcp    agents (bearer token, approvals pushed to your devices)         │
+└──────────────┬──────────────────────────────────────┬───────────────────┘
+               │ wss:// (or http on loopback / LAN    │ https:// POST /mcp
+               │ / tailnet when you allow it)         │
+      ┌────────┴─────────┐                   ┌────────┴────────┐
+      │ Desktop (Electron)│  iOS (planned)   │ AI agent         │
+      │ main: TastyDesk-  │                  │ (Claude Code, …) │
+      │ Client, per-window│                  └─────────────────┘
+      │ fan-out           │
+      │ renderers: panels │
+      └───────────────────┘
+```
+
+The repository is a pnpm workspace:
+
+| Path | What |
+| --- | --- |
+| `packages/core` | Platform-agnostic tastytrade client: REST with OAuth refresh, DXLink, account streamer, symbols, account store, orders and tick tables, the packed quote codec, shared types. Standard `fetch` / `WebSocket` only, so it runs on Node, Bun, Electron and iOS. |
+| `packages/protocol` | The client ↔ server wire protocol: types, codecs, device crypto, pairing links, and `TastyDeskClient`, the SDK both apps use. Spec: [`apps/server/PROTOCOL.md`](apps/server/PROTOCOL.md). |
+| `apps/server` | `tdsrv` (Bun). Builds to single-file binaries for linux-x64, linux-arm64 and darwin-arm64. |
+| `apps/desktop` | The Electron app, now a thin client. |
+
+## Install the server
+
+Download `tdsrv` for your platform from the rolling [edge release](../../releases/tag/edge) (check it against `SHA256SUMS`), put it on your `PATH`, and make it executable:
+
+```bash
+install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
+tdsrv version
+```
+
+Every command takes `--config <dir>`. The default is `~/.config/tdsrv` on Linux (`/etc/tdsrv` as root) and `~/Library/Application Support/tdsrv` on macOS. `TDSRV_HOME` also sets it.
+
+### 1. Set up and log in
+
+```bash
+tdsrv init --env production          # or sandbox, or simulator (no account needed)
+tdsrv login                          # prompts for the client secret and refresh token, never echoes them
+tdsrv doctor                         # checks files, TLS, tastytrade reachability and your clock
+```
+
+To get the tastytrade credentials: on my.tastytrade.com go to **Manage → My Profile → API → OAuth Applications**, create an app with scopes `read` and `trade`, and save the client secret. Then **Manage → Create Grant** gives you a refresh token. `tdsrv login` checks them by refreshing a token before it saves anything. Non-interactive: `tdsrv login --secret-file F --refresh-file F`.
+
+To try everything without an account: `tdsrv init --env simulator` (or `tdsrv start --simulator`). The simulator is a synthetic market that speaks the real tastytrade protocols.
+
+### 2. Choose how clients reach it
+
+Pick one. The server refuses to serve plain HTTP anywhere but loopback unless you say so.
+
+**A. Private network: Tailscale or LAN.** Simplest. Bind to the machine's tailnet (100.x) or LAN address and allow HTTP there:
+
+```bash
+tdsrv init --env production --host 100.101.102.103 --allow-private-http
+```
+
+Tailscale encrypts traffic between your devices, so HTTP over the tailnet is fine. On a plain LAN anyone on the network can read the traffic; prefer TLS there (option B with a self-signed certificate works on a LAN too).
+
+**B. Public, with TLS.** Either let `tdsrv` terminate TLS:
+
+```bash
+# a certificate from your CA, Let's Encrypt, or `tailscale cert`; or a self-signed one:
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
+  -keyout key.pem -out cert.pem -subj /CN=desk.example.com -addext "subjectAltName=DNS:desk.example.com"
+chmod 600 key.pem
+tdsrv init --env production --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem \
+  --public-url https://desk.example.com:7420
+```
+
+With a self-signed certificate, `tdsrv pair` puts the certificate's SHA-256 in the pairing link and the client **pins** it.
+
+Or put it behind a **reverse proxy** (Caddy, nginx, Traefik) that terminates TLS, and keep `tdsrv` on loopback:
+
+```bash
+tdsrv init --env production --host 127.0.0.1 --port 7420 --trust-proxy --public-url https://desk.example.com
+```
+
+`--trust-proxy` makes `tdsrv` honor `X-Forwarded-For` only from the addresses in `proxy.trustedProxies` (loopback by default); it is used for per-IP rate limits and logs. The proxy must pass WebSocket upgrades on `/v1/ws`. Caddy, for example:
+
+```
+desk.example.com {
+  reverse_proxy 127.0.0.1:7420
+}
+```
+
+Anything else (0.0.0.0 or a public address without TLS) needs `--insecure`, and the server prints a loud warning every start. Don't.
+
+### 3. Run it
+
+```bash
+tdsrv start                          # foreground; Ctrl-C to stop
+tdsrv service install                # systemd user unit (Linux) or launchd agent (macOS); prints what it writes
+sudo tdsrv service install --system --user-name tdsrv     # system-wide unit, hardened
+tdsrv service status | logs | restart | stop | start
+tdsrv service uninstall              # removes exactly what install created
+```
+
+On Linux, a user service stops when you log out unless you run `sudo loginctl enable-linger $USER`.
+
+`config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
+
+## Pair a device
+
+On the server:
+
+```bash
+tdsrv pair                                  # read + preview (default)
+tdsrv pair --permissions read,preview,trade,modify,admin --name "Desk Mac"
+```
+
+It prints a QR code, a one-time code like `7KQ2M-9XD4P` (10 minutes, single use) and a `tastydesk://pair?...` link. In the desktop app, open **Server** (the badge at the bottom left), paste the link (or enter the URL and code), and click **Pair**.
+
+The app makes a P-256 key pair, keeps the private key encrypted with the macOS keychain, and registers the public key with the code. After that it authenticates every connection by signing a fresh challenge from the server.
+
+```bash
+tdsrv devices list
+tdsrv devices grant dev_8f3a… trade modify     # add permissions (applies to live connections at once)
+tdsrv devices deny dev_8f3a… trade
+tdsrv devices revoke dev_8f3a…                  # its connections drop within half a second
+```
+
+Permissions:
+
+| Permission | Allows |
+| --- | --- |
+| `read` | quotes, charts, chains, account, positions, orders, jobs |
+| `preview` | order dry-runs (Review) |
+| `trade` | send orders and brackets, choose the account, approve agent orders |
+| `modify` | change and cancel orders, approve agent changes and cancels |
+| `admin` | manage devices, agent (MCP) settings and token, turn read-only off |
+
+New devices get `read` and `preview`. `admin` does not imply `trade`.
+
+## Install the desktop app
+
+Download the `.dmg` for your Mac from the [edge release](../../releases/tag/edge) (`arm64` = Apple Silicon, `x64` = Intel). The app is not notarized (ad-hoc signature only), so macOS quarantines it after download. Right-click → **Open** the first time, or run:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"
 ```
 
-## Develop
+On first start it opens the **Server** dialog. It needs a server; there is no direct-to-tastytrade mode any more.
 
-Uses [pnpm](https://pnpm.io) (`corepack enable` picks the pinned version).
+## Security model
 
-```bash
-pnpm install
-pnpm dev            # hot-reload development
-pnpm build && pnpm start
-pnpm test           # unit + protocol integration tests
-pnpm test:e2e       # end-to-end: drives the built app against the simulator (Playwright)
-pnpm bench          # simulator load test (see below)
-pnpm package        # unpacked .app in dist/
-```
-
-### Testing against a real account (read-only)
-
-Two opt-in suites run against your own account. Put the client secret and refresh token in two separate files:
-
-```bash
-export TASTY_LIVE_SECRET_FILE=/path/to/secret TASTY_LIVE_REFRESH_FILE=/path/to/refresh
-pnpm test:live       # API, streaming, symbols, chains, order dry-runs
-pnpm test:e2e:live   # the full app, logged in through the Connection dialog
-```
-
-Neither suite can change your account. `test:live` only lets GET requests and order dry-runs through. `test:e2e:live` starts the app with `TASTY_FORCE_READONLY=1`, which makes the main process refuse every submit, replace and cancel, and the test only ever clicks **Review**. Set `TASTY_LIVE_ENV=sandbox` to use the sandbox instead.
-
-The app starts in **Simulator** mode, a synthetic market that needs no account. To use your account, click the environment badge in the bottom-left corner, choose **Sandbox** or **Live**, and paste your OAuth credentials:
-
-1. On my.tastytrade.com go to **Manage → My Profile → API → OAuth Applications**. Create an app with scopes `read` and `trade`, and save the client secret.
-2. Click **Manage → Create Grant** to get a refresh token.
-
-The secrets are encrypted with the macOS keychain (Electron `safeStorage`) and stay in the main process. The UI never sees them.
+- **No brokerage secrets on clients.** The tastytrade client secret and refresh token live only on the server, encrypted with AES-256-GCM. The 32-byte master key comes from `TDSRV_MASTER_KEY` (base64 or hex), `TDSRV_MASTER_KEY_FILE`, or `<config>/master.key` (created by `init`, mode 0600). We chose a key file over an OS keyring because a server started by systemd or launchd at boot usually has no unlocked keyring; keep the key out of backups of the data directory. `tdsrv` refuses a key file other users can read. Config and data directories are 0700, secret files 0600.
+- **Devices** authenticate with ECDSA P-256 keys: the server stores only public keys and signs nothing; clients sign a per-connection nonce bound to the server id, the purpose and, where known, the TLS certificate they saw. A server with built-in TLS rejects a client that saw a different certificate, so a relayed signature is useless. Pairing codes are stored hashed, expire, work once, and lock after 20 wrong tries. Auth and pairing are rate limited per IP.
+- **Permissions** are checked on the server for every call. Order actions are rate limited per device (30 a minute by default) and every submit, change and cancel is written to the audit log with the device id (`audit` table in `tdsrv.db`).
+- **Order safety** (server-side): every submission carries a unique `external-identifier`; order POSTs are never retried; a submit that times out or gets a 5xx is looked up before the server answers. Clients never retry either: if the connection drops mid-order, the app says the outcome is unknown.
+- **Read-only.** Any device can turn it on; only an `admin` device can turn it off. `readOnly: true` in `config.json`, `tdsrv start --read-only` or `TASTY_FORCE_READONLY=1` lock it on: no client can switch it off. Review (dry-run) still works. It blocks agents too.
+- **Network.** HTTP only on loopback, or on a private/tailnet address with `--allow-private-http`; TLS (built-in or via a proxy) otherwise. On a loopback listener the server checks the `Host` header (DNS rebinding); browsers from other origins are refused. Frames are capped at 1 MiB, slow clients cannot grow server memory (see PROTOCOL.md).
+- **What the audit log does not contain:** tokens, secrets or signatures.
 
 ## Using it
 
@@ -58,25 +182,22 @@ The secrets are encrypted with the macOS keychain (Electron `safeStorage`) and s
   - Option chains are part of the order flow. Click a bid to sell or an ask to buy, and the trade is staged in the ticket with the same color. Shift-click adds legs to build spreads.
   - Brackets are sent as OTOCO orders: an entry plus a take-profit/stop-loss OCO pair.
   - In the Orders panel, click a working order's price to change it.
-  - Read-only mode blocks submitting, changing and cancelling orders; Review (dry-run) still works. Launching with `TASTY_FORCE_READONLY=1` makes it impossible to switch off.
-- **Order safety:**
-  - Each submission carries a unique `external-identifier`.
-  - Order POSTs are never retried automatically.
-  - If a submit times out or returns a 5xx, the app looks the order up before telling you anything.
+  - Read-only mode (Server dialog) blocks sending, changing and cancelling; Review still works.
+- **Status bar:** the badge shows the server's market (SIMULATOR, SANDBOX, LIVE) or OFFLINE / NOT PAIRED; the dots show the link to the server, tastytrade's API, quotes and the account stream.
 
 ## Agent access (MCP)
 
-Tasty Desk can run a local [MCP](https://modelcontextprotocol.io) server so AI agents on your Mac (Claude Code and others) can read market and account data. If you allow it, they can also trade. It is **off by default**.
+The server can expose an [MCP](https://modelcontextprotocol.io) endpoint so AI agents (Claude Code and others) can read market and account data and, if you allow it, trade. It is **off by default**, and only `admin` devices can change it.
 
-**Turn it on:** click **Agents** in the status bar and tick **Allow agent access**. The server listens on `http://127.0.0.1:7457/mcp`; you can change the port. While it runs, the button shows **ON**. Click **Copy Claude Code command** and paste it into a terminal:
+**Turn it on:** in the app click **Agents** and tick **Allow agent access**. The endpoint is `<server URL>/mcp`. **Copy Claude Code command** puts this on the clipboard:
 
 ```bash
-claude mcp add --transport http tasty-desk http://127.0.0.1:7457/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http tasty-desk https://desk.example.com/mcp --header "Authorization: Bearer <token>"
 ```
 
-The app makes the token and stores it encrypted, like your tastytrade credentials. The window only shows its last four characters. **Copy token** and **Copy Claude Code command** put the token on the clipboard. **Regenerate** stops the old token from working right away.
+The token is stored encrypted on the server. The app's window only shows its last four characters; copying goes from the server straight to the clipboard and is audited. **Regenerate** stops the old token at once. While agent access is off, `/mcp` answers 404.
 
-**Permissions** (each one is a separate switch):
+**Permissions** (each a separate switch):
 
 | Permission | Tools | Default |
 | --- | --- | --- |
@@ -87,58 +208,72 @@ The app makes the token and stores it encrypted, like your tastytrade credential
 | Place orders | `place_order` (single, multi-leg, bracket) | **off** |
 | Change and cancel | `cancel_order`, `replace_order` (price, type, time in force) | **off** |
 
-Agents only see the tools you have switched on. Calls to any other tool are refused.
+**Guards for agent orders:**
 
-**Safety guards for agent orders.** You set these in the same dialog:
+- **Approval:** each agent order, change and cancel pops up on your connected devices that hold `trade` (orders) or `modify` (changes, cancels), with side, quantity, symbol, type, price, time in force and environment. The first answer wins. No device online, no answer within 60 seconds, or every asked device disconnecting means **rejected**. On by default.
+- **Max order value:** refused above this amount ($1,000 by default): limit price × quantity × multiplier; market orders use the ask (buys) or bid (sells); no price, no order.
+- **Instrument types:** only the types you tick (equities by default).
+- **Rate limit:** at most 10 agent order actions per minute.
+- **Read-only** blocks agents too. Agent orders go through the same server code as yours: unique external identifier, never retried. They use the account selected on the server.
+- Every tool call is audited (time, tool, arguments, outcome; never the token). The last 20 show in the dialog.
 
-- **Approval:** each agent order, change and cancel opens a prompt in the app. It shows the side, quantity, symbol, type, price, time in force and environment. Nothing is sent until you click **Approve**. If you don't answer within 60 seconds, the action is rejected. This is on by default.
-- **Max order value:** an order is refused if its value is above this amount ($1,000 by default). The value is the limit price × quantity × multiplier. Market orders use the current ask (buys) or bid (sells). If no price is available, the order is refused.
-- **Instrument types:** agents can only trade the types you tick. Only equities are ticked by default.
-- **Rate limit:** at most 10 orders, changes and cancels per minute.
-- **Read-only:** read-only mode and `TASTY_FORCE_READONLY=1` block agents too.
-- Agent orders use the same code path as the Order Ticket. Each order has a unique external identifier and is never retried.
-
-All orders go to the account selected in the app.
-
-**Security:**
-
-- The server only listens on 127.0.0.1. It refuses requests whose `Host` is not `127.0.0.1` or `localhost`, and requests from a web page (`Origin`) on another site.
-- Requests are limited to 256 KB.
-- Every tool call is logged to `mcp-audit.jsonl` in the app data folder. The log records the time, tool, arguments and outcome, never the token. The last 20 entries are shown in the dialog.
-
-## Architecture
+## Server CLI
 
 ```
-main process
-  api/http.ts         OAuth2 refresh-token flow, REST with safe retry rules
-  api/tasty.ts        typed endpoints + JSON mappers
-  stream/dxlink.ts    ONE shared DXLink socket (tastytrade allows 5 per user)
-  stream/marketData.ts  refcounted subscriptions per window, merged snapshots,
-                      batched patches flushed every ~33 ms
-  stream/accountStreamer.ts  orders / positions / balances push
-  windows.ts          window manager, layouts per display fingerprint
-  mock/               simulator: REST emulation + DXLink/account protocol server
-  mcp/                local MCP server for agents: auth, tools, order guards, approvals
-renderer (one per window)
-  store/quotes.ts     per-symbol subscriptions; only changed rows re-render
-  panels/*            dockview panels
+tdsrv init        create config, data dir and master key   --env --host --port --tls-cert --tls-key
+                  --allow-private-http --public-url --trust-proxy --name --read-only --data --yes --force
+tdsrv login       store tastytrade credentials (encrypted)   --secret-file --refresh-file --no-verify
+tdsrv logout      delete them
+tdsrv start       run in the foreground                       --simulator --read-only --insecure
+                  --allow-private-http --host --port
+tdsrv service     install [--system --user-name U --dry-run] | uninstall | start | stop | restart | status | logs
+tdsrv pair        one-time pairing code, QR and link           --permissions --ttl --name --url --json --no-qr
+tdsrv devices     list [--json] | grant ID PERM… | deny ID PERM… | revoke ID
+tdsrv status      what is running, where, with what           --json
+tdsrv doctor      config, file modes, TLS, tastytrade reachability, clock skew, login   --offline
+tdsrv update      prints where to download a new build (self-update is a stub for now)
+tdsrv version
 ```
+
+### Jobs
+
+Heavy analysis runs on the server in worker threads and streams progress to the client that asked. `jobs.start {kind: "volatility", params: {symbol: "SPY", days: 365}}` returns 10/20/30/60-day historical volatility, the HV rank and percentile, and the IV rank when tastytrade's daily candles carry implied volatility. Daily candles are cached in SQLite. New kinds go in `apps/server/src/jobs/` (a `prepare` step for data, a pure compute function for the worker).
+
+## Develop
+
+Uses [pnpm](https://pnpm.io) (`corepack enable` picks the pinned version) and [Bun](https://bun.sh) 1.4 for the server.
+
+```bash
+pnpm install
+pnpm typecheck        # every package
+pnpm test             # vitest (core, protocol, desktop) + bun test (server: unit and integration)
+pnpm test:e2e         # builds the app; each spec starts a simulator tdsrv and drives the app (Playwright)
+pnpm server start --simulator --config /tmp/tdsrv     # run the server from source (after `pnpm server init --config /tmp/tdsrv`)
+pnpm dev              # desktop with hot reload (set TASTY_DESK_PAIR=<link> to pair on start)
+pnpm server:build     # tdsrv binaries in apps/server/dist
+pnpm bench            # simulator load test (starts its own server)
+```
+
+### Testing against a real account (read-only)
+
+Two opt-in suites. Put the client secret and refresh token in two separate files:
+
+```bash
+export TASTY_LIVE_SECRET_FILE=/path/to/secret TASTY_LIVE_REFRESH_FILE=/path/to/refresh
+pnpm test:live        # core against the API: GETs, streaming, symbols, chains, order dry-runs
+pnpm test:e2e:live    # server logged in from those files, started with --read-only; the app only clicks Review
+```
+
+Neither can change your account. Both skip without the variables. Set `TASTY_LIVE_ENV=sandbox` for the sandbox.
 
 ## Benchmark
 
-`pnpm bench -- --runs 3` opens a heavy two-window desk on the simulator:
-
-- a 150-symbol watchlist
-- two ±40-strike chains
-- two live charts
-- time & sales
-- positions, orders and the ticket
-
-It prints CPU as **% of one core** per process, plus memory. Lower is better. Results are also written to `bench-results/`.
+`pnpm bench -- --runs 3` starts a simulator server and opens a heavy two-window desk: a 150-symbol watchlist, two ±40-strike chains, two live charts, time & sales, positions, orders and the ticket. It prints CPU as **% of one core** per process, plus memory. Lower is better. Results go to `apps/desktop/bench-results/`.
 
 ## Known limitations
 
 - No Level 2 / market depth: tastytrade's API does not provide it.
 - Before 9:30 ET, a stock's **Last** is the previous regular-session close. tastytrade's stream has no extended-hours trade event (`TradeETH`), but bid/ask and charts are live in extended hours.
 - Futures-option P&L uses the multiplier tastytrade reports on the position. That path was not checked against a real futures-option position yet.
-- Builds are not notarized (see Install).
+- Desktop builds are not notarized (see above).
+- `tdsrv update` does not update itself yet.

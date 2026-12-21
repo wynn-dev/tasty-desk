@@ -21,7 +21,10 @@ test('boots into the simulator with streaming prices', async () => {
   const first = await last.textContent()
   await expect.poll(async () => last.textContent(), { timeout: 15_000 }).not.toBe(first)
   await expect(panel(page, 'positions').locator('tbody tr').first()).toBeVisible()
-  await expect(panel(page, 'chart').locator('canvas').first()).toBeVisible()
+  const chart = panel(page, 'chart')
+  await expect(chart).toContainText('Enter a symbol')
+  await pickSymbol(chart, 'SPY')
+  await expect(chart.locator('canvas').first()).toBeVisible()
 })
 
 test('buys, fills, rests and cancels an order', async () => {
@@ -107,7 +110,7 @@ test('a read-only server blocks sending and cancelling', async () => {
   expect(sub.ok).toBe(false)
   // The checkbox cannot turn it off.
   await page.locator('.statusbar .env').click()
-  const box = page.locator('.modal input[type="checkbox"]')
+  const box = page.locator('.modal input[name="read-only"]')
   await box.uncheck({ force: true }).catch(() => {})
   await expect(box).toBeChecked()
   await expect(page.locator('.modal')).toContainText('locked by the server')

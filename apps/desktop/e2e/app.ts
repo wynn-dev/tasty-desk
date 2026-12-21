@@ -2,6 +2,7 @@ import { _electron as electron, expect, type ElectronApplication, type Page } fr
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { TastyDeskClient, generateDeviceKey, softwareSigner } from '@tasty-desk/protocol'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 
 const ROOT = resolve(import.meta.dirname, '..')
@@ -24,6 +25,8 @@ export interface LaunchOptions {
   readOnly?: boolean
   /** permissions for this device: "all" (default) or "read,preview,..."; false = do not pair */
   permissions?: string | false
+  /** scripted Touch ID: allow (default), deny, or wait (the test settles each prompt) */
+  auth?: 'allow' | 'deny' | 'wait'
 }
 
 /** Start a simulator server, then the built app against a throwaway profile, paired with it. */
@@ -37,10 +40,12 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
   const app = await electron.launch({
     args: [join(ROOT, 'out/main/index.js')],
     cwd: ROOT,
-    env: { ...childEnv, TASTY_DESK_HOME: dir, ...pairEnv, ...(opts.env ?? {}) }
+    env: { ...childEnv, TASTY_DESK_HOME: dir, TASTY_DESK_TEST_HOOKS: '1', TASTY_DESK_TEST_AUTH: opts.auth ?? 'allow', ...pairEnv, ...(opts.env ?? {}) }
   })
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
+  // App lock: with the scripted Touch ID allowing, it unlocks itself right after launch.
+  if ((opts.auth ?? 'allow') === 'allow') await expect(page.locator('.lock-screen')).toHaveCount(0, { timeout: 15_000 })
   return {
     app,
     page,
@@ -73,4 +78,24 @@ export async function pickSymbol(scope: ReturnType<Page['locator']>, symbol: str
   await input.click()
   await input.fill(symbol)
   await input.press('Enter')
+}
+
+/** Main-process test handles (see installTestHooks in src/main/index.ts). */
+export interface TestHooks {
+  auth: 'allow' | 'deny' | 'wait'
+  prompts: string[]
+  settle: null | ((ok: boolean) => void)
+  startup(): { launchedAt: number; marks: Record<string, number> }
+  lockNow(): void
+  resume(): void
+}
+
+/** A second device on the same server (think: the phone), speaking the protocol directly. */
+export async function pairPhone(server: SimServer, permissions = 'read,preview') {
+  const p = server.pair(permissions) as { url: string; code: string }
+  const key = await generateDeviceKey()
+  const signer = await softwareSigner(key.privateKeyPkcs8, key.publicKey)
+  const client = new TastyDeskClient({ url: p.url, signer, client: { name: 'e2e phone', version: '1', platform: 'test' } })
+  await client.pair(p.code, 'e2e phone')
+  return client
 }

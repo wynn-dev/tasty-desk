@@ -15,7 +15,8 @@
     "postinstall": "install-electron",
     "bench": "node scripts/bench.mjs",
     "test:e2e": "electron-vite build && playwright test",
-    "test:e2e:live": "electron-vite build && playwright test e2e/live.spec.ts"
+    "test:e2e:live": "electron-vite build && playwright test e2e/live.spec.ts",
+    "startup": "node scripts/startup.mjs"
   },
   "dependencies": {
     "@tasty-desk/charts": "workspace:*",

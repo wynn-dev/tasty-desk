@@ -54,8 +54,20 @@ export function release(symbols: string[]) {
   queueFlush()
 }
 
+/**
+ * Symbols with a quote from the live stream on this connection. Startup-cache
+ * quotes are display only: they never price an order (H3).
+ */
+const liveSyms = new Set<string>()
+
+/** A quote that came from the live stream (not the startup cache), or undefined. */
+export function getLiveQuote(sym: string | undefined): Quote | undefined {
+  return sym && liveSyms.has(sym) ? quotes.get(sym) : undefined
+}
+
 /** After the main process rebuilt its streams, ask for everything again. */
 export function resubscribeAll() {
+  liveSyms.clear()
   pendingSub = new Set(refs.keys())
   pendingUnsub = new Set()
   queueFlush()
@@ -143,6 +155,7 @@ tasty.on(
         const next: Quote = prev ? { ...prev } : {}
         i = applyQuoteMask(next, data, i, mask, ts)
         quotes.set(sym, next)
+        liveSyms.add(sym)
         notify(sym)
         count++
       }

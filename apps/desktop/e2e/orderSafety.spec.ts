@@ -220,3 +220,24 @@ test('H2: after a server restart, the cached desk never outranks the fresh snaps
   await a.close()
   await server.stop()
 })
+
+test('H3: a staged Close is dropped when its position changes, and cached positions cannot be closed', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const positions = panel(page, 'positions')
+  const ticket = panel(page, 'ticket')
+  const aapl = positions.locator('tbody tr', { hasText: /^AAPL/ }).first()
+  await aapl.getByRole('button', { name: 'Close' }).click()
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  await expect(ticket.locator('input[type="number"]').first()).toHaveValue('100')
+  // the position changes (a fill): the staged close is no longer right
+  const mkt = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }] }
+  expect((await placeOrder(page, mkt)).ok).toBe(true)
+  await expect(ticket.locator('.ticket-notice')).toContainText('position changed')
+  await expect(ticket).toContainText('Enter a symbol')
+  // offline: the cached positions stay on screen but cannot stage a close
+  await a.server.stop()
+  await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/, { timeout: 30_000 })
+  await expect(aapl.getByRole('button', { name: 'Close' })).toBeDisabled()
+})

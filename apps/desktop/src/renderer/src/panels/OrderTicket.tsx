@@ -16,8 +16,8 @@ import type {
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { onStage, positionQty, putIntent, setLinked, useAccount, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
-import { getQuote, useQuote, useThrottledQuotes } from '../store/quotes'
+import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
+import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
 interface TicketLeg {
@@ -184,6 +184,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const [sl, setSl] = useState('')
   const [phase, setPhase] = useState<Phase>({ kind: 'editing' })
   const reviewSeq = useRef(0)
+  /** live account data (not the startup cache): nothing is reviewed or derived without it (H3) */
+  const dataLive = useFreshness().live
+  /** a draft staged from a position (Close): dropped when that position changes or goes stale */
+  const [closeSrc, setCloseSrc] = useState<{ positionKey: string; quantity: number } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
   const reviewLock = useRef(false)
@@ -230,6 +235,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       onStage((o) => {
         if (o.color !== params.link) return
         if (o.color === 'none' && !document.hasFocus()) return
+        setNotice(null)
+        setCloseSrc(o.replace && o.source?.kind === 'close' ? { positionKey: o.source.positionKey, quantity: o.source.quantity } : null)
         setLegs((prev) => {
           if (o.replace) return o.legs.map((l) => ({ instrument: l.instrument, side: l.side, ratio: 1 }))
           const next = [...prev]
@@ -250,9 +257,23 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     [params.link]
   )
 
+  // A staged close is only good while its position is exactly what it was and live (H3).
+  useEffect(() => {
+    if (!closeSrc) return
+    // Once the close is on its way, its outcome is what matters: stop guarding the draft.
+    if (phase.kind === 'sending' || (phase.kind === 'outcome' && phase.sent)) return setCloseSrc(null)
+    const pos = account.positions.find((p) => p.key === closeSrc.positionKey)
+    if (dataLive && pos && pos.quantity === closeSrc.quantity) return
+    setCloseSrc(null)
+    setLegs([])
+    setPhase({ kind: 'editing' })
+    setNotice(dataLive ? 'The position changed since Close was clicked: the closing order was cleared. Close it again from Positions.' : 'Account data is not live: the staged closing order was cleared.')
+  }, [closeSrc, account.positions, dataLive, phase])
+
   const legSyms = useMemo(() => legs.map((l) => l.instrument.streamerSymbol), [legs])
   useThrottledQuotes(legSyms, 150)
-  const quotes: (Quote | undefined)[] = legs.map((l) => getQuote(l.instrument.streamerSymbol))
+  // Only live quotes price an order; startup-cache quotes are display only (H3).
+  const quotes: (Quote | undefined)[] = legs.map((l) => getLiveQuote(l.instrument.streamerSymbol))
   const apiLegs = legs.map((l) => ({ action: legAction(l, single), quantity: l.ratio }))
   // Shared pricing model: signed net per gcd unit, two-sided quotes only.
   const midSigned = single ? (strictMid(quotes[0]) !== undefined ? { net: strictMid(quotes[0])!, magnitude: strictMid(quotes[0])!, effect: (isBuy(apiLegs[0].action) ? 'Debit' : 'Credit') as PriceEffect } : undefined) : midNet(apiLegs, quotes)
@@ -328,13 +349,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
   const missingPrice = priced && !(limitPrice !== undefined && Number.isFinite(limitPrice) && limitPrice >= 0)
-  const waitHint = missingPrice ? (price === '' ? 'Waiting for a quote… or enter a limit price' : 'Enter a valid limit price') : undefined
+  const waitHint = !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a quote… or enter a limit price' : 'Enter a valid limit price') : undefined
 
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
 
   const doReview = async () => {
-    if (!legs.length || !acct || busy || latched || reviewLock.current || sendLock.current) return
+    if (!legs.length || !acct || busy || latched || !dataLive || reviewLock.current || sendLock.current) return
     reviewLock.current = true
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
@@ -450,6 +471,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           initial={single ? first?.symbol ?? '' : ''}
           placeholder="Symbol"
           onResolve={(inst) => {
+            setCloseSrc(null)
+            setNotice(null)
             if (params.link !== 'none') setLinked(params.link, inst)
             setLegs([{ instrument: inst, side: legs[0]?.side ?? 'buy', ratio: 1 }])
             setPrice('')
@@ -458,6 +481,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         <span className="spacer" />
         <span className="muted mono" title="Orders from this ticket go to this account">{acct}</span>
       </Toolbar>
+      {notice && <div className="warn-box ticket-notice">{notice}</div>}
       {!legs.length ? (
         <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
       ) : (
@@ -673,7 +697,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           <div className="ticket-actions">
             {readOnly ? (
               <>
-                <button className="primary" disabled={busy || qty <= 0 || missingPrice} onClick={() => void doReview()}>
+                <button className="primary" disabled={busy || qty <= 0 || missingPrice || !dataLive} onClick={() => void doReview()}>
                   {busy ? 'Checking…' : 'Review'}
                   <small>{waitHint ?? describe()}</small>
                 </button>
@@ -697,7 +721,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 <small>{describe()}</small>
               </button>
             ) : (
-              <button className="primary" disabled={busy || qty <= 0 || !acct || missingPrice} onClick={() => void doReview()}>
+              <button className="primary" disabled={busy || qty <= 0 || !acct || missingPrice || !dataLive} onClick={() => void doReview()}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{waitHint ?? describe()}</small>
               </button>

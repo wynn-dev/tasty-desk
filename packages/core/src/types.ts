@@ -381,6 +381,11 @@ export interface StagedOrder {
   price?: number
   /** replace current legs (true) or append (false) */
   replace: boolean
+  /**
+   * Derived from a position (Close): the ticket drops the draft as soon as
+   * that position changes or the account stops being live (H3).
+   */
+  source?: { kind: 'close'; positionKey: string; quantity: number }
 }
 
 // ---------------------------------------------------------------- windows / layout

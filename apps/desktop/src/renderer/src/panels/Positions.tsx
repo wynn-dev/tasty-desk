@@ -5,7 +5,7 @@ import type { Position, Quote } from '@shared/types'
 import { tasty } from '../api'
 import { Empty, LinkPicker, PriceCell, Toolbar } from '../components/common'
 import { fmtMoney, fmtQty, fmtSigned, signClass } from '../format'
-import { setLinked, useAccount } from '../store/app'
+import { setLinked, useAccount, useFreshness } from '../store/app'
 import { getQuote, useQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
@@ -25,7 +25,7 @@ export function pnl(p: Position, q: Quote | undefined) {
   return { mark, open, day, value: mark * p.quantity * p.multiplier }
 }
 
-const Row = memo(function Row({ p, onClose, onSelect }: { p: Position; onClose: (p: Position) => void; onSelect: (p: Position) => void }) {
+const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onClose: (p: Position) => void; onSelect: (p: Position) => void; live: boolean }) {
   const q = useQuote(p.streamerSymbol)
   const { mark, open, day } = pnl(p, q)
   const delta = isOption(p.instrumentType)
@@ -49,7 +49,8 @@ const Row = memo(function Row({ p, onClose, onSelect }: { p: Position; onClose: 
       <td className="actions">
         <button
           className="small row-action"
-          title="Stage a closing order in the linked ticket"
+          disabled={!live}
+          title={live ? 'Stage a closing order in the linked ticket' : 'Waiting for live account data: a cached position cannot be closed from here'}
           onClick={(e) => {
             e.stopPropagation()
             onClose(p)
@@ -81,6 +82,8 @@ function Totals({ positions }: { positions: Position[] }) {
 
 export function Positions({ params, update }: PanelProps) {
   const { positions } = useAccount()
+  // Cached (startup) positions are display only: no order is derived from them (H3).
+  const live = useFreshness().live
   const groups = useMemo(() => {
     const m = new Map<string, Position[]>()
     for (const p of positions) {
@@ -99,11 +102,13 @@ export function Positions({ params, update }: PanelProps) {
       .catch(() => {})
 
   const close = (p: Position) => {
+    if (!live) return
     const instrument = { symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? p.symbol }
     tasty.stage({
       color: params.link,
       replace: true,
-      legs: [{ instrument, side: p.quantity > 0 ? 'sell' : 'buy', ratio: Math.abs(p.quantity) }]
+      legs: [{ instrument, side: p.quantity > 0 ? 'sell' : 'buy', ratio: Math.abs(p.quantity) }],
+      source: { kind: 'close', positionKey: p.key, quantity: p.quantity }
     })
   }
 
@@ -140,7 +145,7 @@ export function Positions({ params, update }: PanelProps) {
                   </tr>
                 )}
                 {ps.map((p) => (
-                  <Row key={p.key} p={p} onClose={close} onSelect={select} />
+                  <Row key={p.key} p={p} onClose={close} onSelect={select} live={live} />
                 ))}
               </tbody>
             ))}

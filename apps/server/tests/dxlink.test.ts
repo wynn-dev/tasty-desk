@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { DxLinkClient } from '../src/main/stream/dxlink'
-import { MockMarket } from '../src/main/mock/market'
-import { MockStreamServer } from '../src/main/mock/server'
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { DxLinkClient } from '@tasty-desk/core'
+import { MockMarket } from '../src/sim/market'
+import { MockStreamServer } from '../src/sim/streamServer'
 
 const server = new MockStreamServer(new MockMarket())
 beforeAll(() => server.start())

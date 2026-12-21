@@ -1,7 +1,6 @@
-import { parseOcc, occToStreamer, buildOcc } from '@shared/symbols'
-import { ApiError, type Query, type Transport } from '../api/http'
+import { ApiError, buildOcc, occToStreamer, parseOcc, type Query, type Transport } from '@tasty-desk/core'
 import { FUTURE_PRODUCTS, MockMarket, nextFridays, strikeStep } from './market'
-import { MockStreamServer } from './server'
+import { MockStreamServer } from './streamServer'
 
 const ACCT = '5WT00001'
 
@@ -32,7 +31,7 @@ export class MockTransport implements Transport {
   private orders = new Map<number, any>()
   private nextId = 1000
   private nextComplexId = 50
-  private fillTimer: NodeJS.Timeout | null = null
+  private fillTimer: ReturnType<typeof setInterval> | null = null
 
   async start() {
     await this.server.start()

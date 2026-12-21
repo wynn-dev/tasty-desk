@@ -1,5 +1,5 @@
-import { isBuy } from '@shared/orders'
-import type { InstrumentType, OrderRequest } from '@shared/types'
+import { isBuy } from '@tasty-desk/core/orders'
+import type { InstrumentType, OrderRequest } from '@tasty-desk/core/types'
 
 // Safety guards for agent orders. Pure so they can be unit tested.
 

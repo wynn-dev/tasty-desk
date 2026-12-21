@@ -1,17 +1,21 @@
-import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
-import WebSocket, { WebSocketServer } from 'ws'
-import { EVENT_FIELDS } from '../stream/compact'
+import type { Server, ServerWebSocket } from 'bun'
+import { EVENT_FIELDS } from '@tasty-desk/core'
 import type { MockMarket, Underlying } from './market'
 
 interface Client {
-  ws: WebSocket
+  ws: ServerWebSocket<SockData>
   fields: Record<string, string[]>
   quotes: Set<string> // streamer symbols subscribed for Quote
   types: Map<string, Set<string>> // eventType -> symbols
   candles: Map<string, { base: string; periodSec: number }>
 }
 
+interface SockData {
+  kind: 'dx' | 'acct'
+  client?: Client
+}
+
+const OPEN = 1
 const PERIODS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 }
 
 export function parseCandleSymbol(s: string) {
@@ -22,93 +26,97 @@ export function parseCandleSymbol(s: string) {
 
 /**
  * Local stand-in for both tastytrade streamers: DXLink on /dxlink and the
- * account streamer on /account. Speaks the real wire protocols so the app's
- * production stream code is what gets exercised.
+ * account streamer on /account. Speaks the real wire protocols so the
+ * production stream code in @tasty-desk/core is what gets exercised.
+ * Listens on 127.0.0.1 only.
  */
 export class MockStreamServer {
-  private http: Server
-  private dx: WebSocketServer
-  private acct: WebSocketServer
+  private server: Server<SockData> | null = null
   private clients = new Set<Client>()
-  private accountSockets = new Set<WebSocket>()
-  private timer: NodeJS.Timeout | null = null
+  private accountSockets = new Set<ServerWebSocket<SockData>>()
+  private timer: ReturnType<typeof setInterval> | null = null
   port = 0
   /** updates per second per subscribed symbol */
   rate = Number(process.env.TASTY_MOCK_RATE || 3)
   onTick?: () => void
 
-  constructor(private market: MockMarket) {
-    this.http = createServer()
-    this.dx = new WebSocketServer({ noServer: true })
-    this.acct = new WebSocketServer({ noServer: true })
-    this.http.on('upgrade', (req, sock, head) => {
-      const target = req.url?.startsWith('/account') ? this.acct : this.dx
-      target.handleUpgrade(req, sock, head, (ws) => target.emit('connection', ws, req))
-    })
-    this.dx.on('connection', (ws) => this.onDx(ws))
-    this.acct.on('connection', (ws) => this.onAccount(ws))
-  }
+  constructor(private market: MockMarket) {}
 
   async start() {
-    await new Promise<void>((r) => this.http.listen(0, '127.0.0.1', r))
-    this.port = (this.http.address() as AddressInfo).port
+    this.server = Bun.serve<SockData>({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch: (req, server) => {
+        const path = new URL(req.url).pathname
+        const kind = path.startsWith('/account') ? 'acct' : 'dx'
+        if (server.upgrade(req, { data: { kind } })) return undefined
+        return new Response('websocket only', { status: 400 })
+      },
+      websocket: {
+        perMessageDeflate: false,
+        open: (ws) => {
+          if (ws.data.kind === 'acct') this.accountSockets.add(ws)
+          else {
+            const c: Client = { ws, fields: EVENT_FIELDS, quotes: new Set(), types: new Map(), candles: new Map() }
+            ws.data.client = c
+            this.clients.add(c)
+          }
+        },
+        message: (ws, raw) => {
+          let m: any
+          try {
+            m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw))
+          } catch {
+            return
+          }
+          if (ws.data.kind === 'acct') this.handleAccount(ws, m)
+          else if (ws.data.client) this.handleDx(ws.data.client, m)
+        },
+        close: (ws) => {
+          this.accountSockets.delete(ws)
+          if (ws.data.client) this.clients.delete(ws.data.client)
+        }
+      }
+    })
+    this.port = this.server.port ?? 0
     const TICK_MS = 100
     this.timer = setInterval(() => this.tick(TICK_MS / 1000), TICK_MS)
   }
 
   stop() {
     if (this.timer) clearInterval(this.timer)
-    for (const c of this.clients) c.ws.terminate()
-    for (const s of this.accountSockets) s.terminate()
-    this.dx.close()
-    this.acct.close()
-    this.http.close()
+    this.timer = null
+    this.server?.stop(true)
+    this.server = null
+    this.clients.clear()
+    this.accountSockets.clear()
+  }
+
+  /** Drop every streamer connection (tests use it to exercise reconnects). */
+  dropConnections() {
+    for (const c of this.clients) c.ws.close(1012, 'restart')
+    for (const s of this.accountSockets) s.close(1012, 'restart')
   }
 
   pushAccount(msg: unknown) {
     const s = JSON.stringify(msg)
-    for (const ws of this.accountSockets) if (ws.readyState === WebSocket.OPEN) ws.send(s)
+    for (const ws of this.accountSockets) if (ws.readyState === OPEN) ws.send(s)
   }
 
   // ------------------------------------------------------------- account
 
-  private onAccount(ws: WebSocket) {
-    this.accountSockets.add(ws)
-    ws.on('close', () => this.accountSockets.delete(ws))
-    ws.on('message', (raw) => {
-      let m: any
-      try {
-        m = JSON.parse(raw.toString())
-      } catch {
-        return
-      }
-      if (!String(m['auth-token'] ?? '').startsWith('Bearer ')) {
-        ws.send(JSON.stringify({ status: 'error', action: m.action, message: 'Unknown domain' }))
-        return
-      }
-      ws.send(JSON.stringify({ status: 'ok', action: m.action, 'web-socket-session-id': 'mock', value: m.value, 'request-id': m['request-id'] }))
-    })
+  private handleAccount(ws: ServerWebSocket<SockData>, m: any) {
+    if (!String(m['auth-token'] ?? '').startsWith('Bearer ')) {
+      ws.send(JSON.stringify({ status: 'error', action: m.action, message: 'Unknown domain' }))
+      return
+    }
+    ws.send(JSON.stringify({ status: 'ok', action: m.action, 'web-socket-session-id': 'mock', value: m.value, 'request-id': m['request-id'] }))
   }
 
   // ------------------------------------------------------------- dxlink
 
-  private onDx(ws: WebSocket) {
-    const c: Client = { ws, fields: EVENT_FIELDS, quotes: new Set(), types: new Map(), candles: new Map() }
-    this.clients.add(c)
-    ws.on('close', () => this.clients.delete(c))
-    ws.on('message', (raw) => {
-      let m: any
-      try {
-        m = JSON.parse(raw.toString())
-      } catch {
-        return
-      }
-      this.handleDx(c, m)
-    })
-  }
-
   private send(c: Client, m: unknown) {
-    if (c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify(m))
+    if (c.ws.readyState === OPEN) c.ws.send(JSON.stringify(m))
   }
 
   private handleDx(c: Client, m: any) {
@@ -223,7 +231,7 @@ export class MockStreamServer {
     this.onTick?.()
     const p = Math.min(1, this.rate * dt)
     for (const c of this.clients) {
-      if (c.ws.readyState !== WebSocket.OPEN) continue
+      if (c.ws.readyState !== OPEN) continue
       const rows: Record<string, unknown[]> = {}
       const push = (type: string, values: Record<string, unknown>) => {
         const f = c.fields[type]

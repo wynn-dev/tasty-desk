@@ -453,6 +453,8 @@ export class MarketDataHub {
             close,
             volume: num(row[o + col.volume]) || 0
           }
+          const iv = col.impVolatility !== undefined ? num(row[o + col.impVolatility]) : NaN
+          if (Number.isFinite(iv) && iv > 0) bar.iv = iv
           series.bars.set(time, bar)
           if (series.snapshotSent) series.dirty.set(time, bar)
         }

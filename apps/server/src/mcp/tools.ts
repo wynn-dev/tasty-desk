@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { validateBracket, validateOrder } from '@shared/orders'
+import { validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import type {
   AccountSnapshot,
   AgentAuditEntry,
@@ -13,10 +13,10 @@ import type {
   OrderRequest,
   Quote,
   SubmitResult
-} from '@shared/types'
+} from '@tasty-desk/core/types'
 import { checkInstrumentTypes, checkNotional, orderNotional, type LegPricing, type RateLimiter } from './guards'
 
-// MCP tool registry. No Electron imports: the context is injected, so the
+// MCP tool registry. No server imports: the context is injected, so the
 // permission and guard logic can be unit tested with fakes.
 
 /** The slice of Session the tools use. Every order action goes through it. */
@@ -40,6 +40,8 @@ export interface TradingSession {
 export interface ApprovalAsk {
   title: string
   lines: string[]
+  /** device permission needed to approve: placing needs trade, changing or cancelling needs modify */
+  permission: 'trade' | 'modify'
 }
 
 export interface ToolContext {
@@ -47,7 +49,7 @@ export interface ToolContext {
   settings(): AgentSettings
   /** Snapshot quotes for streamer symbols, waiting up to timeoutMs for first data. */
   quotes(streamerSymbols: string[], timeoutMs: number): Promise<Map<string, Quote>>
-  /** Resolves true only when the user clicks Approve in the app. */
+  /** Resolves true only when the owner clicks Approve on a connected device. */
   approve(ask: ApprovalAsk, signal?: AbortSignal): Promise<boolean>
   limiter: RateLimiter
   audit(e: AgentAuditEntry): void
@@ -83,7 +85,7 @@ const orderType = z.enum(['Limit', 'Market', 'Stop', 'Stop Limit'])
 const tif = z.enum(['Day', 'GTC', 'GTD', 'Ext', 'GTC Ext', 'Ext Overnight', 'GTC Ext Overnight', 'IOC'])
 const priceEffect = z.enum(['Debit', 'Credit'])
 
-const orderSchema = z
+export const orderSchema = z
   .object({
     orderType,
     timeInForce: tif,
@@ -105,7 +107,7 @@ const orderSchema = z
   })
   .describe('Same shape as the Order Ticket uses')
 
-const bracketSchema = z.object({
+export const bracketSchema = z.object({
   entry: orderSchema,
   takeProfit: z.number().positive().optional(),
   stopLoss: z.number().positive().optional(),
@@ -208,7 +210,7 @@ function canTrade(s: TradingSession) {
 async function confirm(ctx: ToolContext, ask: ApprovalAsk, signal?: AbortSignal) {
   if (!ctx.settings().requireApproval) return
   const ok = await ctx.approve(ask, signal)
-  if (!ok) throw new ToolError('The user rejected this action in Tasty Desk (or it timed out).', 'rejected')
+  if (!ok) throw new ToolError('The owner rejected this action in Tasty Desk (or nobody answered in time).', 'rejected')
 }
 
 function findOrder(s: TradingSession, id: string): Order {
@@ -457,7 +459,7 @@ export const TOOLS: ToolDef[] = [
       lines.push(`Order value about ${money(value)}`)
       if (dry.buyingPowerChange !== undefined) lines.push(`Buying power effect ${money(dry.buyingPowerChange)}`)
       lines.push(`Account ${s.snapshot().selected ?? '?'}`)
-      await confirm(ctx, { title: a.bracket ? 'An agent wants to place a bracket order' : 'An agent wants to place an order', lines }, signal)
+      await confirm(ctx, { title: a.bracket ? 'An agent wants to place a bracket order' : 'An agent wants to place an order', lines, permission: 'trade' }, signal)
       canTrade(s)
       const res = a.order ? await s.submit(a.order) : await s.submitBracket(a.bracket as BracketRequest)
       if (!res.ok) throw new ToolError(res.error ?? 'Order was not accepted')
@@ -478,7 +480,7 @@ export const TOOLS: ToolDef[] = [
       const o = findOrder(s, a.orderId)
       if (!o.cancellable) throw new ToolError(`Order ${o.id} is ${o.status} and cannot be cancelled`)
       const req: OrderRequest = { orderType: o.orderType as OrderRequest['orderType'], timeInForce: o.timeInForce as OrderRequest['timeInForce'], price: o.price, priceEffect: o.priceEffect, stopTrigger: o.stopTrigger, legs: o.legs }
-      await confirm(ctx, { title: 'An agent wants to cancel an order', lines: [`Order ${o.id} (${o.status})`, ...describeOrder(req)] }, signal)
+      await confirm(ctx, { title: 'An agent wants to cancel an order', lines: [`Order ${o.id} (${o.status})`, ...describeOrder(req)], permission: 'modify' }, signal)
       canTrade(s)
       const res = await s.cancel(o.id)
       if (!res.ok) throw new ToolError(res.error ?? 'Cancel failed')
@@ -520,7 +522,7 @@ export const TOOLS: ToolDef[] = [
       const value = await checkLimits(ctx, req)
       await confirm(
         ctx,
-        { title: 'An agent wants to change an order', lines: [`Order ${o.id} (${o.status}) becomes:`, ...describeOrder(req), `Order value about ${money(value)}`] },
+        { title: 'An agent wants to change an order', lines: [`Order ${o.id} (${o.status}) becomes:`, ...describeOrder(req), `Order value about ${money(value)}`], permission: 'modify' },
         signal
       )
       canTrade(s)

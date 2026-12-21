@@ -1,0 +1,86 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { DevicePermission } from '@tasty-desk/core/types'
+import { TastyDeskClient, generateDeviceKey, softwareSigner, type DeviceSigner } from '@tasty-desk/protocol'
+import { createPairingCode } from '../src/auth'
+import { defaultConfig, ensureDir, saveConfig, type ServerConfig } from '../src/config'
+import { Store } from '../src/db'
+import { createMasterKey, loadMasterKey } from '../src/secrets'
+import { DeskServer } from '../src/server'
+
+export interface Harness {
+  server: DeskServer
+  store: Store
+  config: ServerConfig
+  configDir: string
+  url: string
+  close(): Promise<void>
+}
+
+/** A simulator server on a random loopback port with a throwaway config dir. */
+export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number } = {}): Promise<Harness> {
+  const root = mkdtempSync(join(tmpdir(), 'tdsrv-test-'))
+  const configDir = join(root, 'cfg')
+  ensureDir(configDir)
+  const config = defaultConfig(configDir, { env: 'simulator', listen: { host: '127.0.0.1', port: 0 }, dataDir: join(configDir, 'data'), ...patch })
+  createMasterKey(configDir)
+  saveConfig(configDir, config)
+  const store = new Store(config.dataDir)
+  const server = new DeskServer({
+    config,
+    store,
+    box: loadMasterKey(configDir).box,
+    forceReadOnly: !!opts.forceReadOnly,
+    log: () => {},
+    devicePollMs: 100,
+    heartbeatMs: opts.heartbeatMs
+  })
+  await server.start()
+  return {
+    server,
+    store,
+    config,
+    configDir,
+    url: server.url,
+    async close() {
+      await server.stop()
+      store.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+}
+
+export interface TestClient {
+  client: TastyDeskClient
+  deviceId: string
+  signer: DeviceSigner
+}
+
+export async function makeSigner() {
+  const key = await generateDeviceKey()
+  return softwareSigner(key.privateKeyPkcs8, key.publicKey)
+}
+
+export function newClient(url: string, signer: DeviceSigner, deviceId?: string) {
+  return new TastyDeskClient({ url, signer, deviceId, client: { name: 'test', version: '1', platform: 'test' }, timeoutMs: 15_000 })
+}
+
+/** Pair a fresh device with the given permissions. */
+export async function pairClient(h: Harness, permissions: DevicePermission[] = ['read', 'preview']): Promise<TestClient> {
+  const code = createPairingCode(h.store, { ttlMs: 60_000, permissions })
+  const signer = await makeSigner()
+  const client = newClient(h.url, signer)
+  const device = await client.pair(code, 'Test device')
+  return { client, deviceId: device.id, signer }
+}
+
+export async function waitFor<T>(fn: () => T | undefined | null | false | Promise<T | undefined | null | false>, ms = 8000, what = 'condition'): Promise<T> {
+  const t0 = Date.now()
+  for (;;) {
+    const v = await fn()
+    if (v) return v
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 25))
+  }
+}

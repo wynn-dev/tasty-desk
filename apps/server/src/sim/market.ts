@@ -1,4 +1,4 @@
-// Synthetic market used by the "mock" environment (simulator + benchmarks).
+// Synthetic market used by the simulator environment (tests, demos, benchmarks).
 // Prices follow a random walk; options are priced with Black-Scholes off
 // their underlying so a chain moves coherently.
 
@@ -298,7 +298,9 @@ export class MockMarket {
         high: roundTick(Math.max(open, close) + wig, u.tick),
         low: roundTick(Math.max(u.tick, Math.min(open, close) - wig), u.tick),
         close,
-        volume: Math.floor(1000 + r() * 50000)
+        volume: Math.floor(1000 + r() * 50000),
+        // Implied vol drifts around the underlying's vol so IV-rank jobs have data.
+        impVolatility: Math.round(u.vol * (0.75 + 0.5 * (0.5 + 0.5 * Math.sin(i / 23 + hash(u.symbol) * 6))) * 1e4) / 1e4
       })
     }
     return bars

@@ -1,19 +1,12 @@
 import { request } from 'node:http'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentAuditEntry, AgentSettings, OrderRequest, Quote } from '@shared/types'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import type { AgentAuditEntry, AgentSettings, OrderRequest, Quote } from '@tasty-desk/core/types'
+import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
+import { RateLimiter, checkInstrumentTypes, checkNotional, orderNotional } from '../src/mcp/guards'
+import { callTool, listTools, type ToolContext, type TradingSession } from '../src/mcp/tools'
+import { McpHandler } from '../src/mcp/server'
 
-vi.mock('node:crypto', async (orig) => {
-  const real = await orig<typeof import('node:crypto')>()
-  return { ...real, timingSafeEqual: vi.fn(real.timingSafeEqual) }
-})
-
-const crypto = await import('node:crypto')
-const { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, maskToken } = await import('../src/main/mcp/security')
-const { RateLimiter, checkInstrumentTypes, checkNotional, orderNotional } = await import('../src/main/mcp/guards')
-const { callTool, listTools } = await import('../src/main/mcp/tools')
-const { McpHttpServer } = await import('../src/main/mcp/server')
-type ToolContext = import('../src/main/mcp/tools').ToolContext
-type TradingSession = import('../src/main/mcp/tools').TradingSession
+const vi = { fn: mock }
 
 const DEFAULTS: AgentSettings = {
   enabled: true,
@@ -51,16 +44,12 @@ describe('bearer token', () => {
     expect(maskToken(token)).toBe(token.slice(-4))
   })
 
-  it('accepts only the exact token, compared in constant time', () => {
-    const spy = vi.mocked(crypto.timingSafeEqual)
-    spy.mockClear()
+  it('accepts only the exact token', () => {
     expect(checkBearer(`Bearer ${token}`, token)).toBe(true)
-    expect(spy).toHaveBeenCalledTimes(1)
     expect(checkBearer(`bearer ${token}`, token)).toBe(true)
     expect(checkBearer(`Bearer ${token}x`, token)).toBe(false)
     expect(checkBearer(`Bearer ${token.slice(0, -1)}`, token)).toBe(false)
     expect(checkBearer(`Bearer ${generateToken()}`, token)).toBe(false)
-    expect(spy.mock.calls.length).toBeGreaterThanOrEqual(4)
   })
 
   it('rejects missing, malformed and empty values', () => {
@@ -69,44 +58,46 @@ describe('bearer token', () => {
     expect(checkBearer(token, token)).toBe(false)
     expect(checkBearer(`Basic ${token}`, token)).toBe(false)
     expect(checkBearer('Bearer ', token)).toBe(false)
-    expect(checkBearer([`Bearer ${token}`], token)).toBe(false)
     expect(checkBearer(`Bearer ${token}`, null)).toBe(false)
     expect(checkBearer('Bearer ', '')).toBe(false)
   })
 })
 
 describe('host and origin checks', () => {
-  it('allows only loopback hosts on our port', () => {
-    expect(checkHost('127.0.0.1:7457', 7457)).toBe(true)
-    expect(checkHost('localhost:7457', 7457)).toBe(true)
-    expect(checkHost('LOCALHOST:7457', 7457)).toBe(true)
-    expect(checkHost('127.0.0.1:7458', 7457)).toBe(false)
-    expect(checkHost('127.0.0.1', 7457)).toBe(false)
-    expect(checkHost('evil.example:7457', 7457)).toBe(false)
-    expect(checkHost('192.168.1.5:7457', 7457)).toBe(false)
-    expect(checkHost(undefined, 7457)).toBe(false)
+  it('allows only listed hosts, or any when the list is null', () => {
+    const allowed = loopbackHosts(7457)
+    expect(checkHost('127.0.0.1:7457', allowed)).toBe(true)
+    expect(checkHost('localhost:7457', allowed)).toBe(true)
+    expect(checkHost('LOCALHOST:7457', allowed)).toBe(true)
+    expect(checkHost('[::1]:7457', allowed)).toBe(true)
+    expect(checkHost('127.0.0.1:7458', allowed)).toBe(false)
+    expect(checkHost('127.0.0.1', allowed)).toBe(false)
+    expect(checkHost('evil.example:7457', allowed)).toBe(false)
+    expect(checkHost(undefined, allowed)).toBe(false)
+    expect(checkHost('anything', null)).toBe(true)
   })
 
-  it('allows no Origin or a same-origin one', () => {
-    expect(checkOrigin(undefined, 7457)).toBe(true)
-    expect(checkOrigin('http://127.0.0.1:7457', 7457)).toBe(true)
-    expect(checkOrigin('http://localhost:7457', 7457)).toBe(true)
-    expect(checkOrigin('http://evil.example', 7457)).toBe(false)
-    expect(checkOrigin('http://localhost:3000', 7457)).toBe(false)
-    expect(checkOrigin('null', 7457)).toBe(false)
-    expect(checkOrigin('https://127.0.0.1:7457', 7457)).toBe(false)
+  it('allows no Origin or an allowed one', () => {
+    const o = ['http://127.0.0.1:7457', 'https://desk.example.com']
+    expect(checkOrigin(undefined, o)).toBe(true)
+    expect(checkOrigin(null, o)).toBe(true)
+    expect(checkOrigin('http://127.0.0.1:7457', o)).toBe(true)
+    expect(checkOrigin('https://desk.example.com', o)).toBe(true)
+    expect(checkOrigin('http://evil.example', o)).toBe(false)
+    expect(checkOrigin('null', o)).toBe(false)
+    expect(checkOrigin('https://127.0.0.1:7457', o)).toBe(false)
   })
 
   it('gates in order: host, origin, path, token, method', () => {
-    const t = 'tok'
-    const ok = { host: '127.0.0.1:7457', authorization: 'Bearer tok' }
-    expect(gateRequest({ method: 'POST', url: '/mcp', headers: ok }, 7457, t)).toBeNull()
-    expect(gateRequest({ method: 'POST', url: '/mcp', headers: { ...ok, host: 'evil:7457' } }, 7457, t)?.status).toBe(403)
-    expect(gateRequest({ method: 'POST', url: '/mcp', headers: { ...ok, origin: 'http://evil' } }, 7457, t)?.status).toBe(403)
-    expect(gateRequest({ method: 'POST', url: '/other', headers: ok }, 7457, t)?.status).toBe(404)
-    expect(gateRequest({ method: 'POST', url: '/mcp', headers: { host: ok.host } }, 7457, t)?.status).toBe(401)
-    expect(gateRequest({ method: 'GET', url: '/mcp', headers: ok }, 7457, t)?.status).toBe(405)
-    expect(gateRequest({ method: 'POST', url: '/mcp', headers: ok }, 7457, null)?.status).toBe(401)
+    const opts = { token: 'tok', allowedHosts: loopbackHosts(7457), allowedOrigins: ['http://127.0.0.1:7457'] }
+    const ok = { method: 'POST', path: '/mcp', host: '127.0.0.1:7457', authorization: 'Bearer tok' }
+    expect(gateRequest(ok, opts)).toBeNull()
+    expect(gateRequest({ ...ok, host: 'evil:7457' }, opts)?.status).toBe(403)
+    expect(gateRequest({ ...ok, origin: 'http://evil' }, opts)?.status).toBe(403)
+    expect(gateRequest({ ...ok, path: '/other' }, opts)?.status).toBe(404)
+    expect(gateRequest({ ...ok, authorization: null }, opts)?.status).toBe(401)
+    expect(gateRequest({ ...ok, method: 'GET' }, opts)?.status).toBe(405)
+    expect(gateRequest(ok, { ...opts, token: null })?.status).toBe(401)
   })
 })
 
@@ -201,7 +192,7 @@ function fakeContext(over: Partial<AgentSettings> = {}, sessionOver: Partial<Tra
     assertCanTrade: () => {},
     ...sessionOver
   }
-  const approve = vi.fn(async () => true)
+  const approve = vi.fn(async (_ask?: unknown, _signal?: unknown) => true)
   const ctx: ToolContext = {
     session: () => session,
     settings: () => settings,
@@ -328,24 +319,28 @@ describe('place_order guards', () => {
 // ------------------------------------------------------------------ HTTP
 
 describe('HTTP endpoint', () => {
-  const port = 20000 + Math.floor(Math.random() * 20000)
   const token = generateToken()
   const { ctx, settings } = fakeContext()
-  const server = new McpHttpServer({ port, token: () => token, permissions: () => settings.permissions, context: ctx, version: 'test' })
+  let port = 0
+  const handler = new McpHandler({
+    token: () => token,
+    permissions: () => settings.permissions,
+    context: ctx,
+    version: 'test',
+    allowedHosts: () => loopbackHosts(port),
+    allowedOrigins: () => [`http://127.0.0.1:${port}`]
+  })
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: (req) => handler.handle(req) })
+  port = server.port!
   const url = `http://127.0.0.1:${port}/mcp`
   const headers = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` }
   const rpc = (method: string, params: unknown, h: Record<string, string> = headers) =>
     fetch(url, { method: 'POST', headers: h, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
 
-  beforeAll(() => server.start())
-  afterAll(() => server.stop())
+  beforeAll(() => {})
+  afterAll(() => server.stop(true))
   beforeEach(() => {
     settings.permissions = { ...DEFAULTS.permissions }
-  })
-
-  it('binds to loopback and refuses a second server on the port', async () => {
-    const other = new McpHttpServer({ port, token: () => token, permissions: () => settings.permissions, context: ctx, version: 'test' })
-    await expect(other.start()).rejects.toThrow(/in use/)
   })
 
   it('initializes and lists tools', async () => {

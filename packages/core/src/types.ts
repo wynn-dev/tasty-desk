@@ -85,6 +85,8 @@ export interface Candle {
   low: number
   close: number
   volume: number
+  /** implied volatility of the underlying at the bar (DXLink `impVolatility`), when provided */
+  iv?: number
 }
 
 export interface CandleUpdate {

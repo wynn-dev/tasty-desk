@@ -9,7 +9,7 @@ export const EVENT_FIELDS: FieldMap = {
   TradeETH: ['eventType', 'eventSymbol', 'price', 'change', 'size', 'dayVolume'],
   Summary: ['eventType', 'eventSymbol', 'dayOpenPrice', 'dayHighPrice', 'dayLowPrice', 'prevDayClosePrice', 'dayClosePrice', 'openInterest'],
   Greeks: ['eventType', 'eventSymbol', 'volatility', 'delta', 'gamma', 'theta', 'rho', 'vega', 'price'],
-  Candle: ['eventType', 'eventSymbol', 'eventFlags', 'time', 'open', 'high', 'low', 'close', 'volume'],
+  Candle: ['eventType', 'eventSymbol', 'eventFlags', 'time', 'open', 'high', 'low', 'close', 'volume', 'impVolatility'],
   TimeAndSale: ['eventType', 'eventSymbol', 'eventFlags', 'time', 'price', 'size', 'bidPrice', 'askPrice', 'aggressorSide', 'exchangeCode']
 }
 

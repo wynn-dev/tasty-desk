@@ -64,6 +64,48 @@ The secrets are encrypted with the macOS keychain (Electron `safeStorage`) and s
   - Order POSTs are never retried automatically.
   - If a submit times out or returns a 5xx, the app looks the order up before telling you anything.
 
+## Agent access (MCP)
+
+Tasty Desk can run a local [MCP](https://modelcontextprotocol.io) server so AI agents on your Mac (Claude Code and others) can read market and account data. If you allow it, they can also trade. It is **off by default**.
+
+**Turn it on:** click **Agents** in the status bar and tick **Allow agent access**. The server listens on `http://127.0.0.1:7457/mcp`; you can change the port. While it runs, the button shows **ON**. Click **Copy Claude Code command** and paste it into a terminal:
+
+```bash
+claude mcp add --transport http tasty-desk http://127.0.0.1:7457/mcp --header "Authorization: Bearer <token>"
+```
+
+The app makes the token and stores it encrypted, like your tastytrade credentials. The window only shows its last four characters. **Copy token** and **Copy Claude Code command** put the token on the clipboard. **Regenerate** stops the old token from working right away.
+
+**Permissions** (each one is a separate switch):
+
+| Permission | Tools | Default |
+| --- | --- | --- |
+| Market data | `search_symbols`, `get_quotes` (up to 50), `get_option_chain` | on |
+| Account | `get_accounts`, `get_balances`, `get_positions` (with marks) | on |
+| Orders | `get_orders` (working / today) | on |
+| Preview orders | `preview_order` (dry run, nothing is sent) | on |
+| Place orders | `place_order` (single, multi-leg, bracket) | **off** |
+| Change and cancel | `cancel_order`, `replace_order` (price, type, time in force) | **off** |
+
+Agents only see the tools you have switched on. Calls to any other tool are refused.
+
+**Safety guards for agent orders.** You set these in the same dialog:
+
+- **Approval:** each agent order, change and cancel opens a prompt in the app. It shows the side, quantity, symbol, type, price, time in force and environment. Nothing is sent until you click **Approve**. If you don't answer within 60 seconds, the action is rejected. This is on by default.
+- **Max order value:** an order is refused if its value is above this amount ($1,000 by default). The value is the limit price × quantity × multiplier. Market orders use the current ask (buys) or bid (sells). If no price is available, the order is refused.
+- **Instrument types:** agents can only trade the types you tick. Only equities are ticked by default.
+- **Rate limit:** at most 10 orders, changes and cancels per minute.
+- **Read-only:** read-only mode and `TASTY_FORCE_READONLY=1` block agents too.
+- Agent orders use the same code path as the Order Ticket. Each order has a unique external identifier and is never retried.
+
+All orders go to the account selected in the app.
+
+**Security:**
+
+- The server only listens on 127.0.0.1. It refuses requests whose `Host` is not `127.0.0.1` or `localhost`, and requests from a web page (`Origin`) on another site.
+- Requests are limited to 256 KB.
+- Every tool call is logged to `mcp-audit.jsonl` in the app data folder. The log records the time, tool, arguments and outcome, never the token. The last 20 entries are shown in the dialog.
+
 ## Architecture
 
 ```
@@ -76,6 +118,7 @@ main process
   stream/accountStreamer.ts  orders / positions / balances push
   windows.ts          window manager, layouts per display fingerprint
   mock/               simulator: REST emulation + DXLink/account protocol server
+  mcp/                local MCP server for agents: auth, tools, order guards, approvals
 renderer (one per window)
   store/quotes.ts     per-symbol subscriptions; only changed rows re-render
   panels/*            dockview panels

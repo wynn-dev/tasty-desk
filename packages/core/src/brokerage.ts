@@ -57,15 +57,41 @@ const signed = (v: unknown, effect: unknown) => {
 }
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 
+const hasId = (o: Record<string, any>) => o.id !== undefined && o.id !== null && o.id !== ''
+const finite = (v: unknown) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))
+/** Looks like an order: an order type and at least one leg. */
+const isOrderShape = (o: unknown): o is Record<string, any> => isObj(o) && typeof o['order-type'] === 'string' && Array.isArray(o.legs) && o.legs.length > 0
+
+export interface DryRunExpect {
+  account: string
+  kind: 'place' | 'bracket' | 'replace'
+}
+
 /**
- * Parse a dry-run response. A 2xx without a buying-power effect and an order
- * is malformed and throws: a dry-run we cannot read never counts as passing.
+ * Parse a dry-run response. It must carry a real buying-power effect (a
+ * numeric change and its effect) and the order (or, for a bracket, the
+ * complex order with its trigger) it was computed for, on the expected
+ * account. Anything less is malformed and throws: a dry-run we cannot read
+ * never counts as passing (finding H11).
  */
-export function mapDryRun(raw: any): DryRunResult {
+export function mapDryRun(raw: any, expect?: DryRunExpect): DryRunResult {
   const d = raw?.data
-  if (!isObj(d) || !isObj(d['buying-power-effect']) || !(isObj(d.order) || isObj(d['complex-order'])))
-    throw new ApiError('Malformed dry-run response from tastytrade', 200, 'malformed_response')
+  const malformed = (why: string) => new ApiError(`Malformed dry-run response from tastytrade (${why})`, 200, 'malformed_response')
+  if (!isObj(d)) throw malformed('no data')
   const bpe = d['buying-power-effect']
+  if (!isObj(bpe) || !finite(bpe['change-in-buying-power']) || typeof bpe['change-in-buying-power-effect'] !== 'string') throw malformed('no buying-power effect')
+  let order: Record<string, any> | undefined
+  if (expect?.kind === 'bracket' || (!expect && !isObj(d.order))) {
+    const co = d['complex-order']
+    const trig = isObj(co) ? co['trigger-order'] : undefined
+    if (!isOrderShape(trig)) throw malformed('no complex order')
+    order = trig
+  } else {
+    if (!isOrderShape(d.order)) throw malformed('no order')
+    order = d.order
+  }
+  if (expect && order['account-number'] !== undefined && order['account-number'] !== expect.account)
+    throw new ApiError(`tastytrade answered the dry-run for another account (${order['account-number']}, not ${expect.account})`, 200, 'malformed_response')
   const fee = isObj(d['fee-calculation']) ? d['fee-calculation'] : {}
   const list = (v: unknown) => (Array.isArray(v) ? v : []).map((e: any) => ({ code: String(e?.code ?? ''), message: String(e?.message ?? e?.code ?? '') }))
   const errors = list(d.errors)
@@ -87,43 +113,71 @@ export function dryRunError(e: unknown): DryRunResult {
   return { ok: false, errors: [{ code: 'client', message: (e as Error).message }], warnings: [] }
 }
 
+/** Why an order in an acknowledgement is not the one we sent, if it is not. */
+function mismatch(o: Record<string, any>, account: string, ext: unknown): string | undefined {
+  if (o['account-number'] !== account) return `it names account ${o['account-number'] ?? '(none)'}, not ${account}`
+  if (typeof ext === 'string' && ext && o['external-identifier'] !== ext) return `it carries external id ${o['external-identifier'] ?? '(none)'}, not ${ext}`
+  return undefined
+}
+
 /**
- * Validate a 2xx answer to a state-changing call. A placement acknowledged
- * without an order id is NOT a success: we cannot tell which order it was,
- * so the outcome is unknown and goes to reconciliation.
+ * Validate a 2xx answer to a state-changing call against what was sent:
+ * the endpoint's shape, the account, our external identifier and the order
+ * ids. An acknowledgement that does not correlate is NOT a success: we cannot
+ * tell what happened, so the outcome is unknown and goes to reconciliation
+ * (findings #5, H11).
  */
 export function classifyAck(op: TransmitOp, res: any): TransmitResult {
   const d = res?.data
+  const unknown = (reason: string): TransmitResult => ({ kind: 'unknown', reason })
   try {
     switch (op.kind) {
       case 'place': {
         const o = d?.order
-        if (!isObj(o) || o.id === undefined || o.id === null || o.id === '') return { kind: 'unknown', reason: 'tastytrade acknowledged the order without an order id' }
+        if (!isObj(o) || !hasId(o)) return unknown('tastytrade acknowledged the order without an order id')
+        const bad = mismatch(o, op.account, op.body['external-identifier'])
+        if (bad) return unknown(`tastytrade acknowledged an order that is not the one sent: ${bad}`)
         return { kind: 'acknowledged', orderId: String(o.id), orders: [mapOrder(o)], warnings: Array.isArray(d.warnings) ? d.warnings : undefined }
       }
       case 'bracket': {
         const co = d?.['complex-order']
         const trig = co?.['trigger-order']
-        if (!isObj(co) || co.id === undefined || co.id === null || !isObj(trig) || trig.id === undefined || trig.id === null)
-          return { kind: 'unknown', reason: 'tastytrade acknowledged the bracket without its ids' }
-        const orders = [trig, ...(Array.isArray(co.orders) ? co.orders : [])].filter(isObj).map(mapOrder)
-        return { kind: 'acknowledged', complexOrderId: String(co.id), orderId: String(trig.id), orders }
+        if (!isObj(co) || !hasId(co) || !isObj(trig) || !hasId(trig)) return unknown('tastytrade acknowledged the bracket without its ids')
+        const sent = isObj(op.body['trigger-order']) ? op.body['trigger-order'] : {}
+        const bad = mismatch(trig, op.account, sent['external-identifier'])
+        if (bad) return unknown(`tastytrade acknowledged a bracket that is not the one sent: ${bad}`)
+        if (trig['complex-order-id'] !== undefined && trig['complex-order-id'] !== null && String(trig['complex-order-id']) !== String(co.id))
+          return unknown('tastytrade acknowledged a bracket whose trigger belongs to another group')
+        const kids = (Array.isArray(co.orders) ? co.orders : []).filter(isObj)
+        if (kids.some((k: Record<string, any>) => k['account-number'] !== undefined && k['account-number'] !== op.account)) return unknown('tastytrade acknowledged a bracket with exits on another account')
+        return { kind: 'acknowledged', complexOrderId: String(co.id), orderId: String(trig.id), orders: [trig, ...kids].map(mapOrder) }
       }
       case 'replace': {
         // PUT returns the replacement order itself in `data`.
-        if (!isObj(d) || d.id === undefined || d.id === null || d.id === '') return { kind: 'unknown', reason: 'tastytrade acknowledged the change without the new order id' }
+        if (!isObj(d) || !hasId(d)) return unknown('tastytrade acknowledged the change without the new order id')
+        if (String(d.id) === op.orderId) return unknown('tastytrade answered the change with the original order, not a replacement')
+        const bad = mismatch(d, op.account, op.body['external-identifier'])
+        if (bad) return unknown(`tastytrade acknowledged a change that is not the one sent: ${bad}`)
         return { kind: 'acknowledged', orderId: String(d.id), orders: [mapOrder(d)] }
       }
       case 'cancel': {
-        // Cancels are asynchronous: usually `Cancel Requested` comes back.
-        if (isObj(d) && d.id !== undefined && d.id !== null) return { kind: 'acknowledged', orderId: String(d.id), orders: [mapOrder(d)] }
-        return { kind: 'acknowledged', orderId: op.orderId, orders: [] }
+        // Cancels are asynchronous: usually `Cancel Requested` comes back. It must be OUR order.
+        if (!isObj(d) || !hasId(d)) return unknown('tastytrade answered the cancel without the order')
+        if (String(d.id) !== op.orderId) return unknown(`tastytrade answered the cancel with order ${d.id}, not ${op.orderId}`)
+        const bad = mismatch(d, op.account, undefined)
+        if (bad) return unknown(`tastytrade answered the cancel for another order: ${bad}`)
+        return { kind: 'acknowledged', orderId: String(d.id), orders: [mapOrder(d)] }
       }
-      case 'cancelComplex':
-        return { kind: 'acknowledged', complexOrderId: op.complexOrderId, orders: isObj(d) && Array.isArray(d.orders) ? d.orders.filter(isObj).map(mapOrder) : [] }
+      case 'cancelComplex': {
+        if (!isObj(d) || !hasId(d)) return unknown('tastytrade answered the cancel without the complex order')
+        if (String(d.id) !== op.complexOrderId) return unknown(`tastytrade answered the cancel with complex order ${d.id}, not ${op.complexOrderId}`)
+        const orders = [d['trigger-order'], ...(Array.isArray(d.orders) ? d.orders : [])].filter(isObj)
+        if (orders.some((o: Record<string, any>) => o['account-number'] !== undefined && o['account-number'] !== op.account)) return unknown('tastytrade answered the cancel with orders of another account')
+        return { kind: 'acknowledged', complexOrderId: op.complexOrderId, orders: orders.map(mapOrder) }
+      }
     }
   } catch (e) {
-    return { kind: 'unknown', reason: `Unreadable acknowledgement: ${(e as Error).message}` }
+    return unknown(`Unreadable acknowledgement: ${(e as Error).message}`)
   }
 }
 
@@ -309,7 +363,7 @@ export class Brokerage {
     const api = this.need(this.api)
     const raw =
       kind === 'bracket' ? await api.dryRunComplex(acct, body) : kind === 'replace' ? await api.dryRunReplace(acct, orderId!, body) : await api.dryRun(acct, body)
-    return mapDryRun(raw)
+    return mapDryRun(raw, { account: acct, kind })
   }
 
   /**

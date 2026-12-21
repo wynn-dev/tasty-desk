@@ -94,6 +94,11 @@ export interface CandleUpdate {
   /** true when the payload replaces the full history */
   snapshot: boolean
   candles: Candle[]
+  /**
+   * The history may be incomplete: the feed truncated it (snapshot snip) or
+   * it was cut off by a quiet period rather than an explicit end (M5).
+   */
+  partial?: boolean
 }
 
 export interface TimeSale {
@@ -254,6 +259,13 @@ export interface AccountSnapshot {
   balances?: Balances
   positions: Position[]
   orders: Order[]
+  /**
+   * The brokerage session that produced `seq` and `generation` (unique per
+   * server start and per rebuilt session). seq/generation only compare
+   * within one epoch; a snapshot from another epoch (or a client's cache)
+   * never outranks a fresh one (H2).
+   */
+  epoch?: string
   /** bumps on every change of this account's state */
   seq?: number
   /** bumps every time a full REST snapshot was installed */
@@ -369,6 +381,11 @@ export interface StagedOrder {
   price?: number
   /** replace current legs (true) or append (false) */
   replace: boolean
+  /**
+   * Derived from a position (Close): the ticket drops the draft as soon as
+   * that position changes or the account stops being live (H3).
+   */
+  source?: { kind: 'close'; positionKey: string; quantity: number }
 }
 
 // ---------------------------------------------------------------- windows / layout
@@ -566,7 +583,23 @@ export type IntentDispatch = 'dispatching' | 'acknowledged' | 'rejected' | 'refu
  * - expired / denied: never sent
  * - unknown: sent, outcome not known yet; reconciling, never resent
  */
-export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown'
+/**
+ * `settled`: a cancel whose request had an unknown outcome, but whose
+ * target(s) are all done (filled before the cancel, mixed, expired): the
+ * order's fate is known (see `broker.cancelResult`); whether the cancel
+ * request itself reached tastytrade is unknown and no longer matters.
+ */
+export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown' | 'settled'
+
+/**
+ * What a cancel achieved, from the target orders' states (separate from
+ * whether the cancel request was acknowledged):
+ * requested: Cancel Requested, nothing filled yet · cancelled: every target cancelled ·
+ * filled: filled before the cancel took effect · partial: partly filled, rest cancelled ·
+ * mixed: a group whose components ended differently (some filled, some cancelled) ·
+ * other: expired, rejected or removed
+ */
+export type CancelResult = 'requested' | 'cancelled' | 'filled' | 'partial' | 'mixed' | 'other'
 
 export interface IntentPrincipal {
   kind: 'device' | 'agent'
@@ -595,6 +628,8 @@ export interface IntentBroker {
   status?: string
   rejectReason?: string
   orders: IntentBrokerOrder[]
+  /** cancel intents: what the cancel achieved, from the targets' states */
+  cancelResult?: CancelResult
   updatedAt?: number
 }
 
@@ -630,9 +665,14 @@ export interface OrderIntent {
   lastCheckAt?: number
   lastCheckComplete?: boolean
   checks?: number
-  /** a user acknowledged the unknown-outcome warning (it is not erased) */
+  /**
+   * The unknown-outcome warning was acknowledged on THIS device (clients set
+   * it from `acknowledgements`); the server never hides or erases it.
+   */
   acknowledgedAt?: number
   acknowledgedBy?: string
+  /** every device that acknowledged the warning, and when */
+  acknowledgements?: { by: string; at: number }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */
   alarm?: string
   updatedAt: number

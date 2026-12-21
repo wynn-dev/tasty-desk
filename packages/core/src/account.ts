@@ -39,14 +39,20 @@ const ts = (v: unknown): number | undefined => {
 export type OrderSource = 'stream' | 'rest' | 'ack'
 
 /**
- * Decide whether an incoming order version may replace the cached one.
- * - terminal never regresses to working;
- * - newer `updated-at` wins, older loses;
- * - equal or missing timestamps: the further-along status wins (never a
- *   regression), and a genuine tie with a different status is a conflict
- *   (the caller refetches).
+ * THE order-version merge policy, shared by the account store and intent
+ * reconciliation (finding H9). Monotonic:
+ * 1. terminal (Filled, Cancelled, Expired, Rejected, Removed, Partially
+ *    Removed) never regresses to working, whatever the timestamps say;
+ * 2. otherwise a newer `updated-at` wins and an older one loses;
+ * 3. equal or missing timestamps: the further-along status wins (working
+ *    ranks Received < Routed < In Flight/Contingent < Live < Cancel/Replace
+ *    Requested < any terminal);
+ * 4. two different terminal statuses (e.g. Rejected vs Filled) with equal or
+ *    missing timestamps, or two different same-rank working statuses, are a
+ *    conflict: keep what we have and refetch the order from tastytrade.
+ * Applies to anything with a status and an optional `updatedAt`.
  */
-export function compareOrder(prev: Order | undefined, next: Order): 'take' | 'keep' | 'conflict' {
+export function compareVersions(prev: { status: string; updatedAt?: number } | undefined, next: { status: string; updatedAt?: number }): 'take' | 'keep' | 'conflict' {
   if (!prev) return 'take'
   if (isTerminal(prev.status) && !isTerminal(next.status)) return 'keep'
   const a = prev.updatedAt
@@ -58,6 +64,11 @@ export function compareOrder(prev: Order | undefined, next: Order): 'take' | 'ke
   if (rb > ra) return 'take'
   if (rb < ra) return 'keep'
   return 'conflict'
+}
+
+/** Decide whether an incoming order version may replace the cached one (see compareVersions). */
+export function compareOrder(prev: Order | undefined, next: Order): 'take' | 'keep' | 'conflict' {
+  return compareVersions(prev, next)
 }
 
 interface Tomb {
@@ -80,9 +91,13 @@ export class AccountStore {
   seq = 0
   /** a resync finished at least once */
   loaded = false
+  /** the brokerage session this store belongs to (see AccountSnapshot.epoch) */
+  epoch = ''
   lastError?: string
   private positions = new Map<string, Position>()
   private tombstones = new Map<string, Tomb>()
+  /** positions whose stream history is ambiguous (closed, then reopened without timestamps): key -> when */
+  private conflicts = new Map<string, number>()
   private orders = new Map<string, Order>()
   private emitTimer: ReturnType<typeof setTimeout> | null = null
   private resyncing: Promise<void> | null = null
@@ -133,6 +148,8 @@ export class AccountStore {
       const buffered = this.buffer
       this.buffer = null
       this.install(balances, positions, orders.orders, started)
+      // Conflicts seen before this snapshot was requested are settled by it.
+      for (const [k, at] of this.conflicts) if (at <= started) this.conflicts.delete(k)
       // Stream messages that arrived while REST was in flight were applied
       // already; replay them over the fresh snapshot so none is lost.
       for (const m of buffered) this.applyNow(m)
@@ -153,7 +170,9 @@ export class AccountStore {
     if (!this.balances || (ts(balances.updatedAt) ?? Infinity) >= (ts(this.balances.updatedAt) ?? 0)) this.balances = balances
     const next = new Map<string, Position>()
     for (const p of positions) {
-      if (this.deadByTombstone(p)) continue
+      // Only a deletion seen while this snapshot was in flight can outrank it;
+      // an older one is already reflected in it (REST is authoritative).
+      if (this.deadByTombstone(p, started)) continue
       const prev = this.positions.get(p.key)
       if (prev && (prev.updatedAt ?? 0) > (p.updatedAt ?? 0)) {
         next.set(p.key, prev)
@@ -178,15 +197,30 @@ export class AccountStore {
     }
   }
 
-  private deadByTombstone(p: Position): boolean {
+  /**
+   * Is this position version older than a deletion we saw? With `since`
+   * (a REST snapshot requested then), only deletions seen after it count.
+   * Callers handle the ambiguous case (no versions to compare) themselves.
+   */
+  private deadByTombstone(p: Position, since?: number): boolean {
     const t = this.tombstones.get(p.key)
     if (!t) return false
-    if (Date.now() - t.at > TOMBSTONE_MS) {
+    if (Date.now() - t.at > TOMBSTONE_MS || (since !== undefined && t.at < since)) {
       this.tombstones.delete(p.key)
       return false
     }
     // Reopened later than the deletion: alive. Unknown versions: trust the tombstone.
     return !(p.updatedAt !== undefined && t.version !== undefined && p.updatedAt > t.version)
+  }
+
+  /**
+   * Why this account's state cannot be relied on for trading right now
+   * (an ambiguous position being resynced), or undefined (H12).
+   */
+  get unavailable(): string | undefined {
+    if (!this.conflicts.size) return undefined
+    const keys = [...this.conflicts.keys()].map((k) => k.split('|')[1]).join(', ')
+    return `Position ${keys} is ambiguous (closed and reopened without timestamps); resyncing it from tastytrade`
   }
 
   /** Attach streamer symbols so clients can subscribe marks. */
@@ -226,6 +260,16 @@ export class AccountStore {
         if (p.quantity === 0) {
           this.tombstones.set(p.key, { at: Date.now(), version: p.updatedAt })
           return this.positions.delete(p.key)
+        }
+        const t = this.tombstones.get(p.key)
+        if (t && Date.now() - t.at <= TOMBSTONE_MS && (p.updatedAt === undefined || t.version === undefined)) {
+          // Closed, then reopened, with nothing to order the two: neither
+          // version can be trusted. Ask tastytrade (REST) at once; until it
+          // answers, the account is unavailable for trading (H12).
+          this.conflicts.set(p.key, Date.now())
+          this.tombstones.delete(p.key)
+          void this.resync().catch(() => {})
+          return true
         }
         if (this.deadByTombstone(p)) return false
         this.tombstones.delete(p.key)
@@ -295,6 +339,7 @@ export class AccountStore {
       balances: this.balances,
       positions: [...this.positions.values()],
       orders: orders.map(({ localAt: _l, ...o }) => o),
+      epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,
       loaded: this.loaded

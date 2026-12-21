@@ -198,6 +198,22 @@ async function previewed(c: TestClient, order: OrderRequest = limitBuy('AAPL', 1
 const sim = () => h.server.session.sim!
 const posts = () => sim().mutations.filter((m) => m.method === 'POST').length
 
+describe('candle history (M5)', () => {
+  it('a longer request on an existing subscription brings older bars through SDK and server', async () => {
+    const t = await pairClient(h)
+    const snaps: CandleUpdate[] = []
+    t.client.on('candles', (u) => u.snapshot && snaps.push(u))
+    const now = Date.now()
+    t.client.subscribeCandles('AAPL', '1h', now - 2 * 86400_000, false)
+    await waitFor(() => snaps.length >= 1, 8000, 'first snapshot')
+    const firstOldest = snaps[0].candles[0]?.time ?? Infinity
+    t.client.subscribeCandles('AAPL', '1h', now - 20 * 86400_000, false)
+    await waitFor(() => snaps.length >= 2, 8000, 'backfilled snapshot')
+    expect(snaps.at(-1)!.candles[0].time).toBeLessThan(firstOldest)
+    t.client.close()
+  })
+})
+
 describe('orders, permissions and read-only (protocol v2)', () => {
   let t: TestClient
   beforeAll(async () => {
@@ -347,7 +363,25 @@ describe('release gates over the real stack', () => {
     await expect(x.client.submitIntent({ intentId: k.id, accountNumber: B2 })).rejects.toThrow(/for account 5WT00001/)
   })
 
+  it('C1: a cancel reusing the request id of an unsubmitted review on another account sends nothing', async () => {
+    const msft = await previewed(y, limitBuy('MSFT', 1, 1), B2)
+    const working = await y.client.submitIntent({ intentId: msft.id, accountNumber: B2 })
+    expect(working.outcome).toBe('accepted')
+    const reqId = crypto.randomUUID()
+    const review = await x.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1), clientRequestId: reqId })
+    expect(review.outcome).toBe('reviewed')
+    const before = sim().mutations.length
+    const err = await x.client.cancelOrder({ accountNumber: B2, orderId: working.broker!.orderId!, clientRequestId: reqId }).catch((e: RpcError) => e)
+    expect(err).toBeInstanceOf(RpcError)
+    expect((err as RpcError).message).toMatch(/different request/)
+    // no placement on A1 and no DELETE on B2
+    expect(sim().mutations.length).toBe(before)
+    expect((await x.client.call('intents.get', { intentId: review.id })).dispatch).toBeUndefined()
+  })
+
   it('pushes one account event per account', async () => {
+    // Events are not replayed across a reconnect: both devices must be on the line.
+    await waitFor(() => x.client.state === 'ready' && y.client.state === 'ready', 8000, 'x and y ready')
     const seen = new Map<string, number>()
     const off = x.client.on('account', (s) => seen.set(s.accountNumber!, s.seq ?? 0))
     const i = await previewed(y, limitBuy('MSFT', 1, 1), B2)
@@ -369,6 +403,25 @@ describe('release gates over the real stack', () => {
     expect(['accepted', 'pending']).toContain(r.outcome)
     await waitFor(async () => (await x.client.call('intents.get', { intentId: i.id })).outcome === 'accepted', 8000, 'accepted')
     expect(posts() - before).toBe(1)
+    await waitFor(() => y.client.state === 'ready', 8000, 'y back')
+  })
+
+  it('H4: an order retry after a reconnect only proceeds while the caller still allows it', async () => {
+    const i = await previewed(x)
+    let calls = 0
+    const p = x.client.submitIntent(
+      { intentId: i.id, accountNumber: A1 },
+      {
+        beforeRetry: () => {
+          calls++
+          throw new Error('Tasty Desk is locked. Unlock it first.')
+        }
+      }
+    )
+    h.server.dropConnections(CLOSE.tooSlow, 'test drop during submit')
+    await expect(p).rejects.toThrow(/locked/)
+    expect(calls).toBe(1)
+    await waitFor(() => x.client.state === 'ready', 8000, 'x back')
     await waitFor(() => y.client.state === 'ready', 8000, 'y back')
   })
 

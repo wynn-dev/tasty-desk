@@ -203,37 +203,57 @@ export class TastyApi {
   async orderPages(path: string, query: Record<string, string | number>): Promise<ScanResult> {
     const orders: Order[] = []
     const seen = new Set<string>()
+    let total: number | undefined
+    let pages: number | undefined
+    const incomplete = (error: string): ScanResult => ({ orders, complete: false, error })
+    const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number.isFinite(Number(v)) ? Number(v) : undefined)
     for (let page = 0; page < MAX_PAGES; page++) {
       let r: any
       try {
         r = await this.t.request('GET', path, { query: { ...query, 'per-page': MAX_PER_PAGE, 'page-offset': page } })
       } catch (e) {
-        return { orders, complete: false, error: (e as Error).message }
+        return incomplete((e as Error).message)
       }
       const items = r?.data?.items
-      if (!Array.isArray(items)) return { orders, complete: false, error: 'Malformed order list' }
+      if (!Array.isArray(items)) return incomplete('Malformed order list')
+      // The page must be the one asked for, and agree with the pages before (M3).
+      const pg = r?.pagination
+      const offset = num(pg?.['page-offset'])
+      const per = num(pg?.['per-page'])
+      const itemOffset = num(pg?.['item-offset'])
+      const totalItems = num(pg?.['total-items'])
+      const totalPages = num(pg?.['total-pages'])
+      if (offset !== undefined && offset !== page) return incomplete(`Asked for page ${page}, got page ${offset}`)
+      if (itemOffset !== undefined && per !== undefined && itemOffset !== page * per) return incomplete(`Page ${page} starts at item ${itemOffset}, not ${page * per}`)
+      if (totalItems !== undefined) {
+        if (total !== undefined && totalItems !== total) return incomplete('The list changed while it was paged (total items)')
+        total = totalItems
+      }
+      if (totalPages !== undefined) {
+        if (pages !== undefined && totalPages !== pages) return incomplete('The list changed while it was paged (total pages)')
+        pages = totalPages
+      }
       for (const raw of items) {
         let o: Order
         try {
           o = mapOrder(raw)
         } catch {
-          return { orders, complete: false, error: 'Malformed order in list' }
+          return incomplete('Malformed order in list')
         }
-        if (seen.has(o.id)) continue
+        if (seen.has(o.id)) return incomplete(`Order ${o.id} appeared on two pages`)
         seen.add(o.id)
         orders.push(o)
       }
-      const pg = r?.pagination
-      const totalPages = Number(pg?.['total-pages'])
-      if (Number.isFinite(totalPages)) {
-        if (page + 1 >= totalPages) return { orders, complete: true }
-        if (!items.length) return { orders, complete: false, error: 'Empty page before the last page' }
+      const last = (): ScanResult => (total !== undefined && orders.length !== total ? incomplete(`Expected ${total} orders, got ${orders.length}`) : { orders, complete: true })
+      if (pages !== undefined) {
+        if (page + 1 >= pages) return last()
+        if (!items.length) return incomplete('Empty page before the last page')
         continue
       }
       // No pagination info: a short page is the last one; a full one is ambiguous.
-      if (items.length < MAX_PER_PAGE) return { orders, complete: true }
+      if (items.length < MAX_PER_PAGE) return last()
     }
-    return { orders, complete: false, error: `More than ${MAX_PAGES} pages` }
+    return incomplete(`More than ${MAX_PAGES} pages`)
   }
 
   /** Live orders (all pages). Throws when the list is incomplete. */
@@ -268,23 +288,24 @@ export class TastyApi {
   dryRun(acct: string, body: unknown) {
     return this.t.request('POST', `/accounts/${enc(acct)}/orders/dry-run`, { body })
   }
-  submit(acct: string, body: unknown) {
-    return this.t.request('POST', `/accounts/${enc(acct)}/orders`, { body })
+  // Mutations: `prepared` = the token was made ready before the dispatch claim (see Transport).
+  submit(acct: string, body: unknown, prepared = false) {
+    return this.t.request('POST', `/accounts/${enc(acct)}/orders`, { body, prepared })
   }
   dryRunComplex(acct: string, body: unknown) {
     return this.t.request('POST', `/accounts/${enc(acct)}/complex-orders/dry-run`, { body })
   }
-  submitComplex(acct: string, body: unknown) {
-    return this.t.request('POST', `/accounts/${enc(acct)}/complex-orders`, { body })
+  submitComplex(acct: string, body: unknown, prepared = false) {
+    return this.t.request('POST', `/accounts/${enc(acct)}/complex-orders`, { body, prepared })
   }
-  cancel(acct: string, id: string) {
-    return this.t.request('DELETE', `/accounts/${enc(acct)}/orders/${enc(id)}`)
+  cancel(acct: string, id: string, prepared = false) {
+    return this.t.request('DELETE', `/accounts/${enc(acct)}/orders/${enc(id)}`, { prepared })
   }
-  cancelComplex(acct: string, id: string) {
-    return this.t.request('DELETE', `/accounts/${enc(acct)}/complex-orders/${enc(id)}`)
+  cancelComplex(acct: string, id: string, prepared = false) {
+    return this.t.request('DELETE', `/accounts/${enc(acct)}/complex-orders/${enc(id)}`, { prepared })
   }
-  replace(acct: string, id: string, body: unknown) {
-    return this.t.request('PUT', `/accounts/${enc(acct)}/orders/${enc(id)}`, { body })
+  replace(acct: string, id: string, body: unknown, prepared = false) {
+    return this.t.request('PUT', `/accounts/${enc(acct)}/orders/${enc(id)}`, { body, prepared })
   }
   dryRunReplace(acct: string, id: string, body: unknown) {
     return this.t.request('POST', `/accounts/${enc(acct)}/orders/${enc(id)}/dry-run`, { body })

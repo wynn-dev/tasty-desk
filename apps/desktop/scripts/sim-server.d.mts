@@ -15,6 +15,8 @@ export interface SimServer {
   pair(permissions?: string): Pairing
   /** Run a tdsrv command against this server's config. */
   cli(args: string[]): string
+  /** Stop and start the same server (same config, data and port). */
+  restart(): Promise<void>
   stop(): Promise<void>
 }
 

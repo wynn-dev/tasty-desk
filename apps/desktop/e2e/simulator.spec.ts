@@ -86,12 +86,17 @@ test('holding or hammering Enter sends a reviewed order once (finding #2)', asyn
   await priceInput.fill(String(Math.round(Number(await priceInput.inputValue()) * 0.5)))
   await priceInput.press('Enter')
   await expect(ticket.locator('.review.ok')).toBeVisible()
-  // key repeat: one press, then auto-repeat events, then rapid presses
+  // ⌘↵ sends (plain Enter only reviews). Key repeat: one press, then
+  // auto-repeat events, then rapid presses, also of plain Enter.
   await priceInput.focus()
+  await page.keyboard.down('Meta')
   await page.keyboard.down('Enter')
   await page.keyboard.down('Enter')
   await page.keyboard.down('Enter')
   await page.keyboard.up('Enter')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await page.keyboard.up('Meta')
   await page.keyboard.press('Enter')
   await page.keyboard.press('Enter')
   await expect(ticket.locator('.ok-box')).toContainText('Sent')

@@ -94,3 +94,22 @@ describe('HttpTransport reads', () => {
     expect(err.uncertain).toBe(false)
   })
 })
+
+describe('mutations never wait on OAuth after the claim (H5)', () => {
+  it('a prepared mutation with no fresh token fails as "not sent" without any request', async () => {
+    const { t, calls } = transport([])
+    const err = await t.request('POST', '/accounts/A/orders', { body: {}, prepared: true }).catch((e) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.code).toBe('token_not_ready')
+    expect(err.uncertain).toBe(false)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('prepareMutation refreshes first; the prepared POST then goes out with no token request in between', async () => {
+    const { t, calls } = transport([() => json(201, { data: { order: { id: 1 } } })])
+    await t.prepareMutation()
+    const before = calls.length
+    await t.request('POST', '/accounts/A/orders', { body: {}, prepared: true })
+    expect(calls.slice(before).map((c) => c.url)).toEqual(['https://api.test/accounts/A/orders'])
+  })
+})

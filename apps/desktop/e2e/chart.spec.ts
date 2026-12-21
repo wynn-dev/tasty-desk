@@ -164,6 +164,9 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('BUY 3 AAPL LIMIT')
+  // the reviewed change itself: its exact price, account and environment (H13)
+  await expect(dialog.locator('.frozen-change')).toContainText('account 5WT00001')
+  await expect(dialog.locator('.frozen-change')).toContainText('SIMULATOR')
   const first = Number((await dialog.getByRole('button', { name: /^Change to / }).textContent())!.replace('Change to ', ''))
   expect(first).toBeLessThan(px)
 
@@ -172,18 +175,42 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   await expect(dialog).toHaveCount(0)
   expect((await working())[0].price).toBe(px)
 
-  // Again, and confirm: the order is replaced at the new price after Touch ID.
+  // A pending change is void when the order changes before it is confirmed (H13):
+  // another device moves the order; the dialog goes away and nothing is sent.
   await page.mouse.move(b.x + 100, b.y + lineY)
   await page.mouse.down()
   await page.mouse.move(b.x + 100, b.y + lineY + 40, { steps: 8 })
   await page.mouse.up()
+  await expect(page.getByRole('alertdialog', { name: 'Change order price?' }).locator('.frozen-change')).toBeVisible()
+  const moved = Math.round((px - 0.01) * 100) / 100
+  const other = await page.evaluate(
+    async ({ id, p }) => {
+      const t = (window as any).tasty
+      const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId: id, changes: { orderType: 'Limit', timeInForce: 'Day', price: p, priceEffect: 'Debit' }, clientRequestId: crypto.randomUUID() })
+      return (await t.submitIntent({ intentId: i.id, accountNumber: '5WT00001' })).outcome
+    },
+    { id: (await working())[0].id, p: moved }
+  )
+  expect(other).toBe('accepted')
+  await expect(page.getByRole('alertdialog', { name: 'Change order price?' })).toHaveCount(0)
+  await expect.poll(async () => (await working()).map((o: any) => o.price), { timeout: 10_000 }).toEqual([moved])
+  const lineY2 = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), moved)
+
+  // Again, and confirm: the order is replaced at the new price after Touch ID.
+  const before2 = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts.length)) as number
+  await page.mouse.move(b.x + 100, b.y + lineY2)
+  await page.mouse.down()
+  await page.mouse.move(b.x + 100, b.y + lineY2 + 40, { steps: 8 })
+  await page.mouse.up()
+  await expect(page.getByRole('alertdialog').locator('.frozen-change')).toBeVisible()
   const change = page.getByRole('alertdialog').getByRole('button', { name: /^Change to / })
   const target = Number((await change.textContent())!.replace('Change to ', ''))
-  expect(target).toBeLessThan(px)
+  expect(target).toBeLessThan(moved)
   await change.click()
   await expect.poll(async () => (await working()).map((o: any) => o.price), { timeout: 10_000 }).toEqual([target])
   const prompts = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts)) as TestHooks['prompts']
-  expect(prompts.length).toBe(before + 1)
+  expect(prompts.length).toBe(before2 + 1)
+  expect(before2).toBeGreaterThan(before)
   expect(prompts.at(-1)).toMatch(/^change an order: .*AAPL/)
 
   // Cancel from the line's ×, confirmed.

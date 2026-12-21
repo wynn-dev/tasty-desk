@@ -55,7 +55,7 @@ interface SinkInterest {
   candles: Map<string, number>
   ts: Map<string, number>
   /** held back while congested */
-  pendingCandles: Map<string, { snapshot: boolean; bars: Map<number, Candle> }>
+  pendingCandles: Map<string, { snapshot: boolean; bars: Map<number, Candle>; partial?: boolean }>
   pendingTs: Map<string, TimeSale[]>
 }
 
@@ -64,6 +64,8 @@ interface CandleSeries {
   /** earliest history requested from DXLink (ms); a longer request backfills */
   fromTime: number
   snapshotSent: boolean
+  /** the last snapshot was partial (snip or quiet period, not an explicit end) */
+  partial?: boolean
   dirty: Map<number, Candle>
   lastEventAt: number
   /** resolvers waiting for the history snapshot (jobs) */
@@ -85,11 +87,21 @@ interface SideState {
 
 export interface ExecutableQuote {
   price?: number
-  /** why there is no usable price */
-  reason?: 'disconnected' | 'missing' | 'stale'
+  /**
+   * why there is no usable price: disconnected, missing side, stale,
+   * delayed (no real-time entitlement), no_timestamp (no valid exchange
+   * time), crossed (bid above ask)
+   */
+  reason?: 'disconnected' | 'missing' | 'stale' | 'delayed' | 'no_timestamp' | 'crossed'
   /** age of the side in ms, when present */
   ageMs?: number
 }
+
+/** A quote-token entitlement level that is real-time (anything not marked delayed; unknown is not). */
+export const isRealtimeLevel = (level: string | undefined) => !!level && !/delay/i.test(level)
+
+/** Exchange times this far ahead of our clock are not believed. */
+const FUTURE_SKEW_MS = 2000
 
 /** Default freshness for valuing market orders. */
 export const DEFAULT_QUOTE_MAX_AGE_MS = 5000
@@ -115,6 +127,8 @@ export class MarketDataHub {
   /** bumps on every DXLink disconnect; quotes from older generations are not executable */
   private gen = 1
   private connected = false
+  /** quote entitlement of the current connection (from the quote token) */
+  private level: string | undefined
   private flushTimer: Timer | null = null
   private statsTimer: Timer | null = null
   private eventsSinceSample = 0
@@ -132,7 +146,7 @@ export class MarketDataHub {
       getToken,
       this.onRow,
       (s, info) => {
-        this.onConnState(s)
+        this.onConnState(s, info)
         onState(s, info)
       },
       (n) => (this.eventsSinceSample += n)
@@ -144,9 +158,10 @@ export class MarketDataHub {
    * sizes) are cleared and the clear is pushed to every sink, so no client or
    * guard can mistake a cached price for a live one.
    */
-  private onConnState(s: ConnState) {
+  private onConnState(s: ConnState, info?: { level?: string }) {
     const was = this.connected
     this.connected = s === 'connected'
+    if (this.connected) this.level = info?.level
     if (was && !this.connected) {
       this.gen++
       this.sides.clear()
@@ -167,20 +182,32 @@ export class MarketDataHub {
 
   /**
    * The price you would trade at right now: the ask to buy, the bid to sell.
-   * Only when DXLink is connected, the side arrived in this connection, and
-   * its exchange time (or arrival time when DXLink gives none) is at most
-   * `maxAgeMs` old. Never falls back to the last trade or the other side.
+   * This is the GUARDED valuation (H6); display quotes are separate (the
+   * fan-out snapshot). Only when:
+   * - DXLink is connected with a real-time entitlement (not delayed/unknown),
+   * - the side arrived in this connection,
+   * - it has a valid exchange timestamp (no fallback to arrival time) that is
+   *   at most `maxAgeMs` old (and not in the future),
+   * - the book is not crossed (bid ≤ ask when both sides are present).
+   * Never falls back to the last trade or the other side.
    */
   executable(sym: string, side: 'bid' | 'ask', maxAgeMs = DEFAULT_QUOTE_MAX_AGE_MS, now = Date.now()): ExecutableQuote {
     if (!this.connected) return { reason: 'disconnected' }
+    if (!isRealtimeLevel(this.level)) return { reason: 'delayed' }
     const st = this.sides.get(sym)
-    const price = this.fan.quotes.get(sym)?.[side]
+    const q = this.fan.quotes.get(sym)
+    const price = q?.[side]
     if (!st || st.gen !== this.gen || price === undefined || !(price > 0)) return { reason: 'missing' }
     const at = side === 'bid' ? st.bidAt : st.askAt
     const ex = side === 'bid' ? st.bidEx : st.askEx
     if (!at) return { reason: 'missing' }
-    // Exchange time when we have it, but never older than when it reached us.
-    const age = now - (ex > 0 ? Math.min(ex, at) : at)
+    if (!(ex > 0) || ex > now + FUTURE_SKEW_MS) return { reason: 'no_timestamp' }
+    const bid = q?.bid
+    const ask = q?.ask
+    // A crossed book (bid above ask) prices nothing; a one-sided book cannot be crossed.
+    if (bid !== undefined && ask !== undefined && bid > 0 && ask > 0 && bid > ask) return { reason: 'crossed' }
+    // Exchange time, but never older than when it reached us.
+    const age = now - Math.min(ex, at)
     if (age > maxAgeMs) return { reason: 'stale', ageMs: age }
     return { price, ageMs: Math.max(0, age) }
   }
@@ -302,7 +329,8 @@ export class MarketDataHub {
     const w = this.interest(sink)
     const c = w.candles.get(key) ?? 0
     w.candles.set(key, c + 1)
-    if (c > 0) return
+    // Already subscribed: a request for an earlier start still has to reach DXLink (M5).
+    if (c > 0) return void this.extendKey(w, key, fromTime)
     let series = this.candles.get(key)
     if (!series) {
       if (this.candles.size >= CANDLE_LIMIT) {
@@ -312,10 +340,29 @@ export class MarketDataHub {
       series = { bars: new Map(), fromTime, snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
     } else if (!this.backfill(key, series, fromTime) && series.snapshotSent) {
-      this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars) })
+      this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars), partial: series.partial || undefined })
     }
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     this.scheduleFlush()
+  }
+
+  /**
+   * A sink that already has this series wants history from `fromTime`:
+   * backfill when that is earlier (everyone then gets a new snapshot), else
+   * resend what we have to this sink. Does not change subscription counts.
+   */
+  extendCandles(sink: MarketSink, symbol: string, period: string, fromTime: number, rth: boolean) {
+    const w = this.sinks.get(sink)
+    const key = candleKey(symbol, period, rth)
+    if (!w || !w.candles.has(key)) return
+    this.extendKey(w, key, fromTime)
+  }
+
+  private extendKey(w: SinkInterest, key: string, fromTime: number) {
+    const series = this.candles.get(key)
+    if (!series) return
+    if (this.backfill(key, series, fromTime)) this.scheduleFlush()
+    else if (series.snapshotSent) this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars), partial: series.partial || undefined })
   }
 
   /**
@@ -582,7 +629,7 @@ export class MarketDataHub {
           if (series.snapshotSent) series.dirty.set(time, bar)
         }
         series.lastEventAt = Date.now()
-        if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(sym, series)
+        if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(sym, series, !(flags & FLAG_SNAPSHOT_END) || !!(flags & FLAG_SNAPSHOT_SNIP))
         this.scheduleFlush()
         return
       }
@@ -614,7 +661,7 @@ export class MarketDataHub {
     let p = w.pendingCandles.get(u.key)
     if (u.snapshot || !p) {
       // A snapshot replaces anything held; a lone update starts a held patch.
-      p = { snapshot: u.snapshot || (p?.snapshot ?? false), bars: u.snapshot ? new Map() : (p?.bars ?? new Map()) }
+      p = { snapshot: u.snapshot || (p?.snapshot ?? false), bars: u.snapshot ? new Map() : (p?.bars ?? new Map()), partial: u.snapshot ? u.partial : p?.partial }
       w.pendingCandles.set(u.key, p)
     }
     for (const c of u.candles) p.bars.set(c.time, c)
@@ -636,20 +683,23 @@ export class MarketDataHub {
     const ts = w.pendingTs
     w.pendingCandles = new Map()
     w.pendingTs = new Map()
-    for (const [key, p] of candles) w.sink.candles({ key, snapshot: p.snapshot, candles: sortedBars(p.bars) })
+    for (const [key, p] of candles) w.sink.candles({ key, snapshot: p.snapshot, candles: sortedBars(p.bars), partial: p.partial })
     for (const [symbol, items] of ts) w.sink.timesales({ symbol, items })
     return false
   }
 
-  private sendCandleSnapshot(key: string, series: CandleSeries) {
+  /** `partial`: the history was truncated or cut off by a quiet period, not ended explicitly (M5). */
+  private sendCandleSnapshot(key: string, series: CandleSeries, partial = false) {
     series.snapshotSent = true
+    series.partial = partial
     series.dirty.clear()
     const candles = sortedBars(series.bars)
-    for (const w of this.sinks.values()) if (w.candles.has(key)) this.sendCandles(w, { key, snapshot: true, candles })
+    for (const w of this.sinks.values()) if (w.candles.has(key)) this.sendCandles(w, { key, snapshot: true, candles, partial: partial || undefined })
     const waiters = series.waiters
     series.waiters = []
     for (const cb of waiters) cb(candles)
-    if (candles.length) this.hooks.onCandleSnapshot?.(key, candles)
+    // Only complete history may be cached as coverage.
+    if (candles.length && !partial) this.hooks.onCandleSnapshot?.(key, candles)
   }
 
   private scheduleFlush(ms = this.flushIntervalMs) {
@@ -666,7 +716,7 @@ export class MarketDataHub {
     for (const [key, series] of this.candles) {
       if (!series.snapshotSent) {
         // No explicit snapshot end yet: send once the history burst goes quiet.
-        if (series.bars.size && now - series.lastEventAt > 250) this.sendCandleSnapshot(key, series)
+        if (series.bars.size && now - series.lastEventAt > 250) this.sendCandleSnapshot(key, series, true)
         else pendingCandles = true
         continue
       }

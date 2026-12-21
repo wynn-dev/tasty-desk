@@ -8,6 +8,20 @@ type AuthResult = { ok: true } | { ok: false; error: string; unavailable?: boole
 export type Authenticator = (reason: string) => Promise<AuthResult>
 
 /**
+ * Permission for ONE order action (an intent, a cancel, an enumerated
+ * Cancel All batch, an approval). It dies when the app locks: retries after
+ * a reconnect check it before going out again (finding H4).
+ */
+export interface OrderGrant {
+  readonly scope: string
+  valid(): boolean
+  /** throws when the grant is no longer valid (locked since) */
+  assertValid(): void
+}
+
+const LOCKED = 'Tasty Desk is locked. Unlock it first.'
+
+/**
  * macOS user presence through Touch ID. Electron's promptTouchID asks for
  * "user presence" (kSecAccessControlUserPresence), so macOS offers the
  * account password when Touch ID is unavailable, not enrolled, or failed.
@@ -38,6 +52,13 @@ export class AppLock {
   private prompt: Promise<AuthResult> | null = null
   private lastAuthAt = 0
   private idleTimer: NodeJS.Timeout | null = null
+  /** bumps on every lock: grants from before are dead */
+  private epoch = 0
+  /** order prompts run one after another, never shared between actions */
+  private chain: Promise<unknown> = Promise.resolve()
+  private pendingOrderPrompts = 0
+  /** seconds the Mac has been idle (tests replace it) */
+  private idleSeconds: () => number = () => powerMonitor.getSystemIdleTime()
 
   constructor(
     private settings: LockSettings,
@@ -60,6 +81,11 @@ export class AppLock {
     this.authenticate = a
   }
 
+  /** Tests: where idle time comes from (the real one is the whole Mac's). */
+  setIdleSource(f: () => number) {
+    this.idleSeconds = f
+  }
+
   get isLocked() {
     return this.locked
   }
@@ -69,7 +95,7 @@ export class AppLock {
       locked: this.locked,
       settings: { ...this.settings },
       touchId: process.platform === 'darwin' && safeCanPromptTouchID(),
-      authenticating: !!this.prompt,
+      authenticating: !!this.prompt || this.pendingOrderPrompts > 0,
       reason: this.reason,
       error: this.error
     }
@@ -81,12 +107,13 @@ export class AppLock {
 
   private checkIdle() {
     if (!this.settings.enabled || this.locked || this.settings.idleMinutes <= 0) return
-    if (powerMonitor.getSystemIdleTime() >= this.settings.idleMinutes * 60) this.lockNow('idle')
+    if (this.idleSeconds() >= this.settings.idleMinutes * 60) this.lockNow('idle')
   }
 
   lockNow(reason = 'manual') {
     if (this.locked) return
     this.locked = true
+    this.epoch++
     this.reason = reason
     this.error = undefined
     this.lastAuthAt = 0
@@ -108,18 +135,56 @@ export class AppLock {
   }
 
   /**
-   * Before an order is sent, changed or cancelled. Throws when the user
-   * declines (or the app is locked).
+   * Before an order is sent, changed or cancelled: a grant for exactly this
+   * action (`scope`: an intent id, a cancel target, an enumerated batch).
+   * - prompts are serialized: concurrent actions each get their own prompt
+   *   (or, with "once per unlock", none), never someone else's answer;
+   * - the lock is checked before AND after the prompt; locking kills grants;
+   * - when user presence cannot be established (no Touch ID and no password)
+   *   it fails closed, except against the simulator (`env` 'mock').
+   * Throws when the user declines or the app is locked.
    */
-  async authorizeOrder(what: string): Promise<void> {
-    if (this.locked) throw new Error('Tasty Desk is locked. Unlock it first.')
-    if (this.settings.orderAuth === 'unlock' && this.lastAuthAt && Date.now() - this.lastAuthAt < Math.max(1, this.settings.idleMinutes) * 60_000) return
-    const r = await this.ask(what)
-    if (r.ok || r.unavailable) {
-      this.lastAuthAt = Date.now()
-      return
+  authorize(scope: string, what: string, env: string | undefined): Promise<OrderGrant> {
+    const run = async (): Promise<OrderGrant> => {
+      if (this.locked) throw new Error(LOCKED)
+      const epoch = this.epoch
+      const recent = this.settings.orderAuth === 'unlock' && this.lastAuthAt && Date.now() - this.lastAuthAt < Math.max(1, this.settings.idleMinutes) * 60_000
+      if (!recent) {
+        this.pendingOrderPrompts++
+        this.emit()
+        let r: AuthResult
+        try {
+          r = await this.authenticate(what)
+        } finally {
+          this.pendingOrderPrompts--
+          this.emit()
+        }
+        if (this.locked || this.epoch !== epoch) throw new Error(LOCKED)
+        if (!r.ok) {
+          if (!(r.unavailable && env === 'mock'))
+            throw new Error(
+              r.unavailable
+                ? `Not sent: user presence could not be established (${r.error}). Set a login password (and Touch ID) on this Mac to trade.`
+                : r.error === 'Cancelled'
+                  ? 'Not sent: Touch ID was cancelled.'
+                  : `Not sent: ${r.error}`
+            )
+        }
+        this.lastAuthAt = Date.now()
+      }
+      if (this.locked || this.epoch !== epoch) throw new Error(LOCKED)
+      const valid = () => !this.locked && this.epoch === epoch
+      return {
+        scope,
+        valid,
+        assertValid: () => {
+          if (!valid()) throw new Error(`${LOCKED} (locked while "${what}" was in progress; it was not retried)`)
+        }
+      }
     }
-    throw new Error(r.error === 'Cancelled' ? 'Not sent: Touch ID was cancelled.' : `Not sent: ${r.error}`)
+    const p = this.chain.then(run, run)
+    this.chain = p.catch(() => undefined)
+    return p
   }
 
   update(patch: Partial<LockSettings>): LockState {

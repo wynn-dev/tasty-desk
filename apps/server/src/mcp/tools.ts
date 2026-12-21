@@ -14,7 +14,7 @@ import type {
   OrderRequest,
   Quote
 } from '@tasty-desk/core/types'
-import type { CancelParams, PreviewParams, SubmitParams } from '../orders/engine'
+import type { CancelParams, PreviewParams, SubmitHooks, SubmitParams } from '../orders/engine'
 import type { IntentRow } from '../orders/intents'
 import { checkInstrumentTypes, checkPremium } from './guards'
 
@@ -48,7 +48,7 @@ export interface TradingSession {
 export interface AgentEngine {
   preview(p: PreviewParams): Promise<OrderIntent>
   prepareCancel(p: CancelParams): Promise<OrderIntent>
-  submit(p: SubmitParams, hooks?: { beforeDispatch?(row: IntentRow): Promise<void> }): Promise<OrderIntent>
+  submit(p: SubmitParams, hooks?: SubmitHooks): Promise<OrderIntent>
   /** this agent's intent, or throws */
   get(intentId: string): OrderIntent
   list(accountNumber?: string): OrderIntent[]
@@ -217,6 +217,7 @@ function intentView(i: OrderIntent) {
     outcome: i.outcome,
     review: i.review,
     dispatch: i.dispatch,
+    cancelResult: i.broker?.cancelResult,
     expiresAt: new Date(i.expiresAt).toISOString(),
     summary: i.summary,
     request: i.request,
@@ -257,11 +258,21 @@ function finish(i: OrderIntent) {
         ? 'The outcome is UNKNOWN (the connection to tastytrade failed mid-request). It was NOT resent and will not be. Call get_intent to follow it; do not place it again.'
         : i.outcome === 'pending'
           ? 'Being sent. Call get_intent for the result. Calling again with the same intentId never sends twice.'
-          : undefined
+          : i.outcome === 'settled'
+            ? `The cancel's outcome was unknown, but the order is done: ${i.broker?.cancelResult === 'filled' ? 'it FILLED before the cancel took effect' : `result "${i.broker?.cancelResult}"`}. Check positions.`
+            : i.broker?.cancelResult === 'filled' || i.broker?.cancelResult === 'partial' || i.broker?.cancelResult === 'mixed'
+              ? `The cancel was acknowledged, but the order ${i.broker.cancelResult === 'filled' ? 'filled before it took effect' : 'partly filled'}. Check positions.`
+              : undefined
   }
 }
 
-async function sendIntent(ctx: ToolContext, a: { intentId: string; accountNumber: string }, permission: 'trade' | 'modify', title: string, signal?: AbortSignal) {
+async function sendIntent(
+  ctx: ToolContext,
+  a: { intentId: string; accountNumber: string; expect?: SubmitParams['expect'] },
+  permission: 'trade' | 'modify',
+  title: string,
+  signal?: AbortSignal
+) {
   const e = ctx.engine()
   agentAccount(ctx, a.accountNumber)
   let intent: OrderIntent
@@ -271,6 +282,9 @@ async function sendIntent(ctx: ToolContext, a: { intentId: string; accountNumber
     throw new ToolError(`No intent ${a.intentId} from this agent`)
   }
   if (intent.accountNumber !== a.accountNumber) throw new ToolError(`Intent ${intent.id} is for account ${intent.accountNumber}, not ${a.accountNumber}. Nothing was sent.`, 'denied')
+  const ex = a.expect
+  if (ex && (intent.operation !== ex.operation || (ex.operation === 'cancel' && (intent.targetOrderId !== ex.targetOrderId || intent.targetComplexOrderId !== ex.targetComplexId))))
+    throw new ToolError(`Intent ${intent.id} is a ${intent.operation}, not the requested ${ex.operation}. Nothing was sent.`, 'denied')
   // Already decided: the stored outcome, no approval, no rate limit, never resent.
   if (intent.dispatch !== undefined || intent.review === 'expired' || intent.review === 'denied') return finish(intent)
   const blocked = e.tradingBlocked()
@@ -287,10 +301,11 @@ async function sendIntent(ctx: ToolContext, a: { intentId: string; accountNumber
     if (!ok) throw new ToolError('The owner rejected this action in Tasty Desk (or nobody answered in time).', 'rejected')
   }
   const res = await e.submit(
-    { intentId: intent.id, accountNumber: a.accountNumber },
+    { intentId: intent.id, accountNumber: a.accountNumber, expect: a.expect },
     {
-      // Market orders: the quote must still be fresh after the (possibly long) approval.
-      beforeDispatch: async (row) => {
+      // At the final dispatch boundary, after every await (approval, token,
+      // broker lookups): instrument types, a fresh quote and the premium cap (H5).
+      finalCheck: (row) => {
         if (row.operation !== 'cancel') checkLimits(ctx, row.id)
       }
     }
@@ -563,7 +578,7 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a, signal) {
       const row = ctx.engine().row(a.intentId)
       if (row && row.operation !== 'replace') throw new ToolError(`Intent ${a.intentId} is not a change; use place_order`)
-      return sendIntent(ctx, a, 'modify', 'An agent wants to change an order', signal)
+      return sendIntent(ctx, { ...a, expect: { operation: 'replace' } }, 'modify', 'An agent wants to change an order', signal)
     }
   }),
   tool({
@@ -584,7 +599,13 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a, signal) {
       agentAccount(ctx, a.accountNumber)
       const intent = await ctx.engine().prepareCancel({ accountNumber: a.accountNumber, orderId: a.orderId, complexOrderId: a.complexOrderId, clientRequestId: a.requestId })
-      return sendIntent(ctx, { intentId: intent.id, accountNumber: a.accountNumber }, 'modify', 'An agent wants to cancel an order', signal)
+      return sendIntent(
+        ctx,
+        { intentId: intent.id, accountNumber: a.accountNumber, expect: { operation: 'cancel', targetOrderId: a.orderId, targetComplexId: a.complexOrderId } },
+        'modify',
+        'An agent wants to cancel an order',
+        signal
+      )
     }
   }),
   tool({

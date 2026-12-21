@@ -312,6 +312,21 @@ describe('preview_order / place_order', () => {
     expect(c.f.broker.transmits).toHaveLength(0)
   })
 
+  it('values the premium at the final dispatch boundary, after the token and broker lookups (H5)', async () => {
+    const c = toolContext(placing)
+    const mkt: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'A', quantity: 1, action: 'Buy to Open' }] }
+    const id = await previewId(c, mkt)
+    c.f.quotes.set('A:ask', { price: 100, ageMs: 10 })
+    c.f.broker.prepare = async () => {
+      await new Promise((r) => setTimeout(r, 10))
+      c.f.quotes.set('A:ask', { reason: 'stale', ageMs: 9000 })
+    }
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/No fresh ask/)
+    expect(c.f.broker.transmits).toHaveLength(0)
+  })
+
   it('obeys read-only before asking', async () => {
     const c = toolContext(placing)
     const id = await previewId(c)
@@ -416,6 +431,18 @@ describe('preview_order / place_order', () => {
     const b = json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(held.id), requestId: 'req-00000001' }))
     expect(a.intentId).toBe(b.intentId)
     expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
+  })
+
+  it('cancel_order refuses a requestId already bound to another target (C1)', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true }, accounts: ['A1', 'B2'] })
+    const one = c.f.broker.hold('A1')
+    const two = c.f.broker.hold('B2')
+    json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(one.id), requestId: 'req-00000002' }))
+    const r = await callTool(c.ctx, 'cancel_order', { accountNumber: 'B2', orderId: String(two.id), requestId: 'req-00000002' })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/different request/)
+    expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
+    expect(c.f.broker.transmits.every((t) => t.account === 'A1')).toBe(true)
   })
 })
 

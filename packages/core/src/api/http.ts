@@ -23,10 +23,24 @@ export class ApiError extends Error {
   }
 }
 
+export interface RequestOptions {
+  query?: Query
+  body?: unknown
+  /**
+   * The caller made sure a fresh token exists (prepareMutation): use it as is,
+   * never await a refresh. Without one the request fails as definitely not
+   * sent (`token_not_ready`), so nothing async sits between an order's
+   * dispatch claim and the network send (H5).
+   */
+  prepared?: boolean
+}
+
 export interface Transport {
-  request<T = any>(method: string, path: string, opts?: { query?: Query; body?: unknown }): Promise<T>
+  request<T = any>(method: string, path: string, opts?: RequestOptions): Promise<T>
   /** Fresh OAuth access token (used by the account streamer). */
   accessToken(): Promise<string>
+  /** Make sure the next mutation can go out without refreshing the token. */
+  prepareMutation?(): Promise<void>
   close(): void
 }
 
@@ -112,6 +126,15 @@ export class HttpTransport implements Transport {
     return this.refreshing
   }
 
+  async prepareMutation(): Promise<void> {
+    await this.accessToken(false, MUTATION_TOKEN_MARGIN_MS)
+  }
+
+  /** The current token if it has at least `marginMs` left, synchronously. */
+  private readyToken(marginMs: number): string | undefined {
+    return this.token && this.token.expiresAt - Date.now() > marginMs ? this.token.value : undefined
+  }
+
   private async refresh(): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       let res: Response
@@ -153,13 +176,19 @@ export class HttpTransport implements Transport {
     }
   }
 
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
+  async request<T = any>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
     const idempotent = isIdempotent(method)
     let authRetried = false
     for (let attempt = 0; ; attempt++) {
       // A mutation never gets a second chance after a 401, so make sure the
-      // token it carries has minutes to live rather than seconds.
-      const token = await this.accessToken(false, idempotent ? 60_000 : MUTATION_TOKEN_MARGIN_MS)
+      // token it carries has minutes to live rather than seconds. A prepared
+      // mutation never waits for one: it has it, or it is not sent.
+      let token: string
+      if (opts.prepared) {
+        const ready = this.readyToken(60_000)
+        if (!ready) throw new ApiError('The tastytrade session token was not ready, so nothing was sent', 0, 'token_not_ready', [], false)
+        token = ready
+      } else token = await this.accessToken(false, idempotent ? 60_000 : MUTATION_TOKEN_MARGIN_MS)
       let res: Response
       let text: string
       try {

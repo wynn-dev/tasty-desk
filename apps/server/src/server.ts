@@ -94,7 +94,7 @@ interface SockData {
   conn?: Conn
 }
 
-class Conn implements MarketSink, ApprovalTarget {
+export class Conn implements MarketSink, ApprovalTarget {
   private static seq = 0
   readonly connId = ++Conn.seq
   readonly nonce = randomBase64Url(32)
@@ -104,6 +104,8 @@ class Conn implements MarketSink, ApprovalTarget {
   /** quote symbols this connection subscribed (set-based: duplicates do not count twice) */
   quoteSubs = new Set<string>()
   private held = new Map<string, { name: EventName; data: unknown }>()
+  /** while events are held: re-check congestion (Bun only calls drain after real backpressure) */
+  private heldTimer: ReturnType<typeof setInterval> | null = null
   authTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
@@ -133,6 +135,12 @@ class Conn implements MarketSink, ApprovalTarget {
       // Re-insert so the order of delivery follows the latest update.
       this.held.delete(key)
       this.held.set(key, { name, data })
+      // Congested is a soft threshold far below Bun's backpressure limit, so
+      // its drain callback may never come: poll until the buffer has room.
+      if (!this.heldTimer)
+        this.heldTimer = setInterval(() => {
+          if (!this.congested()) this.drain()
+        }, 50)
       return
     }
     this.send({ t: 'evt', name, data } as ServerMsg)
@@ -140,6 +148,8 @@ class Conn implements MarketSink, ApprovalTarget {
 
   /** Socket drained: send what was held back. */
   drain() {
+    if (this.heldTimer) clearInterval(this.heldTimer)
+    this.heldTimer = null
     if (!this.held.size) return
     const held = this.held
     this.held = new Map()
@@ -160,7 +170,16 @@ class Conn implements MarketSink, ApprovalTarget {
     return this.ws.getBufferedAmount() > SOFT_BUFFER
   }
 
+  /** The socket closed: nothing more to send. */
+  dispose() {
+    if (this.heldTimer) clearInterval(this.heldTimer)
+    this.heldTimer = null
+    this.held.clear()
+  }
+
   kick(code: number, reason: string) {
+    if (this.heldTimer) clearInterval(this.heldTimer)
+    this.heldTimer = null
     try {
       this.send({ t: 'error', code: String(code), message: reason })
       this.ws.close(code, reason)
@@ -222,6 +241,11 @@ function guessReachableHost(): string {
 }
 
 type Handler = (c: Conn, p: Record<string, unknown>) => unknown | Promise<unknown>
+
+function simReconcile(v: string) {
+  const [fastMs, slowMs] = v.split(',').map(Number)
+  return Number.isFinite(fastMs) && Number.isFinite(slowMs) ? { fastMs, slowMs, fastForMs: 0 } : undefined
+}
 
 /**
  * The Tasty Desk server: one Bun.serve with
@@ -288,11 +312,17 @@ export class DeskServer {
       audit: (row) => opts.store.audit(row),
       intentTtlMs: cfg.orders?.intentTtlSeconds ? cfg.orders.intentTtlSeconds * 1000 : undefined,
       quoteMaxAgeMs: cfg.orders?.quoteMaxAgeMs,
+      // Test-only, simulator only: "fastMs,slowMs" reconciliation timing.
+      reconcile: this.session.env === 'mock' && process.env.TDSRV_SIM_RECONCILE ? simReconcile(process.env.TDSRV_SIM_RECONCILE) : undefined,
       log: (l) => this.log(l)
     })
     this.agents.attachEngine(this.engine)
     this.session.on({
-      status: (s) => this.broadcast('status', s),
+      status: (s) => {
+        this.broadcast('status', s)
+        // `tdsrv status` reads the runtime file: keep the effective mode current (M7).
+        if (this.server && (s.readOnly !== this.runtimeMode?.readOnly || s.readOnlyLocked !== this.runtimeMode?.readOnlyLocked || s.env !== this.runtimeMode?.env)) this.writeRuntime()
+      },
       account: (s) => this.broadcast('account', s),
       order: (acct, o) => this.engine.onOrder(acct, o),
       resynced: (acct) => this.engine.onResynced(acct)
@@ -393,7 +423,12 @@ export class DeskServer {
         backpressureLimit: HARD_BUFFER,
         closeOnBackpressureLimit: true,
         idleTimeout: 120,
-        sendPings: true,
+        // No protocol-level ping frames: the application heartbeat (ping/pong
+        // messages, see heartbeat()) already detects dead peers, and under load
+        // WebSocket clients (Bun's among them) dropped the connection on ping
+        // control frames with 1002 "unsupported control frame", losing events
+        // (the flaky "one account event per account" test).
+        sendPings: false,
         perMessageDeflate: false,
         open: (ws) => this.onOpen(ws),
         message: (ws, m) => this.onMessage(ws, m),
@@ -407,20 +442,8 @@ export class DeskServer {
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
-    writeSecretFile(
-      join(cfg.dataDir, RUNTIME_FILE),
-      JSON.stringify({
-        pid: process.pid,
-        url: this.url,
-        port: this.port,
-        startedAt: new Date().toISOString(),
-        version: VERSION,
-        // effective mode (status shows configured vs effective)
-        env: this.session.env,
-        readOnly: this.session.readOnly,
-        readOnlyLocked: this.session.readOnlyLocked
-      })
-    )
+    this.startedAt = new Date().toISOString()
+    this.writeRuntime()
     this.engine.start()
     this.timers.push(
       setInterval(() => {
@@ -433,6 +456,23 @@ export class DeskServer {
       }, 3600_000)
     )
     void this.session.start().catch(() => {})
+  }
+
+  private startedAt = ''
+  private runtimeMode: { env: string; readOnly: boolean; readOnlyLocked: boolean } | null = null
+
+  /** The runtime file the CLI reads: where we listen and the EFFECTIVE mode, rewritten when it changes. */
+  private writeRuntime() {
+    const mode = { env: this.session.env, readOnly: this.session.readOnly, readOnlyLocked: this.session.readOnlyLocked }
+    this.runtimeMode = mode
+    try {
+      writeSecretFile(
+        join(this.opts.config.dataDir, RUNTIME_FILE),
+        JSON.stringify({ pid: process.pid, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
+      )
+    } catch (e) {
+      this.log(`could not write the runtime file: ${(e as Error).message}`)
+    }
   }
 
   async stop() {
@@ -502,6 +542,7 @@ export class DeskServer {
     const c = ws.data.conn
     if (!c) return
     if (c.authTimer) clearTimeout(c.authTimer)
+    c.dispose()
     this.conns.delete(c.connId)
     this.session.hub.dropSink(c)
     this.approvals.detach(c)
@@ -757,7 +798,9 @@ export class DeskServer {
       const period = str(p.period, 'period', 8)
       if (!/^\d*[smhdw]$/.test(period)) throw new RpcError(ERR.badRequest, 'period must look like 5m, 1h or 1d')
       const from = Number(p.fromTime)
-      this.session.hub.subscribeCandles(c, str(p.symbol, 'symbol', 128), period, Number.isFinite(from) ? from : Date.now() - 86400_000, p.rth === true)
+      const fromTime = Number.isFinite(from) ? from : Date.now() - 86400_000
+      if (p.extend === true) this.session.hub.extendCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
+      else this.session.hub.subscribeCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
       return null
     },
     'candles.unsub': (c, p) => {
@@ -789,7 +832,7 @@ export class DeskServer {
             : { accountNumber, operation: 'place' as const, order: parseOrder(p.order), clientRequestId }
       const intent: OrderIntent = await this.engine.preview(principal, params)
       if (!quick || intent.review !== 'reviewed') return intent
-      return this.engine.submit(principal, { intentId: intent.id, accountNumber })
+      return this.engine.submit(principal, { intentId: intent.id, accountNumber, expect: { operation: params.operation } })
     },
     'orders.submit': (c, p) => {
       if (p.order !== undefined || p.bracket !== undefined || p.intentId === undefined)
@@ -800,22 +843,22 @@ export class DeskServer {
         request: p.request === undefined ? undefined : obj(p.request)
       })
     },
-    'orders.cancel': async (c, p) => {
-      const principal = this.devicePrincipal(c)
-      const intent = await this.engine.prepareCancel(principal, {
+    'orders.cancel': (c, p) =>
+      // The engine binds the request id to (account, cancel, target) and sends
+      // only an intent that is exactly that cancel (C1).
+      this.engine.cancel(this.devicePrincipal(c), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
-      })
-      return this.engine.submit(principal, { intentId: intent.id, accountNumber: intent.accountNumber })
-    },
+      }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),
     'intents.list': (_c, p) =>
       this.engine.list({
         account: p.accountNumber === undefined ? undefined : str(p.accountNumber, 'accountNumber', 32),
         limit: Number.isInteger(p.limit) ? (p.limit as number) : undefined,
-        since: Number.isFinite(p.since) ? (p.since as number) : undefined
+        since: Number.isFinite(p.since) ? (p.since as number) : undefined,
+        unresolved: p.unresolved === true
       }),
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {

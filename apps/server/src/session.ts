@@ -182,6 +182,14 @@ export class ServerSession {
     if (!this.simStarting)
       this.simStarting = (async () => {
         const sim = new MockTransport()
+        // Test-only fault injection for the simulator (never a real broker): a JSON list of SimFault.
+        if (process.env.TDSRV_SIM_FAULTS) {
+          try {
+            sim.faults.push(...JSON.parse(process.env.TDSRV_SIM_FAULTS))
+          } catch {
+            /* ignore malformed test input */
+          }
+        }
         await sim.start()
         this.sim = sim
         return sim

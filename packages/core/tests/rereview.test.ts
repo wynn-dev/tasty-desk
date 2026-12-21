@@ -1,0 +1,341 @@
+import { describe, expect, it } from 'vitest'
+import { AccountStore } from '../src/account'
+import type { Transport } from '../src/api/http'
+import { TastyApi } from '../src/api/tasty'
+import { Brokerage } from '../src/brokerage'
+import { DxLinkClient } from '../src/stream/dxlink'
+import { MarketDataHub, type MarketSink } from '../src/stream/marketData'
+import type { CandleUpdate } from '../src/types'
+
+// Regression tests for the order-safety re-review (core): position
+// tombstones (H12) and pagination consistency (M3).
+
+const rawOrder = (id: number) => ({
+  id,
+  'account-number': 'A1',
+  status: 'Filled',
+  'order-type': 'Limit',
+  'time-in-force': 'Day',
+  'updated-at': id,
+  legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', action: 'Buy to Open', fills: [] }]
+})
+const rawPos = (symbol: string, qty: number, updated?: string) => ({
+  'account-number': 'A1',
+  symbol,
+  'instrument-type': 'Equity',
+  'underlying-symbol': symbol,
+  quantity: String(Math.abs(qty)),
+  'quantity-direction': qty < 0 ? 'Short' : 'Long',
+  'average-open-price': '1',
+  'close-price': '1',
+  multiplier: 1,
+  'updated-at': updated
+})
+
+function routes(r: Record<string, (q: any) => unknown | Promise<unknown>>): Transport & { calls: string[] } {
+  const calls: string[] = []
+  return {
+    calls,
+    async request(method: string, path: string, opts: { query?: any } = {}) {
+      calls.push(`${method} ${path}`)
+      const h = r[`${method} ${path}`]
+      if (!h) throw new Error(`no route ${method} ${path}`)
+      return h(opts.query ?? {})
+    },
+    async accessToken() {
+      return 't'
+    },
+    close() {}
+  } as Transport & { calls: string[] }
+}
+
+const resolver = { resolveTyped: async (s: string) => ({ streamerSymbol: s }) } as never
+const until = async (f: () => boolean, ms = 2000) => {
+  const t0 = Date.now()
+  while (!f()) {
+    if (Date.now() - t0 > ms) throw new Error('timeout')
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
+describe('H12: an ambiguous reopening after a deletion is a conflict, resolved by REST at once', () => {
+  it('zero quantity, then a 7-share reopening without timestamps: resync, account unavailable meanwhile, 7 after', async () => {
+    let restQty = 0
+    let release!: () => void
+    let gate: Promise<void> = Promise.resolve()
+    const t = routes({
+      'GET /accounts/A1/balances': () => ({ data: { 'net-liquidating-value': '1' } }),
+      'GET /accounts/A1/positions': async () => {
+        await gate
+        return { data: { items: restQty ? [rawPos('AAPL', restQty)] : [] } }
+      },
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const store = new AccountStore('A1', new TastyApi(t), resolver, () => [], () => {})
+    restQty = 10
+    await store.resync()
+    expect(store.quantityOf('AAPL')).toBe(10)
+    // closed...
+    store.apply({ type: 'CurrentPosition', data: rawPos('AAPL', 0) })
+    expect(store.quantityOf('AAPL')).toBe(0)
+    // ...and reopened, with no timestamps to order the two
+    restQty = 7
+    gate = new Promise((r) => (release = r))
+    const before = t.calls.filter((c) => c.endsWith('/positions')).length
+    store.apply({ type: 'CurrentPosition', data: rawPos('AAPL', 7) })
+    expect(store.unavailable).toMatch(/ambiguous|resync/i)
+    expect(t.calls.filter((c) => c.endsWith('/positions')).length).toBe(before + 1)
+    release()
+    await until(() => store.unavailable === undefined)
+    expect(store.quantityOf('AAPL')).toBe(7)
+  })
+
+  it('a reopening with a newer timestamp than the deletion is taken directly', async () => {
+    const t = routes({
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => ({ data: { items: [rawPos('AAPL', 10, '2026-12-21T15:00:00Z')] } }),
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const store = new AccountStore('A1', new TastyApi(t), resolver, () => [], () => {})
+    await store.resync()
+    store.apply({ type: 'CurrentPosition', data: rawPos('AAPL', 0, '2026-12-21T15:00:01Z') })
+    store.apply({ type: 'CurrentPosition', data: rawPos('AAPL', 7, '2026-12-21T15:00:02Z') })
+    expect(store.quantityOf('AAPL')).toBe(7)
+    expect(store.unavailable).toBeUndefined()
+  })
+})
+
+describe('M3: pagination is validated, not trusted', () => {
+  it('the same page served for every offset is incomplete, not complete', async () => {
+    const t = routes({
+      'GET /accounts/A1/orders': () => ({ data: { items: [rawOrder(1), rawOrder(2)] }, pagination: { 'per-page': 200, 'page-offset': 0, 'item-offset': 0, 'total-items': 4, 'total-pages': 2 } })
+    })
+    const r = await new TastyApi(t).ordersSince('A1', '2026-12-20')
+    expect(r.complete).toBe(false)
+    expect(r.error).toMatch(/page/i)
+  })
+
+  it('duplicate items across pages are incomplete', async () => {
+    const t = routes({
+      'GET /accounts/A1/orders': (q) => ({
+        data: { items: [rawOrder(1)] },
+        pagination: { 'per-page': 1, 'page-offset': q['page-offset'], 'item-offset': q['page-offset'], 'total-items': 2, 'total-pages': 2 }
+      })
+    })
+    expect((await new TastyApi(t).ordersSince('A1', '2026-12-20')).complete).toBe(false)
+  })
+
+  it('a total that changes between pages, or does not match what arrived, is incomplete', async () => {
+    const shifting = routes({
+      'GET /accounts/A1/orders': (q) => ({
+        data: { items: [rawOrder(10 + q['page-offset'])] },
+        pagination: { 'per-page': 1, 'page-offset': q['page-offset'], 'item-offset': q['page-offset'], 'total-items': 2 + q['page-offset'], 'total-pages': 2 }
+      })
+    })
+    expect((await new TastyApi(shifting).ordersSince('A1', '2026-12-20')).complete).toBe(false)
+    const short = routes({
+      'GET /accounts/A1/orders': (q) => ({
+        data: { items: q['page-offset'] === 0 ? [rawOrder(1)] : [] },
+        pagination: { 'per-page': 1, 'page-offset': q['page-offset'], 'item-offset': q['page-offset'], 'total-items': 2, 'total-pages': 2 }
+      })
+    })
+    expect((await new TastyApi(short).ordersSince('A1', '2026-12-20')).complete).toBe(false)
+  })
+
+  it('consistent pages are complete', async () => {
+    const t = routes({
+      'GET /accounts/A1/orders': (q) => ({
+        data: { items: [rawOrder(20 + q['page-offset'])] },
+        pagination: { 'per-page': 1, 'page-offset': q['page-offset'], 'item-offset': q['page-offset'], 'total-items': 2, 'total-pages': 2 }
+      })
+    })
+    const r = await new TastyApi(t).ordersSince('A1', '2026-12-20')
+    expect(r.complete).toBe(true)
+    expect(r.orders.map((o) => o.id)).toEqual(['20', '21'])
+  })
+})
+
+/** An account-stream socket that acknowledges connects properly. */
+class AckSocket {
+  static OPEN = 1
+  readyState = 0
+  onopen: ((e: unknown) => void) | null = null
+  onmessage: ((e: { data: string }) => void) | null = null
+  onerror: ((e: unknown) => void) | null = null
+  onclose: ((e: unknown) => void) | null = null
+  constructor() {
+    setTimeout(() => {
+      this.readyState = 1
+      this.onopen?.({})
+    }, 1)
+  }
+  send(t: string) {
+    const m = JSON.parse(t)
+    setTimeout(() => this.onmessage?.({ data: JSON.stringify({ action: m.action, status: 'ok', value: m.value, 'request-id': m['request-id'] }) }), 1)
+  }
+  close() {
+    this.readyState = 3
+  }
+}
+
+describe('M6: a failed resync after a (re)subscription is surfaced and retried, bounded', () => {
+  it('reports the failure, keeps the account unavailable, retries and recovers', async () => {
+    ;(globalThis as any).WebSocket ??= AckSocket
+    let failing = 0
+    let positionCalls = 0
+    const t = routes({
+      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }),
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => {
+        positionCalls++
+        if (failing > 0) {
+          failing--
+          throw new Error('HTTP 503')
+        }
+        return { data: { items: [] } }
+      },
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const statuses: { accountError?: string }[] = []
+    const b = new Brokerage({
+      env: 'mock',
+      transport: t,
+      streamerUrl: 'ws://fake',
+      onStatus: (s) => statuses.push(s),
+      onAccount: () => {},
+      resyncRetryMs: 10,
+      streamer: { createSocket: () => new AckSocket() as unknown as WebSocket }
+    })
+    failing = 0
+    await b.start()
+    // the first post-subscription resync fails twice, then works
+    failing = 2
+    await until(() => positionCalls >= 2)
+    await until(() => statuses.some((s) => /resync/i.test(s.accountError ?? '')))
+    await until(() => b.accountUnavailable('A1') === undefined, 3000)
+    expect(positionCalls).toBeGreaterThanOrEqual(4)
+    b.stop()
+  })
+
+  it('gives up after the bounded number of retries and stays unavailable', async () => {
+    ;(globalThis as any).WebSocket ??= AckSocket
+    let calls = 0
+    let broken = false
+    const t = routes({
+      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }),
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => {
+        calls++
+        if (broken) throw new Error('HTTP 503')
+        return { data: { items: [] } }
+      },
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const b = new Brokerage({
+      env: 'mock',
+      transport: t,
+      streamerUrl: 'ws://fake',
+      onStatus: () => {},
+      onAccount: () => {},
+      resyncRetryMs: 5,
+      streamer: { createSocket: () => new AckSocket() as unknown as WebSocket }
+    })
+    await b.start()
+    broken = true
+    const before = calls
+    await new Promise((r) => setTimeout(r, 400))
+    const tries = calls - before
+    expect(tries).toBeGreaterThanOrEqual(2)
+    expect(tries).toBeLessThanOrEqual(6)
+    expect(b.accountUnavailable('A1')).toMatch(/did not load/)
+    b.stop()
+  })
+})
+
+describe('M4: an overlapping DXLink restart never restores the old connection', () => {
+  it('a slow token from the old attempt neither opens a socket nor replaces the new token', async () => {
+    const sockets: string[] = []
+    class FakeWs {
+      static OPEN = 1
+      readyState = 0
+      onopen: unknown = null
+      onmessage: unknown = null
+      onerror: unknown = null
+      onclose: unknown = null
+      constructor(url: string) {
+        sockets.push(url)
+      }
+      send() {}
+      close() {}
+    }
+    const real = (globalThis as any).WebSocket
+    ;(globalThis as any).WebSocket = FakeWs
+    try {
+      let releaseOld!: (v: { token: string; url: string; level: string }) => void
+      let n = 0
+      const c = new DxLinkClient(
+        () => (n++ === 0 ? new Promise((r) => (releaseOld = r)) : Promise.resolve({ token: 'new', url: 'ws://new', level: 'api' })),
+        () => {},
+        () => {}
+      )
+      c.start()
+      // restart while the first token request is still out
+      c.stop()
+      c.invalidateToken()
+      c.start()
+      await new Promise((r) => setTimeout(r, 5))
+      expect(sockets).toEqual(['ws://new'])
+      releaseOld({ token: 'old', url: 'ws://old', level: 'api' })
+      await new Promise((r) => setTimeout(r, 5))
+      expect(sockets).toEqual(['ws://new'])
+      expect((c as any).token.token).toBe('new')
+      c.stop()
+    } finally {
+      ;(globalThis as any).WebSocket = real
+    }
+  })
+})
+
+describe('M5: longer candle history reaches every layer; partial snapshots are marked', () => {
+  const ccol = { eventSymbol: 0, eventFlags: 1, time: 2, open: 3, high: 4, low: 5, close: 6, volume: 7 }
+  function setup() {
+    const saved: string[] = []
+    const h = new MarketDataHub(async () => ({ token: 't', url: 'ws://127.0.0.1:1', level: 'api' }), () => {}, 5, { onCandleSnapshot: (k) => saved.push(k) }) as any
+    const adds: { symbol: string; fromTime?: number }[] = []
+    h.dx = { add: (subs: { symbol: string; fromTime?: number }[]) => adds.push(...subs), remove: () => {}, stop: () => {}, start: () => {} }
+    const got: CandleUpdate[] = []
+    const sink: MarketSink = { quotes() {}, candles: (u) => got.push(u), timesales() {} }
+    const bar = (sym: string, t: number, flags = 0) => h.onRow('Candle', [sym, flags, t, 1, 1, 1, 1, 1], 0, ccol)
+    return { hub: h as MarketDataHub, adds, got, sink, bar, saved, raw: h }
+  }
+
+  it('the same sink asking for an earlier start backfills instead of returning early', () => {
+    const { hub, adds, sink } = setup()
+    const now = Date.now()
+    hub.subscribeCandles(sink, 'SPY', '5m', now - 86400_000, false)
+    hub.subscribeCandles(sink, 'SPY', '5m', now - 5 * 86400_000, false)
+    expect(adds.map((a) => a.fromTime)).toContain(now - 5 * 86400_000)
+  })
+
+  it('extendCandles backfills a shared series without a second subscription', () => {
+    const { hub, adds, sink } = setup()
+    const now = Date.now()
+    hub.subscribeCandles(sink, 'SPY', '5m', now - 86400_000, false)
+    hub.extendCandles(sink, 'SPY', '5m', now - 9 * 86400_000, false)
+    expect(adds.at(-1)?.fromTime).toBe(now - 9 * 86400_000)
+  })
+
+  it('a snapshot ended by a quiet period (or a snip) is partial and not cached as complete history', async () => {
+    const { hub, got, sink, bar, saved } = setup()
+    hub.subscribeCandles(sink, 'QQQ', '5m', Date.now() - 86400_000, false)
+    bar('QQQ{=5m}', Date.now() - 60_000)
+    await new Promise((r) => setTimeout(r, 400))
+    expect(got.at(-1)).toMatchObject({ snapshot: true, partial: true })
+    expect(saved).toEqual([])
+    hub.subscribeCandles(sink, 'IWM', '5m', Date.now() - 86400_000, false)
+    bar('IWM{=5m}', Date.now() - 60_000, 0x08)
+    expect(got.at(-1)).toMatchObject({ key: 'IWM{=5m}', snapshot: true })
+    expect(got.at(-1)?.partial).toBeFalsy()
+    expect(saved).toEqual(['IWM{=5m}'])
+  })
+})

@@ -23,10 +23,12 @@ export async function startSimServer(opts = {}) {
   const configDir = mkdtempSync(join(tmpdir(), 'tdsrv-sim-'))
   cli(configDir, ['init', '--env', 'simulator', '--port', '0', '--yes', ...(opts.initArgs ?? [])])
   opts.setup?.((args) => cli(configDir, args))
-  const child = spawn('bun', [CLI, 'start', '--config', configDir, ...(opts.readOnly ? ['--read-only'] : []), ...(opts.startArgs ?? [])], {
-    env: { ...process.env, ...(opts.env ?? {}) },
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
+  const spawnServer = (extra = []) =>
+    spawn('bun', [CLI, 'start', '--config', configDir, ...(opts.readOnly ? ['--read-only'] : []), ...(opts.startArgs ?? []), ...extra], {
+      env: { ...process.env, ...(opts.env ?? {}) },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+  let child = spawnServer()
   let log = ''
   const url = await new Promise((res, rej) => {
     const timer = setTimeout(() => rej(new Error(`tdsrv did not start:\n${log}`)), 20_000)
@@ -55,6 +57,26 @@ export async function startSimServer(opts = {}) {
       return JSON.parse(cli(configDir, ['pair', '--json', '--permissions', permissions]))
     },
     cli: (args) => cli(configDir, args),
+    /** Stop and start the same server (same config, data and port): a server restart. */
+    async restart() {
+      const exited = new Promise((r) => child.once('exit', r))
+      child.kill('SIGTERM')
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))])
+      if (child.exitCode === null) child.kill('SIGKILL')
+      log = ''
+      child = spawnServer(['--port', String(new URL(url).port)])
+      await new Promise((res, rej) => {
+        const timer = setTimeout(() => rej(new Error(`tdsrv did not restart:\n${log}`)), 20_000)
+        child.stdout.on('data', (d) => {
+          log += String(d)
+          if (/listening\s+(\S+)/.test(log)) {
+            clearTimeout(timer)
+            res(undefined)
+          }
+        })
+        child.stderr.on('data', (d) => (log += String(d)))
+      })
+    },
     async stop() {
       if (child.exitCode === null) {
         const exited = new Promise((r) => child.once('exit', r))

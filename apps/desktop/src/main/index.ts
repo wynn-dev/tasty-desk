@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
-import { EVT, IPC, SEND } from '@shared/ipc'
+import { EVT, IPC, SEND, type CancelJob, type CancelJobResult } from '@shared/ipc'
 import type {
   AccountSnapshot,
   AgentSettings,
@@ -22,7 +22,7 @@ import type {
 import { ORDER_ACTIONS, parsePairingLink, type MethodName, type Params, type PreviewParams, type Result, type SubmitParams } from '@tasty-desk/protocol'
 import { benchEnabled, runBench } from './bench'
 import { StartupCache } from './cache'
-import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator } from './lock'
+import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant } from './lock'
 import { DesktopMarket } from './market'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
@@ -67,28 +67,57 @@ function shown(): AccountSnapshot {
   return any ? { ...EMPTY_ACCOUNT, accounts: any.accounts, accountNumber: selected, selected } : EMPTY_ACCOUNT
 }
 
-/** `live` = from the server (not the startup cache): marks the desk fresh. */
+/** accounts whose shown state came from the startup cache (display only) */
+const fromCache = new Set<string>()
+/** accounts with an authoritative, loaded snapshot on the current connection */
+const liveAccounts = new Set<string>()
+
+/**
+ * `live` = from the server (not the startup cache). The first authoritative
+ * snapshot always replaces cached data; within one server epoch, events
+ * that arrive out of order never go back in seq. Freshness is per account:
+ * the desk is live only when the selected account is loaded on this
+ * connection (H2).
+ */
 function noteAccount(s: AccountSnapshot, live = true) {
-  if (!s.accountNumber) return
-  const prev = accounts.get(s.accountNumber)
-  // events can arrive out of order across a reconnect: never go back in seq within a generation
-  if (prev && prev.generation === s.generation && (prev.seq ?? 0) > (s.seq ?? 0)) return
-  accounts.set(s.accountNumber, s)
-  if (!selected) selected = s.accountNumber
-  if (s.accountNumber === selected) broadcast(EVT.account, s)
+  const acct = s.accountNumber
+  if (!acct) return
+  const prev = accounts.get(acct)
+  if (!live) {
+    if (prev) return
+    fromCache.add(acct)
+  } else {
+    const sameEpoch = !!prev && !fromCache.has(acct) && prev.epoch === s.epoch
+    if (sameEpoch && (prev!.seq ?? 0) > (s.seq ?? 0)) return
+    fromCache.delete(acct)
+    if (s.loaded !== false) liveAccounts.add(acct)
+  }
+  accounts.set(acct, s)
+  if (!selected) selected = acct
+  if (acct === selected) broadcast(EVT.account, s)
   if (live) {
-    accountLive = true
     updateFreshness()
     cache.touch()
   }
 }
 
-function noteIntent(i: OrderIntent) {
+/** Unresolved intents (unknown or in flight) are never evicted from the desk's list (H10). */
+const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
+
+function noteIntent(raw: OrderIntent) {
+  // Acknowledging an unknown outcome is per device: only this device's own
+  // acknowledgement hides the warning here; the server never erases it.
+  const me = link?.client?.deviceId
+  const ack = me ? raw.acknowledgements?.find((a) => a.by === me) : undefined
+  const i: OrderIntent = { ...raw, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by }
   const prev = intents.get(i.id)
   if (prev && prev.updatedAt > i.updatedAt) return
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
-    const oldest = [...intents.values()].sort((a, b) => a.updatedAt - b.updatedAt).slice(0, intents.size - MAX_INTENTS)
+    const oldest = [...intents.values()]
+      .filter((x) => !unresolved(x))
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, intents.size - MAX_INTENTS)
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
@@ -129,11 +158,10 @@ const userState = new UserStateSync(
 // ------------------------------------------------------------------ freshness
 
 let freshness: Freshness = { live: false, asOf: cached.savedAt || undefined }
-let accountLive = false
 let lastLiveAt = 0
 
 function updateFreshness() {
-  const live = !!link?.ready && accountLive
+  const live = !!link?.ready && !!selected && liveAccounts.has(selected) && !fromCache.has(selected)
   if (live) lastLiveAt = Date.now()
   if (live === freshness.live) return
   freshness = live ? { live: true } : { live: false, asOf: lastLiveAt || cached.savedAt || undefined }
@@ -162,7 +190,7 @@ function settingsView(): Settings {
 let lastStatusJson = ''
 function pushStatus() {
   const st = link.connectionStatus()
-  if (!link.ready) accountLive = false
+  if (!link.ready) liveAccounts.clear()
   updateFreshness()
   const json = JSON.stringify(st)
   if (json === lastStatusJson) return
@@ -179,11 +207,52 @@ function pushStatus() {
 async function call<M extends MethodName>(method: M, ...args: Params<M> extends void ? [] : [Params<M>]): Promise<Result<M>> {
   const c = link.client
   if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
-  if (ORDER_ACTIONS.includes(method)) await lock.authorizeOrder(orderPrompt(method, args[0], shown().orders, intents))
+  if (ORDER_ACTIONS.includes(method)) await authorize(`${method}:${JSON.stringify(args[0] ?? null)}`, orderPrompt(method, args[0], shown().orders, intents))
   try {
     return await c.call(method, ...args)
   } catch (e) {
     throw new Error((e as Error).message)
+  }
+}
+
+/** The environment order prompts are judged against (fails closed unless it is the simulator). */
+const tradingEnv = () => link?.connectionStatus().env
+
+/** A Touch ID grant for exactly one order action (see AppLock.authorize). */
+function authorize(scope: string, what: string): Promise<OrderGrant> {
+  return lock.authorize(scope, what, tradingEnv())
+}
+
+/**
+ * Cancels in flight from this app, per target (M1): a second click (from any
+ * window) while one is on its way is refused instead of sending another
+ * DELETE. The server dedupes too.
+ */
+const cancelsInFlight = new Set<string>()
+const cancelKey = (p: { accountNumber: string; orderId?: string; complexOrderId?: string }) => `${p.accountNumber}|${p.orderId ?? ''}|${p.complexOrderId ?? ''}`
+
+async function runCancel(p: { accountNumber: string; orderId?: string; complexOrderId?: string }, grant: OrderGrant): Promise<OrderIntent> {
+  const c = client()
+  const k = cancelKey(p)
+  if (cancelsInFlight.has(k)) throw new Error('This order is already being cancelled.')
+  cancelsInFlight.add(k)
+  try {
+    grant.assertValid()
+    const i = await c.cancelOrder(
+      {
+        accountNumber: String(p.accountNumber),
+        orderId: p.orderId !== undefined ? String(p.orderId) : undefined,
+        complexOrderId: p.complexOrderId !== undefined ? String(p.complexOrderId) : undefined,
+        clientRequestId: crypto.randomUUID()
+      },
+      { beforeRetry: () => grant.assertValid() }
+    )
+    noteIntent(i)
+    return i
+  } catch (e) {
+    throw new Error((e as Error).message)
+  } finally {
+    cancelsInFlight.delete(k)
   }
 }
 
@@ -208,7 +277,9 @@ function setupLink() {
     market.attach(c)
     userState.attach(c)
     c.on('ready', () => {
-      accountLive = false
+      // A new connection: every account needs a fresh snapshot before it counts as live.
+      liveAccounts.clear()
+      updateFreshness()
       // This device's default account (kept on the server), then every account.
       void c
         .call('account.snapshot')
@@ -222,9 +293,16 @@ function setupLink() {
           broadcast(EVT.account, shown())
         })
         .catch(() => {})
+      // Recent intents, and separately every unresolved one however old (H10).
       void c.call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
+        },
+        () => {}
+      )
+      void c.call('intents.list', { unresolved: true }).then(
+        (list) => {
+          for (const i of list) noteIntent(i)
         },
         () => {}
       )
@@ -336,7 +414,9 @@ function registerIpc() {
     intents.clear()
     selected = undefined
     broadcast(EVT.account, EMPTY_ACCOUNT)
-    accountLive = false
+    liveAccounts.clear()
+    fromCache.clear()
+    updateFreshness()
     return link.status()
   })
   handle(IPC.serverReconnect, async () => {
@@ -353,26 +433,30 @@ function registerIpc() {
     // The server checks the account is on the login and remembers this device's choice.
     await call('account.select', { accountNumber: acct })
     selected = acct
-    if (!accounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
+    if (!accounts.has(acct) || !liveAccounts.has(acct)) noteAccount(await call('account.snapshot', { accountNumber: acct }))
     broadcast(EVT.account, shown())
+    updateFreshness()
   })
 
   // Orders (protocol v2): preview into a server-stored intent, then submit
   // that intent. Every call names its account; nothing is rebuilt here.
   handle(IPC.preview, async (_e, p: PreviewParams) => {
     // `submit: true` (simulator/sandbox quick send) sends at once: same gate as a submit.
-    if (p?.submit) await lock.authorizeOrder(`send an order on ${p.accountNumber}`)
+    if (p?.submit) await authorize(`quick:${p.clientRequestId ?? crypto.randomUUID()}`, `send an order on ${p.accountNumber}`)
     const i = await call('orders.preview', p)
     noteIntent(i)
     return i
   })
   handle(IPC.submitIntent, async (_e, p: SubmitParams) => {
     const c = client()
-    // Same gate as every order action: refused while locked, Touch ID per policy.
-    await lock.authorizeOrder(orderPrompt('orders.submit', p, shown().orders, intents))
+    // Same gate as every order action: refused while locked, Touch ID per
+    // policy, and the grant is for THIS intent only.
+    const grant = await authorize(`intent:${String(p.intentId)}`, orderPrompt('orders.submit', p, shown().orders, intents))
     try {
-      // The SDK retries with the same intent id across reconnects; never sends twice.
-      const i = await c.submitIntent({ intentId: String(p.intentId), accountNumber: String(p.accountNumber) })
+      // The SDK retries with the same intent id across reconnects (never sends
+      // twice), and only while the grant holds (locking stops it).
+      grant.assertValid()
+      const i = await c.submitIntent({ intentId: String(p.intentId), accountNumber: String(p.accountNumber) }, { beforeRetry: () => grant.assertValid() })
       noteIntent(i)
       return i
     } catch (e) {
@@ -380,20 +464,33 @@ function registerIpc() {
     }
   })
   handle(IPC.cancelOrder, async (_e, p: { accountNumber: string; orderId?: string; complexOrderId?: string }) => {
-    const c = client()
-    await lock.authorizeOrder(orderPrompt('orders.cancel', p, shown().orders, intents))
-    try {
-      const i = await c.cancelOrder({
-        accountNumber: String(p.accountNumber),
-        orderId: p.orderId !== undefined ? String(p.orderId) : undefined,
-        complexOrderId: p.complexOrderId !== undefined ? String(p.complexOrderId) : undefined,
-        clientRequestId: crypto.randomUUID()
-      })
-      noteIntent(i)
-      return i
-    } catch (e) {
-      throw new Error((e as Error).message)
+    client()
+    if (cancelsInFlight.has(cancelKey(p))) throw new Error('This order is already being cancelled.')
+    const grant = await authorize(`cancel:${cancelKey(p)}`, orderPrompt('orders.cancel', p, shown().orders, intents))
+    return runCancel(p, grant)
+  })
+  // Cancel All: one prompt that lists every order, one grant for exactly that batch.
+  handle(IPC.cancelOrders, async (_e, jobs: CancelJob[]): Promise<CancelJobResult[]> => {
+    client()
+    const list = (Array.isArray(jobs) ? jobs : []).slice(0, 500)
+    if (!list.length) return []
+    const accts = [...new Set(list.map((j) => j.accountNumber))].join(', ')
+    const what = `cancel ${list.length} order${list.length > 1 ? 's' : ''} on ${accts}: ${list.map((j) => j.label).join('; ')}`
+    const grant = await authorize(`cancel-batch:${list.map(cancelKey).sort().join(',')}`, what)
+    const out: CancelJobResult[] = list.map((j) => ({ label: j.label }))
+    let next = 0
+    const worker = async () => {
+      while (next < list.length) {
+        const n = next++
+        try {
+          out[n].intent = await runCancel(list[n], grant)
+        } catch (e) {
+          out[n].error = (e as Error).message
+        }
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker))
+    return out
   })
   handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
   handle(IPC.recheckIntent, async (_e, id: string) => {
@@ -418,7 +515,7 @@ function registerIpc() {
   })
   handle(IPC.agentRespond, async (_e, id: string, approved: boolean) => {
     // Approving an agent's order is placing it.
-    if (approved === true) await lock.authorizeOrder("approve the agent's order action")
+    if (approved === true) await authorize(`approval:${String(id)}`, "approve the agent's order action")
     await call('approvals.respond', { id: String(id), approved: approved === true })
   })
 
@@ -502,6 +599,7 @@ function installTestHooks() {
   const t = {
     auth: (process.env.TASTY_DESK_TEST_AUTH || 'allow') as 'allow' | 'deny' | 'wait',
     prompts: [] as string[],
+    idleSeconds: 0,
     settle: null as null | ((ok: boolean) => void),
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
@@ -519,6 +617,8 @@ function installTestHooks() {
     })
   }
   lock.setAuthenticator(auth)
+  // The real idle time is the whole Mac's; tests drive it explicitly.
+  lock.setIdleSource(() => t.idleSeconds)
   ;(globalThis as Record<string, unknown>).__tastyTest = t
 }
 

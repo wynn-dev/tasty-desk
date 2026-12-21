@@ -1,0 +1,21 @@
+import { describe, expect, it } from 'vitest'
+import { fmtExact, fmtPrice } from '../src/renderer/src/format'
+import { frozenPrice } from '../src/renderer/src/orders'
+
+describe('H14: prices a trader authorizes are never rounded', () => {
+  it('fmtExact keeps every decimal the request has (2 to 8), without grouping', () => {
+    expect(fmtPrice(1.23456789)).toBe('1.23')
+    expect(fmtExact(1.23456789)).toBe('1.23456789')
+    expect(fmtExact(1.5)).toBe('1.50')
+    expect(fmtExact(1234.0625)).toBe('1234.0625')
+    expect(fmtExact(undefined)).toBe('—')
+  })
+
+  it('frozenPrice reads the price the intent will send (limit, stop trigger, bracket trigger)', () => {
+    const i = (request: Record<string, unknown>, operation = 'replace') => ({ operation, request }) as never
+    expect(frozenPrice(i({ 'order-type': 'Limit', price: '1.23456789' }))).toBe(1.23456789)
+    expect(frozenPrice(i({ 'order-type': 'Stop', 'stop-trigger': 95.125 }))).toBe(95.125)
+    expect(frozenPrice(i({ 'trigger-order': { 'order-type': 'Limit', price: 100.0625 } }, 'bracket'))).toBe(100.0625)
+    expect(frozenPrice(i({ 'order-type': 'Market' }))).toBeUndefined()
+  })
+})

@@ -129,6 +129,22 @@ describe('Brokerage accounts (findings #1, #7)', () => {
     })
   }
 
+  it('an account that failed to load is not available for trading even though the brokerage is ready (H7)', async () => {
+    const t = twoAccounts()
+    const orig = t.request.bind(t)
+    t.request = (async (m: string, p: string, o?: any) => {
+      if (p === '/accounts/B2/positions') throw new Error('HTTP 500')
+      return orig(m, p, o)
+    }) as typeof t.request
+    const b = new Brokerage({ env: 'mock', transport: t, streamerUrl: 'ws://127.0.0.1:1/none', onStatus: () => {}, onAccount: () => {} })
+    await b.start()
+    expect(b.isReady).toBe(true)
+    expect(b.accountUnavailable('B2')).toMatch(/did not load/)
+    // A1 loaded, but its account stream is not connected: not synchronized either
+    expect(b.accountUnavailable('A1')).toMatch(/account stream/)
+    b.stop()
+  })
+
   it('keeps one store per account; a snapshot never mixes accounts', async () => {
     const b = new Brokerage({ env: 'mock', transport: twoAccounts(), streamerUrl: 'ws://127.0.0.1:1/none', onStatus: () => {}, onAccount: () => {} })
     await b.start()
@@ -197,6 +213,58 @@ describe('response validation (finding #5)', () => {
     expect(() => mapDryRun({})).toThrow(/Malformed/)
     expect(() => mapDryRun({ data: { warnings: [] } })).toThrow(/Malformed/)
     expect(() => mapDryRun('garbage')).toThrow(/Malformed/)
-    expect(mapDryRun({ data: { order: {}, 'buying-power-effect': { 'change-in-buying-power': '10', 'change-in-buying-power-effect': 'Debit' } } })).toMatchObject({ ok: true, buyingPowerChange: -10 })
+    const bpe = { 'change-in-buying-power': '10', 'change-in-buying-power-effect': 'Debit' }
+    expect(mapDryRun({ data: { order: rawOrder(0, 'Received', 1), 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place' })).toMatchObject({ ok: true, buyingPowerChange: -10 })
+  })
+})
+
+describe('response validation is endpoint-specific and correlated (H11)', () => {
+  const bpe = { 'change-in-buying-power': '10', 'change-in-buying-power-effect': 'Debit' }
+  const body = { 'external-identifier': 'td-x', 'order-type': 'Limit', legs: [{ symbol: 'AAPL' }] }
+
+  it('empty order and buying-power objects do not pass a dry-run', () => {
+    expect(() => mapDryRun({ data: { order: {}, 'buying-power-effect': {} } }, { account: 'A1', kind: 'place' })).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { order: {}, 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place' })).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { order: rawOrder(0, 'Received', 1), 'buying-power-effect': {} } }, { account: 'A1', kind: 'place' })).toThrow(/Malformed/)
+    // a dry-run answered for another account is not this order's review
+    expect(() => mapDryRun({ data: { order: rawOrder(0, 'Received', 1, 'B2'), 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place' })).toThrow(/another account/)
+    // complex: needs the group
+    expect(() => mapDryRun({ data: { 'complex-order': {}, 'buying-power-effect': bpe } }, { account: 'A1', kind: 'bracket' })).toThrow(/Malformed/)
+  })
+
+  it('a placement ack naming another account, or another external id, is unknown', () => {
+    const op = { kind: 'place' as const, account: 'A1', body }
+    expect(classifyAck(op, { data: { order: rawOrder(5, 'Received', 1, 'B2', 'td-x') } })).toMatchObject({ kind: 'unknown', reason: expect.stringMatching(/account B2/) })
+    expect(classifyAck(op, { data: { order: rawOrder(5, 'Received', 1, 'A1', 'td-other') } }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: { order: { ...rawOrder(5, 'Received', 1, 'A1'), 'external-identifier': undefined } } }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: { order: rawOrder(5, 'Received', 1, 'A1', 'td-x') } })).toMatchObject({ kind: 'acknowledged', orderId: '5' })
+  })
+
+  it('a bracket ack must carry its group, the trigger with our id, on our account', () => {
+    const op = { kind: 'bracket' as const, account: 'A1', body: { 'trigger-order': body, orders: [] } }
+    const trig = { ...rawOrder(7, 'Live', 1, 'A1', 'td-x'), 'complex-order-id': 3 }
+    expect(classifyAck(op, { data: { 'complex-order': { id: 3, 'trigger-order': trig, orders: [] } } }).kind).toBe('acknowledged')
+    expect(classifyAck(op, { data: { 'complex-order': { id: 3, 'trigger-order': { ...trig, 'account-number': 'B2' }, orders: [] } } }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: { 'complex-order': { id: 3, 'trigger-order': { ...trig, 'external-identifier': 'td-y' }, orders: [] } } }).kind).toBe('unknown')
+  })
+
+  it('a replace ack must be a new order on our account with our external id', () => {
+    const op = { kind: 'replace' as const, account: 'A1', orderId: '1', body }
+    expect(classifyAck(op, { data: rawOrder(9, 'Received', 1, 'A1', 'td-x') }).kind).toBe('acknowledged')
+    expect(classifyAck(op, { data: rawOrder(9, 'Received', 1, 'B2', 'td-x') }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: rawOrder(1, 'Live', 1, 'A1', 'td-x') }).kind).toBe('unknown')
+  })
+
+  it('an empty or mismatched cancel response is unknown, not acknowledged', () => {
+    const op = { kind: 'cancel' as const, account: 'A1', orderId: '5' }
+    expect(classifyAck(op, {}).kind).toBe('unknown')
+    expect(classifyAck(op, { data: {} }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: rawOrder(6, 'Cancel Requested', 1) }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: rawOrder(5, 'Cancel Requested', 1, 'B2') }).kind).toBe('unknown')
+    expect(classifyAck(op, { data: rawOrder(5, 'Cancel Requested', 1) })).toMatchObject({ kind: 'acknowledged', orderId: '5' })
+    const cx = { kind: 'cancelComplex' as const, account: 'A1', complexOrderId: '3' }
+    expect(classifyAck(cx, {}).kind).toBe('unknown')
+    expect(classifyAck(cx, { data: { id: 4, orders: [] } }).kind).toBe('unknown')
+    expect(classifyAck(cx, { data: { id: 3, 'trigger-order': { ...rawOrder(7, 'Cancel Requested', 1), 'complex-order-id': 3 }, orders: [] } }).kind).toBe('acknowledged')
   })
 })

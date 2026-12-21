@@ -154,6 +154,8 @@ export interface EventMap {
   /** this device's record changed (permissions granted or removed) */
   device: DeviceInfo
   job: JobUpdate
+  /** a user-state key changed on another connection (see `state.*`) */
+  userState: UserStateEntry
 }
 
 export type EventName = keyof EventMap
@@ -166,6 +168,32 @@ export interface EventMsg<E extends EventName = EventName> {
 
 export type ServerMsg = HelloMsg | ReadyMsg | ErrorMsg | ResponseMsg | EventMsg | PingMsg
 export type ClientMsg = AuthMsg | PairMsg | RequestMsg | PingMsg
+
+// ------------------------------------------------------------------ user state
+
+/**
+ * Small JSON documents the owner's apps share through their server: chart
+ * drawings and indicators per symbol, watchlists, preferences. Per server,
+ * not per device, so every paired device sees the same values. Last write wins.
+ */
+export interface UserStateEntry {
+  key: string
+  /** any JSON value; `null` when `deleted` */
+  value: unknown
+  /** server-wide revision, increasing with every write */
+  rev: number
+  updatedAt: string
+  /** the device that wrote it */
+  deviceId?: string
+  deleted?: boolean
+}
+
+/** Keys: 1-128 characters of letters, digits and `._:/-`, e.g. `chart/SPY`. */
+export const USER_STATE_KEY_RE = /^[A-Za-z0-9._:/-]{1,128}$/
+/** Largest value (serialized JSON) the server stores per key. */
+export const USER_STATE_MAX_VALUE_BYTES = 256 * 1024
+/** Most keys a server keeps. */
+export const USER_STATE_MAX_KEYS = 5000
 
 // ------------------------------------------------------------------ methods
 
@@ -211,6 +239,10 @@ export interface Methods {
   'jobs.kinds': { params: void; result: { kind: string; description: string }[] }
   'jobs.start': { params: JobStart; result: { jobId: string } }
   'jobs.cancel': { params: { jobId: string }; result: null }
+  /** entries under `prefix` (or the listed `keys`); all entries when both are omitted */
+  'state.get': { params: { prefix?: string; keys?: string[] }; result: { entries: UserStateEntry[]; rev: number } }
+  'state.set': { params: { key: string; value: unknown }; result: UserStateEntry }
+  'state.delete': { params: { key: string }; result: UserStateEntry }
 }
 
 export type MethodName = keyof Methods
@@ -256,7 +288,10 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'approvals.respond': 'read',
   'jobs.kinds': 'read',
   'jobs.start': 'read',
-  'jobs.cancel': 'read'
+  'jobs.cancel': 'read',
+  'state.get': 'read',
+  'state.set': 'read',
+  'state.delete': 'read'
 }
 
 /** Methods that place, change or cancel orders: rate limited and audited with the device id. */

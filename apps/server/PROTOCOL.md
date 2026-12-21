@@ -107,8 +107,24 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `jobs.kinds` | – | read |
 | `jobs.start` | `{kind, params}` → `{jobId}` | read |
 | `jobs.cancel` | `{jobId}` | read |
+| `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}` (all entries when both are omitted) | read |
+| `state.set` | `{key, value}` → `UserStateEntry` | read |
+| `state.delete` | `{key}` → `UserStateEntry` (`deleted: true`) | read |
 
 Types (`OrderRequest`, `Instrument`, `ConnectionStatus`, …) are in `packages/core/src/types.ts`. Order params are validated on the server; every order action is rate limited per device and written to the audit log with the device id.
+
+### User state
+
+`state.*` stores small JSON documents that the owner's apps share: chart drawings, indicators and series type per symbol (`chart/<symbol>`), and later watchlists or preferences. It is **per server**, not per device, so every paired device reads and writes the same values (any device with `read` may, since it is the owner's own UI state, not brokerage data). Writes are last-write-wins.
+
+```ts
+interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: string; deviceId?: string; deleted?: boolean }
+```
+
+- Keys: 1–128 characters of `A–Z a–z 0–9 . _ : / -`. Values: any JSON up to 256 KiB serialized. At most 5,000 keys.
+- `rev` is server-wide and increases with every write, so a client can drop an event older than what it already has.
+- Every write is pushed as a `userState` event to **every other** connection (other devices and the writer's other connections), not back to the connection that wrote it.
+- Clients that were offline call `state.get` again after reconnecting.
 
 Order safety is the server's job, not the client's: each submission gets a unique `external-identifier`, order POSTs are never retried, and an uncertain outcome (timeout, 5xx) is verified by looking the order up before answering.
 
@@ -129,6 +145,7 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `agentStatus` | `AgentStatus` | everyone (`canAdmin` per device) |
 | `device` | `DeviceInfo` | the device whose permissions changed |
 | `job` | `JobUpdate` (`running` with `progress`, then `done`/`error`/`cancelled`) | the device that started it |
+| `userState` | `UserStateEntry` | every connection except the one that wrote it |
 
 ## 4. Binary quote batches
 

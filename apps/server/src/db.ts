@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { chmodSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tasty-desk/core/types'
+import type { UserStateEntry } from '@tasty-desk/protocol'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import { ensureDir } from './config'
 import { DB_FILE } from './paths'
@@ -45,6 +46,13 @@ CREATE TABLE IF NOT EXISTS audit (
   detail TEXT
 );
 CREATE INDEX IF NOT EXISTS audit_actor ON audit (actor, id);
+CREATE TABLE IF NOT EXISTS user_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  rev INTEGER NOT NULL,
+  updated_at TEXT NOT NULL,
+  device_id TEXT
+);
 CREATE TABLE IF NOT EXISTS candles (
   key TEXT NOT NULL,
   time INTEGER NOT NULL,
@@ -275,6 +283,60 @@ export class Store {
       outcome: r.outcome as AgentAuditEntry['outcome'],
       detail: r.detail ?? undefined
     }))
+  }
+
+  // ------------------------------------------------------------ user state
+  // Small JSON documents shared by the owner's devices (chart drawings, …).
+
+  stateRev(): number {
+    return Number(this.meta('state_rev') ?? 0)
+  }
+
+  private nextStateRev(): number {
+    const r = this.db
+      .query("INSERT INTO meta (key, value) VALUES ('state_rev', '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 RETURNING value")
+      .get() as { value: string }
+    return Number(r.value)
+  }
+
+  getState(opts: { prefix?: string; keys?: string[] } = {}): UserStateEntry[] {
+    type Row = { key: string; value: string; rev: number; updated_at: string; device_id: string | null }
+    let rows: Row[]
+    if (opts.keys) {
+      const q = this.db.query('SELECT * FROM user_state WHERE key = ?')
+      rows = opts.keys.map((k) => q.get(k) as Row | null).filter((r): r is Row => !!r)
+    } else if (opts.prefix) {
+      // Prefix match without LIKE wildcards: keys are [A-Za-z0-9._:/-], so the range trick is exact.
+      rows = this.db.query('SELECT * FROM user_state WHERE key >= ? AND key < ? ORDER BY key').all(opts.prefix, `${opts.prefix}\uffff`) as Row[]
+    } else rows = this.db.query('SELECT * FROM user_state ORDER BY key').all() as Row[]
+    return rows.map((r) => ({ key: r.key, value: JSON.parse(r.value), rev: r.rev, updatedAt: r.updated_at, deviceId: r.device_id ?? undefined }))
+  }
+
+  stateCount(): number {
+    return (this.db.query('SELECT COUNT(*) AS n FROM user_state').get() as { n: number }).n
+  }
+
+  setState(key: string, json: string, deviceId?: string): UserStateEntry {
+    const updatedAt = new Date().toISOString()
+    let rev = 0
+    this.db.transaction(() => {
+      rev = this.nextStateRev()
+      this.db
+        .query(
+          'INSERT INTO user_state (key, value, rev, updated_at, device_id) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev, updated_at = excluded.updated_at, device_id = excluded.device_id'
+        )
+        .run(key, json, rev, updatedAt, deviceId ?? null)
+    })()
+    return { key, value: JSON.parse(json), rev, updatedAt, deviceId }
+  }
+
+  deleteState(key: string, deviceId?: string): UserStateEntry {
+    let rev = 0
+    this.db.transaction(() => {
+      rev = this.nextStateRev()
+      this.db.query('DELETE FROM user_state WHERE key = ?').run(key)
+    })()
+    return { key, value: null, rev, updatedAt: new Date().toISOString(), deviceId, deleted: true }
   }
 
   // ------------------------------------------------------------ candle cache

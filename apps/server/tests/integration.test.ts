@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { applyQuoteMask } from '@tasty-desk/core/quoteCodec'
 import type { AgentApproval, CandleUpdate, JobUpdate, OrderRequest, Quote, QuoteBatch } from '@tasty-desk/core/types'
-import { CLOSE, RpcError, challengePayload, toBase64Url } from '@tasty-desk/protocol'
+import { CLOSE, RpcError, challengePayload, toBase64Url, type UserStateEntry } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
 import { makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
@@ -374,6 +374,54 @@ describe('jobs', () => {
     expect(h.store.loadCandles('SPY{=1d}', 0).length).toBeGreaterThan(200)
     await expect(t.client.call('jobs.start', { kind: 'nope', params: {} })).rejects.toThrow(/Unknown job kind/)
     t.client.close()
+  })
+})
+
+describe('user state', () => {
+  it('stores per-server JSON documents shared live across devices', async () => {
+    // Two different devices (say the desktop and the phone) and a second connection of the first.
+    const desk = await pairClient(h)
+    const phone = await pairClient(h)
+    const desk2 = newClient(h.url, desk.signer, desk.deviceId)
+    desk2.connect()
+    await waitFor(() => desk2.state === 'ready', 5000, 'second connection')
+    const seen = { desk: [] as UserStateEntry[], phone: [] as UserStateEntry[], desk2: [] as UserStateEntry[] }
+    desk.client.on('userState', (e) => seen.desk.push(e))
+    phone.client.on('userState', (e) => seen.phone.push(e))
+    desk2.on('userState', (e) => seen.desk2.push(e))
+
+    const drawings = { drawings: [{ id: 'd1', type: 'hline', points: [{ time: 1700000000, price: 412.5 }] }] }
+    const set = await desk.client.call('state.set', { key: 'chart/SPY', value: drawings })
+    expect(set).toMatchObject({ key: 'chart/SPY', value: drawings, deviceId: desk.deviceId })
+    expect(set.rev).toBeGreaterThan(0)
+    // Everyone else hears about it; the writer's own connection does not.
+    await waitFor(() => seen.phone.length === 1 && seen.desk2.length === 1, 5000, 'state events')
+    expect(seen.phone[0]).toMatchObject({ key: 'chart/SPY', value: drawings, rev: set.rev })
+    expect(seen.desk).toHaveLength(0)
+
+    // Per server, not per device: the phone reads what the desk wrote.
+    await phone.client.call('state.set', { key: 'chart/QQQ', value: { drawings: [] } })
+    await phone.client.call('state.set', { key: 'prefs/theme', value: 'dark' })
+    const charts = await phone.client.call('state.get', { prefix: 'chart/' })
+    expect(charts.entries.map((e) => e.key)).toEqual(['chart/QQQ', 'chart/SPY'])
+    expect(charts.rev).toBeGreaterThan(set.rev)
+    expect((await desk.client.call('state.get', { keys: ['prefs/theme', 'missing'] })).entries).toMatchObject([{ key: 'prefs/theme', value: 'dark' }])
+
+    // Last write wins; deletes are pushed too.
+    const later = await phone.client.call('state.set', { key: 'chart/SPY', value: { drawings: [] } })
+    expect(later.rev).toBeGreaterThan(set.rev)
+    await waitFor(() => seen.desk.length >= 1, 5000, 'desk sees the phone')
+    const del = await desk.client.call('state.delete', { key: 'chart/QQQ' })
+    expect(del).toMatchObject({ key: 'chart/QQQ', deleted: true, value: null })
+    await waitFor(() => seen.phone.some((e) => e.key === 'chart/QQQ' && e.deleted), 5000, 'delete event')
+    expect((await desk.client.call('state.get', { prefix: 'chart/' })).entries.map((e) => e.key)).toEqual(['chart/SPY'])
+
+    // Validation.
+    await expect(desk.client.call('state.set', { key: 'bad key!', value: 1 })).rejects.toThrow(/key must be/)
+    await expect(desk.client.call('state.set', { key: 'big', value: 'x'.repeat(300 * 1024) })).rejects.toThrow(/larger than/)
+    await expect(desk.client.call('state.set', { key: 'k' } as never)).rejects.toThrow(/value is required/)
+    await expect(desk.client.call('state.get', { prefix: '%' })).rejects.toThrow(/prefix must be/)
+    for (const c of [desk.client, phone.client, desk2]) c.close()
   })
 })
 

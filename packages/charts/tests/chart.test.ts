@@ -1,0 +1,282 @@
+import { describe, expect, it, vi } from 'vitest'
+import { ChartEngine } from '../src/chart/chart.ts'
+import { LAYER_ALL, LAYER_BACKGROUND, LAYER_MAIN, LAYER_OVERLAY, type ChartOptions } from '../src/chart/types.ts'
+import { DRAWING_TYPES, POINT_COUNT, type Drawing } from '../src/drawings/types.ts'
+import { HIT_BODY, HIT_NONE, hitTestDrawing, riskReward, fibPrice } from '../src/drawings/tools.ts'
+import { RecordingPainter } from '../src/render/recording.ts'
+import { randomBars } from './helpers.ts'
+
+const T0 = Date.UTC(2026, 2, 2, 14, 30) / 1000
+
+function makeChart(opts: ChartOptions = {}) {
+  const chart = new ChartEngine({ interval: '1m', symbol: 'SPY', now: () => (T0 + 499 * 60 + 15) * 1000, ...opts })
+  chart.setBars(randomBars(500, 3, T0, 60))
+  chart.resize(1000, 600)
+  const p = { background: new RecordingPainter(2), main: new RecordingPainter(2), overlay: new RecordingPainter(2) }
+  chart.render(p)
+  return { chart, p }
+}
+
+const down = (x: number, y: number, pointer: 'mouse' | 'touch' = 'mouse', time = 0) => ({ type: 'pointer-down' as const, x, y, pointer, time })
+const move = (x: number, y: number, pointer: 'mouse' | 'touch' = 'mouse', time = 0) => ({ type: 'pointer-move' as const, x, y, pointer, time })
+const up = (x: number, y: number, pointer: 'mouse' | 'touch' = 'mouse', time = 0) => ({ type: 'pointer-up' as const, x, y, pointer, time })
+
+describe('ChartEngine rendering', () => {
+  it('paints all layers, then only what is invalidated', () => {
+    const { chart, p } = makeChart()
+    expect(p.background.texts().length).toBeGreaterThan(5) // axis labels
+    expect(p.main.ops.some((o) => o.op === 'fill')).toBe(true) // candles
+    expect(p.overlay.texts()).toContain('SPY')
+    chart.handleGesture(move(500, 200))
+    expect(chart.frame()).toBe(LAYER_OVERLAY)
+    chart.updateBar({ ...chart.series.bar(499), close: chart.series.close[499]! + 0.01 })
+    expect(chart.frame() & LAYER_MAIN).toBeTruthy()
+  })
+  it('batches candles into one fill per color', () => {
+    const { p } = makeChart()
+    const fills = p.main.ops.filter((o) => o.op === 'fill')
+    expect(fills.filter((f) => f.op === 'fill' && (f.color === '#26b67c' || f.color === '#f0444f')).length).toBe(2)
+  })
+  it('autoscale fits visible bars', () => {
+    const { chart } = makeChart()
+    const sc = chart.mainScale
+    const s = chart.series
+    let lo = Infinity, hi = -Infinity
+    const vis = Math.ceil(chart.timeScale.visibleBars)
+    for (let i = s.length - vis; i < s.length; i++) {
+      lo = Math.min(lo, s.low[i]!)
+      hi = Math.max(hi, s.high[i]!)
+    }
+    expect(sc.toY(hi)).toBeGreaterThanOrEqual(chart.mainPane.top)
+    expect(sc.toY(lo)).toBeLessThanOrEqual(chart.mainPane.bottom)
+  })
+  it('renders every series type', () => {
+    const { chart, p } = makeChart()
+    for (const t of ['candles', 'hollow', 'heikin-ashi', 'bars', 'line', 'area', 'baseline'] as const) {
+      chart.setSeriesType(t)
+      chart.render(p)
+      expect(p.main.ops.length).toBeGreaterThan(3)
+    }
+  })
+  it('indicator panes and legends', () => {
+    const { chart, p } = makeChart()
+    const rsi = chart.addIndicator('rsi')
+    chart.addIndicator('macd')
+    chart.addIndicator('bb')
+    chart.addIndicator('vprofile')
+    expect(chart.panes.length).toBe(3)
+    chart.render(p)
+    const legend = p.overlay.texts()
+    expect(legend).toContain('RSI 14')
+    expect(legend).toContain('BB 20 2')
+    chart.removeIndicator(rsi)
+    expect(chart.panes.length).toBe(2)
+    const vals = chart.getIndicatorValues(chart.getIndicators()[0]!.id)!
+    expect(vals[0]!.length).toBe(500)
+  })
+  it('last price tag shows a bar-close countdown', () => {
+    const { p } = makeChart()
+    expect(p.overlay.texts()).toContain('00:45')
+  })
+  it('compare overlay switches to percent scale', () => {
+    const { chart, p } = makeChart()
+    chart.setCompare(randomBars(500, 9, T0, 60), { symbol: 'QQQ' })
+    chart.render(p)
+    expect(chart.mainScale.mode).toBe('percent')
+    expect(p.background.texts().some((t) => t.endsWith('%'))).toBe(true)
+    expect(p.overlay.texts()).toContain('QQQ  ')
+    chart.setCompare(null)
+    expect(chart.mainScale.mode).toBe('normal')
+  })
+})
+
+describe('interaction', () => {
+  it('wheel zooms anchored at the cursor; drag pans', () => {
+    const { chart, p } = makeChart()
+    const ts = chart.timeScale
+    const idx = ts.indexAt(300)
+    chart.handleGesture({ type: 'wheel', x: 300, y: 200, deltaX: 0, deltaY: -100 })
+    expect(ts.indexAt(300)).toBeCloseTo(idx, 6)
+    const r = ts.rightIndex
+    chart.handleGesture(down(400, 200))
+    chart.handleGesture(move(500, 200))
+    chart.handleGesture(up(500, 200))
+    expect(ts.rightIndex).toBeLessThan(r)
+    chart.render(p)
+  })
+  it('pinch zooms', () => {
+    const { chart } = makeChart()
+    const s0 = chart.timeScale.barSpacing
+    chart.handleGesture({ type: 'pinch', phase: 'start', scale: 1, focalX: 400, focalY: 200 })
+    chart.handleGesture({ type: 'pinch', phase: 'change', scale: 2, focalX: 400, focalY: 200 })
+    chart.handleGesture({ type: 'pinch', phase: 'end', scale: 2, focalX: 400, focalY: 200 })
+    expect(chart.timeScale.barSpacing).toBeCloseTo(s0 * 2, 6)
+  })
+  it('creates a trend line by drag and by click-click, then persists JSON', () => {
+    const onDrawingsChange = vi.fn()
+    const onToolDone = vi.fn()
+    const { chart } = makeChart({ onDrawingsChange, onToolDone })
+    chart.setDrawingTool('trend')
+    chart.handleGesture(down(200, 150))
+    chart.handleGesture(move(400, 250))
+    chart.handleGesture(up(400, 250))
+    expect(onToolDone).toHaveBeenCalledWith('trend')
+    let ds = chart.getDrawings()
+    expect(ds).toHaveLength(1)
+    expect(ds[0]!.points[1]!.time).toBeGreaterThan(ds[0]!.points[0]!.time)
+    chart.setDrawingTool('rect')
+    chart.handleGesture(down(100, 100))
+    chart.handleGesture(up(100, 100))
+    chart.handleGesture(move(300, 300))
+    chart.handleGesture(down(300, 300))
+    chart.handleGesture(up(300, 300))
+    ds = chart.getDrawings()
+    expect(ds).toHaveLength(2)
+    expect(JSON.parse(JSON.stringify(ds))).toEqual(ds)
+    expect(onDrawingsChange).toHaveBeenCalled()
+  })
+  it('creates every tool type', () => {
+    const { chart, p } = makeChart()
+    for (const type of DRAWING_TYPES) {
+      chart.setDrawingTool(type)
+      for (let k = 0; k < POINT_COUNT[type]; k++) {
+        chart.handleGesture(down(200 + k * 80, 150 + k * 40))
+        chart.handleGesture(move(240 + k * 80, 170 + k * 40))
+        chart.handleGesture(up(240 + k * 80, 170 + k * 40))
+        if (!chart.drawingTool) break
+      }
+      expect(chart.drawingTool).toBeNull()
+    }
+    expect(chart.getDrawings().map((d) => d.type)).toEqual(DRAWING_TYPES)
+    chart.render(p)
+  })
+  it('selects, moves by body and deletes a drawing', () => {
+    const { chart } = makeChart()
+    chart.setDrawingTool('hline')
+    chart.handleGesture(down(300, 200))
+    chart.handleGesture(up(300, 200))
+    const id = chart.getDrawings()[0]!.id
+    const before = chart.getDrawings()[0]!.points[0]!.price
+    chart.select(null)
+    chart.handleGesture(down(500, 200))
+    expect(chart.selectedDrawing).toBe(id)
+    chart.handleGesture(move(500, 260))
+    chart.handleGesture(up(500, 260))
+    expect(chart.getDrawings()[0]!.points[0]!.price).toBeLessThan(before)
+    expect(chart.handleKey('Delete')).toBe(true)
+    expect(chart.getDrawings()).toHaveLength(0)
+  })
+  it('order drag reports the new price, snapped to tick, and never mutates the order itself', () => {
+    const onOrderDrag = vi.fn()
+    const { chart, p } = makeChart({ onOrderDrag, tickSize: 0.05 })
+    const price = chart.series.close[499]! - 1
+    chart.setOrders([{ id: 'o1', price, quantity: 2, side: 'buy', label: 'LMT' }])
+    chart.render(p)
+    const y = chart.mainScale.toY(price)
+    expect(chart.hitTest(300, y)).toEqual({ kind: 'order', id: 'o1' })
+    chart.handleGesture(down(300, y))
+    chart.handleGesture(move(300, y - 40))
+    chart.render(p)
+    chart.handleGesture(up(300, y - 40))
+    expect(onOrderDrag).toHaveBeenCalledTimes(1)
+    const [id, newPrice] = onOrderDrag.mock.calls[0]!
+    expect(id).toBe('o1')
+    expect(newPrice).toBeGreaterThan(price)
+    expect(Math.abs(newPrice / 0.05 - Math.round(newPrice / 0.05))).toBeLessThan(1e-9)
+  })
+  it('order cancel button calls back', () => {
+    const onOrderCancel = vi.fn()
+    const { chart, p } = makeChart({ onOrderCancel })
+    const price = chart.series.close[499]! + 1
+    chart.setOrders([{ id: 'o2', price, quantity: 1, side: 'sell', label: 'LMT' }])
+    chart.render(p)
+    const hit = p.main.ops.find((o) => o.op === 'text' && o.text === '×')
+    expect(hit).toBeTruthy()
+    if (hit?.op === 'text') chart.handleGesture(down(hit.x, hit.y))
+    expect(onOrderCancel).toHaveBeenCalledWith('o2')
+  })
+  it('touch: long-press shows the crosshair, tap hides it', () => {
+    const { chart } = makeChart()
+    const onMove = vi.fn()
+    chart.on({ onCrosshairMove: onMove })
+    chart.handleGesture(down(300, 200, 'touch'))
+    chart.handleGesture({ type: 'long-press', x: 300, y: 200 })
+    chart.handleGesture(move(320, 210, 'touch'))
+    chart.handleGesture(up(320, 210, 'touch'))
+    expect(onMove.mock.calls.at(-1)![0]).not.toBeNull()
+    chart.handleGesture(down(320, 210, 'touch'))
+    chart.handleGesture(up(320, 210, 'touch'))
+    expect(onMove.mock.calls.at(-1)![0]).toBeNull()
+  })
+  it('price axis double-tap restores auto-scale', () => {
+    const { chart } = makeChart()
+    chart.handleGesture({ type: 'wheel', x: 980, y: 200, deltaX: 0, deltaY: 100 })
+    expect(chart.mainScale.autoScale).toBe(false)
+    chart.handleGesture({ type: 'double-tap', x: 980, y: 200 })
+    expect(chart.mainScale.autoScale).toBe(true)
+  })
+})
+
+describe('state', () => {
+  it('round-trips through JSON', () => {
+    const { chart } = makeChart()
+    chart.setSeriesType('hollow')
+    chart.addIndicator('ema', { length: 50 })
+    chart.addIndicator('rsi', { length: 9 })
+    chart.setPriceScaleMode('log')
+    chart.addDrawing({ id: 'x', type: 'trend', points: [{ time: T0, price: 100 }, { time: T0 + 6000, price: 101 }] })
+    const json = JSON.stringify(chart.getState())
+    const { chart: other } = makeChart()
+    other.setState(JSON.parse(json))
+    const a = chart.getState(), b = other.getState()
+    expect(b.seriesType).toBe('hollow')
+    expect(b.priceScale.mode).toBe('log')
+    expect(b.indicators).toEqual(a.indicators)
+    expect(b.drawings).toEqual(a.drawings)
+    expect(other.panes.length).toBe(2)
+  })
+  it('emits onRequestRender once per batch of invalidations', () => {
+    const onRequestRender = vi.fn()
+    const { chart, p } = makeChart({ onRequestRender })
+    onRequestRender.mockClear()
+    chart.invalidate(LAYER_OVERLAY)
+    chart.invalidate(LAYER_OVERLAY)
+    expect(onRequestRender).toHaveBeenCalledTimes(1)
+    chart.render(p)
+    chart.invalidate(LAYER_BACKGROUND)
+    expect(onRequestRender).toHaveBeenCalledTimes(2)
+    expect(LAYER_ALL).toBe(7)
+  })
+})
+
+describe('drawing geometry', () => {
+  const coords = {
+    x: (t: number) => t,
+    y: (p: number) => 500 - p,
+    bars: (a: number, b: number) => b - a,
+    left: 0,
+    right: 800,
+    top: 0,
+    bottom: 500,
+    axisLeft: 800,
+    axisWidth: 60,
+    formatPrice: (p: number) => p.toFixed(2)
+  }
+  it('hit tests lines, rays and handles', () => {
+    const d: Drawing = { id: 'a', type: 'ray', points: [{ time: 100, price: 100 }, { time: 200, price: 200 }] }
+    expect(hitTestDrawing(d, coords, 150, 350, false)).toBe(HIT_BODY)
+    expect(hitTestDrawing(d, coords, 400, 100, false)).toBe(HIT_BODY) // beyond p1: ray extends
+    expect(hitTestDrawing(d, coords, 50, 450, false)).toBe(HIT_NONE) // before p0
+    expect(hitTestDrawing(d, coords, 200, 300, true)).toBe(1)
+  })
+  it('fib levels and R:R', () => {
+    const fib: Drawing = { id: 'f', type: 'fib-retracement', points: [{ time: 0, price: 100 }, { time: 10, price: 200 }] }
+    expect(fibPrice(fib, 0)).toBe(200)
+    expect(fibPrice(fib, 1)).toBe(100)
+    expect(fibPrice(fib, 0.618)).toBeCloseTo(138.2, 9)
+    const ext: Drawing = { id: 'e', type: 'fib-extension', points: [{ time: 0, price: 100 }, { time: 10, price: 150 }, { time: 20, price: 120 }] }
+    expect(fibPrice(ext, 1.618)).toBeCloseTo(120 + 50 * 1.618, 9)
+    const long: Drawing = { id: 'l', type: 'long', points: [{ time: 0, price: 100 }, { time: 10, price: 106 }, { time: 10, price: 98 }] }
+    expect(riskReward(long)).toBe(3)
+  })
+})

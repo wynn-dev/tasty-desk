@@ -1,0 +1,136 @@
+:root {
+  --bg: #0a0a0a;
+  --panel: #111111;
+  --panel-2: #191919;
+  --line: #262626;
+  --line-strong: #3a3a3a;
+  --text: #e4e4e4;
+  --muted: #8a8a8a;
+  --faint: #5c5c5c;
+  --accent: #e0a336;
+  --accent-dim: rgba(224, 163, 54, 0.16);
+  color-scheme: dark;
+  accent-color: var(--accent);
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px/1.35 -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  font-feature-settings: 'tnum' 1;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.bar .sym {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 0 8px 0 2px;
+}
+.sep {
+  width: 1px;
+  height: 16px;
+  background: var(--line);
+  margin: 0 6px;
+  flex: none;
+}
+button,
+select {
+  font: inherit;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  height: 22px;
+  padding: 0 7px;
+  cursor: pointer;
+  flex: none;
+}
+button:hover,
+select:hover {
+  color: var(--text);
+  background: var(--panel-2);
+}
+button.on {
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+select {
+  border-color: var(--line);
+  background: var(--panel);
+}
+.body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.tools {
+  flex: none;
+  width: 38px;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 6px 0;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.tools button {
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  font-size: 11px;
+}
+main {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+.status {
+  flex: none;
+  height: 22px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--faint);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 10px;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.status b {
+  color: var(--muted);
+  font-weight: 500;
+}
+.compact .tools {
+  display: none;
+}
+.compact .status {
+  display: none;
+}

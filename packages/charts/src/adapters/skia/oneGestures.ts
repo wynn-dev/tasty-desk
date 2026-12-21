@@ -1,0 +1,98 @@
+/**
+ * Maps One's `one/gestures` recognizers onto the engine's abstract gestures.
+ * Types mirror one 3.18 (packages/one/src/platform/gesturePlan.d.ts). Not yet exercised
+ * on a device: see README "iOS integration" for the status.
+ *
+ *   import { Gestures, useGesture } from 'one/gestures'
+ *   const ref = useGesture(chartGesturePlan(engine, Gestures))
+ *   <div ref={ref} style={{ touchAction: 'none' }}><UI.Canvas … /></div>
+ */
+import type { ChartEngine } from '../../chart/chart.ts'
+import type { PointerKind } from '../../input/gestures.ts'
+
+export interface OneGestureEvent {
+  x: number
+  y: number
+  translation: { x: number; y: number }
+  focal: { x: number; y: number }
+  scale: number
+  pointers: number
+  source: 'touch' | 'pointer' | 'wheel'
+}
+
+interface Handlers {
+  onStart?(e: OneGestureEvent): void
+  onChange?(e: OneGestureEvent): void
+  onEnd?(e: OneGestureEvent, success: boolean): void
+}
+
+/** The `Gestures` export of `one/gestures` (subset). */
+export interface OneGesturesLike<Plan = unknown> {
+  pan(o: Handlers & { maxPointers?: number }): Plan
+  pinch(o: Handlers & { wheel?: boolean }): Plan
+  tap(o: Handlers & { taps?: number }): Plan
+  longPress(o: Handlers & { minDurationMs?: number }): Plan
+  hover(o: Handlers): Plan
+  simultaneous(...members: [Plan, ...Plan[]]): Plan
+  exclusive(...members: [Plan, ...Plan[]]): Plan
+}
+
+const kind = (e: OneGestureEvent): PointerKind => (e.source === 'touch' ? 'touch' : 'mouse')
+
+export function chartGesturePlan<Plan>(engine: ChartEngine, G: OneGesturesLike<Plan>, now: () => number = () => performance.now()): Plan {
+  const pan = G.pan({
+    maxPointers: 1,
+    onStart(e) {
+      const pointer = kind(e)
+      engine.handleGesture({ type: 'pointer-down', x: e.x - e.translation.x, y: e.y - e.translation.y, pointer, time: now() })
+      engine.handleGesture({ type: 'pointer-move', x: e.x, y: e.y, pointer, time: now() })
+    },
+    onChange(e) {
+      engine.handleGesture({ type: 'pointer-move', x: e.x, y: e.y, pointer: kind(e), time: now() })
+    },
+    onEnd(e) {
+      engine.handleGesture({ type: 'pointer-up', x: e.x, y: e.y, pointer: kind(e), time: now() })
+    }
+  })
+  const pinch = G.pinch({
+    wheel: true,
+    onStart(e) {
+      engine.handleGesture({ type: 'pinch', phase: 'start', scale: 1, focalX: e.focal.x, focalY: e.focal.y })
+    },
+    onChange(e) {
+      engine.handleGesture({ type: 'pinch', phase: 'change', scale: e.scale, focalX: e.focal.x, focalY: e.focal.y })
+    },
+    onEnd(e) {
+      engine.handleGesture({ type: 'pinch', phase: 'end', scale: e.scale, focalX: e.focal.x, focalY: e.focal.y })
+    }
+  })
+  const doubleTap = G.tap({
+    taps: 2,
+    onEnd(e, ok) {
+      if (ok) engine.handleGesture({ type: 'double-tap', x: e.x, y: e.y })
+    }
+  })
+  const tap = G.tap({
+    onEnd(e, ok) {
+      if (!ok) return
+      const pointer = kind(e)
+      engine.handleGesture({ type: 'pointer-down', x: e.x, y: e.y, pointer, time: now() })
+      engine.handleGesture({ type: 'pointer-up', x: e.x, y: e.y, pointer, time: now() })
+    }
+  })
+  const longPress = G.longPress({
+    minDurationMs: 400,
+    onStart(e) {
+      engine.handleGesture({ type: 'long-press', x: e.x, y: e.y })
+    }
+  })
+  const hover = G.hover({
+    onChange(e) {
+      engine.handleGesture({ type: 'pointer-move', x: e.x, y: e.y, pointer: 'mouse', time: now() })
+    },
+    onEnd() {
+      engine.handleGesture({ type: 'pointer-leave' })
+    }
+  })
+  return G.simultaneous(pan, pinch, G.exclusive(doubleTap, tap), longPress, hover)
+}

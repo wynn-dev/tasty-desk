@@ -1,0 +1,31 @@
+{
+  "name": "@tasty-desk/charts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Renderer-agnostic trading chart engine (Canvas 2D and Skia adapters)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./dom": "./src/dom/index.ts",
+    "./skia": "./src/adapters/skia/index.ts"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "bench": "node --experimental-strip-types --expose-gc scripts/bench.ts",
+    "demo": "vite demo --port 5199",
+    "demo:build": "vite build demo --outDir ../dist-demo --emptyOutDir",
+    "screenshots": "vite build demo --outDir ../dist-demo --emptyOutDir && node scripts/screenshots.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@12.6.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

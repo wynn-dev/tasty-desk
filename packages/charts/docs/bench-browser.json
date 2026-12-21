@@ -1,0 +1,10 @@
+{
+  "visibleBars": 4928,
+  "fullMedian": 0.6999998092651367,
+  "fullP95": 0.9000000953674316,
+  "overlayMedian": 0,
+  "overlayP95": 0.09999990463256836,
+  "fullWith4IndicatorsMedian": 1.200000286102295,
+  "fullWith4IndicatorsP95": 1.4000000953674316,
+  "viewport": "2560x1300 @2x (Chromium, Playwright headless)"
+}

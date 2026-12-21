@@ -143,6 +143,15 @@ describe('market data', () => {
     t.client.unsubscribeCandles('SPY', '5m', false)
   })
 
+  it('serves monthly bars (1mo)', async () => {
+    const updates: CandleUpdate[] = []
+    t.client.on('candles', (u) => updates.push(u))
+    t.client.subscribeCandles('SPY', '1mo', Date.now() - 5 * 365 * 86400_000, false)
+    const snap = await waitFor(() => updates.find((u) => u.snapshot && u.key === 'SPY{=1mo}'), 8000, 'monthly snapshot')
+    expect(snap.candles.length).toBeGreaterThan(24)
+    t.client.unsubscribeCandles('SPY', '1mo', false)
+  })
+
   it('answers lookups', async () => {
     const inst = await t.client.call('symbols.resolve', { input: 'AAPL' })
     expect(inst).toMatchObject({ symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' })

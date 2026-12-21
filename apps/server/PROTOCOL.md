@@ -89,7 +89,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `account.select` | `{accountNumber}` | trade |
 | `watchlists.remote` | – | read |
 | `quotes.sub` / `quotes.unsub` | `{symbols: string[]}` (streamer symbols) | read |
-| `candles.sub` | `{symbol, period, fromTime, rth}` | read |
+| `candles.sub` | `{symbol, period, fromTime, rth}` (period: `30s`, `5m`, `1h`, `1d`, `1w`, `1mo`, …) | read |
 | `candles.unsub` | `{symbol, period, rth}` | read |
 | `ts.sub` / `ts.unsub` | `{symbol}` | read |
 | `orders.dryRun` | `{order: OrderRequest}` | preview |

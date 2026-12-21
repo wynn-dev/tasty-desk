@@ -1,4 +1,4 @@
-import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, InstrumentType } from '@tasty-desk/core/types'
+import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, DevicePermission, InstrumentType } from '@tasty-desk/core/types'
 import type { ApprovalBroker } from '../approvals'
 import { DEFAULT_AGENT_SETTINGS, ENV_LABEL } from '../config'
 import type { Store } from '../db'
@@ -7,8 +7,10 @@ import type { ServerSession } from '../session'
 import { VERSION } from '../version'
 import { RateLimiter } from './guards'
 import { generateToken, maskToken } from './security'
+import { OrderError, type EnginePrincipal, type OrderEngine } from '../orders/engine'
+import type { IntentRow } from '../orders/intents'
 import { McpHandler } from './server'
-import type { ToolContext, TradingSession } from './tools'
+import type { AgentEngine, ToolContext, TradingSession } from './tools'
 
 const AUDIT_KEEP = 20
 const TOKEN_SECRET = 'mcp_token'
@@ -38,11 +40,15 @@ export interface AgentServiceOptions {
 export class AgentService {
   private token: string | null
   private limiter: RateLimiter
+  private cancelLimiter: RateLimiter
+  private engine: OrderEngine | null = null
   readonly handler: McpHandler
 
   constructor(private opts: AgentServiceOptions) {
     this.token = this.loadToken()
     this.limiter = new RateLimiter(() => this.settings.maxActionsPerMinute)
+    // Cancels have their own budget so an agent can always get out.
+    this.cancelLimiter = new RateLimiter(() => this.settings.maxActionsPerMinute * 3)
     this.handler = new McpHandler({
       token: () => (this.settings.enabled ? this.token : null),
       permissions: () => this.settings.permissions,
@@ -53,9 +59,24 @@ export class AgentService {
     })
   }
 
+  attachEngine(e: OrderEngine) {
+    this.engine = e
+  }
+
   get settings(): AgentSettings {
     const s = this.opts.store.getKv<Partial<AgentSettings>>('agent') ?? {}
-    return { ...DEFAULT_AGENT_SETTINGS, ...s, permissions: { ...DEFAULT_AGENT_SETTINGS.permissions, ...(s.permissions ?? {}) } }
+    return {
+      ...DEFAULT_AGENT_SETTINGS,
+      ...s,
+      permissions: { ...DEFAULT_AGENT_SETTINGS.permissions, ...(s.permissions ?? {}) },
+      accounts: Array.isArray(s.accounts) ? s.accounts.filter((a) => typeof a === 'string') : []
+    }
+  }
+
+  /** The agent principal is bound to the current token: a new token cannot send intents made under the old one. */
+  private principalId(): string {
+    const t = this.token ?? ''
+    return `agent:${new Bun.CryptoHasher('sha256').update(t).digest('hex').slice(0, 16)}`
   }
 
   get url() {
@@ -126,36 +147,75 @@ export class AgentService {
   private sessionAdapter(): TradingSession {
     const s = this.opts.session()
     const b = s.need()
-    const same = () => {
-      if (s.brokerage !== b) throw new Error('The tastytrade connection changed while this was pending. Nothing was sent.')
-    }
     return {
       env: s.env,
       search: (q) => b.search(q),
       resolve: (i) => b.resolve(i),
       chain: (u) => b.chain(u),
-      snapshot: () => b.account.snapshot(),
-      todayOrders: () => b.todayOrders(),
-      dryRun: (o) => b.dryRun(o),
-      dryRunBracket: (bk) => b.dryRunBracket(bk),
-      submit: async (o) => (same(), b.submit(o)),
-      submitBracket: async (bk) => (same(), b.submitBracket(bk)),
-      replace: async (id, o) => (same(), b.replace(id, o)),
-      cancel: async (id) => (same(), b.cancel(id)),
-      assertCanTrade: () => {
-        same()
-        s.guardTrading()
+      accounts: () => b.accounts,
+      snapshot: (acct) => b.snapshot(acct),
+      todayOrders: (acct) => b.todayOrders(acct)
+    }
+  }
+
+  /**
+   * The agent as an order-engine principal. Everything is re-read right
+   * before dispatch: agent access on, the permission for this operation,
+   * the account still enabled for agents, instrument types, the token (by
+   * principal id), and, when approval is required, an approval of THIS
+   * intent by a device that still exists and still holds the permission.
+   */
+  principal(): EnginePrincipal {
+    const id = this.principalId()
+    const store = this.opts.store
+    return {
+      ref: { kind: 'agent', id, name: 'Agent (MCP)' },
+      take: (kind) => (kind === 'cancel' ? this.cancelLimiter : this.limiter).take(),
+      owns: (row: IntentRow) => row.principal.kind === 'agent' && row.principal.id === id,
+      authorize: (row: IntentRow) => {
+        const st = this.settings
+        if (!st.enabled || !this.token || this.principalId() !== row.principal.id) throw new OrderError('forbidden', 'Agent access was turned off or its token changed; nothing was sent')
+        const perm: AgentPermission = row.operation === 'place' || row.operation === 'bracket' ? 'orders:place' : 'orders:modify'
+        if (st.permissions[perm] !== true) throw new OrderError('forbidden', `The ${perm} agent permission is off; nothing was sent`)
+        if (!st.accounts.includes(row.account)) throw new OrderError('forbidden', `Account ${row.account} is not enabled for agents; nothing was sent`)
+        const bad = (row.context.legs ?? []).map((l) => l.instrumentType as InstrumentType).filter((t) => !st.allowedInstrumentTypes.includes(t))
+        if (bad.length) throw new OrderError('forbidden', `Agents may not trade ${[...new Set(bad)].join(', ')}; nothing was sent`)
+        if (st.requireApproval) {
+          if (row.review !== 'approved' || !row.approval) throw new OrderError('forbidden', 'This action was not approved by the owner; nothing was sent')
+          const d = store.device(row.approval.deviceId)
+          const need: DevicePermission = row.operation === 'place' || row.operation === 'bracket' ? 'trade' : 'modify'
+          if (!d || d.revokedAt || !d.permissions.includes(need)) throw new OrderError('forbidden', 'The device that approved this was revoked or lost the permission; nothing was sent')
+        }
       }
+    }
+  }
+
+  private engineAdapter(): AgentEngine {
+    const e = this.engine
+    if (!e) throw new Error('The order engine is not ready')
+    const p = this.principal()
+    return {
+      preview: (params) => e.preview(p, params),
+      prepareCancel: (params) => e.prepareCancel(p, params),
+      submit: (params, hooks) => e.submit(p, params, hooks),
+      get: (id) => e.get(p, id),
+      list: (acct) => e.list({ account: acct, principal: p.ref }),
+      row: (id) => {
+        const r = e.row(id)
+        return r && p.owns(r) ? r : undefined
+      },
+      premium: (id) => e.premium(id),
+      approveOnce: (row, ask) => e.approveOnce(row, ask)
     }
   }
 
   private context(): ToolContext {
     return {
       session: () => this.sessionAdapter(),
+      engine: () => this.engineAdapter(),
       settings: () => this.settings,
       quotes: (syms, ms) => this.opts.session().hub.snapshotQuotes(syms, ms),
       approve: (ask, signal) => this.opts.approvals.request(ask, ENV_LABEL[this.opts.session().env], signal),
-      limiter: this.limiter,
       audit: (e) => {
         this.opts.store.audit({ actor: 'agent', action: e.tool, permission: e.permission, args: e.args, outcome: e.outcome, detail: e.detail })
         this.opts.onChange()
@@ -175,9 +235,10 @@ export function sanitize(p: Partial<AgentSettings>): Partial<AgentSettings> {
   }
   if (typeof p.requireApproval === 'boolean') out.requireApproval = p.requireApproval
   if (p.maxNotional !== undefined) {
-    if (!(typeof p.maxNotional === 'number' && Number.isFinite(p.maxNotional) && p.maxNotional >= 0)) throw new Error('Max order value must be 0 or more')
+    if (!(typeof p.maxNotional === 'number' && Number.isFinite(p.maxNotional) && p.maxNotional >= 0)) throw new Error('The net premium cap must be 0 or more')
     out.maxNotional = p.maxNotional
   }
+  if (Array.isArray(p.accounts)) out.accounts = [...new Set(p.accounts.filter((a): a is string => typeof a === 'string' && a.length > 0 && a.length <= 32))]
   if (Array.isArray(p.allowedInstrumentTypes)) out.allowedInstrumentTypes = INSTRUMENT_TYPES.filter((t) => p.allowedInstrumentTypes!.includes(t))
   if (p.maxActionsPerMinute !== undefined) {
     if (!Number.isInteger(p.maxActionsPerMinute) || p.maxActionsPerMinute < 1 || p.maxActionsPerMinute > 60)

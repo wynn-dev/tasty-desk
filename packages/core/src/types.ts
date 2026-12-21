@@ -451,11 +451,21 @@ export interface AgentSettings {
   permissions: Record<AgentPermission, boolean>
   /** Ask in the app before every agent order, change or cancel. */
   requireApproval: boolean
-  /** Largest order value (USD) an agent may send. */
+  /**
+   * Net premium cap (USD) for one agent order: |net price per unit| × units ×
+   * multiplier, with market orders valued at a fresh ask (buy) / bid (sell).
+   * It is NOT a risk limit: it does not bound the risk of short options,
+   * or the execution price of stop and market orders.
+   */
   maxNotional: number
   allowedInstrumentTypes: InstrumentType[]
   /** Order, change and cancel actions allowed per rolling minute. */
   maxActionsPerMinute: number
+  /**
+   * Accounts agents may see and trade. Default: none. The owner enables each
+   * account in Agents settings; every agent tool is limited to these.
+   */
+  accounts: string[]
 }
 
 export interface AgentAuditEntry {
@@ -463,7 +473,7 @@ export interface AgentAuditEntry {
   tool: string
   permission?: AgentPermission
   args: string
-  outcome: 'ok' | 'error' | 'denied' | 'rejected'
+  outcome: 'ok' | 'error' | 'denied' | 'rejected' | 'unknown'
   detail?: string
 }
 
@@ -488,6 +498,10 @@ export interface AgentApproval {
   lines: string[]
   env: string
   expiresAt: number
+  /** v2: the exact intent being approved */
+  intentId?: string
+  accountNumber?: string
+  operation?: IntentOperation
 }
 
 // ---------------------------------------------------------------- server, devices
@@ -530,4 +544,103 @@ export interface JobUpdate {
   message?: string
   result?: unknown
   error?: string
+}
+
+// ---------------------------------------------------------------- order intents (protocol v2)
+
+/** What a reviewed intent will do when submitted. */
+export type IntentOperation = 'place' | 'bracket' | 'replace' | 'cancel'
+/** Review / authorization state. */
+export type IntentReview = 'reviewed' | 'approved' | 'expired' | 'denied'
+/** Dispatch state: what happened to the one request we may send. */
+export type IntentDispatch = 'dispatching' | 'acknowledged' | 'rejected' | 'refused' | 'unknown'
+/**
+ * What a client shows:
+ * - reviewed: ready to submit (until expiresAt)
+ * - pending: being sent right now
+ * - accepted: tastytrade acknowledged it (see `broker` for the order's life)
+ * - rejected: tastytrade refused it (at once or later)
+ * - refused: the server refused to send it (nothing was sent)
+ * - expired / denied: never sent
+ * - unknown: sent, outcome not known yet; reconciling, never resent
+ */
+export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown'
+
+export interface IntentPrincipal {
+  kind: 'device' | 'agent'
+  id: string
+  name?: string
+}
+
+export interface IntentBrokerOrder {
+  id: string
+  status: string
+  role?: 'order' | 'trigger' | 'exit' | 'original' | 'replacement' | 'target'
+  filledQuantity?: number
+  quantity?: number
+  rejectReason?: string
+  updatedAt?: number
+}
+
+/** Broker lifecycle of what an intent sent. */
+export interface IntentBroker {
+  /** primary order (placement / replacement / cancel target) */
+  orderId?: string
+  complexOrderId?: string
+  /** replace: the order being replaced */
+  originalOrderId?: string
+  /** status of the primary order */
+  status?: string
+  rejectReason?: string
+  orders: IntentBrokerOrder[]
+  updatedAt?: number
+}
+
+/** A server-stored, reviewed order action. Submitting sends exactly `request`. */
+export interface OrderIntent {
+  id: string
+  accountNumber: string
+  env: Env
+  operation: IntentOperation
+  principal: IntentPrincipal
+  createdAt: number
+  expiresAt: number
+  /** replace / cancel: the order acted on */
+  targetOrderId?: string
+  targetComplexOrderId?: string
+  /** `td-<intentId>`, set on the tastytrade order */
+  externalIdentifier?: string
+  /** exactly what is (or was) sent to tastytrade, dasherized JSON */
+  request?: Record<string, unknown>
+  /** human-readable description, one line per leg/setting */
+  summary: string[]
+  /** effective net price per unit used for review (limit, stop, or a fresh market side) */
+  effectivePrice?: { price: number; effect: PriceEffect; basis: 'limit' | 'stop' | 'market-ask' | 'market-bid' }
+  dryRun?: DryRunResult
+  warnings: { code: string; message: string }[]
+  review: IntentReview
+  dispatch?: IntentDispatch
+  outcome: IntentOutcome
+  broker?: IntentBroker
+  error?: string
+  dispatchedAt?: number
+  /** reconciliation of an unknown outcome */
+  lastCheckAt?: number
+  lastCheckComplete?: boolean
+  checks?: number
+  /** a user acknowledged the unknown-outcome warning (it is not erased) */
+  acknowledgedAt?: number
+  acknowledgedBy?: string
+  /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */
+  alarm?: string
+  updatedAt: number
+}
+
+/** Something the owner must look at (pushed as the `alarm` event and logged). */
+export interface ServerAlarm {
+  time: number
+  level: 'warning' | 'critical'
+  message: string
+  intentId?: string
+  accountNumber?: string
 }

@@ -25,11 +25,12 @@ const DAY = 86400
 export async function dailyCandles(ctx: JobContext, streamerSymbol: string, days: number): Promise<Candle[]> {
   const key = candleKey(streamerSymbol, '1d', false)
   const from = Math.floor(Date.now() / 1000) - days * DAY
-  const cached = ctx.store.loadCandles(key, from)
+  const cache = ctx.store.candles(ctx.session.env)
+  const cached = cache.load(key, from)
   const fresh = cached.length > days * 0.6 && Date.now() / 1000 - cached[cached.length - 1].time < 4 * DAY
   if (fresh) return cached
   const bars = await ctx.session.hub.fetchCandles(streamerSymbol, '1d', from * 1000, false, 15_000)
-  if (bars.length) ctx.store.saveCandles(key, bars)
+  if (bars.length) cache.save(key, bars, from)
   return bars.filter((b) => b.time >= from)
 }
 

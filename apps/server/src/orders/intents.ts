@@ -1,0 +1,359 @@
+import type { Database } from 'bun:sqlite'
+import type {
+  DryRunResult,
+  Env,
+  IntentBroker,
+  IntentDispatch,
+  IntentOperation,
+  IntentOutcome,
+  IntentPrincipal,
+  IntentReview,
+  InstrumentType,
+  LegAction,
+  OrderIntent,
+  PriceEffect
+} from '@tasty-desk/core/types'
+
+// Persistence for reviewed order intents. Rows are written before anything
+// is sent; the dispatch claim is a conditional UPDATE so exactly one caller
+// can ever transmit an intent. No transaction is held across network calls.
+
+/** Server-only facts captured at review time and re-checked before sending. */
+export interface IntentContext {
+  legs?: { symbol: string; instrumentType: InstrumentType; streamerSymbol: string; multiplier?: number; action: LegAction; quantity: number }[]
+  orderType?: string
+  /** replace: the original order as reviewed */
+  original?: { status: string; updatedAt?: number; filled: number[]; remaining: (number | undefined)[]; legs: { symbol: string; quantity: number; action: string }[] }
+  /** bracket: position quantity in the entry symbol at review */
+  positionAtReview?: number
+  /** cancel: the components being cancelled */
+  components?: string[]
+  /** agent: token generation the intent was made under */
+  agentGen?: string
+}
+
+export interface IntentApproval {
+  approvalId: string
+  deviceId: string
+  at: number
+}
+
+export interface IntentRow {
+  id: string
+  env: Env
+  account: string
+  operation: IntentOperation
+  principal: IntentPrincipal
+  clientRequestId?: string
+  targetOrderId?: string
+  targetComplexId?: string
+  externalId?: string
+  request?: Record<string, unknown>
+  view: {
+    summary: string[]
+    warnings: { code: string; message: string }[]
+    dryRun?: DryRunResult
+    effectivePrice?: { price: number; effect: PriceEffect; basis: 'limit' | 'stop' | 'market-ask' | 'market-bid' }
+  }
+  context: IntentContext
+  brokerageGen: number
+  review: IntentReview
+  dispatch?: IntentDispatch
+  broker?: IntentBroker
+  error?: string
+  approval?: IntentApproval
+  createdAt: number
+  expiresAt: number
+  dispatchedAt?: number
+  updatedAt: number
+  lastCheckAt?: number
+  lastCheckComplete?: boolean
+  checks: number
+  ackBy?: string
+  ackAt?: number
+  alarm?: string
+}
+
+interface Raw {
+  id: string
+  env: string
+  account: string
+  operation: string
+  principal_kind: string
+  principal_id: string
+  principal_name: string | null
+  client_request_id: string | null
+  target_order_id: string | null
+  target_complex_id: string | null
+  external_id: string | null
+  request: string | null
+  view: string
+  context: string | null
+  brokerage_gen: number
+  review: string
+  dispatch: string | null
+  broker: string | null
+  error: string | null
+  approval: string | null
+  created_at: number
+  expires_at: number
+  dispatched_at: number | null
+  updated_at: number
+  last_check_at: number | null
+  last_check_complete: number | null
+  checks: number
+  ack_by: string | null
+  ack_at: number | null
+  alarm: string | null
+}
+
+const j = <T>(s: string | null): T | undefined => (s ? (JSON.parse(s) as T) : undefined)
+const u = <T>(v: T | null): T | undefined => (v === null ? undefined : v)
+
+function fromRaw(r: Raw): IntentRow {
+  return {
+    id: r.id,
+    env: r.env as Env,
+    account: r.account,
+    operation: r.operation as IntentOperation,
+    principal: { kind: r.principal_kind as 'device' | 'agent', id: r.principal_id, name: u(r.principal_name) },
+    clientRequestId: u(r.client_request_id),
+    targetOrderId: u(r.target_order_id),
+    targetComplexId: u(r.target_complex_id),
+    externalId: u(r.external_id),
+    request: j(r.request),
+    view: JSON.parse(r.view),
+    context: j(r.context) ?? {},
+    brokerageGen: r.brokerage_gen,
+    review: r.review as IntentReview,
+    dispatch: u(r.dispatch) as IntentDispatch | undefined,
+    broker: j(r.broker),
+    error: u(r.error),
+    approval: j(r.approval),
+    createdAt: r.created_at,
+    expiresAt: r.expires_at,
+    dispatchedAt: u(r.dispatched_at),
+    updatedAt: r.updated_at,
+    lastCheckAt: u(r.last_check_at),
+    lastCheckComplete: r.last_check_complete === null ? undefined : r.last_check_complete === 1,
+    checks: r.checks,
+    ackBy: u(r.ack_by),
+    ackAt: u(r.ack_at),
+    alarm: u(r.alarm)
+  }
+}
+
+const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
+
+/** Public outcome from the three state dimensions. */
+export function outcomeOf(r: Pick<IntentRow, 'review' | 'dispatch' | 'broker'>): IntentOutcome {
+  if (r.review === 'expired') return 'expired'
+  if (r.review === 'denied') return 'denied'
+  switch (r.dispatch) {
+    case undefined:
+      return 'reviewed'
+    case 'dispatching':
+      return 'pending'
+    case 'refused':
+      return 'refused'
+    case 'rejected':
+      return 'rejected'
+    case 'unknown':
+      return 'unknown'
+    case 'acknowledged':
+      return r.broker?.status === 'Rejected' ? 'rejected' : 'accepted'
+  }
+}
+
+export function toView(r: IntentRow): OrderIntent {
+  return {
+    id: r.id,
+    accountNumber: r.account,
+    env: r.env,
+    operation: r.operation,
+    principal: r.principal,
+    createdAt: r.createdAt,
+    expiresAt: r.expiresAt,
+    targetOrderId: r.targetOrderId,
+    targetComplexOrderId: r.targetComplexId,
+    externalIdentifier: r.externalId,
+    request: r.request,
+    summary: r.view.summary,
+    effectivePrice: r.view.effectivePrice,
+    dryRun: r.view.dryRun,
+    warnings: r.view.warnings,
+    review: r.review,
+    dispatch: r.dispatch,
+    outcome: outcomeOf(r),
+    broker: r.broker,
+    error: r.error,
+    dispatchedAt: r.dispatchedAt,
+    lastCheckAt: r.lastCheckAt,
+    lastCheckComplete: r.lastCheckComplete,
+    checks: r.checks,
+    acknowledgedAt: r.ackAt,
+    acknowledgedBy: r.ackBy,
+    alarm: r.alarm,
+    updatedAt: r.updatedAt
+  }
+}
+
+/** Is there more broker lifecycle to watch for this intent? */
+export function needsWatching(r: IntentRow): boolean {
+  if (r.dispatch === 'unknown' || r.dispatch === 'dispatching') return true
+  if (r.dispatch !== 'acknowledged') return false
+  const b = r.broker
+  if (!b) return true
+  if (r.operation === 'cancel') return b.orders.some((o) => !TERMINAL.has(o.status))
+  if (!b.orders.length) return !TERMINAL.has(b.status ?? '')
+  return b.orders.some((o) => !TERMINAL.has(o.status))
+}
+
+export class IntentStore {
+  constructor(private db: Database) {}
+
+  insert(r: IntentRow) {
+    this.db
+      .query(
+        `INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, principal_name, client_request_id,
+          target_order_id, target_complex_id, external_id, request, view, context, brokerage_gen, review, dispatch, broker,
+          error, approval, created_at, expires_at, updated_at, checks)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+      )
+      .run(
+        r.id,
+        r.env,
+        r.account,
+        r.operation,
+        r.principal.kind,
+        r.principal.id,
+        r.principal.name ?? null,
+        r.clientRequestId ?? null,
+        r.targetOrderId ?? null,
+        r.targetComplexId ?? null,
+        r.externalId ?? null,
+        r.request ? JSON.stringify(r.request) : null,
+        JSON.stringify(r.view),
+        JSON.stringify(r.context),
+        r.brokerageGen,
+        r.review,
+        r.dispatch ?? null,
+        r.broker ? JSON.stringify(r.broker) : null,
+        r.error ?? null,
+        r.approval ? JSON.stringify(r.approval) : null,
+        r.createdAt,
+        r.expiresAt,
+        r.updatedAt
+      )
+  }
+
+  get(id: string): IntentRow | undefined {
+    const r = this.db.query('SELECT * FROM intents WHERE id = ?').get(id) as Raw | null
+    return r ? fromRaw(r) : undefined
+  }
+
+  byClientRequest(p: IntentPrincipal, clientRequestId: string): IntentRow | undefined {
+    const r = this.db
+      .query('SELECT * FROM intents WHERE principal_kind = ? AND principal_id = ? AND client_request_id = ?')
+      .get(p.kind, p.id, clientRequestId) as Raw | null
+    return r ? fromRaw(r) : undefined
+  }
+
+  /**
+   * The dispatch claim: reviewed/approved → dispatching, in one transaction,
+   * only if nobody claimed it and it has not expired. Returns true for the
+   * one caller allowed to transmit.
+   */
+  claim(id: string, now: number): boolean {
+    return this.db.transaction(() => {
+      const res = this.db
+        .query(
+          "UPDATE intents SET dispatch = 'dispatching', dispatched_at = ?, updated_at = ? WHERE id = ? AND dispatch IS NULL AND review IN ('reviewed', 'approved') AND expires_at > ?"
+        )
+        .run(now, now, id, now)
+      return res.changes === 1
+    }).immediate()
+  }
+
+  /** Conditional review transition (e.g. reviewed → approved, reviewed → expired). */
+  setReview(id: string, from: IntentReview[], to: IntentReview, extra: { approval?: IntentApproval; error?: string } = {}): boolean {
+    const now = Date.now()
+    const res = this.db
+      .query(
+        `UPDATE intents SET review = ?, approval = COALESCE(?, approval), error = COALESCE(?, error), updated_at = ?
+         WHERE id = ? AND dispatch IS NULL AND review IN (${from.map(() => '?').join(',')})`
+      )
+      .run(to, extra.approval ? JSON.stringify(extra.approval) : null, extra.error ?? null, now, id, ...from)
+    return res.changes === 1
+  }
+
+  /** Refuse before sending: only while nothing was claimed. */
+  refuse(id: string, error: string): boolean {
+    const now = Date.now()
+    return this.db.query("UPDATE intents SET dispatch = 'refused', error = ?, updated_at = ? WHERE id = ? AND dispatch IS NULL").run(error, now, id).changes === 1
+  }
+
+  /** Record what happened to a claimed intent. */
+  finish(id: string, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined) {
+    const now = Date.now()
+    this.db
+      .query("UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ? WHERE id = ? AND dispatch IN ('dispatching', 'unknown')")
+      .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, now, id)
+  }
+
+  /** Broker lifecycle update (and, for an unknown, the evidence that resolved it). */
+  updateBroker(id: string, broker: IntentBroker, dispatch?: IntentDispatch) {
+    const now = Date.now()
+    if (dispatch) this.db.query('UPDATE intents SET broker = ?, dispatch = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(broker), dispatch, now, id)
+    else this.db.query('UPDATE intents SET broker = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(broker), now, id)
+  }
+
+  markChecked(id: string, complete: boolean) {
+    const now = Date.now()
+    this.db.query('UPDATE intents SET last_check_at = ?, last_check_complete = ?, checks = checks + 1, updated_at = ? WHERE id = ?').run(now, complete ? 1 : 0, now, id)
+  }
+
+  acknowledge(id: string, by: string) {
+    const now = Date.now()
+    this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, updated_at = ? WHERE id = ?').run(by, now, now, id)
+  }
+
+  setAlarm(id: string, alarm: string) {
+    this.db.query('UPDATE intents SET alarm = ?, updated_at = ? WHERE id = ?').run(alarm, Date.now(), id)
+  }
+
+  /** Crash recovery: anything still `dispatching` at boot may or may not have gone out. */
+  dispatchingToUnknown(env: Env): string[] {
+    const rows = this.db.query("SELECT id FROM intents WHERE env = ? AND dispatch = 'dispatching'").all(env) as { id: string }[]
+    const now = Date.now()
+    for (const r of rows)
+      this.db
+        .query("UPDATE intents SET dispatch = 'unknown', error = COALESCE(error, 'The server stopped while this was being sent; checking with tastytrade.'), updated_at = ? WHERE id = ? AND dispatch = 'dispatching'")
+        .run(now, r.id)
+    return rows.map((r) => r.id)
+  }
+
+  /** Intents whose broker lifecycle (or unknown outcome) still needs watching. */
+  open(env: Env): IntentRow[] {
+    const rows = this.db
+      .query("SELECT * FROM intents WHERE env = ? AND dispatch IN ('dispatching', 'unknown', 'acknowledged') AND created_at > ? ORDER BY created_at")
+      .all(env, Date.now() - 7 * 86400_000) as Raw[]
+    return rows.map(fromRaw).filter(needsWatching)
+  }
+
+  list(env: Env, opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number } = {}): IntentRow[] {
+    const where = ['env = ?']
+    const args: (string | number)[] = [env]
+    if (opts.account) where.push('account = ?'), args.push(opts.account)
+    if (opts.principal) where.push('principal_kind = ? AND principal_id = ?'), args.push(opts.principal.kind, opts.principal.id)
+    if (opts.since) where.push('updated_at >= ?'), args.push(opts.since)
+    args.push(Math.min(500, opts.limit ?? 100))
+    const rows = this.db.query(`SELECT * FROM intents WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`).all(...args) as Raw[]
+    return rows.map(fromRaw)
+  }
+
+  /** Retention: drop finished intents older than `days` (unknown ones are kept). */
+  prune(days = 90) {
+    this.db.query("DELETE FROM intents WHERE created_at < ? AND (dispatch IS NULL OR dispatch IN ('acknowledged', 'rejected', 'refused'))").run(Date.now() - days * 86400_000)
+  }
+}

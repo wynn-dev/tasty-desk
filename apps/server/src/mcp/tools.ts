@@ -1,40 +1,63 @@
 import { z } from 'zod'
-import { validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import type {
+  Account,
   AccountSnapshot,
   AgentAuditEntry,
   AgentPermission,
   AgentSettings,
   BracketRequest,
-  DryRunResult,
   Instrument,
+  InstrumentType,
   OptionChain,
   Order,
+  OrderIntent,
   OrderRequest,
-  Quote,
-  SubmitResult
+  Quote
 } from '@tasty-desk/core/types'
-import { checkInstrumentTypes, checkNotional, orderNotional, type LegPricing, type RateLimiter } from './guards'
+import type { CancelParams, PreviewParams, SubmitParams } from '../orders/engine'
+import type { IntentRow } from '../orders/intents'
+import { checkInstrumentTypes, checkPremium } from './guards'
 
 // MCP tool registry. No server imports: the context is injected, so the
 // permission and guard logic can be unit tested with fakes.
+//
+// Order flow for agents (protocol v2, same engine as devices):
+//   preview_order / preview_replace  → an intent: frozen request + dry-run
+//   place_order / replace_order      → { intentId, accountNumber }: guards,
+//                                      owner approval bound to that intent,
+//                                      sent at most once
+//   cancel_order                     → { accountNumber, orderId|complexOrderId,
+//                                      requestId }: approval, sent at most once
+//   get_intent / list_intents        → state, incl. unknown outcomes
+// Repeating a call with the same intentId / requestId returns the stored
+// outcome; nothing is ever sent twice.
 
-/** The slice of Session the tools use. Every order action goes through it. */
+/** Read access the tools use. Orders go through AgentEngine. */
 export interface TradingSession {
   env: string
   search(q: string): Promise<{ symbol: string; description: string }[]>
   resolve(input: string): Promise<Instrument>
   chain(u: Instrument): Promise<OptionChain>
-  snapshot(): AccountSnapshot
-  todayOrders(): Promise<Order[]>
-  dryRun(o: OrderRequest): Promise<DryRunResult>
-  dryRunBracket(b: BracketRequest): Promise<DryRunResult>
-  submit(o: OrderRequest): Promise<SubmitResult>
-  submitBracket(b: BracketRequest): Promise<SubmitResult>
-  replace(orderId: string, o: OrderRequest): Promise<SubmitResult>
-  cancel(orderId: string): Promise<{ ok: boolean; error?: string }>
-  /** Throws when read-only mode (or TASTY_FORCE_READONLY) is on. */
-  assertCanTrade(): void
+  /** every account on the login (the tools filter to agent-enabled ones) */
+  accounts(): Account[]
+  snapshot(accountNumber: string): AccountSnapshot
+  todayOrders(accountNumber: string): Promise<Order[]>
+}
+
+/** The order engine as seen by the agent principal. */
+export interface AgentEngine {
+  preview(p: PreviewParams): Promise<OrderIntent>
+  prepareCancel(p: CancelParams): Promise<OrderIntent>
+  submit(p: SubmitParams, hooks?: { beforeDispatch?(row: IntentRow): Promise<void> }): Promise<OrderIntent>
+  /** this agent's intent, or throws */
+  get(intentId: string): OrderIntent
+  list(accountNumber?: string): OrderIntent[]
+  /** server-side row (instrument types, legs) of this agent's intent */
+  row(intentId: string): IntentRow | undefined
+  /** net premium in dollars, or why it cannot be valued (stale market quote, mixed units) */
+  premium(intentId: string): { premium: number } | { error: string }
+  /** one owner approval per intent; a retry joins it */
+  approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>): Promise<boolean>
 }
 
 export interface ApprovalAsk {
@@ -42,16 +65,20 @@ export interface ApprovalAsk {
   lines: string[]
   /** device permission needed to approve: placing needs trade, changing or cancelling needs modify */
   permission: 'trade' | 'modify'
+  /** the exact intent this approval is for */
+  intentId: string
+  accountNumber: string
+  operation: string
 }
 
 export interface ToolContext {
   session(): TradingSession
+  engine(): AgentEngine
   settings(): AgentSettings
   /** Snapshot quotes for streamer symbols, waiting up to timeoutMs for first data. */
   quotes(streamerSymbols: string[], timeoutMs: number): Promise<Map<string, Quote>>
-  /** Resolves true only when the owner clicks Approve on a connected device. */
-  approve(ask: ApprovalAsk, signal?: AbortSignal): Promise<boolean>
-  limiter: RateLimiter
+  /** Resolves when the owner answers on a connected device (approved only with a deviceId). */
+  approve(ask: ApprovalAsk, signal?: AbortSignal): Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>
   audit(e: AgentAuditEntry): void
 }
 
@@ -84,13 +111,14 @@ const legAction = z.enum(['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell t
 const orderType = z.enum(['Limit', 'Market', 'Stop', 'Stop Limit'])
 const tif = z.enum(['Day', 'GTC', 'GTD', 'Ext', 'GTC Ext', 'Ext Overnight', 'GTC Ext Overnight', 'IOC'])
 const priceEffect = z.enum(['Debit', 'Credit'])
+const accountNumber = z.string().min(1).max(32).describe('The account to act on (see get_accounts). Required: there is no default account.')
 
 export const orderSchema = z
   .object({
     orderType,
     timeInForce: tif,
     gtcDate: z.string().optional().describe('YYYY-MM-DD, for GTD'),
-    price: z.number().nonnegative().optional().describe('Limit price per unit (net price for spreads)'),
+    price: z.number().nonnegative().optional().describe('Limit price per unit (net price per spread unit for spreads)'),
     priceEffect: priceEffect.optional().describe('Debit to pay, Credit to receive. Required for limit orders'),
     stopTrigger: z.number().positive().optional(),
     legs: z
@@ -114,20 +142,34 @@ export const bracketSchema = z.object({
   exitTif: tif
 })
 
-const orderInput = z
+export const replaceChangesSchema = z.object({
+  orderType,
+  timeInForce: tif,
+  price: z.number().nonnegative().optional(),
+  priceEffect: priceEffect.optional(),
+  stopTrigger: z.number().positive().optional(),
+  gtcDate: z.string().optional()
+})
+
+const previewInput = z
   .object({
+    accountNumber,
     order: orderSchema.optional().describe('A single or multi-leg order'),
-    bracket: bracketSchema.optional().describe('An entry plus take-profit/stop-loss exits (OTOCO)')
+    bracket: bracketSchema.optional().describe('A single-leg opening entry plus take-profit/stop-loss exits (OTOCO)')
   })
   .refine((v) => !!v.order !== !!v.bracket, { message: 'Pass exactly one of order or bracket' })
+
+const submitInput = z.object({
+  intentId: z.string().min(1).max(64).describe('From preview_order / preview_replace'),
+  accountNumber
+})
 
 // ------------------------------------------------------------------ helpers
 
 const OPTION_TYPES = new Set(['Equity Option', 'Future Option'])
 const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 
-const money = (x: number) =>
-  `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
 function quoteView(q: Quote | undefined, option: boolean) {
   if (!q) return { available: false }
@@ -149,93 +191,107 @@ function quoteView(q: Quote | undefined, option: boolean) {
   return out
 }
 
+/** Display mark only (positions, chains); never used to value an order. */
 function mark(q: Quote | undefined): number | undefined {
   if (!q) return undefined
   if (q.bid !== undefined && q.ask !== undefined && q.bid > 0 && q.ask > 0) return (q.bid + q.ask) / 2
   return q.last
 }
 
-async function pricing(ctx: ToolContext, o: OrderRequest): Promise<LegPricing[]> {
-  const s = ctx.session()
-  const insts = await Promise.all(
-    o.legs.map((l) =>
-      s.resolve(l.symbol).catch(() => {
-        throw new ToolError(`Unknown symbol ${l.symbol}`)
-      })
-    )
-  )
-  const needQuotes = o.orderType === 'Market'
-  const quotes = needQuotes ? await ctx.quotes(insts.map((i) => i.streamerSymbol), 2000) : new Map<string, Quote>()
-  return insts.map((i) => {
-    const q = quotes.get(i.streamerSymbol)
-    return { multiplier: i.multiplier ?? 1, bid: q?.bid, ask: q?.ask, last: q?.last }
-  })
+/** The account must be on the login AND enabled for agents in Tasty Desk → Agents. */
+function agentAccount(ctx: ToolContext, acct: string): Account {
+  const a = ctx.session().accounts().find((x) => x.accountNumber === acct)
+  if (!a || !ctx.settings().accounts.includes(acct))
+    throw new ToolError(`Account ${acct} is not enabled for agents. The owner can enable it in Tasty Desk → Agents.`, 'denied')
+  return a
 }
 
-/** Instrument-type and notional checks for an order an agent wants to send. */
-async function checkLimits(ctx: ToolContext, o: OrderRequest): Promise<number> {
-  const settings = ctx.settings()
-  const typeErr = checkInstrumentTypes(o, settings.allowedInstrumentTypes)
-  if (typeErr) throw new ToolError(typeErr, 'denied')
-  const n = orderNotional(o, await pricing(ctx, o))
-  if ('error' in n) throw new ToolError(n.error, 'denied')
-  const err = checkNotional(n.notional, settings.maxNotional)
-  if (err) throw new ToolError(err, 'denied')
-  return n.notional
-}
-
-function describeOrder(o: OrderRequest): string[] {
-  const lines = o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol} (${l.instrumentType})`)
-  let px = o.orderType
-  if (o.orderType === 'Limit') px += ` ${money(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}`
-  if (o.orderType === 'Stop') px += `, trigger ${money(o.stopTrigger ?? 0)}`
-  if (o.orderType === 'Stop Limit') px += ` ${money(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}, trigger ${money(o.stopTrigger ?? 0)}`
-  lines.push(`${px}, ${o.timeInForce}${o.gtcDate ? ` until ${o.gtcDate}` : ''}`)
-  return lines
-}
-
-function rateLimit(ctx: ToolContext) {
-  if (!ctx.limiter.take())
-    throw new ToolError(`Rate limit: at most ${ctx.settings().maxActionsPerMinute} order actions per minute. Try again later.`, 'denied')
-}
-
-function canTrade(s: TradingSession) {
-  try {
-    s.assertCanTrade()
-  } catch (e) {
-    throw new ToolError((e as Error).message, 'denied')
-  }
-}
-
-async function confirm(ctx: ToolContext, ask: ApprovalAsk, signal?: AbortSignal) {
-  if (!ctx.settings().requireApproval) return
-  const ok = await ctx.approve(ask, signal)
-  if (!ok) throw new ToolError('The owner rejected this action in Tasty Desk (or nobody answered in time).', 'rejected')
-}
-
-function findOrder(s: TradingSession, id: string): Order {
-  const o = s.snapshot().orders.find((x) => x.id === String(id))
-  if (!o) throw new ToolError(`No order ${id} in the selected account`)
-  return o
-}
-
-function orderView(o: Order) {
+function intentView(i: OrderIntent) {
   return {
-    id: o.id,
-    status: o.status,
-    orderType: o.orderType,
-    timeInForce: o.timeInForce,
-    price: o.price,
-    priceEffect: o.priceEffect,
-    stopTrigger: o.stopTrigger,
-    underlying: o.underlying,
-    legs: o.legs.map((l) => ({ symbol: l.symbol, instrumentType: l.instrumentType, action: l.action, quantity: l.quantity, remainingQuantity: l.remainingQuantity, fills: l.fills })),
-    cancellable: o.cancellable,
-    editable: o.editable,
-    complexOrderId: o.complexOrderId,
-    receivedAt: o.receivedAt,
-    rejectReason: o.rejectReason
+    intentId: i.id,
+    accountNumber: i.accountNumber,
+    env: i.env,
+    operation: i.operation,
+    outcome: i.outcome,
+    review: i.review,
+    dispatch: i.dispatch,
+    expiresAt: new Date(i.expiresAt).toISOString(),
+    summary: i.summary,
+    request: i.request,
+    effectivePrice: i.effectivePrice,
+    dryRun: i.dryRun,
+    warnings: i.warnings,
+    broker: i.broker,
+    error: i.error,
+    lastCheckAt: i.lastCheckAt ? new Date(i.lastCheckAt).toISOString() : undefined,
+    alarm: i.alarm
   }
+}
+
+/** Instrument-type and premium checks for an intent an agent wants to send. */
+function checkLimits(ctx: ToolContext, intentId: string): number {
+  const e = ctx.engine()
+  const row = e.row(intentId)
+  if (!row) throw new ToolError('No such intent')
+  const settings = ctx.settings()
+  const types = (row.context.legs ?? []).map((l) => l.instrumentType as InstrumentType)
+  const typeErr = checkInstrumentTypes(types, settings.allowedInstrumentTypes)
+  if (typeErr) throw new ToolError(typeErr, 'denied')
+  const v = e.premium(intentId)
+  if ('error' in v) throw new ToolError(v.error, 'denied')
+  const err = checkPremium(v.premium, settings.maxNotional)
+  if (err) throw new ToolError(err, 'denied')
+  return v.premium
+}
+
+const FAILED = new Set(['refused', 'rejected', 'expired', 'denied'])
+
+function finish(i: OrderIntent) {
+  if (FAILED.has(i.outcome)) throw new ToolError(`${i.outcome}: ${i.error ?? 'not sent'} (intent ${i.id})`, i.outcome === 'denied' ? 'rejected' : i.outcome === 'refused' ? 'denied' : 'error')
+  return {
+    ...intentView(i),
+    note:
+      i.outcome === 'unknown'
+        ? 'The outcome is UNKNOWN (the connection to tastytrade failed mid-request). It was NOT resent and will not be. Call get_intent to follow it; do not place it again.'
+        : i.outcome === 'pending'
+          ? 'Being sent. Call get_intent for the result. Calling again with the same intentId never sends twice.'
+          : undefined
+  }
+}
+
+async function sendIntent(ctx: ToolContext, a: { intentId: string; accountNumber: string }, permission: 'trade' | 'modify', title: string, signal?: AbortSignal) {
+  const e = ctx.engine()
+  agentAccount(ctx, a.accountNumber)
+  let intent: OrderIntent
+  try {
+    intent = e.get(a.intentId)
+  } catch {
+    throw new ToolError(`No intent ${a.intentId} from this agent`)
+  }
+  if (intent.accountNumber !== a.accountNumber) throw new ToolError(`Intent ${intent.id} is for account ${intent.accountNumber}, not ${a.accountNumber}. Nothing was sent.`, 'denied')
+  // Already decided: the stored outcome, no approval, no rate limit, never resent.
+  if (intent.dispatch !== undefined || intent.review === 'expired' || intent.review === 'denied') return finish(intent)
+  const value = intent.operation === 'cancel' ? 0 : checkLimits(ctx, intent.id)
+  if (ctx.settings().requireApproval && intent.review !== 'approved') {
+    const row = e.row(intent.id)!
+    const lines = [...intent.summary]
+    if (intent.operation !== 'cancel') lines.push(`Net premium about ${money(value)}`)
+    if (intent.dryRun?.buyingPowerChange !== undefined) lines.push(`Buying power effect ${money(intent.dryRun.buyingPowerChange)}`)
+    const ok = await e.approveOnce(row, () =>
+      ctx.approve({ title, lines, permission, intentId: intent.id, accountNumber: intent.accountNumber, operation: intent.operation }, signal)
+    )
+    if (!ok) throw new ToolError('The owner rejected this action in Tasty Desk (or nobody answered in time).', 'rejected')
+  }
+  const res = await e.submit(
+    { intentId: intent.id, accountNumber: a.accountNumber },
+    {
+      // Market orders: the quote must still be fresh after the (possibly long) approval.
+      beforeDispatch: async (row) => {
+        if (row.operation !== 'cancel') checkLimits(ctx, row.id)
+      }
+    }
+  )
+  return finish(res)
 }
 
 // ------------------------------------------------------------------ tools
@@ -342,35 +398,44 @@ export const TOOLS: ToolDef[] = [
     name: 'get_accounts',
     permission: 'account:read',
     title: 'Get accounts',
-    description: 'Accounts on this login and which one is selected in the app. Orders always use the selected account.',
+    description: 'Accounts agents may use (enabled by the owner in Tasty Desk → Agents). Every account tool and order needs an accountNumber.',
     input: z.object({}),
     readOnly: true,
     async run(ctx) {
-      const snap = ctx.session().snapshot()
-      return { env: ctx.session().env, selected: snap.selected, accounts: snap.accounts }
+      const enabled = new Set(ctx.settings().accounts)
+      return {
+        env: ctx.session().env,
+        accounts: ctx
+          .session()
+          .accounts()
+          .filter((a) => enabled.has(a.accountNumber))
+          .map((a) => ({ accountNumber: a.accountNumber, nickname: a.nickname, accountType: a.accountType, canTrade: a.canTrade }))
+      }
     }
   }),
   tool({
     name: 'get_balances',
     permission: 'account:read',
     title: 'Get balances',
-    description: 'Net liquidating value, cash and buying power for the selected account.',
-    input: z.object({}),
+    description: 'Net liquidating value, cash and buying power for an account.',
+    input: z.object({ accountNumber }),
     readOnly: true,
-    async run(ctx) {
-      const snap = ctx.session().snapshot()
-      return { account: snap.selected, balances: snap.balances ?? null }
+    async run(ctx, a) {
+      agentAccount(ctx, a.accountNumber)
+      const snap = ctx.session().snapshot(a.accountNumber)
+      return { accountNumber: a.accountNumber, balances: snap.balances ?? null }
     }
   }),
   tool({
     name: 'get_positions',
     permission: 'account:read',
     title: 'Get positions',
-    description: 'Open positions in the selected account, with the current mark and unrealized P&L when a quote is available.',
-    input: z.object({}),
+    description: 'Open positions in an account, with the current mark and unrealized P&L when a quote is available.',
+    input: z.object({ accountNumber }),
     readOnly: true,
-    async run(ctx) {
-      const snap = ctx.session().snapshot()
+    async run(ctx, a) {
+      agentAccount(ctx, a.accountNumber)
+      const snap = ctx.session().snapshot(a.accountNumber)
       const syms = [...new Set(snap.positions.map((p) => p.streamerSymbol).filter((x): x is string => !!x))].slice(0, 100)
       const quotes = syms.length ? await ctx.quotes(syms, 1500) : new Map<string, Quote>()
       return snap.positions.map((p) => {
@@ -395,15 +460,28 @@ export const TOOLS: ToolDef[] = [
     permission: 'orders:read',
     title: 'Get orders',
     description: '"working": orders that can still fill. "today": every order from today, including filled and cancelled.',
-    input: z.object({ status: z.enum(['working', 'today']).optional() }),
+    input: z.object({ accountNumber, status: z.enum(['working', 'today']).optional() }),
     readOnly: true,
     async run(ctx, a) {
+      agentAccount(ctx, a.accountNumber)
       const s = ctx.session()
-      if (a.status === 'today') return (await s.todayOrders()).map(orderView)
-      return s
-        .snapshot()
-        .orders.filter((o) => !TERMINAL.has(o.status))
-        .map(orderView)
+      const orders = a.status === 'today' ? await s.todayOrders(a.accountNumber) : s.snapshot(a.accountNumber).orders.filter((o) => !TERMINAL.has(o.status))
+      return orders.map((o) => ({
+        id: o.id,
+        status: o.status,
+        orderType: o.orderType,
+        timeInForce: o.timeInForce,
+        price: o.price,
+        priceEffect: o.priceEffect,
+        stopTrigger: o.stopTrigger,
+        underlying: o.underlying,
+        legs: o.legs.map((l) => ({ symbol: l.symbol, instrumentType: l.instrumentType, action: l.action, quantity: l.quantity, remainingQuantity: l.remainingQuantity, fills: l.fills })),
+        cancellable: o.cancellable,
+        editable: o.editable,
+        complexOrderId: o.complexOrderId,
+        receivedAt: o.receivedAt,
+        rejectReason: o.rejectReason
+      }))
     }
   }),
   tool({
@@ -411,21 +489,20 @@ export const TOOLS: ToolDef[] = [
     permission: 'orders:preview',
     title: 'Preview order',
     description:
-      'Dry-run an order or bracket: buying-power effect, fees, errors and warnings, plus whether it passes the agent limits. Nothing is sent.',
-    input: orderInput,
+      'Dry-run an order or bracket in an account and store it as a reviewed intent: the exact request that would be sent, buying-power effect, fees, errors, warnings, and whether it passes the agent limits. Returns intentId (valid ~2 minutes); place_order sends exactly that. Nothing is sent here.',
+    input: previewInput,
     readOnly: true,
     async run(ctx, a) {
-      const s = ctx.session()
-      const entry = a.order ?? a.bracket!.entry
-      const res = a.order ? await s.dryRun(a.order) : await s.dryRunBracket(a.bracket as BracketRequest)
-      let agentLimits: { ok: boolean; value?: number; reason?: string }
+      agentAccount(ctx, a.accountNumber)
+      const e = ctx.engine()
+      const intent = await e.preview(a.order ? { accountNumber: a.accountNumber, operation: 'place', order: a.order } : { accountNumber: a.accountNumber, operation: 'bracket', bracket: a.bracket as BracketRequest })
+      let agentLimits: { ok: boolean; netPremium?: number; cap?: number; reason?: string }
       try {
-        agentLimits = { ok: true, value: await checkLimits(ctx, entry) }
-      } catch (e) {
-        agentLimits = { ok: false, reason: (e as Error).message }
+        agentLimits = { ok: true, netPremium: checkLimits(ctx, intent.id), cap: ctx.settings().maxNotional }
+      } catch (err) {
+        agentLimits = { ok: false, reason: (err as Error).message, cap: ctx.settings().maxNotional }
       }
-      const { raw: _raw, ...rest } = res
-      return { ...rest, agentLimits }
+      return { ...intentView(intent), agentLimits }
     }
   }),
   tool({
@@ -433,102 +510,108 @@ export const TOOLS: ToolDef[] = [
     permission: 'orders:place',
     title: 'Place order',
     description:
-      'Send an order or bracket to the selected account. Checked against the agent limits, and the user may need to approve it in the app. Never retried.',
-    input: orderInput,
+      'Send a previewed order or bracket: { intentId, accountNumber } from preview_order. Sends exactly the reviewed request, at most once. Checked against the agent limits; the owner may need to approve it in the app. Calling again with the same intentId returns its outcome and never sends twice. An "unknown" outcome is never resent: follow it with get_intent.',
+    input: submitInput,
     readOnly: false,
     async run(ctx, a, signal) {
-      rateLimit(ctx)
-      const s = ctx.session()
-      canTrade(s)
-      const entry = a.order ?? a.bracket!.entry
-      const errs = a.order ? validateOrder(a.order) : validateBracket(a.bracket as BracketRequest)
-      if (errs.length) throw new ToolError(errs.join('; '))
-      const value = await checkLimits(ctx, entry)
-      const dry = a.order ? await s.dryRun(a.order) : await s.dryRunBracket(a.bracket as BracketRequest)
-      if (!dry.ok) throw new ToolError(`Preview failed: ${dry.errors.map((e) => e.message).join('; ')}`)
-      const lines = describeOrder(entry)
-      if (a.bracket)
-        lines.push(
-          `Exits (${a.bracket.exitTif}): ${[
-            a.bracket.takeProfit !== undefined ? `take profit ${money(a.bracket.takeProfit)}` : '',
-            a.bracket.stopLoss !== undefined ? `stop loss ${money(a.bracket.stopLoss)}` : ''
-          ]
-            .filter(Boolean)
-            .join(', ')}`
-        )
-      lines.push(`Order value about ${money(value)}`)
-      if (dry.buyingPowerChange !== undefined) lines.push(`Buying power effect ${money(dry.buyingPowerChange)}`)
-      lines.push(`Account ${s.snapshot().selected ?? '?'}`)
-      await confirm(ctx, { title: a.bracket ? 'An agent wants to place a bracket order' : 'An agent wants to place an order', lines, permission: 'trade' }, signal)
-      canTrade(s)
-      const res = a.order ? await s.submit(a.order) : await s.submitBracket(a.bracket as BracketRequest)
-      if (!res.ok) throw new ToolError(res.error ?? 'Order was not accepted')
-      return res
+      const row = ctx.engine().row(a.intentId)
+      if (row && row.operation !== 'place' && row.operation !== 'bracket') throw new ToolError(`Intent ${a.intentId} is a ${row.operation}; use ${row.operation === 'replace' ? 'replace_order' : 'cancel_order'}`)
+      return sendIntent(ctx, a, 'trade', row?.operation === 'bracket' ? 'An agent wants to place a bracket order' : 'An agent wants to place an order', signal)
     }
   }),
   tool({
-    name: 'cancel_order',
+    name: 'preview_replace',
     permission: 'orders:modify',
-    title: 'Cancel order',
-    description: 'Cancel a working order by id. The user may need to approve it in the app.',
-    input: z.object({ orderId: z.string().min(1) }),
-    readOnly: false,
-    async run(ctx, a, signal) {
-      rateLimit(ctx)
-      const s = ctx.session()
-      canTrade(s)
-      const o = findOrder(s, a.orderId)
-      if (!o.cancellable) throw new ToolError(`Order ${o.id} is ${o.status} and cannot be cancelled`)
-      const req: OrderRequest = { orderType: o.orderType as OrderRequest['orderType'], timeInForce: o.timeInForce as OrderRequest['timeInForce'], price: o.price, priceEffect: o.priceEffect, stopTrigger: o.stopTrigger, legs: o.legs }
-      await confirm(ctx, { title: 'An agent wants to cancel an order', lines: [`Order ${o.id} (${o.status})`, ...describeOrder(req)], permission: 'modify' }, signal)
-      canTrade(s)
-      const res = await s.cancel(o.id)
-      if (!res.ok) throw new ToolError(res.error ?? 'Cancel failed')
-      return { ok: true, orderId: o.id }
-    }
-  }),
-  tool({
-    name: 'replace_order',
-    permission: 'orders:modify',
-    title: 'Change order',
-    description: 'Change the price, order type or time in force of a working order. Legs and quantities stay the same.',
+    title: 'Preview order change',
+    description:
+      'Dry-run a change to the price, order type, time in force (and GTD date / stop trigger) of a working, unfilled order. Legs and quantities stay the same. Returns intentId for replace_order. Partially filled orders cannot be changed: cancel and re-enter.',
     input: z.object({
+      accountNumber,
       orderId: z.string().min(1),
       orderType,
       timeInForce: tif,
       price: z.number().nonnegative().optional(),
       priceEffect: priceEffect.optional(),
       stopTrigger: z.number().positive().optional(),
-      gtcDate: z.string().optional()
+      gtcDate: z.string().optional().describe('YYYY-MM-DD, required for GTD')
     }),
+    readOnly: true,
+    async run(ctx, a) {
+      agentAccount(ctx, a.accountNumber)
+      const { accountNumber: acct, orderId, ...changes } = a
+      const intent = await ctx.engine().preview({ accountNumber: acct, operation: 'replace', orderId, changes })
+      let agentLimits: { ok: boolean; netPremium?: number; reason?: string }
+      try {
+        agentLimits = { ok: true, netPremium: checkLimits(ctx, intent.id) }
+      } catch (err) {
+        agentLimits = { ok: false, reason: (err as Error).message }
+      }
+      return { ...intentView(intent), agentLimits }
+    }
+  }),
+  tool({
+    name: 'replace_order',
+    permission: 'orders:modify',
+    title: 'Change order',
+    description: 'Send a previewed change: { intentId, accountNumber } from preview_replace. At most once; the owner may need to approve it.',
+    input: submitInput,
     readOnly: false,
     async run(ctx, a, signal) {
-      rateLimit(ctx)
-      const s = ctx.session()
-      canTrade(s)
-      const o = findOrder(s, a.orderId)
-      if (!o.editable) throw new ToolError(`Order ${o.id} is ${o.status} and cannot be changed`)
-      const req: OrderRequest = {
-        orderType: a.orderType,
-        timeInForce: a.timeInForce,
-        gtcDate: a.gtcDate,
-        price: a.price,
-        priceEffect: a.priceEffect ?? o.priceEffect,
-        stopTrigger: a.stopTrigger,
-        legs: o.legs.map((l) => ({ instrumentType: l.instrumentType, symbol: l.symbol, quantity: l.remainingQuantity || l.quantity, action: l.action }))
+      const row = ctx.engine().row(a.intentId)
+      if (row && row.operation !== 'replace') throw new ToolError(`Intent ${a.intentId} is not a change; use place_order`)
+      return sendIntent(ctx, a, 'modify', 'An agent wants to change an order', signal)
+    }
+  }),
+  tool({
+    name: 'cancel_order',
+    permission: 'orders:modify',
+    title: 'Cancel order',
+    description:
+      'Cancel a working order (orderId) or a whole bracket/complex order (complexOrderId) in an account. requestId is your idempotency key: repeating it never cancels twice. The owner may need to approve it. Cancels are asynchronous: the result is usually "Cancel Requested"; get_intent shows the final state.',
+    input: z
+      .object({
+        accountNumber,
+        orderId: z.string().min(1).optional(),
+        complexOrderId: z.string().min(1).optional(),
+        requestId: z.string().min(8).max(128).describe('A unique id you choose for this cancel (e.g. a UUID)')
+      })
+      .refine((v) => !!v.orderId !== !!v.complexOrderId, { message: 'Pass exactly one of orderId or complexOrderId' }),
+    readOnly: false,
+    async run(ctx, a, signal) {
+      agentAccount(ctx, a.accountNumber)
+      const intent = await ctx.engine().prepareCancel({ accountNumber: a.accountNumber, orderId: a.orderId, complexOrderId: a.complexOrderId, clientRequestId: a.requestId })
+      return sendIntent(ctx, { intentId: intent.id, accountNumber: a.accountNumber }, 'modify', 'An agent wants to cancel an order', signal)
+    }
+  }),
+  tool({
+    name: 'get_intent',
+    permission: 'orders:read',
+    title: 'Get order intent',
+    description: 'State of one of your order intents: reviewed, pending, accepted (with the order status and fills), rejected, refused, expired, or unknown (still being reconciled; never resent).',
+    input: z.object({ intentId: z.string().min(1).max(64) }),
+    readOnly: true,
+    async run(ctx, a) {
+      try {
+        return intentView(ctx.engine().get(a.intentId))
+      } catch {
+        throw new ToolError(`No intent ${a.intentId} from this agent`)
       }
-      const errs = validateOrder(req)
-      if (errs.length) throw new ToolError(errs.join('; '))
-      const value = await checkLimits(ctx, req)
-      await confirm(
-        ctx,
-        { title: 'An agent wants to change an order', lines: [`Order ${o.id} (${o.status}) becomes:`, ...describeOrder(req), `Order value about ${money(value)}`], permission: 'modify' },
-        signal
-      )
-      canTrade(s)
-      const res = await s.replace(o.id, req)
-      if (!res.ok) throw new ToolError(res.error ?? 'Change was not accepted')
-      return res
+    }
+  }),
+  tool({
+    name: 'list_intents',
+    permission: 'orders:read',
+    title: 'List order intents',
+    description: 'Your recent order intents, newest first, optionally for one account.',
+    input: z.object({ accountNumber: accountNumber.optional() }),
+    readOnly: true,
+    async run(ctx, a) {
+      if (a.accountNumber) agentAccount(ctx, a.accountNumber)
+      return ctx
+        .engine()
+        .list(a.accountNumber)
+        .slice(0, 50)
+        .map((i) => ({ intentId: i.id, accountNumber: i.accountNumber, operation: i.operation, outcome: i.outcome, summary: i.summary, broker: i.broker, createdAt: new Date(i.createdAt).toISOString() }))
     }
   })
 ]
@@ -547,7 +630,7 @@ export function listTools(perms: Record<AgentPermission, boolean>) {
     title: t.title,
     description: t.description,
     inputSchema: jsonSchema(t.input),
-    annotations: { readOnlyHint: t.readOnly, destructiveHint: !t.readOnly, idempotentHint: t.readOnly, openWorldHint: !t.readOnly }
+    annotations: { readOnlyHint: t.readOnly, destructiveHint: !t.readOnly, idempotentHint: true, openWorldHint: !t.readOnly }
   }))
 }
 
@@ -574,7 +657,11 @@ export async function callTool(ctx: ToolContext, name: string, args: unknown, si
   const t = BY_NAME.get(name)
   const entry: AgentAuditEntry = { time: new Date().toISOString(), tool: name, permission: t?.permission, args: summarize(args), outcome: 'ok' }
   const finish = (r: ToolResult, outcome: AgentAuditEntry['outcome'], detail?: string) => {
-    ctx.audit({ ...entry, outcome, detail: detail?.slice(0, 300) })
+    try {
+      ctx.audit({ ...entry, outcome, detail: detail?.slice(0, 300) })
+    } catch {
+      /* an audit failure never changes the answer (the intent row is the record) */
+    }
     return r
   }
   if (!t) return finish(errorResult(`Unknown tool ${name}`), 'error', 'unknown tool')
@@ -589,10 +676,12 @@ export async function callTool(ctx: ToolContext, name: string, args: unknown, si
   }
   try {
     const out = await t.run(ctx, parsed.data, signal)
-    return finish({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] }, 'ok')
+    const o = out as { outcome?: string; intentId?: string } | undefined
+    return finish({ content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] }, o?.outcome === 'unknown' ? 'unknown' : 'ok', o?.intentId ? `intent ${o.intentId} ${o.outcome ?? ''}` : undefined)
   } catch (e) {
     const msg = (e as Error).message || String(e)
     return finish(errorResult(msg), e instanceof ToolError ? e.outcome : 'error', msg)
   }
 }
 
+export type { OrderRequest }

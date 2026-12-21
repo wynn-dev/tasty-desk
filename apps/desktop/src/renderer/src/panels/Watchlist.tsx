@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Instrument, Quote, WatchItem, Watchlist as WL } from '@shared/types'
 import { tasty } from '../api'
-import { getGridTheme, GRID_FLASH_MS, snapH } from '../components/canvasGrid'
+import {
+  COLOR_DOWN,
+  COLOR_MUTED,
+  COLOR_TEXT,
+  COLOR_UP,
+  drawNumericRight,
+  getGridTheme,
+  getNumericAtlas,
+  GRID_FLASH_MS,
+  snapH,
+  type NumericAtlas
+} from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { setLinked, useLinked, useSettings } from '../store/app'
@@ -154,6 +165,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     let width = 0
     let height = 0
     let dpr = window.devicePixelRatio || 1
+    let atlas: NumericAtlas = getNumericAtlas(dpr, theme)
     let cols: ColSpec[] = []
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
@@ -273,6 +285,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const chg = last !== undefined && ref ? last - ref : q?.change
       const pct = chg !== undefined && ref ? chg / ref : undefined
       const dirColor = chg === undefined || !Number.isFinite(chg) || chg === 0 ? theme.text : chg > 0 ? theme.up : theme.down
+      const dirColorRow = chg === undefined || !Number.isFinite(chg) || chg === 0 ? COLOR_TEXT : chg > 0 ? COLOR_UP : COLOR_DOWN
       const base = r * 3
       const cellBase = r * COL_SLOTS
       const midY = y + ROW_H / 2
@@ -300,6 +313,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
         let txt = '—'
         let color = theme.text
+        let colorRow = COLOR_TEXT
         let bold = false
         let fDir = 0
         let slot = 0
@@ -313,17 +327,20 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
             slot = 1
             txt = fmtPrice(last)
             color = dirColor
+            colorRow = dirColorRow
             fDir = flashDir[base]
             break
           case 'chg':
             slot = 2
             txt = fmtSigned(chg)
             color = dirColor
+            colorRow = dirColorRow
             break
           case 'pct':
             slot = 3
             txt = fmtPct(pct)
             color = dirColor
+            colorRow = dirColorRow
             break
           case 'bid':
             slot = 4
@@ -339,16 +356,19 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
             slot = 6
             txt = fmtInt(q?.volume)
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
           case 'high':
             slot = 7
             txt = q?.high !== undefined ? q.high.toFixed(2) : '—'
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
           case 'low':
             slot = 8
             txt = q?.low !== undefined ? q.low.toFixed(2) : '—'
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
         }
 
@@ -371,11 +391,12 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           ctx.fillRect(c.x, y, c.w, ROW_H - 1)
         }
 
+        const tx = c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
+        if (!bold && c.align === 'right' && drawNumericRight(ctx, atlas, txt, colorRow, tx, midY)) continue
         const f = bold ? theme.fontBold : theme.font
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
         if (c.align !== curAlign) ctx.textAlign = curAlign = c.align
-        const tx = c.align === 'left' ? c.x + PAD_X : c.x + c.w - PAD_X
         ctx.fillText(txt, tx, midY)
       }
 
@@ -426,6 +447,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
     const resize = () => {
       dpr = window.devicePixelRatio || 1
+      atlas = getNumericAtlas(dpr, theme)
       width = Math.max(1, scrollEl.clientWidth)
       height = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(width * dpr)

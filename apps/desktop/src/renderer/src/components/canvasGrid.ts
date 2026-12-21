@@ -65,3 +65,138 @@ export const GRID_FLASH_MS = 260
 export function snapH(y: number, dpr: number): number {
   return (Math.round(y * dpr) - 0.5) / dpr
 }
+
+// Color row indices in the numeric glyph atlas
+export const COLOR_TEXT = 0
+export const COLOR_STRONG = 1
+export const COLOR_UP = 2
+export const COLOR_DOWN = 3
+export const COLOR_MUTED = 4
+
+const ATLAS_CHARS = '0123456789.,+-%KMB—'
+const ASCII_LUT = new Int8Array(128).fill(-1)
+for (let i = 0; i < ATLAS_CHARS.length; i++) {
+  const code = ATLAS_CHARS.charCodeAt(i)
+  if (code < 128) ASCII_LUT[code] = i
+}
+const EMDASH_IDX = ATLAS_CHARS.indexOf('—')
+
+export interface NumericAtlas {
+  readonly canvas: HTMLCanvasElement
+  readonly dpr: number
+  readonly cellCssW: number
+  readonly cellCssH: number
+  readonly cellPxW: number
+  readonly cellPxH: number
+  readonly padX: number
+  readonly adv: Float64Array
+  readonly halfH: number
+}
+
+const atlasCache = new Map<number, NumericAtlas>()
+
+/**
+ * Pre-rendered Retina glyph atlas for numeric/tabular market cells.
+ * Blitting glyphs via drawImage avoids CoreText/HarfBuzz shaping and Skia
+ * glyph rasterization on every 50 ms quote tick.
+ */
+export function getNumericAtlas(dpr: number, theme: GridTheme): NumericAtlas {
+  const hit = atlasCache.get(dpr)
+  if (hit) return hit
+
+  const colors = [theme.text, theme.textStrong, theme.up, theme.down, theme.muted]
+  const padX = 2
+  const cellCssW = 16
+  const cellCssH = 18
+  const cellPxW = Math.round(cellCssW * dpr)
+  const cellPxH = Math.round(cellCssH * dpr)
+
+  const canvas = document.createElement('canvas')
+  canvas.width = ATLAS_CHARS.length * cellPxW
+  canvas.height = colors.length * cellPxH
+  // Apply tabular numerals on the offscreen canvas before measuring/drawing
+  canvas.style.fontVariantNumeric = 'tabular-nums'
+  canvas.style.fontFeatureSettings = "'tnum' 1, 'cv11' 1"
+
+  const ctx = canvas.getContext('2d', { alpha: true })!
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  ctx.font = theme.font
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+
+  const adv = new Float64Array(ATLAS_CHARS.length)
+  // Force tabular-num uniform advance for digits 0-9 (matches CSS font-feature-settings: 'tnum' 1)
+  let digitAdv = 0
+  for (let i = 0; i < 10; i++) {
+    const w = ctx.measureText(ATLAS_CHARS[i]).width
+    if (w > digitAdv) digitAdv = w
+  }
+  digitAdv = Math.ceil(digitAdv * dpr) / dpr
+  for (let i = 0; i < ATLAS_CHARS.length; i++) {
+    adv[i] = i < 10 ? digitAdv : Math.round(ctx.measureText(ATLAS_CHARS[i]).width * dpr) / dpr
+  }
+
+  for (let row = 0; row < colors.length; row++) {
+    ctx.fillStyle = colors[row]
+    const cy = row * cellCssH + cellCssH / 2
+    for (let i = 0; i < ATLAS_CHARS.length; i++) {
+      const ch = ATLAS_CHARS[i]
+      const cx = i * cellCssW + padX
+      // Center each digit within the uniform tabular advance width
+      const extra = i < 10 ? (digitAdv - ctx.measureText(ch).width) / 2 : 0
+      ctx.fillText(ch, cx + extra, cy)
+    }
+  }
+
+  const atlas: NumericAtlas = {
+    canvas,
+    dpr,
+    cellCssW,
+    cellCssH,
+    cellPxW,
+    cellPxH,
+    padX,
+    adv,
+    halfH: cellCssH / 2
+  }
+  atlasCache.set(dpr, atlas)
+  return atlas
+}
+
+/**
+ * Draw a right-aligned numeric string from the pre-rendered Retina glyph atlas.
+ * Returns false if the string contains any non-atlas character (caller falls back to fillText).
+ */
+export function drawNumericRight(
+  ctx: CanvasRenderingContext2D,
+  atlas: NumericAtlas,
+  text: string,
+  colorRow: number,
+  rightX: number,
+  midY: number
+): boolean {
+  const len = text.length
+  const dpr = atlas.dpr
+  // Validate all characters first (fast path)
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i)
+    if (code < 128 ? ASCII_LUT[code] < 0 : code !== 8212) return false
+  }
+  const sy = colorRow * atlas.cellPxH
+  const sw = atlas.cellPxW
+  const sh = atlas.cellPxH
+  const dw = atlas.cellCssW
+  const dh = atlas.cellCssH
+  const padX = atlas.padX
+  const adv = atlas.adv
+  const dy = Math.round((midY - atlas.halfH) * dpr) / dpr
+  let x = Math.round(rightX * dpr) / dpr
+  const src = atlas.canvas
+  for (let i = len - 1; i >= 0; i--) {
+    const code = text.charCodeAt(i)
+    const gi = code < 128 ? ASCII_LUT[code] : EMDASH_IDX
+    x -= adv[gi]
+    ctx.drawImage(src, gi * sw, sy, sw, sh, x - padX, dy, dw, dh)
+  }
+  return true
+}

@@ -2,7 +2,17 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { quoteMid } from '@shared/orders'
 import type { ChainExpiration, Instrument, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
-import { getGridTheme, GRID_FLASH_MS, snapH } from '../components/canvasGrid'
+import {
+  COLOR_MUTED,
+  COLOR_STRONG,
+  COLOR_TEXT,
+  drawNumericRight,
+  getGridTheme,
+  getNumericAtlas,
+  GRID_FLASH_MS,
+  snapH,
+  type NumericAtlas
+} from '../components/canvasGrid'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPrice } from '../format'
 import { setLinked, useLinked } from '../store/app'
@@ -300,6 +310,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     let w = 0
     let h = 0
     let dpr = window.devicePixelRatio || 1
+    let atlas: NumericAtlas = getNumericAtlas(dpr, theme)
     let layout = layoutChainCols(400)
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
@@ -454,6 +465,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
         let fDir = 0
         let txt = '—'
         let color = theme.text
+        let colorRow = COLOR_TEXT
         let bold = false
         let slot = 0
         switch (col.id) {
@@ -461,6 +473,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
             slot = 0
             txt = fmtInt(c?.openInterest)
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
           case 'cDlt':
             slot = 1
@@ -470,41 +483,48 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
             slot = 2
             txt = pct(c?.iv)
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
           case 'cBid':
             slot = 3
             txt = fmtPrice(c?.bid)
             color = theme.textStrong
+            colorRow = COLOR_STRONG
             fDir = flashDir[base]
             break
           case 'cAsk':
             slot = 4
             txt = fmtPrice(c?.ask)
             color = theme.textStrong
+            colorRow = COLOR_STRONG
             fDir = flashDir[base + 1]
             break
           case 'strike':
             slot = 5
             txt = fmtPrice(s.strike, s.strike % 1 ? 2 : 0)
             color = theme.textStrong
+            colorRow = COLOR_STRONG
             bold = true
             break
           case 'pBid':
             slot = 6
             txt = fmtPrice(p?.bid)
             color = theme.textStrong
+            colorRow = COLOR_STRONG
             fDir = flashDir[base + 2]
             break
           case 'pAsk':
             slot = 7
             txt = fmtPrice(p?.ask)
             color = theme.textStrong
+            colorRow = COLOR_STRONG
             fDir = flashDir[base + 3]
             break
           case 'pIv':
             slot = 8
             txt = pct(p?.iv)
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
           case 'pDlt':
             slot = 9
@@ -514,6 +534,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
             slot = 10
             txt = fmtInt(p?.openInterest)
             color = theme.muted
+            colorRow = COLOR_MUTED
             break
         }
 
@@ -544,11 +565,12 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
           ctx.strokeRect(col.x + 0.5, y + 0.5, col.w - 1, ROW_H - 2)
         }
 
+        const tx = col.align === 'center' ? col.x + col.w / 2 : col.x + col.w - PAD_X
+        if (!bold && col.align === 'right' && drawNumericRight(ctx, atlas, txt, colorRow, tx, midY)) continue
         const f = bold ? theme.fontBold : theme.font
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
         if (col.align !== curAlign) ctx.textAlign = curAlign = col.align
-        const tx = col.align === 'center' ? col.x + col.w / 2 : col.x + col.w - PAD_X
         ctx.fillText(txt, tx, midY)
       }
 
@@ -599,6 +621,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
 
     const resize = () => {
       dpr = window.devicePixelRatio || 1
+      atlas = getNumericAtlas(dpr, theme)
       w = Math.max(1, scrollEl.clientWidth)
       h = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(w * dpr)

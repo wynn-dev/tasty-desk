@@ -4,6 +4,8 @@ import type { Transport } from '../src/api/http'
 import { TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
 import { DxLinkClient } from '../src/stream/dxlink'
+import { MarketDataHub, type MarketSink } from '../src/stream/marketData'
+import type { CandleUpdate } from '../src/types'
 
 // Regression tests for the order-safety re-review (core): position
 // tombstones (H12) and pagination consistency (M3).
@@ -291,5 +293,49 @@ describe('M4: an overlapping DXLink restart never restores the old connection', 
     } finally {
       ;(globalThis as any).WebSocket = real
     }
+  })
+})
+
+describe('M5: longer candle history reaches every layer; partial snapshots are marked', () => {
+  const ccol = { eventSymbol: 0, eventFlags: 1, time: 2, open: 3, high: 4, low: 5, close: 6, volume: 7 }
+  function setup() {
+    const saved: string[] = []
+    const h = new MarketDataHub(async () => ({ token: 't', url: 'ws://127.0.0.1:1', level: 'api' }), () => {}, 5, { onCandleSnapshot: (k) => saved.push(k) }) as any
+    const adds: { symbol: string; fromTime?: number }[] = []
+    h.dx = { add: (subs: { symbol: string; fromTime?: number }[]) => adds.push(...subs), remove: () => {}, stop: () => {}, start: () => {} }
+    const got: CandleUpdate[] = []
+    const sink: MarketSink = { quotes() {}, candles: (u) => got.push(u), timesales() {} }
+    const bar = (sym: string, t: number, flags = 0) => h.onRow('Candle', [sym, flags, t, 1, 1, 1, 1, 1], 0, ccol)
+    return { hub: h as MarketDataHub, adds, got, sink, bar, saved, raw: h }
+  }
+
+  it('the same sink asking for an earlier start backfills instead of returning early', () => {
+    const { hub, adds, sink } = setup()
+    const now = Date.now()
+    hub.subscribeCandles(sink, 'SPY', '5m', now - 86400_000, false)
+    hub.subscribeCandles(sink, 'SPY', '5m', now - 5 * 86400_000, false)
+    expect(adds.map((a) => a.fromTime)).toContain(now - 5 * 86400_000)
+  })
+
+  it('extendCandles backfills a shared series without a second subscription', () => {
+    const { hub, adds, sink } = setup()
+    const now = Date.now()
+    hub.subscribeCandles(sink, 'SPY', '5m', now - 86400_000, false)
+    hub.extendCandles(sink, 'SPY', '5m', now - 9 * 86400_000, false)
+    expect(adds.at(-1)?.fromTime).toBe(now - 9 * 86400_000)
+  })
+
+  it('a snapshot ended by a quiet period (or a snip) is partial and not cached as complete history', async () => {
+    const { hub, got, sink, bar, saved } = setup()
+    hub.subscribeCandles(sink, 'QQQ', '5m', Date.now() - 86400_000, false)
+    bar('QQQ{=5m}', Date.now() - 60_000)
+    await new Promise((r) => setTimeout(r, 400))
+    expect(got.at(-1)).toMatchObject({ snapshot: true, partial: true })
+    expect(saved).toEqual([])
+    hub.subscribeCandles(sink, 'IWM', '5m', Date.now() - 86400_000, false)
+    bar('IWM{=5m}', Date.now() - 60_000, 0x08)
+    expect(got.at(-1)).toMatchObject({ key: 'IWM{=5m}', snapshot: true })
+    expect(got.at(-1)?.partial).toBeFalsy()
+    expect(saved).toEqual(['IWM{=5m}'])
   })
 })

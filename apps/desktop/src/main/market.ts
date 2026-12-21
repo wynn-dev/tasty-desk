@@ -190,8 +190,13 @@ export class DesktopMarket {
     const w = this.interest(wc)
     const c = w.candles.get(key) ?? 0
     w.candles.set(key, c + 1)
-    if (c > 0) return
     let sub = this.candles.get(key)
+    // Longer history than the shared subscription has: extend it (M5).
+    if (sub && fromTime < sub.fromTime - 60_000) {
+      sub.fromTime = fromTime
+      this.client?.extendCandles(symbol, period, fromTime, rth)
+    }
+    if (c > 0) return
     if (!sub) {
       sub = { symbol, period, rth, fromTime, windows: 0, bars: null }
       this.candles.set(key, sub)

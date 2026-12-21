@@ -764,7 +764,9 @@ export class DeskServer {
       const period = str(p.period, 'period', 8)
       if (!/^\d*[smhdw]$/.test(period)) throw new RpcError(ERR.badRequest, 'period must look like 5m, 1h or 1d')
       const from = Number(p.fromTime)
-      this.session.hub.subscribeCandles(c, str(p.symbol, 'symbol', 128), period, Number.isFinite(from) ? from : Date.now() - 86400_000, p.rth === true)
+      const fromTime = Number.isFinite(from) ? from : Date.now() - 86400_000
+      if (p.extend === true) this.session.hub.extendCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
+      else this.session.hub.subscribeCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
       return null
     },
     'candles.unsub': (c, p) => {

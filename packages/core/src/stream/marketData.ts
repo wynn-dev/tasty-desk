@@ -55,7 +55,7 @@ interface SinkInterest {
   candles: Map<string, number>
   ts: Map<string, number>
   /** held back while congested */
-  pendingCandles: Map<string, { snapshot: boolean; bars: Map<number, Candle> }>
+  pendingCandles: Map<string, { snapshot: boolean; bars: Map<number, Candle>; partial?: boolean }>
   pendingTs: Map<string, TimeSale[]>
 }
 
@@ -64,6 +64,8 @@ interface CandleSeries {
   /** earliest history requested from DXLink (ms); a longer request backfills */
   fromTime: number
   snapshotSent: boolean
+  /** the last snapshot was partial (snip or quiet period, not an explicit end) */
+  partial?: boolean
   dirty: Map<number, Candle>
   lastEventAt: number
   /** resolvers waiting for the history snapshot (jobs) */
@@ -327,7 +329,8 @@ export class MarketDataHub {
     const w = this.interest(sink)
     const c = w.candles.get(key) ?? 0
     w.candles.set(key, c + 1)
-    if (c > 0) return
+    // Already subscribed: a request for an earlier start still has to reach DXLink (M5).
+    if (c > 0) return void this.extendKey(w, key, fromTime)
     let series = this.candles.get(key)
     if (!series) {
       if (this.candles.size >= CANDLE_LIMIT) {
@@ -337,10 +340,29 @@ export class MarketDataHub {
       series = { bars: new Map(), fromTime, snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
     } else if (!this.backfill(key, series, fromTime) && series.snapshotSent) {
-      this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars) })
+      this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars), partial: series.partial || undefined })
     }
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     this.scheduleFlush()
+  }
+
+  /**
+   * A sink that already has this series wants history from `fromTime`:
+   * backfill when that is earlier (everyone then gets a new snapshot), else
+   * resend what we have to this sink. Does not change subscription counts.
+   */
+  extendCandles(sink: MarketSink, symbol: string, period: string, fromTime: number, rth: boolean) {
+    const w = this.sinks.get(sink)
+    const key = candleKey(symbol, period, rth)
+    if (!w || !w.candles.has(key)) return
+    this.extendKey(w, key, fromTime)
+  }
+
+  private extendKey(w: SinkInterest, key: string, fromTime: number) {
+    const series = this.candles.get(key)
+    if (!series) return
+    if (this.backfill(key, series, fromTime)) this.scheduleFlush()
+    else if (series.snapshotSent) this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars), partial: series.partial || undefined })
   }
 
   /**
@@ -607,7 +629,7 @@ export class MarketDataHub {
           if (series.snapshotSent) series.dirty.set(time, bar)
         }
         series.lastEventAt = Date.now()
-        if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(sym, series)
+        if (flags & (FLAG_SNAPSHOT_END | FLAG_SNAPSHOT_SNIP) && !series.snapshotSent) this.sendCandleSnapshot(sym, series, !(flags & FLAG_SNAPSHOT_END) || !!(flags & FLAG_SNAPSHOT_SNIP))
         this.scheduleFlush()
         return
       }
@@ -639,7 +661,7 @@ export class MarketDataHub {
     let p = w.pendingCandles.get(u.key)
     if (u.snapshot || !p) {
       // A snapshot replaces anything held; a lone update starts a held patch.
-      p = { snapshot: u.snapshot || (p?.snapshot ?? false), bars: u.snapshot ? new Map() : (p?.bars ?? new Map()) }
+      p = { snapshot: u.snapshot || (p?.snapshot ?? false), bars: u.snapshot ? new Map() : (p?.bars ?? new Map()), partial: u.snapshot ? u.partial : p?.partial }
       w.pendingCandles.set(u.key, p)
     }
     for (const c of u.candles) p.bars.set(c.time, c)
@@ -661,20 +683,23 @@ export class MarketDataHub {
     const ts = w.pendingTs
     w.pendingCandles = new Map()
     w.pendingTs = new Map()
-    for (const [key, p] of candles) w.sink.candles({ key, snapshot: p.snapshot, candles: sortedBars(p.bars) })
+    for (const [key, p] of candles) w.sink.candles({ key, snapshot: p.snapshot, candles: sortedBars(p.bars), partial: p.partial })
     for (const [symbol, items] of ts) w.sink.timesales({ symbol, items })
     return false
   }
 
-  private sendCandleSnapshot(key: string, series: CandleSeries) {
+  /** `partial`: the history was truncated or cut off by a quiet period, not ended explicitly (M5). */
+  private sendCandleSnapshot(key: string, series: CandleSeries, partial = false) {
     series.snapshotSent = true
+    series.partial = partial
     series.dirty.clear()
     const candles = sortedBars(series.bars)
-    for (const w of this.sinks.values()) if (w.candles.has(key)) this.sendCandles(w, { key, snapshot: true, candles })
+    for (const w of this.sinks.values()) if (w.candles.has(key)) this.sendCandles(w, { key, snapshot: true, candles, partial: partial || undefined })
     const waiters = series.waiters
     series.waiters = []
     for (const cb of waiters) cb(candles)
-    if (candles.length) this.hooks.onCandleSnapshot?.(key, candles)
+    // Only complete history may be cached as coverage.
+    if (candles.length && !partial) this.hooks.onCandleSnapshot?.(key, candles)
   }
 
   private scheduleFlush(ms = this.flushIntervalMs) {
@@ -691,7 +716,7 @@ export class MarketDataHub {
     for (const [key, series] of this.candles) {
       if (!series.snapshotSent) {
         // No explicit snapshot end yet: send once the history burst goes quiet.
-        if (series.bars.size && now - series.lastEventAt > 250) this.sendCandleSnapshot(key, series)
+        if (series.bars.size && now - series.lastEventAt > 250) this.sendCandleSnapshot(key, series, true)
         else pendingCandles = true
         continue
       }

@@ -34,6 +34,10 @@ function fakeClient() {
     subscribeCandles(sym: string) {
       this.candleSubs.push(sym)
     },
+    extended: [] as [string, number][],
+    extendCandles(sym: string, _period: string, from: number) {
+      this.extended.push([sym, from])
+    },
     unsubscribeCandles: vi.fn(),
     subscribeTimeSales: vi.fn(),
     unsubscribeTimeSales: vi.fn()
@@ -105,5 +109,27 @@ describe('DesktopMarket', () => {
     m.subscribeCandles(w2 as never, 'QQQ', '5m', 0, false)
     expect(c.candleSubs).toEqual(['QQQ']) // not asked twice
     expect(w2.sent[0]).toEqual([EVT.candles, snap])
+  })
+
+  it('a window asking for longer history than the shared subscription extends it (M5)', () => {
+    const m = new DesktopMarket(10)
+    const c = fakeClient()
+    m.attach(c as never)
+    const now = Date.now()
+    const w1 = fakeWindow(1)
+    const w2 = fakeWindow(2)
+    m.subscribeCandles(w1 as never, 'QQQ', '5m', now - 86400_000, false)
+    m.subscribeCandles(w2 as never, 'QQQ', '5m', now - 30 * 86400_000, false)
+    expect(c.candleSubs).toEqual(['QQQ'])
+    expect(c.extended).toEqual([['QQQ', now - 30 * 86400_000]])
+    // the same window asking again for even more
+    m.subscribeCandles(w1 as never, 'QQQ', '5m', now - 60 * 86400_000, false)
+    expect(c.extended.at(-1)).toEqual(['QQQ', now - 60 * 86400_000])
+    // a new client gets the earliest start on replay
+    const c2 = fakeClient()
+    const starts: number[] = []
+    c2.subscribeCandles = ((_s: string, _p: string, from: number) => starts.push(from)) as never
+    m.attach(c2 as never)
+    expect(starts).toEqual([now - 60 * 86400_000])
   })
 })

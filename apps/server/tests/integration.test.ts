@@ -198,6 +198,22 @@ async function previewed(c: TestClient, order: OrderRequest = limitBuy('AAPL', 1
 const sim = () => h.server.session.sim!
 const posts = () => sim().mutations.filter((m) => m.method === 'POST').length
 
+describe('candle history (M5)', () => {
+  it('a longer request on an existing subscription brings older bars through SDK and server', async () => {
+    const t = await pairClient(h)
+    const snaps: CandleUpdate[] = []
+    t.client.on('candles', (u) => u.snapshot && snaps.push(u))
+    const now = Date.now()
+    t.client.subscribeCandles('AAPL', '1h', now - 2 * 86400_000, false)
+    await waitFor(() => snaps.length >= 1, 8000, 'first snapshot')
+    const firstOldest = snaps[0].candles[0]?.time ?? Infinity
+    t.client.subscribeCandles('AAPL', '1h', now - 20 * 86400_000, false)
+    await waitFor(() => snaps.length >= 2, 8000, 'backfilled snapshot')
+    expect(snaps.at(-1)!.candles[0].time).toBeLessThan(firstOldest)
+    t.client.close()
+  })
+})
+
 describe('orders, permissions and read-only (protocol v2)', () => {
   let t: TestClient
   beforeAll(async () => {

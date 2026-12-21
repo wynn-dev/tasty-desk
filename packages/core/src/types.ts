@@ -94,6 +94,11 @@ export interface CandleUpdate {
   /** true when the payload replaces the full history */
   snapshot: boolean
   candles: Candle[]
+  /**
+   * The history may be incomplete: the feed truncated it (snapshot snip) or
+   * it was cut off by a quiet period rather than an explicit end (M5).
+   */
+  partial?: boolean
 }
 
 export interface TimeSale {

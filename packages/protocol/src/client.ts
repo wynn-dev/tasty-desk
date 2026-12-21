@@ -617,10 +617,23 @@ export class TastyDeskClient {
     const cur = this.candleSubs.get(key)
     if (cur) {
       cur.count++
+      this.extendCandles(symbol, period, fromTime, rth)
       return
     }
     this.candleSubs.set(key, { symbol, period, fromTime, rth, count: 1 })
     this.notify('candles.sub', { symbol, period, fromTime, rth })
+  }
+
+  /**
+   * An existing candle subscription needs history from an earlier start:
+   * tell the server (it backfills and sends a new snapshot) and remember it
+   * for replays. No-op unless it is earlier by more than a minute (M5).
+   */
+  extendCandles(symbol: string, period: string, fromTime: number, rth: boolean) {
+    const cur = this.candleSubs.get(`${symbol}|${period}|${rth}`)
+    if (!cur || !(fromTime < cur.fromTime - 60_000)) return
+    cur.fromTime = fromTime
+    this.notify('candles.sub', { symbol, period, fromTime, rth, extend: true })
   }
 
   unsubscribeCandles(symbol: string, period: string, rth: boolean) {

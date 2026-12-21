@@ -1,5 +1,8 @@
 import type {
   AccountSnapshot,
+  AgentApproval,
+  AgentSettings,
+  AgentStatus,
   BracketRequest,
   CandleUpdate,
   ConnectionStatus,
@@ -49,7 +52,12 @@ export const IPC = {
   replace: 'order:replace',
   remoteWatchlists: 'wl:remote',
   linkGet: 'link:get',
-  perf: 'perf:get'
+  perf: 'perf:get',
+  agentStatus: 'agent:status',
+  agentUpdate: 'agent:update',
+  agentRegenerateToken: 'agent:regenerateToken',
+  agentCopy: 'agent:copy',
+  agentRespond: 'agent:respond'
 } as const
 
 /** send() channels: renderer -> main fire-and-forget */
@@ -75,7 +83,10 @@ export const EVT = {
   link: 'link:update',
   stage: 'link:staged',
   settings: 'settings:update',
-  addPanel: 'win:addPanel'
+  addPanel: 'win:addPanel',
+  agentStatus: 'agent:statusUpdate',
+  agentApproval: 'agent:approval',
+  agentApprovalDone: 'agent:approvalDone'
 } as const
 
 export interface TastyApi {
@@ -119,6 +130,14 @@ export interface TastyApi {
   subscribeTimeSales(streamerSymbol: string): void
   unsubscribeTimeSales(streamerSymbol: string): void
 
+  /** Agent access (MCP). The token itself never reaches the renderer. */
+  agentStatus(): Promise<AgentStatus>
+  updateAgent(patch: Partial<AgentSettings>): Promise<AgentStatus>
+  regenerateAgentToken(): Promise<AgentStatus>
+  /** Main writes the token (or the Claude Code command) to the clipboard. */
+  copyAgent(kind: 'token' | 'command'): Promise<void>
+  respondApproval(id: string, approved: boolean): Promise<void>
+
   perf(): Promise<PerfStats>
   reportRendererPerf(stats: { fps: number; longTasks: number; patchApplyMs: number }): void
 
@@ -131,6 +150,9 @@ export interface TastyApi {
   on(evt: 'stage', cb: (p: StagedOrder) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
+  on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
+  on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void
+  on(evt: 'agentApprovalDone', cb: (id: string) => void): () => void
 }
 
 /** Candle stream key used to route candle updates back to the right chart. */

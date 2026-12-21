@@ -316,7 +316,66 @@ export class MarketDataHub {
 
   private markDirty(sym: string, mask: number) {
     this.dirtyQuotes.set(sym, (this.dirtyQuotes.get(sym) ?? 0) | mask)
+    if (this.waiters.size) this.waiters.get(sym)?.forEach((cb) => cb(sym))
     this.scheduleFlush()
+  }
+
+  // ------------------------------------------------------------ headless snapshots
+
+  private waiters = new Map<string, Set<(sym: string) => void>>()
+
+  /**
+   * One-shot quote snapshot for callers without a window (the MCP server).
+   * Subscribes internally, waits until every symbol has fresh data (options
+   * also greeks) or `timeoutMs` passes, then releases the subscription.
+   */
+  async snapshotQuotes(symbols: string[], timeoutMs = 2000): Promise<Map<string, Quote>> {
+    const syms = [...new Set(symbols.filter(Boolean))]
+    const out = new Map<string, Quote>()
+    if (!syms.length) return out
+    // Symbols a window already streams have a live snapshot.
+    const fresh = new Set(syms.filter((s) => this.refs.has(`Quote\u0001${s}`) && this.quotes.has(s)))
+    const subs = syms.flatMap((s) => this.quoteSubs(s))
+    this.retain(subs)
+    const ready = (s: string) => {
+      if (!fresh.has(s)) return false
+      const q = this.quotes.get(s)
+      if (!q || (q.bid === undefined && q.ask === undefined && q.last === undefined)) return false
+      return !isOptionStreamer(s) || q.delta !== undefined
+    }
+    try {
+      await new Promise<void>((resolve) => {
+        const pending = new Set(syms.filter((s) => !ready(s)))
+        if (!pending.size) return resolve()
+        const done = () => {
+          clearTimeout(timer)
+          for (const s of syms) {
+            const set = this.waiters.get(s)
+            set?.delete(onEvent)
+            if (set && !set.size) this.waiters.delete(s)
+          }
+          resolve()
+        }
+        const onEvent = (s: string) => {
+          fresh.add(s)
+          if (ready(s)) pending.delete(s)
+          if (!pending.size) done()
+        }
+        const timer = setTimeout(done, timeoutMs)
+        for (const s of syms) {
+          let set = this.waiters.get(s)
+          if (!set) this.waiters.set(s, (set = new Set()))
+          set.add(onEvent)
+        }
+      })
+    } finally {
+      this.release(subs)
+    }
+    for (const s of syms) {
+      const q = this.quotes.get(s)
+      if (q && fresh.has(s)) out.set(s, { ...q })
+    }
+    return out
   }
 
   private onRow = (type: string, row: unknown[], o: number, col: Record<string, number>) => {

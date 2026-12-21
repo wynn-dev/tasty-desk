@@ -10,7 +10,10 @@ const events: Record<string, string> = {
   link: EVT.link,
   stage: EVT.stage,
   settings: EVT.settings,
-  addPanel: EVT.addPanel
+  addPanel: EVT.addPanel,
+  agentStatus: EVT.agentStatus,
+  agentApproval: EVT.agentApproval,
+  agentApprovalDone: EVT.agentApprovalDone
 }
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
@@ -55,6 +58,12 @@ const api: TastyApi = {
   unsubscribeCandles: (sym, period, rth) => ipcRenderer.send(SEND.candleUnsub, sym, period, rth),
   subscribeTimeSales: (sym) => ipcRenderer.send(SEND.tsSub, sym),
   unsubscribeTimeSales: (sym) => ipcRenderer.send(SEND.tsUnsub, sym),
+
+  agentStatus: () => invoke(IPC.agentStatus),
+  updateAgent: (p) => invoke(IPC.agentUpdate, p),
+  regenerateAgentToken: () => invoke(IPC.agentRegenerateToken),
+  copyAgent: (kind) => invoke(IPC.agentCopy, kind),
+  respondApproval: (id, ok) => invoke(IPC.agentRespond, id, ok),
 
   perf: () => invoke(IPC.perf),
   reportRendererPerf: (s) => ipcRenderer.send(SEND.rendererPerf, s),

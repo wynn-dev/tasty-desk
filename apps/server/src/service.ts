@@ -224,14 +224,39 @@ export function installService(spec: ServiceSpec, plan: ServicePlan, run: Runner
   return { manifest, ran }
 }
 
-/** Stop and remove exactly what install created. */
-export function uninstallService(configDir: string, run: Runner): { removed: string[]; ran: string[][] } {
+/** Output of a stop command that means "there was nothing to stop". */
+const ABSENT = /not loaded|no such process|could not find|not found|does not exist|no such file|unit .* not|not running|service is not loaded/i
+
+export interface UninstallResult {
+  removed: string[]
+  ran: string[][]
+  /** whether the service was stopped, or was not there to begin with */
+  stop: 'stopped' | 'absent'
+}
+
+/**
+ * Stop and remove exactly what install created. If stopping fails for a
+ * reason other than "not loaded", nothing is removed: the unit file and
+ * service.json stay so the user can fix it and retry (or remove by hand).
+ */
+export function uninstallService(configDir: string, run: Runner): UninstallResult {
   const m = readManifest(configDir)
   if (!m) throw new Error('No service installed by tdsrv (no service.json in the config directory).')
   const ran: string[][] = []
+  let stop: UninstallResult['stop'] = 'stopped'
   for (const cmd of m.uninstall) {
     ran.push(cmd)
-    run(cmd) // best effort: the service may already be stopped
+    const r = run(cmd)
+    if (r.code === 0) continue
+    if (ABSENT.test(r.output)) {
+      stop = 'absent'
+      continue
+    }
+    throw new Error(
+      `${cmd.join(' ')} failed (${r.code}): ${r.output.trim() || 'no output'}\n` +
+        `Nothing was removed. The service may still be running. Kept: ${m.files.join(', ')} and ${manifestPath(configDir)}.\n` +
+        `Stop it yourself (${m.uninstall.map((c) => c.join(' ')).join('; ')}), then run \`tdsrv service uninstall\` again.`
+    )
   }
   const removed: string[] = []
   for (const f of m.files) {
@@ -249,5 +274,5 @@ export function uninstallService(configDir: string, run: Runner): { removed: str
     }
   }
   rmSync(manifestPath(configDir), { force: true })
-  return { removed, ran }
+  return { removed, ran, stop }
 }

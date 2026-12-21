@@ -19,7 +19,7 @@ export interface Harness {
 }
 
 /** A simulator server on a random loopback port with a throwaway config dir. */
-export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number } = {}): Promise<Harness> {
+export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; env?: 'mock' } = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'tdsrv-test-'))
   const configDir = join(root, 'cfg')
   ensureDir(configDir)
@@ -34,7 +34,8 @@ export async function startServer(patch: Partial<ServerConfig> = {}, opts: { for
     forceReadOnly: !!opts.forceReadOnly,
     log: () => {},
     devicePollMs: 100,
-    heartbeatMs: opts.heartbeatMs
+    heartbeatMs: opts.heartbeatMs,
+    env: opts.env
   })
   await server.start()
   return {

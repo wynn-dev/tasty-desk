@@ -33,6 +33,8 @@ const FLAG_REMOVE = 0x02
 const FLAG_SNAPSHOT_END = 0x08
 const FLAG_SNAPSHOT_SNIP = 0x10
 const CANDLE_LIMIT = 100
+/** bars kept per series in memory (oldest dropped) */
+const MAX_BARS = 20_000
 const TS_KEEP = 1000
 
 /**
@@ -59,6 +61,8 @@ interface SinkInterest {
 
 interface CandleSeries {
   bars: Map<number, Candle>
+  /** earliest history requested from DXLink (ms); a longer request backfills */
+  fromTime: number
   snapshotSent: boolean
   dirty: Map<number, Candle>
   lastEventAt: number
@@ -305,13 +309,28 @@ export class MarketDataHub {
         console.warn(`[md] candle subscription limit (${CANDLE_LIMIT}) reached; ignoring ${key}`)
         return
       }
-      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
+      series = { bars: new Map(), fromTime, snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
-    } else if (series.snapshotSent) {
+    } else if (!this.backfill(key, series, fromTime) && series.snapshotSent) {
       this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars) })
     }
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     this.scheduleFlush()
+  }
+
+  /**
+   * A shared series was loaded from a later start than this request needs:
+   * ask DXLink again from the earlier time. Every subscriber then gets a new
+   * full snapshot (snapshot: true replaces what they have). Returns true when
+   * a backfill started.
+   */
+  private backfill(key: string, series: CandleSeries, fromTime: number): boolean {
+    if (!(fromTime < series.fromTime - 60_000)) return false
+    series.fromTime = fromTime
+    series.snapshotSent = false
+    series.lastEventAt = Date.now()
+    if (this.refs.has(`Candle\u0001${key}`)) this.dx.add([{ type: 'Candle', symbol: key, fromTime }])
+    return true
   }
 
   unsubscribeCandles(sink: MarketSink, symbol: string, period: string, rth: boolean) {
@@ -441,11 +460,11 @@ export class MarketDataHub {
   async fetchCandles(symbol: string, period: string, fromTime: number, rth = false, timeoutMs = 10_000): Promise<Candle[]> {
     const key = candleKey(symbol, period, rth)
     let series = this.candles.get(key)
-    if (series?.snapshotSent) return sortedBars(series.bars)
+    if (series?.snapshotSent && series.fromTime <= fromTime + 60_000) return sortedBars(series.bars).filter((b) => b.time * 1000 >= fromTime)
     if (!series) {
-      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
+      series = { bars: new Map(), fromTime, snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
-    }
+    } else this.backfill(key, series, fromTime)
     const s = series
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     try {
@@ -554,6 +573,12 @@ export class MarketDataHub {
           const iv = col.impVolatility !== undefined ? num(row[o + col.impVolatility]) : NaN
           if (Number.isFinite(iv) && iv > 0) bar.iv = iv
           series.bars.set(time, bar)
+          if (series.bars.size > MAX_BARS + 1000) {
+            const keep = [...series.bars.keys()].sort((a, b) => a - b).slice(-MAX_BARS)
+            const next = new Map<number, Candle>()
+            for (const t of keep) next.set(t, series.bars.get(t)!)
+            series.bars = next
+          }
           if (series.snapshotSent) series.dirty.set(time, bar)
         }
         series.lastEventAt = Date.now()

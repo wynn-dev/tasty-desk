@@ -22,17 +22,37 @@ function futureInstrument(f: any): Instrument {
   }
 }
 
+/**
+ * The futures trading date (US/Eastern): a CME session that opens at 18:00 ET
+ * belongs to the next calendar day, so add six hours before taking the date.
+ */
+export function futuresTradingDate(at = Date.now()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(at + 6 * 3600_000)
+}
+
+/** A product alias (/ES) is re-resolved at least this often, and on every new trading date. */
+const ALIAS_TTL_MS = 3600_000
+
 /** Resolves user input and position symbols to instruments with DXLink streamer symbols. */
 export class SymbolResolver {
   private cache = new Map<string, Promise<Instrument>>()
+  private aliasAt = new Map<string, number>()
   /** underlying → option tick table / raw future, fetched once per session */
   private optionTicks = new Map<string, Promise<TickSize[] | undefined>>()
   private futureRaw = new Map<string, Promise<any>>()
 
-  constructor(private api: TastyApi) {}
+  constructor(
+    private api: TastyApi,
+    private now: () => number = Date.now
+  ) {}
 
   resolve(input: string): Promise<Instrument> {
-    const key = input.trim().toUpperCase()
+    const upper = input.trim().toUpperCase()
+    // A product alias (/ES → front month) depends on the date: key it by the
+    // futures trading date and let it expire, so it rolls.
+    const alias = classifyInput(input).kind === 'future-product'
+    const key = alias ? `${upper}@${futuresTradingDate(this.now())}` : upper
+    if (alias && this.now() - (this.aliasAt.get(key) ?? 0) > ALIAS_TTL_MS) this.cache.delete(key)
     let p = this.cache.get(key)
     if (!p) {
       p = this.lookup(input).catch((e) => {
@@ -40,6 +60,11 @@ export class SymbolResolver {
         throw e
       })
       this.cache.set(key, p)
+      if (alias) {
+        this.aliasAt.set(key, this.now())
+        // drop aliases of earlier trading dates
+        for (const k of [...this.cache.keys()]) if (k.startsWith(`${upper}@`) && k !== key) this.cache.delete(k)
+      }
     }
     return p
   }
@@ -124,7 +149,7 @@ export class SymbolResolver {
       case 'future-product': {
         const items = await this.api.futures({ 'product-code': [c.product] })
         if (!items.length) throw new Error(`Unknown futures product /${c.product}`)
-        const today = new Date().toISOString().slice(0, 10)
+        const today = futuresTradingDate(this.now())
         const live = items.filter((f) => f['is-tradeable'] !== false && (f['expiration-date'] ?? '9999') >= today)
         const front =
           live.find((f) => f['active-month']) ??

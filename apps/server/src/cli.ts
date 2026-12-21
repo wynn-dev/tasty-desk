@@ -70,7 +70,7 @@ export function parseArgs(argv: string[]): Args {
 const flag = (a: Args, name: string): string | undefined => (typeof a.flags[name] === 'string' ? (a.flags[name] as string) : undefined)
 const has = (a: Args, name: string) => a.flags[name] !== undefined
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
 
 function configDirOf(a: Args) {
   return resolve(flag(a, 'config') ?? defaultConfigDir())
@@ -122,7 +122,7 @@ function openStore(cfg: ServerConfig) {
   return new Store(cfg.dataDir)
 }
 
-function runtimeInfo(cfg: ServerConfig): { url: string; pid: number; port: number } | null {
+function runtimeInfo(cfg: ServerConfig): { url: string; pid: number; port: number; env?: string; readOnly?: boolean; readOnlyLocked?: boolean } | null {
   const p = join(cfg.dataDir, RUNTIME_FILE)
   if (!existsSync(p)) return null
   try {
@@ -418,12 +418,18 @@ async function cmdStatus(a: Args) {
     }
     const devices = store.devices(false)
     const svc = readManifest(configDir)
+    // What the config says, and what a running server actually uses (flags
+    // like --simulator / --read-only / TASTY_FORCE_READONLY can differ).
+    const eff = rt as (typeof rt & { env?: string; readOnly?: boolean; readOnlyLocked?: boolean }) | null
+    const effEnv = eff?.env === 'mock' ? 'simulator' : eff?.env
     const info = {
       version: VERSION,
       server: health,
       url: rt?.url ?? serverUrl(cfg),
-      env: cfg.env,
-      readOnly: cfg.readOnly,
+      env: rt ? `${effEnv ?? 'unknown'} (configured: ${cfg.env})` : `${cfg.env} (configured; not running)`,
+      readOnly: rt
+        ? `${eff?.readOnly === undefined ? 'unknown' : eff.readOnly ? `on${eff.readOnlyLocked ? ' (locked)' : ''}` : 'off'} (configured: ${cfg.readOnly ? 'on' : 'off'})`
+        : `${cfg.readOnly ? 'on' : 'off'} (configured; not running)`,
       credentials: creds,
       devices: devices.length,
       pairingCodes: store.activePairingCodes(),
@@ -447,6 +453,39 @@ async function cmdDoctor(a: Args) {
   out('')
   out(fails ? `${fails} problem${fails > 1 ? 's' : ''} to fix.` : warns ? `No failures; ${warns} warning${warns > 1 ? 's' : ''}.` : 'All good.')
   if (fails) process.exitCode = 1
+}
+
+/** Flags `service install` itself takes; everything for `start` goes after `--`. */
+const SERVICE_INSTALL_FLAGS = new Set(['config', 'system', 'user-name', 'dry-run', 'yes'])
+const START_FLAGS = new Set(['config', 'simulator', 'read-only', 'insecure', 'allow-private-http', 'host', 'port'])
+
+/**
+ * Check `service install` arguments: refuse start flags given before `--`
+ * (they would be silently dropped from the unit) and unknown start flags.
+ */
+export function checkServiceInstallArgs(a: Args): string[] {
+  const misplaced = Object.keys(a.flags).filter((f) => !SERVICE_INSTALL_FLAGS.has(f))
+  if (misplaced.length)
+    throw new UsageError(
+      `${misplaced.map((f) => `--${f}`).join(', ')} ${misplaced.length > 1 ? 'are not' : 'is not a'} \`service install\` flag${misplaced.length > 1 ? 's' : ''}. ` +
+        `Start flags go after --, e.g.: tdsrv service install -- ${misplaced.map((f) => `--${f}${typeof a.flags[f] === 'string' ? ` ${a.flags[f]}` : ''}`).join(' ')}`
+    )
+  const startArgs = a._.slice(2)
+  const parsed = parseArgs(startArgs)
+  if (parsed._.length) throw new UsageError(`Unexpected start argument(s): ${parsed._.join(' ')}`)
+  const unknown = Object.keys(parsed.flags).filter((f) => !START_FLAGS.has(f))
+  if (unknown.length) throw new UsageError(`Unknown start flag(s): ${unknown.map((f) => `--${f}`).join(', ')}`)
+  return startArgs
+}
+
+/** The mode the installed service will actually run in. */
+export function effectiveMode(cfg: ServerConfig, startArgs: string[]) {
+  const p = parseArgs(startArgs)
+  const env = p.flags.simulator ? 'simulator' : cfg.env
+  const readOnly = cfg.readOnly || p.flags['read-only'] === true
+  const host = typeof p.flags.host === 'string' ? p.flags.host : cfg.listen.host
+  const port = typeof p.flags.port === 'string' ? Number(p.flags.port) : cfg.listen.port
+  return { env, readOnly, readOnlyLocked: readOnly, host, port, insecure: p.flags.insecure === true }
 }
 
 function serviceSpec(a: Args, cfg: ServerConfig, configDir: string, system: boolean, installing: boolean): ServiceSpec {
@@ -478,8 +517,11 @@ async function cmdService(a: Args) {
   const cfg = loadConfig(configDir)
   const uid = process.getuid?.() ?? 0
   if (sub === 'install') {
+    const startArgs = checkServiceInstallArgs(a)
     const spec = serviceSpec(a, cfg, configDir, has(a, 'system'), true)
     const plan = planService(spec, uid)
+    const mode = effectiveMode(cfg, startArgs)
+    out(`Mode    ${mode.env === 'production' ? 'LIVE (real money)' : mode.env}${mode.readOnly ? ', read-only (locked)' : ', trading allowed'}, listening on ${mode.host}:${mode.port}${mode.insecure ? ' (--insecure)' : ''}`)
     out(`Writes  ${plan.unitPath}`)
     out(`Runs    ${plan.install.map((c) => c.join(' ')).join('\n        ')}`)
     out('')
@@ -495,6 +537,7 @@ async function cmdService(a: Args) {
   if (sub === 'uninstall') {
     const r = uninstallService(configDir, runCmd)
     for (const c of r.ran) out(`Ran      ${c.join(' ')}`)
+    if (r.stop === 'absent') out('Service was not loaded (nothing to stop).')
     for (const f of r.removed) out(`Removed  ${f}`)
     return
   }

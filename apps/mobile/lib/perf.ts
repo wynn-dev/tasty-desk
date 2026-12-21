@@ -27,10 +27,16 @@ if (DeskKeys) {
     .catch(() => {})
 }
 
+function log() {
+  // one line per milestone, for scripts/measure-startup.sh (os_log via console)
+  console.log(`TDPERF ${JSON.stringify(budgets(perf.get()))}`)
+}
+
 export function mark(name: 'firstContent' | 'socketReady' | 'firstLive') {
   const p = perf.get()
   if (p[name] !== undefined) return
   perf.set({ ...p, [name]: Date.now() })
+  log()
 }
 
 export function markResumeStart() {
@@ -42,6 +48,7 @@ export function markResumeLive() {
   if (p.resumeStart === undefined || p.resumeLive !== undefined) return
   const now = Date.now()
   perf.set({ ...p, resumeLive: now, resumes: [...p.resumes.slice(-19), now - p.resumeStart] })
+  log()
 }
 
 /** Durations in ms from process start (or JS start when the native time is unknown). */

@@ -20,13 +20,12 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
         <UI.Sheet.Popup>
           <div className="td sheetBody" style={{ height: 760 }}>
             <div className="paneHead">
+              <UI.Sheet.Close>
+                <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
+              </UI.Sheet.Close>
               <UI.Sheet.Title>
                 <span className="lbl">Settings</span>
               </UI.Sheet.Title>
-              <span className="grow" />
-              <UI.Sheet.Close>
-                <span className="iconBtn">DONE</span>
-              </UI.Sheet.Close>
             </div>
             <Settings />
           </div>

@@ -15,12 +15,12 @@ import { applyFixture } from '../lib/fixtures'
 import * as UI from 'one/ui'
 import { useDark } from './theme'
 
-export function App() {
+export function App({ pairLink }: { pairLink?: string } = {}) {
   const paired = useStore(conn, (c) => !!c.pairing)
   const tradeKey = useStore(conn, (c) => c.tradeKey)
   const locked = useStore(lock, (s) => s.locked)
   const dark = useDark()
-  const [link, setLink] = useState<string | undefined>()
+  const [link, setLink] = useState<string | undefined>(pairLink)
   const [keyLater, setKeyLater] = useState(() => !!readJson<number>('td.tradekey.later'))
 
   useEffect(() => {

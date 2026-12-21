@@ -74,13 +74,12 @@ export function SymbolSearch({
         <UI.Sheet.Popup>
           <div className="td sheetBody" style={{ minHeight: 420 }}>
             <div className="paneHead">
+              <UI.Sheet.Close>
+                <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
+              </UI.Sheet.Close>
               <UI.Sheet.Title>
                 <span className="lbl">{mode === 'add' ? `Add to ${list ?? 'watchlist'}` : 'Symbol'}</span>
               </UI.Sheet.Title>
-              <span className="grow" />
-              <UI.Sheet.Close>
-                <span className="iconBtn">DONE</span>
-              </UI.Sheet.Close>
             </div>
             <div className="section">
               <input

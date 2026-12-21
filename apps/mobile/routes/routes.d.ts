@@ -10,6 +10,7 @@ declare module 'one' {
         | `/`
         | `/bench`
         | `/fixture`
+        | `/pair`
       DynamicRoutes: never
       DynamicRouteTemplate: never
       IsTyped: true

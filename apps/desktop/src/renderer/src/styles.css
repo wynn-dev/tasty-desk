@@ -1772,4 +1772,52 @@ td.status-contingent {
 }
 .lock-row .muted {
   min-width: 70px;
+
+/* ---------------------------------------------------------------- order safety */
+
+.review-frozen {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid #3a3a3a;
+  border-radius: 3px;
+  font: 11px/1.45 var(--mono, ui-monospace, monospace);
+}
+.outcome-unknown button,
+.inflight button {
+  margin-left: 6px;
+}
+.inflight {
+  padding: 4px 8px 0;
+  font-size: 12px;
+}
+.inflight-row {
+  padding: 4px 0;
+}
+.inline-confirm {
+  display: inline-flex;
+  gap: 4px;
+}
+.alarm-bar {
+  border-bottom: 1px solid var(--down);
+}
+.alarm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.alarm-critical {
+  color: var(--down);
+}
+.alarm-warning {
+  color: var(--warn);
+}
+.agent-cap-note {
+  font-size: 11px;
+}
+.agent-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }

@@ -113,3 +113,52 @@ describe('install and uninstall', () => {
     }
   })
 })
+
+describe('uninstall when stopping fails (finding #23)', () => {
+  const setup = () => {
+    const root = mkdtempSync(join(tmpdir(), 'tdsrv-svc-'))
+    const home = join(root, 'home')
+    const configDir = join(root, 'cfg')
+    mkdirSync(home)
+    mkdirSync(configDir)
+    const spec: ServiceSpec = { platform: 'linux', scope: 'user', command: ['/opt/tdsrv'], configDir, dataDir: join(root, 'data'), home, startArgs: [] }
+    const plan = planService(spec, 501)
+    installService(spec, plan, () => ({ code: 0, output: '' }))
+    return { root, configDir, plan }
+  }
+
+  it('keeps the unit and service.json when the stop really failed', () => {
+    const { root, configDir, plan } = setup()
+    try {
+      expect(() => uninstallService(configDir, () => ({ code: 1, output: 'Failed to connect to bus: Permission denied' }))).toThrow(/Nothing was removed/)
+      expect(existsSync(plan.unitPath)).toBe(true)
+      expect(readManifest(configDir)).not.toBeNull()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('removes everything when the service was simply not loaded', () => {
+    const { root, configDir, plan } = setup()
+    try {
+      const r = uninstallService(configDir, () => ({ code: 5, output: 'Failed to disable unit: Unit file tdsrv.service does not exist.' }))
+      expect(r.stop).toBe('absent')
+      expect(existsSync(plan.unitPath)).toBe(false)
+      expect(readManifest(configDir)).toBeNull()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('service install arguments (finding #22)', () => {
+  it('refuses start flags placed before -- instead of dropping them', async () => {
+    const { checkServiceInstallArgs, effectiveMode, parseArgs } = await import('../src/cli')
+    expect(() => checkServiceInstallArgs(parseArgs(['service', 'install', '--insecure']))).toThrow(/after --/)
+    expect(() => checkServiceInstallArgs(parseArgs(['service', 'install', '--', '--bogus']))).toThrow(/Unknown start flag/)
+    const args = checkServiceInstallArgs(parseArgs(['service', 'install', '--system', '--', '--read-only', '--port', '9000']))
+    expect(args).toEqual(['--read-only', '--port', '9000'])
+    const { defaultConfig } = await import('../src/config')
+    expect(effectiveMode(defaultConfig('/tmp/x', { env: 'production' }), args)).toMatchObject({ env: 'production', readOnly: true, port: 9000 })
+  })
+})

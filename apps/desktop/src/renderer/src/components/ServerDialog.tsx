@@ -5,7 +5,7 @@ import { tasty } from '../api'
 import { lockBox, settingsBox, useLock, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 
-const ENV_NAME: Record<Env, string> = { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live (real money)' }
+const ENV_NAME: Record<Env | 'unknown', string> = { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live (real money)', unknown: 'Unknown (not reported by the server yet)' }
 
 function fp(hex?: string) {
   return hex ? (hex.toUpperCase().match(/.{2}/g) ?? []).slice(0, 8).join(':') + '…' : ''
@@ -146,7 +146,7 @@ export function ServerDialog({ onClose }: { onClose: () => void }) {
             )}
           </dl>
         )}
-        {paired && server.error && server.state !== 'connected' && <p className="error-box">{server.error}</p>}
+        {paired && server.error && server.state !== 'connected' && server.error !== err && <p className="error-box">{server.error}</p>}
         {connected && !canTrade && (
           <p className="muted">
             This device can review orders but not send them. To allow it, on the server run{' '}

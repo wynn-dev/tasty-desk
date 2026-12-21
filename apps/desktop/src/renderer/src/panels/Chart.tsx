@@ -14,13 +14,12 @@ import {
 } from '@tasty-desk/charts'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
 import { candleKey } from '@shared/ipc'
-import type { Order } from '@shared/types'
+import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtPct, fmtPrice, fmtQty, signClass } from '../format'
-import { replaceRequest } from '../orders'
-import { setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
+import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { useQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
@@ -111,6 +110,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const [indMenu, setIndMenu] = useState(false)
   const [comparing, setComparing] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
+  /** server review of a dragged order line: the exact change Confirm will send */
+  const [review, setReview] = useState<{ for: Pending; intent?: OrderIntent; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const [editText, setEditText] = useState<{ id: string; text: string } | null>(null)
@@ -363,21 +364,57 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     return () => clearTimeout(t)
   }, [notice])
 
+  // A dragged order line is reviewed by the server first (a replace intent with
+  // its dry-run); Confirm then sends exactly that reviewed change.
+  useEffect(() => {
+    if (!pending || pending.kind !== 'replace') return setReview(null)
+    const p = pending
+    const o = p.order
+    let live = true
+    setReview({ for: p })
+    tasty
+      .preview({
+        accountNumber: o.accountNumber,
+        operation: 'replace',
+        orderId: o.id,
+        changes: {
+          orderType: o.orderType as OrderType,
+          timeInForce: o.timeInForce as TimeInForce,
+          price: o.orderType === 'Stop' ? undefined : p.price,
+          priceEffect: o.priceEffect,
+          stopTrigger: o.orderType === 'Stop' ? p.price : o.stopTrigger,
+          gtcDate: o.gtcDate
+        },
+        clientRequestId: crypto.randomUUID()
+      })
+      .then(
+        (i) => live && setReview({ for: p, intent: i.outcome === 'reviewed' ? i : undefined, error: i.outcome === 'reviewed' ? undefined : i.error ?? 'The change did not pass review' }),
+        (e) => live && setReview({ for: p, error: cleanError(e) })
+      )
+    return () => {
+      live = false
+    }
+  }, [pending])
+
   const settle = async () => {
     const p = pending
-    if (!p || !engine) return
+    if (!p || !engine || busy) return
     setBusy(true)
     try {
       if (p.kind === 'replace') {
-        const res = await tasty.replace(p.order.id, replaceRequest(p.order, p.price))
-        if (res.ok) setNotice({ ok: true, text: `Order changed to ${engine.formatPrice(p.price)}` })
+        const it = review?.for === p ? review.intent : undefined
+        if (!it) return
+        const r = await tasty.submitIntent({ intentId: it.id, accountNumber: it.accountNumber })
+        putIntent(r)
+        if (r.outcome === 'accepted' || r.outcome === 'pending') setNotice({ ok: true, text: `Order change sent: ${engine.formatPrice(p.price)}` })
         else {
-          setNotice({ ok: false, text: res.error ?? 'The order was not changed' })
+          setNotice({ ok: false, text: r.error ?? `The change was ${r.outcome}` })
           engine.setOrders(linesRef.current)
         }
       } else {
-        const res = await tasty.cancel(p.order.id)
-        setNotice(res.ok ? { ok: true, text: 'Cancel sent' } : { ok: false, text: res.error ?? 'The order was not cancelled' })
+        const r = await tasty.cancelOrder({ accountNumber: p.order.accountNumber, orderId: p.order.id })
+        putIntent(r)
+        setNotice(r.outcome === 'accepted' || r.outcome === 'pending' ? { ok: true, text: 'Cancel requested' } : { ok: false, text: r.error ?? `Cancel ${r.outcome}` })
       }
     } catch (e) {
       setNotice({ ok: false, text: cleanError(e) })
@@ -385,6 +422,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     } finally {
       setBusy(false)
       setPending(null)
+      setReview(null)
     }
   }
 
@@ -540,7 +578,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           title={pending.kind === 'replace' ? 'Change order price?' : 'Cancel order?'}
           confirmLabel={pending.kind === 'replace' ? `Change to ${engine.formatPrice(pending.price)}` : 'Cancel order'}
           danger={pending.kind === 'cancel'}
-          busy={busy}
+          busy={busy || (pending.kind === 'replace' && !(review?.for === pending && review.intent))}
           onConfirm={() => void settle()}
           onCancel={keep}
         >
@@ -552,6 +590,17 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           ) : (
             <p className="muted">at {pending.order.orderType === 'Stop' ? engine.formatPrice(pending.order.stopTrigger ?? 0) : engine.formatPrice(pending.order.price ?? 0)}</p>
           )}
+          {pending.kind === 'replace' &&
+            (review?.for === pending && review.error ? (
+              <p className="error-box">{review.error}</p>
+            ) : review?.for === pending && review.intent ? (
+              <p className="muted">
+                Reviewed by tastytrade{review.intent.dryRun?.buyingPowerChange !== undefined ? ` · BP effect ${fmtPrice(review.intent.dryRun.buyingPowerChange)}` : ''}
+                {review.intent.warnings.length ? ` · ${review.intent.warnings.map((w) => w.message).join('; ')}` : ''}
+              </p>
+            ) : (
+              <p className="muted">Reviewing the change…</p>
+            ))}
           {live && <p className="warn-box">Live account: this goes to the exchange.</p>}
         </Confirm>
       )}

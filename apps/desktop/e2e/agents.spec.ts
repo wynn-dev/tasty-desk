@@ -10,12 +10,16 @@ test.afterEach(async () => {
   await a?.close()
 })
 
+const ACCT = '5WT00001'
+
 async function enableAgents(page: Page, perms: string[] = []) {
   await page.locator('.statusbar .agents-btn').click()
   const dialog = page.locator('.agent-dialog')
   await expect(dialog).toBeVisible()
   await dialog.locator('input[name="agent-enabled"]').check()
   await expect(dialog.locator('.agent-running')).toContainText('/mcp')
+  // Agents only see accounts the owner ticks.
+  await dialog.locator(`input[name="agent-account-${ACCT}"]`).check()
   for (const p of perms) await dialog.locator(`input[name="perm-${p}"]`).check()
   await expect(page.locator('.statusbar .agents-btn .badge.on')).toBeVisible()
   return dialog
@@ -52,6 +56,7 @@ function client(url: string, tok: string | null) {
 }
 
 const limitBuy = (symbol: string, qty: number, price: number) => ({
+  accountNumber: ACCT,
   order: {
     orderType: 'Limit',
     timeInForce: 'Day',
@@ -102,21 +107,25 @@ test('agents read data, need the token, and every order is approved in the app',
   expect(strikes).toHaveLength(7)
   expect(strikes[3].call.ask).toBeGreaterThan(0)
   expect(strikes[3].call.delta).toBeDefined()
-  const positions = await mcp.call('get_positions', {})
+  // Account tools name their account; only enabled accounts are visible.
+  expect((await mcp.call('get_accounts', {})).json().accounts.map((x: { accountNumber: string }) => x.accountNumber)).toEqual([ACCT])
+  expect((await mcp.call('get_balances', { accountNumber: '5WT00002' })).text).toMatch(/not enabled for agents/)
+  const positions = await mcp.call('get_positions', { accountNumber: ACCT })
   expect(positions.isError).toBe(false)
   expect(positions.json().find((p: { symbol: string }) => p.symbol === 'AAPL')?.mark).toBeGreaterThan(0)
-  expect((await mcp.call('get_balances', {})).json().balances.netLiq).toBeGreaterThan(0)
-  expect((await mcp.call('get_orders', { status: 'today' })).isError).toBe(false)
+  expect((await mcp.call('get_balances', { accountNumber: ACCT })).json().balances.netLiq).toBeGreaterThan(0)
+  expect((await mcp.call('get_orders', { accountNumber: ACCT, status: 'today' })).isError).toBe(false)
   const preview = await mcp.call('preview_order', limitBuy('AAPL', 1, 1))
   expect(preview.isError, preview.text).toBe(false)
-  expect(preview.json()).toMatchObject({ ok: true, agentLimits: { ok: true, value: 1 } })
+  expect(preview.json()).toMatchObject({ outcome: 'reviewed', dryRun: { ok: true }, agentLimits: { ok: true, netPremium: 1 } })
+  const intentId = preview.json().intentId as string
 
   // No token, wrong token.
   expect((await client(mcpUrl, null).post('tools/list', {})).status).toBe(401)
   expect((await client(mcpUrl, 'x'.repeat(43)).post('tools/list', {})).status).toBe(401)
 
   // Disabled permission.
-  const denied = await mcp.call('place_order', limitBuy('AAPL', 1, 1))
+  const denied = await mcp.call('place_order', { intentId, accountNumber: ACCT })
   expect(denied.isError).toBe(true)
   expect(denied.text).toMatch(/Permission denied: orders:place/)
 
@@ -128,7 +137,9 @@ test('agents read data, need the token, and every order is approved in the app',
 
   // Resting order far below the market: approve it in the app.
   const restPx = Math.max(1, Math.round(aapl.bid * 0.5))
-  const pending = mcp.call('place_order', limitBuy('AAPL', 1, restPx))
+  const review = (qty: number, px: number) => mcp.call('preview_order', limitBuy('AAPL', qty, px)).then((r) => r.json().intentId as string)
+  const first = await review(1, restPx)
+  const pending = mcp.call('place_order', { intentId: first, accountNumber: ACCT })
   const modal = page.locator('.approval')
   await expect(modal).toBeVisible()
   await expect(modal).toContainText('Buy to Open 1 AAPL')
@@ -137,7 +148,8 @@ test('agents read data, need the token, and every order is approved in the app',
   await modal.getByRole('button', { name: 'Approve' }).click()
   const placed = await pending
   expect(placed.isError, placed.text).toBe(false)
-  expect(placed.json().orderId).toBeTruthy()
+  expect(placed.json().outcome).toBe('accepted')
+  expect(placed.json().broker.orderId).toBeTruthy()
   await expect(modal).toHaveCount(0)
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
@@ -145,7 +157,7 @@ test('agents read data, need the token, and every order is approved in the app',
   await expect(orders.locator('tbody tr', { hasText: 'AAPL' }).first()).toContainText('Live')
 
   // A second one, rejected in the app.
-  const second = mcp.call('place_order', limitBuy('AAPL', 1, restPx))
+  const second = mcp.call('place_order', { intentId: await review(1, restPx), accountNumber: ACCT })
   await expect(modal).toBeVisible()
   await modal.getByRole('button', { name: 'Reject' }).click()
   const rejected = await second
@@ -153,9 +165,9 @@ test('agents read data, need the token, and every order is approved in the app',
   expect(rejected.text).toMatch(/rejected/i)
 
   // Above the $1,000 cap: refused without asking.
-  const big = await mcp.call('place_order', limitBuy('AAPL', 100, Math.round(aapl.ask)))
+  const big = await mcp.call('place_order', { intentId: await review(100, Math.round(aapl.ask)), accountNumber: ACCT })
   expect(big.isError).toBe(true)
-  expect(big.text).toMatch(/above the \$1000\.00 limit/)
+  expect(big.text).toMatch(/above the \$1000\.00 cap/)
   await expect(modal).toHaveCount(0)
   await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toHaveCount(1)
 
@@ -186,12 +198,14 @@ test('agents cannot trade when the server is forced read-only', async () => {
   await expect(dialog).toContainText('Read-only mode is on')
   const mcp = client(`${a.server.url}/mcp`, await token(a))
   await dialog.getByRole('button', { name: 'Done' }).click()
-  const r = await mcp.call('place_order', limitBuy('AAPL', 1, 1))
+  const p = await mcp.call('preview_order', limitBuy('AAPL', 1, 1))
+  expect(p.isError, p.text).toBe(false)
+  const r = await mcp.call('place_order', { intentId: p.json().intentId, accountNumber: ACCT })
   expect(r.isError).toBe(true)
   expect(r.text).toMatch(/read-only/i)
   await expect(page.locator('.approval')).toHaveCount(0)
   // Reads still work.
-  expect((await mcp.call('get_balances', {})).isError).toBe(false)
+  expect((await mcp.call('get_balances', { accountNumber: ACCT })).isError).toBe(false)
 })
 
 test('a device without admin sees agent settings but cannot change them', async () => {

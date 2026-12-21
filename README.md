@@ -165,8 +165,13 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 
 - **No brokerage secrets on clients.** The tastytrade client secret and refresh token live only on the server, encrypted with AES-256-GCM. The 32-byte master key comes from `TDSRV_MASTER_KEY` (base64 or hex), `TDSRV_MASTER_KEY_FILE`, or `<config>/master.key` (created by `init`, mode 0600). We chose a key file over an OS keyring because a server started by systemd or launchd at boot usually has no unlocked keyring; keep the key out of backups of the data directory. `tdsrv` refuses a key file other users can read. Config and data directories are 0700, secret files 0600.
 - **Devices** authenticate with ECDSA P-256 keys: the server stores only public keys and signs nothing; clients sign a per-connection nonce bound to the server id, the purpose and, where known, the TLS certificate they saw. A server with built-in TLS rejects a client that saw a different certificate, so a relayed signature is useless. Pairing codes are stored hashed, expire, work once, and lock after 20 wrong tries. Auth and pairing are rate limited per IP.
-- **Permissions** are checked on the server for every call. Order actions are rate limited per device (30 a minute by default) and every submit, change and cancel is written to the audit log with the device id (`audit` table in `tdsrv.db`).
-- **Order safety** (server-side): every submission carries a unique `external-identifier`; order POSTs are never retried; a submit that times out or gets a 5xx is looked up before the server answers. Clients never retry either: if the connection drops mid-order, the app says the outcome is unknown.
+- **Permissions** are checked on the server for every call, and again right before an order is sent. Placements and changes are rate limited per device (30 a minute by default); cancels have their own budget (120). Every submit, change and cancel is written to the audit log with the device id (`audit` table in `tdsrv.db`); an audit-log failure never changes an order's result.
+- **Order safety** (server-side; details in [PROTOCOL.md](apps/server/PROTOCOL.md#order-intents)):
+  - **Every order names its account.** There is no server-wide "selected account": which account a device shows is that device's view state. The server checks the account is on the login and keeps tastytrade's `authority-level`; it refuses to send for an account the login cannot trade.
+  - **What you review is what is sent.** Review stores the exact tastytrade request (aliases resolved, external identifier `td-<intentId>`) with its dry-run, for 2 minutes. Send submits that stored request by id; nothing is rebuilt. Dry-run is required for orders, brackets and changes. Review-and-send in one action exists only in the simulator and sandbox.
+  - **At most once.** A durable claim in SQLite (`synchronous=FULL`) lets exactly one caller send an intent. Repeats (double clicks, retries after a dropped reply, other devices) get the stored outcome. Mutations are never retried at the HTTP level either: no retry after a 401, no redirects followed.
+  - **Unknown is unknown.** If tastytrade's answer is lost (timeout, 5xx, crash mid-send), the order is never resent. The server reconciles from the account stream and every page of the order lists, shows a persistent warning (account, order, reference, last check, Recheck) until there is evidence or you acknowledge it, and raises an alarm if a result it got could not be saved.
+- **Quotes for valuation** must be live: from the current DXLink connection, executable side only (ask to buy, bid to sell), at most 5 s old. A disconnect clears bid/ask everywhere.
 - **Read-only.** Any device can turn it on; only an `admin` device can turn it off. `readOnly: true` in `config.json`, `tdsrv start --read-only` or `TASTY_FORCE_READONLY=1` lock it on: no client can switch it off. Review (dry-run) still works. It blocks agents too.
 - **Network.** HTTP only on loopback, or on a private/tailnet address with `--allow-private-http`; TLS (built-in or via a proxy) otherwise. On a loopback listener the server checks the `Host` header (DNS rebinding); browsers from other origins are refused. Frames are capped at 1 MiB, slow clients cannot grow server memory (see PROTOCOL.md).
 - **What the audit log does not contain:** tokens, secrets or signatures.
@@ -179,10 +184,11 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 - **Multi-monitor:** `⧉` moves a panel into its own window, which you can drag to any display. Window positions and dock layouts are saved **per monitor arrangement**. When you dock the laptop or plug in the same screens again, your layout comes back.
 - **Link colors:** panels that share a color follow the same symbol. Click a watchlist row and the red chart, chain, ticket and T&S panels all switch to it.
 - **Orders:**
-  - Every order is dry-run first. The review shows the buying-power effect, fees and any warnings, and you then send it.
+  - Every order is dry-run first. The review shows exactly what will be sent (legs, price, account, environment), the buying-power effect, fees and any warnings, and you then send it. Any edit (or switching accounts) clears the review; holding Enter never sends twice.
+  - The account selector in the status bar only changes what this device shows; each order carries its account.
   - Option chains are part of the order flow. Click a bid to sell or an ask to buy, and the trade is staged in the ticket with the same color. Shift-click adds legs to build spreads.
-  - Brackets are sent as OTOCO orders: an entry plus a take-profit/stop-loss OCO pair.
-  - In the Orders panel, click a working order's price to change it.
+  - Brackets are sent as OTOCO orders: a single-leg entry that opens a position, plus a take-profit/stop-loss OCO pair that closes it.
+  - In the Orders panel, click a working order's price to change it (reviewed, then **Send change**). Partially filled orders cannot be changed: cancel and re-enter. **Cancel all** sends one cancel per order or bracket and reports each result. Orders whose outcome is unknown are listed at the top with **Recheck**.
   - Read-only mode (Server dialog) blocks sending, changing and cancelling; Review still works.
 - **Charts** run on the in-house engine ([`packages/charts`](packages/charts/README.md)): candles, hollow, Heikin Ashi, bars, line, area and baseline; 18 indicators with parameters; 17 drawing tools on the left rail (click the small corner of a tool for its group); magnet; log, percent and auto scales; one compare symbol; 1m to monthly; **ETH** shows extended hours.
   - Keyboard: <kbd>Esc</kbd> drops the tool or the selection, <kbd>Delete</kbd> removes the selected drawing, <kbd>⌥H</kbd> / <kbd>⌥J</kbd> / <kbd>⌥V</kbd> put a horizontal line, horizontal ray or vertical line at the crosshair, <kbd>⌥T</kbd> / <kbd>⌥F</kbd> / <kbd>⌥R</kbd> pick the trend line, fib retracement or rectangle.
@@ -209,18 +215,22 @@ The token is stored encrypted on the server. The app's window only shows its las
 | --- | --- | --- |
 | Market data | `search_symbols`, `get_quotes` (up to 50), `get_option_chain` | on |
 | Account | `get_accounts`, `get_balances`, `get_positions` (with marks) | on |
-| Orders | `get_orders` (working / today) | on |
-| Preview orders | `preview_order` (dry run, nothing is sent) | on |
-| Place orders | `place_order` (single, multi-leg, bracket) | **off** |
-| Change and cancel | `cancel_order`, `replace_order` (price, type, time in force) | **off** |
+| Orders | `get_orders` (working / today), `get_intent`, `list_intents` | on |
+| Preview orders | `preview_order` (dry run; returns an `intentId`; nothing is sent) | on |
+| Place orders | `place_order {intentId, accountNumber}` (single, multi-leg, bracket) | **off** |
+| Change and cancel | `preview_replace` + `replace_order {intentId, accountNumber}`, `cancel_order {accountNumber, orderId\|complexOrderId, requestId}` | **off** |
+
+**Accounts:** agents see and use only the accounts you tick in the Agents dialog (none by default). Every account tool and order takes an `accountNumber`.
+
+**Flow:** `preview_order` stores the exact request and returns `intentId`; `place_order` sends exactly that, at most once. Calling `place_order` again with the same `intentId` (for example after a dropped reply) returns the outcome and never sends twice; `cancel_order` is idempotent on `requestId`. An `unknown` outcome is never resent; follow it with `get_intent`.
 
 **Guards for agent orders:**
 
-- **Approval:** each agent order, change and cancel pops up on your connected devices that hold `trade` (orders) or `modify` (changes, cancels), with side, quantity, symbol, type, price, time in force and environment. The first answer wins. No device online, no answer within 60 seconds, or every asked device disconnecting means **rejected**. On by default.
-- **Max order value:** refused above this amount ($1,000 by default): limit price × quantity × multiplier; market orders use the ask (buys) or bid (sells); no price, no order.
+- **Approval:** each agent order, change and cancel pops up on your connected devices that hold `trade` (orders) or `modify` (changes, cancels), with the exact reviewed request, account and environment. The approval is bound to that intent. The first answer wins. No device online, no answer within 60 seconds, or every asked device disconnecting means **rejected**. Right before sending, the server checks again that the approving device still exists and holds the permission. On by default.
+- **Net premium cap** (was "max order value"): refused above this amount ($1,000 by default): |net price per spread unit| × units (gcd of leg quantities) × multiplier, with one shared pricing model. Market orders are valued at a fresh ask (buys) or bid (sells) from the live feed, at review and again after approval; a stale or missing quote means no order. Legs with different multipliers are refused. **This is not a risk limit**: it does not bound the risk of short options, or what stop and market orders fill at.
 - **Instrument types:** only the types you tick (equities by default).
 - **Rate limit:** at most 10 agent order actions per minute.
-- **Read-only** blocks agents too. Agent orders go through the same server code as yours: unique external identifier, never retried. They use the account selected on the server.
+- **Read-only** blocks agents too. Agent orders go through the same order engine as yours (frozen request, at-most-once dispatch, reconciliation). Intents are bound to the agent token: after **Regenerate**, older intents cannot be sent.
 - Every tool call is audited (time, tool, arguments, outcome; never the token). The last 20 show in the dialog.
 
 ## Server CLI
@@ -283,3 +293,5 @@ Neither can change your account. Both skip without the variables. Set `TASTY_LIV
 - Before 9:30 ET, a stock's **Last** is the previous regular-session close. tastytrade's stream has no extended-hours trade event (`TradeETH`), but bid/ask and charts are live in extended hours.
 - Futures-option P&L uses the multiplier tastytrade reports on the position. That path was not checked against a real futures-option position yet.
 - `tdsrv update` does not update itself yet.
+- The fields tastytrade's replace (`PUT /accounts/{a}/orders/{id}`) accepts were taken from its documentation (order type, time in force, price, price effect, stop trigger, GTD date, external identifier) and are exercised only in the simulator so far; verify against sandbox before relying on order changes in production.
+- Brackets are v1: single-leg opening entries only.

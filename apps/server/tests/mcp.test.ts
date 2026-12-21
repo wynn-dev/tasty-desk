@@ -1,10 +1,13 @@
 import { request } from 'node:http'
-import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
 import type { AgentAuditEntry, AgentSettings, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
-import { RateLimiter, checkInstrumentTypes, checkNotional, orderNotional } from '../src/mcp/guards'
-import { callTool, listTools, type ToolContext, type TradingSession } from '../src/mcp/tools'
+import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
+import { callTool, listTools, type AgentEngine, type ApprovalAsk, type ToolContext, type TradingSession } from '../src/mcp/tools'
 import { McpHandler } from '../src/mcp/server'
+import type { EnginePrincipal } from '../src/orders/engine'
+import type { IntentRow } from '../src/orders/intents'
+import { fixture, type Fixture } from './fakeBroker'
 
 const vi = { fn: mock }
 
@@ -22,7 +25,8 @@ const DEFAULTS: AgentSettings = {
   requireApproval: true,
   maxNotional: 1000,
   allowedInstrumentTypes: ['Equity'],
-  maxActionsPerMinute: 10
+  maxActionsPerMinute: 10,
+  accounts: []
 }
 
 const limit = (price: number, qty = 1, symbol = 'AAPL'): OrderRequest => ({
@@ -103,59 +107,19 @@ describe('host and origin checks', () => {
 
 // ------------------------------------------------------------------ guards
 
-describe('order value', () => {
-  it('uses limit price × quantity × multiplier', () => {
-    expect(orderNotional(limit(150, 5), [{ multiplier: 1 }])).toEqual({ notional: 750 })
-    const opt: OrderRequest = { ...limit(2.5, 3), legs: [{ instrumentType: 'Equity Option', symbol: 'X', quantity: 3, action: 'Buy to Open' }] }
-    expect(orderNotional(opt, [{ multiplier: 100 }])).toEqual({ notional: 750 })
-  })
-
-  it('prices spreads per unit with the largest multiplier', () => {
-    const spread: OrderRequest = {
-      orderType: 'Limit',
-      timeInForce: 'Day',
-      price: 1.2,
-      priceEffect: 'Credit',
-      legs: [
-        { instrumentType: 'Equity Option', symbol: 'A', quantity: 2, action: 'Sell to Open' },
-        { instrumentType: 'Equity Option', symbol: 'B', quantity: 2, action: 'Buy to Open' }
-      ]
-    }
-    const r = orderNotional(spread, [{ multiplier: 100 }, { multiplier: 100 }])
-    expect('notional' in r && r.notional).toBeCloseTo(240)
-  })
-
-  it('uses the ask for market buys and the bid for market sells', () => {
-    const buy: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'A', quantity: 10, action: 'Buy to Open' }] }
-    const sell: OrderRequest = { ...buy, legs: [{ ...buy.legs[0], action: 'Sell to Close' }] }
-    expect(orderNotional(buy, [{ multiplier: 1, bid: 99, ask: 101 }])).toEqual({ notional: 1010 })
-    expect(orderNotional(sell, [{ multiplier: 1, bid: 99, ask: 101 }])).toEqual({ notional: 990 })
-  })
-
-  it('refuses when no price is known', () => {
-    const buy: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'A', quantity: 1, action: 'Buy' }] }
-    expect(orderNotional(buy, [{ multiplier: 1 }])).toHaveProperty('error')
-    expect(orderNotional({ ...limit(1), price: undefined }, [{ multiplier: 1 }])).toHaveProperty('error')
-    expect(orderNotional({ ...limit(1), orderType: 'Stop', stopTrigger: undefined }, [{ multiplier: 1 }])).toHaveProperty('error')
-  })
-
-  it('uses the higher of limit and trigger for stop limits', () => {
-    const o: OrderRequest = { ...limit(10, 10), orderType: 'Stop Limit', stopTrigger: 12 }
-    expect(orderNotional(o, [{ multiplier: 1 }])).toEqual({ notional: 120 })
-  })
-
-  it('checks the cap', () => {
-    expect(checkNotional(1000, 1000)).toBeNull()
-    expect(checkNotional(1000.01, 1000)).toMatch(/above/)
+describe('premium cap (renamed from "order value")', () => {
+  it('checks the cap and explains what it is', () => {
+    expect(checkPremium(1000, 1000)).toBeNull()
+    expect(checkPremium(1000.01, 1000)).toMatch(/Net premium .* above the \$1000\.00 cap/)
+    expect(checkPremium(Number.NaN, 1000)).toMatch(/cannot be computed/)
   })
 })
 
 describe('instrument types', () => {
   it('allows only listed types', () => {
-    expect(checkInstrumentTypes(limit(1), ['Equity'])).toBeNull()
-    const opt: OrderRequest = { ...limit(1), legs: [{ instrumentType: 'Equity Option', symbol: 'X', quantity: 1, action: 'Buy to Open' }] }
-    expect(checkInstrumentTypes(opt, ['Equity'])).toMatch(/Equity Option/)
-    expect(checkInstrumentTypes(limit(1), [])).toMatch(/none/)
+    expect(checkInstrumentTypes(['Equity'], ['Equity'])).toBeNull()
+    expect(checkInstrumentTypes(['Equity Option'], ['Equity'])).toMatch(/Equity Option/)
+    expect(checkInstrumentTypes(['Equity'], [])).toMatch(/none/)
   })
 })
 
@@ -171,37 +135,83 @@ describe('rate limiter', () => {
   })
 })
 
-// ------------------------------------------------------------------ tools
+// ------------------------------------------------------------------ tools (real engine, fake broker)
 
-function fakeContext(over: Partial<AgentSettings> = {}, sessionOver: Partial<TradingSession> = {}) {
-  const settings: AgentSettings = { ...DEFAULTS, ...over, permissions: { ...DEFAULTS.permissions, ...(over.permissions ?? {}) } }
+interface Ctx {
+  ctx: ToolContext
+  f: Fixture
+  approve: ReturnType<typeof vi.fn>
+  audit: AgentAuditEntry[]
+  settings: AgentSettings
+  devices: Map<string, string[]>
+}
+
+let fx: Fixture | null = null
+afterEach(() => {
+  fx?.close()
+  fx = null
+})
+
+function toolContext(over: Partial<AgentSettings> = {}): Ctx {
+  const f = (fx = fixture())
+  const settings: AgentSettings = { ...DEFAULTS, accounts: ['A1'], ...over, permissions: { ...DEFAULTS.permissions, ...(over.permissions ?? {}) } }
   const audit: AgentAuditEntry[] = []
+  const devices = new Map<string, string[]>([['dev_owner', ['read', 'trade', 'modify']]])
+  const limiter = new RateLimiter(() => settings.maxActionsPerMinute)
+  // mirrors AgentService.principal(): fresh settings, account scope, approval by a still-valid device
+  const principal: EnginePrincipal = {
+    ref: { kind: 'agent', id: 'agent:test' },
+    take: () => limiter.take(),
+    owns: (r: IntentRow) => r.principal.id === 'agent:test',
+    authorize: (r: IntentRow) => {
+      if (!settings.accounts.includes(r.account)) throw new Error('account not enabled')
+      if (settings.requireApproval) {
+        if (r.review !== 'approved' || !r.approval) throw new Error('not approved')
+        if (!devices.get(r.approval.deviceId)?.includes('trade')) throw new Error('The device that approved this was revoked')
+      }
+    }
+  }
+  const e = f.engine
+  const engine: AgentEngine = {
+    preview: (p) => e.preview(principal, p),
+    prepareCancel: (p) => e.prepareCancel(principal, p),
+    submit: (p, h) => e.submit(principal, p, h),
+    get: (id) => e.get(principal, id),
+    list: (a) => e.list({ account: a, principal: principal.ref }),
+    row: (id) => e.row(id),
+    premium: (id) => e.premium(id),
+    tradingBlocked: () => e.tradingBlocked(),
+    approveOnce: (row, ask) => e.approveOnce(row, ask)
+  }
+  const approve = vi.fn(async (_ask?: unknown, _signal?: unknown) => ({ approved: true, approvalId: 'ap1', deviceId: 'dev_owner' }))
   const session: TradingSession = {
     env: 'mock',
     search: async () => [],
-    resolve: async (s) => ({ symbol: s, instrumentType: 'Equity', streamerSymbol: s, multiplier: 1 }),
+    resolve: (s) => f.broker.resolve(s),
     chain: async () => ({ underlying: 'X', instrumentType: 'Equity Option', sharesPerContract: 100, expirations: [] }),
-    snapshot: () => ({ accounts: [], selected: 'A1', positions: [], orders: [] }),
-    todayOrders: async () => [],
-    dryRun: async () => ({ ok: true, errors: [], warnings: [] }),
-    dryRunBracket: async () => ({ ok: true, errors: [], warnings: [] }),
-    submit: vi.fn(async () => ({ ok: true, orderId: '1', externalIdentifier: 'td-1' })),
-    submitBracket: vi.fn(async () => ({ ok: true, orderId: '1', externalIdentifier: 'td-1' })),
-    replace: vi.fn(async () => ({ ok: true, orderId: '1', externalIdentifier: 'td-1' })),
-    cancel: vi.fn(async () => ({ ok: true })),
-    assertCanTrade: () => {},
-    ...sessionOver
+    accounts: () => f.broker.accounts,
+    snapshot: (a) => ({ accountNumber: a, accounts: f.broker.accounts, positions: [], orders: [] }),
+    todayOrders: async () => []
   }
-  const approve = vi.fn(async (_ask?: unknown, _signal?: unknown) => true)
   const ctx: ToolContext = {
     session: () => session,
+    engine: () => engine,
     settings: () => settings,
     quotes: async (syms) => new Map<string, Quote>(syms.map((s) => [s, { bid: 99, ask: 100, last: 99.5 }])),
-    approve,
-    limiter: new RateLimiter(() => settings.maxActionsPerMinute),
-    audit: (e) => audit.push(e)
+    approve: approve as unknown as ToolContext['approve'],
+    audit: (x) => audit.push(x)
   }
-  return { ctx, session, approve, audit, settings }
+  return { ctx, f, approve, audit, settings, devices }
+}
+
+const text = (r: { content: { text: string }[] }) => r.content[0].text
+const json = (r: { content: { text: string }[] }) => JSON.parse(text(r))
+const placing = { permissions: { ...DEFAULTS.permissions, 'orders:place': true } }
+
+async function previewId(c: Ctx, order: OrderRequest = limit(100), accountNumber = 'A1') {
+  const r = await callTool(c.ctx, 'preview_order', { accountNumber, order })
+  expect(r.isError).toBeFalsy()
+  return json(r).intentId as string
 }
 
 const names = (perms: AgentSettings['permissions']) => listTools(perms).map((t) => t.name)
@@ -209,110 +219,203 @@ const names = (perms: AgentSettings['permissions']) => listTools(perms).map((t) 
 describe('tool permissions', () => {
   it('lists only enabled tools', () => {
     const def = names(DEFAULTS.permissions)
-    expect(def).toEqual(expect.arrayContaining(['search_symbols', 'get_quotes', 'get_option_chain', 'get_accounts', 'get_balances', 'get_positions', 'get_orders', 'preview_order']))
+    expect(def).toEqual(expect.arrayContaining(['search_symbols', 'get_quotes', 'get_option_chain', 'get_accounts', 'get_balances', 'get_positions', 'get_orders', 'preview_order', 'get_intent', 'list_intents']))
     expect(def).not.toContain('place_order')
     expect(def).not.toContain('cancel_order')
     expect(def).not.toContain('replace_order')
     const none = Object.fromEntries(Object.keys(DEFAULTS.permissions).map((k) => [k, false])) as AgentSettings['permissions']
     expect(names(none)).toEqual([])
     expect(names({ ...none, 'orders:place': true })).toEqual(['place_order'])
-    expect(names({ ...none, 'orders:modify': true }).sort()).toEqual(['cancel_order', 'replace_order'])
+    expect(names({ ...none, 'orders:modify': true }).sort()).toEqual(['cancel_order', 'preview_replace', 'replace_order'])
     for (const t of listTools(DEFAULTS.permissions)) expect(t.inputSchema.type).toBe('object')
   })
 
   it('re-checks on call and audits the denial', async () => {
-    const { ctx, session, audit } = fakeContext()
-    const r = await callTool(ctx, 'place_order', { order: limit(1) })
+    const c = toolContext()
+    const r = await callTool(c.ctx, 'place_order', { intentId: 'x', accountNumber: 'A1' })
     expect(r.isError).toBe(true)
-    expect(r.content[0].text).toMatch(/Permission denied: orders:place/)
-    expect(session.submit).not.toHaveBeenCalled()
-    expect(audit[0]).toMatchObject({ tool: 'place_order', outcome: 'denied', permission: 'orders:place' })
+    expect(text(r)).toMatch(/Permission denied: orders:place/)
+    expect(c.f.broker.transmits).toHaveLength(0)
+    expect(c.audit[0]).toMatchObject({ tool: 'place_order', outcome: 'denied', permission: 'orders:place' })
   })
 
   it('rejects unknown tools and bad arguments', async () => {
-    const { ctx } = fakeContext()
-    expect((await callTool(ctx, 'nope', {})).isError).toBe(true)
-    const r = await callTool(ctx, 'get_quotes', { symbols: [] })
+    const c = toolContext()
+    expect((await callTool(c.ctx, 'nope', {})).isError).toBe(true)
+    expect((await callTool(c.ctx, 'get_quotes', { symbols: [] })).isError).toBe(true)
+    expect((await callTool(c.ctx, 'get_quotes', { symbols: Array.from({ length: 51 }, (_, i) => `S${i}`) })).isError).toBe(true)
+    // every account tool needs an explicit account
+    expect(text(await callTool(c.ctx, 'get_balances', {}))).toMatch(/accountNumber/)
+  })
+
+  it('agents only see and use accounts the owner enabled', async () => {
+    const c = toolContext({ ...placing, accounts: ['A1'] })
+    expect(json(await callTool(c.ctx, 'get_accounts', {})).accounts.map((a: { accountNumber: string }) => a.accountNumber)).toEqual(['A1'])
+    const r = await callTool(c.ctx, 'preview_order', { accountNumber: 'B2', order: limit(1) })
     expect(r.isError).toBe(true)
-    expect((await callTool(ctx, 'get_quotes', { symbols: Array.from({ length: 51 }, (_, i) => `S${i}`) })).isError).toBe(true)
+    expect(text(r)).toMatch(/not enabled for agents/)
+    expect(text(await callTool(c.ctx, 'get_positions', { accountNumber: 'B2' }))).toMatch(/not enabled/)
   })
 })
 
-describe('place_order guards', () => {
-  const placing = { permissions: { ...DEFAULTS.permissions, 'orders:place': true } }
+describe('preview_order / place_order', () => {
+  it('preview returns an intent id and the frozen request; nothing is sent', async () => {
+    const c = toolContext()
+    const r = json(await callTool(c.ctx, 'preview_order', { accountNumber: 'A1', order: limit(100, 2) }))
+    expect(r.intentId).toBeTruthy()
+    expect(r.request['external-identifier']).toBe(`td-${r.intentId}`)
+    expect(r.agentLimits).toMatchObject({ ok: true, netPremium: 200 })
+    expect(c.f.broker.transmits).toHaveLength(0)
+  })
 
-  it('refuses above max notional without asking', async () => {
-    const { ctx, session, approve, audit } = fakeContext(placing)
-    const r = await callTool(ctx, 'place_order', { order: limit(200, 10) })
+  it('refuses above the premium cap without asking', async () => {
+    const c = toolContext(placing)
+    const id = await previewId(c, limit(200, 10))
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
     expect(r.isError).toBe(true)
-    expect(r.content[0].text).toMatch(/above the \$1000\.00 limit/)
-    expect(approve).not.toHaveBeenCalled()
-    expect(session.submit).not.toHaveBeenCalled()
-    expect(audit.at(-1)?.outcome).toBe('denied')
+    expect(text(r)).toMatch(/above the \$1000\.00 cap/)
+    expect(c.approve).not.toHaveBeenCalled()
+    expect(c.f.broker.transmits).toHaveLength(0)
+    expect(c.audit.at(-1)?.outcome).toBe('denied')
   })
 
   it('refuses disallowed instrument types', async () => {
-    const { ctx, approve } = fakeContext(placing)
-    const opt: OrderRequest = { ...limit(1), legs: [{ instrumentType: 'Equity Option', symbol: 'X', quantity: 1, action: 'Buy to Open' }] }
-    const r = await callTool(ctx, 'place_order', { order: opt })
-    expect(r.content[0].text).toMatch(/may not trade Equity Option/)
-    expect(approve).not.toHaveBeenCalled()
+    const c = toolContext(placing)
+    const opt: OrderRequest = { ...limit(1), legs: [{ instrumentType: 'Equity Option', symbol: 'AAPL  261218C00200000', quantity: 1, action: 'Buy to Open' }] }
+    const id = await previewId(c, opt)
+    expect(text(await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' }))).toMatch(/may not trade Equity Option/)
+    expect(c.approve).not.toHaveBeenCalled()
   })
 
-  it('values market orders at the ask', async () => {
-    const { ctx, approve } = fakeContext(placing)
+  it('values market orders at a fresh ask and refuses stale quotes (finding #9)', async () => {
+    const c = toolContext(placing)
     const mkt: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'A', quantity: 11, action: 'Buy to Open' }] }
-    const r = await callTool(ctx, 'place_order', { order: mkt })
-    expect(r.content[0].text).toMatch(/\$1100\.00/)
-    expect(approve).not.toHaveBeenCalled()
+    const id = await previewId(c, mkt)
+    c.f.quotes.set('A:ask', { reason: 'stale', ageMs: 30_000 })
+    expect(text(await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' }))).toMatch(/No fresh ask/)
+    c.f.quotes.set('A:ask', { price: 100, ageMs: 10 })
+    expect(text(await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' }))).toMatch(/\$1100\.00/)
+    expect(c.approve).not.toHaveBeenCalled()
+  })
+
+  it('re-checks a market quote after the approval', async () => {
+    const c = toolContext(placing)
+    const mkt: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'A', quantity: 1, action: 'Buy to Open' }] }
+    const id = await previewId(c, mkt)
+    c.f.quotes.set('A:ask', { price: 100, ageMs: 10 })
+    c.approve.mockImplementationOnce(async () => {
+      c.f.quotes.set('A:ask', { reason: 'disconnected' })
+      return { approved: true, approvalId: 'a', deviceId: 'dev_owner' }
+    })
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(r.isError).toBe(true)
+    expect(c.f.broker.transmits).toHaveLength(0)
   })
 
   it('obeys read-only before asking', async () => {
-    const { ctx, approve, session } = fakeContext(placing, {
-      assertCanTrade: () => {
-        throw new Error('Read-only mode is on.')
-      }
-    })
-    const r = await callTool(ctx, 'place_order', { order: limit(1) })
-    expect(r.content[0].text).toMatch(/Read-only/)
-    expect(approve).not.toHaveBeenCalled()
-    expect(session.submit).not.toHaveBeenCalled()
+    const c = toolContext(placing)
+    const id = await previewId(c)
+    c.f.readOnly.on = true
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(text(r)).toMatch(/Read-only/)
+    expect(c.approve).not.toHaveBeenCalled()
+    expect(c.f.broker.transmits).toHaveLength(0)
   })
 
-  it('sends only after approval, once', async () => {
-    const { ctx, approve, session, audit } = fakeContext(placing)
-    const r = await callTool(ctx, 'place_order', { order: limit(100, 2) })
+  it('sends only after approval of that exact intent, once', async () => {
+    const c = toolContext(placing)
+    const id = await previewId(c, limit(100, 2))
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
     expect(r.isError).toBeUndefined()
-    expect(approve).toHaveBeenCalledTimes(1)
-    const ask = approve.mock.calls[0] as unknown as [{ lines: string[] }]
-    expect(ask[0].lines.join('\n')).toMatch(/Buy to Open 2 AAPL/)
-    expect(session.submit).toHaveBeenCalledTimes(1)
-    expect(audit.at(-1)?.outcome).toBe('ok')
+    expect(json(r).outcome).toBe('accepted')
+    expect(c.approve).toHaveBeenCalledTimes(1)
+    const ask = (c.approve.mock.calls[0] as unknown as [ApprovalAsk])[0]
+    expect(ask).toMatchObject({ intentId: id, accountNumber: 'A1', operation: 'place' })
+    expect(ask.lines.join('\n')).toMatch(/Buy to Open 2 AAPL/)
+    expect(c.f.broker.transmits).toHaveLength(1)
+    expect(c.audit.at(-1)?.outcome).toBe('ok')
   })
 
-  it('does not send when rejected', async () => {
-    const { ctx, approve, session, audit } = fakeContext(placing)
-    approve.mockResolvedValueOnce(false)
-    const r = await callTool(ctx, 'place_order', { order: limit(100) })
+  it('a dropped reply retried with the same intent id never sends twice, and concurrent retries share one approval', async () => {
+    const c = toolContext(placing)
+    const id = await previewId(c)
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    c.approve.mockImplementationOnce(async () => {
+      await gate
+      return { approved: true, approvalId: 'a', deviceId: 'dev_owner' }
+    })
+    const a = callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    const b = callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    release()
+    const [ra, rb] = await Promise.all([a, b])
+    // one call sent it; the other lost the claim and saw it in flight (or done)
+    const outs = [json(ra).outcome, json(rb).outcome]
+    expect(outs).toContain('accepted')
+    expect(outs.every((o) => o === 'accepted' || o === 'pending')).toBe(true)
+    expect(c.approve).toHaveBeenCalledTimes(1)
+    const rc = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(json(rc).outcome).toBe('accepted')
+    expect(c.f.broker.transmits).toHaveLength(1)
+  })
+
+  it('approval revoked mid-flight (approving device loses the permission) sends nothing', async () => {
+    const c = toolContext(placing)
+    const id = await previewId(c)
+    c.approve.mockImplementationOnce(async () => {
+      c.devices.set('dev_owner', ['read'])
+      return { approved: true, approvalId: 'a', deviceId: 'dev_owner' }
+    })
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
     expect(r.isError).toBe(true)
-    expect(session.submit).not.toHaveBeenCalled()
-    expect(audit.at(-1)?.outcome).toBe('rejected')
+    expect(text(r)).toMatch(/revoked/)
+    expect(c.f.broker.transmits).toHaveLength(0)
+  })
+
+  it('does not send when rejected, and a rejected intent stays rejected', async () => {
+    const c = toolContext(placing)
+    const id = await previewId(c)
+    c.approve.mockResolvedValueOnce({ approved: false, approvalId: 'a' })
+    const r = await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(r.isError).toBe(true)
+    expect(c.audit.at(-1)?.outcome).toBe('rejected')
+    expect(json(await callTool(c.ctx, 'get_intent', { intentId: id })).outcome).toBe('denied')
+    expect((await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })).isError).toBe(true)
+    expect(c.approve).toHaveBeenCalledTimes(1)
+    expect(c.f.broker.transmits).toHaveLength(0)
   })
 
   it('skips the prompt only when approval is turned off', async () => {
-    const { ctx, approve, session } = fakeContext({ ...placing, requireApproval: false })
-    await callTool(ctx, 'place_order', { order: limit(100) })
-    expect(approve).not.toHaveBeenCalled()
-    expect(session.submit).toHaveBeenCalledTimes(1)
+    const c = toolContext({ ...placing, requireApproval: false })
+    const id = await previewId(c)
+    await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'A1' })
+    expect(c.approve).not.toHaveBeenCalled()
+    expect(c.f.broker.transmits).toHaveLength(1)
+  })
+
+  it('names the account: an intent cannot be placed into another account', async () => {
+    const c = toolContext({ ...placing, accounts: ['A1', 'B2'] })
+    const id = await previewId(c, limit(1), 'A1')
+    expect(text(await callTool(c.ctx, 'place_order', { intentId: id, accountNumber: 'B2' }))).toMatch(/is for account A1/)
+    expect(c.f.broker.transmits).toHaveLength(0)
   })
 
   it('rate-limits order actions', async () => {
-    const { ctx, session } = fakeContext({ ...placing, requireApproval: false, maxActionsPerMinute: 3 })
+    const c = toolContext({ ...placing, requireApproval: false, maxActionsPerMinute: 3 })
     const results = []
-    for (let i = 0; i < 4; i++) results.push(await callTool(ctx, 'place_order', { order: limit(1) }))
+    for (let i = 0; i < 4; i++) results.push(await callTool(c.ctx, 'place_order', { intentId: await previewId(c, limit(1)), accountNumber: 'A1' }))
     expect(results.map((r) => !!r.isError)).toEqual([false, false, false, true])
-    expect(results[3].content[0].text).toMatch(/Rate limit/)
-    expect(session.submit).toHaveBeenCalledTimes(3)
+    expect(text(results[3])).toMatch(/Rate limit/)
+    expect(c.f.broker.transmits).toHaveLength(3)
+  })
+
+  it('cancel_order is idempotent on requestId', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
+    const held = c.f.broker.hold('A1')
+    const a = json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(held.id), requestId: 'req-00000001' }))
+    const b = json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(held.id), requestId: 'req-00000001' }))
+    expect(a.intentId).toBe(b.intentId)
+    expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
   })
 })
 
@@ -320,7 +423,9 @@ describe('place_order guards', () => {
 
 describe('HTTP endpoint', () => {
   const token = generateToken()
-  const { ctx, settings } = fakeContext()
+  const own = toolContext()
+  fx = null // this describe closes its own fixture
+  const { ctx, settings } = own
   let port = 0
   const handler = new McpHandler({
     token: () => token,
@@ -338,7 +443,10 @@ describe('HTTP endpoint', () => {
     fetch(url, { method: 'POST', headers: h, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })
 
   beforeAll(() => {})
-  afterAll(() => server.stop(true))
+  afterAll(() => {
+    server.stop(true)
+    own.f.close()
+  })
   beforeEach(() => {
     settings.permissions = { ...DEFAULTS.permissions }
   })

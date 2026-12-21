@@ -99,3 +99,25 @@ export async function pairPhone(server: SimServer, permissions = 'read,preview')
   await client.pair(p.code, 'e2e phone')
   return client
 }
+
+/**
+ * Place an order the way the app does: review it on the server (a frozen,
+ * dry-run intent) and then send exactly that intent. Returns `{ ok, outcome,
+ * error, intent }`; refusals (read-only, locked, permissions) come back as
+ * `ok: false` with the message.
+ */
+export async function placeOrder(page: Page, order: Record<string, unknown>) {
+  return page.evaluate(async (o) => {
+    const t = (window as any).tasty
+    try {
+      const snap = await t.accountSnapshot()
+      const accountNumber = snap.accountNumber ?? snap.selected ?? snap.accounts?.[0]?.accountNumber
+      const intent = await t.preview({ accountNumber, order: o, clientRequestId: crypto.randomUUID() })
+      if (intent.outcome !== 'reviewed') return { ok: false, outcome: intent.outcome, error: intent.error ?? 'not reviewed', intent }
+      const r = await t.submitIntent({ intentId: intent.id, accountNumber })
+      return { ok: r.outcome === 'accepted' || r.outcome === 'pending', outcome: r.outcome, error: r.error, intent: r }
+    } catch (e) {
+      return { ok: false, error: (e as Error).message }
+    }
+  }, order)
+}

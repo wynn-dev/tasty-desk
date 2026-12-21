@@ -33,6 +33,8 @@ const FLAG_REMOVE = 0x02
 const FLAG_SNAPSHOT_END = 0x08
 const FLAG_SNAPSHOT_SNIP = 0x10
 const CANDLE_LIMIT = 100
+/** bars kept per series in memory (oldest dropped) */
+const MAX_BARS = 20_000
 const TS_KEEP = 1000
 
 /**
@@ -59,6 +61,8 @@ interface SinkInterest {
 
 interface CandleSeries {
   bars: Map<number, Candle>
+  /** earliest history requested from DXLink (ms); a longer request backfills */
+  fromTime: number
   snapshotSent: boolean
   dirty: Map<number, Candle>
   lastEventAt: number
@@ -67,6 +71,28 @@ interface CandleSeries {
 }
 
 const isOptionStreamer = (s: string) => s.startsWith('.')
+
+/** Executable-quote bookkeeping per symbol: when each side last arrived, in which connection. */
+interface SideState {
+  /** connection generation the sides were received in */
+  gen: number
+  bidAt: number
+  askAt: number
+  /** exchange times from DXLink (`bidTime` / `askTime`), ms epoch; 0 when unknown */
+  bidEx: number
+  askEx: number
+}
+
+export interface ExecutableQuote {
+  price?: number
+  /** why there is no usable price */
+  reason?: 'disconnected' | 'missing' | 'stale'
+  /** age of the side in ms, when present */
+  ageMs?: number
+}
+
+/** Default freshness for valuing market orders. */
+export const DEFAULT_QUOTE_MAX_AGE_MS = 5000
 
 export interface MarketDataHooks {
   /** a candle series finished loading its history (used for the candle cache) */
@@ -85,6 +111,10 @@ export class MarketDataHub {
   private sinks = new Map<MarketSink, SinkInterest>()
   private candles = new Map<string, CandleSeries>()
   private tsBuf = new Map<string, TimeSale[]>()
+  private sides = new Map<string, SideState>()
+  /** bumps on every DXLink disconnect; quotes from older generations are not executable */
+  private gen = 1
+  private connected = false
   private flushTimer: Timer | null = null
   private statsTimer: Timer | null = null
   private eventsSinceSample = 0
@@ -98,7 +128,61 @@ export class MarketDataHub {
     private flushIntervalMs = 33,
     private hooks: MarketDataHooks = {}
   ) {
-    this.dx = new DxLinkClient(getToken, this.onRow, onState, (n) => (this.eventsSinceSample += n))
+    this.dx = new DxLinkClient(
+      getToken,
+      this.onRow,
+      (s, info) => {
+        this.onConnState(s)
+        onState(s, info)
+      },
+      (n) => (this.eventsSinceSample += n)
+    )
+  }
+
+  /**
+   * Leaving `connected` invalidates every executable quote: bid/ask (and their
+   * sizes) are cleared and the clear is pushed to every sink, so no client or
+   * guard can mistake a cached price for a live one.
+   */
+  private onConnState(s: ConnState) {
+    const was = this.connected
+    this.connected = s === 'connected'
+    if (was && !this.connected) {
+      this.gen++
+      this.sides.clear()
+      const mask = QF_BID | QF_ASK | QF_BID_SIZE | QF_ASK_SIZE
+      for (const [sym, q] of this.fan.quotes) {
+        if (q.bid === undefined && q.ask === undefined && q.bidSize === undefined && q.askSize === undefined) continue
+        q.bid = q.ask = q.bidSize = q.askSize = undefined
+        this.fan.touch(sym, mask)
+      }
+      this.scheduleFlush()
+    }
+  }
+
+  /** Connection generation (bumps on every DXLink disconnect). */
+  get generation() {
+    return this.gen
+  }
+
+  /**
+   * The price you would trade at right now: the ask to buy, the bid to sell.
+   * Only when DXLink is connected, the side arrived in this connection, and
+   * its exchange time (or arrival time when DXLink gives none) is at most
+   * `maxAgeMs` old. Never falls back to the last trade or the other side.
+   */
+  executable(sym: string, side: 'bid' | 'ask', maxAgeMs = DEFAULT_QUOTE_MAX_AGE_MS, now = Date.now()): ExecutableQuote {
+    if (!this.connected) return { reason: 'disconnected' }
+    const st = this.sides.get(sym)
+    const price = this.fan.quotes.get(sym)?.[side]
+    if (!st || st.gen !== this.gen || price === undefined || !(price > 0)) return { reason: 'missing' }
+    const at = side === 'bid' ? st.bidAt : st.askAt
+    const ex = side === 'bid' ? st.bidEx : st.askEx
+    if (!at) return { reason: 'missing' }
+    // Exchange time when we have it, but never older than when it reached us.
+    const age = now - (ex > 0 ? Math.min(ex, at) : at)
+    if (age > maxAgeMs) return { reason: 'stale', ageMs: age }
+    return { price, ageMs: Math.max(0, age) }
   }
 
   get subscriptionCount() {
@@ -129,6 +213,7 @@ export class MarketDataHub {
   /** Reconnect DXLink with a fresh quote token (e.g. after new credentials). */
   restart() {
     this.dx.stop()
+    this.dx.invalidateToken()
     this.dx.start()
   }
 
@@ -224,13 +309,28 @@ export class MarketDataHub {
         console.warn(`[md] candle subscription limit (${CANDLE_LIMIT}) reached; ignoring ${key}`)
         return
       }
-      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
+      series = { bars: new Map(), fromTime, snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
-    } else if (series.snapshotSent) {
+    } else if (!this.backfill(key, series, fromTime) && series.snapshotSent) {
       this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars) })
     }
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     this.scheduleFlush()
+  }
+
+  /**
+   * A shared series was loaded from a later start than this request needs:
+   * ask DXLink again from the earlier time. Every subscriber then gets a new
+   * full snapshot (snapshot: true replaces what they have). Returns true when
+   * a backfill started.
+   */
+  private backfill(key: string, series: CandleSeries, fromTime: number): boolean {
+    if (!(fromTime < series.fromTime - 60_000)) return false
+    series.fromTime = fromTime
+    series.snapshotSent = false
+    series.lastEventAt = Date.now()
+    if (this.refs.has(`Candle\u0001${key}`)) this.dx.add([{ type: 'Candle', symbol: key, fromTime }])
+    return true
   }
 
   unsubscribeCandles(sink: MarketSink, symbol: string, period: string, rth: boolean) {
@@ -305,8 +405,11 @@ export class MarketDataHub {
     const out = new Map<string, Quote>()
     if (!syms.length) return out
     const quotes = this.fan.quotes
-    // Symbols someone already streams have a live snapshot.
-    const fresh = new Set(syms.filter((s) => this.refs.has(`Quote\u0001${s}`) && quotes.has(s)))
+    // Symbols someone already streams have a live snapshot, but only while
+    // DXLink is connected and the data came from this connection.
+    const fresh = new Set(
+      syms.filter((s) => this.connected && this.refs.has(`Quote\u0001${s}`) && quotes.has(s) && this.sides.get(s)?.gen === this.gen)
+    )
     const subs = syms.flatMap((s) => this.quoteSubs(s))
     this.retain(subs)
     const ready = (s: string) => {
@@ -357,11 +460,11 @@ export class MarketDataHub {
   async fetchCandles(symbol: string, period: string, fromTime: number, rth = false, timeoutMs = 10_000): Promise<Candle[]> {
     const key = candleKey(symbol, period, rth)
     let series = this.candles.get(key)
-    if (series?.snapshotSent) return sortedBars(series.bars)
+    if (series?.snapshotSent && series.fromTime <= fromTime + 60_000) return sortedBars(series.bars).filter((b) => b.time * 1000 >= fromTime)
     if (!series) {
-      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
+      series = { bars: new Map(), fromTime, snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
-    }
+    } else this.backfill(key, series, fromTime)
     const s = series
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     try {
@@ -384,13 +487,27 @@ export class MarketDataHub {
     switch (type) {
       case 'Quote': {
         const q = this.fan.snapshot(sym)
+        const now = Date.now()
         const m =
           setField(q, 'bid', QF_BID, row[o + col.bidPrice]) |
           setField(q, 'ask', QF_ASK, row[o + col.askPrice]) |
           setField(q, 'bidSize', QF_BID_SIZE, row[o + col.bidSize]) |
           setField(q, 'askSize', QF_ASK_SIZE, row[o + col.askSize])
+        let st = this.sides.get(sym)
+        if (!st || st.gen !== this.gen) this.sides.set(sym, (st = { gen: this.gen, bidAt: 0, askAt: 0, bidEx: 0, askEx: 0 }))
+        const bidEx = col.bidTime !== undefined ? num(row[o + col.bidTime]) : NaN
+        const askEx = col.askTime !== undefined ? num(row[o + col.askTime]) : NaN
+        // Every Quote event re-confirms both sides, changed or not.
+        if (q.bid !== undefined) {
+          st.bidAt = now
+          st.bidEx = Number.isFinite(bidEx) && bidEx > 0 ? bidEx : 0
+        } else st.bidAt = st.bidEx = 0
+        if (q.ask !== undefined) {
+          st.askAt = now
+          st.askEx = Number.isFinite(askEx) && askEx > 0 ? askEx : 0
+        } else st.askAt = st.askEx = 0
         if (m) {
-          q.ts = Date.now()
+          q.ts = now
           this.markDirty(sym, m | QF_TS)
         }
         return
@@ -456,6 +573,12 @@ export class MarketDataHub {
           const iv = col.impVolatility !== undefined ? num(row[o + col.impVolatility]) : NaN
           if (Number.isFinite(iv) && iv > 0) bar.iv = iv
           series.bars.set(time, bar)
+          if (series.bars.size > MAX_BARS + 1000) {
+            const keep = [...series.bars.keys()].sort((a, b) => a - b).slice(-MAX_BARS)
+            const next = new Map<number, Candle>()
+            for (const t of keep) next.set(t, series.bars.get(t)!)
+            series.bars = next
+          }
           if (series.snapshotSent) series.dirty.set(time, bar)
         }
         series.lastEventAt = Date.now()
@@ -566,9 +689,18 @@ export class MarketDataHub {
   }
 }
 
+/**
+ * Apply one field. A non-finite value (DXLink sends NaN when a side or stat
+ * goes away) clears the field instead of keeping the old number.
+ */
 function setField(q: Quote, k: keyof Quote, bit: number, v: unknown): number {
   const x = num(v)
-  if (!Number.isFinite(x) || q[k] === x) return 0
+  if (!Number.isFinite(x)) {
+    if (q[k] === undefined) return 0
+    ;(q as Record<string, number | undefined>)[k] = undefined
+    return bit
+  }
+  if (q[k] === x) return 0
   ;(q as Record<string, number>)[k] = x
   return bit
 }

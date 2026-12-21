@@ -3,14 +3,14 @@ import { existsSync, rmSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import type { MarketSink } from '@tasty-desk/core'
-import type { BracketRequest, CandleUpdate, Env, Instrument, OrderRequest, QuoteBatch, TimeSaleUpdate } from '@tasty-desk/core/types'
+import type { BracketRequest, CandleUpdate, DevicePermission, Env, Instrument, OrderIntent, OrderRequest, QuoteBatch, ServerAlarm, TimeSaleUpdate } from '@tasty-desk/core/types'
 import {
   CLOSE,
   ERR,
   MAX_FRAME_BYTES,
+  MAX_SUBSCRIPTION_BATCH,
   METHOD_PERMISSION,
   MIN_PROTOCOL_VERSION,
-  ORDER_ACTIONS,
   PROTOCOL_VERSION,
   RpcError,
   USER_STATE_KEY_RE,
@@ -36,7 +36,9 @@ import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
 import { AgentService } from './mcp/agents'
 import { checkHost, loopbackHosts } from './mcp/security'
-import { bracketSchema, orderSchema } from './mcp/tools'
+import { bracketSchema, orderSchema, replaceChangesSchema } from './mcp/tools'
+import { IntentStore, type IntentRow } from './orders/intents'
+import { OrderEngine, OrderError, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
 import { KeyedRateLimiter } from './ratelimit'
 import type { SecretBox } from './secrets'
@@ -51,8 +53,22 @@ const SOFT_BUFFER = 256 * 1024
 const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
 const MAX_QUOTE_SUBS_PER_CONN = 20_000
-/** events where only the latest value matters: held and coalesced under backpressure */
-const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device'])
+const MAX_SUB_BATCH = MAX_SUBSCRIPTION_BATCH
+/** v1 order methods: answered with a pointer to the v2 flow */
+const LEGACY_ORDER_METHODS = new Set(['orders.dryRun', 'orders.dryRunBracket', 'orders.submitBracket', 'orders.replace', 'orders.cancelComplex'])
+/**
+ * Events where only the latest value matters: held and coalesced under
+ * backpressure, keyed by what they describe (one slot per account, per
+ * intent), never by event name alone.
+ */
+const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent'])
+
+function holdKey(name: EventName, data: unknown): string {
+  const d = data as { accountNumber?: string; id?: string }
+  if (name === 'account') return `account:${d?.accountNumber ?? ''}`
+  if (name === 'intent') return `intent:${d?.id ?? ''}`
+  return name
+}
 
 export interface DeskServerOptions {
   config: ServerConfig
@@ -85,8 +101,9 @@ class Conn implements MarketSink, ApprovalTarget {
   device: DeviceRecord | null = null
   authing = false
   lastRx = Date.now()
-  quoteSubCount = 0
-  private held = new Map<EventName, unknown>()
+  /** quote symbols this connection subscribed (set-based: duplicates do not count twice) */
+  quoteSubs = new Set<string>()
+  private held = new Map<string, { name: EventName; data: unknown }>()
   authTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
@@ -112,7 +129,10 @@ class Conn implements MarketSink, ApprovalTarget {
 
   push<E extends EventName>(name: E, data: EventMap[E]) {
     if (COALESCE.has(name) && (this.held.size || this.congested())) {
-      this.held.set(name, data)
+      const key = holdKey(name, data)
+      // Re-insert so the order of delivery follows the latest update.
+      this.held.delete(key)
+      this.held.set(key, { name, data })
       return
     }
     this.send({ t: 'evt', name, data } as ServerMsg)
@@ -123,7 +143,7 @@ class Conn implements MarketSink, ApprovalTarget {
     if (!this.held.size) return
     const held = this.held
     this.held = new Map()
-    for (const [name, data] of held) this.send({ t: 'evt', name, data } as ServerMsg)
+    for (const { name, data } of held.values()) this.send({ t: 'evt', name, data } as ServerMsg)
   }
 
   // MarketSink
@@ -171,6 +191,12 @@ function parseOrder(v: unknown): OrderRequest {
   return r.data as OrderRequest
 }
 
+function parseChanges(v: unknown) {
+  const r = replaceChangesSchema.safeParse(v)
+  if (!r.success) throw new RpcError(ERR.badRequest, `Invalid changes: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`)
+  return r.data
+}
+
 function parseBracket(v: unknown): BracketRequest {
   const r = bracketSchema.safeParse(v)
   if (!r.success) throw new RpcError(ERR.badRequest, `Invalid bracket: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`)
@@ -208,6 +234,7 @@ export class DeskServer {
   readonly approvals: ApprovalBroker
   readonly agents: AgentService
   readonly jobs: JobRunner
+  readonly engine: OrderEngine
   tls: TlsInfo | null = null
   listen!: ListenDecision
   url = ''
@@ -215,6 +242,7 @@ export class DeskServer {
   private conns = new Map<number, Conn>()
   private authLimiter: KeyedRateLimiter
   private orderLimiter: KeyedRateLimiter
+  private cancelLimiter: KeyedRateLimiter
   private timers: ReturnType<typeof setInterval>[] = []
   private devicesRev = 0
   private secretsRev = 0
@@ -244,10 +272,61 @@ export class DeskServer {
     this.jobs = new JobRunner(() => ({ session: this.session, store: opts.store }))
     this.authLimiter = new KeyedRateLimiter(() => cfg.limits.authPerMinute)
     this.orderLimiter = new KeyedRateLimiter(() => cfg.limits.orderActionsPerMinute)
+    // Cancels get their own capacity: a flood of placements never blocks getting out.
+    this.cancelLimiter = new KeyedRateLimiter(() => cfg.limits.cancelsPerMinute ?? 120)
+    this.engine = new OrderEngine({
+      intents: new IntentStore(opts.store.db),
+      env: this.session.env,
+      broker: () => {
+        const b = this.session.brokerage
+        return b ? { port: b, gen: this.session.brokerageGen } : null
+      },
+      quotes: { executable: (s, side, age) => this.session.hub.executable(s, side, age), snapshotQuotes: (s, ms) => this.session.hub.snapshotQuotes(s, ms) },
+      guardTrading: () => this.session.guardTrading(),
+      publish: (v) => this.broadcast('intent', v),
+      alarm: (a) => this.raiseAlarm(a),
+      audit: (row) => opts.store.audit(row),
+      intentTtlMs: cfg.orders?.intentTtlSeconds ? cfg.orders.intentTtlSeconds * 1000 : undefined,
+      quoteMaxAgeMs: cfg.orders?.quoteMaxAgeMs,
+      log: (l) => this.log(l)
+    })
+    this.agents.attachEngine(this.engine)
     this.session.on({
       status: (s) => this.broadcast('status', s),
-      account: (s) => this.broadcast('account', s)
+      account: (s) => this.broadcast('account', s),
+      order: (acct, o) => this.engine.onOrder(acct, o),
+      resynced: (acct) => this.engine.onResynced(acct)
     })
+  }
+
+  /** Operator alarm: pushed to every device, logged, audited (best effort). */
+  raiseAlarm(a: Omit<ServerAlarm, 'time'>) {
+    const alarm: ServerAlarm = { ...a, time: Date.now() }
+    this.log(`ALARM (${a.level}) ${a.message}`)
+    this.broadcast('alarm', alarm)
+    try {
+      this.opts.store.audit({ actor: 'server', action: 'alarm', args: a.intentId, outcome: 'error', detail: a.message })
+    } catch {
+      /* the alarm itself already went out */
+    }
+  }
+
+  /** The device as an order-engine principal, with fresh permissions at dispatch time. */
+  private devicePrincipal(c: Conn): EnginePrincipal {
+    const deviceId = c.deviceId
+    const store = this.opts.store
+    return {
+      ref: { kind: 'device', id: deviceId, name: c.device?.name },
+      take: (kind) => (kind === 'cancel' ? this.cancelLimiter : this.orderLimiter).take(deviceId),
+      owns: (row: IntentRow) => row.principal.kind === 'device' && row.principal.id === deviceId,
+      authorize: (row: IntentRow) => {
+        const d = store.device(deviceId)
+        if (!d || d.revokedAt) throw new OrderError('forbidden', 'This device was revoked; nothing was sent')
+        const need: DevicePermission = row.operation === 'place' || row.operation === 'bracket' ? 'trade' : 'modify'
+        if (!hasPermission(d.permissions, need))
+          throw new OrderError('forbidden', `This device does not have the "${need}" permission. On the server run: tdsrv devices grant ${deviceId} ${need}`)
+      }
+    }
   }
 
   get port() {
@@ -328,7 +407,31 @@ export class DeskServer {
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
-    writeSecretFile(join(cfg.dataDir, RUNTIME_FILE), JSON.stringify({ pid: process.pid, url: this.url, port: this.port, startedAt: new Date().toISOString(), version: VERSION }))
+    writeSecretFile(
+      join(cfg.dataDir, RUNTIME_FILE),
+      JSON.stringify({
+        pid: process.pid,
+        url: this.url,
+        port: this.port,
+        startedAt: new Date().toISOString(),
+        version: VERSION,
+        // effective mode (status shows configured vs effective)
+        env: this.session.env,
+        readOnly: this.session.readOnly,
+        readOnlyLocked: this.session.readOnlyLocked
+      })
+    )
+    this.engine.start()
+    this.timers.push(
+      setInterval(() => {
+        try {
+          this.engine.intents.prune()
+          this.opts.store.pruneAudit()
+        } catch (e) {
+          this.log(`prune failed: ${(e as Error).message}`)
+        }
+      }, 3600_000)
+    )
     void this.session.start().catch(() => {})
   }
 
@@ -336,6 +439,7 @@ export class DeskServer {
     for (const t of this.timers) clearInterval(t)
     this.timers = []
     this.approvals.rejectAll()
+    this.engine.stop()
     for (const c of this.conns.values()) c.kick(CLOSE.shutdown, 'Server shutting down')
     this.conns.clear()
     this.session.stop()
@@ -552,45 +656,47 @@ export class DeskServer {
     }
     const need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
     const handler = need ? this.handlers[method] : undefined
-    if (!need || !handler) return reply(false, undefined, { code: ERR.unknownMethod, message: `Unknown method ${method}` })
-    const isOrder = ORDER_ACTIONS.includes(method)
+    if (!need || !handler) {
+      const legacy = LEGACY_ORDER_METHODS.has(method)
+      return reply(false, undefined, {
+        code: legacy ? ERR.badRequest : ERR.unknownMethod,
+        message: legacy ? `${method} was removed in protocol v2: preview into an intent and submit it with its account (see PROTOCOL.md)` : `Unknown method ${method}`
+      })
+    }
     const params = obj(msg.params)
+    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.preview'
     if (!c.can(need)) {
       const message = `This device does not have the "${need}" permission. On the server run: tdsrv devices grant ${c.deviceId} ${need}`
-      if (isOrder) this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
+      if (isOrder) this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
       return reply(false, undefined, { code: ERR.forbidden, message })
     }
-    if (isOrder && !this.orderLimiter.take(c.deviceId)) {
-      const message = `Rate limit: at most ${this.opts.config.limits.orderActionsPerMinute} order actions per minute per device.`
-      this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
-      return reply(false, undefined, { code: ERR.rateLimited, message })
-    }
     try {
-      const result = await handler(c, params)
-      if (isOrder) {
-        const r = result as { ok?: boolean; error?: string; orderId?: string; complexOrderId?: string; externalIdentifier?: string; verified?: boolean }
-        this.opts.store.audit({
-          actor: 'device',
-          deviceId: c.deviceId,
-          action: method,
-          permission: need,
-          args: summarize(params),
-          outcome: r?.ok ? 'ok' : 'error',
-          detail: r?.ok
-            ? [r.orderId && `order ${r.orderId}`, r.complexOrderId && `complex ${r.complexOrderId}`, r.externalIdentifier, r.verified && 'verified after uncertain submit'].filter(Boolean).join(' ')
-            : r?.error
-        })
-      }
-      reply(true, result)
+      reply(true, await handler(c, params))
     } catch (e) {
-      const code = e instanceof RpcError ? e.code : ERR.internal
+      const code = e instanceof RpcError || e instanceof OrderError ? e.code : ERR.internal
       const message = (e as Error).message || 'Request failed'
-      if (isOrder) {
-        const denied = /read-only/i.test(message)
-        this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: denied ? 'denied' : 'error', detail: message })
-      }
-      reply(false, undefined, { code: /read-only/i.test(message) ? ERR.readOnly : code, message })
+      if (isOrder && !(e instanceof OrderError))
+        this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'error', detail: message })
+      if (isOrder && e instanceof OrderError && (e.code === 'forbidden' || e.code === 'rate_limited'))
+        this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
+      reply(false, undefined, { code: code === 'read_only' ? ERR.readOnly : code, message })
     }
+  }
+
+  private safeAudit(row: Parameters<Store['audit']>[0]) {
+    try {
+      this.opts.store.audit(row)
+    } catch (e) {
+      this.raiseAlarm({ level: 'warning', message: `Could not write the audit log: ${(e as Error).message}` })
+    }
+  }
+
+  /** This device's default account (view state): its choice if still valid, else the first. */
+  private defaultAccount(c: Conn): string | undefined {
+    const b = this.session.brokerage
+    if (!b?.isReady) return undefined
+    const pref = this.opts.store.getKv<string>(`deviceAccount:${c.deviceId}:${this.session.env}`)
+    return pref && b.account(pref) ? pref : b.accounts[0]?.accountNumber
   }
 
   private brokerage() {
@@ -612,24 +718,39 @@ export class DeskServer {
       str(u.instrumentType, 'underlying.instrumentType', 32)
       return this.brokerage().chain(u as unknown as Instrument)
     },
-    'account.snapshot': () => this.session.snapshot(),
-    'account.select': async (_c, p) => {
-      await this.brokerage().selectAccount(str(p.accountNumber, 'accountNumber', 32))
+    'account.snapshot': (c, p) => {
+      const acct = p.accountNumber === undefined ? this.defaultAccount(c) : str(p.accountNumber, 'accountNumber', 32)
+      const b = this.session.brokerage
+      if (acct && b?.isReady && !b.account(acct)) throw new RpcError(ERR.forbidden, `Account ${acct} is not on this tastytrade login`)
+      return this.session.snapshot(acct)
+    },
+    'account.snapshots': () => this.session.snapshots(),
+    'account.select': (c, p) => {
+      const acct = str(p.accountNumber, 'accountNumber', 32)
+      const b = this.brokerage()
+      if (!b.account(acct)) throw new RpcError(ERR.forbidden, `Account ${acct} is not on this tastytrade login`)
+      // View state only: which account this device shows by default. Orders always name their account.
+      this.opts.store.setKv(`deviceAccount:${c.deviceId}:${this.session.env}`, acct)
       return null
     },
-    'account.todayOrders': () => this.brokerage().todayOrders(),
+    'account.todayOrders': (_c, p) => {
+      const acct = str(p.accountNumber, 'accountNumber', 32)
+      const b = this.brokerage()
+      if (!b.account(acct)) throw new RpcError(ERR.forbidden, `Account ${acct} is not on this tastytrade login`)
+      return b.todayOrders(acct)
+    },
     'watchlists.remote': () => this.brokerage().remoteWatchlists(),
     'quotes.sub': (c, p) => {
-      const syms = strList(p.symbols, 'symbols')
-      if (c.quoteSubCount + syms.length > MAX_QUOTE_SUBS_PER_CONN) throw new RpcError(ERR.badRequest, 'Too many quote subscriptions on this connection')
-      c.quoteSubCount += syms.length
-      this.session.hub.subscribeQuotes(c, syms)
+      // Set-based: a symbol counts once however often it is (re)sent.
+      const fresh = [...new Set(strList(p.symbols, 'symbols', MAX_SUB_BATCH))].filter((s) => !c.quoteSubs.has(s))
+      if (c.quoteSubs.size + fresh.length > MAX_QUOTE_SUBS_PER_CONN) throw new RpcError(ERR.badRequest, `Too many quote subscriptions on this connection (max ${MAX_QUOTE_SUBS_PER_CONN})`)
+      for (const s of fresh) c.quoteSubs.add(s)
+      if (fresh.length) this.session.hub.subscribeQuotes(c, fresh)
       return null
     },
     'quotes.unsub': (c, p) => {
-      const syms = strList(p.symbols, 'symbols')
-      c.quoteSubCount = Math.max(0, c.quoteSubCount - syms.length)
-      this.session.hub.unsubscribeQuotes(c, syms)
+      const gone = [...new Set(strList(p.symbols, 'symbols', MAX_SUB_BATCH))].filter((s) => c.quoteSubs.delete(s))
+      if (gone.length) this.session.hub.unsubscribeQuotes(c, gone)
       return null
     },
     'candles.sub': (c, p) => {
@@ -651,33 +772,56 @@ export class DeskServer {
       this.session.hub.unsubscribeTimeSales(c, str(p.symbol, 'symbol', 128))
       return null
     },
-    'orders.dryRun': (_c, p) => this.brokerage().dryRun(parseOrder(p.order)),
-    'orders.dryRunBracket': (_c, p) => this.brokerage().dryRunBracket(parseBracket(p.bracket)),
-    'orders.submit': (_c, p) => {
-      const o = parseOrder(p.order)
-      this.session.guardTrading()
-      return this.brokerage().submit(o)
+    'orders.preview': async (c, p) => {
+      const accountNumber = str(p.accountNumber, 'accountNumber', 32)
+      const op = p.operation === undefined ? undefined : String(p.operation)
+      if (op !== undefined && op !== 'place' && op !== 'bracket' && op !== 'replace') throw new RpcError(ERR.badRequest, 'operation must be place, bracket or replace')
+      const clientRequestId = p.clientRequestId === undefined ? undefined : str(p.clientRequestId, 'clientRequestId', 128)
+      const quick = p.submit === true
+      // Review + send in one action: never in production.
+      if (quick && this.session.env === 'production') throw new RpcError(ERR.badRequest, 'Quick send (preview and submit in one action) is not allowed in production. Review, then submit.')
+      const principal = this.devicePrincipal(c)
+      const params =
+        op === 'replace' || (op === undefined && p.orderId !== undefined)
+          ? { accountNumber, operation: 'replace' as const, orderId: str(p.orderId, 'orderId', 64), changes: parseChanges(p.changes), clientRequestId }
+          : op === 'bracket' || (op === undefined && p.bracket !== undefined)
+            ? { accountNumber, operation: 'bracket' as const, bracket: parseBracket(p.bracket), clientRequestId }
+            : { accountNumber, operation: 'place' as const, order: parseOrder(p.order), clientRequestId }
+      const intent: OrderIntent = await this.engine.preview(principal, params)
+      if (!quick || intent.review !== 'reviewed') return intent
+      return this.engine.submit(principal, { intentId: intent.id, accountNumber })
     },
-    'orders.submitBracket': (_c, p) => {
-      const b = parseBracket(p.bracket)
-      this.session.guardTrading()
-      return this.brokerage().submitBracket(b)
+    'orders.submit': (c, p) => {
+      if (p.order !== undefined || p.bracket !== undefined || p.intentId === undefined)
+        throw new RpcError(ERR.badRequest, 'orders.submit takes { intentId, accountNumber } from orders.preview (protocol v2); raw orders are not accepted')
+      return this.engine.submit(this.devicePrincipal(c), {
+        intentId: str(p.intentId, 'intentId', 64),
+        accountNumber: str(p.accountNumber, 'accountNumber', 32),
+        request: p.request === undefined ? undefined : obj(p.request)
+      })
     },
-    'orders.replace': (_c, p) => {
-      const id = str(p.orderId, 'orderId', 64)
-      const o = parseOrder(p.order)
-      this.session.guardTrading()
-      return this.brokerage().replace(id, o)
+    'orders.cancel': async (c, p) => {
+      const principal = this.devicePrincipal(c)
+      const intent = await this.engine.prepareCancel(principal, {
+        accountNumber: str(p.accountNumber, 'accountNumber', 32),
+        orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
+        complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
+        clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
+      })
+      return this.engine.submit(principal, { intentId: intent.id, accountNumber: intent.accountNumber })
     },
-    'orders.cancel': (_c, p) => {
-      const id = str(p.orderId, 'orderId', 64)
-      this.session.guardTrading()
-      return this.brokerage().cancel(id)
-    },
-    'orders.cancelComplex': (_c, p) => {
-      const id = str(p.complexOrderId, 'complexOrderId', 64)
-      this.session.guardTrading()
-      return this.brokerage().cancelComplex(id)
+    'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),
+    'intents.list': (_c, p) =>
+      this.engine.list({
+        account: p.accountNumber === undefined ? undefined : str(p.accountNumber, 'accountNumber', 32),
+        limit: Number.isInteger(p.limit) ? (p.limit as number) : undefined,
+        since: Number.isFinite(p.since) ? (p.since as number) : undefined
+      }),
+    'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
+    'intents.acknowledge': (c, p) => {
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId)
+      this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
+      return v
     },
     'server.setReadOnly': (c, p) => {
       if (typeof p.readOnly !== 'boolean') throw new RpcError(ERR.badRequest, 'readOnly must be true or false')

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { TastyDeskClient, UserStateEntry } from '@tasty-desk/protocol'
-import { expectConnected, launch, pairPhone, panel, pickSymbol, type Launched, type TestHooks } from './app'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, type Launched, type TestHooks } from './app'
 
 // The chart panel on @tasty-desk/charts against a simulator server: drawings
 // (tools, keyboard), live sync with another device through the server, and
@@ -136,17 +136,13 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
     const p = e.mainScale.fromY(e.mainPane.top + e.mainPane.height * 0.8)
     return Math.round(Math.min(p, e.series.close[e.series.length - 1]! * 0.995) * 100) / 100
   })
-  const sent = await page.evaluate(
-    (price) =>
-      (window as any).tasty.submit({
-        orderType: 'Limit',
-        timeInForce: 'Day',
-        price,
-        priceEffect: 'Debit',
-        legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 3, action: 'Buy to Open' }]
-      }),
-    px
-  )
+  const sent = await placeOrder(page, {
+    orderType: 'Limit',
+    timeInForce: 'Day',
+    price: px,
+    priceEffect: 'Debit',
+    legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 3, action: 'Buy to Open' }]
+  })
   expect(sent.ok).toBe(true)
   const working = () =>
     page.evaluate(() =>
@@ -188,7 +184,7 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   await expect.poll(async () => (await working()).map((o: any) => o.price), { timeout: 10_000 }).toEqual([target])
   const prompts = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts)) as TestHooks['prompts']
   expect(prompts.length).toBe(before + 1)
-  expect(prompts.at(-1)).toMatch(/^change an order: buy 3 AAPL limit/)
+  expect(prompts.at(-1)).toMatch(/^change an order: .*AAPL/)
 
   // Cancel from the line's ×, confirmed.
   const newY = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), target)

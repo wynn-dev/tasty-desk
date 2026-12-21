@@ -3,26 +3,25 @@ import type {
   AgentApproval,
   AgentSettings,
   AgentStatus,
-  BracketRequest,
   CandleUpdate,
   ConnectionStatus,
-  DryRunResult,
   Instrument,
   LinkColor,
   LinkState,
   OptionChain,
-  OrderRequest,
+  OrderIntent,
   PanelSeed,
   PerfStats,
   QuoteBatch,
   ServerLinkStatus,
   Settings,
+  ServerAlarm,
   StagedOrder,
-  SubmitResult,
   TimeSaleUpdate,
   Watchlist,
 } from './types'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
+import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
 /** invoke() channels: renderer -> main request/response */
 export const IPC = {
@@ -42,13 +41,12 @@ export const IPC = {
   chain: 'sym:chain',
   accountSnapshot: 'acct:snapshot',
   selectAccount: 'acct:select',
-  dryRun: 'order:dryRun',
-  submit: 'order:submit',
-  dryRunBracket: 'order:dryRunBracket',
-  submitBracket: 'order:submitBracket',
-  cancel: 'order:cancel',
-  cancelComplex: 'order:cancelComplex',
-  replace: 'order:replace',
+  preview: 'order:preview',
+  submitIntent: 'order:submitIntent',
+  cancelOrder: 'order:cancel',
+  intents: 'intent:list',
+  recheckIntent: 'intent:recheck',
+  acknowledgeIntent: 'intent:acknowledge',
   remoteWatchlists: 'wl:remote',
   linkGet: 'link:get',
   perf: 'perf:get',
@@ -93,7 +91,9 @@ export const EVT = {
   agentApprovalDone: 'agent:approvalDone',
   lock: 'lock:update',
   userState: 'ustate:update',
-  freshness: 'fresh:update'
+  freshness: 'fresh:update',
+  intent: 'intent:update',
+  alarm: 'server:alarm'
 } as const
 
 /** A candle update; `stale` marks bars from the startup cache. */
@@ -123,16 +123,20 @@ export interface TastyApi {
   search(q: string): Promise<{ symbol: string; description: string }[]>
   chain(underlying: Instrument): Promise<OptionChain>
 
+  /** The account this app shows (view state; every order names its own account). */
   accountSnapshot(): Promise<AccountSnapshot>
   selectAccount(accountNumber: string): Promise<void>
 
-  dryRun(o: OrderRequest): Promise<DryRunResult>
-  submit(o: OrderRequest): Promise<SubmitResult>
-  dryRunBracket(o: BracketRequest): Promise<DryRunResult>
-  submitBracket(o: BracketRequest): Promise<SubmitResult>
-  cancel(orderId: string): Promise<{ ok: boolean; error?: string }>
-  cancelComplex(complexId: string): Promise<{ ok: boolean; error?: string }>
-  replace(orderId: string, o: OrderRequest): Promise<SubmitResult>
+  /** Dry-run into a server-stored intent: the exact request that would be sent. */
+  preview(p: PreviewParams): Promise<OrderIntent>
+  /** Send exactly that intent, at most once (retried with the same id if the link drops). */
+  submitIntent(p: SubmitParams): Promise<OrderIntent>
+  /** Cancel an order or a complex order (main adds the idempotency key). */
+  cancelOrder(p: { accountNumber: string; orderId?: string; complexOrderId?: string }): Promise<OrderIntent>
+  /** Recent intents (all devices and agents), newest first. */
+  intents(): Promise<OrderIntent[]>
+  recheckIntent(intentId: string): Promise<OrderIntent>
+  acknowledgeIntent(intentId: string): Promise<OrderIntent>
 
   remoteWatchlists(): Promise<Watchlist[]>
 
@@ -183,6 +187,8 @@ export interface TastyApi {
   on(evt: 'lock', cb: (p: LockState) => void): () => void
   on(evt: 'userState', cb: (p: UserStateEntry) => void): () => void
   on(evt: 'freshness', cb: (p: Freshness) => void): () => void
+  on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
+  on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
 }
 
 export {

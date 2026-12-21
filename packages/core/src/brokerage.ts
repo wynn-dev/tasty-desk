@@ -1,20 +1,19 @@
-import { toApiBracket, toApiOrder, validateBracket, validateOrder } from './orders'
 import type {
+  Account,
   AccountSnapshot,
-  BracketRequest,
   ConnectionStatus,
   DryRunResult,
   Env,
   Instrument,
   OptionChain,
-  OrderRequest,
-  SubmitResult,
+  Order,
   Watchlist
 } from './types'
-import { AccountStore } from './account'
+import { AccountStore, type OrderSource } from './account'
 import { ApiError, type Transport } from './api/http'
-import { TastyApi } from './api/tasty'
-import { AccountStreamer } from './stream/accountStreamer'
+import { TastyApi, mapOrder, type ScanResult } from './api/tasty'
+import { easternDate } from './orders'
+import { AccountStreamer, type AccountStreamerOptions } from './stream/accountStreamer'
 import { SymbolResolver } from './symbolResolver'
 
 export interface BrokerageOptions {
@@ -22,16 +21,31 @@ export interface BrokerageOptions {
   transport: Transport
   /** account streamer websocket URL */
   streamerUrl: string
-  /** previously selected account, if any */
-  preferredAccount?: string
-  /** Throws when trading is blocked (read-only). Checked before every submit, replace and cancel. */
-  guardTrading(): void
   onStatus(p: Partial<ConnectionStatus>): void
+  /** one account's state changed */
   onAccount(s: AccountSnapshot): void
-  onSelectAccount?(accountNumber: string): void
-  /** delay between verification lookups after an uncertain submit (tests shorten it) */
-  verifyDelayMs?: number
+  /** every accepted order version, per account (the reconciler listens) */
+  onOrder?(account: string, o: Order, source: OrderSource): void
+  /** an account finished a REST resync after a (re)subscription */
+  onResynced?(account: string): void
+  streamer?: AccountStreamerOptions
 }
+
+/** A state-changing broker call. Bodies are the exact JSON sent; nothing is rebuilt here. */
+export type TransmitOp =
+  | { kind: 'place'; account: string; body: Record<string, unknown> }
+  | { kind: 'bracket'; account: string; body: Record<string, unknown> }
+  | { kind: 'replace'; account: string; orderId: string; body: Record<string, unknown> }
+  | { kind: 'cancel'; account: string; orderId: string }
+  | { kind: 'cancelComplex'; account: string; complexOrderId: string }
+
+export type TransmitResult =
+  /** the broker answered 2xx with a well-formed body */
+  | { kind: 'acknowledged'; orderId?: string; complexOrderId?: string; orders: Order[]; warnings?: { code: string; message: string }[] }
+  /** the broker definitely refused (4xx): nothing happened */
+  | { kind: 'rejected'; status: number; errors: { code: string; message: string }[]; message: string }
+  /** we cannot know: network error, timeout, 5xx, redirect, or a 2xx we cannot read */
+  | { kind: 'unknown'; reason: string }
 
 const n = (v: unknown) => {
   const x = Number(v)
@@ -41,22 +55,90 @@ const signed = (v: unknown, effect: unknown) => {
   const x = n(v)
   return x === undefined ? undefined : effect === 'Debit' ? -x : x
 }
+const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-function etDate(offsetDays = 0) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(Date.now() + offsetDays * 86400_000)
+/**
+ * Parse a dry-run response. A 2xx without a buying-power effect and an order
+ * is malformed and throws: a dry-run we cannot read never counts as passing.
+ */
+export function mapDryRun(raw: any): DryRunResult {
+  const d = raw?.data
+  if (!isObj(d) || !isObj(d['buying-power-effect']) || !(isObj(d.order) || isObj(d['complex-order'])))
+    throw new ApiError('Malformed dry-run response from tastytrade', 200, 'malformed_response')
+  const bpe = d['buying-power-effect']
+  const fee = isObj(d['fee-calculation']) ? d['fee-calculation'] : {}
+  const list = (v: unknown) => (Array.isArray(v) ? v : []).map((e: any) => ({ code: String(e?.code ?? ''), message: String(e?.message ?? e?.code ?? '') }))
+  const errors = list(d.errors)
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings: list(d.warnings),
+    buyingPowerChange: signed(bpe['change-in-buying-power'], bpe['change-in-buying-power-effect']),
+    newBuyingPower: signed(bpe['new-buying-power'], bpe['new-buying-power-effect']),
+    marginChange: signed(bpe['change-in-margin-requirement'], bpe['change-in-margin-requirement-effect']),
+    fees: n(fee['total-fees']),
+    raw: d
+  }
+}
+
+export function dryRunError(e: unknown): DryRunResult {
+  if (e instanceof ApiError)
+    return { ok: false, errors: e.errors.length ? e.errors : [{ code: e.code ?? String(e.status), message: e.message }], warnings: [] }
+  return { ok: false, errors: [{ code: 'client', message: (e as Error).message }], warnings: [] }
 }
 
 /**
- * Everything bound to one tastytrade login: REST, symbol resolver, account
- * store and account streamer, plus order placement with the safety rules:
- * unique external identifier per submission, never auto-retry a POST, and
- * verify uncertain outcomes by looking the order up.
+ * Validate a 2xx answer to a state-changing call. A placement acknowledged
+ * without an order id is NOT a success: we cannot tell which order it was,
+ * so the outcome is unknown and goes to reconciliation.
+ */
+export function classifyAck(op: TransmitOp, res: any): TransmitResult {
+  const d = res?.data
+  try {
+    switch (op.kind) {
+      case 'place': {
+        const o = d?.order
+        if (!isObj(o) || o.id === undefined || o.id === null || o.id === '') return { kind: 'unknown', reason: 'tastytrade acknowledged the order without an order id' }
+        return { kind: 'acknowledged', orderId: String(o.id), orders: [mapOrder(o)], warnings: Array.isArray(d.warnings) ? d.warnings : undefined }
+      }
+      case 'bracket': {
+        const co = d?.['complex-order']
+        const trig = co?.['trigger-order']
+        if (!isObj(co) || co.id === undefined || co.id === null || !isObj(trig) || trig.id === undefined || trig.id === null)
+          return { kind: 'unknown', reason: 'tastytrade acknowledged the bracket without its ids' }
+        const orders = [trig, ...(Array.isArray(co.orders) ? co.orders : [])].filter(isObj).map(mapOrder)
+        return { kind: 'acknowledged', complexOrderId: String(co.id), orderId: String(trig.id), orders }
+      }
+      case 'replace': {
+        // PUT returns the replacement order itself in `data`.
+        if (!isObj(d) || d.id === undefined || d.id === null || d.id === '') return { kind: 'unknown', reason: 'tastytrade acknowledged the change without the new order id' }
+        return { kind: 'acknowledged', orderId: String(d.id), orders: [mapOrder(d)] }
+      }
+      case 'cancel': {
+        // Cancels are asynchronous: usually `Cancel Requested` comes back.
+        if (isObj(d) && d.id !== undefined && d.id !== null) return { kind: 'acknowledged', orderId: String(d.id), orders: [mapOrder(d)] }
+        return { kind: 'acknowledged', orderId: op.orderId, orders: [] }
+      }
+      case 'cancelComplex':
+        return { kind: 'acknowledged', complexOrderId: op.complexOrderId, orders: isObj(d) && Array.isArray(d.orders) ? d.orders.filter(isObj).map(mapOrder) : [] }
+    }
+  } catch (e) {
+    return { kind: 'unknown', reason: `Unreadable acknowledgement: ${(e as Error).message}` }
+  }
+}
+
+/**
+ * Everything bound to one tastytrade login: REST, symbol resolver, one
+ * AccountStore per account, and ONE account streamer subscribed to every
+ * account (messages are routed by account number). There is no "selected
+ * account" here: every order call names its account.
  */
 export class Brokerage {
   readonly env: Env
   readonly api: TastyApi
   readonly resolver: SymbolResolver
-  readonly account: AccountStore
+  accounts: Account[] = []
+  private stores = new Map<string, AccountStore>()
   private acctStream: AccountStreamer | null = null
   private disposed = false
   private ready = false
@@ -65,7 +147,6 @@ export class Brokerage {
     this.env = opts.env
     this.api = new TastyApi(opts.transport)
     this.resolver = new SymbolResolver(this.api)
-    this.account = new AccountStore(this.api, this.resolver, (s) => !this.disposed && opts.onAccount(s))
   }
 
   get transport() {
@@ -73,18 +154,32 @@ export class Brokerage {
   }
 
   get isReady() {
-    return this.ready
+    return this.ready && !this.disposed
   }
 
-  /** Authenticate, load accounts, then start the account streamer. */
+  get isDisposed() {
+    return this.disposed
+  }
+
+  /** Authenticate, load accounts and their state, then start the account streamer. */
   async start() {
     this.opts.onStatus({ api: 'connecting' })
     try {
       await this.opts.transport.accessToken()
-      await this.account.load(this.opts.preferredAccount)
+      this.accounts = await this.api.accounts()
       if (this.disposed) return
+      for (const a of this.accounts) {
+        const store = new AccountStore(a.accountNumber, this.api, this.resolver, () => this.accounts, (s) => !this.disposed && this.opts.onAccount(s))
+        store.onOrder = (o, source) => !this.disposed && this.opts.onOrder?.(a.accountNumber, o, source)
+        store.onConflict = (id) => void this.refetchOrder(a.accountNumber, id)
+        this.stores.set(a.accountNumber, store)
+      }
+      const results = await Promise.allSettled([...this.stores.values()].map((s) => s.resync()))
+      if (this.disposed) return
+      const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
+      if (failed.length && failed.length === results.length) throw failed[0].reason
       this.ready = true
-      this.opts.onStatus({ api: 'connected', apiError: undefined })
+      this.opts.onStatus({ api: 'connected', apiError: failed.length ? `Some accounts failed to load: ${(failed[0].reason as Error).message}` : undefined })
     } catch (e) {
       this.opts.onStatus({ api: 'error', apiError: (e as Error).message })
       throw e
@@ -93,17 +188,33 @@ export class Brokerage {
     this.acctStream = new AccountStreamer(
       this.opts.streamerUrl,
       () => t.accessToken(),
-      (m) => this.account.apply(m),
+      (m) => {
+        const acct = m.data?.['account-number']
+        if (typeof acct === 'string') this.stores.get(acct)?.apply(m)
+      },
       (s, err) => !this.disposed && this.opts.onStatus({ account: s, accountError: err }),
-      () => void this.account.resync().catch(() => {})
+      (accts) => {
+        // Resync after every acknowledged (re)subscription: anything could
+        // have happened while the stream was down.
+        for (const acct of accts)
+          void this.stores
+            .get(acct)
+            ?.resync()
+            .then(
+              () => !this.disposed && this.opts.onResynced?.(acct),
+              () => {}
+            )
+      },
+      this.opts.streamer
     )
-    this.acctStream.start(this.account.accounts.map((a) => a.accountNumber))
+    this.acctStream.start(this.accounts.map((a) => a.accountNumber))
   }
 
   stop() {
     this.disposed = true
+    this.ready = false
     this.acctStream?.stop()
-    this.account.dispose()
+    for (const s of this.stores.values()) s.dispose()
     this.opts.transport.close()
   }
 
@@ -112,8 +223,37 @@ export class Brokerage {
   }
 
   private need<T>(v: T): T {
-    if (!this.ready) throw new Error('Not connected to tastytrade yet')
+    if (!this.isReady) throw new Error('Not connected to tastytrade yet')
     return v
+  }
+
+  // ------------------------------------------------------------ accounts
+
+  account(acct: string): Account | undefined {
+    return this.accounts.find((a) => a.accountNumber === acct)
+  }
+
+  /** The store for an account of this login. Throws for anything else. */
+  store(acct: string): AccountStore {
+    const s = this.stores.get(acct)
+    if (!s) throw new Error(`Account ${acct} is not on this tastytrade login`)
+    return s
+  }
+
+  snapshot(acct: string): AccountSnapshot {
+    return this.store(acct).snapshot()
+  }
+
+  snapshots(): AccountSnapshot[] {
+    return [...this.stores.values()].map((s) => s.snapshot())
+  }
+
+  private async refetchOrder(acct: string, id: string) {
+    try {
+      this.stores.get(acct)?.observeOrder(await this.api.order(acct, id))
+    } catch {
+      /* the next resync settles it */
+    }
   }
 
   // ------------------------------------------------------------ lookups
@@ -153,174 +293,85 @@ export class Brokerage {
     return lists
   }
 
-  /** Every order in the selected account since midnight ET (fetched, not cached). */
-  async todayOrders() {
-    return this.need(this.api).ordersSince(this.acct(), etDate())
-  }
-
-  async selectAccount(acct: string) {
-    await this.need(this.account).select(acct)
-    this.opts.onSelectAccount?.(acct)
+  /** Every order in an account since midnight ET, all pages (fetched, not cached). */
+  async todayOrders(acct: string): Promise<Order[]> {
+    this.store(acct)
+    const r = await this.need(this.api).ordersSince(acct, easternDate())
+    if (!r.complete) throw new Error(`Could not load every order for today: ${r.error ?? 'incomplete'}`)
+    return r.orders
   }
 
   // ------------------------------------------------------------ orders
 
-  private acct() {
-    const a = this.need(this.account).selected
-    if (!a) throw new Error('No account selected')
-    return a
-  }
-
-  /** Blocks every state-changing order call: submit, replace and cancel (also used by the MCP server). */
-  guardTrading() {
-    this.opts.guardTrading()
-  }
-
-  private mapDryRun(raw: any): DryRunResult {
-    const d = raw?.data ?? {}
-    const bpe = d['buying-power-effect'] ?? {}
-    const fee = d['fee-calculation'] ?? {}
-    const errors = (d.errors ?? []).map((e: any) => ({ code: e.code, message: e.message }))
-    return {
-      ok: errors.length === 0,
-      errors,
-      warnings: (d.warnings ?? []).map((w: any) => ({ code: w.code, message: w.message })),
-      buyingPowerChange: signed(bpe['change-in-buying-power'], bpe['change-in-buying-power-effect']),
-      newBuyingPower: signed(bpe['new-buying-power'], bpe['new-buying-power-effect']),
-      marginChange: signed(bpe['change-in-margin-requirement'], bpe['change-in-margin-requirement-effect']),
-      fees: n(fee['total-fees']),
-      raw: d
-    }
-  }
-
-  private dryRunError(e: unknown): DryRunResult {
-    if (e instanceof ApiError)
-      return { ok: false, errors: e.errors.length ? e.errors : [{ code: e.code ?? String(e.status), message: e.message }], warnings: [] }
-    return { ok: false, errors: [{ code: 'client', message: (e as Error).message }], warnings: [] }
-  }
-
-  async dryRun(o: OrderRequest): Promise<DryRunResult> {
-    const errs = validateOrder(o)
-    if (errs.length) return { ok: false, errors: errs.map((m) => ({ code: 'client', message: m })), warnings: [] }
-    try {
-      return this.mapDryRun(await this.need(this.api).dryRun(this.acct(), toApiOrder(o)))
-    } catch (e) {
-      return this.dryRunError(e)
-    }
-  }
-
-  async dryRunBracket(b: BracketRequest): Promise<DryRunResult> {
-    const errs = validateBracket(b)
-    if (errs.length) return { ok: false, errors: errs.map((m) => ({ code: 'client', message: m })), warnings: [] }
-    try {
-      return this.mapDryRun(await this.need(this.api).dryRunComplex(this.acct(), toApiBracket(b, 'dry-run')))
-    } catch (e) {
-      return this.dryRunError(e)
-    }
+  /** Dry-run exactly this body. Throws ApiError on transport errors or a malformed response. */
+  async dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string): Promise<DryRunResult> {
+    this.store(acct)
+    const api = this.need(this.api)
+    const raw =
+      kind === 'bracket' ? await api.dryRunComplex(acct, body) : kind === 'replace' ? await api.dryRunReplace(acct, orderId!, body) : await api.dryRun(acct, body)
+    return mapDryRun(raw)
   }
 
   /**
-   * Submit with a unique external-identifier. On an uncertain outcome
-   * (timeout / 5xx) look the order up before reporting, never auto-resubmit.
+   * Send one state-changing request exactly once and classify the answer.
+   * Never retries and never rebuilds the body. Orders in the answer are
+   * merged into the account store (older than the stream's copy: ignored).
    */
-  private async place(
-    externalIdentifier: string,
-    send: () => Promise<any>,
-    extract: (data: any) => { orderId?: string; complexOrderId?: string; raw?: any[] }
-  ): Promise<SubmitResult> {
+  async transmit(op: TransmitOp): Promise<TransmitResult> {
+    const store = this.store(op.account)
+    const api = this.need(this.api)
+    let res: any
     try {
-      const res = await send()
-      const out = extract(res?.data ?? {})
-      for (const o of out.raw ?? []) this.account.upsertOrder(o)
-      return { ok: true, externalIdentifier, orderId: out.orderId, complexOrderId: out.complexOrderId }
+      switch (op.kind) {
+        case 'place':
+          res = await api.submit(op.account, op.body)
+          break
+        case 'bracket':
+          res = await api.submitComplex(op.account, op.body)
+          break
+        case 'replace':
+          res = await api.replace(op.account, op.orderId, op.body)
+          break
+        case 'cancel':
+          res = await api.cancel(op.account, op.orderId)
+          break
+        case 'cancelComplex':
+          res = await api.cancelComplex(op.account, op.complexOrderId)
+          break
+      }
     } catch (e) {
-      if (e instanceof ApiError && e.uncertain) {
-        const found = await this.verify(externalIdentifier)
-        if (found) return { ok: true, externalIdentifier, orderId: found, verified: true }
+      if (e instanceof ApiError && !e.uncertain && e.status >= 400 && e.status < 500)
         return {
-          ok: false,
-          externalIdentifier,
-          error: `Submission outcome was unclear (${e.message}). No matching order was found, so it was most likely not placed. Check Orders before retrying.`
+          kind: 'rejected',
+          status: e.status,
+          errors: e.errors.length ? e.errors : [{ code: e.code ?? String(e.status), message: e.message }],
+          message: e.errors.length ? e.errors.map((x) => x.message).join('; ') : e.message
         }
-      }
-      const msg = e instanceof ApiError && e.errors.length ? e.errors.map((x) => x.message).join('; ') : (e as Error).message
-      return { ok: false, externalIdentifier, error: msg }
+      return { kind: 'unknown', reason: (e as Error).message || 'unknown transport error' }
     }
+    const out = classifyAck(op, res)
+    if (out.kind === 'acknowledged') for (const o of out.orders) store.observeOrder(o)
+    return out
   }
 
-  private async verify(ext: string): Promise<string | undefined> {
+  getOrder(acct: string, id: string): Promise<Order> {
+    this.store(acct)
+    return this.need(this.api).order(acct, id)
+  }
+
+  getComplexOrder(acct: string, id: string) {
+    this.store(acct)
+    return this.need(this.api).complexOrder(acct, id)
+  }
+
+  /** Live orders and history since `startDate`, each list independently, all pages. */
+  async scanOrders(acct: string, startDate: string): Promise<{ live: ScanResult; history: ScanResult }> {
+    this.store(acct)
     const api = this.need(this.api)
-    const acct = this.acct()
-    for (let i = 0; i < 3; i++) {
-      await new Promise((r) => setTimeout(r, (this.opts.verifyDelayMs ?? 1000) * (i + 1)))
-      const local = this.account.findOrderByExternalId(ext)
-      if (local) return local.id
-      try {
-        const [live, recent] = await Promise.all([api.liveOrders(acct), api.ordersSince(acct, etDate(-1))])
-        const hit = [...live, ...recent].find((o) => o.externalIdentifier === ext)
-        if (hit) return hit.id
-      } catch {
-        /* keep trying */
-      }
-    }
-    return undefined
-  }
-
-  async submit(o: OrderRequest): Promise<SubmitResult> {
-    this.guardTrading()
-    const errs = validateOrder(o)
-    const ext = `td-${crypto.randomUUID()}`
-    if (errs.length) return { ok: false, externalIdentifier: ext, error: errs.join('; ') }
-    const api = this.need(this.api)
-    const acct = this.acct()
-    return this.place(ext, () => api.submit(acct, toApiOrder(o, ext)), (d) => ({ orderId: d.order?.id ? String(d.order.id) : undefined, raw: [d.order] }))
-  }
-
-  async submitBracket(b: BracketRequest): Promise<SubmitResult> {
-    this.guardTrading()
-    const errs = validateBracket(b)
-    const ext = `td-${crypto.randomUUID()}`
-    if (errs.length) return { ok: false, externalIdentifier: ext, error: errs.join('; ') }
-    const api = this.need(this.api)
-    const acct = this.acct()
-    return this.place(ext, () => api.submitComplex(acct, toApiBracket(b, ext)), (d) => {
-      const co = d['complex-order'] ?? {}
-      return {
-        complexOrderId: co.id !== undefined ? String(co.id) : undefined,
-        orderId: co['trigger-order']?.id !== undefined ? String(co['trigger-order'].id) : undefined,
-        raw: [co['trigger-order'], ...(co.orders ?? [])]
-      }
-    })
-  }
-
-  async replace(orderId: string, o: OrderRequest): Promise<SubmitResult> {
-    this.guardTrading()
-    const ext = `td-${crypto.randomUUID()}`
-    const api = this.need(this.api)
-    const acct = this.acct()
-    const body = toApiOrder(o, ext)
-    delete body.legs // replacement keeps the original legs
-    return this.place(ext, () => api.replace(acct, orderId, body), (d) => ({ orderId: d.id ? String(d.id) : undefined, raw: [d] }))
-  }
-
-  async cancel(orderId: string) {
-    try {
-      this.guardTrading()
-      const res = await this.need(this.api).cancel(this.acct(), orderId)
-      if (res?.data) this.account.upsertOrder(res.data)
-      return { ok: true }
-    } catch (e) {
-      return { ok: false, error: (e as Error).message }
-    }
-  }
-
-  async cancelComplex(id: string) {
-    try {
-      this.guardTrading()
-      await this.need(this.api).cancelComplex(this.acct(), id)
-      return { ok: true }
-    } catch (e) {
-      return { ok: false, error: (e as Error).message }
-    }
+    const [live, history] = await Promise.all([
+      api.orderPages(`/accounts/${encodeURIComponent(acct)}/orders/live`, {}),
+      api.ordersSince(acct, startDate)
+    ])
+    return { live, history }
   }
 }

@@ -32,8 +32,17 @@ export interface ServerConfig {
   limits: {
     /** auth and pairing attempts per minute per client IP */
     authPerMinute: number
-    /** order submits, changes and cancels per minute per device */
+    /** order submits and changes per minute per device */
     orderActionsPerMinute: number
+    /** cancels per minute per device (separate, so cancelling is never starved by placements) */
+    cancelsPerMinute?: number
+  }
+  /** order safety settings */
+  orders?: {
+    /** how long a reviewed intent may be submitted (default 120) */
+    intentTtlSeconds?: number
+    /** max age of the bid/ask used to value a market order (default 5000) */
+    quoteMaxAgeMs?: number
   }
   /** pairing code lifetime */
   pairingTtlMinutes: number
@@ -53,7 +62,8 @@ export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
   requireApproval: true,
   maxNotional: 1000,
   allowedInstrumentTypes: ['Equity'],
-  maxActionsPerMinute: 10
+  maxActionsPerMinute: 10,
+  accounts: []
 }
 
 export const DEFAULT_PORT = 7420
@@ -70,7 +80,7 @@ export function defaultConfig(configDir: string, patch: Partial<ServerConfig> = 
     proxy: { trustForwarded: false, trustedProxies: ['127.0.0.1', '::1'] },
     dataDir: defaultDataDir(configDir),
     flushIntervalMs: 33,
-    limits: { authPerMinute: 20, orderActionsPerMinute: 30 },
+    limits: { authPerMinute: 20, orderActionsPerMinute: 30, cancelsPerMinute: 120 },
     pairingTtlMinutes: 10,
     ...patch
   }

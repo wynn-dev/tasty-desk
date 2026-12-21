@@ -18,7 +18,7 @@ import { ConnectionBanner } from './components/ConnectionBanner'
 import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
-import { useFreshness, useLock, useStatus } from './store/app'
+import { dismissAlarm, useAlarms, useFreshness, useLock, useStatus } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -28,6 +28,24 @@ import { Positions } from './panels/Positions'
 import { TimeSales } from './panels/TimeSales'
 import type { BaseParams, PanelProps } from './panels/types'
 import { Watchlist } from './panels/Watchlist'
+
+/** Server alarms (e.g. an order result that could not be saved): shown until dismissed. */
+function AlarmBar() {
+  const alarms = useAlarms()
+  if (!alarms.length) return null
+  return (
+    <div className="alarm-bar">
+      {alarms.map((a, i) => (
+        <div key={`${a.time}-${i}`} className={`alarm alarm-${a.level}`}>
+          <b>{a.level === 'critical' ? 'ALARM' : 'Warning'}</b> {new Date(a.time).toLocaleTimeString([], { hour12: false })} {a.message}
+          <button className="small ghost" onClick={() => dismissAlarm(a)}>
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
 
 const PANELS: Record<PanelKind, { title: string; component: FunctionComponent<PanelProps<any>> }> = {
   watchlist: { title: 'Watchlist', component: Watchlist },
@@ -229,6 +247,7 @@ export function App({ init }: { init: DesktopInit }) {
       {/* While locked the desk stays mounted (unlock is instant) but is not painted: no account data on screen. */}
       <div className="desk" aria-hidden={locked || undefined} inert={locked || undefined}>
         <AccountStrip />
+        <AlarmBar />
         <ConnectionBanner />
         <div className="workspace">
           <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />

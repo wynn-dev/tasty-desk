@@ -53,7 +53,8 @@ export function mapPosition(d: any): Position {
     closePrice: n(d['close-price']),
     multiplier: n(d.multiplier) || 1,
     realizedDayGain: n(d['realized-day-gain']) * (d['realized-day-gain-effect'] === 'Debit' ? -1 : 1),
-    createdAt: d['created-at']
+    createdAt: d['created-at'],
+    updatedAt: d['updated-at'] ? (opt(d['updated-at']) ?? (Number.isFinite(Date.parse(d['updated-at'])) ? Date.parse(d['updated-at']) : undefined)) : undefined
   }
 }
 
@@ -71,6 +72,7 @@ function mapLeg(l: any): OrderLeg {
 }
 
 export function mapOrder(d: any): Order {
+  if (!d || typeof d !== 'object') throw new Error('Order payload is not an object')
   return {
     id: String(d.id),
     accountNumber: d['account-number'],
@@ -130,6 +132,44 @@ export function futureOptionMultiplier(opt: any, future?: any): number | undefin
   return undefined
 }
 
+/** Authority levels that may trade. Anything else (or none) is read-only for us. */
+const TRADING_AUTHORITY = new Set(['owner', 'trading', 'trade', 'full', 'trade-only', 'trading-authority'])
+
+export function canTradeAuthority(level: string | undefined): boolean {
+  return !!level && TRADING_AUTHORITY.has(level.toLowerCase())
+}
+
+export function mapAccountItem(i: any): Account | undefined {
+  const a = i?.account
+  if (!a || a['is-closed'] || typeof a['account-number'] !== 'string') return undefined
+  const authorityLevel = typeof i['authority-level'] === 'string' ? i['authority-level'] : undefined
+  return {
+    accountNumber: a['account-number'],
+    nickname: a.nickname,
+    accountType: a['account-type-name'],
+    marginOrCash: a['margin-or-cash'],
+    authorityLevel,
+    canTrade: canTradeAuthority(authorityLevel)
+  }
+}
+
+/** One page of a paginated list: items plus whether this was the last page. */
+export interface Page<T> {
+  items: T[]
+  /** total pages per the response, when it says */
+  totalPages?: number
+}
+
+export interface ScanResult {
+  orders: Order[]
+  /** every page was fetched; only then is absence meaningful */
+  complete: boolean
+  error?: string
+}
+
+export const MAX_PER_PAGE = 200
+const MAX_PAGES = 50
+
 // ----------------------------------------------------------------- service
 
 export class TastyApi {
@@ -137,38 +177,92 @@ export class TastyApi {
 
   async accounts(): Promise<Account[]> {
     const r = await this.t.request('GET', '/customers/me/accounts')
-    return (r.data?.items ?? [])
-      .map((i: any) => i.account)
-      .filter((a: any) => a && !a['is-closed'])
-      .map((a: any) => ({
-        accountNumber: a['account-number'],
-        nickname: a.nickname,
-        accountType: a['account-type-name'],
-        marginOrCash: a['margin-or-cash']
-      }))
+    const items = r?.data?.items
+    if (!Array.isArray(items)) throw new Error('Malformed accounts response')
+    return items.map(mapAccountItem).filter((a): a is Account => !!a)
   }
 
   async balances(acct: string): Promise<Balances> {
     const r = await this.t.request('GET', `/accounts/${enc(acct)}/balances`)
+    if (!r?.data || typeof r.data !== 'object') throw new Error('Malformed balances response')
     return mapBalances(r.data)
   }
 
   async positions(acct: string): Promise<Position[]> {
     const r = await this.t.request('GET', `/accounts/${enc(acct)}/positions`)
-    return (r.data?.items ?? []).map(mapPosition).filter((p: Position) => p.quantity !== 0)
+    if (!Array.isArray(r?.data?.items)) throw new Error('Malformed positions response')
+    return r.data.items.map(mapPosition).filter((p: Position) => p.quantity !== 0)
   }
 
-  async liveOrders(acct: string): Promise<Order[]> {
-    const r = await this.t.request('GET', `/accounts/${enc(acct)}/orders/live`, { query: { 'per-page': 200 } })
-    return (r.data?.items ?? []).map(mapOrder)
+  /**
+   * Every page of an order list. tastytrade paginates with a zero-based
+   * `page-offset` and `per-page` (max 200) and reports `pagination` at the
+   * top level. A list is `complete` only when we saw every page; a missing
+   * page or a full page with no pagination info is NOT evidence of absence.
+   */
+  async orderPages(path: string, query: Record<string, string | number>): Promise<ScanResult> {
+    const orders: Order[] = []
+    const seen = new Set<string>()
+    for (let page = 0; page < MAX_PAGES; page++) {
+      let r: any
+      try {
+        r = await this.t.request('GET', path, { query: { ...query, 'per-page': MAX_PER_PAGE, 'page-offset': page } })
+      } catch (e) {
+        return { orders, complete: false, error: (e as Error).message }
+      }
+      const items = r?.data?.items
+      if (!Array.isArray(items)) return { orders, complete: false, error: 'Malformed order list' }
+      for (const raw of items) {
+        let o: Order
+        try {
+          o = mapOrder(raw)
+        } catch {
+          return { orders, complete: false, error: 'Malformed order in list' }
+        }
+        if (seen.has(o.id)) continue
+        seen.add(o.id)
+        orders.push(o)
+      }
+      const pg = r?.pagination
+      const totalPages = Number(pg?.['total-pages'])
+      if (Number.isFinite(totalPages)) {
+        if (page + 1 >= totalPages) return { orders, complete: true }
+        if (!items.length) return { orders, complete: false, error: 'Empty page before the last page' }
+        continue
+      }
+      // No pagination info: a short page is the last one; a full one is ambiguous.
+      if (items.length < MAX_PER_PAGE) return { orders, complete: true }
+    }
+    return { orders, complete: false, error: `More than ${MAX_PAGES} pages` }
   }
 
-  /** Orders since a date (US/Eastern yyyy-mm-dd). Used to verify uncertain submissions. */
-  async ordersSince(acct: string, startDate: string): Promise<Order[]> {
-    const r = await this.t.request('GET', `/accounts/${enc(acct)}/orders`, {
-      query: { 'start-date': startDate, 'per-page': 200, sort: 'Desc' }
-    })
-    return (r.data?.items ?? []).map(mapOrder)
+  /** Live orders (all pages). Throws when the list is incomplete. */
+  async liveOrders(acct: string): Promise<ScanResult> {
+    const r = await this.orderPages(`/accounts/${enc(acct)}/orders/live`, {})
+    if (!r.complete) throw new Error(`Live orders incomplete: ${r.error ?? 'unknown'}`)
+    return r
+  }
+
+  /** Orders since a date (US/Eastern yyyy-mm-dd), all pages. */
+  ordersSince(acct: string, startDate: string): Promise<ScanResult> {
+    return this.orderPages(`/accounts/${enc(acct)}/orders`, { 'start-date': startDate, sort: 'Desc' })
+  }
+
+  async order(acct: string, id: string): Promise<Order> {
+    const r = await this.t.request('GET', `/accounts/${enc(acct)}/orders/${enc(id)}`)
+    if (!r?.data || typeof r.data !== 'object') throw new Error('Malformed order response')
+    return mapOrder(r.data)
+  }
+
+  /** A complex order (OTO/OTOCO/OCO) with its trigger and child orders. */
+  async complexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }> {
+    const r = await this.t.request('GET', `/accounts/${enc(acct)}/complex-orders/${enc(id)}`)
+    const d = r?.data
+    if (!d || typeof d !== 'object') throw new Error('Malformed complex order response')
+    const orders: Order[] = []
+    if (d['trigger-order']) orders.push(mapOrder(d['trigger-order']))
+    for (const o of Array.isArray(d.orders) ? d.orders : []) orders.push(mapOrder(o))
+    return { id: String(d.id ?? id), type: d.type, orders }
   }
 
   dryRun(acct: string, body: unknown) {
@@ -191,6 +285,9 @@ export class TastyApi {
   }
   replace(acct: string, id: string, body: unknown) {
     return this.t.request('PUT', `/accounts/${enc(acct)}/orders/${enc(id)}`, { body })
+  }
+  dryRunReplace(acct: string, id: string, body: unknown) {
+    return this.t.request('POST', `/accounts/${enc(acct)}/orders/${enc(id)}/dry-run`, { body })
   }
 
   async quoteToken(): Promise<{ token: string; url: string; level: string }> {

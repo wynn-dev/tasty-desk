@@ -6,7 +6,7 @@ import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus } f
 import { cleanError, Icon } from './common'
 import { fmtAsOf } from './ConnectionBanner'
 
-const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }
+const ENV_LABEL: Record<Env | 'unknown', string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE', unknown: 'UNKNOWN' }
 
 function Dot({ state, label, title }: { state: ConnState; label: string; title?: string }) {
   return (

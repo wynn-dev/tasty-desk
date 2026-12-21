@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest'
+import { ApiError, HttpTransport } from '../src/api/http'
+
+// Fault injection for the REST transport: a scripted fetch records every call.
+
+type Step = (url: string, init: RequestInit) => Response | Promise<Response>
+
+function transport(steps: Step[]) {
+  const calls: { url: string; method: string; redirect?: string; auth?: string }[] = []
+  let i = 0
+  const fetchImpl = async (url: string, init: RequestInit) => {
+    calls.push({ url, method: String(init.method), redirect: init.redirect, auth: (init.headers as Record<string, string>)?.Authorization })
+    if (url.endsWith('/oauth/token')) return Response.json({ access_token: `tok${calls.length}`, expires_in: 900 })
+    const step = steps[i++]
+    if (!step) throw new Error(`unexpected request ${init.method} ${url}`)
+    return step(url, init)
+  }
+  const t = new HttpTransport('sandbox', { clientSecret: 's', refreshToken: 'r' }, () => {}, { fetch: fetchImpl, base: 'https://api.test' })
+  const api = () => calls.filter((c) => !c.url.endsWith('/oauth/token'))
+  return { t, calls, api }
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+describe('HttpTransport mutations', () => {
+  it('never retries a POST after a 401 (finding #3)', async () => {
+    const { t, api } = transport([() => json(401, { error: { code: 'token_invalid', message: 'expired' } })])
+    const err = await t.request('POST', '/accounts/A/orders', { body: {} }).catch((e) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.status).toBe(401)
+    expect(err.uncertain).toBe(false)
+    expect(api().filter((c) => c.method === 'POST')).toHaveLength(1)
+  })
+
+  it('does not follow a 307 on a mutation and reports it as uncertain (finding #3)', async () => {
+    const { t, api } = transport([() => new Response(null, { status: 307, headers: { location: 'https://elsewhere.test/orders' } })])
+    const err = await t.request('POST', '/accounts/A/orders', { body: { x: 1 } }).catch((e) => e)
+    expect(err.code).toBe('redirect')
+    expect(err.uncertain).toBe(true)
+    expect(api()).toHaveLength(1)
+    expect(api()[0].redirect).toBe('manual')
+  })
+
+  it('flags a network error while reading the body as uncertain (finding #5)', async () => {
+    const broken = () => {
+      const body = new ReadableStream({
+        start(c) {
+          c.error(new Error('connection reset'))
+        }
+      })
+      return new Response(body, { status: 201 })
+    }
+    const { t, api } = transport([broken])
+    const err = await t.request('POST', '/accounts/A/orders', { body: {} }).catch((e) => e)
+    expect(err).toBeInstanceOf(ApiError)
+    expect(err.uncertain).toBe(true)
+    expect(api()).toHaveLength(1)
+  })
+
+  it('treats a malformed 2xx body as uncertain instead of returning a string (finding #5)', async () => {
+    const { t } = transport([() => new Response('<html>ok</html>', { status: 201 })])
+    const err = await t.request('POST', '/accounts/A/orders', { body: {} }).catch((e) => e)
+    expect(err.code).toBe('malformed_response')
+    expect(err.uncertain).toBe(true)
+  })
+
+  it('flags 5xx on a mutation as uncertain, 4xx as definite', async () => {
+    const a = transport([() => json(502, { error: { message: 'bad gateway' } })])
+    expect((await a.t.request('DELETE', '/accounts/A/orders/1').catch((e) => e)).uncertain).toBe(true)
+    const b = transport([() => json(422, { error: { code: 'preflight_check_failure', message: 'no', errors: [{ code: 'x', message: 'nope' }] } })])
+    const e = await b.t.request('POST', '/accounts/A/orders', { body: {} }).catch((x) => x)
+    expect(e.uncertain).toBe(false)
+    expect(e.errors[0].message).toBe('nope')
+  })
+})
+
+describe('HttpTransport reads', () => {
+  it('retries a GET once with a fresh token after a 401', async () => {
+    const { t, api } = transport([() => json(401, {}), () => json(200, { data: { ok: 1 } })])
+    expect(await t.request('GET', '/x')).toEqual({ data: { ok: 1 } })
+    expect(api()).toHaveLength(2)
+    expect(api()[0].auth).not.toBe(api()[1].auth)
+  })
+
+  it('retries a malformed GET body', async () => {
+    const { t } = transport([() => new Response('garbage', { status: 200 }), () => json(200, { data: {} })])
+    expect(await t.request('GET', '/x')).toEqual({ data: {} })
+  })
+
+  it('does not follow redirects on GET either', async () => {
+    const { t } = transport([() => new Response(null, { status: 302, headers: { location: '/y' } })])
+    const err = await t.request('GET', '/x').catch((e) => e)
+    expect(err.code).toBe('redirect')
+    expect(err.uncertain).toBe(false)
+  })
+})

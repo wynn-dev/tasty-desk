@@ -61,7 +61,7 @@ export function quoteFieldMask(q: Quote): number {
   return m
 }
 
-/** Write `[id, mask, ...values]` into `buf` at `i`, returning the next offset. */
+/** Write `[id, mask, ...values]` into `buf` at `i`, returning the next offset. Undefined fields in `mask` encode as NaN (= cleared). */
 export function encodeQuote(buf: Float64Array, i: number, id: number, mask: number, q: Quote): number {
   buf[i++] = id
   buf[i++] = mask
@@ -89,29 +89,34 @@ export function encodeQuote(buf: Float64Array, i: number, id: number, mask: numb
   return i
 }
 
-/** Apply masked values from `data` starting at `i` onto `dst`, returning the next offset. */
+/**
+ * Apply masked values from `data` starting at `i` onto `dst`, returning the next offset.
+ * A NaN value clears the field: the server sends it when a side disappears
+ * (DXLink sent NaN) or every executable quote was invalidated by a disconnect.
+ */
 export function applyQuoteMask(dst: Quote, data: Float64Array, i: number, mask: number, ts: number): number {
-  if (mask & QF_BID) dst.bid = data[i++]
-  if (mask & QF_ASK) dst.ask = data[i++]
-  if (mask & QF_BID_SIZE) dst.bidSize = data[i++]
-  if (mask & QF_ASK_SIZE) dst.askSize = data[i++]
-  if (mask & QF_LAST) dst.last = data[i++]
-  if (mask & QF_LAST_SIZE) dst.lastSize = data[i++]
-  if (mask & QF_CHANGE) dst.change = data[i++]
-  if (mask & QF_VOLUME) dst.volume = data[i++]
-  if (mask & QF_OPEN) dst.open = data[i++]
-  if (mask & QF_HIGH) dst.high = data[i++]
-  if (mask & QF_LOW) dst.low = data[i++]
-  if (mask & QF_PREV_CLOSE) dst.prevClose = data[i++]
-  if (mask & QF_DAY_CLOSE) dst.dayClose = data[i++]
-  if (mask & QF_OPEN_INTEREST) dst.openInterest = data[i++]
-  if (mask & QF_IV) dst.iv = data[i++]
-  if (mask & QF_DELTA) dst.delta = data[i++]
-  if (mask & QF_GAMMA) dst.gamma = data[i++]
-  if (mask & QF_THETA) dst.theta = data[i++]
-  if (mask & QF_VEGA) dst.vega = data[i++]
-  if (mask & QF_RHO) dst.rho = data[i++]
-  if (mask & QF_THEO) dst.theo = data[i++]
+  let v: number
+  if (mask & QF_BID) dst.bid = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_ASK) dst.ask = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_BID_SIZE) dst.bidSize = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_ASK_SIZE) dst.askSize = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_LAST) dst.last = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_LAST_SIZE) dst.lastSize = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_CHANGE) dst.change = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_VOLUME) dst.volume = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_OPEN) dst.open = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_HIGH) dst.high = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_LOW) dst.low = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_PREV_CLOSE) dst.prevClose = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_DAY_CLOSE) dst.dayClose = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_OPEN_INTEREST) dst.openInterest = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_IV) dst.iv = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_DELTA) dst.delta = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_GAMMA) dst.gamma = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_THETA) dst.theta = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_VEGA) dst.vega = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_RHO) dst.rho = (v = data[i++]) === v ? v : undefined
+  if (mask & QF_THEO) dst.theo = (v = data[i++]) === v ? v : undefined
   if (mask & QF_TS) dst.ts = ts
   return i
 }

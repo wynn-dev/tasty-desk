@@ -43,9 +43,14 @@ test(`live ${env}: connects read-only and every panel shows real data`, async ()
   // Safety first: prove the hard read-only switch is active.
   await expect(page.locator('.statusbar')).toContainText('READ-ONLY', { timeout: 30_000 })
   await expect.poll(() => page.evaluate(() => (window as any).tasty.status().then((s: any) => s.readOnlyLocked))).toBe(true)
-  const refused = await page.evaluate(() => (window as any).tasty.cancel('0'))
-  expect(refused.ok).toBe(false)
-  expect(refused.error).toMatch(/read-only/i)
+  // A cancel is refused before anything else happens (the account number is irrelevant: read-only is checked first).
+  const refused = await page.evaluate(() =>
+    (window as any).tasty.cancelOrder({ accountNumber: 'none', orderId: '0' }).then(
+      () => 'sent',
+      (e: Error) => e.message
+    )
+  )
+  expect(refused).toMatch(/read-only/i)
 
   await expect(page.locator('.statusbar .env')).toHaveText(env === 'production' ? 'LIVE' : 'SANDBOX')
   await expectConnected(page)

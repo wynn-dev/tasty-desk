@@ -68,6 +68,62 @@ test('buys, fills, rests and cancels an order', async () => {
   await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toHaveCount(0)
 })
 
+test('holding or hammering Enter sends a reviewed order once (finding #2)', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  const priceInput = ticket.locator('.price-row input')
+  await expect
+    .poll(async () => {
+      await ticket.getByRole('button', { name: 'Bid', exact: true }).click()
+      return Number(await priceInput.inputValue())
+    })
+    .toBeGreaterThan(0)
+  // far below the market: it rests, so every accidental extra send would show up
+  await priceInput.fill(String(Math.round(Number(await priceInput.inputValue()) * 0.5)))
+  await priceInput.press('Enter')
+  await expect(ticket.locator('.review.ok')).toBeVisible()
+  // key repeat: one press, then auto-repeat events, then rapid presses
+  await priceInput.focus()
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  await expect(ticket.locator('.ok-box')).toContainText('Sent')
+  await page.waitForTimeout(1500)
+  const sent = await page.evaluate(async () => {
+    const list = await (window as any).tasty.intents()
+    return list.filter((i: any) => i.operation === 'place' && i.dispatch !== undefined && i.summary.join(' ').includes('MSFT')).length
+  })
+  expect(sent).toBe(1)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(1)
+})
+
+test('an edit after review invalidates it: nothing unreviewed can be sent', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  const priceInput = ticket.locator('.price-row input')
+  await priceInput.fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toBeVisible()
+  await expect(ticket.locator('.review-frozen')).toContainText('Account 5WT00001')
+  // change the quantity: the review is gone, Send with it
+  await ticket.locator('input[type="number"]').first().fill('3')
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toHaveCount(0)
+  await expect(ticket.getByRole('button', { name: 'Review' })).toBeVisible()
+})
+
 test('option chain stages a leg into the linked ticket', async () => {
   a = await launch()
   const { page } = a
@@ -98,16 +154,22 @@ test('a read-only server blocks sending and cancelling', async () => {
   await showTab(page, 'Orders')
   await expect(panel(page, 'orders').getByRole('button', { name: 'Cancel all' })).toBeDisabled()
   // Even a direct IPC call from the page is refused by the server.
-  const res = await page.evaluate(() => (window as any).tasty.cancel('1'))
-  expect(res.ok).toBe(false)
-  expect(res.error).toMatch(/read-only/i)
-  const sub = await page.evaluate(() =>
-    (window as any).tasty.submit({ orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }).then(
-      (r: any) => r,
-      (e: Error) => ({ ok: false, error: e.message })
+  const res = await page.evaluate(() =>
+    (window as any).tasty.cancelOrder({ accountNumber: '5WT00001', orderId: '1' }).then(
+      () => 'sent',
+      (e: Error) => e.message
     )
   )
-  expect(sub.ok).toBe(false)
+  expect(res).toMatch(/read-only/i)
+  const sub = await page.evaluate(async () => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', order: { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] } })
+    return t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).then(
+      () => 'sent',
+      (e: Error) => e.message
+    )
+  })
+  expect(sub).toMatch(/read-only/i)
   // The checkbox cannot turn it off.
   await page.locator('.statusbar .env').click()
   const box = page.locator('.modal input[name="read-only"]')

@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest'
+import { AccountStore, compareOrder } from '../src/account'
+import { TastyApi } from '../src/api/tasty'
+import { Brokerage, classifyAck, mapDryRun } from '../src/brokerage'
+import type { Transport } from '../src/api/http'
+import type { Order } from '../src/types'
+
+const rawOrder = (id: number, status: string, updated: number, acct = 'A1', ext?: string) => ({
+  id,
+  'account-number': acct,
+  status,
+  'order-type': 'Limit',
+  'time-in-force': 'Day',
+  price: '1.00',
+  'price-effect': 'Debit',
+  'underlying-symbol': 'AAPL',
+  'updated-at': updated,
+  'external-identifier': ext,
+  legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', action: 'Buy to Open', fills: [] }]
+})
+const rawPos = (acct: string, symbol: string, qty: number, updated?: string) => ({
+  'account-number': acct,
+  symbol,
+  'instrument-type': 'Equity',
+  'underlying-symbol': symbol,
+  quantity: String(qty),
+  'quantity-direction': 'Long',
+  'average-open-price': '1',
+  'close-price': '1',
+  multiplier: 1,
+  'updated-at': updated
+})
+
+function deferred<T>() {
+  let resolve!: (v: T) => void
+  const promise = new Promise<T>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+/** A transport whose responses a test controls per path. */
+function scripted(routes: Record<string, (q: any) => unknown | Promise<unknown>>): Transport & { calls: string[] } {
+  const calls: string[] = []
+  return {
+    calls,
+    async request(method: string, path: string, opts: { query?: any } = {}) {
+      calls.push(`${method} ${path}${opts.query?.['page-offset'] !== undefined ? `#${opts.query['page-offset']}` : ''}`)
+      const h = routes[`${method} ${path}`]
+      if (!h) throw new Error(`no route ${method} ${path}`)
+      return h(opts.query ?? {})
+    },
+    async accessToken() {
+      return 't'
+    },
+    close() {}
+  } as Transport & { calls: string[] }
+}
+
+const resolver = { resolveTyped: async (s: string) => ({ streamerSymbol: s }) } as never
+
+describe('AccountStore resync (finding #8)', () => {
+  it('keeps a Filled that streamed in while an older REST snapshot was in flight', async () => {
+    const live = deferred<unknown>()
+    const t = scripted({
+      'GET /accounts/A1/balances': () => ({ data: { 'net-liquidating-value': '1' } }),
+      'GET /accounts/A1/positions': () => ({ data: { items: [] } }),
+      'GET /accounts/A1/orders/live': () => live.promise
+    })
+    const store = new AccountStore('A1', new TastyApi(t), resolver, () => [], () => {})
+    const p = store.resync()
+    // the stream says Filled at t=200 while REST is still answering with Live at t=100
+    store.apply({ type: 'Order', data: rawOrder(7, 'Filled', 200) })
+    live.resolve({ data: { items: [rawOrder(7, 'Live', 100)] }, pagination: { 'total-pages': 1 } })
+    await p
+    expect(store.order('7')?.status).toBe('Filled')
+    store.dispose()
+  })
+
+  it('never regresses a terminal order, even with equal or missing timestamps', () => {
+    const o = (status: string, updatedAt?: number): Order => ({ id: '1', accountNumber: 'A1', status: status as Order['status'], orderType: 'Limit', timeInForce: 'Day', underlying: 'X', legs: [], cancellable: false, editable: false, updatedAt })
+    expect(compareOrder(o('Filled', 100), o('Live', 300))).toBe('keep')
+    expect(compareOrder(o('Live', 100), o('Received'))).toBe('keep')
+    expect(compareOrder(o('Live', 100), o('Live', 50))).toBe('keep')
+    expect(compareOrder(o('Live', 100), o('Cancelled', 100))).toBe('take')
+    expect(compareOrder(o('Cancel Requested', 100), o('Replace Requested', 100))).toBe('conflict')
+  })
+
+  it('an HTTP acknowledgement does not overwrite newer stream state', () => {
+    const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
+    store.apply({ type: 'Order', data: rawOrder(9, 'Filled', 500) })
+    store.upsertOrder(rawOrder(9, 'Received', 400))
+    expect(store.order('9')?.status).toBe('Filled')
+    store.dispose()
+  })
+
+  it('a deleted position stays deleted against an older REST snapshot (tombstone)', async () => {
+    const pos = deferred<unknown>()
+    const t = scripted({
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => pos.promise,
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const store = new AccountStore('A1', new TastyApi(t), resolver, () => [], () => {})
+    const p = store.resync()
+    store.apply({ type: 'CurrentPosition', data: rawPos('A1', 'AAPL', 0, '2026-12-21T15:00:05Z') })
+    pos.resolve({ data: { items: [rawPos('A1', 'AAPL', 100, '2026-12-21T15:00:00Z')] } })
+    await p
+    expect(store.quantityOf('AAPL')).toBe(0)
+    store.dispose()
+  })
+})
+
+describe('Brokerage accounts (findings #1, #7)', () => {
+  function twoAccounts(slowA?: Promise<unknown>) {
+    return scripted({
+      'GET /customers/me/accounts': () => ({
+        data: {
+          items: [
+            { account: { 'account-number': 'A1' }, 'authority-level': 'owner' },
+            { account: { 'account-number': 'B2' }, 'authority-level': 'read-only' }
+          ]
+        }
+      }),
+      'GET /accounts/A1/balances': async () => (await slowA, { data: { 'net-liquidating-value': '111' } }),
+      'GET /accounts/B2/balances': () => ({ data: { 'net-liquidating-value': '222' } }),
+      'GET /accounts/A1/positions': async () => (await slowA, { data: { items: [rawPos('A1', 'AAPL', 5)] } }),
+      'GET /accounts/B2/positions': () => ({ data: { items: [rawPos('B2', 'MSFT', 7)] } }),
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } }),
+      'GET /accounts/B2/orders/live': () => ({ data: { items: [] } })
+    })
+  }
+
+  it('keeps one store per account; a snapshot never mixes accounts', async () => {
+    const b = new Brokerage({ env: 'mock', transport: twoAccounts(), streamerUrl: 'ws://127.0.0.1:1/none', onStatus: () => {}, onAccount: () => {} })
+    await b.start()
+    expect(b.snapshot('A1').positions.map((p) => p.symbol)).toEqual(['AAPL'])
+    expect(b.snapshot('B2').positions.map((p) => p.symbol)).toEqual(['MSFT'])
+    expect(b.snapshot('B2').balances?.netLiq).toBe(222)
+    expect(() => b.store('Z9')).toThrow(/not on this tastytrade login/)
+    b.stop()
+  })
+
+  it('keeps the authority level and derives who may trade', async () => {
+    const b = new Brokerage({ env: 'mock', transport: twoAccounts(), streamerUrl: 'ws://127.0.0.1:1/none', onStatus: () => {}, onAccount: () => {} })
+    await b.start()
+    expect(b.account('A1')).toMatchObject({ authorityLevel: 'owner', canTrade: true })
+    expect(b.account('B2')).toMatchObject({ authorityLevel: 'read-only', canTrade: false })
+    b.stop()
+  })
+})
+
+describe('pagination (finding #14)', () => {
+  it('fetches every page and only then calls the list complete', async () => {
+    const t = scripted({
+      'GET /accounts/A1/orders': (q) => ({
+        data: { items: q['page-offset'] === 0 ? [rawOrder(1, 'Filled', 1)] : [rawOrder(2, 'Filled', 2, 'A1', 'td-x')] },
+        pagination: { 'per-page': 200, 'page-offset': q['page-offset'], 'total-pages': 2 }
+      })
+    })
+    const r = await new TastyApi(t).ordersSince('A1', '2026-12-20')
+    expect(r.complete).toBe(true)
+    expect(r.orders.map((o) => o.id)).toEqual(['1', '2'])
+    expect(t.calls).toEqual(['GET /accounts/A1/orders#0', 'GET /accounts/A1/orders#1'])
+  })
+
+  it('a failed second page is incomplete, never "not found"', async () => {
+    const t = scripted({
+      'GET /accounts/A1/orders': (q) => {
+        if (q['page-offset'] === 1) throw new Error('boom')
+        return { data: { items: [rawOrder(1, 'Filled', 1)] }, pagination: { 'total-pages': 3 } }
+      }
+    })
+    const r = await new TastyApi(t).ordersSince('A1', '2026-12-20')
+    expect(r.complete).toBe(false)
+  })
+
+  it('a full page without pagination info is not proof of the end', async () => {
+    const items = Array.from({ length: 200 }, (_, i) => rawOrder(i + 1, 'Filled', i))
+    let n = 0
+    const t = scripted({ 'GET /accounts/A1/orders': () => (n++ ? { data: { items: [] } } : { data: { items } }) })
+    const r = await new TastyApi(t).ordersSince('A1', '2026-12-20')
+    expect(r.orders).toHaveLength(200)
+    expect(r.complete).toBe(true) // the empty second page ends it
+    expect(n).toBe(2)
+  })
+})
+
+describe('response validation (finding #5)', () => {
+  it('a 2xx submit without an order id is unknown, not ok', () => {
+    expect(classifyAck({ kind: 'place', account: 'A1', body: {} }, { data: {} }).kind).toBe('unknown')
+    expect(classifyAck({ kind: 'place', account: 'A1', body: {} }, {}).kind).toBe('unknown')
+    expect(classifyAck({ kind: 'place', account: 'A1', body: {} }, { data: { order: rawOrder(5, 'Received', 1) } })).toMatchObject({ kind: 'acknowledged', orderId: '5' })
+    expect(classifyAck({ kind: 'bracket', account: 'A1', body: {} }, { data: { 'complex-order': { id: 3 } } }).kind).toBe('unknown')
+    expect(classifyAck({ kind: 'replace', account: 'A1', orderId: '1', body: {} }, { data: {} }).kind).toBe('unknown')
+  })
+
+  it('a malformed dry-run throws instead of passing', () => {
+    expect(() => mapDryRun({})).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { warnings: [] } })).toThrow(/Malformed/)
+    expect(() => mapDryRun('garbage')).toThrow(/Malformed/)
+    expect(mapDryRun({ data: { order: {}, 'buying-power-effect': { 'change-in-buying-power': '10', 'change-in-buying-power-effect': 'Debit' } } })).toMatchObject({ ok: true, buyingPowerChange: -10 })
+  })
+})

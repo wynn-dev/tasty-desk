@@ -10,11 +10,18 @@ export interface ApprovalTarget {
   push(name: 'approvalDone', data: { id: string }): void
 }
 
+export interface ApprovalDecision {
+  approved: boolean
+  approvalId: string
+  /** the device that approved (only when approved) */
+  deviceId?: string
+}
+
 interface Pending {
   req: AgentApproval
   permission: DevicePermission
   asked: Map<number, ApprovalTarget>
-  resolve(ok: boolean): void
+  resolve(d: ApprovalDecision): void
   cleanup(): void
 }
 
@@ -35,14 +42,28 @@ export class ApprovalBroker {
     private timeoutMs = APPROVAL_TIMEOUT_MS
   ) {}
 
-  request(ask: ApprovalAsk, envLabel: string, signal?: AbortSignal): Promise<boolean> {
+  /**
+   * Ask the owner. The request names the exact intent (id, account,
+   * operation); the decision says which device approved, so the engine can
+   * re-check that device right before sending.
+   */
+  request(ask: ApprovalAsk, envLabel: string, signal?: AbortSignal): Promise<ApprovalDecision> {
     const asked = this.targets().filter((t) => t.permissions().includes(ask.permission))
-    const req: AgentApproval = { id: crypto.randomUUID(), title: ask.title, lines: ask.lines, env: envLabel, expiresAt: Date.now() + this.timeoutMs }
+    const req: AgentApproval = {
+      id: crypto.randomUUID(),
+      title: ask.title,
+      lines: ask.lines,
+      env: envLabel,
+      expiresAt: Date.now() + this.timeoutMs,
+      intentId: ask.intentId,
+      accountNumber: ask.accountNumber,
+      operation: ask.operation as AgentApproval['operation']
+    }
     if (!asked.length) {
       this.onDecision?.(req, 'no-device')
-      return Promise.resolve(false)
+      return Promise.resolve({ approved: false, approvalId: req.id })
     }
-    return new Promise<boolean>((resolve) => {
+    return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => this.finish(req.id, false, 'expired'), this.timeoutMs)
       const onAbort = () => this.finish(req.id, false, 'rejected')
       const p: Pending = {
@@ -103,6 +124,6 @@ export class ApprovalBroker {
     p.cleanup()
     for (const t of p.asked.values()) t.push('approvalDone', { id })
     this.onDecision?.(p.req, outcome, deviceId)
-    p.resolve(ok)
+    p.resolve({ approved: ok, approvalId: id, deviceId: ok ? deviceId : undefined })
   }
 }

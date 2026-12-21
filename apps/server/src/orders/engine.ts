@@ -1,0 +1,856 @@
+import { closingAction, easternDate, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder } from '@tasty-desk/core'
+import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
+import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
+import type {
+  Account,
+  BracketRequest,
+  DryRunResult,
+  Env,
+  Instrument,
+  IntentBroker,
+  IntentBrokerOrder,
+  IntentDispatch,
+  IntentOperation,
+  IntentPrincipal,
+  Order,
+  OrderIntent,
+  OrderRequest,
+  OrderType,
+  Position,
+  PriceEffect,
+  ServerAlarm,
+  TimeInForce
+} from '@tasty-desk/core/types'
+import type { AuditRow } from '../db'
+import { IntentStore, needsWatching, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
+import { Reconciler } from './reconciler'
+
+// The order engine. Every state-changing order action goes through here, for
+// devices and agents alike:
+//
+//   preview  → validate, resolve aliases, normalize, freeze the exact broker
+//              request (external id td-<intentId>), dry-run it, store the
+//              intent (account, env, principal, operation, expiry)
+//   submit   → stored outcome if already decided; rate limit; expiry; async
+//              pre-checks; synchronous reauthorization; durable claim
+//              (reviewed → dispatching); transmit exactly the stored request
+//              once; record the result (persist before publishing)
+//   unknown  → the reconciler looks for positive evidence; never resent
+//
+// See apps/server/PROTOCOL.md ("Order intents").
+
+/** What the engine needs from a brokerage (core `Brokerage` satisfies it). */
+export interface BrokerPort {
+  readonly env: Env
+  readonly isReady: boolean
+  account(acct: string): Account | undefined
+  resolve(input: string): Promise<Instrument>
+  store(acct: string): {
+    positionList(): Position[]
+    workingOrders(): Order[]
+    quantityOf(symbol: string): number
+    observeOrder(o: Order): void
+    findOrderByExternalId(ext: string): Order[]
+    order(id: string): Order | undefined
+  }
+  dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string): Promise<DryRunResult>
+  transmit(op: TransmitOp): Promise<TransmitResult>
+  getOrder(acct: string, id: string): Promise<Order>
+  getComplexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }>
+  scanOrders(acct: string, startDate: string): Promise<{ live: ScanResult; history: ScanResult }>
+}
+
+export interface QuotePort {
+  executable(sym: string, side: 'bid' | 'ask', maxAgeMs?: number): ExecutableQuote
+  snapshotQuotes(symbols: string[], timeoutMs: number): Promise<unknown>
+}
+
+/** Who is acting. Created per call by the server (devices) or the MCP layer (agents). */
+export interface EnginePrincipal {
+  ref: IntentPrincipal
+  /** rate limit; cancels draw from their own bucket */
+  take(kind: 'place' | 'cancel'): boolean
+  /** throw to refuse dispatching this intent right now (fresh permissions, settings, approval) */
+  authorize(row: IntentRow): void
+  /** may this principal see and submit this intent */
+  owns(row: IntentRow): boolean
+}
+
+export type OrderErrorCode = 'bad_request' | 'forbidden' | 'rate_limited' | 'not_connected' | 'not_found' | 'read_only' | 'internal'
+
+export class OrderError extends Error {
+  constructor(
+    readonly code: OrderErrorCode,
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+export interface ReplaceChanges {
+  orderType: OrderType
+  timeInForce: TimeInForce
+  price?: number
+  priceEffect?: PriceEffect
+  stopTrigger?: number
+  gtcDate?: string
+}
+
+export interface PreviewParams {
+  accountNumber: string
+  operation?: 'place' | 'bracket' | 'replace'
+  order?: OrderRequest
+  bracket?: BracketRequest
+  /** replace: the working order to change */
+  orderId?: string
+  changes?: ReplaceChanges
+  /** idempotency key chosen by the client: the same key returns the same intent */
+  clientRequestId?: string
+}
+
+export interface CancelParams {
+  accountNumber: string
+  orderId?: string
+  complexOrderId?: string
+  clientRequestId?: string
+}
+
+export interface SubmitParams {
+  intentId: string
+  accountNumber: string
+  /** if given, must equal the reviewed request exactly */
+  request?: unknown
+}
+
+export interface EngineOptions {
+  intents: IntentStore
+  env: Env
+  /** the current brokerage and its generation (bumps when the session is rebuilt) */
+  broker(): { port: BrokerPort; gen: number } | null
+  quotes: QuotePort
+  /** throws when trading is blocked (read-only, locked or not) */
+  guardTrading(): void
+  publish(v: OrderIntent): void
+  alarm(a: Omit<ServerAlarm, 'time'>): void
+  audit(row: AuditRow): void
+  /** reviewed intents expire after this (default 120 s) */
+  intentTtlMs?: number
+  /** max age of an executable quote used to value a market order (default 5 s) */
+  quoteMaxAgeMs?: number
+  /** reconciler timing (tests shorten it) */
+  reconcile?: { fastMs?: number; slowMs?: number; fastForMs?: number }
+  log?(line: string): void
+}
+
+const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+const num8 = (x: number) => Number(x.toFixed(8))
+
+export function describeOrder(o: OrderRequest): string[] {
+  const lines = o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol} (${l.instrumentType})`)
+  let px: string = o.orderType
+  if (o.orderType === 'Limit') px += ` ${money(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}`
+  if (o.orderType === 'Stop') px += `, trigger ${money(o.stopTrigger ?? 0)}`
+  if (o.orderType === 'Stop Limit') px += ` ${money(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}, trigger ${money(o.stopTrigger ?? 0)}`
+  lines.push(`${px}, ${o.timeInForce}${o.gtcDate ? ` until ${o.gtcDate}` : ''}`)
+  return lines
+}
+
+/** JSON with sorted keys, for comparing a client-supplied payload with the frozen one. */
+export function canonical(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v ?? null)
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
+  const o = v as Record<string, unknown>
+  return `{${Object.keys(o)
+    .filter((k) => o[k] !== undefined)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`)
+    .join(',')}}`
+}
+
+const stripRaw = (d: DryRunResult): DryRunResult => {
+  const { raw: _raw, ...rest } = d
+  return rest
+}
+
+function brokerOrder(o: Order, role: IntentBrokerOrder['role']): IntentBrokerOrder {
+  let filled = 0
+  let qty = 0
+  for (const l of o.legs) {
+    qty += l.quantity
+    for (const f of l.fills ?? []) filled += f.quantity
+  }
+  return { id: o.id, status: o.status, role, filledQuantity: filled || undefined, quantity: qty || undefined, rejectReason: o.rejectReason, updatedAt: o.updatedAt }
+}
+
+/** The body tastytrade's replace (PUT) takes: no legs. */
+export function replaceBody(o: OrderRequest, externalIdentifier: string): Record<string, unknown> {
+  const body = toApiOrder(o, externalIdentifier)
+  delete body.legs
+  return body
+}
+
+export class OrderEngine {
+  readonly intents: IntentStore
+  readonly reconciler: Reconciler
+  private ttl: number
+  private quoteMaxAge: number
+  private persistRetries = new Map<string, ReturnType<typeof setTimeout>>()
+  /** approvals in flight per intent, so a retried call joins instead of asking twice */
+  private approving = new Map<string, Promise<boolean>>()
+
+  constructor(private opts: EngineOptions) {
+    this.intents = opts.intents
+    this.ttl = opts.intentTtlMs ?? 120_000
+    this.quoteMaxAge = opts.quoteMaxAgeMs ?? 5000
+    this.reconciler = new Reconciler({
+      intents: opts.intents,
+      env: opts.env,
+      broker: () => opts.broker()?.port ?? null,
+      publish: (id) => this.publishById(id),
+      alarm: (a) => opts.alarm(a),
+      fastMs: opts.reconcile?.fastMs,
+      slowMs: opts.reconcile?.slowMs,
+      fastForMs: opts.reconcile?.fastForMs,
+      log: opts.log
+    })
+  }
+
+  get env() {
+    return this.opts.env
+  }
+
+  /** Boot: anything left `dispatching` by a crash is unknown; resume watching what is open. */
+  start() {
+    const stranded = this.intents.dispatchingToUnknown(this.opts.env)
+    for (const id of stranded)
+      this.opts.alarm({ level: 'warning', intentId: id, message: `Intent ${id} was being sent when the server stopped. Its outcome is unknown; checking with tastytrade (it will not be resent).` })
+    for (const row of this.intents.open(this.opts.env)) this.reconciler.track(row)
+    this.reconciler.start()
+  }
+
+  stop() {
+    this.reconciler.stop()
+    for (const t of this.persistRetries.values()) clearTimeout(t)
+    this.persistRetries.clear()
+  }
+
+  // ------------------------------------------------------------ helpers
+
+  private port(): { port: BrokerPort; gen: number } {
+    const b = this.opts.broker()
+    if (!b || !b.port.isReady) throw new OrderError('not_connected', 'The server is not connected to tastytrade yet')
+    return b
+  }
+
+  private account(port: BrokerPort, acct: string): Account {
+    if (typeof acct !== 'string' || !acct) throw new OrderError('bad_request', 'accountNumber is required')
+    const a = port.account(acct)
+    if (!a) throw new OrderError('forbidden', `Account ${acct} is not on this tastytrade login`)
+    return a
+  }
+
+  view(id: string): OrderIntent | undefined {
+    const r = this.intents.get(id)
+    return r ? toView(r) : undefined
+  }
+
+  private publishById(id: string) {
+    const v = this.view(id)
+    if (v) this.opts.publish(v)
+    return v
+  }
+
+  private safeAudit(row: AuditRow) {
+    try {
+      this.opts.audit(row)
+    } catch (e) {
+      this.opts.alarm({ level: 'warning', message: `Could not write the audit log: ${(e as Error).message}` })
+    }
+  }
+
+  private auditActor(p: IntentPrincipal): Pick<AuditRow, 'actor' | 'deviceId'> {
+    return p.kind === 'device' ? { actor: 'device', deviceId: p.id } : { actor: 'agent' }
+  }
+
+  /** Resolve aliases (e.g. /ES → front month), check types, normalize decimals. */
+  private async freezeOrder(port: BrokerPort, o: OrderRequest): Promise<{ order: OrderRequest; legs: NonNullable<IntentContext['legs']> }> {
+    const legs: NonNullable<IntentContext['legs']> = []
+    const out: OrderRequest['legs'] = []
+    for (const l of o.legs) {
+      let inst: Instrument
+      try {
+        inst = await port.resolve(l.symbol)
+      } catch (e) {
+        throw new OrderError('bad_request', `Unknown symbol ${l.symbol}: ${(e as Error).message}`)
+      }
+      if (inst.instrumentType !== l.instrumentType) throw new OrderError('bad_request', `${l.symbol} is a ${inst.instrumentType}, not a ${l.instrumentType}`)
+      out.push({ instrumentType: inst.instrumentType, symbol: inst.symbol, quantity: num8(l.quantity), action: l.action })
+      legs.push({ symbol: inst.symbol, instrumentType: inst.instrumentType, streamerSymbol: inst.streamerSymbol, multiplier: inst.multiplier, action: l.action, quantity: num8(l.quantity) })
+    }
+    const order: OrderRequest = {
+      orderType: o.orderType,
+      timeInForce: o.timeInForce,
+      gtcDate: o.timeInForce === 'GTD' ? o.gtcDate : undefined,
+      price: o.orderType === 'Limit' || o.orderType === 'Stop Limit' ? num8(o.price!) : undefined,
+      priceEffect: o.orderType === 'Limit' || o.orderType === 'Stop Limit' ? o.priceEffect : undefined,
+      stopTrigger: o.orderType === 'Stop' || o.orderType === 'Stop Limit' ? num8(o.stopTrigger!) : undefined,
+      legs: out
+    }
+    return { order, legs }
+  }
+
+  private effectivePrice(o: OrderRequest, legs: NonNullable<IntentContext['legs']>): IntentRow['view']['effectivePrice'] {
+    if ((o.orderType === 'Limit' || o.orderType === 'Stop Limit') && o.price !== undefined) return { price: o.price, effect: o.priceEffect ?? 'Debit', basis: 'limit' }
+    if (o.orderType === 'Stop' && o.stopTrigger !== undefined) return { price: o.stopTrigger, effect: isBuy(o.legs[0].action) ? 'Debit' : 'Credit', basis: 'stop' }
+    if (o.orderType === 'Market' && legs.length === 1) {
+      const buy = isBuy(legs[0].action)
+      const q = this.opts.quotes.executable(legs[0].streamerSymbol, buy ? 'ask' : 'bid', this.quoteMaxAge)
+      if (q.price !== undefined) return { price: q.price, effect: buy ? 'Debit' : 'Credit', basis: buy ? 'market-ask' : 'market-bid' }
+    }
+    return undefined
+  }
+
+  // ------------------------------------------------------------ preview
+
+  async preview(p: EnginePrincipal, params: PreviewParams): Promise<OrderIntent> {
+    if (params.clientRequestId) {
+      const existing = this.intents.byClientRequest(p.ref, params.clientRequestId)
+      if (existing) return toView(existing)
+    }
+    const { port, gen } = this.port()
+    const acct = this.account(port, params.accountNumber)
+    const operation: 'place' | 'bracket' | 'replace' = params.operation ?? (params.bracket ? 'bracket' : params.orderId ? 'replace' : 'place')
+    const id = crypto.randomUUID()
+    const ext = `td-${id}`
+    const now = Date.now()
+    const warnings: { code: string; message: string }[] = []
+    if (!acct.canTrade)
+      warnings.push({ code: 'authority', message: `This tastytrade login cannot trade account ${acct.accountNumber} (authority: ${acct.authorityLevel ?? 'unknown'}). It can be reviewed, not sent.` })
+    let request: Record<string, unknown>
+    let summary: string[]
+    let context: IntentContext = {}
+    let effectivePrice: IntentRow['view']['effectivePrice']
+    let targetOrderId: string | undefined
+    if (operation === 'place') {
+      if (!params.order) throw new OrderError('bad_request', 'order is required')
+      const errs = validateOrder(params.order)
+      if (errs.length) throw new OrderError('bad_request', errs.join('; '))
+      const f = await this.freezeOrder(port, params.order)
+      request = toApiOrder(f.order, ext)
+      summary = describeOrder(f.order)
+      context = { legs: f.legs, orderType: f.order.orderType }
+      effectivePrice = this.effectivePrice(f.order, f.legs)
+      if (f.order.orderType === 'Market' && !effectivePrice)
+        warnings.push({ code: 'no_fresh_quote', message: 'No fresh executable quote: the market order value is not known.' })
+    } else if (operation === 'bracket') {
+      if (!params.bracket) throw new OrderError('bad_request', 'bracket is required')
+      const errs = validateBracket(params.bracket)
+      if (errs.length) throw new OrderError('bad_request', errs.join('; '))
+      const f = await this.freezeOrder(port, params.bracket.entry)
+      const b: BracketRequest = { ...params.bracket, entry: f.order, takeProfit: params.bracket.takeProfit !== undefined ? num8(params.bracket.takeProfit) : undefined, stopLoss: params.bracket.stopLoss !== undefined ? num8(params.bracket.stopLoss) : undefined }
+      const leg = f.order.legs[0]
+      const store = port.store(acct.accountNumber)
+      const pos = store.quantityOf(leg.symbol)
+      if (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell') && pos !== 0)
+        throw new OrderError('bad_request', `A futures bracket must open from flat; the account holds ${pos} ${leg.symbol}`)
+      const conflicting = store.workingOrders().filter((o) => o.legs.some((l) => l.symbol === leg.symbol))
+      if (conflicting.length)
+        throw new OrderError('bad_request', `There are working orders in ${leg.symbol} (${conflicting.map((o) => `#${o.id}`).join(', ')}); cancel them before bracketing`)
+      request = toApiBracket(b, ext)
+      summary = [
+        ...describeOrder(f.order),
+        `Exits (${b.exitTif}): ${[b.takeProfit !== undefined ? `take profit ${money(b.takeProfit)}` : '', b.stopLoss !== undefined ? `stop loss ${money(b.stopLoss)}` : ''].filter(Boolean).join(', ')} → ${closingAction(leg.action)} ${leg.quantity}`
+      ]
+      context = { legs: f.legs, orderType: f.order.orderType, positionAtReview: pos }
+      effectivePrice = this.effectivePrice(f.order, f.legs)
+    } else {
+      const orderId = params.orderId
+      if (!orderId || !params.changes) throw new OrderError('bad_request', 'orderId and changes are required')
+      targetOrderId = String(orderId)
+      let original: Order
+      try {
+        original = await port.getOrder(acct.accountNumber, targetOrderId)
+      } catch (e) {
+        throw new OrderError('bad_request', `Could not load order ${targetOrderId}: ${(e as Error).message}`)
+      }
+      port.store(acct.accountNumber).observeOrder(original)
+      if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
+        throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
+      const filled = original.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      if (filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
+        throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
+      const c = params.changes
+      const req: OrderRequest = {
+        orderType: c.orderType,
+        timeInForce: c.timeInForce,
+        gtcDate: c.gtcDate,
+        price: c.price,
+        priceEffect: c.priceEffect ?? original.priceEffect,
+        stopTrigger: c.stopTrigger,
+        // Legs only for validation and valuation; the PUT body carries none.
+        legs: original.legs.map((l) => ({ instrumentType: l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
+      }
+      const errs = validateOrder(req)
+      if (errs.length) throw new OrderError('bad_request', errs.join('; '))
+      const f = await this.freezeOrder(port, req)
+      request = replaceBody(f.order, ext)
+      summary = [`Change order #${original.id} (${original.status}) to:`, ...describeOrder(f.order)]
+      context = {
+        legs: f.legs,
+        orderType: f.order.orderType,
+        original: {
+          status: original.status,
+          updatedAt: original.updatedAt,
+          filled,
+          remaining: original.legs.map((l) => l.remainingQuantity),
+          legs: original.legs.map((l) => ({ symbol: l.symbol, quantity: l.quantity, action: l.action }))
+        }
+      }
+      effectivePrice = this.effectivePrice(f.order, f.legs)
+    }
+    summary.push(`Account ${acct.accountNumber}${acct.nickname ? ` (${acct.nickname})` : ''} · ${port.env === 'production' ? 'LIVE' : port.env === 'sandbox' ? 'SANDBOX' : 'SIMULATOR'}`)
+
+    let dryRun: DryRunResult
+    let review: IntentRow['review'] = 'reviewed'
+    let error: string | undefined
+    try {
+      dryRun = stripRaw(await port.dryRun(acct.accountNumber, operation, request, targetOrderId))
+    } catch (e) {
+      dryRun = { ok: false, errors: [{ code: (e as { code?: string }).code ?? 'dry_run_failed', message: (e as Error).message }], warnings: [] }
+    }
+    if (!dryRun.ok) {
+      review = 'denied'
+      error = `Dry-run failed: ${dryRun.errors.map((e) => e.message).join('; ')}`
+    }
+    const row: IntentRow = {
+      id,
+      env: port.env,
+      account: acct.accountNumber,
+      operation,
+      principal: p.ref,
+      clientRequestId: params.clientRequestId,
+      targetOrderId,
+      externalId: ext,
+      request,
+      view: { summary, warnings: [...warnings, ...dryRun.warnings], dryRun, effectivePrice },
+      context,
+      brokerageGen: gen,
+      review,
+      error,
+      createdAt: now,
+      expiresAt: now + this.ttl,
+      updatedAt: now,
+      checks: 0
+    }
+    this.intents.insert(row)
+    const v = toView(row)
+    this.opts.publish(v)
+    return v
+  }
+
+  // ------------------------------------------------------------ cancel intents (no dry-run)
+
+  async prepareCancel(p: EnginePrincipal, params: CancelParams): Promise<OrderIntent> {
+    if (params.clientRequestId) {
+      const existing = this.intents.byClientRequest(p.ref, params.clientRequestId)
+      if (existing) return toView(existing)
+    }
+    // Read-only applies to cancels too, and is answered before anything else.
+    const blocked = this.tradingBlocked()
+    if (blocked) throw new OrderError('read_only', blocked)
+    const { port, gen } = this.port()
+    const acct = this.account(port, params.accountNumber)
+    if (!params.orderId === !params.complexOrderId) throw new OrderError('bad_request', 'Pass exactly one of orderId or complexOrderId')
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    let summary: string[]
+    let components: string[]
+    let broker: IntentBroker
+    if (params.orderId) {
+      let o: Order | undefined
+      try {
+        o = await port.getOrder(acct.accountNumber, String(params.orderId))
+        port.store(acct.accountNumber).observeOrder(o)
+      } catch (e) {
+        throw new OrderError('bad_request', `Could not load order ${params.orderId}: ${(e as Error).message}`)
+      }
+      if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
+      components = [o.id]
+      summary = [`Cancel order #${o.id} (${o.status})`, ...o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`)]
+      broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
+    } else {
+      let group: { id: string; orders: Order[] }
+      try {
+        group = await port.getComplexOrder(acct.accountNumber, String(params.complexOrderId))
+      } catch (e) {
+        throw new OrderError('bad_request', `Could not load complex order ${params.complexOrderId}: ${(e as Error).message}`)
+      }
+      for (const o of group.orders) port.store(acct.accountNumber).observeOrder(o)
+      const open = group.orders.filter((o) => !isTerminal(o.status))
+      if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
+      components = open.map((o) => o.id)
+      summary = [`Cancel complex order ${group.id}: ${open.map((o) => `#${o.id} (${o.status})`).join(', ')}`]
+      broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
+    }
+    summary.push(`Account ${acct.accountNumber}`)
+    const row: IntentRow = {
+      id,
+      env: port.env,
+      account: acct.accountNumber,
+      operation: 'cancel',
+      principal: p.ref,
+      clientRequestId: params.clientRequestId,
+      targetOrderId: params.orderId ? String(params.orderId) : undefined,
+      targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined,
+      view: { summary, warnings: [] },
+      context: { components },
+      broker,
+      brokerageGen: gen,
+      review: 'reviewed',
+      createdAt: now,
+      expiresAt: now + this.ttl,
+      updatedAt: now,
+      checks: 0
+    }
+    this.intents.insert(row)
+    return toView(row)
+  }
+
+  // ------------------------------------------------------------ approval (agents)
+
+  /** Run one approval per intent; a retried call joins the pending one. */
+  async approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>): Promise<boolean> {
+    const cur = this.intents.get(row.id)
+    if (cur?.review === 'approved') return true
+    let p = this.approving.get(row.id)
+    if (!p) {
+      p = ask()
+        .then((r) => {
+          if (!r.approved || !r.deviceId) {
+            this.intents.setReview(row.id, ['reviewed'], 'denied', { error: 'The owner rejected this (or nobody answered in time).' })
+            return false
+          }
+          const approval: IntentApproval = { approvalId: r.approvalId ?? '', deviceId: r.deviceId, at: Date.now() }
+          return this.intents.setReview(row.id, ['reviewed'], 'approved', { approval }) || this.intents.get(row.id)?.review === 'approved'
+        })
+        .finally(() => this.approving.delete(row.id))
+      this.approving.set(row.id, p)
+    }
+    const ok = await p
+    this.publishById(row.id)
+    return ok
+  }
+
+  // ------------------------------------------------------------ submit
+
+  async submit(p: EnginePrincipal, params: SubmitParams, hooks: { beforeDispatch?(row: IntentRow): Promise<void> } = {}): Promise<OrderIntent> {
+    const row = typeof params.intentId === 'string' ? this.intents.get(params.intentId) : undefined
+    if (!row || row.env !== this.opts.env || !p.owns(row)) throw new OrderError('not_found', 'No such order intent (or it belongs to someone else)')
+    if (params.accountNumber !== row.account)
+      throw new OrderError('bad_request', `This intent is for account ${row.account}, not ${params.accountNumber}. Nothing was sent.`)
+    if (params.request !== undefined && canonical(params.request) !== canonical(row.request ?? null))
+      throw new OrderError('bad_request', 'The order differs from the reviewed one. Nothing was sent; review it again.')
+    // Already decided (sent, refused, expired, denied): the stored state, before
+    // any rate limit or expiry check, so retries are free and never resend.
+    if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return toView(row)
+    const kind = row.operation === 'cancel' ? 'cancel' : 'place'
+    if (!p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again shortly.' : 'Rate limit for order actions reached. Try again in a minute.')
+    if (Date.now() >= row.expiresAt) {
+      this.intents.setReview(row.id, ['reviewed', 'approved'], 'expired')
+      return this.publishById(row.id)!
+    }
+
+    // Async checks first (they may hit the network)...
+    try {
+      await hooks.beforeDispatch?.(row)
+      await this.precheck(row)
+    } catch (e) {
+      return this.refuseRow(row, p, (e as Error).message)
+    }
+
+    // ...then, with no await until the claim, reauthorize everything.
+    const fresh = this.intents.get(row.id)
+    if (!fresh || fresh.dispatch !== undefined || fresh.review === 'expired' || fresh.review === 'denied') return toView(fresh ?? row)
+    let port: BrokerPort
+    try {
+      port = this.reauthorize(p, fresh)
+    } catch (e) {
+      // Who may send (permissions, read-only, connection, account authority):
+      // refuse this call but keep the review, so it can be sent once that is
+      // fixed (until it expires). Facts about the order itself refuse it for good.
+      if (e instanceof OrderError && (e.code === 'read_only' || e.code === 'forbidden' || e.code === 'not_connected')) {
+        this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
+        throw e
+      }
+      return this.refuseRow(fresh, p, (e as Error).message)
+    }
+    let claimed: boolean
+    try {
+      claimed = this.intents.claim(fresh.id, Date.now())
+    } catch (e) {
+      this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
+      throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
+    }
+    if (!claimed) return toView(this.intents.get(fresh.id) ?? fresh)
+    this.publishById(fresh.id)
+
+    // Exactly the stored request, exactly once.
+    let res: TransmitResult
+    try {
+      res = await port.transmit(this.opFor(fresh))
+    } catch (e) {
+      res = { kind: 'unknown', reason: (e as Error).message }
+    }
+    return this.record(fresh, p.ref, res)
+  }
+
+  private refuseRow(row: IntentRow, p: EnginePrincipal, message: string): OrderIntent {
+    this.intents.refuse(row.id, message)
+    this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${row.operation === 'cancel' ? 'cancel' : 'submit'}`, args: row.id, outcome: 'denied', detail: message })
+    return this.publishById(row.id) ?? toView(row)
+  }
+
+  private opFor(r: IntentRow): TransmitOp {
+    switch (r.operation) {
+      case 'place':
+        return { kind: 'place', account: r.account, body: r.request! }
+      case 'bracket':
+        return { kind: 'bracket', account: r.account, body: r.request! }
+      case 'replace':
+        return { kind: 'replace', account: r.account, orderId: r.targetOrderId!, body: r.request! }
+      case 'cancel':
+        return r.targetComplexId ? { kind: 'cancelComplex', account: r.account, complexOrderId: r.targetComplexId } : { kind: 'cancel', account: r.account, orderId: r.targetOrderId! }
+    }
+  }
+
+  /** Facts that may have changed since review and need the network to check. */
+  private async precheck(r: IntentRow) {
+    const { port } = this.port()
+    if (r.operation === 'replace' && r.context.original) {
+      const o = await port.getOrder(r.account, r.targetOrderId!)
+      port.store(r.account).observeOrder(o)
+      const filled = o.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      const remaining = o.legs.map((l) => l.remainingQuantity)
+      const before = r.context.original
+      if (isTerminal(o.status) || !o.editable) throw new Error(`Order ${o.id} is now ${o.status}; nothing was sent`)
+      if (canonical(filled) !== canonical(before.filled) || canonical(remaining) !== canonical(before.remaining))
+        throw new Error(`Order ${o.id} filled (partly) since the change was reviewed; nothing was sent. Review it again.`)
+    }
+    if (r.operation === 'bracket' && r.context.legs?.[0]) {
+      const leg = r.context.legs[0]
+      const now = port.store(r.account).quantityOf(leg.symbol)
+      if (now !== (r.context.positionAtReview ?? 0)) throw new Error(`The ${leg.symbol} position changed since review (${r.context.positionAtReview ?? 0} → ${now}); nothing was sent. Review it again.`)
+    }
+  }
+
+  /** Everything that must still hold, checked synchronously right before the claim. */
+  private reauthorize(p: EnginePrincipal, r: IntentRow): BrokerPort {
+    try {
+      p.authorize(r)
+    } catch (e) {
+      throw e instanceof OrderError ? e : new OrderError('forbidden', (e as Error).message)
+    }
+    try {
+      this.opts.guardTrading()
+    } catch (e) {
+      throw new OrderError('read_only', (e as Error).message)
+    }
+    const b = this.opts.broker()
+    if (!b || !b.port.isReady) throw new OrderError('not_connected', 'The server is not connected to tastytrade; nothing was sent')
+    if (b.gen !== r.brokerageGen) throw new OrderError('bad_request', 'The tastytrade connection changed since review; nothing was sent. Review it again.')
+    if (b.port.env !== r.env) throw new OrderError('bad_request', 'The environment changed since review; nothing was sent')
+    const acct = b.port.account(r.account)
+    if (!acct) throw new OrderError('forbidden', `Account ${r.account} is no longer on this login; nothing was sent`)
+    if (!acct.canTrade) throw new OrderError('forbidden', `This login cannot trade account ${r.account} (authority: ${acct.authorityLevel ?? 'unknown'}); nothing was sent`)
+    if (Date.now() >= r.expiresAt) throw new OrderError('bad_request', 'The review expired; nothing was sent')
+    return b.port
+  }
+
+  private brokerFor(r: IntentRow, res: Extract<TransmitResult, { kind: 'acknowledged' }>): IntentBroker {
+    const now = Date.now()
+    switch (r.operation) {
+      case 'place': {
+        const o = res.orders[0]
+        return { orderId: res.orderId, status: o?.status, rejectReason: o?.rejectReason, orders: o ? [brokerOrder(o, 'order')] : [{ id: res.orderId!, status: 'Received', role: 'order' }], updatedAt: now }
+      }
+      case 'bracket': {
+        const trig = res.orders.find((o) => o.id === res.orderId)
+        return {
+          orderId: res.orderId,
+          complexOrderId: res.complexOrderId,
+          status: trig?.status,
+          orders: res.orders.map((o) => brokerOrder(o, o.id === res.orderId ? 'trigger' : 'exit')),
+          updatedAt: now
+        }
+      }
+      case 'replace': {
+        const o = res.orders[0]
+        return {
+          orderId: res.orderId,
+          originalOrderId: r.targetOrderId,
+          status: o?.status,
+          orders: [o ? brokerOrder(o, 'replacement') : { id: res.orderId!, status: 'Received', role: 'replacement' }, { id: r.targetOrderId!, status: 'Replace Requested', role: 'original' }],
+          updatedAt: now
+        }
+      }
+      case 'cancel': {
+        const prev = r.broker?.orders ?? []
+        const byId = new Map(res.orders.map((o) => [o.id, o]))
+        const orders = prev.map((x) => (byId.has(x.id) ? brokerOrder(byId.get(x.id)!, 'target') : x))
+        const primary = r.targetOrderId ? orders.find((x) => x.id === r.targetOrderId) : undefined
+        return { orderId: r.targetOrderId, complexOrderId: r.targetComplexId, status: primary?.status, orders, updatedAt: now }
+      }
+    }
+  }
+
+  /** Persist the dispatch result, then publish. If persisting fails, the caller still gets the broker's answer. */
+  private record(r: IntentRow, who: IntentPrincipal, res: TransmitResult): OrderIntent {
+    let dispatch: IntentDispatch
+    let broker: IntentBroker | undefined = r.broker
+    let error: string | undefined
+    switch (res.kind) {
+      case 'acknowledged':
+        dispatch = 'acknowledged'
+        broker = this.brokerFor(r, res)
+        break
+      case 'rejected':
+        dispatch = 'rejected'
+        error = res.message
+        break
+      case 'unknown':
+        dispatch = 'unknown'
+        error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
+        break
+    }
+    let alarm: string | undefined
+    try {
+      this.intents.finish(r.id, dispatch, broker, error)
+    } catch (e) {
+      alarm = `tastytrade answered ${dispatch} for intent ${r.id} (account ${r.account}${broker?.orderId ? `, order ${broker.orderId}` : ''}) but the server could not save it: ${(e as Error).message}. Retrying; reconciliation will settle it.`
+      this.opts.alarm({ level: 'critical', intentId: r.id, accountNumber: r.account, message: alarm })
+      this.retryPersist(r.id, dispatch, broker, error, alarm)
+    }
+    const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome: outcomeOf({ review: r.review, dispatch, broker }), dispatchedAt: Date.now(), alarm: alarm ?? r.alarm, updatedAt: Date.now() }
+    this.safeAudit({
+      ...this.auditActor(who),
+      action: `orders.${r.operation === 'cancel' ? 'cancel' : 'submit'}`,
+      permission: r.operation === 'place' || r.operation === 'bracket' ? 'trade' : 'modify',
+      args: `${r.operation} ${r.account} ${r.id}`,
+      outcome: dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : 'unknown',
+      detail: [broker?.orderId && `order ${broker.orderId}`, broker?.complexOrderId && `complex ${broker.complexOrderId}`, r.externalId, error].filter(Boolean).join(' ')
+    })
+    const latest = this.intents.get(r.id)
+    if (latest && !alarm) {
+      if (needsWatching(latest)) this.reconciler.track(latest)
+    } else this.reconciler.track({ ...r, dispatch, broker, error })
+    this.opts.publish(view)
+    return view
+  }
+
+  private retryPersist(id: string, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined, alarm: string, attempt = 0) {
+    const t = setTimeout(
+      () => {
+        this.persistRetries.delete(id)
+        try {
+          this.intents.finish(id, dispatch, broker, error)
+          this.intents.setAlarm(id, `${alarm} (saved on retry ${attempt + 1})`)
+          this.publishById(id)
+        } catch (e) {
+          if (attempt < 30) this.retryPersist(id, dispatch, broker, error, alarm, attempt + 1)
+          else this.opts.alarm({ level: 'critical', intentId: id, message: `Still cannot save the result of intent ${id}: ${(e as Error).message}` })
+        }
+      },
+      Math.min(30_000, 500 * 2 ** Math.min(attempt, 6))
+    )
+    this.persistRetries.set(id, t)
+  }
+
+  // ------------------------------------------------------------ queries
+
+  get(p: EnginePrincipal | null, id: string): OrderIntent {
+    const r = this.intents.get(id)
+    if (!r || r.env !== this.opts.env || (p && !p.owns(r))) throw new OrderError('not_found', 'No such order intent')
+    return toView(r)
+  }
+
+  list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number } = {}): OrderIntent[] {
+    return this.intents.list(this.opts.env, opts).map(toView)
+  }
+
+  async recheck(id: string): Promise<OrderIntent> {
+    const r = this.intents.get(id)
+    if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
+    await this.reconciler.checkNow(r)
+    return this.view(id)!
+  }
+
+  acknowledge(id: string, by: string): OrderIntent {
+    const r = this.intents.get(id)
+    if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
+    this.intents.acknowledge(id, by)
+    return this.publishById(id)!
+  }
+
+  // ------------------------------------------------------------ valuation (agent guard)
+
+  /**
+   * Net premium of an intent in dollars: |net price per unit| × units ×
+   * multiplier. Market orders need a fresh executable side (ask to buy, bid
+   * to sell); otherwise this refuses. This is a premium cap, not a risk
+   * bound: it does not bound short-option or stop/market execution risk.
+   */
+  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number } | { error: string } {
+    const r = this.intents.get(intentId)
+    if (!r) return { error: 'No such intent' }
+    if (r.operation === 'cancel') return { premium: 0, price: 0, units: 0, multiplier: 0 }
+    const legs = r.context.legs ?? []
+    const u = spreadUnits(legs)
+    if ('error' in u) return u
+    const m = commonMultiplier(legs.map((l) => l.multiplier ?? (l.instrumentType === 'Equity' || l.instrumentType === 'Cryptocurrency' ? 1 : undefined)))
+    if ('error' in m) return m
+    const body = r.operation === 'bracket' ? (r.request?.['trigger-order'] as Record<string, unknown>) : r.request
+    const type = String(body?.['order-type'] ?? r.context.orderType)
+    let price: number | undefined
+    if (type === 'Limit') price = Number(body?.price)
+    else if (type === 'Stop Limit') price = Math.max(Number(body?.price), Number(body?.['stop-trigger']))
+    else if (type === 'Stop') price = Number(body?.['stop-trigger'])
+    else if (type === 'Market') {
+      if (legs.length !== 1) return { error: 'Market orders must be single-leg' }
+      const action = legs[0].action as OrderRequest['legs'][number]['action']
+      const buy = isBuy(action)
+      const q = this.opts.quotes.executable(legs[0].streamerSymbol, buy ? 'ask' : 'bid', this.quoteMaxAge)
+      if (q.price === undefined) return { error: `No fresh ${buy ? 'ask' : 'bid'} for ${legs[0].symbol} (${q.reason}${q.ageMs !== undefined ? `, ${Math.round(q.ageMs / 1000)} s old` : ''}); a market order cannot be valued` }
+      price = signedNet([{ action, quantity: legs[0].quantity }], [q.price])?.magnitude
+    }
+    if (price === undefined || !Number.isFinite(price)) return { error: 'Cannot determine a price for this order, so its value cannot be checked' }
+    return { premium: premiumDollars(price, u.units, m.multiplier), price, units: u.units, multiplier: m.multiplier }
+  }
+
+  /** Why trading is blocked right now (read-only), for an early answer; dispatch re-checks anyway. */
+  tradingBlocked(): string | undefined {
+    try {
+      this.opts.guardTrading()
+      return undefined
+    } catch (e) {
+      return (e as Error).message
+    }
+  }
+
+  /** For tools: the server-side row (agents never see context). */
+  row(id: string): IntentRow | undefined {
+    return this.intents.get(id)
+  }
+
+  /** Account stream / ack: every accepted order version. */
+  onOrder(acct: string, o: Order) {
+    this.reconciler.onOrder(acct, o)
+  }
+
+  onResynced(acct: string) {
+    this.reconciler.onResynced(acct)
+  }
+
+  static easternDate = easternDate
+}
+
+export type { IntentOperation }

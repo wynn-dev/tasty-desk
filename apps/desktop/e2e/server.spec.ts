@@ -46,14 +46,17 @@ test('pairs with a link, trades only after a grant, and drops at once when revok
   await ticket.locator('.price-row input').fill('1')
   await ticket.getByRole('button', { name: 'Review' }).click()
   await expect(ticket.locator('.review.ok')).toBeVisible()
-  const denied = await page.evaluate(() =>
-    (window as any).tasty
-      .submit({ orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] })
-      .then(
-        () => 'sent',
-        (e: Error) => e.message
-      )
-  )
+  const denied = await page.evaluate(async () => {
+    const t = (window as any).tasty
+    const i = await t.preview({
+      accountNumber: '5WT00001',
+      order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+    })
+    return t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).then(
+      () => 'sent',
+      (e: Error) => e.message
+    )
+  })
   expect(denied).toMatch(/"trade" permission/)
 
   // Grant on the server: applies to the live connection.

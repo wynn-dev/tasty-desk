@@ -1,5 +1,5 @@
 import { Brokerage, HOSTS, HttpTransport, MarketDataHub, type Transport } from '@tasty-desk/core'
-import type { AccountSnapshot, ConnectionStatus, Env } from '@tasty-desk/core/types'
+import type { AccountSnapshot, ConnectionStatus, Env, Order } from '@tasty-desk/core/types'
 import { toCoreEnv, type ServerConfig } from './config'
 import type { Store } from './db'
 import type { SecretBox } from './secrets'
@@ -27,7 +27,12 @@ export function saveCredentials(store: Store, box: SecretBox, env: Exclude<Env, 
 
 export interface SessionEvents {
   status(s: ConnectionStatus): void
+  /** one account's state changed */
   account(s: AccountSnapshot): void
+  /** an accepted order version (stream, REST or ack), for the reconciler */
+  order?(account: string, o: Order): void
+  /** an account finished its REST resync after a stream (re)subscription */
+  resynced?(account: string): void
 }
 
 export interface SessionOptions {
@@ -46,6 +51,12 @@ const EMPTY: AccountSnapshot = { accounts: [], positions: [], orders: [] }
  * The server's one tastytrade session: brokerage (REST + account streamer),
  * one shared DXLink hub, read-only state. Credentials changes (tdsrv login)
  * restart the brokerage and reconnect DXLink; client connections survive.
+ *
+ * Lifecycle transitions carry a generation: a restart during a start (or a
+ * second restart) supersedes the older attempt instead of joining it, so the
+ * session can never be left without a brokerage. `brokerageGen` identifies
+ * the brokerage instance; order intents reviewed under one generation are
+ * never sent through another.
  */
 export class ServerSession {
   private static seq = 0
@@ -56,10 +67,15 @@ export class ServerSession {
   /** the simulator's REST + streamer emulation, when env is mock */
   sim: MockTransport | null = null
   private listeners = new Set<SessionEvents>()
-  private starting: Promise<void> | null = null
+  private connecting: Promise<void> | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private stopped = false
   private hubStarted = false
+  private simStarting: Promise<MockTransport> | null = null
+  /** lifecycle generation: bumps on every (re)start */
+  private lifeGen = 0
+  /** generation of the current brokerage (0 = none yet) */
+  brokerageGen = 0
 
   constructor(private opts: SessionOptions) {
     this.env = opts.env ?? toCoreEnv(opts.config.env)
@@ -87,8 +103,9 @@ export class ServerSession {
       opts.config.flushIntervalMs,
       {
         onCandleSnapshot: (key, candles) => {
-          // Keep daily history for jobs (volatility, IV rank).
-          if (/\{=1?d[,}]/.test(key)) opts.store.saveCandles(key, candles)
+          // Keep daily history for jobs (volatility, IV rank), in the cache of
+          // THIS data source only (simulated bars never reach the real cache).
+          if (/\{=1?d[,}]/.test(key)) opts.store.candles(this.env).save(key, candles)
         }
       }
     )
@@ -142,19 +159,42 @@ export class ServerSession {
 
   start(): Promise<void> {
     this.stopped = false
-    if (!this.starting) this.starting = this.connect().finally(() => (this.starting = null))
-    return this.starting
+    if (this.connecting) return this.connecting
+    if (this.brokerage) return Promise.resolve()
+    return this.launch()
   }
 
-  private async connect() {
+  private launch(): Promise<void> {
+    const gen = ++this.lifeGen
+    const p = this.connect(gen).finally(() => {
+      if (this.connecting === p) this.connecting = null
+    })
+    this.connecting = p
+    return p
+  }
+
+  private superseded(gen: number) {
+    return gen !== this.lifeGen || this.stopped
+  }
+
+  private async simulator(): Promise<MockTransport> {
+    if (this.sim) return this.sim
+    if (!this.simStarting)
+      this.simStarting = (async () => {
+        const sim = new MockTransport()
+        await sim.start()
+        this.sim = sim
+        return sim
+      })().finally(() => (this.simStarting = null))
+    return this.simStarting
+  }
+
+  private async connect(gen: number) {
     let transport: Transport
     let streamerUrl: string
     if (this.env === 'mock') {
-      if (!this.sim) {
-        this.sim = new MockTransport()
-        await this.sim.start()
-      }
-      const sim = this.sim
+      const sim = await this.simulator()
+      if (this.superseded(gen)) return
       // The simulator outlives brokerage restarts: hide close() from the brokerage.
       transport = { request: (m, p, o) => sim.request(m, p, o), accessToken: () => sim.accessToken(), close() {} }
       streamerUrl = sim.streamerUrl
@@ -173,51 +213,62 @@ export class ServerSession {
       transport = new HttpTransport(this.env, creds, (e) => this.setStatus({ api: 'error', apiError: e.message }))
       streamerUrl = HOSTS[this.env].streamer
     }
+    if (this.superseded(gen)) return
     const env = this.env
     const b = new Brokerage({
       env,
       transport,
       streamerUrl,
-      preferredAccount: this.opts.store.getKv<string>(`selectedAccount:${env}`),
-      guardTrading: () => this.guardTrading(),
       onStatus: (p) => this.brokerage === b && this.setStatus(p),
       onAccount: (s) => {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.account(s)
       },
-      onSelectAccount: (acct) => this.opts.store.setKv(`selectedAccount:${env}`, acct)
+      onOrder: (acct, o) => {
+        if (this.brokerage !== b) return
+        for (const l of this.listeners) l.order?.(acct, o)
+      },
+      onResynced: (acct) => {
+        if (this.brokerage !== b) return
+        for (const l of this.listeners) l.resynced?.(acct)
+      }
     })
+    this.brokerage?.stop()
     this.brokerage = b
+    this.brokerageGen = gen
     this.setStatus({ sessionId: ++ServerSession.seq, hasCredentials: true })
     try {
       await b.start()
     } catch {
       // Status already carries the error. Retry later unless credentials are bad
       // (a 400/401 from the token endpoint): repeated bad logins get the IP blocked.
-      if (this.brokerage !== b || this.stopped) return
+      if (this.brokerage !== b || this.superseded(gen)) return
       const authBad = /invalid|unauthori|grant|401|400/i.test(this.status.apiError ?? '')
       if (!authBad) this.retryTimer = setTimeout(() => void this.restart(), 30_000)
       return
     }
-    if (this.brokerage !== b) return
+    if (this.brokerage !== b || this.superseded(gen)) return
+    // A new brokerage means a new quote token: restart() drops the cached one.
     if (this.hubStarted) this.hub.restart()
     else this.hub.start()
     this.hubStarted = true
-    for (const l of this.listeners) l.account(b.account.snapshot())
+    for (const s of b.snapshots()) for (const l of this.listeners) l.account(s)
   }
 
-  /** Rebuild the brokerage (new credentials); streams to clients keep running. */
+  /** Rebuild the brokerage (new credentials); streams to clients keep running. Supersedes any start in progress. */
   async restart() {
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.brokerage?.stop()
     this.brokerage = null
     this.setStatus({ api: 'disconnected', account: 'disconnected', apiError: undefined, accountError: undefined })
-    await this.start()
+    if (this.stopped) return
+    await this.launch()
   }
 
   stop() {
     this.stopped = true
+    this.lifeGen++
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.hub.stop()
     this.hubStarted = false
@@ -227,8 +278,17 @@ export class ServerSession {
     this.sim = null
   }
 
-  snapshot(): AccountSnapshot {
-    return this.brokerage?.account.snapshot() ?? EMPTY
+  /** One account's state (default: the first account). */
+  snapshot(acct?: string): AccountSnapshot {
+    const b = this.brokerage
+    if (!b?.isReady) return EMPTY
+    const a = acct && b.account(acct) ? acct : b.accounts[0]?.accountNumber
+    return a ? b.snapshot(a) : { ...EMPTY, accounts: b.accounts }
+  }
+
+  snapshots(): AccountSnapshot[] {
+    const b = this.brokerage
+    return b?.isReady ? b.snapshots() : []
   }
 
   need(): Brokerage {

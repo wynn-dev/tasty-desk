@@ -1,4 +1,4 @@
-import type { ConnectionStatus, DeviceInfo, QuoteBatch } from '@tasty-desk/core/types'
+import type { ConnectionStatus, DeviceInfo, OrderIntent, QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
 import { challengePayload, toBase64Url, type DeviceSigner } from './crypto'
 import { normalizePairingCode, wsUrl } from './pairing'
@@ -6,20 +6,24 @@ import {
   CLOSE,
   ERR,
   FATAL_CLOSE_CODES,
+  MAX_SUBSCRIPTION_BATCH,
   ORDER_ACTIONS,
   PROTOCOL_VERSION,
   RpcError,
   WS_PATH,
   type ClientInfo,
+  type CancelParams,
   type ClientMsg,
   type EventMap,
   type HelloMsg,
   type MethodName,
   type Params,
+  type PreviewParams,
   type ReadyMsg,
   type Result,
   type ServerInfo,
-  type ServerMsg
+  type ServerMsg,
+  type SubmitParams
 } from './wire'
 
 /** The subset of the standard WebSocket API the client uses. */
@@ -59,8 +63,16 @@ export interface ClientOptions {
   createSocket?: (url: string) => WebSocketLike
   /** RPC timeout (ms); order actions get twice this */
   timeoutMs?: number
+  /**
+   * How long an order action keeps retrying (same intent id / request id)
+   * after the connection dropped before the answer (default 60 s). The
+   * server never dispatches twice, so this is safe.
+   */
+  orderRetryMs?: number
   log?: (msg: string) => void
 }
+
+const FINAL_OUTCOMES = new Set(['accepted', 'rejected', 'refused', 'expired', 'denied'])
 
 type Events = EventMap & {
   state: { state: ClientState; error?: string; closeCode?: number }
@@ -107,6 +119,9 @@ export class TastyDeskClient {
   private _device: DeviceInfo | null = null
   private _status: ConnectionStatus | null = null
   private pairing: { code: string; name: string; resolve(d: DeviceInfo): void; reject(e: Error): void } | null = null
+
+  /** intents this client sent and has not seen settle; re-fetched after every reconnect */
+  private inflight = new Map<string, string>()
 
   // desired subscriptions, replayed after every (re)connect
   private quoteSubs = new Map<string, number>()
@@ -353,6 +368,7 @@ export class TastyDeskClient {
         this.replaySubscriptions()
         this.emit('ready', msg)
         this.emit('status', msg.status)
+        this.refreshInflight()
         return
       }
       case 'res': {
@@ -367,6 +383,7 @@ export class TastyDeskClient {
       case 'evt': {
         if (msg.name === 'status') this._status = msg.data as ConnectionStatus
         if (msg.name === 'device') this._device = msg.data as DeviceInfo
+        if (msg.name === 'intent') this.noteIntent(msg.data as OrderIntent)
         this.emit(msg.name, msg.data as never)
         return
       }
@@ -450,6 +467,103 @@ export class TastyDeskClient {
     if (this._state === 'ready') this.send({ t: 'req', method, params })
   }
 
+  // ------------------------------------------------------------ orders (protocol v2)
+
+  /** Resolve when the client is ready again, or reject after `ms`. */
+  private whenReady(ms: number): Promise<void> {
+    if (this._state === 'ready') return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const off = this.on('state', ({ state }) => {
+        if (state === 'ready') {
+          clearTimeout(timer)
+          off()
+          resolve()
+        } else if (state === 'failed' || state === 'idle') {
+          clearTimeout(timer)
+          off()
+          reject(new RpcError(ERR.connectionLost, 'The connection to the server is gone'))
+        }
+      })
+      const timer = setTimeout(() => {
+        off()
+        reject(new RpcError(ERR.connectionLost, 'The server did not come back in time'))
+      }, ms)
+    })
+  }
+
+  /**
+   * An order RPC that is safe to repeat (the server keys it by intent id or
+   * client request id). If the connection drops before the answer, wait for
+   * the reconnect and ask again with the same id: the server answers with
+   * the stored outcome and never sends the order twice.
+   */
+  private async orderCall<M extends 'orders.submit' | 'orders.cancel'>(method: M, params: Params<M>): Promise<Result<M>> {
+    const deadline = Date.now() + (this.opts.orderRetryMs ?? 60_000)
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (attempt > 0) await this.whenReady(Math.max(0, deadline - Date.now()))
+        return (await (this.call as (m: string, p: unknown) => Promise<unknown>).call(this, method, params)) as Result<M>
+      } catch (e) {
+        const code = e instanceof RpcError ? e.code : ''
+        const retryable = code === ERR.connectionLost || code === ERR.timeout || code === ERR.notConnected
+        if (!retryable || Date.now() >= deadline || this.stopped) {
+          if (retryable)
+            throw new RpcError(
+              ERR.connectionLost,
+              'The server could not be reached to confirm this order action, so its outcome is unknown. It was not sent twice; check Orders (the intent shows its state once the server is back).'
+            )
+          throw e
+        }
+        this.opts.log?.(`${method}: ${code}; retrying with the same id`)
+        if (code === ERR.notConnected) await new Promise((r) => setTimeout(r, 250))
+      }
+    }
+  }
+
+  private noteIntent(i: OrderIntent) {
+    if (!this.inflight.has(i.id)) return
+    if (FINAL_OUTCOMES.has(i.outcome)) this.inflight.delete(i.id)
+  }
+
+  /** After a reconnect, fetch every intent we sent that had not settled, and emit it. */
+  private refreshInflight() {
+    for (const id of [...this.inflight.keys()]) {
+      void this.call('intents.get', { intentId: id }).then(
+        (i) => {
+          this.noteIntent(i)
+          this.emit('intent', i)
+        },
+        () => {}
+      )
+    }
+  }
+
+  /** Intents this client submitted that have not settled yet (survives reconnects). */
+  get pendingIntents(): string[] {
+    return [...this.inflight.keys()]
+  }
+
+  /** Dry-run an order and store it on the server as a reviewed intent. */
+  preview(params: PreviewParams): Promise<OrderIntent> {
+    return this.call('orders.preview', params)
+  }
+
+  /** Send a reviewed intent. At most once, whatever happens to the connection. */
+  async submitIntent(params: SubmitParams): Promise<OrderIntent> {
+    this.inflight.set(params.intentId, params.accountNumber)
+    const i = await this.orderCall('orders.submit', params)
+    this.noteIntent(i)
+    return i
+  }
+
+  /** Cancel an order (or complex order). `clientRequestId` makes retries safe. */
+  async cancelOrder(params: CancelParams): Promise<OrderIntent> {
+    const i = await this.orderCall('orders.cancel', params)
+    this.inflight.set(i.id, i.accountNumber)
+    this.noteIntent(i)
+    return i
+  }
+
   // ------------------------------------------------------------ subscriptions
 
   subscribeQuotes(symbols: string[]) {
@@ -460,7 +574,16 @@ export class TastyDeskClient {
       this.quoteSubs.set(s, c + 1)
       if (c === 0) fresh.push(s)
     }
-    if (fresh.length) this.notify('quotes.sub', { symbols: fresh })
+    this.sendBatched('quotes.sub', fresh)
+  }
+
+  /** Symbol lists go out in batches the server accepts, each acknowledged. */
+  private sendBatched(method: 'quotes.sub' | 'quotes.unsub', symbols: string[]) {
+    if (this._state !== 'ready') return
+    for (let i = 0; i < symbols.length; i += MAX_SUBSCRIPTION_BATCH) {
+      const chunk = symbols.slice(i, i + MAX_SUBSCRIPTION_BATCH)
+      this.call(method, { symbols: chunk }).catch((e: Error) => this.opts.log?.(`${method} of ${chunk.length} symbols failed: ${e.message}`))
+    }
   }
 
   unsubscribeQuotes(symbols: string[]) {
@@ -473,7 +596,7 @@ export class TastyDeskClient {
         gone.push(s)
       }
     }
-    if (gone.length) this.notify('quotes.unsub', { symbols: gone })
+    this.sendBatched('quotes.unsub', gone)
   }
 
   subscribeCandles(symbol: string, period: string, fromTime: number, rth: boolean) {
@@ -511,7 +634,8 @@ export class TastyDeskClient {
   }
 
   private replaySubscriptions() {
-    if (this.quoteSubs.size) this.notify('quotes.sub', { symbols: [...this.quoteSubs.keys()] })
+    // Set-based, batched and acknowledged (a 6,000-symbol replay is 6 requests).
+    this.sendBatched('quotes.sub', [...this.quoteSubs.keys()])
     for (const c of this.candleSubs.values()) this.notify('candles.sub', { symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
     for (const s of this.tsSubs.keys()) this.notify('ts.sub', { symbol: s })
   }

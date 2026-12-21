@@ -53,13 +53,114 @@ CREATE TABLE IF NOT EXISTS user_state (
   updated_at TEXT NOT NULL,
   device_id TEXT
 );
+-- Reviewed order intents: the frozen request, who reviewed it, and what
+-- happened when (if) it was sent. See apps/server/src/orders/.
+CREATE TABLE IF NOT EXISTS intents (
+  id TEXT PRIMARY KEY,
+  env TEXT NOT NULL,
+  account TEXT NOT NULL,
+  operation TEXT NOT NULL,
+  principal_kind TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  principal_name TEXT,
+  client_request_id TEXT,
+  target_order_id TEXT,
+  target_complex_id TEXT,
+  external_id TEXT UNIQUE,
+  request TEXT,
+  view TEXT NOT NULL,
+  context TEXT,
+  brokerage_gen INTEGER NOT NULL,
+  review TEXT NOT NULL,
+  dispatch TEXT,
+  broker TEXT,
+  error TEXT,
+  approval TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  dispatched_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  last_check_at INTEGER,
+  last_check_complete INTEGER,
+  checks INTEGER NOT NULL DEFAULT 0,
+  ack_by TEXT,
+  ack_at INTEGER,
+  alarm TEXT,
+  UNIQUE (principal_kind, principal_id, client_request_id)
+);
+CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
+CREATE INDEX IF NOT EXISTS intents_account ON intents (env, account, created_at);
+`
+
+const CANDLE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS candles (
   key TEXT NOT NULL,
   time INTEGER NOT NULL,
   open REAL, high REAL, low REAL, close REAL, volume REAL, iv REAL,
   PRIMARY KEY (key, time)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS coverage (key TEXT PRIMARY KEY, from_time INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 `
+
+/** Candle bars kept per series, and how far back. */
+const CANDLE_MAX_ROWS = 4000
+const CANDLE_MAX_AGE_S = 6 * 366 * 86400
+
+/**
+ * Candle cache for ONE market-data source (production, sandbox or the
+ * simulator), in its own file so simulated bars can never be read back as
+ * real ones, and heavy candle writes never contend with order bookkeeping.
+ * Tracks coverage: a cached series only answers for the range it was
+ * actually fetched for.
+ */
+export class CandleCache {
+  readonly db: Database
+  constructor(path: string) {
+    const fresh = !existsSync(path)
+    this.db = new Database(path, { create: true })
+    if (fresh) chmodSync(path, 0o600)
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
+    this.db.exec(CANDLE_SCHEMA)
+  }
+
+  close() {
+    this.db.close()
+  }
+
+  /** Save bars fetched for a request that started at `fromTime` (seconds). */
+  save(key: string, candles: (Candle & { iv?: number })[], fromTime?: number) {
+    if (!candles.length) return
+    const ins = this.db.query('INSERT OR REPLACE INTO candles (key, time, open, high, low, close, volume, iv) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    const from = Math.min(fromTime ?? candles[0].time, candles[0].time)
+    const now = Math.floor(Date.now() / 1000)
+    this.db.transaction(() => {
+      for (const c of candles) ins.run(key, c.time, c.open, c.high, c.low, c.close, c.volume, Number.isFinite(c.iv) ? c.iv! : null)
+      const cov = this.db.query('SELECT from_time FROM coverage WHERE key = ?').get(key) as { from_time: number } | null
+      // Coverage only grows backwards when this fetch reached further back.
+      const next = cov ? Math.min(cov.from_time, from) : from
+      this.db.query('INSERT INTO coverage (key, from_time, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET from_time = excluded.from_time, updated_at = excluded.updated_at').run(key, next, now)
+      // Retention: bounded rows and age per series.
+      this.db.query('DELETE FROM candles WHERE key = ? AND time < ?').run(key, now - CANDLE_MAX_AGE_S)
+      this.db
+        .query('DELETE FROM candles WHERE key = ? AND time < (SELECT time FROM candles WHERE key = ? ORDER BY time DESC LIMIT 1 OFFSET ?)')
+        .run(key, key, CANDLE_MAX_ROWS - 1)
+      const oldest = this.db.query('SELECT MIN(time) AS t FROM candles WHERE key = ?').get(key) as { t: number | null }
+      if (oldest.t !== null && oldest.t > next) this.db.query('UPDATE coverage SET from_time = ? WHERE key = ?').run(oldest.t, key)
+    })()
+  }
+
+  /** Bars since `fromTime` (seconds), or [] when the cache does not cover that far back. */
+  load(key: string, fromTime: number): (Candle & { iv?: number })[] {
+    const cov = this.db.query('SELECT from_time FROM coverage WHERE key = ?').get(key) as { from_time: number } | null
+    if (!cov || cov.from_time > fromTime) return []
+    const rows = this.db.query('SELECT time, open, high, low, close, volume, iv FROM candles WHERE key = ? AND time >= ? ORDER BY time').all(key, fromTime) as (Candle & { iv: number | null })[]
+    return rows.map((r) => ({ ...r, iv: r.iv ?? undefined }))
+  }
+
+  coverage(key: string): number | undefined {
+    return (this.db.query('SELECT from_time FROM coverage WHERE key = ?').get(key) as { from_time: number } | null)?.from_time
+  }
+}
 
 export interface AuditRow {
   actor: 'device' | 'agent' | 'cli' | 'server'
@@ -67,7 +168,7 @@ export interface AuditRow {
   action: string
   permission?: string
   args?: string
-  outcome: 'ok' | 'error' | 'denied' | 'rejected'
+  outcome: 'ok' | 'error' | 'denied' | 'rejected' | 'unknown'
   detail?: string
 }
 
@@ -106,6 +207,7 @@ function toDevice(r: DeviceRow): DeviceRecord {
 
 export class Store {
   readonly db: Database
+  private candleCaches = new Map<string, CandleCache>()
 
   constructor(readonly dataDir: string) {
     ensureDir(dataDir)
@@ -113,12 +215,28 @@ export class Store {
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })
     if (fresh) chmodSync(path, 0o600)
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
+    // synchronous = FULL: an intent claimed for dispatch is on disk before
+    // the order goes out. This file only holds low-volume bookkeeping; the
+    // candle cache lives in its own files.
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;')
     this.db.exec(SCHEMA)
+    // Before 0.3 the candle cache lived here with no record of which market
+    // data source (simulator or real) produced it. Drop it: it cannot be trusted.
+    this.db.exec('DROP TABLE IF EXISTS candles')
   }
 
   close() {
+    for (const c of this.candleCaches.values()) c.close()
+    this.candleCaches.clear()
     this.db.close()
+  }
+
+  /** The candle cache for one data source: 'production', 'sandbox' or 'simulator'. */
+  candles(source: 'production' | 'sandbox' | 'simulator' | 'mock'): CandleCache {
+    const name = source === 'mock' ? 'simulator' : source
+    let c = this.candleCaches.get(name)
+    if (!c) this.candleCaches.set(name, (c = new CandleCache(join(this.dataDir, `candles-${name}.db`))))
+    return c
   }
 
   // ------------------------------------------------------------ meta / kv
@@ -339,17 +457,8 @@ export class Store {
     return { key, value: null, rev, updatedAt: new Date().toISOString(), deviceId, deleted: true }
   }
 
-  // ------------------------------------------------------------ candle cache
-
-  saveCandles(key: string, candles: (Candle & { iv?: number })[]) {
-    const ins = this.db.query('INSERT OR REPLACE INTO candles (key, time, open, high, low, close, volume, iv) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    this.db.transaction(() => {
-      for (const c of candles) ins.run(key, c.time, c.open, c.high, c.low, c.close, c.volume, Number.isFinite(c.iv) ? c.iv! : null)
-    })()
-  }
-
-  loadCandles(key: string, fromTime: number): (Candle & { iv?: number })[] {
-    const rows = this.db.query('SELECT time, open, high, low, close, volume, iv FROM candles WHERE key = ? AND time >= ? ORDER BY time').all(key, fromTime) as (Candle & { iv: number | null })[]
-    return rows.map((r) => ({ ...r, iv: r.iv ?? undefined }))
+  /** Delete audit rows older than `days` (intents keep their own retention). */
+  pruneAudit(days = 365) {
+    this.db.query('DELETE FROM audit WHERE time < ?').run(new Date(Date.now() - days * 86400_000).toISOString())
   }
 }

@@ -7,12 +7,27 @@ export interface AccountMessage {
   timestamp?: number
 }
 
-const HEARTBEAT_MS = 20_000
+export interface AccountStreamerOptions {
+  /** how long to wait for the `connect` ack before giving up on the socket */
+  ackTimeoutMs?: number
+  heartbeatMs?: number
+  /** how long a heartbeat may go unanswered */
+  heartbeatAckMs?: number
+  createSocket?: (url: string) => WebSocket
+}
 
 /**
  * tastytrade account streamer: order / position / balance push notifications.
- * Every outbound message carries `Bearer <access token>`; heartbeats fetch a
- * fresh token each time so the 15-minute expiry never bites.
+ *
+ * - Every outbound message carries `auth-token: Bearer <access token>`;
+ *   heartbeats fetch a fresh token each time so the 15-minute expiry never bites.
+ * - The socket only counts as connected once the server acknowledged the
+ *   `connect` for exactly the account set we asked for (matched by
+ *   `request-id`) within `ackTimeoutMs`; otherwise it is closed and retried.
+ * - Heartbeats must be answered within `heartbeatAckMs`, so a socket that is
+ *   open but dead is detected.
+ * - `onSynced` fires after EVERY acknowledged (re)connection, including the
+ *   first, so the caller resyncs over REST whatever happened while we were away.
  */
 export class AccountStreamer {
   private ws: WebSocket | null = null
@@ -21,21 +36,39 @@ export class AccountStreamer {
   private reqId = 0
   private heartbeatTimer: Timer | null = null
   private reconnectTimer: Timer | null = null
+  private ackTimer: Timer | null = null
   private accounts: string[] = []
   private lastRx = 0
-  private connectedOnce = false
+  /** the connect we are waiting on */
+  private pendingConnect: { id: number; accounts: string } | null = null
+  private heartbeatSentAt = 0
+  private heartbeatAcked = true
+  private ackedAccounts: string | null = null
+  private readonly ackTimeoutMs: number
+  private readonly heartbeatMs: number
+  private readonly heartbeatAckMs: number
 
   constructor(
     private readonly url: string,
     private readonly accessToken: () => Promise<string>,
     private readonly onMessage: (m: AccountMessage) => void,
     private readonly onState: (s: ConnState, error?: string) => void,
-    /** called after a reconnect so the caller can resync via REST */
-    private readonly onReconnected: () => void
-  ) {}
+    /** after every acknowledged (re)connection: resync over REST */
+    private readonly onSynced: (accounts: string[]) => void,
+    private readonly opts: AccountStreamerOptions = {}
+  ) {
+    this.ackTimeoutMs = opts.ackTimeoutMs ?? 10_000
+    this.heartbeatMs = opts.heartbeatMs ?? 20_000
+    this.heartbeatAckMs = opts.heartbeatAckMs ?? 15_000
+  }
+
+  /** Accounts the server acknowledged on the current socket, if any. */
+  get subscribed(): string[] {
+    return this.ackedAccounts ? this.ackedAccounts.split(',') : []
+  }
 
   start(accounts: string[]) {
-    this.accounts = accounts
+    this.accounts = [...new Set(accounts)].sort()
     if (!this.stopped) return void this.sendConnect()
     this.stopped = false
     void this.connect()
@@ -43,9 +76,9 @@ export class AccountStreamer {
 
   stop() {
     this.stopped = true
-    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    this.clearTimers()
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
-    this.heartbeatTimer = this.reconnectTimer = null
+    this.reconnectTimer = null
     const ws = this.ws
     this.ws = null
     if (ws) {
@@ -55,26 +88,46 @@ export class AccountStreamer {
     this.onState('disconnected')
   }
 
-  private async send(action: string, value?: unknown) {
+  private clearTimers() {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    if (this.ackTimer) clearTimeout(this.ackTimer)
+    this.heartbeatTimer = this.ackTimer = null
+  }
+
+  private async send(action: string, value?: unknown): Promise<number | undefined> {
     const token = await this.accessToken()
-    if (this.ws?.readyState !== WebSocket.OPEN) return
-    const msg: Record<string, unknown> = { action, 'auth-token': `Bearer ${token}`, 'request-id': ++this.reqId }
+    if (this.ws?.readyState !== WebSocket.OPEN) return undefined
+    const id = ++this.reqId
+    const msg: Record<string, unknown> = { action, 'auth-token': `Bearer ${token}`, 'request-id': id }
     if (value !== undefined) msg.value = value
     this.ws.send(JSON.stringify(msg))
+    return id
   }
 
   private async sendConnect() {
+    const ws = this.ws
+    const accounts = this.accounts.join(',')
     try {
-      await this.send('connect', this.accounts)
+      const id = await this.send('connect', this.accounts)
+      if (id === undefined || this.ws !== ws) return
+      this.pendingConnect = { id, accounts }
+      if (this.ackTimer) clearTimeout(this.ackTimer)
+      this.ackTimer = setTimeout(() => {
+        if (this.ws !== ws || !this.pendingConnect || this.pendingConnect.id !== id) return
+        this.onState('error', 'account streamer did not acknowledge the subscription')
+        ws?.close()
+      }, this.ackTimeoutMs)
     } catch (e) {
       this.onState('error', (e as Error).message)
+      ws?.close()
     }
   }
 
   private async connect() {
     if (this.stopped) return
     this.onState('connecting')
-    const ws = new WebSocket(this.url)
+    this.ackedAccounts = null
+    const ws = this.opts.createSocket ? this.opts.createSocket(this.url) : new WebSocket(this.url)
     this.ws = ws
     const handshake = setTimeout(() => {
       if (ws.readyState !== WebSocket.OPEN) ws.close()
@@ -92,31 +145,19 @@ export class AccountStreamer {
       } catch {
         return
       }
-      if (msg.action === 'connect') {
-        if (msg.status === 'ok') {
-          this.attempt = 0
-          this.onState('connected')
-          if (!this.heartbeatTimer) {
-            this.heartbeatTimer = setInterval(() => {
-              void this.send('heartbeat').catch(() => {})
-              if (Date.now() - this.lastRx > HEARTBEAT_MS * 3) ws.close()
-            }, HEARTBEAT_MS)
-          }
-          if (this.connectedOnce) this.onReconnected()
-          this.connectedOnce = true
-        } else {
-          this.onState('error', msg.message ?? 'connect rejected')
-        }
+      if (msg.action === 'connect') return this.onConnectAck(ws, msg)
+      if (msg.action === 'heartbeat') {
+        this.heartbeatAcked = true
         return
       }
-      if (msg.action === 'heartbeat') return
       if (msg.type && msg.data) this.onMessage(msg as AccountMessage)
     }
     ws.onerror = () => this.onState('error', 'account streamer connection error')
     ws.onclose = () => {
       clearTimeout(handshake)
-      if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
-      this.heartbeatTimer = null
+      this.clearTimers()
+      this.pendingConnect = null
+      this.ackedAccounts = null
       if (this.ws === ws) this.ws = null
       if (this.stopped) return
       this.onState('connecting')
@@ -126,5 +167,56 @@ export class AccountStreamer {
         void this.connect()
       }, delay)
     }
+  }
+
+  private onConnectAck(ws: WebSocket, msg: any) {
+    const p = this.pendingConnect
+    const rid = Number(msg['request-id'])
+    // Only the ack for the connect we are waiting on counts.
+    if (!p || (Number.isFinite(rid) && rid !== p.id)) return
+    if (msg.status !== 'ok') {
+      this.onState('error', msg.message ?? 'connect rejected')
+      ws.close()
+      return
+    }
+    if (Array.isArray(msg.value)) {
+      const echoed = [...new Set(msg.value.map(String))].sort().join(',')
+      if (echoed !== p.accounts) {
+        this.onState('error', 'account streamer acknowledged a different account set')
+        ws.close()
+        return
+      }
+    }
+    this.pendingConnect = null
+    if (this.ackTimer) clearTimeout(this.ackTimer)
+    this.ackTimer = null
+    this.ackedAccounts = p.accounts
+    this.attempt = 0
+    this.onState('connected')
+    this.startHeartbeat(ws)
+    this.onSynced(p.accounts ? p.accounts.split(',') : [])
+  }
+
+  private startHeartbeat(ws: WebSocket) {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
+    this.heartbeatAcked = true
+    this.heartbeatSentAt = Date.now()
+    this.heartbeatTimer = setInterval(() => {
+      const now = Date.now()
+      if (!this.heartbeatAcked && now - this.heartbeatSentAt > this.heartbeatAckMs) {
+        this.onState('error', 'account streamer stopped answering heartbeats')
+        ws.close()
+        return
+      }
+      if (now - this.lastRx > this.heartbeatMs * 3) {
+        ws.close()
+        return
+      }
+      if (this.heartbeatAcked && now - this.heartbeatSentAt >= this.heartbeatMs) {
+        this.heartbeatAcked = false
+        this.heartbeatSentAt = now
+        void this.send('heartbeat').catch(() => {})
+      }
+    }, Math.min(this.heartbeatMs, Math.max(50, Math.floor(this.heartbeatAckMs / 2))))
   }
 }

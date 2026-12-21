@@ -1,0 +1,241 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { mapOrder, type ExecutableQuote, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
+import type { Account, DryRunResult, Instrument, Order, OrderIntent, Position, ServerAlarm } from '@tasty-desk/core/types'
+import { Store, type AuditRow } from '../src/db'
+import { OrderEngine, type BrokerPort, type EnginePrincipal } from '../src/orders/engine'
+import { IntentStore, type IntentRow } from '../src/orders/intents'
+
+// A scriptable broker for order-engine tests: no network, no simulator.
+// Every transmit is recorded; the test decides what the "broker" does.
+
+export type TransmitScript = (op: TransmitOp, broker: FakeBroker) => Promise<TransmitResult> | TransmitResult
+
+let nextId = 5000
+
+export function rawOrder(over: Record<string, unknown> = {}) {
+  return {
+    id: nextId++,
+    'account-number': 'A1',
+    status: 'Live',
+    'order-type': 'Limit',
+    'time-in-force': 'Day',
+    price: '1.0',
+    'price-effect': 'Debit',
+    'underlying-symbol': 'AAPL',
+    'updated-at': Date.now(),
+    'received-at': new Date().toISOString(),
+    cancellable: true,
+    editable: true,
+    legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open', fills: [] }],
+    ...over
+  }
+}
+
+class FakeStore {
+  positions = new Map<string, number>()
+  orders = new Map<string, Order>()
+  positionList(): Position[] {
+    return []
+  }
+  workingOrders(): Order[] {
+    return [...this.orders.values()].filter((o) => !['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status))
+  }
+  quantityOf(symbol: string) {
+    return this.positions.get(symbol) ?? 0
+  }
+  observeOrder(o: Order) {
+    const prev = this.orders.get(o.id)
+    if (!prev || (o.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) this.orders.set(o.id, o)
+  }
+  findOrderByExternalId(ext: string) {
+    return [...this.orders.values()].filter((o) => o.externalIdentifier === ext)
+  }
+  order(id: string) {
+    return this.orders.get(id)
+  }
+}
+
+export class FakeBroker implements BrokerPort {
+  env = 'mock' as const
+  isReady = true
+  accounts: Account[] = [
+    { accountNumber: 'A1', authorityLevel: 'owner', canTrade: true },
+    { accountNumber: 'B2', authorityLevel: 'owner', canTrade: true },
+    { accountNumber: 'R3', authorityLevel: 'read-only', canTrade: false }
+  ]
+  stores = new Map(this.accounts.map((a) => [a.accountNumber, new FakeStore()]))
+  /** what the broker really holds (raw JSON), per account */
+  held = new Map<string, any[]>(this.accounts.map((a) => [a.accountNumber, []]))
+  transmits: TransmitOp[] = []
+  dryRuns: { acct: string; kind: string; body: Record<string, unknown> }[] = []
+  script: TransmitScript | null = null
+  scanScript: ((acct: string) => { live: ScanResult; history: ScanResult }) | null = null
+  dryRunResult: DryRunResult = { ok: true, errors: [], warnings: [], buyingPowerChange: -100 }
+
+  account(acct: string) {
+    return this.accounts.find((a) => a.accountNumber === acct)
+  }
+  async resolve(input: string): Promise<Instrument> {
+    const s = input.trim().toUpperCase()
+    if (s === '/ES') return { symbol: '/ESZ6', instrumentType: 'Future', streamerSymbol: '/ESZ26:XCME', multiplier: 50 }
+    if (s.startsWith('/')) return { symbol: s, instrumentType: 'Future', streamerSymbol: s, multiplier: 50 }
+    if (s.length > 10) return { symbol: input, instrumentType: 'Equity Option', streamerSymbol: `.${s}`, multiplier: 100 }
+    return { symbol: s, instrumentType: 'Equity', streamerSymbol: s, multiplier: 1 }
+  }
+  store(acct: string) {
+    const s = this.stores.get(acct)
+    if (!s) throw new Error(`no account ${acct}`)
+    return s
+  }
+  async dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>): Promise<DryRunResult> {
+    this.dryRuns.push({ acct, kind, body })
+    return this.dryRunResult
+  }
+
+  /** Default broker behavior: accept and hold the order (with our external id). */
+  accept(op: TransmitOp): TransmitResult {
+    if (op.kind === 'place' || op.kind === 'replace') {
+      const body = op.body as any
+      const raw = rawOrder({ 'account-number': op.account, 'external-identifier': body['external-identifier'], status: 'Received', 'order-type': body['order-type'], price: body.price })
+      this.held.get(op.account)!.push(raw)
+      if (op.kind === 'replace') {
+        const orig = this.held.get(op.account)!.find((o) => String(o.id) === op.orderId)
+        if (orig) Object.assign(orig, { status: 'Cancelled', 'updated-at': Date.now() + 1 })
+      }
+      return { kind: 'acknowledged', orderId: String(raw.id), orders: [mapOrder(raw)] }
+    }
+    if (op.kind === 'bracket') {
+      const trig = rawOrder({ 'account-number': op.account, 'external-identifier': (op.body as any)['trigger-order']['external-identifier'], 'complex-order-id': 77, 'complex-order-tag': 'OTOCO::trigger-order' })
+      this.held.get(op.account)!.push(trig)
+      return { kind: 'acknowledged', orderId: String(trig.id), complexOrderId: '77', orders: [mapOrder(trig)] }
+    }
+    const target = this.held.get(op.account)!.find((o) => String(o.id) === (op.kind === 'cancel' ? op.orderId : ''))
+    if (target) Object.assign(target, { status: 'Cancel Requested', 'updated-at': Date.now() })
+    return { kind: 'acknowledged', orderId: op.kind === 'cancel' ? op.orderId : undefined, orders: target ? [mapOrder(target)] : [] }
+  }
+
+  async transmit(op: TransmitOp): Promise<TransmitResult> {
+    this.transmits.push(op)
+    if (this.script) return this.script(op, this)
+    return this.accept(op)
+  }
+
+  async getOrder(acct: string, id: string): Promise<Order> {
+    const raw = this.held.get(acct)?.find((o) => String(o.id) === id)
+    if (!raw) throw new Error('Order not found')
+    return mapOrder(raw)
+  }
+  async getComplexOrder(acct: string, id: string) {
+    const orders = (this.held.get(acct) ?? []).filter((o) => String(o['complex-order-id']) === id).map(mapOrder)
+    if (!orders.length) throw new Error('not found')
+    return { id, orders }
+  }
+  async scanOrders(acct: string): Promise<{ live: ScanResult; history: ScanResult }> {
+    if (this.scanScript) return this.scanScript(acct)
+    const orders = (this.held.get(acct) ?? []).map(mapOrder)
+    return { live: { orders, complete: true }, history: { orders, complete: true } }
+  }
+  /** Put an order the broker holds (a working order for replace/cancel tests). */
+  hold(acct: string, over: Record<string, unknown> = {}) {
+    const raw = rawOrder({ 'account-number': acct, ...over })
+    this.held.get(acct)!.push(raw)
+    this.store(acct).observeOrder(mapOrder(raw))
+    return raw
+  }
+}
+
+export interface Fixture {
+  store: Store
+  broker: FakeBroker
+  engine: OrderEngine
+  published: OrderIntent[]
+  alarms: Omit<ServerAlarm, 'time'>[]
+  audits: AuditRow[]
+  readOnly: { on: boolean }
+  quotes: Map<string, ExecutableQuote>
+  gen: { value: number }
+  /** a new engine on the same database (a server restart) */
+  restart(): OrderEngine
+  close(): void
+}
+
+export function device(id = 'dev_a', opts: { can?: () => boolean; take?: () => boolean } = {}): EnginePrincipal {
+  return {
+    ref: { kind: 'device', id, name: id },
+    take: () => (opts.take ? opts.take() : true),
+    owns: (r: IntentRow) => r.principal.kind === 'device' && r.principal.id === id,
+    authorize: () => {
+      if (opts.can && !opts.can()) throw new Error('This device lost the trade permission; nothing was sent')
+    }
+  }
+}
+
+export function fixture(opts: { ttlMs?: number } = {}): Fixture {
+  const dir = mkdtempSync(join(tmpdir(), 'td-engine-'))
+  const store = new Store(dir)
+  const broker = new FakeBroker()
+  const published: OrderIntent[] = []
+  const alarms: Omit<ServerAlarm, 'time'>[] = []
+  const audits: AuditRow[] = []
+  const readOnly = { on: false }
+  const quotes = new Map<string, ExecutableQuote>()
+  const gen = { value: 1 }
+  const engines: OrderEngine[] = []
+  const make = () => {
+    const e = new OrderEngine({
+      intents: new IntentStore(store.db),
+      env: 'mock',
+      broker: () => ({ port: broker, gen: gen.value }),
+      quotes: { executable: (s, side) => quotes.get(`${s}:${side}`) ?? { reason: 'missing' }, snapshotQuotes: async () => new Map() },
+      guardTrading: () => {
+        if (readOnly.on) throw new Error('Read-only mode is on.')
+      },
+      publish: (v) => published.push(v),
+      alarm: (a) => alarms.push(a),
+      audit: (r) => audits.push(r),
+      intentTtlMs: opts.ttlMs,
+      reconcile: { fastMs: 30, slowMs: 200, fastForMs: 5000 }
+    })
+    engines.push(e)
+    e.start()
+    return e
+  }
+  const engine = make()
+  return {
+    store,
+    broker,
+    engine,
+    published,
+    alarms,
+    audits,
+    readOnly,
+    quotes,
+    gen,
+    restart: make,
+    close() {
+      for (const e of engines) e.stop()
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+}
+
+export const limitBuy = (symbol = 'AAPL', qty = 1, price = 1) => ({
+  orderType: 'Limit' as const,
+  timeInForce: 'Day' as const,
+  price,
+  priceEffect: 'Debit' as const,
+  legs: [{ instrumentType: 'Equity' as const, symbol, quantity: qty, action: 'Buy to Open' as const }]
+})
+
+export const until = async <T>(fn: () => T | undefined | null | false, ms = 4000, what = 'condition'): Promise<T> => {
+  const t0 = Date.now()
+  for (;;) {
+    const v = fn()
+    if (v) return v
+    if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}

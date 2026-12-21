@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { expectConnected, launch, panel, type Launched, type TestHooks } from './app'
+import { expectConnected, launch, panel, placeOrder, type Launched, type TestHooks } from './app'
 
 // App lock with a scripted Touch ID (TASTY_DESK_TEST_HOOKS, unpackaged builds only).
 
@@ -9,8 +9,7 @@ test.afterEach(async () => a?.close())
 const hooks = <T>(a: Launched, fn: (t: TestHooks) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
 
 const order = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
-const submit = (a: Launched) =>
-  a.page.evaluate((o) => (window as any).tasty.submit(o).then((r: any) => r, (e: Error) => ({ ok: false, error: e.message })), order)
+const submit = (a: Launched) => placeOrder(a.page, order)
 
 test('locks at launch, hides the account, unlocks with Touch ID and asks again for orders', async () => {
   a = await launch({ auth: 'wait' })
@@ -44,7 +43,7 @@ test('locks at launch, hides the account, unlocks with Touch ID and asks again f
   await hooks(a, (t) => (t.auth = 'deny'))
   const denied = await submit(a)
   expect(denied.error).toMatch(/Touch ID was cancelled/)
-  expect(await hooks(a, (t) => t.prompts.at(-1))).toBe('send an order: buy 1 AAPL limit 1')
+  expect(await hooks(a, (t) => t.prompts.at(-1))).toMatch(/^send an order: Buy to Open 1 AAPL .*Limit \$1\.00/)
 
   // "Once per unlock": after unlocking, orders go without another prompt.
   await page.locator('.statusbar .env').click()

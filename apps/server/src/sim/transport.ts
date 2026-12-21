@@ -1,8 +1,34 @@
 import { ApiError, buildOcc, occToStreamer, parseOcc, type Query, type Transport } from '@tasty-desk/core'
+import { signedNet } from '@tasty-desk/core/pricing'
+import type { LegAction } from '@tasty-desk/core/types'
 import { FUTURE_PRODUCTS, MockMarket, nextFridays, strikeStep } from './market'
 import { MockStreamServer } from './streamServer'
 
-const ACCT = '5WT00001'
+/** The simulator has two accounts so account routing is exercised end to end. */
+export const SIM_ACCOUNTS = [
+  { number: '5WT00001', nickname: 'Simulator', type: 'Individual', authority: 'owner' },
+  { number: '5WT00002', nickname: 'Simulator IRA', type: 'Traditional IRA', authority: 'owner' }
+] as const
+const ACCT = SIM_ACCOUNTS[0].number
+const PER_PAGE_MAX = 200
+
+/**
+ * Test hooks: make the next matching request misbehave the way a real
+ * network or broker can. Each entry is consumed once.
+ */
+export interface SimFault {
+  /** which requests: 'submit' (orders + complex-orders POST), 'replace', 'cancel', 'dry-run', 'list' */
+  on: 'submit' | 'replace' | 'cancel' | 'dry-run' | 'list'
+  /**
+   * - place-then-fail: do the action, then fail like a dropped connection (uncertain)
+   * - fail-before: fail like a dropped connection without doing anything (uncertain)
+   * - malformed: do the action, answer 2xx with an unreadable body
+   * - reject-later: accept, then reject the order a moment later (late broker rejection)
+   * - fill-first: fill (part of) the target order just before handling the request
+   * - fail-page: fail the second page of a list
+   */
+  kind: 'place-then-fail' | 'fail-before' | 'malformed' | 'reject-later' | 'fill-first' | 'fail-page'
+}
 
 interface MockPos {
   symbol: string
@@ -16,6 +42,7 @@ interface MockPos {
 }
 
 const iso = () => new Date().toISOString()
+const gcdInt = (a: number, b: number): number => (b ? gcdInt(b, a % b) : Math.abs(a))
 const fx = (n: number) => String(Number(n.toFixed(6)))
 
 /**
@@ -26,24 +53,58 @@ const fx = (n: number) => String(Number(n.toFixed(6)))
 export class MockTransport implements Transport {
   readonly market = new MockMarket()
   readonly server = new MockStreamServer(this.market)
-  private cash = 100_000
-  private positions = new Map<string, MockPos>()
+  private cash = new Map<string, number>(SIM_ACCOUNTS.map((a) => [a.number, 100_000]))
+  /** account -> symbol -> position */
+  private books = new Map<string, Map<string, MockPos>>(SIM_ACCOUNTS.map((a) => [a.number, new Map()]))
   private orders = new Map<number, any>()
   private nextId = 1000
   private nextComplexId = 50
   private fillTimer: ReturnType<typeof setInterval> | null = null
+  /** pending fault injections (tests) */
+  faults: SimFault[] = []
+  /** every state-changing request that reached the broker (tests count them) */
+  readonly mutations: { method: string; path: string; body?: unknown; at: number }[] = []
+  /** auto-matching of resting orders against the market (tests may pause it) */
+  matching = true
 
   async start() {
     await this.server.start()
     // seed a few positions so every panel has something to show
-    this.seedPosition('AAPL', 'Equity', 'AAPL', 100, 265, 1)
-    this.seedPosition('SPY', 'Equity', 'SPY', -50, 690, 1)
+    this.seedPosition(ACCT, 'AAPL', 'Equity', 'AAPL', 100, 265, 1)
+    this.seedPosition(ACCT, 'SPY', 'Equity', 'SPY', -50, 690, 1)
     const fut = this.market.futuresFor('ES')[0]
-    this.seedPosition(fut.symbol, 'Future', '/ES', 1, fut.product.price - 20, 50)
+    this.seedPosition(ACCT, fut.symbol, 'Future', '/ES', 1, fut.product.price - 20, 50)
     const exp = nextFridays(4)[2]
     const strike = Math.round(this.market.equity('NVDA').price / 5) * 5
-    this.seedPosition(buildOcc({ root: 'NVDA', expiration: exp, type: 'P', strike }), 'Equity Option', 'NVDA', -2, 4.1, 100)
-    this.fillTimer = setInterval(() => this.matchOrders(), 400)
+    this.seedPosition(ACCT, buildOcc({ root: 'NVDA', expiration: exp, type: 'P', strike }), 'Equity Option', 'NVDA', -2, 4.1, 100)
+    this.seedPosition(SIM_ACCOUNTS[1].number, 'MSFT', 'Equity', 'MSFT', 40, 410, 1)
+    this.fillTimer = setInterval(() => this.matching && this.matchOrders(), 400)
+  }
+
+  private takeFault(on: SimFault['on']): SimFault['kind'] | undefined {
+    const i = this.faults.findIndex((f) => f.on === on)
+    if (i < 0) return undefined
+    return this.faults.splice(i, 1)[0].kind
+  }
+
+  private book(acct: string) {
+    const b = this.books.get(acct)
+    if (!b) throw new ApiError('Account not found', 404, 'record_not_found')
+    return b
+  }
+
+  /** Orders the simulator holds (tests). */
+  allOrders(): any[] {
+    return [...this.orders.values()]
+  }
+
+  /** Fill (part of) an order now, at the market (tests: partial fills during replace / cancel). */
+  fillNow(id: number, fraction = 1) {
+    const o = this.orders.get(id)
+    if (!o) return
+    const quotes = (o.legs as any[]).map((l) => this.quote(l.symbol, l['instrument-type']))
+    if (quotes.some((q) => !q)) return
+    this.fill(o, quotes as { bid: number; ask: number; mark: number }[], fraction)
   }
 
   close() {
@@ -59,8 +120,8 @@ export class MockTransport implements Transport {
     return 'mock-access-token'
   }
 
-  private seedPosition(symbol: string, type: string, underlying: string, qty: number, avg: number, mult: number) {
-    this.positions.set(symbol, { symbol, type, underlying, qty, avg, mult, close: avg, createdAt: iso() })
+  private seedPosition(acct: string, symbol: string, type: string, underlying: string, qty: number, avg: number, mult: number) {
+    this.book(acct).set(symbol, { symbol, type, underlying, qty, avg, mult, close: avg, createdAt: iso() })
   }
 
   // ------------------------------------------------------------ pricing
@@ -96,9 +157,9 @@ export class MockTransport implements Transport {
 
   // ------------------------------------------------------------ JSON shapes
 
-  private positionJson(p: MockPos) {
+  private positionJson(acct: string, p: MockPos) {
     return {
-      'account-number': ACCT,
+      'account-number': acct,
       symbol: p.symbol,
       'instrument-type': p.type,
       'underlying-symbol': p.underlying,
@@ -114,21 +175,22 @@ export class MockTransport implements Transport {
     }
   }
 
-  private balancesJson() {
+  private balancesJson(acct: string) {
     let longV = 0
     let shortV = 0
-    for (const p of this.positions.values()) {
+    const cash = this.cash.get(acct) ?? 0
+    for (const p of this.book(acct).values()) {
       const q = this.quote(p.symbol, p.type)
       const v = (q?.mark ?? p.avg) * p.qty * p.mult
       if (p.type === 'Future') continue
       if (v >= 0) longV += v
       else shortV += -v
     }
-    const netLiq = this.cash + longV - shortV
+    const netLiq = cash + longV - shortV
     const maint = (longV + shortV) * 0.3
     return {
-      'account-number': ACCT,
-      'cash-balance': fx(this.cash),
+      'account-number': acct,
+      'cash-balance': fx(cash),
       'net-liquidating-value': fx(netLiq),
       'equity-buying-power': fx(Math.max(0, (netLiq - maint) * 2)),
       'derivative-buying-power': fx(Math.max(0, netLiq - maint)),
@@ -147,17 +209,19 @@ export class MockTransport implements Transport {
 
   // ------------------------------------------------------------ orders
 
+  /** Signed dollars (debit positive), priced per gcd spread unit like the real API. */
   private orderCost(body: any) {
-    let cost = 0
-    for (const l of body.legs ?? []) {
-      const q = this.quote(l.symbol, l['instrument-type'])
-      const mult = this.multOf(l.symbol, l['instrument-type'])
-      const px = body.price !== undefined ? Number(body.price) : q?.mark ?? 0
-      const sign = String(l.action).startsWith('Buy') ? 1 : -1
-      cost += (body.legs.length > 1 ? 0 : sign) * px * Number(l.quantity) * mult
+    const legs = (body.legs ?? []) as any[]
+    if (!legs.length) return 0
+    const pl = legs.map((l) => ({ action: l.action as LegAction, quantity: Number(l.quantity) }))
+    const units = legs.length === 1 ? Number(legs[0].quantity) : pl.map((l) => l.quantity).reduce((a, b) => gcdInt(a, b))
+    const mult = this.multOf(legs[0].symbol, legs[0]['instrument-type'])
+    if (body.price !== undefined) {
+      const sign = legs.length === 1 ? (String(legs[0].action).startsWith('Buy') ? 1 : -1) : body['price-effect'] === 'Credit' ? -1 : 1
+      return sign * Number(body.price) * units * mult
     }
-    if (body.legs?.length > 1) cost = (body['price-effect'] === 'Credit' ? -1 : 1) * Number(body.price ?? 0) * Number(body.legs[0].quantity) * this.multOf(body.legs[0].symbol, body.legs[0]['instrument-type'])
-    return cost
+    const net = signedNet(pl, legs.map((l) => this.quote(l.symbol, l['instrument-type'])?.mark))
+    return (net?.net ?? 0) * units * mult
   }
 
   private multOf(symbol: string, type: string) {
@@ -167,31 +231,32 @@ export class MockTransport implements Transport {
     return 1
   }
 
-  private validate(body: any): { code: string; message: string }[] {
+  private validate(acct: string, body: any): { code: string; message: string }[] {
     const errs: { code: string; message: string }[] = []
     if (!body?.legs?.length) errs.push({ code: 'missing_legs', message: 'Order must have at least one leg' })
     for (const l of body?.legs ?? []) {
       if (!this.quote(l.symbol, l['instrument-type'])) errs.push({ code: 'invalid_symbol', message: `Unknown symbol ${l.symbol}` })
-      const pos = this.positions.get(l.symbol)?.qty ?? 0
+      const pos = this.book(acct).get(l.symbol)?.qty ?? 0
       if (l.action === 'Sell to Close' && pos < Number(l.quantity)) errs.push({ code: 'invalid_position_effect', message: `Not enough long ${l.symbol} to close` })
       if (l.action === 'Buy to Close' && -pos < Number(l.quantity)) errs.push({ code: 'invalid_position_effect', message: `Not enough short ${l.symbol} to close` })
     }
     if ((body['order-type'] === 'Limit' || body['order-type'] === 'Stop Limit') && body.price === undefined)
       errs.push({ code: 'price_required', message: 'Limit orders require a price' })
+    if (body['time-in-force'] === 'GTD' && !body['gtc-date']) errs.push({ code: 'gtc_date_required', message: 'GTD orders require a gtc-date' })
     return errs
   }
 
-  private dryRun(body: any) {
-    const errors = this.validate(body)
+  private dryRun(acct: string, body: any) {
+    const errors = this.validate(acct, body)
     if (errors.length) throw new ApiError('Order failed preflight checks', 422, 'preflight_check_failure', errors)
     const cost = this.orderCost(body)
-    const bp = Number(this.balancesJson()['derivative-buying-power'])
+    const bp = Number(this.balancesJson(acct)['derivative-buying-power'])
     const contracts = (body.legs ?? []).reduce((a: number, l: any) => a + (l['instrument-type'].includes('Option') ? Number(l.quantity) : 0), 0)
     const fees = contracts * 1.0 + 0.1
     const warnings = cost > bp ? [{ code: 'insufficient_bp', message: 'This order would exceed your buying power' }] : []
     return {
       data: {
-        order: { ...body, status: 'Received', 'account-number': ACCT },
+        order: { ...body, status: 'Received', 'account-number': acct },
         warnings,
         'buying-power-effect': {
           'change-in-buying-power': fx(Math.abs(cost)),
@@ -206,11 +271,11 @@ export class MockTransport implements Transport {
     }
   }
 
-  private createOrder(body: any, extra: Record<string, unknown> = {}) {
+  private createOrder(acct: string, body: any, extra: Record<string, unknown> = {}) {
     const id = this.nextId++
     const o = {
       id,
-      'account-number': ACCT,
+      'account-number': acct,
       'time-in-force': body['time-in-force'],
       'order-type': body['order-type'],
       price: body.price,
@@ -230,8 +295,29 @@ export class MockTransport implements Transport {
       ...extra
     }
     this.orders.set(id, o)
+    this.prune()
     this.push('Order', o)
     return o
+  }
+
+  private placeOrder(acct: string, body: any) {
+    this.dryRun(acct, body)
+    const o = this.createOrder(acct, body)
+    if (o['order-type'] === 'Market') setTimeout(() => this.matching && this.matchOrders(), 150)
+    return { order: o, warnings: [] }
+  }
+
+  private placeComplex(acct: string, body: any) {
+    this.dryRun(acct, body['trigger-order'])
+    const cid = this.nextComplexId++
+    const trig = this.createOrder(acct, body['trigger-order'], { 'complex-order-id': cid, 'complex-order-tag': `${body.type}::trigger-order` })
+    const group = `oco-${cid}`
+    const kids = (body.orders ?? []).map((ob: any) => {
+      const k = this.createOrder(acct, ob, { 'complex-order-id': cid, 'complex-order-tag': `${body.type}::order`, 'trigger-id': trig.id, 'oco-group': body.orders.length > 1 ? group : undefined })
+      this.setStatus(k, 'Contingent')
+      return k
+    })
+    return { 'complex-order': { id: cid, type: body.type, 'trigger-order': trig, orders: kids } }
   }
 
   private underlyingOf(l: any) {
@@ -241,11 +327,24 @@ export class MockTransport implements Transport {
     return l.symbol
   }
 
+  /** Keep the simulator's order book bounded: drop old terminal orders. */
+  private prune() {
+    if (this.orders.size < 2000) return
+    const cutoff = Date.now() - 86400_000
+    for (const [id, o] of this.orders) if (['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status) && Number(o['updated-at']) < cutoff) this.orders.delete(id)
+    if (this.orders.size < 2000) return
+    const terminal = [...this.orders.values()].filter((o) => ['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status))
+    for (const o of terminal.slice(0, terminal.length - 1000)) this.orders.delete(o.id)
+  }
+
   private setStatus(o: any, status: string) {
     o.status = status
-    o['updated-at'] = Date.now()
+    o['updated-at'] = Math.max(Date.now(), Number(o['updated-at'] ?? 0) + 1)
     o.cancellable = o.editable = status === 'Live' || status === 'Contingent'
-    if (['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(status)) o['terminal-at'] = iso()
+    if (['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(status)) {
+      o['terminal-at'] = iso()
+      o.cancellable = o.editable = false
+    }
     this.push('Order', o)
   }
 
@@ -255,58 +354,74 @@ export class MockTransport implements Transport {
       const legs = o.legs as any[]
       const quotes = legs.map((l) => this.quote(l.symbol, l['instrument-type']))
       if (quotes.some((q) => !q)) continue
-      // natural price of the whole order (debit positive)
-      let nat = 0
-      for (let i = 0; i < legs.length; i++) {
-        const buy = String(legs[i].action).startsWith('Buy')
-        nat += buy ? quotes[i]!.ask : -quotes[i]!.bid
-      }
+      const pl = legs.map((l) => ({ action: l.action as LegAction, quantity: Number(l.quantity) }))
+      // Natural price per spread unit (gcd-normalized ratios), signed: debit positive.
+      const nat = signedNet(pl, legs.map((l, i) => (String(l.action).startsWith('Buy') ? quotes[i]!.ask : quotes[i]!.bid)))
+      if (!nat) continue
       const type = o['order-type']
-      const debit = legs.length === 1 ? String(legs[0].action).startsWith('Buy') : o['price-effect'] !== 'Credit'
+      const credit = legs.length === 1 ? !String(legs[0].action).startsWith('Buy') : o['price-effect'] === 'Credit'
+      const limitOk = (p: number) => (credit ? -nat.net >= p - 1e-9 : nat.net <= p + 1e-9)
       let fillable = false
       if (type === 'Market') fillable = true
-      else if (type === 'Limit') {
-        const p = Number(o.price)
-        fillable = debit ? Math.abs(nat) <= p + 1e-9 : (legs.length === 1 ? -nat : -nat) >= p - 1e-9
-      } else if (type === 'Stop' || type === 'Stop Limit') {
-        const trig = Number(o['stop-trigger'])
-        const last = quotes[0]!.mark
-        fillable = debit ? last >= trig : last <= trig
+      else if (type === 'Limit') fillable = limitOk(Number(o.price))
+      else if (type === 'Stop' || type === 'Stop Limit') {
+        if (!o.triggered) {
+          const trig = Number(o['stop-trigger'])
+          const last = quotes[0]!.mark
+          // a buy stop triggers at or above, a sell stop at or below
+          o.triggered = credit ? last <= trig : last >= trig
+        }
+        // Stop: market once triggered. Stop Limit: a limit order once triggered.
+        if (o.triggered) fillable = type === 'Stop' ? true : limitOk(Number(o.price))
       }
       if (fillable) this.fill(o, quotes as { bid: number; ask: number; mark: number }[])
     }
   }
 
-  private fill(o: any, quotes: { bid: number; ask: number }[]) {
+  private fill(o: any, quotes: { bid: number; ask: number }[], fraction = 1) {
+    const acct = o['account-number'] as string
+    const book = this.book(acct)
     const legs = o.legs as any[]
+    let complete = true
     legs.forEach((l, i) => {
       const buy = String(l.action).startsWith('Buy')
       const px = buy ? quotes[i].ask : quotes[i].bid
-      const qty = Number(l.quantity)
+      const remaining = Number(l['remaining-quantity'] ?? l.quantity)
+      const qty = fraction >= 1 ? remaining : Math.max(1, Math.floor(remaining * fraction))
+      if (qty <= 0) return
       const mult = this.multOf(l.symbol, l['instrument-type'])
-      l.fills = [{ 'fill-price': fx(px), quantity: l.quantity, 'filled-at': iso() }]
-      l['remaining-quantity'] = '0'
+      l.fills = [...(l.fills ?? []), { 'fill-price': fx(px), quantity: String(qty), 'filled-at': iso() }]
+      l['remaining-quantity'] = String(remaining - qty)
+      if (remaining - qty > 0) complete = false
       const signed = buy ? qty : -qty
-      const p = this.positions.get(l.symbol)
-      if (l['instrument-type'] !== 'Future') this.cash -= signed * px * mult
+      const p = book.get(l.symbol)
+      if (l['instrument-type'] !== 'Future') this.cash.set(acct, (this.cash.get(acct) ?? 0) - signed * px * mult)
       if (!p) {
-        this.positions.set(l.symbol, { symbol: l.symbol, type: l['instrument-type'], underlying: this.underlyingOf(l), qty: signed, avg: px, mult, close: px, createdAt: iso() })
+        book.set(l.symbol, { symbol: l.symbol, type: l['instrument-type'], underlying: this.underlyingOf(l), qty: signed, avg: px, mult, close: px, createdAt: iso() })
       } else {
         const nq = p.qty + signed
         if (nq === 0) {
-          if (l['instrument-type'] === 'Future') this.cash += (px - p.avg) * p.qty * mult
-          this.positions.delete(l.symbol)
-          this.push('CurrentPosition', { ...this.positionJson(p), quantity: '0' })
+          if (l['instrument-type'] === 'Future') this.cash.set(acct, (this.cash.get(acct) ?? 0) + (px - p.avg) * p.qty * mult)
+          book.delete(l.symbol)
+          this.push('CurrentPosition', { ...this.positionJson(acct, p), quantity: '0' })
           return
         }
         if (Math.sign(nq) === Math.sign(p.qty) && Math.abs(nq) > Math.abs(p.qty)) p.avg = (p.avg * p.qty + px * signed) / nq
         else if (Math.sign(nq) !== Math.sign(p.qty)) p.avg = px
         p.qty = nq
       }
-      this.push('CurrentPosition', this.positionJson(this.positions.get(l.symbol)!))
+      this.push('CurrentPosition', this.positionJson(acct, book.get(l.symbol)!))
     })
+    if (!complete) {
+      o['updated-at'] = Math.max(Date.now(), Number(o['updated-at'] ?? 0) + 1)
+      this.push('Order', o)
+      this.push('AccountBalance', this.balancesJson(acct))
+      return
+    }
     this.setStatus(o, 'Filled')
-    this.push('AccountBalance', this.balancesJson())
+    this.push('AccountBalance', this.balancesJson(acct))
+    // a replacement waiting on this order is aborted when the original fills
+    for (const r of this.orders.values()) if (r['replaces-order-id'] === o.id && (r.status === 'Contingent' || r.status === 'Received')) this.setStatus(r, 'Rejected')
     // trigger contingent children of a filled OTO/OTOCO trigger
     for (const child of this.orders.values()) if (child['trigger-id'] === o.id && child.status === 'Contingent') this.setStatus(child, 'Live')
     // OCO: cancel siblings
@@ -410,52 +525,118 @@ export class MockTransport implements Transport {
     const r = (data: unknown) => ({ data, context: path }) as T
 
     if (method === 'GET' && path === '/customers/me/accounts')
-      return r({ items: [{ account: { 'account-number': ACCT, nickname: 'Simulator', 'account-type-name': 'Individual', 'margin-or-cash': 'Margin' }, 'authority-level': 'owner' }] })
+      return r({
+        items: SIM_ACCOUNTS.map((a) => ({
+          account: { 'account-number': a.number, nickname: a.nickname, 'account-type-name': a.type, 'margin-or-cash': 'Margin', 'is-closed': false },
+          'authority-level': a.authority
+        }))
+      })
     if (method === 'GET' && path === '/api-quote-tokens')
       return r({ token: 'mock', 'dxlink-url': `ws://127.0.0.1:${this.server.port}/dxlink`, level: 'simulated' })
 
     if (seg[1] === 'accounts') {
+      const acct = seg[2]
+      this.book(acct)
       const tail = seg.slice(3).join('/')
-      if (method === 'GET' && tail === 'balances') return r(this.balancesJson())
-      if (method === 'GET' && tail === 'positions') return r({ items: [...this.positions.values()].map((p) => this.positionJson(p)) })
-      if (method === 'GET' && (tail === 'orders/live' || tail === 'orders')) return r({ items: [...this.orders.values()].reverse() })
-      if (method === 'POST' && tail === 'orders/dry-run') return r(this.dryRun(body).data)
-      if (method === 'POST' && tail === 'orders') {
-        this.dryRun(body)
-        const o = this.createOrder(body)
-        if (o['order-type'] === 'Market') setTimeout(() => this.matchOrders(), 150)
-        return r({ order: o, warnings: [] })
+      const mine = () => [...this.orders.values()].filter((o) => o['account-number'] === acct)
+      const paged = (items: any[]) => {
+        // zero-based page-offset, per-page ≤ 200, pagination at the top level
+        const per = Math.min(PER_PAGE_MAX, Number(q['per-page'] ?? 10) || 10)
+        const page = Number(q['page-offset'] ?? 0) || 0
+        if (page === 1 && this.takeFault('list') === 'fail-page') throw new ApiError('Service unavailable', 503)
+        const totalPages = Math.max(1, Math.ceil(items.length / per))
+        return {
+          data: { items: items.slice(page * per, page * per + per) },
+          pagination: { 'per-page': per, 'page-offset': page, 'item-offset': page * per, 'total-items': items.length, 'total-pages': totalPages, 'current-item-count': Math.min(per, Math.max(0, items.length - page * per)) },
+          context: path
+        } as T
       }
-      if (method === 'POST' && (tail === 'complex-orders/dry-run' || tail === 'complex-orders')) {
-        const res = this.dryRun(body['trigger-order'])
-        if (tail.endsWith('dry-run')) return r({ ...res.data, 'complex-order': body })
-        const cid = this.nextComplexId++
-        const trig = this.createOrder(body['trigger-order'], { 'complex-order-id': cid, 'complex-order-tag': `${body.type}::trigger-order` })
-        const group = `oco-${cid}`
-        const kids = (body.orders ?? []).map((ob: any) => {
-          const k = this.createOrder(ob, { 'complex-order-id': cid, 'complex-order-tag': `${body.type}::order`, 'trigger-id': trig.id, 'oco-group': body.orders.length > 1 ? group : undefined })
-          this.setStatus(k, 'Contingent')
-          return k
-        })
-        return r({ 'complex-order': { id: cid, type: body.type, 'trigger-order': trig, orders: kids } })
+      if (method === 'GET' && tail === 'balances') return r(this.balancesJson(acct))
+      if (method === 'GET' && tail === 'positions') return r({ items: [...this.book(acct).values()].map((p) => this.positionJson(acct, p)) })
+      if (method === 'GET' && tail === 'orders/live') {
+        const today = Date.now() - 86400_000
+        return paged(mine().filter((o) => ['Received', 'Routed', 'In Flight', 'Live', 'Contingent', 'Cancel Requested', 'Replace Requested'].includes(o.status) || Number(o['updated-at']) > today).reverse())
       }
-      if (method === 'DELETE' && seg[3] === 'complex-orders') {
-        for (const o of this.orders.values()) if (String(o['complex-order-id']) === seg[4] && (o.status === 'Live' || o.status === 'Contingent')) this.setStatus(o, 'Cancelled')
-        return r({})
+      if (method === 'GET' && tail === 'orders') {
+        const since = q['start-date'] ? Date.parse(`${q['start-date']}T00:00:00-05:00`) : 0
+        return paged(mine().filter((o) => Date.parse(o['received-at']) >= since).reverse())
+      }
+      if (method === 'POST' && tail === 'orders/dry-run') {
+        if (this.takeFault('dry-run') === 'malformed') return { data: { warnings: [] } } as T
+        return r(this.dryRun(acct, body).data)
+      }
+      if (method === 'POST' && (tail === 'orders' || tail === 'complex-orders')) {
+        this.mutations.push({ method, path, body, at: Date.now() })
+        const fault = this.takeFault('submit')
+        if (fault === 'fail-before') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+        const out: any = tail === 'orders' ? this.placeOrder(acct, body) : this.placeComplex(acct, body)
+        if (fault === 'place-then-fail') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+        if (fault === 'malformed') return {} as T
+        if (fault === 'reject-later') {
+          const o = tail === 'orders' ? out.order : out['complex-order']['trigger-order']
+          setTimeout(() => {
+            o['reject-reason'] = 'Simulated late rejection by the exchange'
+            this.setStatus(o, 'Rejected')
+          }, 150)
+        }
+        return r(out)
+      }
+      if (method === 'POST' && tail === 'complex-orders/dry-run') {
+        const res = this.dryRun(acct, body['trigger-order'])
+        return r({ ...res.data, 'complex-order': body })
+      }
+      if (seg[3] === 'complex-orders' && seg[4]) {
+        const group = mine().filter((o) => String(o['complex-order-id']) === seg[4])
+        if (!group.length) throw new ApiError('Complex order not found', 404, 'record_not_found')
+        const trig = group.find((o) => String(o['complex-order-tag']).endsWith('trigger-order'))
+        const json = { id: Number(seg[4]), type: String(group[0]['complex-order-tag']).split('::')[0], 'trigger-order': trig, orders: group.filter((o) => o !== trig) }
+        if (method === 'GET') return r(json)
+        if (method === 'DELETE') {
+          this.mutations.push({ method, path, at: Date.now() })
+          const fault = this.takeFault('cancel')
+          if (fault === 'fail-before') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+          if (fault === 'fill-first' && trig?.status === 'Live') this.fillNow(trig.id)
+          for (const o of group) if (o.status === 'Live' || o.status === 'Contingent' || o.status === 'Received') this.setStatus(o, 'Cancel Requested')
+          setTimeout(() => {
+            for (const o of group) if (o.status === 'Cancel Requested') this.setStatus(o, 'Cancelled')
+          }, 100)
+          if (fault === 'place-then-fail') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+          return r(json)
+        }
       }
       if (seg[3] === 'orders' && seg[4]) {
         const o = this.orders.get(Number(seg[4]))
-        if (!o) throw new ApiError('Order not found', 404, 'not_found')
+        if (!o || o['account-number'] !== acct) throw new ApiError('Order not found', 404, 'record_not_found')
+        if (method === 'GET' && !seg[5]) return r(o)
+        if (method === 'POST' && seg[5] === 'dry-run') {
+          if (!o.editable) throw new ApiError('Order is not editable', 422, 'order_not_editable')
+          return r(this.dryRun(acct, { ...body, legs: o.legs }).data)
+        }
         if (method === 'DELETE') {
+          this.mutations.push({ method, path, at: Date.now() })
+          const fault = this.takeFault('cancel')
+          if (fault === 'fail-before') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+          if (fault === 'fill-first') this.fillNow(o.id, 0.5)
           if (!o.cancellable) throw new ApiError('Order is not cancellable', 422, 'order_not_cancellable')
-          this.setStatus(o, 'Cancelled')
+          // Cancels are asynchronous, like the real API.
+          this.setStatus(o, 'Cancel Requested')
+          setTimeout(() => o.status === 'Cancel Requested' && this.setStatus(o, 'Cancelled'), 100)
+          if (fault === 'place-then-fail') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
           return r(o)
         }
         if (method === 'PUT') {
+          this.mutations.push({ method, path, body, at: Date.now() })
+          const fault = this.takeFault('replace')
+          if (fault === 'fill-first') this.fillNow(o.id, 0.5)
           if (!o.editable) throw new ApiError('Order is not editable', 422, 'order_not_editable')
-          this.dryRun({ ...body, legs: o.legs })
+          if (body?.legs) throw new ApiError('Replace takes no legs', 400, 'invalid_parameter')
+          this.dryRun(acct, { ...body, legs: o.legs })
+          const remaining = (o.legs as any[]).map((l: any) => ({ symbol: l.symbol, 'instrument-type': l['instrument-type'], quantity: l['remaining-quantity'] ?? l.quantity, action: l.action }))
           this.setStatus(o, 'Cancelled')
-          return r(this.createOrder({ ...body, legs: o.legs.map((l: any) => ({ symbol: l.symbol, 'instrument-type': l['instrument-type'], quantity: l.quantity, action: l.action })) }))
+          const n = this.createOrder(acct, { ...body, legs: remaining }, { 'replaces-order-id': o.id })
+          if (n['order-type'] === 'Market') setTimeout(() => this.matchOrders(), 150)
+          if (fault === 'place-then-fail') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+          return r(n)
         }
       }
     }

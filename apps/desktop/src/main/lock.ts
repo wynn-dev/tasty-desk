@@ -1,6 +1,6 @@
 import { app, powerMonitor, systemPreferences } from 'electron'
 import type { LockSettings, LockState } from '@shared/desktop'
-import type { Order, OrderRequest } from '@shared/types'
+import type { Order, OrderIntent, OrderRequest } from '@shared/types'
 
 export const DEFAULT_LOCK: LockSettings = { enabled: true, idleMinutes: 5, orderAuth: 'every' }
 
@@ -166,20 +166,22 @@ export function describeOrder(o: Pick<OrderRequest, 'legs' | 'orderType' | 'pric
 }
 
 /** macOS shows: "Tasty Desk" is trying to <prompt>. */
-export function orderPrompt(method: string, params: unknown, orders: Order[]): string {
-  const p = (params ?? {}) as { order?: OrderRequest; bracket?: { entry: OrderRequest }; orderId?: string }
-  const known = p.orderId ? orders.find((o) => o.id === p.orderId) : undefined
+export function orderPrompt(method: string, params: unknown, orders: Order[], intents: ReadonlyMap<string, OrderIntent>): string {
+  const p = (params ?? {}) as { intentId?: string; accountNumber?: string; orderId?: string; complexOrderId?: string }
   switch (method) {
-    case 'orders.submit':
-      return p.order ? `send an order: ${describeOrder(p.order)}` : 'send an order'
-    case 'orders.submitBracket':
-      return p.bracket ? `send a bracket order: ${describeOrder(p.bracket.entry)}` : 'send a bracket order'
-    case 'orders.replace':
-      return p.order ? `change an order: ${describeOrder(p.order)}` : 'change an order'
-    case 'orders.cancel':
-      return known ? `cancel an order: ${describeOrder(known as unknown as OrderRequest)}` : 'cancel an order'
-    case 'orders.cancelComplex':
-      return 'cancel a bracket order'
+    case 'orders.submit': {
+      // Show exactly what the server will send: the frozen, reviewed request.
+      const it = p.intentId ? intents.get(p.intentId) : undefined
+      if (!it) return `send a reviewed order on ${p.accountNumber ?? 'your account'}`
+      const what = it.operation === 'replace' ? 'change an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
+      // The server's summary already names the account and environment.
+      return `${what}: ${it.summary.join(', ')}`
+    }
+    case 'orders.cancel': {
+      if (p.complexOrderId) return `cancel a bracket order on ${p.accountNumber ?? 'your account'}`
+      const known = p.orderId ? orders.find((o) => o.id === p.orderId) : undefined
+      return known ? `cancel an order on ${p.accountNumber}: ${describeOrder(known as unknown as OrderRequest)}` : `cancel an order on ${p.accountNumber ?? 'your account'}`
+    }
     default:
       return 'send an order action'
   }

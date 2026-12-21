@@ -8,23 +8,36 @@ import type {
   ConnectionStatus,
   DeviceInfo,
   DevicePermission,
-  DryRunResult,
   Instrument,
   JobUpdate,
   OptionChain,
   Order,
+  OrderIntent,
   OrderRequest,
-  SubmitResult,
+  OrderType,
+  PriceEffect,
+  ServerAlarm,
+  TimeInForce,
   TimeSaleUpdate,
   Watchlist
 } from '@tasty-desk/core/types'
 
-/** Wire protocol version spoken by this package. See apps/server/PROTOCOL.md. */
-export const PROTOCOL_VERSION = 1
-export const MIN_PROTOCOL_VERSION = 1
+/**
+ * Wire protocol version spoken by this package. See apps/server/PROTOCOL.md.
+ *
+ * v2 (order safety): every order action names its account; orders are
+ * previewed into server-stored intents and submitted by intent id; per-account
+ * `account` events carry seq/generation; `intent` and `alarm` events. v1
+ * clients (account-less order RPCs) are refused at the handshake.
+ */
+export const PROTOCOL_VERSION = 2
+export const MIN_PROTOCOL_VERSION = 2
 
 /** WebSocket path on the server. */
 export const WS_PATH = '/v1/ws'
+
+/** Most symbols one quotes.sub / quotes.unsub may carry; clients batch larger sets. */
+export const MAX_SUBSCRIPTION_BATCH = 1000
 
 /** Largest text or binary frame either side accepts. */
 export const MAX_FRAME_BYTES = 1024 * 1024
@@ -144,7 +157,12 @@ export interface PingMsg {
 /** Server-pushed events. */
 export interface EventMap {
   status: ConnectionStatus
+  /** one account's state (v2: one event per account; carries accountNumber, seq, generation) */
   account: AccountSnapshot
+  /** an order intent changed (created, sent, acknowledged, reconciled, ...) */
+  intent: OrderIntent
+  /** something the owner must look at (e.g. an order result that could not be saved) */
+  alarm: ServerAlarm
   candles: CandleUpdate
   timesales: TimeSaleUpdate
   /** an agent action waiting for the owner; sent to devices allowed to approve it */
@@ -202,6 +220,47 @@ export interface JobStart {
   params: Record<string, unknown>
 }
 
+/** Fields a replace may change (tastytrade's replace takes no legs). */
+export interface ReplaceChanges {
+  orderType: OrderType
+  timeInForce: TimeInForce
+  price?: number
+  priceEffect?: PriceEffect
+  stopTrigger?: number
+  gtcDate?: string
+}
+
+export interface PreviewParams {
+  accountNumber: string
+  /** default: inferred (bracket when `bracket`, replace when `orderId`) */
+  operation?: 'place' | 'bracket' | 'replace'
+  order?: OrderRequest
+  bracket?: BracketRequest
+  /** replace: the working order to change */
+  orderId?: string
+  changes?: ReplaceChanges
+  /** idempotency key: the same key from the same device returns the same intent */
+  clientRequestId?: string
+  /** simulator/sandbox only: submit at once if the dry-run passes (refused in production) */
+  submit?: boolean
+}
+
+export interface SubmitParams {
+  intentId: string
+  /** must match the intent's account */
+  accountNumber: string
+  /** optional: the reviewed request; any difference is refused */
+  request?: Record<string, unknown>
+}
+
+export interface CancelParams {
+  accountNumber: string
+  orderId?: string
+  complexOrderId?: string
+  /** required idempotency key (a retry with the same key never cancels twice) */
+  clientRequestId: string
+}
+
 /** Every RPC method: params and result types. */
 export interface Methods {
   status: { params: void; result: ConnectionStatus }
@@ -209,9 +268,13 @@ export interface Methods {
   'symbols.resolve': { params: { input: string }; result: Instrument }
   'symbols.search': { params: { query: string }; result: { symbol: string; description: string }[] }
   'chain.get': { params: { underlying: Instrument }; result: OptionChain }
-  'account.snapshot': { params: void; result: AccountSnapshot }
+  /** one account's snapshot (default: this device's chosen account, else the first) */
+  'account.snapshot': { params: { accountNumber?: string } | void; result: AccountSnapshot }
+  /** every account's snapshot */
+  'account.snapshots': { params: void; result: AccountSnapshot[] }
+  /** remember this device's default account (view state only; orders always name their account) */
   'account.select': { params: { accountNumber: string }; result: null }
-  'account.todayOrders': { params: void; result: Order[] }
+  'account.todayOrders': { params: { accountNumber: string }; result: Order[] }
   'watchlists.remote': { params: void; result: Watchlist[] }
   'quotes.sub': { params: { symbols: string[] }; result: null }
   'quotes.unsub': { params: { symbols: string[] }; result: null }
@@ -219,13 +282,18 @@ export interface Methods {
   'candles.unsub': { params: { symbol: string; period: string; rth: boolean }; result: null }
   'ts.sub': { params: { symbol: string }; result: null }
   'ts.unsub': { params: { symbol: string }; result: null }
-  'orders.dryRun': { params: { order: OrderRequest }; result: DryRunResult }
-  'orders.dryRunBracket': { params: { bracket: BracketRequest }; result: DryRunResult }
-  'orders.submit': { params: { order: OrderRequest }; result: SubmitResult }
-  'orders.submitBracket': { params: { bracket: BracketRequest }; result: SubmitResult }
-  'orders.replace': { params: { orderId: string; order: OrderRequest }; result: SubmitResult }
-  'orders.cancel': { params: { orderId: string }; result: { ok: boolean; error?: string } }
-  'orders.cancelComplex': { params: { complexOrderId: string }; result: { ok: boolean; error?: string } }
+  /** dry-run and store a reviewed intent (place, bracket or replace) */
+  'orders.preview': { params: PreviewParams; result: OrderIntent }
+  /** send exactly the reviewed intent, at most once; repeats return the stored state */
+  'orders.submit': { params: SubmitParams; result: OrderIntent }
+  /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId */
+  'orders.cancel': { params: CancelParams; result: OrderIntent }
+  'intents.get': { params: { intentId: string }; result: OrderIntent }
+  'intents.list': { params: { accountNumber?: string; limit?: number; since?: number } | void; result: OrderIntent[] }
+  /** look for evidence of an unknown outcome now */
+  'intents.recheck': { params: { intentId: string }; result: OrderIntent }
+  /** the user saw the unknown-outcome warning (kept, not erased) */
+  'intents.acknowledge': { params: { intentId: string }; result: OrderIntent }
   'server.setReadOnly': { params: { readOnly: boolean }; result: ConnectionStatus }
   'devices.list': { params: void; result: DeviceInfo[] }
   'devices.grant': { params: { deviceId: string; permissions: DevicePermission[] }; result: DeviceInfo }
@@ -261,7 +329,8 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'symbols.search': 'read',
   'chain.get': 'read',
   'account.snapshot': 'read',
-  'account.select': 'trade',
+  'account.snapshots': 'read',
+  'account.select': 'read',
   'account.todayOrders': 'read',
   'watchlists.remote': 'read',
   'quotes.sub': 'read',
@@ -270,13 +339,14 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'candles.unsub': 'read',
   'ts.sub': 'read',
   'ts.unsub': 'read',
-  'orders.dryRun': 'preview',
-  'orders.dryRunBracket': 'preview',
-  'orders.submit': 'trade',
-  'orders.submitBracket': 'trade',
-  'orders.replace': 'modify',
+  'orders.preview': 'preview',
+  // trade for place/bracket, modify for replace: checked per intent by the server
+  'orders.submit': 'preview',
   'orders.cancel': 'modify',
-  'orders.cancelComplex': 'modify',
+  'intents.get': 'read',
+  'intents.list': 'read',
+  'intents.recheck': 'read',
+  'intents.acknowledge': 'read',
   'server.setReadOnly': 'read',
   'devices.list': 'admin',
   'devices.grant': 'admin',
@@ -294,14 +364,12 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'state.delete': 'read'
 }
 
-/** Methods that place, change or cancel orders: rate limited and audited with the device id. */
-export const ORDER_ACTIONS: readonly MethodName[] = [
-  'orders.submit',
-  'orders.submitBracket',
-  'orders.replace',
-  'orders.cancel',
-  'orders.cancelComplex'
-]
+/**
+ * Methods that may send orders. Their outcome can be unknown if the
+ * connection drops; the SDK retries them with the same intent id / client
+ * request id (the server never dispatches twice).
+ */
+export const ORDER_ACTIONS: readonly MethodName[] = ['orders.submit', 'orders.cancel']
 
 /** RPC error codes. */
 export const ERR = {
@@ -313,6 +381,7 @@ export const ERR = {
   notConnected: 'not_connected',
   /** the connection dropped before an answer arrived; for orders the outcome is unknown */
   connectionLost: 'connection_lost',
+  notFound: 'not_found',
   timeout: 'timeout',
   internal: 'internal'
 } as const

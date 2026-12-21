@@ -207,7 +207,7 @@ export class MockStreamServer {
       const q = this.market.optionQuote(opt)
       if (!q) return undefined
       return {
-        quote: { eventSymbol: sym, bidPrice: q.bid, askPrice: q.ask, bidSize: 10 + Math.floor(Math.random() * 90), askSize: 10 + Math.floor(Math.random() * 90) },
+        quote: { eventSymbol: sym, bidTime: Date.now(), askTime: Date.now(), bidPrice: q.bid, askPrice: q.ask, bidSize: 10 + Math.floor(Math.random() * 90), askSize: 10 + Math.floor(Math.random() * 90) },
         trade: { eventSymbol: sym, price: q.theo, change: 0, size: 1, dayVolume: Math.floor(Math.random() * 5000) },
         summary: { eventSymbol: sym, dayOpenPrice: q.theo, dayHighPrice: q.theo * 1.05, dayLowPrice: q.theo * 0.95, prevDayClosePrice: q.theo, dayClosePrice: 'NaN', openInterest: Math.floor(Math.random() * 20000) },
         greeks: { eventSymbol: sym, volatility: q.iv, delta: q.delta, gamma: q.gamma, theta: q.theta, rho: q.rho, vega: q.vega, price: q.theo },
@@ -218,7 +218,7 @@ export class MockStreamServer {
     if (!u) return undefined
     const { bid, ask } = this.market.equityQuote(u)
     return {
-      quote: { eventSymbol: sym, bidPrice: bid, askPrice: ask, bidSize: 1 + Math.floor(Math.random() * 20), askSize: 1 + Math.floor(Math.random() * 20) },
+      quote: { eventSymbol: sym, bidTime: Date.now(), askTime: Date.now(), bidPrice: bid, askPrice: ask, bidSize: 1 + Math.floor(Math.random() * 20), askSize: 1 + Math.floor(Math.random() * 20) },
       trade: { eventSymbol: sym, price: u.price, change: u.price - u.prevClose, size: 1 + Math.floor(Math.random() * 300), dayVolume: u.volume },
       summary: { eventSymbol: sym, dayOpenPrice: u.open, dayHighPrice: u.high, dayLowPrice: u.low, prevDayClosePrice: u.prevClose, dayClosePrice: 'NaN', openInterest: 'NaN' },
       greeks: undefined,

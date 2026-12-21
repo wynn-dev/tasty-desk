@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@shared/types'
 import { tasty } from '../api'
-import { agentBox, useAgent, useSettings, useStatus } from '../store/app'
+import { agentBox, useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 
 const INSTRUMENTS: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
@@ -47,6 +47,7 @@ function NumberField({
 
 export function AgentDialog({ onClose }: { onClose: () => void }) {
   const agent = useAgent()
+  const accountList = useAccount().accounts
   const status = useStatus()
   const settings = useSettings()
   const [err, setErr] = useState<string | null>(null)
@@ -165,6 +166,28 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           ))}
         </div>
 
+        <h3>Accounts agents may use</h3>
+        <p className="muted">Agents see and trade only the accounts ticked here. None by default.</p>
+        <div className="agent-accounts">
+          {accountList.map((a) => (
+            <label key={a.accountNumber} className="check">
+              <input
+                type="checkbox"
+                name={`agent-account-${a.accountNumber}`}
+                checked={(s.accounts ?? []).includes(a.accountNumber)}
+                onChange={(e) =>
+                  void update({
+                    accounts: e.target.checked ? [...(s.accounts ?? []), a.accountNumber] : (s.accounts ?? []).filter((x) => x !== a.accountNumber)
+                  }).catch(() => {})
+                }
+              />
+              <span className="mono">{a.accountNumber}</span>
+              {a.nickname ? <span className="muted"> · {a.nickname}</span> : null}
+              {a.canTrade === false ? <span className="muted"> · this login cannot trade it</span> : null}
+            </label>
+          ))}
+        </div>
+
         <h3>Order safety</h3>
         <label className="check">
           <input
@@ -176,7 +199,7 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           Ask me to approve every agent order, change and cancel
         </label>
         <div className="agent-limits">
-          <NumberField name="agent-max-notional" label="Max order value" prefix="$" value={s.maxNotional} onCommit={(maxNotional) => update({ maxNotional })} />
+          <NumberField name="agent-max-notional" label="Net premium cap per order" prefix="$" value={s.maxNotional} onCommit={(maxNotional) => update({ maxNotional })} />
           <NumberField
             name="agent-rate"
             label="Order actions per minute"
@@ -184,6 +207,10 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
             onCommit={(maxActionsPerMinute) => update({ maxActionsPerMinute })}
           />
         </div>
+        <p className="muted agent-cap-note">
+          The cap is on net premium (price × units × multiplier; market orders at a fresh bid/ask). It does not limit the risk of
+          short options, or what stop and market orders fill at.
+        </p>
         <div className="agent-instruments">
           <span className="muted">Agents may trade</span>
           {INSTRUMENTS.map((t) => (

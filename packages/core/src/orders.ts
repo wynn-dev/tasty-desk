@@ -1,3 +1,4 @@
+import { midNet, toSigned } from './pricing'
 import type {
   BracketRequest,
   InstrumentType,
@@ -27,23 +28,23 @@ export function isBuy(action: LegAction): boolean {
   return action.startsWith('Buy')
 }
 
-/** Net mid price of a set of legs per unit of the smallest ratio. Positive = debit. */
+/**
+ * Signed net mid per spread unit (gcd of the leg quantities). Positive = debit.
+ * Uses the shared pricing model in ./pricing; no last-trade fallback.
+ */
 export function netMid(
   legs: { action: LegAction; quantity: number }[],
   quotes: (Quote | undefined)[]
 ): number | undefined {
   if (!legs.length) return undefined
-  const unit = Math.min(...legs.map((l) => l.quantity))
-  let net = 0
-  for (let i = 0; i < legs.length; i++) {
-    const q = quotes[i]
-    const mid = quoteMid(q)
-    if (mid === undefined) return undefined
-    net += (isBuy(legs[i].action) ? 1 : -1) * mid * (legs[i].quantity / unit)
-  }
-  return net
+  return midNet(legs, quotes)?.net
 }
 
+/**
+ * Display mark: two-sided mid, else last, else one side. For showing prices
+ * only (positions, chains). Never use it to value or price an order; use
+ * `strictMid` / `naturalNet` from ./pricing, which refuse one-sided books.
+ */
 export function quoteMid(q: Quote | undefined): number | undefined {
   if (!q) return undefined
   const { bid, ask } = q
@@ -54,10 +55,11 @@ export function quoteMid(q: Quote | undefined): number | undefined {
   return undefined
 }
 
+/** Price effect implied by the legs and (for spreads) the signed net. */
 export function defaultPriceEffect(legs: { action: LegAction; quantity: number }[], net?: number): PriceEffect {
   if (!legs.length) return 'Debit'
   if (legs.length === 1) return isBuy(legs[0].action) ? 'Debit' : 'Credit'
-  if (net !== undefined) return net >= 0 ? 'Debit' : 'Credit'
+  if (net !== undefined) return toSigned(net).effect
   return isBuy(legs[0].action) ? 'Debit' : 'Credit'
 }
 
@@ -98,30 +100,53 @@ export function roundToTick(price: number, tick = 0.01): number {
   return Number(r.toFixed(Math.min(decimals, 8)))
 }
 
-export function validateOrder(o: OrderRequest): string[] {
+const OPTION_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option'])
+const WHOLE_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option', 'Future'])
+const finite = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+
+/** Today's date in US/Eastern as YYYY-MM-DD (tastytrade's trading calendar). */
+export function easternDate(at = Date.now(), offsetDays = 0): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(at + offsetDays * 86400_000)
+}
+
+export function isOpening(a: LegAction) {
+  return a === 'Buy to Open' || a === 'Sell to Open'
+}
+
+export function validateOrder(o: OrderRequest, today = easternDate()): string[] {
   const errs: string[] = []
-  if (!o.legs.length) errs.push('Order has no legs')
+  if (!Array.isArray(o.legs) || !o.legs.length) errs.push('Order has no legs')
+  const legs = Array.isArray(o.legs) ? o.legs : []
   const symbols = new Set<string>()
-  for (const l of o.legs) {
-    if (!(l.quantity > 0)) errs.push(`Quantity for ${l.symbol} must be positive`)
+  for (const l of legs) {
+    if (!(finite(l.quantity) && l.quantity > 0)) errs.push(`Quantity for ${l.symbol} must be positive`)
+    else if ((WHOLE_TYPES.has(l.instrumentType) || legs.length > 1) && !Number.isInteger(l.quantity))
+      errs.push(`Quantity for ${l.symbol} must be a whole number`)
     if (symbols.has(l.symbol)) errs.push(`Duplicate leg ${l.symbol}`)
     symbols.add(l.symbol)
+    if ((l.action === 'Buy' || l.action === 'Sell') && l.instrumentType !== 'Future') errs.push(`${l.action} without open/close is for futures only`)
   }
-  const optionLegs = o.legs.filter((l) => l.instrumentType === 'Equity Option' || l.instrumentType === 'Future Option')
-  if (o.legs.length > 4) errs.push('Orders allow at most 4 legs')
-  if (o.legs.length > 1 && o.legs.length - optionLegs.length > 1) errs.push('Multi-leg orders allow at most one non-option leg')
+  const optionLegs = legs.filter((l) => OPTION_TYPES.has(l.instrumentType))
+  if (legs.length > 4) errs.push('Orders allow at most 4 legs')
+  if (legs.length > 1 && legs.length - optionLegs.length > 1) errs.push('Multi-leg orders allow at most one non-option leg')
   if (o.orderType === 'Limit' || o.orderType === 'Stop Limit') {
-    if (!(o.price !== undefined && o.price >= 0)) errs.push('Limit price required')
-    if (!o.priceEffect) errs.push('Price effect required')
+    if (!(finite(o.price) && o.price >= 0)) errs.push('Limit price required')
+    if (o.priceEffect !== 'Debit' && o.priceEffect !== 'Credit') errs.push('Price effect required')
+    else if (legs.length === 1 && o.priceEffect !== (isBuy(legs[0].action) ? 'Debit' : 'Credit'))
+      errs.push(`A ${isBuy(legs[0].action) ? 'buy' : 'sell'} must be a ${isBuy(legs[0].action) ? 'debit' : 'credit'}`)
   }
   if (o.orderType === 'Stop' || o.orderType === 'Stop Limit') {
-    if (!(o.stopTrigger !== undefined && o.stopTrigger > 0)) errs.push('Stop trigger required')
+    if (!(finite(o.stopTrigger) && o.stopTrigger > 0)) errs.push('Stop trigger required')
   }
   if (o.orderType === 'Market') {
-    if (o.legs.length > 1) errs.push('Market orders must be single-leg')
+    if (legs.length > 1) errs.push('Market orders must be single-leg')
     if (o.timeInForce.startsWith('GTC')) errs.push('Market orders cannot be GTC')
   }
-  if (o.timeInForce === 'GTD' && !o.gtcDate) errs.push('GTD needs a date')
+  if (o.timeInForce === 'GTD') {
+    if (!o.gtcDate) errs.push('GTD needs a date')
+    else if (!/^\d{4}-\d{2}-\d{2}$/.test(o.gtcDate) || Number.isNaN(Date.parse(o.gtcDate))) errs.push('GTD date must be YYYY-MM-DD')
+    else if (o.gtcDate < today) errs.push('GTD date is in the past')
+  }
   return errs
 }
 
@@ -149,26 +174,32 @@ export function toApiOrder(o: OrderRequest, externalIdentifier?: string): Record
   return body
 }
 
-function closingAction(a: LegAction): LegAction {
+/** The exit action for an opening entry action. */
+export function closingAction(a: LegAction): LegAction {
   switch (a) {
     case 'Buy to Open':
-    case 'Buy to Close':
       return 'Sell to Close'
     case 'Sell to Open':
-    case 'Sell to Close':
       return 'Buy to Close'
     case 'Buy':
       return 'Sell'
     case 'Sell':
       return 'Buy'
+    default:
+      throw new Error(`A bracket entry must open a position (got ${a})`)
   }
 }
 
-/** Build an OTOCO bracket: entry, then take-profit limit + stop-loss stop as an OCO pair. */
+/**
+ * Build an OTO/OTOCO bracket: a single-leg opening entry, then a take-profit
+ * limit and/or a stop-loss stop that close exactly the entry quantity.
+ * Call validateBracket first; this throws on a closing entry.
+ */
 export function toApiBracket(b: BracketRequest, externalIdentifier: string): Record<string, unknown> {
   const entry = b.entry
-  const exitLegs = entry.legs.map((l) => ({ ...l, action: closingAction(l.action) }))
-  const exitIsCredit = entry.legs.length === 1 ? !isBuy(exitLegs[0].action) : entry.priceEffect === 'Debit'
+  const leg = entry.legs[0]
+  const exitLeg = { ...leg, action: closingAction(leg.action) }
+  const long = isBuy(leg.action)
   const orders: Record<string, unknown>[] = []
   if (b.takeProfit !== undefined) {
     orders.push(
@@ -176,13 +207,14 @@ export function toApiBracket(b: BracketRequest, externalIdentifier: string): Rec
         orderType: 'Limit',
         timeInForce: b.exitTif,
         price: b.takeProfit,
-        priceEffect: exitIsCredit ? 'Credit' : 'Debit',
-        legs: exitLegs
+        // closing a long sells (credit); closing a short buys (debit)
+        priceEffect: long ? 'Credit' : 'Debit',
+        legs: [exitLeg]
       })
     )
   }
   if (b.stopLoss !== undefined) {
-    orders.push(toApiOrder({ orderType: 'Stop', timeInForce: b.exitTif, stopTrigger: b.stopLoss, legs: exitLegs }))
+    orders.push(toApiOrder({ orderType: 'Stop', timeInForce: b.exitTif, stopTrigger: b.stopLoss, legs: [exitLeg] }))
   }
   const type = orders.length === 2 ? 'OTOCO' : 'OTO'
   return {
@@ -192,13 +224,26 @@ export function toApiBracket(b: BracketRequest, externalIdentifier: string): Rec
   }
 }
 
-/** Client-side mirror of the OTOCO price rule so the user sees the problem before dry-run. */
-export function validateBracket(b: BracketRequest): string[] {
-  const errs = validateOrder(b.entry)
+/**
+ * Brackets v1: a single-leg entry that opens a position (Buy/Sell to Open, or
+ * a futures Buy/Sell that the server checks opens from flat), limit or stop
+ * entry, and exits on the correct side of the entry price.
+ */
+export function validateBracket(b: BracketRequest, today = easternDate()): string[] {
+  const errs = validateOrder(b.entry, today)
+  const legs = b.entry.legs ?? []
+  if (legs.length !== 1) errs.push('Brackets support a single-leg entry only')
+  const leg = legs[0]
+  if (leg && !(isOpening(leg.action) || (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell'))))
+    errs.push(`A bracket entry must open a position (got ${leg.action})`)
+  if (b.entry.orderType === 'Market') errs.push('Bracket entries must be limit or stop orders')
+  if (b.exitTif === 'IOC') errs.push('Bracket exits cannot be IOC')
   if (b.takeProfit === undefined && b.stopLoss === undefined) errs.push('Bracket needs a take-profit or stop-loss')
+  if (b.takeProfit !== undefined && !(finite(b.takeProfit) && b.takeProfit > 0)) errs.push('Take-profit must be a positive price')
+  if (b.stopLoss !== undefined && !(finite(b.stopLoss) && b.stopLoss > 0)) errs.push('Stop-loss must be a positive price')
   const ref = b.entry.orderType === 'Stop' ? b.entry.stopTrigger : b.entry.price
-  if (ref === undefined) return errs
-  const long = b.entry.legs.length === 1 ? isBuy(b.entry.legs[0].action) : b.entry.priceEffect === 'Debit'
+  if (ref === undefined || !leg) return errs
+  const long = isBuy(leg.action)
   if (b.takeProfit !== undefined && (long ? b.takeProfit <= ref : b.takeProfit >= ref))
     errs.push(`Take-profit must be ${long ? 'above' : 'below'} entry (${ref})`)
   if (b.stopLoss !== undefined && (long ? b.stopLoss >= ref : b.stopLoss <= ref))

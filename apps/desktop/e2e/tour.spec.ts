@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
-import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
+import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // Visual tour: screenshots of every panel in the simulator, for design review.
 const out = 'e2e-results/tour'
@@ -41,11 +41,7 @@ test('tour', async () => {
     e.showLast(120)
   })
   const px = await chart.locator('.chart-canvas').evaluate((el: any) => Math.round(el.__engine.series.close[el.__engine.series.length - 1] * 0.996 * 100) / 100)
-  await page.evaluate(
-    (price) =>
-      (window as any).tasty.submit({ orderType: 'Limit', timeInForce: 'Day', price, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }] }),
-    px
-  )
+  await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: px, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }] })
   await page.waitForTimeout(1200)
   const b = (await chart.locator('.chart-canvas').boundingBox())!
   await page.mouse.move(b.x + b.width * 0.62, b.y + b.height * 0.35)

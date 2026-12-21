@@ -169,24 +169,28 @@ export class AccountStreamer {
     }
   }
 
+  /**
+   * The ack contract (M6): `action: connect`, our `request-id`, `status: ok`
+   * and `value` = exactly the account set we asked for. An ack missing the
+   * request id or the account list cannot be correlated: the socket is
+   * treated as broken (closed and retried), never as subscribed.
+   */
   private onConnectAck(ws: WebSocket, msg: any) {
     const p = this.pendingConnect
-    const rid = Number(msg['request-id'])
-    // Only the ack for the connect we are waiting on counts.
-    if (!p || (Number.isFinite(rid) && rid !== p.id)) return
-    if (msg.status !== 'ok') {
-      this.onState('error', msg.message ?? 'connect rejected')
+    if (!p) return
+    const raw = msg['request-id']
+    const rid = raw === undefined || raw === null || raw === '' ? Number.NaN : Number(raw)
+    const fail = (why: string) => {
+      this.onState('error', why)
       ws.close()
-      return
     }
-    if (Array.isArray(msg.value)) {
-      const echoed = [...new Set(msg.value.map(String))].sort().join(',')
-      if (echoed !== p.accounts) {
-        this.onState('error', 'account streamer acknowledged a different account set')
-        ws.close()
-        return
-      }
-    }
+    if (!Number.isFinite(rid)) return fail('account streamer acknowledged a subscription without its request id')
+    // An ack for an earlier connect on this socket: not the one we wait for.
+    if (rid !== p.id) return
+    if (msg.status !== 'ok') return fail(msg.message ?? 'connect rejected')
+    if (!Array.isArray(msg.value)) return fail('account streamer acknowledged a subscription without the account list')
+    const echoed = [...new Set(msg.value.map(String))].sort().join(',')
+    if (echoed !== p.accounts) return fail('account streamer acknowledged a different account set')
     this.pendingConnect = null
     if (this.ackTimer) clearTimeout(this.ackTimer)
     this.ackTimer = null

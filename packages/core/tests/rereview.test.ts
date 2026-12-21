@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { AccountStore } from '../src/account'
 import type { Transport } from '../src/api/http'
 import { TastyApi } from '../src/api/tasty'
+import { Brokerage } from '../src/brokerage'
+import { DxLinkClient } from '../src/stream/dxlink'
 
 // Regression tests for the order-safety re-review (core): position
 // tombstones (H12) and pagination consistency (M3).
@@ -148,5 +150,146 @@ describe('M3: pagination is validated, not trusted', () => {
     const r = await new TastyApi(t).ordersSince('A1', '2026-12-20')
     expect(r.complete).toBe(true)
     expect(r.orders.map((o) => o.id)).toEqual(['20', '21'])
+  })
+})
+
+/** An account-stream socket that acknowledges connects properly. */
+class AckSocket {
+  static OPEN = 1
+  readyState = 0
+  onopen: ((e: unknown) => void) | null = null
+  onmessage: ((e: { data: string }) => void) | null = null
+  onerror: ((e: unknown) => void) | null = null
+  onclose: ((e: unknown) => void) | null = null
+  constructor() {
+    setTimeout(() => {
+      this.readyState = 1
+      this.onopen?.({})
+    }, 1)
+  }
+  send(t: string) {
+    const m = JSON.parse(t)
+    setTimeout(() => this.onmessage?.({ data: JSON.stringify({ action: m.action, status: 'ok', value: m.value, 'request-id': m['request-id'] }) }), 1)
+  }
+  close() {
+    this.readyState = 3
+  }
+}
+
+describe('M6: a failed resync after a (re)subscription is surfaced and retried, bounded', () => {
+  it('reports the failure, keeps the account unavailable, retries and recovers', async () => {
+    ;(globalThis as any).WebSocket ??= AckSocket
+    let failing = 0
+    let positionCalls = 0
+    const t = routes({
+      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }),
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => {
+        positionCalls++
+        if (failing > 0) {
+          failing--
+          throw new Error('HTTP 503')
+        }
+        return { data: { items: [] } }
+      },
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const statuses: { accountError?: string }[] = []
+    const b = new Brokerage({
+      env: 'mock',
+      transport: t,
+      streamerUrl: 'ws://fake',
+      onStatus: (s) => statuses.push(s),
+      onAccount: () => {},
+      resyncRetryMs: 10,
+      streamer: { createSocket: () => new AckSocket() as unknown as WebSocket }
+    })
+    failing = 0
+    await b.start()
+    // the first post-subscription resync fails twice, then works
+    failing = 2
+    await until(() => positionCalls >= 2)
+    await until(() => statuses.some((s) => /resync/i.test(s.accountError ?? '')))
+    await until(() => b.accountUnavailable('A1') === undefined, 3000)
+    expect(positionCalls).toBeGreaterThanOrEqual(4)
+    b.stop()
+  })
+
+  it('gives up after the bounded number of retries and stays unavailable', async () => {
+    ;(globalThis as any).WebSocket ??= AckSocket
+    let calls = 0
+    let broken = false
+    const t = routes({
+      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }),
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => {
+        calls++
+        if (broken) throw new Error('HTTP 503')
+        return { data: { items: [] } }
+      },
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const b = new Brokerage({
+      env: 'mock',
+      transport: t,
+      streamerUrl: 'ws://fake',
+      onStatus: () => {},
+      onAccount: () => {},
+      resyncRetryMs: 5,
+      streamer: { createSocket: () => new AckSocket() as unknown as WebSocket }
+    })
+    await b.start()
+    broken = true
+    const before = calls
+    await new Promise((r) => setTimeout(r, 400))
+    const tries = calls - before
+    expect(tries).toBeGreaterThanOrEqual(2)
+    expect(tries).toBeLessThanOrEqual(6)
+    expect(b.accountUnavailable('A1')).toMatch(/did not load/)
+    b.stop()
+  })
+})
+
+describe('M4: an overlapping DXLink restart never restores the old connection', () => {
+  it('a slow token from the old attempt neither opens a socket nor replaces the new token', async () => {
+    const sockets: string[] = []
+    class FakeWs {
+      static OPEN = 1
+      readyState = 0
+      onopen: unknown = null
+      onmessage: unknown = null
+      onerror: unknown = null
+      onclose: unknown = null
+      constructor(url: string) {
+        sockets.push(url)
+      }
+      send() {}
+      close() {}
+    }
+    const real = (globalThis as any).WebSocket
+    ;(globalThis as any).WebSocket = FakeWs
+    try {
+      let releaseOld!: (v: { token: string; url: string; level: string }) => void
+      let n = 0
+      const c = new DxLinkClient(
+        () => (n++ === 0 ? new Promise((r) => (releaseOld = r)) : Promise.resolve({ token: 'new', url: 'ws://new', level: 'api' })),
+        () => {},
+        () => {}
+      )
+      c.start()
+      // restart while the first token request is still out
+      c.stop()
+      c.invalidateToken()
+      c.start()
+      await new Promise((r) => setTimeout(r, 5))
+      expect(sockets).toEqual(['ws://new'])
+      releaseOld({ token: 'old', url: 'ws://old', level: 'api' })
+      await new Promise((r) => setTimeout(r, 5))
+      expect(sockets).toEqual(['ws://new'])
+      expect((c as any).token.token).toBe('new')
+      c.stop()
+    } finally {
+      ;(globalThis as any).WebSocket = real
+    }
   })
 })

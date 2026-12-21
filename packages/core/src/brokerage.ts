@@ -29,7 +29,12 @@ export interface BrokerageOptions {
   /** an account finished a REST resync after a (re)subscription */
   onResynced?(account: string): void
   streamer?: AccountStreamerOptions
+  /** first retry delay after a failed post-subscription resync (doubles; default 2 s) */
+  resyncRetryMs?: number
 }
+
+/** Retries of a failed post-subscription resync before the account stays unavailable (M6). */
+const RESYNC_RETRIES = 4
 
 /** A state-changing broker call. Bodies are the exact JSON sent; nothing is rebuilt here. */
 export type TransmitOp =
@@ -252,18 +257,34 @@ export class Brokerage {
       (accts) => {
         // Resync after every acknowledged (re)subscription: anything could
         // have happened while the stream was down.
-        for (const acct of accts)
-          void this.stores
-            .get(acct)
-            ?.resync()
-            .then(
-              () => !this.disposed && this.opts.onResynced?.(acct),
-              () => {}
-            )
+        for (const acct of accts) this.resyncAfterSubscribe(acct, 0)
       },
       this.opts.streamer
     )
     this.acctStream.start(this.accounts.map((a) => a.accountNumber))
+  }
+
+  /**
+   * A resync after a (re)subscription. A failure is never swallowed: it is
+   * reported, the account stays unavailable for trading (lastError), and it
+   * is retried with backoff a bounded number of times (M6).
+   */
+  private resyncAfterSubscribe(acct: string, attempt: number) {
+    const store = this.stores.get(acct)
+    if (!store || this.disposed) return
+    store.resync().then(
+      () => {
+        if (this.disposed) return
+        if (attempt > 0) this.opts.onStatus({ accountError: undefined })
+        this.opts.onResynced?.(acct)
+      },
+      (e) => {
+        if (this.disposed) return
+        const last = attempt >= RESYNC_RETRIES
+        this.opts.onStatus({ accountError: `Account ${acct} failed to resync${last ? '' : `, retrying (${attempt + 1}/${RESYNC_RETRIES})`}: ${(e as Error).message}` })
+        if (!last) setTimeout(() => this.resyncAfterSubscribe(acct, attempt + 1), (this.opts.resyncRetryMs ?? 2000) * 2 ** attempt)
+      }
+    )
   }
 
   stop() {

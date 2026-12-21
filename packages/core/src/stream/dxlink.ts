@@ -45,6 +45,8 @@ export class DxLinkClient {
   private pendingAdd = new Map<string, DxSub>()
   private pendingRemove = new Map<string, DxSub>()
   private flushScheduled = false
+  /** bumps on every connection attempt and every stop: older attempts give up (M4) */
+  private attemptGen = 0
   msgCount = 0
 
   constructor(
@@ -70,6 +72,7 @@ export class DxLinkClient {
 
   stop() {
     this.stopped = true
+    this.attemptGen++
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     if (this.keepaliveTimer) clearInterval(this.keepaliveTimer)
     this.reconnectTimer = this.keepaliveTimer = null
@@ -138,25 +141,30 @@ export class DxLinkClient {
       this.send({ type: 'FEED_SUBSCRIPTION', channel: FEED_CHANNEL, add: add.slice(i, i + MAX_SUB_BATCH) })
   }
 
-  private async ensureToken(force: boolean) {
+  /** A token for attempt `gen`; installed only if that attempt is still the current one. */
+  private async ensureToken(force: boolean, gen: number) {
     if (!force && this.token && Date.now() - this.token.fetchedAt < TOKEN_MAX_AGE_MS) return this.token
     const t = await this.getToken()
-    this.token = { ...t, fetchedAt: Date.now() }
-    return this.token
+    const token = { ...t, fetchedAt: Date.now() }
+    if (gen === this.attemptGen) this.token = token
+    return token
   }
 
   private async connect(forceToken = false) {
     if (this.stopped) return
+    const gen = ++this.attemptGen
     this.setState('connecting')
     let token: QuoteTokenInfo
     try {
-      token = await this.ensureToken(forceToken)
+      token = await this.ensureToken(forceToken, gen)
     } catch (e) {
+      if (gen !== this.attemptGen || this.stopped) return
       this.setState('error', { error: `Quote token: ${(e as Error).message}` })
       this.scheduleReconnect()
       return
     }
-    if (this.stopped) return
+    // A restart (or a newer attempt) happened while we waited: this one is dead.
+    if (this.stopped || gen !== this.attemptGen) return
     this.authSent = false
     this.channelOpen = false
     const ws = new WebSocket(token.url)
@@ -166,6 +174,7 @@ export class DxLinkClient {
     }, HANDSHAKE_TIMEOUT_MS)
     ws.onopen = () => {
       clearTimeout(handshake)
+      if (this.ws !== ws) return ws.close()
       this.lastRx = Date.now()
       this.send({ type: 'SETUP', channel: 0, version: '0.1-DXF-JS/0.3.0', keepaliveTimeout: 60, acceptKeepaliveTimeout: 60 })
       this.keepaliveTimer = setInterval(() => {
@@ -174,6 +183,7 @@ export class DxLinkClient {
       }, KEEPALIVE_MS)
     }
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return
       this.lastRx = Date.now()
       let msg: any
       try {
@@ -184,13 +194,15 @@ export class DxLinkClient {
       this.handle(msg, token)
     }
     ws.onerror = () => {
-      this.setState('error', { error: 'DXLink connection error' })
+      if (this.ws === ws) this.setState('error', { error: 'DXLink connection error' })
     }
     ws.onclose = () => {
       clearTimeout(handshake)
+      // A socket from an older attempt: nothing of ours to tear down or retry.
+      if (this.ws !== ws) return
       if (this.keepaliveTimer) clearInterval(this.keepaliveTimer)
       this.keepaliveTimer = null
-      if (this.ws === ws) this.ws = null
+      this.ws = null
       this.channelOpen = false
       if (!this.stopped) {
         if (this.state !== 'error') this.setState('connecting')

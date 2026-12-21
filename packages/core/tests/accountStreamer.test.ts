@@ -13,7 +13,7 @@ class FakeSocket {
   onerror: ((e: unknown) => void) | null = null
   onclose: ((e: unknown) => void) | null = null
   closed = false
-  constructor(readonly behavior: 'ack' | 'silent' | 'deaf-heartbeat' | 'wrong-ack') {
+  constructor(readonly behavior: 'ack' | 'silent' | 'deaf-heartbeat' | 'wrong-ack' | 'no-id-ack' | 'no-value-ack') {
     setTimeout(() => {
       this.readyState = 1
       this.onopen?.({})
@@ -24,6 +24,14 @@ class FakeSocket {
     this.sent.push(m)
     if (this.behavior === 'silent') return
     if (m.action === 'heartbeat' && this.behavior === 'deaf-heartbeat') return
+    if (m.action === 'connect' && this.behavior === 'no-id-ack') {
+      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ action: 'connect', status: 'ok', value: m.value }) }), 1)
+      return
+    }
+    if (m.action === 'connect' && this.behavior === 'no-value-ack') {
+      setTimeout(() => this.onmessage?.({ data: JSON.stringify({ action: 'connect', status: 'ok', 'request-id': m['request-id'] }) }), 1)
+      return
+    }
     if (m.action === 'connect' && this.behavior === 'wrong-ack') {
       setTimeout(() => this.onmessage?.({ data: JSON.stringify({ action: 'connect', status: 'ok', value: ['OTHER'], 'request-id': m['request-id'] }) }), 1)
       return
@@ -102,5 +110,17 @@ describe('AccountStreamer', () => {
     expect(sockets[0].sent.some((m) => m.action === 'heartbeat')).toBe(true)
     expect(sockets[0].closed).toBe(true)
     s.stop()
+  })
+
+  it('an ack without the request id or the account list does not count (M6)', async () => {
+    for (const b of ['no-id-ack', 'no-value-ack'] as const) {
+      const { s, sockets, synced } = make([b], { ackTimeoutMs: 1000 })
+      s.start(['A1'])
+      await wait(30)
+      expect(sockets[0].closed).toBe(true)
+      expect(synced).toEqual([])
+      expect(s.subscribed).toEqual([])
+      s.stop()
+    }
   })
 })

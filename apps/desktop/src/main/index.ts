@@ -73,14 +73,7 @@ let account: AccountSnapshot = cached.account ?? EMPTY_ACCOUNT
 let resumeAt = 0
 const market = new DesktopMarket(store.settings.flushIntervalMs, {
   cachedCandles: (key) => cache.forServer(store.server?.url).candles.find((c) => c.key === key)?.bars,
-  onDirty: () => cache.touch(),
-  onQuotes: () => {
-    if (resumeAt) {
-      startup.marks['resume-live'] = Date.now()
-      console.log(`[startup] wake → live quotes ${Date.now() - resumeAt} ms`)
-      resumeAt = 0
-    }
-  }
+  onDirty: () => cache.touch()
 })
 const userState = new UserStateSync(
   { entries: cached.userState, pending: cached.pendingUserState },
@@ -163,6 +156,14 @@ function setupLink() {
   link = new ServerLink(() => pushStatus())
   link.cachedEnv = cached.env
   link.onClient((c) => {
+    // Wake → live: the first quotes from a connection made after the wake.
+    const born = Date.now()
+    c.on('quotes', () => {
+      if (!resumeAt || born < resumeAt) return
+      startup.marks['resume-live'] = Date.now()
+      console.log(`[startup] wake → live quotes ${Date.now() - resumeAt} ms`)
+      resumeAt = 0
+    })
     market.attach(c)
     userState.attach(c)
     c.on('ready', () => {

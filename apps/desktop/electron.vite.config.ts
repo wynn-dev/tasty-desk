@@ -22,6 +22,7 @@ export default defineConfig({
   renderer: {
     resolve: { alias: { ...shared, '@renderer': resolve(import.meta.dirname, 'src/renderer/src') } },
     plugins: [react()],
-    build: { target: 'chrome140', sourcemap: true }
+    // Minified: less to parse on the first launch after an update (V8's code cache covers later ones).
+    build: { target: 'chrome140', sourcemap: true, minify: true }
   }
 })

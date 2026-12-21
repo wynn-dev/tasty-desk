@@ -48,8 +48,6 @@ export class DesktopMarket {
       cachedCandles?: (key: string) => Candle[] | undefined
       /** something worth caching changed */
       onDirty?: () => void
-      /** a quote batch from the server was handed to the windows */
-      onQuotes?: () => void
     } = {}
   ) {
     setInterval(() => this.sample(), 1000).unref?.()
@@ -128,7 +126,6 @@ export class DesktopMarket {
     }
     this.scheduleFlush()
     this.hooks.onDirty?.()
-    this.hooks.onQuotes?.()
   }
 
   private onServerCandles(u: CandleUpdate) {

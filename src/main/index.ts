@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import { EVT, IPC, SEND } from '@shared/ipc'
 import type {
+  AgentSettings,
   BracketRequest,
   CredentialsInput,
   Env,
@@ -15,6 +16,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { benchEnabled, runBench } from './bench'
+import { AgentAccess } from './mcp/agentAccess'
 import { Session } from './session'
 import { store } from './settings'
 import { WindowManager } from './windows'
@@ -30,6 +32,7 @@ app.setAboutPanelOptions({
 
 let windows: WindowManager
 let session: Session
+let agents: AgentAccess
 const linkState: LinkState = {}
 const rendererPerf = new Map<number, { fps: number; longTasks: number; patchApplyMs: number }>()
 
@@ -116,6 +119,12 @@ function registerIpc() {
   handle(IPC.replace, (_e, id: string, o: OrderRequest) => session.replace(id, o))
   handle(IPC.remoteWatchlists, () => session.remoteWatchlists())
 
+  handle(IPC.agentStatus, () => agents.status())
+  handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => agents.update(patch ?? {}))
+  handle(IPC.agentRegenerateToken, () => agents.regenerateToken())
+  handle(IPC.agentCopy, (_e, kind: 'token' | 'command') => agents.copy(kind === 'token' ? 'token' : 'command'))
+  handle(IPC.agentRespond, (e, id: string, approved: boolean) => agents.respond(String(id), approved === true, e.sender.id))
+
   handle(IPC.linkGet, () => linkState)
   ipcMain.on(SEND.linkSet, (_e, color: LinkColor, inst: Instrument) => {
     if (color === 'none') return
@@ -196,6 +205,7 @@ function buildMenu() {
 
 app.whenReady().then(() => {
   windows = new WindowManager()
+  agents = new AgentAccess(() => session, broadcast)
   registerIpc()
   buildMenu()
   if (benchEnabled()) {
@@ -206,6 +216,7 @@ app.whenReady().then(() => {
     return
   }
   startSession()
+  void agents.apply()
   windows.restore()
 
   powerMonitor.on('resume', () => {
@@ -219,6 +230,7 @@ app.whenReady().then(() => {
 })
 
 app.on('before-quit', () => {
+  agents?.stop()
   windows?.setQuitting()
   store.flush()
 })

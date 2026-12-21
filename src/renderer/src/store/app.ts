@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { AccountSnapshot, ConnectionStatus, Instrument, LinkColor, LinkState, Settings, StagedOrder } from '@shared/types'
+import type { AccountSnapshot, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, Settings, StagedOrder } from '@shared/types'
 import { tasty } from '../api'
 import { resubscribeAll } from './quotes'
 
@@ -25,6 +25,7 @@ export const statusBox = new Box<ConnectionStatus | null>(null)
 export const settingsBox = new Box<Settings | null>(null)
 export const accountBox = new Box<AccountSnapshot>({ accounts: [], positions: [], orders: [] })
 export const linkBox = new Box<LinkState>({})
+export const agentBox = new Box<AgentStatus | null>(null)
 
 const stageListeners = new Set<(o: StagedOrder & { origin?: number }) => void>()
 export function onStage(cb: (o: StagedOrder & { origin?: number }) => void) {
@@ -48,6 +49,10 @@ export async function initAppStores() {
   tasty.on('account', (a) => accountBox.set(a))
   tasty.on('link', (l) => linkBox.set({ ...l }))
   tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
+  tasty.on('agentStatus', (a) => agentBox.set(a))
+  void tasty.agentStatus().then((a) => {
+    if (!agentBox.get()) agentBox.set(a)
+  })
   const [status, settings, account, link] = await Promise.all([
     tasty.status(),
     tasty.settings(),
@@ -64,6 +69,7 @@ export async function initAppStores() {
 export const useStatus = () => statusBox.use()
 export const useSettings = () => settingsBox.use()
 export const useAccount = () => accountBox.use()
+export const useAgent = () => agentBox.use()
 
 export function useLinked(color: LinkColor): Instrument | undefined {
   const l = linkBox.use()

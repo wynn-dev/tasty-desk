@@ -394,3 +394,65 @@ export interface PerfStats {
   totalMemMB: number
   processes: { type: string; cpu: number; memMB: number }[]
 }
+
+// ---------------------------------------------------------------- agent access (MCP)
+
+export type AgentPermission =
+  | 'market:read'
+  | 'account:read'
+  | 'orders:read'
+  | 'orders:preview'
+  | 'orders:place'
+  | 'orders:modify'
+
+export const AGENT_PERMISSIONS: { id: AgentPermission; label: string; description: string }[] = [
+  { id: 'market:read', label: 'Market data', description: 'Search symbols, read quotes and option chains.' },
+  { id: 'account:read', label: 'Account', description: 'Read accounts, balances and positions.' },
+  { id: 'orders:read', label: 'Orders', description: 'Read working orders and today’s orders.' },
+  { id: 'orders:preview', label: 'Preview orders', description: 'Dry-run orders. Nothing is sent.' },
+  { id: 'orders:place', label: 'Place orders', description: 'Send new orders, including brackets.' },
+  { id: 'orders:modify', label: 'Change and cancel', description: 'Cancel orders and change price, type or time in force.' }
+]
+
+export interface AgentSettings {
+  enabled: boolean
+  port: number
+  permissions: Record<AgentPermission, boolean>
+  /** Ask in the app before every agent order, change or cancel. */
+  requireApproval: boolean
+  /** Largest order value (USD) an agent may send. */
+  maxNotional: number
+  allowedInstrumentTypes: InstrumentType[]
+  /** Order, change and cancel actions allowed per rolling minute. */
+  maxActionsPerMinute: number
+}
+
+export interface AgentAuditEntry {
+  time: string
+  tool: string
+  permission?: AgentPermission
+  args: string
+  outcome: 'ok' | 'error' | 'denied' | 'rejected'
+  detail?: string
+}
+
+/** What the renderer may know about agent access. Never includes the token. */
+export interface AgentStatus {
+  settings: AgentSettings
+  running: boolean
+  error?: string
+  url: string
+  /** last 4 characters of the token, if one exists */
+  tokenHint?: string
+  forceReadOnly: boolean
+  audit: AgentAuditEntry[]
+}
+
+/** An agent action waiting for the user's decision in the app. */
+export interface AgentApproval {
+  id: string
+  title: string
+  lines: string[]
+  env: string
+  expiresAt: number
+}

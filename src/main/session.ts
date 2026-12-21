@@ -176,6 +176,11 @@ export class Session {
     return lists
   }
 
+  /** Every order in the selected account since midnight ET (fetched, not cached). */
+  async todayOrders() {
+    return this.need(this.api).ordersSince(this.acct(), etDate())
+  }
+
   async selectAccount(acct: string) {
     await this.need(this.account).select(acct)
     store.setSelectedAccount(this.env, acct)
@@ -189,8 +194,8 @@ export class Session {
     return a
   }
 
-  /** Blocks every state-changing order call: submit, replace and cancel. */
-  private guardTrading() {
+  /** Blocks every state-changing order call: submit, replace and cancel (also used by the MCP server). */
+  guardTrading() {
     if (FORCE_READ_ONLY) throw new Error('This session was started read-only (TASTY_FORCE_READONLY); orders cannot be sent, changed or cancelled.')
     if (store.settings.readOnly) throw new Error('Read-only mode is on. Disable it in Connection settings to trade.')
   }

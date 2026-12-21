@@ -1,7 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Env, Settings } from '@shared/types'
+import type { AgentSettings, Env, Settings } from '@shared/types'
 
 export interface StoredCredentials {
   clientSecret: string
@@ -26,6 +26,25 @@ interface StateFile {
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
   selectedAccount?: Partial<Record<Env, string>>
+  /** Agent access (MCP). The token is not here: it is encrypted in mcp-token.bin. */
+  agent?: AgentSettings
+}
+
+export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
+  enabled: false,
+  port: 7457,
+  permissions: {
+    'market:read': true,
+    'account:read': true,
+    'orders:read': true,
+    'orders:preview': true,
+    'orders:place': false,
+    'orders:modify': false
+  },
+  requireApproval: true,
+  maxNotional: 1000,
+  allowedInstrumentTypes: ['Equity'],
+  maxActionsPerMinute: 10
 }
 
 const DEFAULT_SETTINGS: Settings = {
@@ -50,6 +69,10 @@ const DEFAULT_SETTINGS: Settings = {
  * off from the UI for the life of the process. Used for live e2e runs.
  */
 export const FORCE_READ_ONLY = process.env.TASTY_FORCE_READONLY === '1'
+
+export function dataDir() {
+  return dir()
+}
 
 function dir() {
   const d = process.env.TASTY_DESK_HOME || app.getPath('userData')
@@ -78,7 +101,12 @@ class Store {
     this.state = {
       settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
       layouts: parsed.layouts ?? {},
-      selectedAccount: parsed.selectedAccount ?? {}
+      selectedAccount: parsed.selectedAccount ?? {},
+      agent: {
+        ...DEFAULT_AGENT_SETTINGS,
+        ...(parsed.agent ?? {}),
+        permissions: { ...DEFAULT_AGENT_SETTINGS.permissions, ...(parsed.agent?.permissions ?? {}) }
+      }
     }
     if (process.env.TASTY_ENV === 'mock' || process.env.TASTY_ENV === 'sandbox' || process.env.TASTY_ENV === 'production')
       this.state.settings.env = process.env.TASTY_ENV
@@ -94,6 +122,17 @@ class Store {
     if (FORCE_READ_ONLY) this.state.settings.readOnly = true
     this.scheduleSave()
     return this.state.settings
+  }
+
+  get agent(): AgentSettings {
+    return this.state.agent ?? DEFAULT_AGENT_SETTINGS
+  }
+
+  updateAgent(patch: Partial<AgentSettings>) {
+    const cur = this.agent
+    this.state.agent = { ...cur, ...patch, permissions: { ...cur.permissions, ...(patch.permissions ?? {}) } }
+    this.scheduleSave()
+    return this.state.agent
   }
 
   get layouts() {
@@ -154,6 +193,26 @@ class Store {
 
   clearCredentials(env: Exclude<Env, 'mock'>) {
     rmSync(this.credPath(env), { force: true })
+  }
+
+  // ------------------------------------------------------- agent token
+  // The MCP bearer token is stored the same way and never sent to a renderer.
+
+  loadAgentToken(): string | null {
+    const p = join(dir(), 'mcp-token.bin')
+    if (!existsSync(p)) return null
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return null
+      return safeStorage.decryptString(readFileSync(p)) || null
+    } catch (e) {
+      console.error('could not decrypt agent token', e)
+      return null
+    }
+  }
+
+  saveAgentToken(token: string) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('OS encryption is unavailable; refusing to store the agent token')
+    atomicWrite(join(dir(), 'mcp-token.bin'), safeStorage.encryptString(token))
   }
 }
 

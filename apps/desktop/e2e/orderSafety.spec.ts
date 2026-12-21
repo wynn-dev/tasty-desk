@@ -241,3 +241,44 @@ test('H3: a staged Close is dropped when its position changes, and cached positi
   await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/, { timeout: 30_000 })
   await expect(aapl.getByRole('button', { name: 'Close' })).toBeDisabled()
 })
+
+test('H13/H14: Orders shows the exact frozen change (price, account, environment) and drops it when the order changes', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const r = await placeOrder(page, order(1, 'AAPL'))
+  const id = r.intent.broker.orderId
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: 'All', exact: true }).click()
+  const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+  await row.locator('.clickable').click()
+  const input = row.locator('input.inline-num')
+  await input.fill('1.23456789')
+  await input.press('Enter')
+  const frozen = orders.locator('.frozen-change')
+  await expect(frozen).toContainText(`Change #${id} to 1.23456789`)
+  await expect(frozen).toContainText('account 5WT00001')
+  await expect(frozen).toContainText('SIMULATOR')
+  await expect(frozen).toContainText('$1.23456789')
+  // the order changes under the review (cancelled elsewhere): the review is void
+  await page.evaluate((oid) => (window as any).tasty.cancelOrder({ accountNumber: '5WT00001', orderId: oid }), id)
+  await expect(frozen).toHaveCount(0)
+  await page.waitForTimeout(300)
+  const replaces = await page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.operation === 'replace' && i.dispatch !== undefined).length)
+  expect(replaces).toBe(0)
+})
+
+test('H14: the ticket shows and sends the exact limit price, not a rounded one', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  await ticket.locator('.price-row input').fill('1.23456789')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review-frozen')).toContainText('$1.23456789')
+  await expect(ticket.locator('.review-frozen')).toContainText('Effective price 1.23456789')
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toContainText('LMT 1.23456789')
+})

@@ -20,6 +20,15 @@ export function fmtPrice(v: number | undefined, decimals = 2): string {
   return nf(decimals).format(v)
 }
 
+/**
+ * A price exactly as it will be sent: 2 to 8 decimals, never rounded, no
+ * grouping. For everything a trader authorizes (H14).
+ */
+export function fmtExact(v: number | undefined): string {
+  if (v === undefined || !Number.isFinite(v)) return '—'
+  return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8, useGrouping: false })
+}
+
 export function fmtSigned(v: number | undefined, decimals = 2): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
   return (v > 0 ? '+' : '') + nf(decimals).format(v)

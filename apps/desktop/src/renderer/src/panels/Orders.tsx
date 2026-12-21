@@ -1,10 +1,10 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { isOption, optionLabel } from '@shared/symbols'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
-import { fmtQty } from '../format'
-import { CANCEL_RESULT_TEXT } from '../orders'
+import { fmtExact, fmtQty } from '../format'
+import { CANCEL_RESULT_TEXT, ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -57,6 +57,25 @@ const Row = memo(function Row({ o }: { o: Order }) {
   const [busy, setBusy] = useState(false)
   const working = WORKING.has(o.status)
   const readOnly = !!useSettings()?.readOnly
+  /** bumps whenever a review becomes outdated: an answer for an older token is dropped */
+  const reviewToken = useRef(0)
+  // The order changed materially (status, price, type, time in force, fills):
+  // a review of what it was is void, whether shown or still on its way (H13).
+  const material = `${o.status}|${o.price}|${o.stopTrigger}|${o.orderType}|${o.timeInForce}|${o.legs.map((l) => `${l.quantity}/${l.remainingQuantity}`).join(',')}`
+  const lastMaterial = useRef(material)
+  /** a confirmed change is on its way: the order changing is its expected result */
+  const sending = useRef(false)
+  useEffect(() => {
+    if (lastMaterial.current === material) return
+    lastMaterial.current = material
+    if (sending.current) return
+    reviewToken.current++
+    setChange((c) => {
+      if (c) setErr('The order changed while its change was being reviewed; review it again.')
+      return null
+    })
+    setBusy(false)
+  }, [material])
 
   // Step 1: review the change on the server (a replace intent with its dry-run).
   const reviewChange = async () => {
@@ -64,6 +83,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
     if (!(p >= 0) || busy) return
     setErr(null)
     setBusy(true)
+    const token = ++reviewToken.current
     try {
       const i = await tasty.preview({
         accountNumber: o.accountNumber,
@@ -79,18 +99,20 @@ const Row = memo(function Row({ o }: { o: Order }) {
         },
         clientRequestId: crypto.randomUUID()
       })
+      if (token !== reviewToken.current) return
       if (i.outcome !== 'reviewed') setErr(i.error ?? 'The change did not pass review')
       else setChange(i)
     } catch (e) {
-      setErr(cleanError(e))
+      if (token === reviewToken.current) setErr(cleanError(e))
     } finally {
-      setBusy(false)
+      if (token === reviewToken.current) setBusy(false)
     }
   }
 
   // Step 2: send exactly the reviewed change.
   const sendChange = async () => {
-    if (!change || busy) return
+    if (!change || busy || sending.current) return
+    sending.current = true
     setBusy(true)
     try {
       const r = await tasty.submitIntent({ intentId: change.id, accountNumber: change.accountNumber })
@@ -100,6 +122,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
     } catch (e) {
       setErr(cleanError(e))
     } finally {
+      sending.current = false
       setChange(null)
       setBusy(false)
     }
@@ -128,6 +151,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
 
   const time = o.receivedAt ? new Date(o.receivedAt).toLocaleTimeString([], { hour12: false }) : ''
   return (
+    <>
     <tr className={working ? '' : 'dim'} title={o.rejectReason ?? err ?? undefined}>
       <td className="muted">{time}</td>
       <td className="sym wrap">{legText(o)}</td>
@@ -135,19 +159,14 @@ const Row = memo(function Row({ o }: { o: Order }) {
       <td className="num">
         {editing ? (
           change ? (
-            <span className="inline-confirm" title={change.summary.join('\n')}>
-              <button className="small primary" disabled={busy} onClick={() => void sendChange()}>
-                Send change
-              </button>
-              <button className="small ghost" disabled={busy} onClick={() => (setChange(null), setEditing(false))}>
-                ✕
-              </button>
-            </span>
+            <b className="frozen-price">{fmtExact(frozenPrice(change))}</b>
           ) : (
             <input
               className="inline-num"
               autoFocus
               value={price}
+              readOnly={busy}
+              aria-busy={busy}
               onChange={(e) => setPrice(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.repeat) void reviewChange()
@@ -186,6 +205,40 @@ const Row = memo(function Row({ o }: { o: Order }) {
         )}
       </td>
     </tr>
+    {editing && change && (
+      // The exact change Send will send, visibly: price, account, environment, warnings (H13).
+      <tr className="frozen-change-row">
+        <td colSpan={8}>
+          <div className="frozen-change" data-intent={change.id}>
+            <div>
+              <b>
+                Change #{o.id} to {fmtExact(frozenPrice(change))}
+              </b>{' '}
+              · account {change.accountNumber} · {ENV_NAME[change.env] ?? change.env}
+            </div>
+            {change.summary.map((l, i) => (
+              <div key={i} className="muted">
+                {l}
+              </div>
+            ))}
+            {change.warnings.map((w, i) => (
+              <div key={`w${i}`} className="warn">
+                {w.message}
+              </div>
+            ))}
+            <span className="inline-confirm">
+              <button className="small primary" disabled={busy} onClick={() => void sendChange()}>
+                Send change{change.env === 'production' ? ' · LIVE' : ''}
+              </button>
+              <button className="small ghost" disabled={busy} onClick={() => (setChange(null), setEditing(false))}>
+                Discard
+              </button>
+            </span>
+          </div>
+        </td>
+      </tr>
+    )}
+    </>
   )
 })
 
@@ -322,7 +375,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Row key={o.id} o={o} />
+                <Row key={`${o.accountNumber}:${o.id}`} o={o} />
               ))}
             </tbody>
           </table>

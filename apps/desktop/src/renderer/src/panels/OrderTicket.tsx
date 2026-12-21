@@ -15,7 +15,7 @@ import type {
 } from '@shared/types'
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
+import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
@@ -449,7 +449,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (!legs.length) return ''
     const what = single ? `${sideWord} ${qty} ${symLabel}` : `${qty}× ${legs.length}-leg ${first?.underlying ?? ''} ${sideWord}`.replace(/\s+/g, ' ')
     const how =
-      orderType === 'Market' ? 'MKT' : orderType === 'Stop' ? `STP ${stop || '—'}` : orderType === 'Stop Limit' ? `STP ${stop || '—'} LMT ${fmtPrice(limitPrice)}` : `LMT ${fmtPrice(limitPrice)}`
+      orderType === 'Market' ? 'MKT' : orderType === 'Stop' ? `STP ${stop || '—'}` : orderType === 'Stop Limit' ? `STP ${stop || '—'} LMT ${fmtExact(limitPrice)}` : `LMT ${fmtExact(limitPrice)}`
     return `${what} · ${how} · ${tif.toUpperCase()}${useBracket ? ' · BRACKET' : ''}`
   }
   const live = status?.env === 'production'
@@ -659,7 +659,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               ))}
               {reviewed.effectivePrice && (
                 <div className="muted">
-                  Effective price {fmtPrice(reviewed.effectivePrice.price)} {reviewed.effectivePrice.effect.toLowerCase()} ({reviewed.effectivePrice.basis})
+                  Effective price {fmtExact(reviewed.effectivePrice.price)} {reviewed.effectivePrice.effect.toLowerCase()} ({reviewed.effectivePrice.basis})
                 </div>
               )}
               <div className="faint">Review valid {expiresIn}s</div>

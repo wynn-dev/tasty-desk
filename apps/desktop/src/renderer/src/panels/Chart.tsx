@@ -18,7 +18,8 @@ import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtPct, fmtPrice, fmtQty, signClass } from '../format'
+import { fmtPct, fmtPrice, fmtQty, signClass, fmtExact } from '../format'
+import { ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { useQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
@@ -426,6 +427,27 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     }
   }
 
+  // A pending change or cancel is about one order as it was: if that order
+  // changes, goes away, or the chart moves to another symbol, it is void (H13).
+  const pendingSymbol = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!pending) {
+      pendingSymbol.current = undefined
+      return
+    }
+    if (pendingSymbol.current === undefined) pendingSymbol.current = symbol
+    // While it is being sent, the order changing is the expected result.
+    if (busy) return
+    const o = pending.order
+    const cur = orders.find((x) => x.accountNumber === o.accountNumber && x.id === o.id)
+    const same = !!cur && cur.status === o.status && cur.price === o.price && cur.stopTrigger === o.stopTrigger && cur.orderType === o.orderType
+    if (same && pendingSymbol.current === symbol) return
+    setPending(null)
+    setReview(null)
+    engine?.setOrders(linesRef.current)
+    setNotice({ ok: false, text: 'The order changed (or the chart moved) before you confirmed: nothing was sent.' })
+  }, [pending, orders, symbol, engine, busy])
+
   const keep = () => {
     // Put a dragged line back where the order really is.
     engine?.setOrders(linesRef.current)
@@ -445,6 +467,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     update({ magnet: next })
   }
   const live = status?.env === 'production'
+  // The confirmation is about the reviewed intent: its own price, account and environment (H13).
+  const reviewedChange = pending?.kind === 'replace' && review?.for === pending ? review.intent : undefined
+  const pendingLive = reviewedChange ? reviewedChange.env === 'production' : live
 
   return (
     <div className="panel chart-panel">
@@ -576,13 +601,15 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       {pending && engine && (
         <Confirm
           title={pending.kind === 'replace' ? 'Change order price?' : 'Cancel order?'}
-          confirmLabel={pending.kind === 'replace' ? `Change to ${engine.formatPrice(pending.price)}` : 'Cancel order'}
+          confirmLabel={pending.kind === 'replace' ? `Change to ${reviewedChange ? fmtExact(frozenPrice(reviewedChange)) : engine.formatPrice(pending.price)}` : 'Cancel order'}
           danger={pending.kind === 'cancel'}
           busy={busy || (pending.kind === 'replace' && !(review?.for === pending && review.intent))}
           onConfirm={() => void settle()}
           onCancel={keep}
         >
-          <p className="confirm-order">{orderTitle(pending.order)}</p>
+          <p className="confirm-order">
+            {orderTitle(pending.order)} · account {pending.order.accountNumber}
+          </p>
           {pending.kind === 'replace' ? (
             <p className="confirm-price">
               <span className="muted">{pending.from !== undefined ? engine.formatPrice(pending.from) : '—'}</span> → <b>{engine.formatPrice(pending.price)}</b>
@@ -593,15 +620,29 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           {pending.kind === 'replace' &&
             (review?.for === pending && review.error ? (
               <p className="error-box">{review.error}</p>
-            ) : review?.for === pending && review.intent ? (
-              <p className="muted">
-                Reviewed by tastytrade{review.intent.dryRun?.buyingPowerChange !== undefined ? ` · BP effect ${fmtPrice(review.intent.dryRun.buyingPowerChange)}` : ''}
-                {review.intent.warnings.length ? ` · ${review.intent.warnings.map((w) => w.message).join('; ')}` : ''}
-              </p>
+            ) : reviewedChange ? (
+              <div className="frozen-change" data-intent={reviewedChange.id}>
+                <div>
+                  <b>Sends {fmtExact(frozenPrice(reviewedChange))}</b> · account {reviewedChange.accountNumber} · {ENV_NAME[reviewedChange.env] ?? reviewedChange.env}
+                </div>
+                {reviewedChange.summary.map((l, i) => (
+                  <div key={i} className="muted">
+                    {l}
+                  </div>
+                ))}
+                <div className="muted">
+                  Reviewed by tastytrade{reviewedChange.dryRun?.buyingPowerChange !== undefined ? ` · BP effect ${fmtPrice(reviewedChange.dryRun.buyingPowerChange)}` : ''}
+                </div>
+                {reviewedChange.warnings.map((w, i) => (
+                  <div key={`w${i}`} className="warn">
+                    {w.message}
+                  </div>
+                ))}
+              </div>
             ) : (
               <p className="muted">Reviewing the change…</p>
             ))}
-          {live && <p className="warn-box">Live account: this goes to the exchange.</p>}
+          {pendingLive && <p className="warn-box">Live account: this goes to the exchange.</p>}
         </Confirm>
       )}
     </div>

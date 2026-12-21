@@ -569,6 +569,7 @@ td.clickable:hover {
 .quote-head {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'cv11' 1;
   white-space: nowrap;
   contain: layout style;
 }

@@ -17,8 +17,9 @@ import { candleKey } from '@shared/ipc'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
+import { getGridTheme } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtPct, fmtPrice, fmtQty, signClass } from '../format'
+import { fmtPct, fmtPrice, fmtQty } from '../format'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { getQuote, release, retain, subscribeQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
@@ -67,47 +68,59 @@ const MORE_INTERVALS = INTERVALS.filter((i) => !FAVORITE_INTERVALS.includes(i))
 const sessionFor = (streamer: string | undefined) => (streamer?.startsWith('/') ? CME_SESSION : US_EQUITY_SESSION)
 
 const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: string | undefined }) {
-  const ref = useRef<HTMLSpanElement>(null)
+  const ref = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
+    const canvas = ref.current
+    if (!canvas) return
     if (!streamer) {
-      if (ref.current) ref.current.style.display = 'none'
+      canvas.style.display = 'none'
       return
     }
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) return
+    const theme = getGridTheme()
+    const dpr = window.devicePixelRatio || 1
+    const cssW = 165
+    const cssH = 18
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+    canvas.style.width = `${cssW}px`
+    canvas.style.height = `${cssH}px`
+
     retain([streamer])
     let prevTxt = ''
-    let prevCls = ''
+    let prevColor = ''
     let shown = false
     const apply = (q: import('@shared/types').Quote | undefined) => {
-      const el = ref.current
-      if (!el) return
       const last = q?.last
       if (last === undefined) {
         if (shown) {
-          el.style.display = 'none'
+          canvas.style.display = 'none'
           shown = false
         }
         return
       }
-      if (!shown) {
-        el.style.display = ''
-        shown = true
-      }
       const chg = q?.prevClose ? last - q.prevClose : undefined
-      const cls = signClass(chg)
-      if (cls !== prevCls) {
-        el.className = cls ? `quote-head ${cls}` : 'quote-head'
-        prevCls = cls
-      }
+      const color = chg === undefined || !Number.isFinite(chg) || chg === 0 ? theme.text : chg > 0 ? theme.up : theme.down
       const txt =
         chg !== undefined && q?.prevClose
           ? `${fmtPrice(last)} ${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})`
           : fmtPrice(last)
-      if (txt !== prevTxt) {
-        prevTxt = txt
-        const n = el.firstChild
-        if (n && n.nodeType === 3) (n as Text).data = txt
-        else el.textContent = txt
+      if (shown && txt === prevTxt && color === prevColor) return
+      prevTxt = txt
+      prevColor = color
+      if (!shown) {
+        canvas.style.display = 'inline-block'
+        shown = true
       }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, cssW, cssH)
+      ctx.font = theme.fontBold
+      ctx.fillStyle = color
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'right'
+      ctx.fillText(txt, cssW, cssH / 2)
     }
     apply(getQuote(streamer))
     const off = subscribeQuote(streamer, apply)
@@ -116,7 +129,7 @@ const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: st
       release([streamer])
     }
   }, [streamer])
-  return <span ref={ref} className="quote-head" style={{ display: 'none' }} />
+  return <canvas ref={ref} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
 })
 
 type Pending = { kind: 'replace'; order: Order; price: number; from?: number } | { kind: 'cancel'; order: Order }

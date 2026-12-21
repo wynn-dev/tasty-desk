@@ -26,47 +26,66 @@ type Pick = (inst: Instrument, side: 'buy' | 'sell', append: boolean, price?: nu
 const pct = (v?: number) => (v === undefined ? '—' : (v * 100).toFixed(1))
 const dlt = (v?: number) => (v === undefined ? '—' : v.toFixed(2))
 
-function setCellText(el: HTMLElement, text: string) {
-  const n = el.firstChild
-  if (n && n.nodeType === 3) (n as Text).data = text
-  else el.textContent = text
-}
-
 const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefined; label: string }) {
-  const spanRef = useRef<HTMLSpanElement>(null)
-  const txtRef = useRef<HTMLSpanElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
   useLayoutEffect(() => {
-    const wrap = spanRef.current
-    const txtEl = txtRef.current
-    if (!wrap || !txtEl) return
-    let prev = ''
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) return
+    const theme = getGridTheme()
+    const dpr = window.devicePixelRatio || 1
+    const cssH = 18
+    let cssW = 0
+    let prevPrice = ''
     let shown = false
+
     const apply = (uq: Quote | undefined) => {
       if (!uq) {
         if (shown) {
-          wrap.style.display = 'none'
+          canvas.style.display = 'none'
           shown = false
         }
         return
       }
-      if (!shown) {
-        wrap.style.display = ''
-        shown = true
-      }
       const next = fmtPrice(quoteMid(uq))
-      if (next !== prev) {
-        prev = next
-        setCellText(txtEl, next)
+      if (shown && next === prevPrice) return
+      prevPrice = next
+      if (!shown) {
+        shown = true
+        ctx.font = theme.fontBold
+        const pw = ctx.measureText(next).width
+        let lw = 0
+        if (label) {
+          ctx.font = theme.font
+          lw = ctx.measureText(' ' + label).width
+        }
+        cssW = Math.max(54, Math.ceil(pw + lw) + 12)
+        canvas.width = Math.round(cssW * dpr)
+        canvas.height = Math.round(cssH * dpr)
+        canvas.style.width = `${cssW}px`
+        canvas.style.height = `${cssH}px`
+        canvas.style.display = 'inline-block'
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, cssW, cssH)
+      ctx.font = theme.fontBold
+      ctx.fillStyle = theme.text
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'left'
+      ctx.fillText(next, 0, cssH / 2)
+      if (label) {
+        const pw = ctx.measureText(next).width
+        ctx.font = theme.font
+        ctx.fillStyle = theme.muted
+        ctx.fillText(' ' + label, pw, cssH / 2)
       }
     }
     apply(getQuote(sym))
     return sym ? subscribeQuote(sym, apply) : undefined
-  }, [sym])
-  return (
-    <span ref={spanRef} className="quote-head" style={{ display: 'none' }}>
-      <span ref={txtRef} /> {label ? <span className="muted">{label}</span> : null}
-    </span>
-  )
+  }, [sym, label])
+  return <canvas ref={canvasRef} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
 })
 
 type ChainColId = 'cOi' | 'cDlt' | 'cIv' | 'cBid' | 'cAsk' | 'strike' | 'pBid' | 'pAsk' | 'pIv' | 'pDlt' | 'pOi'

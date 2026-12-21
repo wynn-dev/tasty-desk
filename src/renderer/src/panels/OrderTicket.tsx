@@ -12,8 +12,8 @@ import type {
   TimeInForce
 } from '@shared/types'
 import { tasty } from '../api'
-import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtMoney, fmtPrice } from '../format'
+import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
+import { fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { onStage, positionQty, setLinked, useAccount, useLinked, useSettings, useStatus } from '../store/app'
 import { getQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
@@ -33,53 +33,92 @@ function legAction(l: TicketLeg, single: boolean): LegAction {
   return l.action ?? resolveAction(l.side, l.instrument.instrumentType, positionQty(l.instrument.symbol), single)
 }
 
-function LegRow({
-  leg,
-  single,
-  onChange,
-  onRemove
-}: {
-  leg: TicketLeg
-  single: boolean
-  onChange: (l: TicketLeg) => void
-  onRemove?: () => void
-}) {
-  const q = useQuote(leg.instrument.streamerSymbol)
+function legActions(leg: TicketLeg, single: boolean): LegAction[] {
+  return leg.instrument.instrumentType === 'Future' && single
+    ? ['Buy', 'Sell']
+    : ['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close']
+}
+
+function ActionSelect({ leg, single = true, onChange }: { leg: TicketLeg; single?: boolean; onChange: (l: TicketLeg) => void }) {
   const action = legAction(leg, single)
-  const actions: LegAction[] =
-    leg.instrument.instrumentType === 'Future' && single
-      ? ['Buy', 'Sell']
-      : ['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close']
+  return (
+    <select
+      className={isBuy(action) ? 'buy' : 'sell'}
+      value={action}
+      onChange={(e) => {
+        const a = e.target.value as LegAction
+        onChange({ ...leg, action: a, side: isBuy(a) ? 'buy' : 'sell' })
+      }}
+    >
+      {legActions(leg, single).map((a) => (
+        <option key={a}>{a}</option>
+      ))}
+    </select>
+  )
+}
+
+function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; onChange: (l: TicketLeg) => void; onRemove?: () => void }) {
+  const q = useQuote(leg.instrument.streamerSymbol)
   return (
     <tr>
       <td>
-        <select
-          className={isBuy(action) ? 'buy' : 'sell'}
-          value={action}
-          onChange={(e) => {
-            const a = e.target.value as LegAction
-            onChange({ ...leg, action: a, side: isBuy(a) ? 'buy' : 'sell' })
-          }}
-        >
-          {actions.map((a) => (
-            <option key={a}>{a}</option>
-          ))}
-        </select>
+        <ActionSelect leg={leg} single={false} onChange={onChange} />
       </td>
-      {!single && (
-        <td>
-          <input className="inline-num" type="number" min={1} value={leg.ratio} onChange={(e) => onChange({ ...leg, ratio: Math.max(1, Number(e.target.value) || 1) })} />
-        </td>
-      )}
+      <td className="num">
+        <input className="inline-num" type="number" min={1} value={leg.ratio} onChange={(e) => onChange({ ...leg, ratio: Math.max(1, Number(e.target.value) || 1) })} />
+      </td>
       <td className="sym" title={leg.instrument.symbol}>
         {isOption(leg.instrument.instrumentType) ? optionLabel(leg.instrument.symbol) : leg.instrument.symbol}
       </td>
-      <td className="num muted">
+      <td className="num">
         {fmtPrice(q?.bid)} × {fmtPrice(q?.ask)}
       </td>
-      <td className="num muted">{q?.delta !== undefined ? `Δ ${q.delta.toFixed(2)}` : ''}</td>
-      <td className="actions">{onRemove && <button className="icon" onClick={onRemove}>×</button>}</td>
+      <td className="num muted">{q?.delta !== undefined ? q.delta.toFixed(2) : ''}</td>
+      <td className="actions">
+        {onRemove && (
+          <button className="icon" onClick={onRemove} aria-label="Remove leg" title="Remove leg">
+            <Icon name="close" />
+          </button>
+        )}
+      </td>
     </tr>
+  )
+}
+
+/** Level-1 quote header for a single-instrument ticket. */
+function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
+  const q = useQuote(leg.instrument.streamerSymbol)
+  const inst = leg.instrument
+  const name = isOption(inst.instrumentType) ? optionLabel(inst.symbol) : inst.symbol
+  const pct = q?.last !== undefined && q.change !== undefined && q.last - q.change !== 0 ? q.change / (q.last - q.change) : undefined
+  const dir = (q?.change ?? 0) > 0 ? 'up' : (q?.change ?? 0) < 0 ? 'down' : ''
+  return (
+    <div className="quote-strip legs">
+      <div className="qs-name">
+        <b>{name}</b>
+        <span className="muted">{inst.description ?? inst.instrumentType}</span>
+      </div>
+      <div className="qs-cell">
+        <span>Bid</span>
+        <b>{fmtPrice(q?.bid)}</b>
+        <em>{q?.bidSize !== undefined ? `× ${q.bidSize}` : ''}</em>
+      </div>
+      <div className="qs-cell">
+        <span>Ask</span>
+        <b>{fmtPrice(q?.ask)}</b>
+        <em>{q?.askSize !== undefined ? `× ${q.askSize}` : ''}</em>
+      </div>
+      <div className="qs-cell">
+        <span>Last</span>
+        <b>{fmtPrice(q?.last)}</b>
+        <em className={dir}>{q?.change !== undefined ? `${fmtSigned(q.change)}${pct !== undefined ? ` (${fmtPct(pct)})` : ''}` : ''}</em>
+      </div>
+      <div className="qs-cell">
+        <span>Position</span>
+        <b className={position > 0 ? 'up' : position < 0 ? 'down' : 'muted'}>{position ? `${position > 0 ? '+' : ''}${position}` : '0'}</b>
+        <em>{q?.delta !== undefined ? `Δ ${q.delta.toFixed(2)}` : ''}</em>
+      </div>
+    </div>
   )
 }
 
@@ -265,6 +304,19 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const posQty = first ? positionQty(first.symbol) : 0
   const est = limitPrice !== undefined && first ? limitPrice * qty * (legs[0].ratio || 1) * (first.multiplier ?? (isOption(first.instrumentType) ? 100 : 1)) : undefined
 
+  const priced = orderType === 'Limit' || orderType === 'Stop Limit'
+  const sideWord = single ? (legs[0]?.side === 'sell' ? 'SELL' : 'BUY') : priceEffect === 'Credit' ? 'CREDIT' : 'DEBIT'
+  const symLabel = first ? (isOption(first.instrumentType) ? optionLabel(first.symbol) : first.symbol) : ''
+  const describe = () => {
+    if (!legs.length) return ''
+    const what = single ? `${sideWord} ${qty} ${symLabel}` : `${qty}× ${legs.length}-leg ${first?.underlying ?? ''} ${sideWord}`.replace(/\s+/g, ' ')
+    const how =
+      orderType === 'Market' ? 'MKT' : orderType === 'Stop' ? `STP ${stop || '—'}` : orderType === 'Stop Limit' ? `STP ${stop || '—'} LMT ${fmtPrice(limitPrice)}` : `LMT ${fmtPrice(limitPrice)}`
+    return `${what} · ${how} · ${tif.toUpperCase()}${useBracket ? ' · BRACKET' : ''}`
+  }
+  const live = status?.env === 'production'
+  const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'
+
   return (
     <div className="panel ticket" onKeyDown={onKey}>
       <Toolbar>
@@ -280,54 +332,71 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           }}
         />
         <span className="spacer" />
-        <span className="muted">{account.selected}</span>
+        <span className="muted mono">{account.selected}</span>
       </Toolbar>
       {!legs.length ? (
-        <Empty>Pick a symbol, or click a bid/ask in an option chain with the same link color</Empty>
+        <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
       ) : (
         <div className="ticket-body scroll">
-          {single && (
-            <div className="row">
-              <div className="side-toggle">
-                <button className={`buy ${first && legs[0].side === 'buy' ? 'on' : ''}`} onClick={() => flipSide('buy')}>
-                  Buy
-                </button>
-                <button className={`sell ${first && legs[0].side === 'sell' ? 'on' : ''}`} onClick={() => flipSide('sell')}>
-                  Sell
-                </button>
-              </div>
-              {posQty !== 0 && (
-                <span className="muted">
-                  Position {posQty > 0 ? '+' : ''}
-                  {posQty}
-                </span>
-              )}
+          {single ? <QuoteStrip leg={legs[0]} position={posQty} /> : null}
+
+          {single ? (
+            <div className="side-toggle">
+              <button className={`buy ${legs[0].side === 'buy' ? 'on' : ''}`} onClick={() => flipSide('buy')}>
+                Buy
+              </button>
+              <button className={`sell ${legs[0].side === 'sell' ? 'on' : ''}`} onClick={() => flipSide('sell')}>
+                Sell
+              </button>
             </div>
+          ) : (
+            <table className="grid legs">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th className="num">Ratio</th>
+                  <th>Contract</th>
+                  <th className="num">Bid × Ask</th>
+                  <th className="num">Δ</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {legs.map((l, i) => (
+                  <LegRow
+                    key={l.instrument.symbol}
+                    leg={l}
+                    single={false}
+                    onChange={(nl) => {
+                      setLegs((ls) => ls.map((x, j) => (j === i ? nl : x)))
+                      setReview(null)
+                    }}
+                    onRemove={() => setLegs((ls) => ls.filter((_, j) => j !== i))}
+                  />
+                ))}
+              </tbody>
+            </table>
           )}
-          <table className="grid legs">
-            <tbody>
-              {legs.map((l, i) => (
-                <LegRow
-                  key={l.instrument.symbol}
-                  leg={l}
-                  single={single}
+
+          <div className="form-grid">
+            {single && (
+              <label>
+                <span>Action</span>
+                <ActionSelect
+                  leg={legs[0]}
                   onChange={(nl) => {
-                    setLegs((ls) => ls.map((x, j) => (j === i ? nl : x)))
+                    setLegs((ls) => ls.map((x, j) => (j === 0 ? nl : x)))
                     setReview(null)
                   }}
-                  onRemove={legs.length > 1 ? () => setLegs((ls) => ls.filter((_, j) => j !== i)) : undefined}
                 />
-              ))}
-            </tbody>
-          </table>
-
-          <div className="form">
+              </label>
+            )}
             <label>
-              Qty
-              <input type="number" min={1} value={qty} onChange={(e) => (setQty(Math.max(0, Number(e.target.value) || 0)), setReview(null))} />
+              <span>Quantity</span>
+              <input className="num" type="number" min={1} value={qty} onChange={(e) => (setQty(Math.max(0, Number(e.target.value) || 0)), setReview(null))} />
             </label>
             <label>
-              Type
+              <span>Order type</span>
               <select value={orderType} onChange={(e) => (setOrderType(e.target.value as OrderType), setReview(null))}>
                 {TYPES.filter((t) => single || t === 'Limit').map((t) => (
                   <option key={t}>{t}</option>
@@ -335,7 +404,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </select>
             </label>
             <label>
-              TIF
+              <span>Time in force</span>
               <select value={tif} onChange={(e) => (setTif(e.target.value as TimeInForce), setReview(null))}>
                 {TIFS.map((t) => (
                   <option key={t}>{t}</option>
@@ -344,47 +413,19 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             </label>
             {tif === 'GTD' && (
               <label>
-                Until
+                <span>Good until</span>
                 <input type="date" value={gtcDate} onChange={(e) => setGtcDate(e.target.value)} />
               </label>
             )}
             {(orderType === 'Stop' || orderType === 'Stop Limit') && (
               <label>
-                Stop
-                <input className="num" value={stop} onChange={(e) => (setStop(e.target.value), setReview(null))} placeholder="trigger" />
-              </label>
-            )}
-            {(orderType === 'Limit' || orderType === 'Stop Limit') && (
-              <label className="price">
-                Limit {!single && <span className="muted">(net)</span>}
-                <div className="price-row">
-                  <input
-                    className="num"
-                    value={price}
-                    placeholder={autoPrice !== undefined ? String(autoPrice) : 'price'}
-                    onChange={(e) => (setPrice(e.target.value), setReview(null))}
-                  />
-                  <button className="small" onClick={() => setPrice(String(nat('bid') ?? ''))}>
-                    Bid
-                  </button>
-                  <button className="small" onClick={() => setPrice(autoPrice !== undefined ? String(autoPrice) : '')}>
-                    Mid
-                  </button>
-                  <button className="small" onClick={() => setPrice(String(nat('ask') ?? ''))}>
-                    Ask
-                  </button>
-                  <button className="small" title="Down one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
-                    −
-                  </button>
-                  <button className="small" title="Up one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>
-                    +
-                  </button>
-                </div>
+                <span>Stop trigger</span>
+                <input className="num" value={stop} onChange={(e) => (setStop(e.target.value), setReview(null))} placeholder="0.00" />
               </label>
             )}
             {!single && (
               <label>
-                Effect
+                <span>Price effect</span>
                 <Seg
                   value={priceEffect}
                   onChange={(v) => setEffect(v)}
@@ -395,77 +436,118 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 />
               </label>
             )}
+            {priced && (
+              <label className="span-all">
+                <span>
+                  Limit price{!single && ' (net)'} <em className="faint">tick {tick}</em>
+                </span>
+                <div className="price-row">
+                  <button className="step" title="Down one tick" aria-label="Down one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
+                    <Icon name="minus" />
+                  </button>
+                  <input
+                    className="num"
+                    value={price}
+                    placeholder={autoPrice !== undefined ? String(autoPrice) : '0.00'}
+                    onChange={(e) => (setPrice(e.target.value), setReview(null))}
+                  />
+                  <button className="step" title="Up one tick" aria-label="Up one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>
+                    <Icon name="plus" />
+                  </button>
+                  <div className="seg chips">
+                    <button onClick={() => setPrice(String(nat('bid') ?? ''))}>Bid</button>
+                    <button onClick={() => setPrice(autoPrice !== undefined ? String(autoPrice) : '')}>Mid</button>
+                    <button onClick={() => setPrice(String(nat('ask') ?? ''))}>Ask</button>
+                  </div>
+                </div>
+              </label>
+            )}
           </div>
 
           {single && orderType !== 'Market' && (
             <div className="bracket">
               <label className="check">
-                <input type="checkbox" checked={bracket} onChange={(e) => (setBracket(e.target.checked), setReview(null))} /> Bracket (OTOCO)
+                <input type="checkbox" checked={bracket} onChange={(e) => (setBracket(e.target.checked), setReview(null))} />
+                Attach take-profit / stop-loss (OTOCO)
               </label>
               {bracket && (
-                <>
+                <div className="form-grid">
                   <label>
-                    Take profit
-                    <input className="num" value={tp} onChange={(e) => (setTp(e.target.value), setReview(null))} />
+                    <span>Take profit</span>
+                    <input className="num" value={tp} onChange={(e) => (setTp(e.target.value), setReview(null))} placeholder="limit" />
                   </label>
                   <label>
-                    Stop loss
-                    <input className="num" value={sl} onChange={(e) => (setSl(e.target.value), setReview(null))} />
+                    <span>Stop loss</span>
+                    <input className="num" value={sl} onChange={(e) => (setSl(e.target.value), setReview(null))} placeholder="stop" />
                   </label>
-                </>
+                </div>
               )}
             </div>
           )}
 
-          <div className="summary muted">
-            {orderType !== 'Market' && limitPrice !== undefined && (
+          <dl className="facts">
+            <dt>{priceEffect === 'Credit' ? 'Est. credit' : 'Est. cost'}</dt>
+            <dd>{orderType !== 'Market' && est !== undefined && single ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
+            {review?.ok && (
               <>
-                {priceEffect} {fmtPrice(limitPrice)} {est !== undefined && single ? `≈ ${fmtMoney(est)}` : ''}
+                <dt>Buying power effect</dt>
+                <dd>{fmtMoney(review.buyingPowerChange)}</dd>
+                {review.newBuyingPower !== undefined && (
+                  <>
+                    <dt>New buying power</dt>
+                    <dd>{fmtMoney(review.newBuyingPower)}</dd>
+                  </>
+                )}
+                {review.fees !== undefined && (
+                  <>
+                    <dt>Fees</dt>
+                    <dd>{fmtMoney(review.fees)}</dd>
+                  </>
+                )}
               </>
             )}
-          </div>
+          </dl>
 
-          {review && (
+          {review && (review.errors.length > 0 || review.warnings.length > 0) && (
             <div className={`review ${review.ok ? 'ok' : 'bad'}`}>
               {review.errors.map((e, i) => (
                 <div key={i} className="down">
-                  ✕ {e.message}
+                  {e.message}
                 </div>
               ))}
               {review.warnings.map((w, i) => (
                 <div key={i} className="warn">
-                  ⚠ {w.message}
+                  {w.message}
                 </div>
               ))}
-              {review.ok && (
-                <div className="kv-inline">
-                  <span>BP effect {fmtMoney(review.buyingPowerChange)}</span>
-                  {review.newBuyingPower !== undefined && <span>New BP {fmtMoney(review.newBuyingPower)}</span>}
-                  {review.fees !== undefined && <span>Fees {fmtMoney(review.fees)}</span>}
-                </div>
-              )}
             </div>
           )}
+          {review?.ok && review.errors.length === 0 && review.warnings.length === 0 && <div className="review ok">Order checked by tastytrade. No warnings.</div>}
           {msg && <div className={msg.ok ? 'ok-box' : 'error-box'}>{msg.text}</div>}
 
           <div className="ticket-actions">
             {readOnly ? (
               <>
-                <span className="warn">Read-only: review only</span>
                 <button className="primary" disabled={busy || qty <= 0} onClick={() => void doReview()}>
                   {busy ? 'Checking…' : 'Review'}
+                  <small>{describe()}</small>
                 </button>
+                <div className="note warn">Read-only: orders can be reviewed, not sent.</div>
               </>
             ) : review?.ok && !quickSend ? (
               <>
-                <button onClick={() => setReview(null)}>Edit</button>
-                <button className={`primary ${legs[0].side === 'sell' && single ? 'sell' : 'buy'}`} disabled={busy} onClick={() => void doSend()}>
-                  {busy ? 'Sending…' : `Send ${status?.env === 'production' ? '(LIVE)' : ''}`}
+                <button className={`primary ${sideClass}`} disabled={busy} onClick={() => void doSend()}>
+                  {busy ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
+                  <small>{describe()}</small>
+                </button>
+                <button className="ghost" onClick={() => setReview(null)}>
+                  Edit order
                 </button>
               </>
             ) : (
               <button className="primary" disabled={busy || qty <= 0} onClick={() => void reviewThenSend()}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
+                <small>{describe()}</small>
               </button>
             )}
           </div>

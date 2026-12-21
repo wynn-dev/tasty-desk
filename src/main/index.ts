@@ -23,6 +23,10 @@ import { WindowManager } from './windows'
 // renderer throttling for windows on secondary monitors.
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 app.setName('Tasty Desk')
+app.setAboutPanelOptions({
+  applicationName: 'Tasty Desk',
+  credits: 'Market data and brokerage by tastytrade. Charts by TradingView Lightweight Charts™ (https://www.tradingview.com).'
+})
 
 let windows: WindowManager
 let session: Session

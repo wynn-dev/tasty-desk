@@ -210,6 +210,26 @@ export function SymbolInput({
   )
 }
 
+const ICONS: Record<string, string> = {
+  plus: 'M8 3v10M3 8h10',
+  minus: 'M3 8h10',
+  close: 'M4 4l8 8M12 4l-8 8',
+  popout: 'M9 3h4v4M13 3L7.5 8.5M11 9.5V13H3V5h3.5',
+  trash: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5',
+  chevron: 'M4 6l4 4 4-4',
+  check: 'M3.5 8.5l3 3 6-7',
+  stop: 'M4 4h8v8H4z'
+}
+
+/** 16-unit stroke icons; crisp at 12-14 px. */
+export function Icon({ name, size = 12 }: { name: keyof typeof ICONS | string; size?: number }) {
+  return (
+    <svg className="ico" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="square" aria-hidden="true">
+      <path d={ICONS[name] ?? ''} />
+    </svg>
+  )
+}
+
 export function Toolbar({ children }: { children: ReactNode }) {
   return <div className="toolbar">{children}</div>
 }

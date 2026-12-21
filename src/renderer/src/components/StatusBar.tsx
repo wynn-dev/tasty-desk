@@ -60,8 +60,6 @@ export function StatusBar({ onOpenConnection, perf }: { onOpenConnection: () => 
             </option>
           ))}
         </select>
-      ) : account.selected ? (
-        <span className="muted">{account.selected}</span>
       ) : null}
       {!status.hasCredentials && (
         <button className="link-btn" onClick={onOpenConnection}>

@@ -13,7 +13,7 @@ import { candleKey } from '@shared/ipc'
 import type { Candle } from '@shared/types'
 import { tasty } from '../api'
 import { Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtPrice, fmtPct, signClass } from '../format'
+import { fmtInt, fmtPct, fmtPrice, fmtSigned, signClass } from '../format'
 import { setLinked, useAccount, useLinked, useStatus } from '../store/app'
 import { useQuote } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
@@ -61,6 +61,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const volume = useRef<ISeriesApi<'Histogram'> | null>(null)
   const avgLine = useRef<IPriceLine | null>(null)
   const [loading, setLoading] = useState(false)
+  const [legend, setLegend] = useState<{ o: number; h: number; l: number; c: number; v?: number } | null>(null)
 
   useEffect(() => setTitle(symbol ? `${symbol} · ${period}` : 'Chart'), [symbol, period, setTitle])
 
@@ -71,11 +72,21 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     const down = cssVar('--down') || '#e5484d'
     const c = createChart(host.current, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: cssVar('--muted') || '#8b949e', fontSize: 11 },
-      grid: { vertLines: { color: 'rgba(128,128,128,0.08)' }, horzLines: { color: 'rgba(128,128,128,0.08)' } },
+      // Attribution for TradingView Lightweight Charts is in the About panel and README.
+      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: cssVar('--muted') || '#8a8a8a', fontSize: 11, attributionLogo: false },
+      grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
       rightPriceScale: { borderVisible: false },
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4 },
-      crosshair: { mode: 0 }
+      crosshair: {
+        mode: 0,
+        vertLine: { color: 'rgba(255,255,255,0.25)', labelBackgroundColor: '#2a2a2a' },
+        horzLine: { color: 'rgba(255,255,255,0.25)', labelBackgroundColor: '#2a2a2a' }
+      }
+    })
+    c.subscribeCrosshairMove((p) => {
+      const bar = p.seriesData.get(candles.current!) as { open: number; high: number; low: number; close: number } | undefined
+      const vol = p.seriesData.get(volume.current!) as { value: number } | undefined
+      setLegend(bar && 'open' in bar ? { o: bar.open, h: bar.high, l: bar.low, c: bar.close, v: vol?.value } : null)
     })
     candles.current = c.addSeries(CandlestickSeries, {
       upColor: up,
@@ -141,7 +152,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     if (pos)
       avgLine.current = s.createPriceLine({
         price: pos.averageOpenPrice,
-        color: pos.quantity > 0 ? '#3b82f6' : '#f59e0b',
+        color: pos.quantity > 0 ? cssVar('--up') || '#26b67c' : cssVar('--down') || '#f0444f',
         lineStyle: 2,
         lineWidth: 1,
         axisLabelVisible: true,
@@ -165,8 +176,18 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
         <ChartQuoteHead streamer={streamer} />
       </Toolbar>
       <div className="chart-host" ref={host}>
-        {!streamer && <Empty>Pick a symbol</Empty>}
+        {!streamer && <Empty>Enter a symbol</Empty>}
         {streamer && loading && <div className="overlay-note">Loading history…</div>}
+        {legend && (
+          <div className={`chart-legend ${legend.c >= legend.o ? 'up' : 'down'}`}>
+            <span>O <b>{fmtPrice(legend.o)}</b></span>
+            <span>H <b>{fmtPrice(legend.h)}</b></span>
+            <span>L <b>{fmtPrice(legend.l)}</b></span>
+            <span>C <b>{fmtPrice(legend.c)}</b></span>
+            <span>{fmtSigned(legend.c - legend.o)}</span>
+            {legend.v !== undefined && <span className="muted">Vol <b>{fmtInt(legend.v)}</b></span>}
+          </div>
+        )}
       </div>
     </div>
   )

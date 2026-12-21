@@ -109,7 +109,7 @@ const Row = memo(function Row({ o }: { o: Order }) {
             title={readOnly ? 'Read-only mode' : 'Cancel the whole bracket'}
             onClick={() => void tasty.cancelComplex(o.complexOrderId!).then((r) => !r.ok && setErr(r.error ?? 'Cancel failed'))}
           >
-            ⊘ all
+            Cancel bracket
           </button>
         )}
       </td>

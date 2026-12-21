@@ -75,7 +75,7 @@ export function ConnectionDialog({ onClose }: { onClose: () => void }) {
             checked={!!settings?.readOnly}
             onChange={(e) => void tasty.updateSettings({ readOnly: e.target.checked })}
           />
-          Read-only mode (block all order submission)
+          Read-only mode: review orders, never send, change or cancel
         </label>
 
         {err && <p className="error-box">{err}</p>}

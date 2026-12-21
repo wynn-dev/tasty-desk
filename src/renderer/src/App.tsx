@@ -9,6 +9,8 @@ import {
 } from 'dockview-react'
 import type { PanelKind, PanelSeed, WindowInit } from '@shared/types'
 import { tasty } from './api'
+import { AccountStrip } from './components/AccountStrip'
+import { Icon } from './components/common'
 import { ConnectionDialog } from './components/ConnectionDialog'
 import { StatusBar } from './components/StatusBar'
 import { useStatus } from './store/app'
@@ -134,11 +136,11 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
   }
   return (
     <div className="dv-actions">
-      <button className="icon" title="Add panel" onClick={() => setOpen((o) => !o)}>
-        +
+      <button className="icon" title="Add panel" aria-label="Add panel" onClick={() => setOpen((o) => !o)}>
+        <Icon name="plus" />
       </button>
-      <button className="icon" title="Move to a new window (drag it to any monitor)" onClick={popout}>
-        ⧉
+      <button className="icon" title="Move to a new window (drag it to any monitor)" aria-label="Move to a new window" onClick={popout}>
+        <Icon name="popout" />
       </button>
       {open && (
         <div className="add-menu" onMouseLeave={() => setOpen(false)}>
@@ -209,7 +211,7 @@ export function App({ init }: { init: WindowInit }) {
 
   return (
     <div className="app">
-      <div className="titlebar" />
+      <AccountStrip />
       <div className="workspace">
         <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
       </div>

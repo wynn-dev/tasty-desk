@@ -48,7 +48,8 @@ const Row = memo(function Row({ p, onClose, onSelect }: { p: Position; onClose: 
       <td className="num muted">{delta !== undefined ? delta.toFixed(0) : '—'}</td>
       <td className="actions">
         <button
-          className="small"
+          className="small row-action"
+          title="Stage a closing order in the linked ticket"
           onClick={(e) => {
             e.stopPropagation()
             onClose(p)

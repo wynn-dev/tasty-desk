@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Instrument, WatchItem, Watchlist as WL } from '@shared/types'
 import { tasty } from '../api'
-import { cleanError, Empty, LinkPicker, PriceCell, SymbolInput, Toolbar, useVirtualRange } from '../components/common'
+import { cleanError, Empty, LinkPicker, PriceCell, SymbolInput, Toolbar, useVirtualRange, Icon } from '../components/common'
 import { fmtInt, fmtPct, fmtSigned, signClass } from '../format'
 import { setLinked, useLinked, useSettings } from '../store/app'
 import { useQuoteSubscriptions, useQuoteValue } from '../store/quotes'
@@ -49,8 +49,9 @@ const Row = memo(function Row({
             e.stopPropagation()
             onRemove(item)
           }}
+          aria-label="Remove"
         >
-          ×
+          <Icon name="close" size={10} />
         </button>
       </td>
     </tr>
@@ -136,7 +137,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         </button>
         {current && (
           <button className="icon" onClick={deleteList} title="Delete this list">
-            🗑
+            <Icon name="trash" />
           </button>
         )}
       </Toolbar>
@@ -145,7 +146,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         <Empty>Type a symbol above: AAPL, /ES, /CL, SPY…</Empty>
       ) : (
         <div className="scroll" ref={setScrollEl}>
-          <table className="grid">
+          <table className="grid wl">
             <thead>
               <tr>
                 <th>Symbol</th>

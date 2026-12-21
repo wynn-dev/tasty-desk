@@ -53,7 +53,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         />
       </Toolbar>
       {!streamer ? (
-        <Empty>Pick a symbol</Empty>
+        <Empty>Enter a symbol</Empty>
       ) : !rows.length ? (
         <Empty>Waiting for prints…</Empty>
       ) : (
@@ -68,14 +68,19 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
               </tr>
             </thead>
             <tbody>
-              {rows.map((r, i) => (
-                <tr key={`${r.time}-${i}`} className={r.side === 'BUY' ? 'up' : r.side === 'SELL' ? 'down' : ''}>
-                  <td className="muted">{fmtTime(r.time)}</td>
-                  <td className="num">{fmtPrice(r.price)}</td>
-                  <td className="num">{r.size}</td>
-                  <td className="muted">{r.exchange}</td>
-                </tr>
-              ))}
+              {rows.map((r, i) => {
+                // Colour by aggressor when known (at ask = buy, at bid = sell), else by tick direction.
+                const prev = rows[i + 1]
+                const dir = r.side === 'BUY' ? 'up' : r.side === 'SELL' ? 'down' : prev ? (r.price > prev.price ? 'up' : r.price < prev.price ? 'down' : '') : ''
+                return (
+                  <tr key={`${r.time}-${i}`} className={`ts-${dir || 'flat'}`}>
+                    <td className="muted mono">{fmtTime(r.time)}</td>
+                    <td className={`num ${dir}`}>{fmtPrice(r.price)}</td>
+                    <td className="num">{r.size}</td>
+                    <td className="muted">{r.exchange}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>

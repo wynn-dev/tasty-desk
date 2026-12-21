@@ -45,6 +45,8 @@ export interface IntentRow {
   operation: IntentOperation
   principal: IntentPrincipal
   clientRequestId?: string
+  /** canonical fingerprint of what the client asked for; an idempotency key is bound to it */
+  fingerprint?: string
   targetOrderId?: string
   targetComplexId?: string
   externalId?: string
@@ -105,6 +107,7 @@ interface Raw {
   ack_by: string | null
   ack_at: number | null
   alarm: string | null
+  request_fingerprint: string | null
 }
 
 const j = <T>(s: string | null): T | undefined => (s ? (JSON.parse(s) as T) : undefined)
@@ -118,6 +121,7 @@ function fromRaw(r: Raw): IntentRow {
     operation: r.operation as IntentOperation,
     principal: { kind: r.principal_kind as 'device' | 'agent', id: r.principal_id, name: u(r.principal_name) },
     clientRequestId: u(r.client_request_id),
+    fingerprint: u(r.request_fingerprint),
     targetOrderId: u(r.target_order_id),
     targetComplexId: u(r.target_complex_id),
     externalId: u(r.external_id),
@@ -217,8 +221,8 @@ export class IntentStore {
       .query(
         `INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, principal_name, client_request_id,
           target_order_id, target_complex_id, external_id, request, view, context, brokerage_gen, review, dispatch, broker,
-          error, approval, created_at, expires_at, updated_at, checks)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+          error, approval, created_at, expires_at, updated_at, checks, request_fingerprint)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
       )
       .run(
         r.id,
@@ -243,8 +247,22 @@ export class IntentStore {
         r.approval ? JSON.stringify(r.approval) : null,
         r.createdAt,
         r.expiresAt,
-        r.updatedAt
+        r.updatedAt,
+        r.fingerprint ?? null
       )
+  }
+
+  /** Cancel intents for one target that may still be on their way (M1: one DELETE per target). */
+  activeCancels(env: Env, account: string, target: { orderId?: string; complexOrderId?: string }, since: number): IntentRow[] {
+    const rows = this.db
+      .query(
+        `SELECT * FROM intents WHERE env = ? AND account = ? AND operation = 'cancel' AND created_at >= ?
+           AND ${target.orderId ? 'target_order_id = ?' : 'target_complex_id = ?'}
+           AND review IN ('reviewed', 'approved') AND (dispatch IS NULL OR dispatch IN ('dispatching', 'unknown', 'acknowledged'))
+         ORDER BY created_at`
+      )
+      .all(env, account, since, (target.orderId ?? target.complexOrderId)!) as Raw[]
+    return rows.map(fromRaw)
   }
 
   get(id: string): IntentRow | undefined {

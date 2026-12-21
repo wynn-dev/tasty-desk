@@ -120,6 +120,8 @@ export interface SubmitParams {
   accountNumber: string
   /** if given, must equal the reviewed request exactly */
   request?: unknown
+  /** if given, the intent must be exactly this operation (and target) or nothing is sent */
+  expect?: { operation: IntentOperation; targetOrderId?: string; targetComplexId?: string }
 }
 
 export interface EngineOptions {
@@ -167,6 +169,16 @@ export function canonical(v: unknown): string {
     .join(',')}}`
 }
 
+/**
+ * What an idempotency key is bound to: environment, account, operation,
+ * target and the client's payload, canonicalized. Reusing a key for anything
+ * else is a conflict, never a lookup (finding C1).
+ */
+export function requestFingerprint(env: Env, f: { account: string; operation: IntentOperation; targetOrderId?: string; targetComplexId?: string; payload?: unknown }): string {
+  const text = canonical({ env, account: f.account, operation: f.operation, target: { order: f.targetOrderId ?? null, complex: f.targetComplexId ?? null }, payload: f.payload ?? null })
+  return new Bun.CryptoHasher('sha256').update(text).digest('hex')
+}
+
 const stripRaw = (d: DryRunResult): DryRunResult => {
   const { raw: _raw, ...rest } = d
   return rest
@@ -187,6 +199,19 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
   const body = toApiOrder(o, externalIdentifier)
   delete body.legs
   return body
+}
+
+/** The intent is exactly the operation, account and target the caller asked for, or nothing is sent. */
+function checkExpected(i: OrderIntent, account: string, e: NonNullable<SubmitParams['expect']>) {
+  const bad =
+    i.operation !== e.operation ||
+    i.accountNumber !== account ||
+    (e.operation === 'cancel' && ((i.targetOrderId ?? undefined) !== e.targetOrderId || (i.targetComplexOrderId ?? undefined) !== e.targetComplexId))
+  if (bad)
+    throw new OrderError(
+      'bad_request',
+      `Intent ${i.id} is not a ${e.operation} of ${e.targetOrderId ? `order ${e.targetOrderId}` : e.targetComplexId ? `complex order ${e.targetComplexId}` : 'that order'} on account ${account} (it is a ${i.operation} on ${i.accountNumber}). Nothing was sent.`
+    )
 }
 
 export class OrderEngine {
@@ -313,13 +338,19 @@ export class OrderEngine {
   // ------------------------------------------------------------ preview
 
   async preview(p: EnginePrincipal, params: PreviewParams): Promise<OrderIntent> {
+    const operation: 'place' | 'bracket' | 'replace' = params.operation ?? (params.bracket ? 'bracket' : params.orderId ? 'replace' : 'place')
+    const fingerprint = requestFingerprint(this.opts.env, {
+      account: String(params.accountNumber),
+      operation,
+      targetOrderId: operation === 'replace' && params.orderId !== undefined ? String(params.orderId) : undefined,
+      payload: operation === 'place' ? params.order : operation === 'bracket' ? params.bracket : params.changes
+    })
     if (params.clientRequestId) {
-      const existing = this.intents.byClientRequest(p.ref, params.clientRequestId)
+      const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
       if (existing) return toView(existing)
     }
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
-    const operation: 'place' | 'bracket' | 'replace' = params.operation ?? (params.bracket ? 'bracket' : params.orderId ? 'replace' : 'place')
     const id = crypto.randomUUID()
     const ext = `td-${id}`
     const now = Date.now()
@@ -429,6 +460,7 @@ export class OrderEngine {
       operation,
       principal: p.ref,
       clientRequestId: params.clientRequestId,
+      fingerprint,
       targetOrderId,
       externalId: ext,
       request,
@@ -442,17 +474,51 @@ export class OrderEngine {
       updatedAt: now,
       checks: 0
     }
-    this.intents.insert(row)
-    const v = toView(row)
-    this.opts.publish(v)
+    const stored = this.insertOrJoin(p, row)
+    const v = toView(stored)
+    if (stored === row) this.opts.publish(v)
     return v
+  }
+
+  /**
+   * The intent an idempotency key already names, if any. The key is bound to
+   * the fingerprint it was first used with: the same request returns the
+   * same intent; anything else (another operation, account, target or
+   * payload) is refused and nothing is sent.
+   */
+  private existingRequest(p: EnginePrincipal, clientRequestId: string, fingerprint: string): IntentRow | undefined {
+    const existing = this.intents.byClientRequest(p.ref, clientRequestId)
+    if (!existing) return undefined
+    if (existing.env !== this.opts.env || existing.fingerprint !== fingerprint)
+      throw new OrderError(
+        'bad_request',
+        `Request id ${clientRequestId} was already used for a different request (${existing.operation} on account ${existing.account}${existing.targetOrderId ? `, order ${existing.targetOrderId}` : existing.targetComplexId ? `, complex order ${existing.targetComplexId}` : ''}). Nothing was sent; use a new request id.`
+      )
+    return existing
+  }
+
+  /** Insert a new intent; if a concurrent call stored the same key first, validate and return that one. */
+  private insertOrJoin(p: EnginePrincipal, row: IntentRow): IntentRow {
+    try {
+      this.intents.insert(row)
+      return row
+    } catch (e) {
+      if (row.clientRequestId && /UNIQUE/i.test((e as Error).message)) {
+        const existing = this.existingRequest(p, row.clientRequestId, row.fingerprint ?? '')
+        if (existing) return existing
+      }
+      throw e
+    }
   }
 
   // ------------------------------------------------------------ cancel intents (no dry-run)
 
   async prepareCancel(p: EnginePrincipal, params: CancelParams): Promise<OrderIntent> {
+    if (!params.orderId === !params.complexOrderId) throw new OrderError('bad_request', 'Pass exactly one of orderId or complexOrderId')
+    const target = { targetOrderId: params.orderId ? String(params.orderId) : undefined, targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined }
+    const fingerprint = requestFingerprint(this.opts.env, { account: String(params.accountNumber), operation: 'cancel', ...target })
     if (params.clientRequestId) {
-      const existing = this.intents.byClientRequest(p.ref, params.clientRequestId)
+      const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
       if (existing) return toView(existing)
     }
     // Read-only applies to cancels too, and is answered before anything else.
@@ -460,7 +526,6 @@ export class OrderEngine {
     if (blocked) throw new OrderError('read_only', blocked)
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
-    if (!params.orderId === !params.complexOrderId) throw new OrderError('bad_request', 'Pass exactly one of orderId or complexOrderId')
     const id = crypto.randomUUID()
     const now = Date.now()
     let summary: string[]
@@ -493,6 +558,21 @@ export class OrderEngine {
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     summary.push(`Account ${acct.accountNumber}`)
+    // One DELETE per target (M1): a cancel of the same order already on its
+    // way is joined (same principal) or reported, never sent again. Checked
+    // after the last await, so two concurrent calls cannot both pass.
+    if (params.clientRequestId) {
+      const raced = this.existingRequest(p, params.clientRequestId, fingerprint)
+      if (raced) return toView(raced)
+    }
+    const active = this.intents
+      .activeCancels(port.env, acct.accountNumber, { orderId: target.targetOrderId, complexOrderId: target.targetComplexId }, now - this.ttl)
+      .filter((r) => (r.dispatch === undefined ? r.expiresAt > now : true))
+    if (active.length) {
+      const mine = active.find((r) => p.owns(r))
+      if (mine) return toView(mine)
+      throw new OrderError('bad_request', `Order ${target.targetOrderId ?? target.targetComplexId} is already being cancelled (intent ${active[0].id}). Nothing was sent.`)
+    }
     const row: IntentRow = {
       id,
       env: port.env,
@@ -500,8 +580,8 @@ export class OrderEngine {
       operation: 'cancel',
       principal: p.ref,
       clientRequestId: params.clientRequestId,
-      targetOrderId: params.orderId ? String(params.orderId) : undefined,
-      targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined,
+      fingerprint,
+      ...target,
       view: { summary, warnings: [] },
       context: { components },
       broker,
@@ -512,8 +592,19 @@ export class OrderEngine {
       updatedAt: now,
       checks: 0
     }
-    this.intents.insert(row)
-    return toView(row)
+    return toView(this.insertOrJoin(p, row))
+  }
+
+  /**
+   * Prepare and send a cancel. The intent that comes back from the
+   * idempotency lookup must be a cancel of exactly the caller's account and
+   * target, or nothing is sent (finding C1).
+   */
+  async cancel(p: EnginePrincipal, params: CancelParams, hooks: { beforeDispatch?(row: IntentRow): Promise<void> } = {}): Promise<OrderIntent> {
+    const intent = await this.prepareCancel(p, params)
+    const expect = { operation: 'cancel' as const, targetOrderId: params.orderId ? String(params.orderId) : undefined, targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined }
+    checkExpected(intent, params.accountNumber, expect)
+    return this.submit(p, { intentId: intent.id, accountNumber: params.accountNumber, expect }, hooks)
   }
 
   // ------------------------------------------------------------ approval (agents)
@@ -550,6 +641,7 @@ export class OrderEngine {
       throw new OrderError('bad_request', `This intent is for account ${row.account}, not ${params.accountNumber}. Nothing was sent.`)
     if (params.request !== undefined && canonical(params.request) !== canonical(row.request ?? null))
       throw new OrderError('bad_request', 'The order differs from the reviewed one. Nothing was sent; review it again.')
+    if (params.expect) checkExpected(toView(row), params.accountNumber, params.expect)
     // Already decided (sent, refused, expired, denied): the stored state, before
     // any rate limit or expiry check, so retries are free and never resend.
     if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return toView(row)

@@ -347,6 +347,22 @@ describe('release gates over the real stack', () => {
     await expect(x.client.submitIntent({ intentId: k.id, accountNumber: B2 })).rejects.toThrow(/for account 5WT00001/)
   })
 
+  it('C1: a cancel reusing the request id of an unsubmitted review on another account sends nothing', async () => {
+    const msft = await previewed(y, limitBuy('MSFT', 1, 1), B2)
+    const working = await y.client.submitIntent({ intentId: msft.id, accountNumber: B2 })
+    expect(working.outcome).toBe('accepted')
+    const reqId = crypto.randomUUID()
+    const review = await x.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1), clientRequestId: reqId })
+    expect(review.outcome).toBe('reviewed')
+    const before = sim().mutations.length
+    const err = await x.client.cancelOrder({ accountNumber: B2, orderId: working.broker!.orderId!, clientRequestId: reqId }).catch((e: RpcError) => e)
+    expect(err).toBeInstanceOf(RpcError)
+    expect((err as RpcError).message).toMatch(/different request/)
+    // no placement on A1 and no DELETE on B2
+    expect(sim().mutations.length).toBe(before)
+    expect((await x.client.call('intents.get', { intentId: review.id })).dispatch).toBeUndefined()
+  })
+
   it('pushes one account event per account', async () => {
     const seen = new Map<string, number>()
     const off = x.client.on('account', (s) => seen.set(s.accountNumber!, s.seq ?? 0))

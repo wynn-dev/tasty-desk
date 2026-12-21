@@ -789,7 +789,7 @@ export class DeskServer {
             : { accountNumber, operation: 'place' as const, order: parseOrder(p.order), clientRequestId }
       const intent: OrderIntent = await this.engine.preview(principal, params)
       if (!quick || intent.review !== 'reviewed') return intent
-      return this.engine.submit(principal, { intentId: intent.id, accountNumber })
+      return this.engine.submit(principal, { intentId: intent.id, accountNumber, expect: { operation: params.operation } })
     },
     'orders.submit': (c, p) => {
       if (p.order !== undefined || p.bracket !== undefined || p.intentId === undefined)
@@ -800,16 +800,15 @@ export class DeskServer {
         request: p.request === undefined ? undefined : obj(p.request)
       })
     },
-    'orders.cancel': async (c, p) => {
-      const principal = this.devicePrincipal(c)
-      const intent = await this.engine.prepareCancel(principal, {
+    'orders.cancel': (c, p) =>
+      // The engine binds the request id to (account, cancel, target) and sends
+      // only an intent that is exactly that cancel (C1).
+      this.engine.cancel(this.devicePrincipal(c), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
-      })
-      return this.engine.submit(principal, { intentId: intent.id, accountNumber: intent.accountNumber })
-    },
+      }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),
     'intents.list': (_c, p) =>
       this.engine.list({

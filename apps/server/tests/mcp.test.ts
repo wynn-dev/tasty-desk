@@ -417,6 +417,18 @@ describe('preview_order / place_order', () => {
     expect(a.intentId).toBe(b.intentId)
     expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
   })
+
+  it('cancel_order refuses a requestId already bound to another target (C1)', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true }, accounts: ['A1', 'B2'] })
+    const one = c.f.broker.hold('A1')
+    const two = c.f.broker.hold('B2')
+    json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(one.id), requestId: 'req-00000002' }))
+    const r = await callTool(c.ctx, 'cancel_order', { accountNumber: 'B2', orderId: String(two.id), requestId: 'req-00000002' })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/different request/)
+    expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
+    expect(c.f.broker.transmits.every((t) => t.account === 'A1')).toBe(true)
+  })
 })
 
 // ------------------------------------------------------------------ HTTP

@@ -108,6 +108,7 @@ Devices
   devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all)
   devices deny ID PERM...      remove permissions
   devices revoke ID            revoke now (live connections drop at once)
+  devices trade-key-reset ID   forget the device's Face ID / Touch ID trade key (it registers a new one)
 
 Info
   status               --json
@@ -353,16 +354,16 @@ async function cmdDevices(a: Args) {
   try {
     if (sub === 'list') {
       const ds = store.devices()
-      if (has(a, 'json')) return out(JSON.stringify(ds.map(({ publicKey: _p, ...d }) => d)))
+      if (has(a, 'json')) return out(JSON.stringify(ds.map(({ publicKey: _p, tradeKeyPublic, ...d }) => ({ ...d, tradeKey: !!tradeKeyPublic }))))
       if (!ds.length) return out('No devices paired yet. Run: tdsrv pair')
       table([
-        ['ID', 'NAME', 'PERMISSIONS', 'LAST SEEN', 'STATUS'],
-        ...ds.map((d) => [d.id, d.name, d.permissions.join(',') || '-', ago(d.lastSeenAt), d.revokedAt ? `revoked ${ago(d.revokedAt)}` : 'active'])
+        ['ID', 'NAME', 'PERMISSIONS', 'TRADE KEY', 'LAST SEEN', 'STATUS'],
+        ...ds.map((d) => [d.id, d.name, d.permissions.join(',') || '-', d.tradeKeyPublic ? 'biometric' : '-', ago(d.lastSeenAt), d.revokedAt ? `revoked ${ago(d.revokedAt)}` : 'active'])
       ])
       return
     }
     const id = a._[2]
-    if (!id) throw new UsageError(`Usage: tdsrv devices ${sub} <device-id>${sub === 'revoke' ? '' : ' <permission...>'}`)
+    if (!id) throw new UsageError(`Usage: tdsrv devices ${sub} <device-id>${sub === 'revoke' || sub === 'trade-key-reset' ? '' : ' <permission...>'}`)
     const d = store.resolveDevice(id)
     if (sub === 'revoke') {
       if (d.revokedAt) return out(`${d.id} was already revoked.`)
@@ -370,6 +371,12 @@ async function cmdDevices(a: Args) {
       store.revokeDevice(d.id)
       store.audit({ actor: 'cli', action: 'devices.revoke', args: d.id, outcome: 'ok' })
       return out(`Revoked ${d.id}. A running server drops its connections within a second.`)
+    }
+    if (sub === 'trade-key-reset') {
+      if (!d.tradeKeyPublic) return out(`${d.id} has no trade key.`)
+      store.setTradeKey(d.id, null)
+      store.audit({ actor: 'cli', action: 'devices.clearTradeKey', args: d.id, outcome: 'ok' })
+      return out(`Cleared the trade key of ${d.id}. The app asks for Face ID / Touch ID to register a new one.`)
     }
     if (sub === 'grant' || sub === 'deny') {
       if (d.revokedAt) throw new Error(`${d.id} is revoked; pair it again instead.`)

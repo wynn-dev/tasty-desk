@@ -56,8 +56,10 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 ```json
 {"t":"ready","protocol":1,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
- "status":{ConnectionStatus}}
+ "status":{ConnectionStatus},"features":["tradeConfirm","watchlists","drawings"]}
 ```
+
+`features` lists optional capabilities. Older servers omit it; clients must not call a feature's methods when it is missing.
 
 ## 2. RPC
 
@@ -69,7 +71,7 @@ server → {"t":"res","id":7,"ok":false,"error":{"code":"forbidden","message":"�
 
 Omit `id` for fire-and-forget calls (subscriptions); the server then sends no response. **Clients never retry a call.** If the connection drops while an order action is in flight, its outcome is unknown: the reference client fails it with `connection_lost` and tells the user to check Orders.
 
-Error codes: `forbidden`, `bad_request`, `unknown_method`, `rate_limited`, `read_only`, `not_connected` (server has no tastytrade session), `internal`. Client-side only: `connection_lost`, `timeout`.
+Error codes: `forbidden`, `bad_request`, `unknown_method`, `rate_limited`, `read_only`, `not_connected` (server has no tastytrade session), `confirm_required` (a trade-key signature is missing or invalid), `conflict` (a synced write was based on an old revision), `internal`. Client-side only: `connection_lost`, `timeout`.
 
 ### Methods and permissions
 
@@ -107,10 +109,48 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `jobs.kinds` | – | read |
 | `jobs.start` | `{kind, params}` → `{jobId}` | read |
 | `jobs.cancel` | `{jobId}` | read |
+| `device.setTradeKey` | `{publicKey, proof, previous?}` (see §2a) | read |
+| `devices.clearTradeKey` | `{deviceId}` | admin |
+| `watchlists.get` | – → `{lists, rev}` | read |
+| `watchlists.set` | `{lists, baseRev}` → `{lists, rev}`; `conflict` unless `baseRev` is current | read |
+| `drawings.get` | `{symbol}` → `{symbol, drawings, rev}` | read |
+| `drawings.set` | `{symbol, drawings}` (≤ 500 drawings, ≤ 256 KiB) | read |
 
 Types (`OrderRequest`, `Instrument`, `ConnectionStatus`, …) are in `packages/core/src/types.ts`. Order params are validated on the server; every order action is rate limited per device and written to the audit log with the device id.
 
 Order safety is the server's job, not the client's: each submission gets a unique `external-identifier`, order POSTs are never retried, and an uncertain outcome (timeout, 5xx) is verified by looking the order up before answering.
+
+### 2a. Trade confirmation keys (biometric)
+
+A device may register a second P-256 key, its **trade key**. The iOS app keeps it in the Secure Enclave bound to the current Face ID / Touch ID enrolment (`kSecAccessControlBiometryCurrentSet`), so every signature with it needs the owner's face or finger. From then on the server refuses every order action from that device (`orders.submit`, `orders.submitBracket`, `orders.replace`, `orders.cancel`, `orders.cancelComplex`, and `approvals.respond` with `approved: true`) unless it carries a valid signature. Devices without a trade key (the desktop app) are unaffected.
+
+Registration, `device.setTradeKey {publicKey, proof, previous?}`: `proof` is the new key's signature over
+
+```
+tasty-desk/1
+trade-key
+<serverId>
+<deviceId>
+<publicKey>          the new trade key, SPKI base64url
+```
+
+Replacing an existing trade key needs `previous`, the old key's signature over the same payload. If the old key is gone (biometrics re-enrolled), an admin device calls `devices.clearTradeKey` or the owner runs `tdsrv devices trade-key-reset <id>`.
+
+Each confirmed call adds `"confirm": {"nonce": "<16-64 chars, single use>", "signature": "<b64url>"}` to its params. The signature covers:
+
+```
+tasty-desk/1
+trade
+<serverId>
+<connection nonce>   hello.nonce of this connection
+<deviceId>
+<method>             e.g. orders.submit
+<request nonce>      confirm.nonce
+<tlsFingerprint>     what the client reported at auth, or empty
+<canonical JSON of the params without "confirm">   keys sorted, undefined dropped, no whitespace
+```
+
+So a signature authorizes exactly one request with exactly these params, on this connection, once. The server records `confirmed with trade key` in the audit log and never logs the signature. `TastyDeskClient.confirmedCall(method, params, confirmer, summary)` builds all of this.
 
 ## 3. Events
 
@@ -129,6 +169,8 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `agentStatus` | `AgentStatus` | everyone (`canAdmin` per device) |
 | `device` | `DeviceInfo` | the device whose permissions changed |
 | `job` | `JobUpdate` (`running` with `progress`, then `done`/`error`/`cancelled`) | the device that started it |
+| `watchlists` | `{lists, rev}` | every other device, after a `watchlists.set` |
+| `drawings` | `{symbol, drawings, rev, deviceId}` | every other device, after a `drawings.set` |
 
 ## 4. Binary quote batches
 

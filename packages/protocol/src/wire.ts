@@ -16,8 +16,11 @@ import type {
   OrderRequest,
   SubmitResult,
   TimeSaleUpdate,
+  SyncedDrawings,
+  SyncedWatchlists,
   Watchlist
 } from '@tasty-desk/core/types'
+import type { TradeConfirmation } from './confirm'
 
 /** Wire protocol version spoken by this package. See apps/server/PROTOCOL.md. */
 export const PROTOCOL_VERSION = 1
@@ -110,6 +113,8 @@ export interface ReadyMsg {
   status: ConnectionStatus
   /** server sends `ping` this often; reconnect if nothing arrives for 2.5x */
   heartbeatMs: number
+  /** optional capabilities (absent on older servers): 'tradeConfirm', 'watchlists', 'drawings' */
+  features?: string[]
 }
 
 export interface ErrorMsg {
@@ -154,6 +159,10 @@ export interface EventMap {
   /** this device's record changed (permissions granted or removed) */
   device: DeviceInfo
   job: JobUpdate
+  /** server-side watchlists changed (any device) */
+  watchlists: SyncedWatchlists
+  /** drawings for a symbol changed on another device */
+  drawings: SyncedDrawings
 }
 
 export type EventName = keyof EventMap
@@ -211,7 +220,19 @@ export interface Methods {
   'jobs.kinds': { params: void; result: { kind: string; description: string }[] }
   'jobs.start': { params: JobStart; result: { jobId: string } }
   'jobs.cancel': { params: { jobId: string }; result: null }
+  /** register this device's biometric trade key; replacing one needs `previous`, signed by the old key */
+  'device.setTradeKey': { params: { publicKey: string; proof: string; previous?: string }; result: DeviceInfo }
+  /** admin: forget a device's trade key (e.g. after Face ID was re-enrolled and the key is gone) */
+  'devices.clearTradeKey': { params: { deviceId: string }; result: DeviceInfo }
+  'watchlists.get': { params: void; result: SyncedWatchlists }
+  /** replace every list; fails with `conflict` unless `baseRev` is the current rev */
+  'watchlists.set': { params: { lists: Watchlist[]; baseRev: number }; result: SyncedWatchlists }
+  'drawings.get': { params: { symbol: string }; result: SyncedDrawings }
+  'drawings.set': { params: { symbol: string; drawings: unknown[] }; result: SyncedDrawings }
 }
+
+/** Params of an order action may carry a trade-key confirmation. */
+export type Confirmed<P> = P & { confirm?: TradeConfirmation }
 
 export type MethodName = keyof Methods
 export type Params<M extends MethodName> = Methods[M]['params']
@@ -256,7 +277,13 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'approvals.respond': 'read',
   'jobs.kinds': 'read',
   'jobs.start': 'read',
-  'jobs.cancel': 'read'
+  'jobs.cancel': 'read',
+  'device.setTradeKey': 'read',
+  'devices.clearTradeKey': 'admin',
+  'watchlists.get': 'read',
+  'watchlists.set': 'read',
+  'drawings.get': 'read',
+  'drawings.set': 'read'
 }
 
 /** Methods that place, change or cancel orders: rate limited and audited with the device id. */
@@ -267,6 +294,15 @@ export const ORDER_ACTIONS: readonly MethodName[] = [
   'orders.cancel',
   'orders.cancelComplex'
 ]
+
+/**
+ * Calls that need a trade-key signature (`confirm`) from a device that has
+ * registered a trade key. `approvals.respond` needs one only to approve.
+ */
+export const CONFIRMED_ACTIONS: readonly MethodName[] = [...ORDER_ACTIONS, 'approvals.respond']
+
+/** Size limits for synced data. */
+export const SYNC_LIMITS = { lists: 50, itemsPerList: 500, drawingsBytes: 256 * 1024, drawingsPerSymbol: 500 } as const
 
 /** RPC error codes. */
 export const ERR = {
@@ -279,7 +315,11 @@ export const ERR = {
   /** the connection dropped before an answer arrived; for orders the outcome is unknown */
   connectionLost: 'connection_lost',
   timeout: 'timeout',
-  internal: 'internal'
+  internal: 'internal',
+  /** a trade-key signature is required, or the one given is invalid */
+  confirmRequired: 'confirm_required',
+  /** a write was based on an old revision; re-read and retry */
+  conflict: 'conflict'
 } as const
 
 export class RpcError extends Error {

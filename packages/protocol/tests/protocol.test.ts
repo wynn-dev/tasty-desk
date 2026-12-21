@@ -133,3 +133,23 @@ describe('pairing codes and links', () => {
     expect(() => normalizeServerUrl('ftp://x')).toThrow()
   })
 })
+
+describe('trade confirmation payloads', () => {
+  it('serializes canonically: sorted keys, no undefined, arrays kept in order', async () => {
+    const { canonicalJson } = await import('../src/index')
+    expect(canonicalJson({ b: 1, a: { d: [3, 1, { z: true, y: null }], c: undefined }, e: 'x' })).toBe('{"a":{"d":[3,1,{"y":null,"z":true}]},"b":1,"e":"x"}')
+    expect(canonicalJson({ b: 2, a: 1 })).toBe(canonicalJson({ a: 1, b: 2 }))
+    expect(canonicalJson([undefined, Number.NaN, 1.5])).toBe('[null,null,1.5]')
+  })
+
+  it('signs everything but the confirmation itself', async () => {
+    const { tradeConfirmPayload } = await import('../src/index')
+    const base = { serverId: 's', connectionNonce: 'n', deviceId: 'dev_1', method: 'orders.submit', requestNonce: 'r'.repeat(24) }
+    const a = new TextDecoder().decode(tradeConfirmPayload({ ...base, params: { order: { price: 1, legs: [] } } }))
+    const b = new TextDecoder().decode(
+      tradeConfirmPayload({ ...base, params: { confirm: { nonce: 'x', signature: 'y' }, order: { legs: [], price: 1 } } })
+    )
+    expect(a).toBe(b)
+    expect(a.split('\n')).toEqual(['tasty-desk/1', 'trade', 's', 'n', 'dev_1', 'orders.submit', 'r'.repeat(24), '', '{"order":{"legs":[],"price":1}}'])
+  })
+})

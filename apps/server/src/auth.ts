@@ -8,6 +8,8 @@ import {
   normalizeFingerprint,
   normalizePairingCode,
   sameFingerprint,
+  tradeConfirmPayload,
+  tradeKeyPayload,
   verifyDeviceSignature,
   type AuthMsg,
   type PairMsg
@@ -117,6 +119,79 @@ export async function pair(ctx: AuthContext, msg: PairMsg, maxFailures = 20): Pr
 }
 
 export function publicDevice(d: DeviceRecord, connected?: boolean): DeviceInfo {
-  const { publicKey: _pk, ...rest } = d
-  return connected === undefined ? rest : { ...rest, connected }
+  const { publicKey: _pk, tradeKeyPublic, ...rest } = d
+  const out: DeviceInfo = { ...rest, tradeKey: !!tradeKeyPublic }
+  return connected === undefined ? out : { ...out, connected }
+}
+
+/** A trade-key confirmation as sent in params.confirm. */
+export interface ConfirmContext {
+  serverId: string
+  connectionNonce: string
+  /** fingerprint the client reported at auth (what it signs into confirmations) */
+  tlsFingerprint?: string
+  device: DeviceRecord
+  /** request nonces already used on this connection */
+  used: Set<string>
+}
+
+/**
+ * Check a trade-key signature over an order action. Returns an error message,
+ * or undefined when the action may proceed. Devices without a trade key need
+ * none (the desktop app); devices with one must sign every order action.
+ */
+export async function checkConfirmation(ctx: ConfirmContext, method: string, params: Record<string, unknown>): Promise<string | undefined> {
+  const key = ctx.device.tradeKeyPublic
+  if (!key) return undefined
+  if (method === 'approvals.respond' && params.approved !== true) return undefined
+  const c = params.confirm as { nonce?: unknown; signature?: unknown } | undefined
+  if (!c || typeof c !== 'object' || typeof c.nonce !== 'string' || typeof c.signature !== 'string')
+    return 'This device confirms trades with Face ID or Touch ID: the request must be signed with its trade key.'
+  if (c.nonce.length < 16 || c.nonce.length > 64) return 'Malformed confirmation'
+  if (ctx.used.has(c.nonce)) return 'This confirmation was already used'
+  let sig: Uint8Array
+  try {
+    sig = fromBase64Url(c.signature)
+  } catch {
+    return 'Malformed confirmation'
+  }
+  const payload = tradeConfirmPayload({
+    serverId: ctx.serverId,
+    connectionNonce: ctx.connectionNonce,
+    deviceId: ctx.device.id,
+    method,
+    requestNonce: c.nonce,
+    params,
+    tlsFingerprint: ctx.tlsFingerprint
+  })
+  if (!(await verifyDeviceSignature(key, payload, sig))) return 'The trade confirmation signature does not match this order'
+  ctx.used.add(c.nonce)
+  return undefined
+}
+
+/** Verify a trade key registration (and, when replacing one, the old key's consent). */
+export async function checkTradeKey(
+  serverId: string,
+  device: DeviceRecord,
+  p: { publicKey?: unknown; proof?: unknown; previous?: unknown }
+): Promise<{ ok: true; publicKey: string } | { ok: false; message: string }> {
+  if (typeof p.publicKey !== 'string' || typeof p.proof !== 'string') return { ok: false, message: 'publicKey and proof are required' }
+  if (!(await isValidPublicKey(p.publicKey))) return { ok: false, message: 'Invalid trade key' }
+  if (p.publicKey === device.publicKey) return { ok: false, message: 'The trade key must differ from the device key' }
+  const payload = tradeKeyPayload({ serverId, deviceId: device.id, publicKey: p.publicKey })
+  const verify = async (key: string, sig: unknown) => {
+    if (typeof sig !== 'string') return false
+    try {
+      return await verifyDeviceSignature(key, payload, fromBase64Url(sig))
+    } catch {
+      return false
+    }
+  }
+  if (!(await verify(p.publicKey, p.proof))) return { ok: false, message: 'The proof is not signed by this trade key' }
+  if (device.tradeKeyPublic && device.tradeKeyPublic !== p.publicKey && !(await verify(device.tradeKeyPublic, p.previous)))
+    return {
+      ok: false,
+      message: `This device already has a trade key. Replacing it needs a signature from the old key, or an admin can clear it: tdsrv devices trade-key-reset ${device.id}`
+    }
+  return { ok: true, publicKey: p.publicKey }
 }

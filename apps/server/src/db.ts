@@ -78,10 +78,13 @@ interface DeviceRow {
   created_at: string
   last_seen_at: string | null
   revoked_at: string | null
+  trade_key: string | null
 }
 
 export interface DeviceRecord extends DeviceInfo {
   publicKey: string
+  /** biometric trade key (SPKI base64url); when set, order actions must be signed with it */
+  tradeKeyPublic?: string
 }
 
 function toDevice(r: DeviceRow): DeviceRecord {
@@ -92,7 +95,8 @@ function toDevice(r: DeviceRow): DeviceRecord {
     permissions: parsePermissions(r.permissions),
     createdAt: r.created_at,
     lastSeenAt: r.last_seen_at ?? undefined,
-    revokedAt: r.revoked_at ?? undefined
+    revokedAt: r.revoked_at ?? undefined,
+    tradeKeyPublic: r.trade_key ?? undefined
   }
 }
 
@@ -107,6 +111,13 @@ export class Store {
     if (fresh) chmodSync(path, 0o600)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL;')
     this.db.exec(SCHEMA)
+    this.migrate()
+  }
+
+  /** Additive migrations for databases created by older versions. */
+  private migrate() {
+    const cols = new Set((this.db.query('PRAGMA table_info(devices)').all() as { name: string }[]).map((c) => c.name))
+    if (!cols.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')
   }
 
   close() {
@@ -243,6 +254,12 @@ export class Store {
 
   revokeDevice(id: string): DeviceRecord {
     this.db.query('UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id)
+    this.bump('devices_rev')
+    return this.device(id)!
+  }
+
+  setTradeKey(id: string, publicKey: string | null): DeviceRecord {
+    this.db.query('UPDATE devices SET trade_key = ? WHERE id = ?').run(publicKey, id)
     this.bump('devices_rev')
     return this.device(id)!
   }

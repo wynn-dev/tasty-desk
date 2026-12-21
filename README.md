@@ -138,6 +138,7 @@ tdsrv devices list
 tdsrv devices grant dev_8f3a… trade modify     # add permissions (applies to live connections at once)
 tdsrv devices deny dev_8f3a… trade
 tdsrv devices revoke dev_8f3a…                  # its connections drop within half a second
+tdsrv devices trade-key-reset dev_8f3a…         # forget an iPhone's Face ID / Touch ID trade key
 ```
 
 Permissions:

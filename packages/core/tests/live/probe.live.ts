@@ -83,11 +83,12 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
     log('accounts:', accounts.map((a) => `${mask(a.accountNumber)} ${a.accountType ?? ''} ${a.marginOrCash ?? ''}`).join(', '))
 
     let snap: any
-    const store = new AccountStore(api, resolver, (s) => (snap = s))
-    await store.load()
+    acct = accounts[0].accountNumber
+    log('authority levels:', accounts.map((a) => `${mask(a.accountNumber)} ${a.authorityLevel ?? '?'} canTrade=${a.canTrade}`).join(', '))
+    const store = new AccountStore(acct, api, resolver, () => accounts, (s) => (snap = s))
+    await store.resync()
     await sleep(120)
     store.dispose()
-    acct = store.selected!
     expect(snap?.balances).toBeTruthy()
     const b = snap.balances
     for (const k of ['netLiq', 'cash', 'equityBp', 'derivativeBp', 'maintenanceReq'] as const)
@@ -112,9 +113,11 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
     // History mapping across every account (orders over 30 days).
     const since = new Date(Date.now() - 30 * 86400_000).toISOString().slice(0, 10)
     for (const a of accounts) {
-      const hist = await api.ordersSince(a.accountNumber, since)
+      const scan = await api.ordersSince(a.accountNumber, since)
+      const hist = scan.orders
       const bad = hist.filter((o) => !o.id || !o.status || !o.legs.length)
-      log(`orders since ${since} for ${mask(a.accountNumber)}: ${hist.length} (malformed ${bad.length})`)
+      log(`orders since ${since} for ${mask(a.accountNumber)}: ${hist.length} (complete ${scan.complete}, malformed ${bad.length})`)
+      expect(scan.complete).toBe(true)
       expect(bad.length).toBe(0)
     }
   })

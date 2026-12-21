@@ -56,6 +56,8 @@ export interface AgentEngine {
   row(intentId: string): IntentRow | undefined
   /** net premium in dollars, or why it cannot be valued (stale market quote, mixed units) */
   premium(intentId: string): { premium: number } | { error: string }
+  /** read-only (or similar) blocks trading right now */
+  tradingBlocked(): string | undefined
   /** one owner approval per intent; a retry joins it */
   approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>): Promise<boolean>
 }
@@ -271,6 +273,8 @@ async function sendIntent(ctx: ToolContext, a: { intentId: string; accountNumber
   if (intent.accountNumber !== a.accountNumber) throw new ToolError(`Intent ${intent.id} is for account ${intent.accountNumber}, not ${a.accountNumber}. Nothing was sent.`, 'denied')
   // Already decided: the stored outcome, no approval, no rate limit, never resent.
   if (intent.dispatch !== undefined || intent.review === 'expired' || intent.review === 'denied') return finish(intent)
+  const blocked = e.tradingBlocked()
+  if (blocked) throw new ToolError(blocked, 'denied')
   const value = intent.operation === 'cancel' ? 0 : checkLimits(ctx, intent.id)
   if (ctx.settings().requireApproval && intent.review !== 'approved') {
     const row = e.row(intent.id)!

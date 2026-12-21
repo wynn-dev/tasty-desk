@@ -205,6 +205,7 @@ export class AgentService {
         return r && p.owns(r) ? r : undefined
       },
       premium: (id) => e.premium(id),
+      tradingBlocked: () => e.tradingBlocked(),
       approveOnce: (row, ask) => e.approveOnce(row, ask)
     }
   }

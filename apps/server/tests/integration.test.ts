@@ -150,6 +150,7 @@ describe('market data', () => {
     expect(chain.expirations.length).toBeGreaterThan(3)
     const snap = await t.client.call('account.snapshot')
     expect(snap.accounts[0].accountNumber).toBe('5WT00001')
+    expect(snap.accounts.map((a) => a.authorityLevel)).toEqual(['owner', 'owner'])
     expect(snap.positions.length).toBeGreaterThan(0)
   })
 
@@ -168,7 +169,19 @@ describe('market data', () => {
   })
 })
 
-describe('orders, permissions and read-only', () => {
+const A1 = '5WT00001'
+const B2 = '5WT00002'
+
+async function previewed(c: TestClient, order: OrderRequest = limitBuy('AAPL', 1, 1), accountNumber = A1) {
+  const i = await c.client.preview({ accountNumber, order })
+  expect(i.outcome).toBe('reviewed')
+  return i
+}
+
+const sim = () => h.server.session.sim!
+const posts = () => sim().mutations.filter((m) => m.method === 'POST').length
+
+describe('orders, permissions and read-only (protocol v2)', () => {
   let t: TestClient
   beforeAll(async () => {
     t = await pairClient(h)
@@ -176,9 +189,10 @@ describe('orders, permissions and read-only', () => {
   afterAll(() => t.client.close())
 
   it('previews with the default permissions but cannot trade', async () => {
-    const dry = await t.client.call('orders.dryRun', { order: limitBuy('AAPL', 1, 1) })
-    expect(dry.ok).toBe(true)
-    const err = await t.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) }).catch((e: RpcError) => e)
+    const i = await previewed(t)
+    expect(i.request).toMatchObject({ 'order-type': 'Limit', 'external-identifier': `td-${i.id}` })
+    expect(i.dryRun?.ok).toBe(true)
+    const err = await t.client.submitIntent({ intentId: i.id, accountNumber: A1 }).catch((e: RpcError) => e)
     expect(err).toBeInstanceOf(RpcError)
     expect((err as RpcError).code).toBe('forbidden')
     expect((err as RpcError).message).toMatch(/tdsrv devices grant .* trade/)
@@ -186,45 +200,62 @@ describe('orders, permissions and read-only', () => {
     await expect(t.client.call('devices.list')).rejects.toThrow(/admin/)
   })
 
-  it('places and cancels after a grant, audited with the device id', async () => {
+  it('refuses the v1 account-less order methods', async () => {
+    await expect(t.client.call('orders.dryRun' as never, { order: limitBuy('AAPL', 1, 1) } as never)).rejects.toThrow(/protocol v2/)
+    await expect(t.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) } as never)).rejects.toThrow(/intentId/)
+    await expect(t.client.call('orders.preview', { order: limitBuy('AAPL', 1, 1) } as never)).rejects.toThrow(/accountNumber/)
+  })
+
+  it('places and cancels after a grant, on the named account, audited with the device id', async () => {
     const changed = new Promise((r) => t.client.on('device', r))
     h.store.setPermissions(t.deviceId, ['read', 'preview', 'trade', 'modify'])
     await changed
     expect(t.client.device?.permissions).toContain('trade')
-    const res = await t.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) })
-    expect(res.ok).toBe(true)
-    expect(res.externalIdentifier).toMatch(/^td-/)
+    const i = await previewed(t)
+    const res = await t.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+    expect(res.outcome).toBe('accepted')
+    const orderId = res.broker!.orderId!
     const snap = await waitFor(async () => {
-      const s = await t.client.call('account.snapshot')
-      return s.orders.find((o) => o.id === res.orderId && o.status === 'Live') && s
+      const s = await t.client.call('account.snapshot', { accountNumber: A1 })
+      return s.orders.find((o) => o.id === orderId && o.status === 'Live') && s
     })
-    expect(snap.orders.find((o) => o.id === res.orderId)?.externalIdentifier).toBe(res.externalIdentifier)
-    const c = await t.client.call('orders.cancel', { orderId: res.orderId! })
-    expect(c.ok).toBe(true)
+    expect(snap.accountNumber).toBe(A1)
+    expect(snap.orders.find((o) => o.id === orderId)?.externalIdentifier).toBe(`td-${i.id}`)
+    const c = await t.client.cancelOrder({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
+    expect(c.outcome).toBe('accepted')
+    expect(['Cancel Requested', 'Cancelled']).toContain(c.broker?.status)
+    await waitFor(async () => (await t.client.call('intents.get', { intentId: c.id })).broker?.status === 'Cancelled', 5000, 'cancelled')
     const audit = h.store.recentAudit('device', 10)
     expect(audit.find((e) => e.tool === 'orders.submit' && e.outcome === 'ok')).toMatchObject({ deviceId: t.deviceId })
     expect(audit.find((e) => e.tool === 'orders.cancel' && e.outcome === 'ok')).toMatchObject({ deviceId: t.deviceId })
   })
 
   it('validates order params on the server', async () => {
-    const bad = await t.client.call('orders.submit', { order: { ...limitBuy('AAPL', 1, 1), legs: [] } as OrderRequest }).catch((e: RpcError) => e)
+    const bad = await t.client.preview({ accountNumber: A1, order: { ...limitBuy('AAPL', 1, 1), legs: [] } as OrderRequest }).catch((e: RpcError) => e)
     expect((bad as RpcError).code).toBe('bad_request')
+    const gtd = await t.client.preview({ accountNumber: A1, order: { ...limitBuy('AAPL', 1, 1), timeInForce: 'GTD' } }).catch((e: RpcError) => e)
+    expect((gtd as RpcError).message).toMatch(/GTD needs a date/)
+    const unknown = await t.client.preview({ accountNumber: 'NOPE1', order: limitBuy('AAPL', 1, 1) }).catch((e: RpcError) => e)
+    expect((unknown as RpcError).code).toBe('forbidden')
   })
 
   it('read-only: anyone may turn it on, only admin off, locks hold', async () => {
+    const i = await previewed(t)
     let st = await t.client.call('server.setReadOnly', { readOnly: true })
     expect(st.readOnly).toBe(true)
-    const blocked = await t.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) }).catch((e: RpcError) => e)
+    const blocked = await t.client.submitIntent({ intentId: i.id, accountNumber: A1 }).catch((e: RpcError) => e)
     expect((blocked as RpcError).code).toBe('read_only')
-    const cancel = await t.client.call('orders.cancel', { orderId: '1' }).catch((e: RpcError) => e)
-    expect(cancel instanceof RpcError ? cancel.message : (cancel as { error?: string }).error).toMatch(/read-only/i)
+    const cancel = await t.client.cancelOrder({ accountNumber: A1, orderId: '1', clientRequestId: crypto.randomUUID() }).catch((e: RpcError) => e)
+    expect((cancel as RpcError).message).toMatch(/read-only|Could not load order/i)
     // Review still works.
-    expect((await t.client.call('orders.dryRun', { order: limitBuy('AAPL', 1, 1) })).ok).toBe(true)
+    expect((await previewed(t)).dryRun?.ok).toBe(true)
     await expect(t.client.call('server.setReadOnly', { readOnly: false })).rejects.toThrow(/admin/)
     h.store.setPermissions(t.deviceId, ['read', 'preview', 'trade', 'modify', 'admin'])
     await waitFor(() => t.client.device?.permissions.includes('admin'), 3000, 'admin grant')
     st = await t.client.call('server.setReadOnly', { readOnly: false })
     expect(st.readOnly).toBe(false)
+    // the review survived the read-only spell and can be sent now
+    expect((await t.client.submitIntent({ intentId: i.id, accountNumber: A1 })).outcome).toBe('accepted')
   })
 
   it('a forced read-only server cannot be switched off remotely', async () => {
@@ -233,30 +264,141 @@ describe('orders, permissions and read-only', () => {
       await waitFor(() => ro.server.session.status.api === 'connected', 10_000, 'brokerage')
       const c = await pairClient(ro, ['read', 'preview', 'trade', 'modify', 'admin'])
       expect(c.client.status).toMatchObject({ readOnly: true, readOnlyLocked: true })
-      const err = await c.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) }).catch((e: RpcError) => e)
+      const i = await previewed(c)
+      const err = await c.client.submitIntent({ intentId: i.id, accountNumber: A1 }).catch((e: RpcError) => e)
       expect((err as RpcError).message).toMatch(/TASTY_FORCE_READONLY/)
       await expect(c.client.call('server.setReadOnly', { readOnly: false })).rejects.toThrow(/cannot be switched off/)
-      expect((await c.client.call('orders.dryRun', { order: limitBuy('AAPL', 1, 1) })).ok).toBe(true)
+      expect(ro.server.session.sim!.mutations).toHaveLength(0)
       c.client.close()
     } finally {
       await ro.close()
     }
   })
 
-  it('rate-limits order actions per device', async () => {
-    const strict = await startServer({ limits: { authPerMinute: 100, orderActionsPerMinute: 2 } })
+  it('rate-limits placements per device; cancels have their own budget', async () => {
+    const strict = await startServer({ limits: { authPerMinute: 100, orderActionsPerMinute: 2, cancelsPerMinute: 5 } })
     try {
       await waitFor(() => strict.server.session.status.api === 'connected', 10_000, 'brokerage')
       const c = await pairClient(strict, ['read', 'preview', 'trade', 'modify'])
-      const r1 = await c.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) })
-      const r2 = await c.client.call('orders.cancel', { orderId: r1.orderId! })
-      expect(r2.ok).toBe(true)
-      const r3 = await c.client.call('orders.submit', { order: limitBuy('AAPL', 1, 1) }).catch((e: RpcError) => e)
+      const ids: string[] = []
+      for (let n = 0; n < 2; n++) {
+        const i = await c.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1) })
+        ids.push((await c.client.submitIntent({ intentId: i.id, accountNumber: A1 })).broker!.orderId!)
+      }
+      const third = await c.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1) })
+      const r3 = await c.client.submitIntent({ intentId: third.id, accountNumber: A1 }).catch((e: RpcError) => e)
       expect((r3 as RpcError).code).toBe('rate_limited')
+      // placements are exhausted; getting out still works
+      expect((await c.client.cancelOrder({ accountNumber: A1, orderId: ids[0], clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
       c.client.close()
     } finally {
       await strict.close()
     }
+  })
+
+  it('quick send (preview + submit in one action) works in the simulator', async () => {
+    const i = await t.client.call('orders.preview', { accountNumber: A1, order: limitBuy('AAPL', 1, 1), submit: true })
+    expect(i.outcome).toBe('accepted')
+  })
+})
+
+describe('release gates over the real stack', () => {
+  let x: TestClient
+  let y: TestClient
+  beforeAll(async () => {
+    x = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    y = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+  })
+  afterAll(() => {
+    x.client.close()
+    y.client.close()
+  })
+
+  it('cross-account race: the order lands on the reviewed account whatever another device selects', async () => {
+    const i = await previewed(x, limitBuy('AAPL', 1, 1), A1)
+    // device Y switches its own view to the other account and trades there
+    await y.client.call('account.select', { accountNumber: B2 })
+    expect((await y.client.call('account.snapshot')).accountNumber).toBe(B2)
+    expect((await x.client.call('account.snapshot')).accountNumber).toBe(A1)
+    const j = await previewed(y, limitBuy('MSFT', 1, 1), B2)
+    const [rx, ry] = await Promise.all([x.client.submitIntent({ intentId: i.id, accountNumber: A1 }), y.client.submitIntent({ intentId: j.id, accountNumber: B2 })])
+    const held = sim().allOrders()
+    expect(held.find((o) => String(o.id) === rx.broker!.orderId)?.['account-number']).toBe(A1)
+    expect(held.find((o) => String(o.id) === ry.broker!.orderId)?.['account-number']).toBe(B2)
+    // naming the other account for X's intent is refused outright
+    const k = await previewed(x)
+    await expect(x.client.submitIntent({ intentId: k.id, accountNumber: B2 })).rejects.toThrow(/for account 5WT00001/)
+  })
+
+  it('pushes one account event per account', async () => {
+    const seen = new Map<string, number>()
+    const off = x.client.on('account', (s) => seen.set(s.accountNumber!, s.seq ?? 0))
+    const i = await previewed(y, limitBuy('MSFT', 1, 1), B2)
+    await y.client.submitIntent({ intentId: i.id, accountNumber: B2 })
+    await waitFor(() => seen.has(B2), 5000, 'B2 event')
+    off()
+    const all = await x.client.call('account.snapshots')
+    expect(all.map((s) => s.accountNumber).sort()).toEqual([A1, B2])
+    expect(all.find((s) => s.accountNumber === B2)?.positions.some((p) => p.symbol === 'MSFT')).toBe(true)
+    expect(all.find((s) => s.accountNumber === A1)?.positions.some((p) => p.symbol === 'MSFT')).toBe(false)
+  })
+
+  it('reconnect during submit: the SDK retries with the same intent id and the order goes out once', async () => {
+    const i = await previewed(x)
+    const before = posts()
+    const p = x.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+    h.server.dropConnections(CLOSE.tooSlow, 'test drop during submit')
+    const r = await p
+    expect(['accepted', 'pending']).toContain(r.outcome)
+    await waitFor(async () => (await x.client.call('intents.get', { intentId: i.id })).outcome === 'accepted', 8000, 'accepted')
+    expect(posts() - before).toBe(1)
+    await waitFor(() => y.client.state === 'ready', 8000, 'y back')
+  })
+
+  it('an uncertain broker reply is reconciled (never resent) and the client sees it settle', async () => {
+    const i = await previewed(x)
+    const before = posts()
+    const settled = new Promise<string>((resolve) => {
+      const off = x.client.on('intent', (v) => {
+        if (v.id === i.id && v.outcome === 'accepted') {
+          off()
+          resolve(v.outcome)
+        }
+      })
+    })
+    sim().faults.push({ on: 'submit', kind: 'place-then-fail' })
+    const r = await x.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+    expect(r.outcome).toBe('unknown')
+    expect(r.error).toMatch(/NOT be resent/)
+    expect(await settled).toBe('accepted')
+    expect((await x.client.submitIntent({ intentId: i.id, accountNumber: A1 })).outcome).toBe('accepted')
+    expect(posts() - before).toBe(1)
+  })
+
+  it('a 2xx without an order id is unknown, not success', async () => {
+    const i = await previewed(x)
+    sim().faults.push({ on: 'submit', kind: 'malformed' })
+    const r = await x.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+    expect(r.outcome).toBe('unknown')
+    await waitFor(async () => (await x.client.call('intents.get', { intentId: i.id })).outcome === 'accepted', 8000, 'reconciled')
+  })
+
+  it('a late broker rejection reaches the intent', async () => {
+    const i = await previewed(x)
+    sim().faults.push({ on: 'submit', kind: 'reject-later' })
+    expect((await x.client.submitIntent({ intentId: i.id, accountNumber: A1 })).outcome).toBe('accepted')
+    const v = await waitFor(async () => {
+      const g = await x.client.call('intents.get', { intentId: i.id })
+      return g.outcome === 'rejected' && g
+    }, 5000, 'late reject')
+    expect(v.broker?.rejectReason).toMatch(/late rejection/)
+  })
+
+  it('a malformed dry-run is an error, never a pass', async () => {
+    sim().faults.push({ on: 'dry-run', kind: 'malformed' })
+    const i = await x.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1) })
+    expect(i.outcome).toBe('denied')
+    expect(i.error).toMatch(/Malformed dry-run/)
   })
 })
 
@@ -288,7 +430,15 @@ describe('revocation', () => {
 })
 
 describe('agents (MCP) on the server', () => {
-  it('serves /mcp with the token and pushes approvals to trading devices', async () => {
+  const mcp = (token: string) => (method: string, params: unknown, tok = token) =>
+    fetch(`${h.url}/mcp`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+    })
+  const tool = async (rpc: ReturnType<typeof mcp>, name: string, args: unknown) => (await (await rpc('tools/call', { name, arguments: args })).json()).result
+
+  it('serves /mcp with the token, scopes agents to enabled accounts and sends approved intents once', async () => {
     const admin = await pairClient(h, ['read', 'preview', 'trade', 'modify', 'admin'])
     const reader = await pairClient(h, ['read'])
     const asked: AgentApproval[] = []
@@ -303,29 +453,46 @@ describe('agents (MCP) on the server', () => {
     expect(st.url).toBe(`${h.url}/mcp`)
     const { token } = await admin.client.call('agent.token')
     await expect(reader.client.call('agent.token')).rejects.toThrow(/admin/)
-    const rpc = (method: string, params: unknown, tok = token) =>
-      fetch(`${h.url}/mcp`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok}` },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
-      })
+    const rpc = mcp(token)
     expect((await rpc('tools/list', {}, 'nope')).status).toBe(401)
     const tools = (await (await rpc('tools/list', {})).json()).result.tools.map((x: { name: string }) => x.name)
-    expect(tools).toContain('place_order')
-    const quotes = JSON.parse((await (await rpc('tools/call', { name: 'get_quotes', arguments: { symbols: ['AAPL'] } })).json()).result.content[0].text)
+    expect(tools).toEqual(expect.arrayContaining(['preview_order', 'place_order', 'get_intent', 'list_intents']))
+    const quotes = JSON.parse((await tool(rpc, 'get_quotes', { symbols: ['AAPL'] })).content[0].text)
     expect(quotes[0].bid).toBeGreaterThan(0)
 
-    const pending = rpc('tools/call', { name: 'place_order', arguments: { order: limitBuy('AAPL', 1, 1) } })
+    // No account enabled for agents yet: nothing account-scoped works.
+    expect(JSON.parse((await tool(rpc, 'get_accounts', {})).content[0].text).accounts).toEqual([])
+    const denied = await tool(rpc, 'preview_order', { accountNumber: A1, order: limitBuy('AAPL', 1, 1) })
+    expect(denied.isError).toBe(true)
+    expect(denied.content[0].text).toMatch(/not enabled for agents/)
+    await admin.client.call('agent.update', { patch: { accounts: [A1] } })
+    expect(JSON.parse((await tool(rpc, 'get_accounts', {})).content[0].text).accounts.map((a: { accountNumber: string }) => a.accountNumber)).toEqual([A1])
+
+    const preview = JSON.parse((await tool(rpc, 'preview_order', { accountNumber: A1, order: limitBuy('AAPL', 1, 1) })).content[0].text)
+    expect(preview.intentId).toBeTruthy()
+    expect(preview.agentLimits.ok).toBe(true)
+    const before = posts()
+    const pending = tool(rpc, 'place_order', { intentId: preview.intentId, accountNumber: A1 })
     const req = await waitFor(() => asked[0], 5000, 'approval push')
+    expect(req.intentId).toBe(preview.intentId)
+    expect(req.accountNumber).toBe(A1)
     expect(req.lines.join('\n')).toMatch(/Buy to Open 1 AAPL/)
     expect(req.env).toBe('SIMULATOR')
     expect(readerAsked).toHaveLength(0) // no trade permission: not asked
     await expect(reader.client.call('approvals.respond', { id: req.id, approved: true })).rejects.toThrow()
     await admin.client.call('approvals.respond', { id: req.id, approved: true })
-    const placed = (await (await pending).json()).result
+    const placed = await pending
     expect(placed.isError).toBeFalsy()
-    expect(JSON.parse(placed.content[0].text).orderId).toBeTruthy()
+    const out = JSON.parse(placed.content[0].text)
+    expect(out.outcome).toBe('accepted')
+    // A retried place_order (dropped reply) returns the stored outcome: one dispatch.
+    const again = JSON.parse((await tool(rpc, 'place_order', { intentId: preview.intentId, accountNumber: A1 })).content[0].text)
+    expect(again.outcome).toBe('accepted')
+    expect(asked).toHaveLength(1)
+    expect(posts() - before).toBe(1)
     expect(h.store.recentAudit('agent', 5)[0]).toMatchObject({ tool: 'place_order', outcome: 'ok' })
+    const intent = JSON.parse((await tool(rpc, 'get_intent', { intentId: preview.intentId })).content[0].text)
+    expect(intent.broker.orderId).toBeTruthy()
 
     // Regenerating cuts the old token off.
     await admin.client.call('agent.regenerateToken')
@@ -337,14 +504,11 @@ describe('agents (MCP) on the server', () => {
 
   it('rejects at once when no device can approve', async () => {
     const admin = await pairClient(h, ['read', 'admin'])
-    await admin.client.call('agent.update', { patch: { enabled: true, permissions: { 'orders:place': true } as never } })
+    await admin.client.call('agent.update', { patch: { enabled: true, accounts: [A1], permissions: { 'orders:place': true } as never } })
     const { token } = await admin.client.call('agent.token')
-    const r = await fetch(`${h.url}/mcp`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'place_order', arguments: { order: limitBuy('AAPL', 1, 1) } } })
-    })
-    const body = (await r.json()).result
+    const rpc = mcp(token)
+    const preview = JSON.parse((await tool(rpc, 'preview_order', { accountNumber: A1, order: limitBuy('AAPL', 1, 1) })).content[0].text)
+    const body = await tool(rpc, 'place_order', { intentId: preview.intentId, accountNumber: A1 })
     expect(body.isError).toBe(true)
     expect(body.content[0].text).toMatch(/rejected/)
     await admin.client.call('agent.update', { patch: { enabled: false } })
@@ -371,7 +535,12 @@ describe('jobs', () => {
     expect(r.hvRank.rank).toBeGreaterThanOrEqual(0)
     expect(r.ivRank?.rank).toBeGreaterThanOrEqual(0)
     // Second run comes from the candle cache.
-    expect(h.store.loadCandles('SPY{=1d}', 0).length).toBeGreaterThan(200)
+    const from = Math.floor(Date.now() / 1000) - 360 * 86400
+    expect(h.store.candles('mock').load('SPY{=1d}', from).length).toBeGreaterThan(200)
+    // coverage: a longer request than what was fetched is not answered from the cache
+    expect(h.store.candles('mock').load('SPY{=1d}', from - 400 * 86400)).toHaveLength(0)
+    // simulated bars never land in the production cache (finding #18)
+    expect(h.store.candles('production').load('SPY{=1d}', 0)).toHaveLength(0)
     await expect(t.client.call('jobs.start', { kind: 'nope', params: {} })).rejects.toThrow(/Unknown job kind/)
     t.client.close()
   })

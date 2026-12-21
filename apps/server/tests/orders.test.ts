@@ -105,23 +105,24 @@ describe('account binding (finding #1)', () => {
     await expect(f.engine.preview(me, place('Z9'))).rejects.toMatchObject({ code: 'forbidden' })
     const i = await f.engine.preview(me, place('R3'))
     expect(i.warnings.map((w) => w.code)).toContain('authority')
-    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'R3' })
-    expect(r.outcome).toBe('refused')
-    expect(r.error).toMatch(/cannot trade account R3/)
+    await expect(f.engine.submit(me, { intentId: i.id, accountNumber: 'R3' })).rejects.toThrow(/cannot trade account R3/)
     expect(f.broker.transmits).toHaveLength(0)
   })
 })
 
 describe('reauthorization right before dispatch (I)', () => {
-  it('a permission revoked between review and submit refuses the send', async () => {
+  it('a permission revoked between review and submit refuses the send (the review stays)', async () => {
     f = fixture()
     let allowed = true
     const me = device('dev_a', { can: () => allowed })
     const i = await f.engine.preview(me, place())
     allowed = false
-    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
-    expect(r.outcome).toBe('refused')
+    await expect(f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).rejects.toMatchObject({ code: 'forbidden' })
     expect(f.broker.transmits).toHaveLength(0)
+    expect(f.audits.at(-1)).toMatchObject({ outcome: 'denied', deviceId: 'dev_a' })
+    expect(f.engine.view(i.id)?.outcome).toBe('reviewed')
+    allowed = true
+    expect((await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('accepted')
   })
 
   it('read-only turned on after review blocks the send', async () => {

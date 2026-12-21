@@ -572,10 +572,11 @@ export class OrderEngine {
     try {
       port = this.reauthorize(p, fresh)
     } catch (e) {
-      if (e instanceof OrderError && e.code === 'read_only') {
-        this.intents.refuse(fresh.id, e.message)
+      // Who may send (permissions, read-only, connection, account authority):
+      // refuse this call but keep the review, so it can be sent once that is
+      // fixed (until it expires). Facts about the order itself refuse it for good.
+      if (e instanceof OrderError && (e.code === 'read_only' || e.code === 'forbidden' || e.code === 'not_connected')) {
         this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
-        this.publishById(fresh.id)
         throw e
       }
       return this.refuseRow(fresh, p, (e as Error).message)
@@ -641,7 +642,11 @@ export class OrderEngine {
 
   /** Everything that must still hold, checked synchronously right before the claim. */
   private reauthorize(p: EnginePrincipal, r: IntentRow): BrokerPort {
-    p.authorize(r)
+    try {
+      p.authorize(r)
+    } catch (e) {
+      throw e instanceof OrderError ? e : new OrderError('forbidden', (e as Error).message)
+    }
     try {
       this.opts.guardTrading()
     } catch (e) {
@@ -816,6 +821,16 @@ export class OrderEngine {
     }
     if (price === undefined || !Number.isFinite(price)) return { error: 'Cannot determine a price for this order, so its value cannot be checked' }
     return { premium: premiumDollars(price, u.units, m.multiplier), price, units: u.units, multiplier: m.multiplier }
+  }
+
+  /** Why trading is blocked right now (read-only), for an early answer; dispatch re-checks anyway. */
+  tradingBlocked(): string | undefined {
+    try {
+      this.opts.guardTrading()
+      return undefined
+    } catch (e) {
+      return (e as Error).message
+    }
   }
 
   /** For tools: the server-side row (agents never see context). */

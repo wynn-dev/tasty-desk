@@ -83,6 +83,9 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
               autoCorrect="off"
               value={link}
               onChange={(e) => setLink((e.target as HTMLInputElement).value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && link.trim()) void go()
+              }}
             />
           </div>
         ) : (

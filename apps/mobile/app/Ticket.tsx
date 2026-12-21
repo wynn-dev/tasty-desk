@@ -2,7 +2,7 @@
 // stop, stop-limit; DAY / GTC / EXT / GTC EXT / GTD; OTOCO brackets.
 // Always reviewed (dry run) first; the send button spells out the frozen,
 // reviewed order and is confirmed with Face ID / Touch ID.
-import { isOption } from '@tasty-desk/core/symbols'
+import { isOption, optionLabel } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
 import { conn } from '../lib/conn'
@@ -164,6 +164,20 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
 
       <div className="col" style={{ padding: 10, gap: 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}>
         {gate.reason && phase.kind !== 'result' ? <Why text={gate.reason} /> : null}
+        {phase.kind === 'reviewed' && phase.review.ok ? (
+          <span className="row" style={{ gap: 14, fontSize: 12 }} data-testid="review-line">
+            <span className="up lbl">Reviewed</span>
+            <span>
+              <span className="lbl">BP </span>
+              {money(phase.review.buyingPowerChange)}
+            </span>
+            <span>
+              <span className="lbl">Fees </span>
+              {money(phase.review.fees)}
+            </span>
+            {phase.review.warnings.length ? <span className="accent">{phase.review.warnings.length} warning(s)</span> : null}
+          </span>
+        ) : null}
         {phase.kind === 'result' ? (
           <button type="button" className="btn" data-testid="ticket-new" onClick={() => newTicket(emptyDraft())}>
             New order
@@ -263,7 +277,7 @@ function LegRow({
         />
         <span className="sym grow" style={{ fontSize: 13 }}>
           {l.ratio > 1 ? `${l.ratio}× ` : ''}
-          {l.instrument.symbol}
+          {isOption(l.instrument.instrumentType) ? optionLabel(l.instrument.symbol) : l.instrument.symbol}
         </span>
         {!single ? (
           <button type="button" className="iconBtn" aria-label="Remove leg" disabled={disabled} onClick={onRemove}>

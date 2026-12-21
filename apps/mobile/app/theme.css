@@ -485,6 +485,7 @@
 }
 .stat {
   width: 25%;
+  box-sizing: border-box;
   padding: 5px 10px;
   display: flex;
   flex-direction: column;

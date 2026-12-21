@@ -38,8 +38,8 @@ export const DARK: GridPalette = {
   accentDim: 'rgba(224,163,54,0.14)',
   up: '#26b67c',
   down: '#f0444f',
-  upFlash: 'rgba(38,182,124,0.22)',
-  downFlash: 'rgba(240,68,79,0.22)',
+  upFlash: 'rgba(38,182,124,0.15)',
+  downFlash: 'rgba(240,68,79,0.15)',
   itm: 'rgba(255,255,255,0.035)',
   stale: '#6f6f6f'
 }

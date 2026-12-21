@@ -96,8 +96,9 @@ export function CanvasGrid(p: CanvasGridProps) {
 
   const widths = useMemo(() => {
     const fixed = p.columns.reduce((n, c) => n + (c.flex ? 0 : c.width), 0)
-    const rest = Math.max(0, size.w - fixed)
-    return p.columns.map((c) => (c.flex ? Math.max(c.width, rest) : c.width))
+    const flexCount = p.columns.filter((c) => c.flex).length || 1
+    const share = Math.max(0, size.w - fixed) / flexCount
+    return p.columns.map((c) => (c.flex ? Math.max(c.width, share) : c.width))
   }, [p.columns, size.w])
 
   const signals = useMemo(() => [...p.signals, scrollY, flashClock, redraw], [p.signals, scrollY, flashClock, redraw])

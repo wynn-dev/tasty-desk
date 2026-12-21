@@ -1,0 +1,325 @@
+// The adaptive shell. One component tree for every pose, so unfolding the Duo
+// keeps the symbol, the staged order and every store; only the arrangement
+// changes:
+//   compact (outer screen, normal iPhone)  tab bar: Watch · Chart · Chain · Trade · Account
+//   desk (inner screen flat, iPad)         watchlist | chart | ticket/chain/positions/orders, draggable splits
+//   split (half open)                      chart on one side of the fold, trading on the other
+import { useHinge, useReservedRegions, useSizeClass, useWindowSegments, useWindowSize } from 'one'
+import { Gestures, useGesture } from 'one/gestures'
+import * as UI from 'one/ui'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { conn } from '../lib/conn'
+import { haptic } from '../lib/haptics'
+import { chooseLayout, clampSplit, type Layout, type LayoutInput, type Rect } from '../lib/layout'
+import { ui, type CompactTab, type SideTab } from '../lib/state'
+import { useStore } from '../lib/store'
+import { AccountLine, AccountScreen, Orders, Positions } from './Account'
+import { EnvTag } from './bits'
+import { Chain } from './Chain'
+import { ChartPanel } from './ChartPanel'
+import { SettingsSheet } from './Settings'
+import { Ticket } from './Ticket'
+import { Watchlist } from './Watchlist'
+
+export function Shell({ force }: { force?: LayoutInput }) {
+  return (
+    <UI.ReservedRegions.Provider style={{ flex: 1 }}>
+      <ShellInner force={force} />
+    </UI.ReservedRegions.Provider>
+  )
+}
+
+function ShellInner({ force }: { force?: LayoutInput }) {
+  const win = useWindowSize()
+  const sc = useSizeClass()
+  const hinge = useHinge()
+  const segments = useWindowSegments()
+  const occlusions = useReservedRegions({ kind: 'occlusion' })
+  const fullscreen = useStore(ui, (s) => s.chartFullscreen)
+  const [settingsOpen, setSettings] = useState(false)
+  const layout: Layout = useMemo(
+    () =>
+      chooseLayout(
+        force ?? {
+          width: win.width,
+          height: win.height,
+          horizontal: sc.horizontal,
+          hinge: hinge ? { status: hinge.status } : null,
+          segments,
+          occlusions: occlusions.filter((o) => o.isActive).map((o) => o.frame)
+        }
+      ),
+    [force, win.width, win.height, sc.horizontal, hinge?.status, segments, occlusions]
+  )
+  const openSettings = () => setSettings(true)
+
+  let body: ReactNode
+  if (fullscreen)
+    body = (
+      <div className="col grow" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
+        <ChartPanel testID="chart-full" />
+      </div>
+    )
+  else if (layout.mode === 'compact') body = <Compact onSettings={openSettings} />
+  else if (layout.mode === 'desk') body = <Desk columns={layout.columns} occlusion={layout.occlusion} width={force?.width ?? win.width} onSettings={openSettings} />
+  else body = <Split first={layout.first} second={layout.second} axis={layout.axis} occlusion={layout.occlusion} onSettings={openSettings} />
+
+  return (
+    <div className="col grow" data-testid={`layout-${fullscreen ? 'fullscreen' : layout.mode}`}>
+      {body}
+      <SettingsSheet open={settingsOpen} onClose={() => setSettings(false)} />
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ status
+
+export function ConnBadge() {
+  const c = useStore(conn)
+  const label =
+    c.state === 'ready' ? (c.status?.marketData === 'connected' ? 'LIVE' : 'NO QUOTES') : c.state === 'failed' ? 'REFUSED' : c.state === 'connecting' || c.state === 'authenticating' ? 'CONNECTING' : 'OFFLINE · CACHED'
+  const dot = c.state === 'ready' ? (c.status?.marketData === 'connected' ? 'dot dotUp' : 'dot dotWarn') : c.state === 'failed' ? 'dot dotDown' : 'dot dotWarn'
+  return (
+    <span className="row" style={{ gap: 6 }} data-testid="conn-badge">
+      <span className={dot} />
+      <EnvTag env={c.status?.env} />
+      <span className="lbl" data-testid="conn-label">
+        {label}
+      </span>
+      {c.status?.readOnly ? <span className="lbl accent">READ-ONLY</span> : null}
+    </span>
+  )
+}
+
+function FailedBanner() {
+  const c = useStore(conn)
+  if (c.state !== 'failed') return null
+  return (
+    <div className="banner bannerErr" data-testid="refused-banner">
+      {c.closeCode === 4403 ? 'This iPhone was revoked on the server. Unpair in Settings and pair again.' : c.error ?? 'The server refused this iPhone.'}
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ compact
+
+const TABS: { id: CompactTab; label: string }[] = [
+  { id: 'watch', label: 'Watch' },
+  { id: 'chart', label: 'Chart' },
+  { id: 'chain', label: 'Chain' },
+  { id: 'trade', label: 'Trade' },
+  { id: 'account', label: 'Account' }
+]
+
+function Compact({ onSettings }: { onSettings: () => void }) {
+  const tab = useStore(ui, (s) => s.tab)
+  return (
+    <div className="col grow">
+      <div className="topbar" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', height: 'calc(env(safe-area-inset-top, 0px) + 44px)' }}>
+        <ConnBadge />
+        <span className="grow" />
+        <button type="button" className="iconBtn" onClick={onSettings} aria-label="Settings" data-testid="open-settings">
+          ⚙
+        </button>
+      </div>
+      <FailedBanner />
+      {tab !== 'account' ? (
+        <div className="section" style={{ paddingTop: 8, paddingBottom: 8 }}>
+          <AccountLine compactLine />
+        </div>
+      ) : null}
+      <div className="col grow">
+        {tab === 'watch' ? <Watchlist openTab="chart" /> : null}
+        {tab === 'chart' ? <ChartPanel compact /> : null}
+        {tab === 'chain' ? <Chain /> : null}
+        {tab === 'trade' ? <Ticket /> : null}
+        {tab === 'account' ? <AccountScreen /> : null}
+      </div>
+      <nav className="tabbar" data-testid="tabbar">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={t.id === tab ? 'tab tabOn' : 'tab'}
+            data-testid={`tab-${t.id}`}
+            onClick={() => {
+              if (t.id !== tab) haptic.select()
+              ui.set((s) => ({ ...s, tab: t.id }))
+            }}
+          >
+            <span className={t.id === tab ? 'tabMark tabMarkOn' : 'tabMark'} />
+            {t.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ side panel (desk and split)
+
+function SidePanel({ withWatch, reserveRight = 0, onSettings }: { withWatch?: boolean; reserveRight?: number; onSettings?: () => void }) {
+  const side = useStore(ui, (s) => s.side)
+  const tabs: { id: SideTab | 'watch'; label: string }[] = [
+    ...(withWatch ? [{ id: 'watch' as const, label: 'WATCH' }] : []),
+    { id: 'ticket', label: 'TICKET' },
+    { id: 'chain', label: 'CHAIN' },
+    { id: 'positions', label: 'POS' },
+    { id: 'orders', label: 'ORDERS' }
+  ]
+  const [watch, setWatch] = useState(false)
+  const current = watch && withWatch ? 'watch' : side
+  return (
+    <div className="panel grow" data-testid="side-panel">
+      <div className="paneHead" style={{ paddingRight: 10 + reserveRight, gap: 4 }}>
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            className={t.id === current ? 'chip chipOn' : 'chip'}
+            data-testid={`side-${t.id}`}
+            onClick={() => {
+              haptic.select()
+              if (t.id === 'watch') setWatch(true)
+              else {
+                setWatch(false)
+                ui.set((s) => ({ ...s, side: t.id as SideTab }))
+              }
+            }}
+          >
+            {t.label}
+          </button>
+        ))}
+        <span className="grow" />
+        {onSettings ? (
+          <button type="button" className="iconBtn" onClick={onSettings} aria-label="Settings" data-testid="open-settings">
+            ⚙
+          </button>
+        ) : null}
+      </div>
+      <div className="col grow">
+        {current === 'watch' ? <Watchlist dense /> : null}
+        {current === 'ticket' ? <Ticket /> : null}
+        {current === 'chain' ? <Chain wide onTrade={() => ui.set((s) => ({ ...s, side: 'ticket' }))} /> : null}
+        {current === 'positions' ? <Positions /> : null}
+        {current === 'orders' ? <Orders /> : null}
+      </div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ desk
+
+function Sash({ onDrag, testID }: { onDrag: (dx: number, phase: 'start' | 'move' | 'end') => void; testID: string }) {
+  const [active, setActive] = useState(false)
+  const ref = useGesture(
+    useMemo(
+      () =>
+        Gestures.pan({
+          onStart: () => {
+            setActive(true)
+            haptic.tap('soft')
+            onDrag(0, 'start')
+          },
+          onChange: (e) => onDrag(e.translation.x, 'move'),
+          onEnd: (e) => {
+            setActive(false)
+            onDrag(e.translation.x, 'end')
+          }
+        }),
+      [onDrag]
+    )
+  )
+  return (
+    <div ref={ref} className="sash" data-testid={testID} role="separator" aria-label="Resize panes">
+      <span className={active ? 'sashGrip sashActive' : 'sashGrip'} />
+    </div>
+  )
+}
+
+function Desk({ columns, occlusion, width, onSettings }: { columns: 2 | 3; occlusion: Rect | null; width: number; onSettings: () => void }) {
+  const split = useStore(ui, (s) => s.deskSplit)
+  const start = useRef(split)
+  const W = Math.max(1, width)
+  const MIN = 220
+  // [watchlist end, chart end] as fractions of the width
+  const [a, b] = columns === 3 ? split : [0, split[1]]
+  const setSplit = (next: [number, number]) => ui.set((s) => ({ ...s, deskSplit: next }))
+  const dragA = useMemo(
+    () => (dx: number, phase: 'start' | 'move' | 'end') => {
+      if (phase === 'start') start.current = ui.get().deskSplit
+      const s0 = start.current
+      const na = clampSplit(s0[0] + dx / W, s0[1] * W, MIN)
+      setSplit([Math.min(na, s0[1] - MIN / W), s0[1]])
+    },
+    [W]
+  )
+  const dragB = useMemo(
+    () => (dx: number, phase: 'start' | 'move' | 'end') => {
+      if (phase === 'start') start.current = ui.get().deskSplit
+      const s0 = start.current
+      const lo = (columns === 3 ? s0[0] : 0) + MIN / W
+      setSplit([s0[0], Math.min(1 - 260 / W, Math.max(lo + 0.1, s0[1] + dx / W))])
+    },
+    [W, columns]
+  )
+  const topbarH = 42
+  // the camera housing: keep the top bar's right end and the side panel's head clear of it
+  const reserveTop = occlusion ? occlusion.width + 8 : 0
+  const reserveSide = occlusion && occlusion.y + occlusion.height > topbarH ? occlusion.width : 0
+  return (
+    <div className="col grow">
+      <div className="topbar" style={{ paddingRight: 12 + reserveTop }}>
+        <span className="brandMark" style={{ fontSize: 10 }}>
+          Tasty Desk
+        </span>
+        <ConnBadge />
+        <span style={{ width: 1, height: 22, backgroundColor: 'var(--line)' }} />
+        <AccountLine />
+        <span className="grow" />
+      </div>
+      <FailedBanner />
+      <div className="row grow" style={{ alignItems: 'stretch' }}>
+        {columns === 3 ? (
+          <>
+            <div className="col" style={{ width: a * W - 5 }}>
+              <Watchlist dense />
+            </div>
+            <Sash onDrag={dragA} testID="sash-watch" />
+          </>
+        ) : null}
+        <div className="col" style={{ width: (b - a) * W - 11 }}>
+          <ChartPanel testID="chart" />
+        </div>
+        <Sash onDrag={dragB} testID="sash-side" />
+        <div className="col grow">
+          <SidePanel withWatch={columns === 2} reserveRight={reserveSide} onSettings={onSettings} />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ------------------------------------------------------------------ split across the fold
+
+function Split({ first, second, axis, occlusion, onSettings }: { first: Rect; second: Rect; axis: 'row' | 'column'; occlusion: Rect | null; onSettings: () => void }) {
+  const place = (r: Rect) => ({ position: 'absolute' as const, left: r.x, top: r.y, width: r.width, height: r.height, display: 'flex', flexDirection: 'column' as const })
+  const inSecond = occlusion && occlusion.x >= second.x && occlusion.y < second.y + 60 ? occlusion.width : 0
+  return (
+    <div className="grow" style={{ position: 'relative' }} data-testid={`split-${axis}`}>
+      <div style={place(first)} data-testid="segment-first">
+        <div className="topbar">
+          <ConnBadge />
+          <span className="grow" />
+        </div>
+        <div className="section" style={{ paddingTop: 6, paddingBottom: 6 }}>
+          <AccountLine compactLine />
+        </div>
+        <ChartPanel compact={axis === 'column'} />
+      </div>
+      <div style={place(second)} data-testid="segment-second">
+        <SidePanel withWatch reserveRight={inSecond} onSettings={onSettings} />
+      </div>
+    </div>
+  )
+}

@@ -46,7 +46,7 @@ export const ui = createStore<UiState>({
   symbol: SPY,
   tab: 'watch',
   side: 'ticket',
-  deskSplit: [0.26, 0.47],
+  deskSplit: [0.25, 0.64],
   watchlist: 'Main',
   ...readJson<Partial<UiState>>('td.ui'),
   // never restore into a full-screen chart

@@ -271,6 +271,11 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     const flashExp = new Float64Array(n * 4)
     const seededC = new Uint8Array(n)
     const seededP = new Uint8Array(n)
+    // Per-cell drawn cache (11 slots/row) for cell-only incremental redraws
+    const COL_SLOTS = 11
+    const drawnText = new Array<string>(n * COL_SLOTS)
+    const drawnFlash = new Int8Array(n * COL_SLOTS)
+    const drawnBg = new Int16Array(n).fill(-1)
     const dirtyRows = new Set<number>()
 
     let w = 0
@@ -387,7 +392,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       ctx.stroke()
     }
 
-    const drawRow = (r: number, y: number) => {
+    const drawRow = (r: number, y: number, forceFull: boolean) => {
       const s = strikes[r]
       const c = getQuote(s.callStreamer)
       const p = getQuote(s.putStreamer)
@@ -395,27 +400,31 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       const itmCall = st.bucket !== undefined && (st.firstGeStrike === undefined || s.strike < st.firstGeStrike)
       const isAtm = s.strike === st.atmStrike
       const isHover = hoverRow === r
+      const hoverCode = isHover ? (hoverCol === 'cBid' ? 1 : hoverCol === 'cAsk' ? 2 : hoverCol === 'pBid' ? 3 : hoverCol === 'pAsk' ? 4 : 5) : 0
+      const bgSig = (itmCall ? 1 : 0) | (isAtm ? 2 : 0) | (hoverCode << 2)
+      const full = forceFull || drawnBg[r] !== bgSig
+      drawnBg[r] = bgSig
       const { cols, strikeX, strikeW } = layout
 
-      // Row base background
-      ctx.fillStyle = theme.panel
-      ctx.fillRect(0, y, w, ROW_H)
+      if (full) {
+        ctx.fillStyle = theme.panel
+        ctx.fillRect(0, y, w, ROW_H)
 
-      // ITM shading
-      ctx.fillStyle = theme.itm
-      if (itmCall) ctx.fillRect(0, y, strikeX, ROW_H - 1)
-      else ctx.fillRect(strikeX + strikeW, y, w - strikeX - strikeW, ROW_H - 1)
+        ctx.fillStyle = theme.itm
+        if (itmCall) ctx.fillRect(0, y, strikeX, ROW_H - 1)
+        else ctx.fillRect(strikeX + strikeW, y, w - strikeX - strikeW, ROW_H - 1)
 
-      // Strike column background
-      ctx.fillStyle = theme.panel2
-      ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
+        ctx.fillStyle = theme.panel2
+        ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
 
-      if (isHover) {
-        ctx.fillStyle = theme.hover
-        ctx.fillRect(0, y, w, ROW_H - 1)
+        if (isHover) {
+          ctx.fillStyle = theme.hover
+          ctx.fillRect(0, y, w, ROW_H - 1)
+        }
       }
 
       const base = r * 4
+      const cellBase = r * COL_SLOTS
       const midY = y + ROW_H / 2
       ctx.textBaseline = 'middle'
       let curFont = ''
@@ -423,72 +432,99 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
 
       for (let i = 0; i < cols.length; i++) {
         const col = cols[i]
-        // Flash fill
         let fDir = 0
-        if (col.id === 'cBid') fDir = flashDir[base]
-        else if (col.id === 'cAsk') fDir = flashDir[base + 1]
-        else if (col.id === 'pBid') fDir = flashDir[base + 2]
-        else if (col.id === 'pAsk') fDir = flashDir[base + 3]
+        let txt = '—'
+        let color = theme.text
+        let bold = false
+        let slot = 0
+        switch (col.id) {
+          case 'cOi':
+            slot = 0
+            txt = fmtInt(c?.openInterest)
+            color = theme.muted
+            break
+          case 'cDlt':
+            slot = 1
+            txt = dlt(c?.delta)
+            break
+          case 'cIv':
+            slot = 2
+            txt = pct(c?.iv)
+            color = theme.muted
+            break
+          case 'cBid':
+            slot = 3
+            txt = fmtPrice(c?.bid)
+            color = theme.textStrong
+            fDir = flashDir[base]
+            break
+          case 'cAsk':
+            slot = 4
+            txt = fmtPrice(c?.ask)
+            color = theme.textStrong
+            fDir = flashDir[base + 1]
+            break
+          case 'strike':
+            slot = 5
+            txt = fmtPrice(s.strike, s.strike % 1 ? 2 : 0)
+            color = theme.textStrong
+            bold = true
+            break
+          case 'pBid':
+            slot = 6
+            txt = fmtPrice(p?.bid)
+            color = theme.textStrong
+            fDir = flashDir[base + 2]
+            break
+          case 'pAsk':
+            slot = 7
+            txt = fmtPrice(p?.ask)
+            color = theme.textStrong
+            fDir = flashDir[base + 3]
+            break
+          case 'pIv':
+            slot = 8
+            txt = pct(p?.iv)
+            color = theme.muted
+            break
+          case 'pDlt':
+            slot = 9
+            txt = dlt(p?.delta)
+            break
+          case 'pOi':
+            slot = 10
+            txt = fmtInt(p?.openInterest)
+            color = theme.muted
+            break
+        }
+
+        const ci = cellBase + slot
+        if (!full && drawnText[ci] === txt && drawnFlash[ci] === fDir) continue
+        drawnText[ci] = txt
+        drawnFlash[ci] = fDir
+
+        if (!full) {
+          ctx.fillStyle = col.side === 'strike' ? theme.panel2 : theme.panel
+          ctx.fillRect(col.x, y, col.w, ROW_H - 1)
+          if ((col.side === 'call' && itmCall) || (col.side === 'put' && !itmCall)) {
+            ctx.fillStyle = theme.itm
+            ctx.fillRect(col.x, y, col.w, ROW_H - 1)
+          }
+          if (isHover) {
+            ctx.fillStyle = theme.hover
+            ctx.fillRect(col.x, y, col.w, ROW_H - 1)
+          }
+        }
         if (fDir !== 0) {
           ctx.fillStyle = fDir > 0 ? theme.upFlash : theme.downFlash
           ctx.fillRect(col.x, y, col.w, ROW_H - 1)
         }
-
-        // Hover outline on clickable bid/ask
         if (isHover && col.clickable && col.clickable === hoverCol) {
           ctx.strokeStyle = col.clickable === 'cBid' || col.clickable === 'pBid' ? theme.down : theme.up
           ctx.lineWidth = 1
           ctx.strokeRect(col.x + 0.5, y + 0.5, col.w - 1, ROW_H - 2)
         }
 
-        let txt = '—'
-        let color = theme.text
-        let bold = false
-        switch (col.id) {
-          case 'cOi':
-            txt = fmtInt(c?.openInterest)
-            color = theme.muted
-            break
-          case 'cDlt':
-            txt = dlt(c?.delta)
-            break
-          case 'cIv':
-            txt = pct(c?.iv)
-            color = theme.muted
-            break
-          case 'cBid':
-            txt = fmtPrice(c?.bid)
-            color = theme.textStrong
-            break
-          case 'cAsk':
-            txt = fmtPrice(c?.ask)
-            color = theme.textStrong
-            break
-          case 'strike':
-            txt = fmtPrice(s.strike, s.strike % 1 ? 2 : 0)
-            color = theme.textStrong
-            bold = true
-            break
-          case 'pBid':
-            txt = fmtPrice(p?.bid)
-            color = theme.textStrong
-            break
-          case 'pAsk':
-            txt = fmtPrice(p?.ask)
-            color = theme.textStrong
-            break
-          case 'pIv':
-            txt = pct(p?.iv)
-            color = theme.muted
-            break
-          case 'pDlt':
-            txt = dlt(p?.delta)
-            break
-          case 'pOi':
-            txt = fmtInt(p?.openInterest)
-            color = theme.muted
-            break
-        }
         const f = bold ? theme.fontBold : theme.font
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
@@ -497,8 +533,10 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
         ctx.fillText(txt, tx, midY)
       }
 
-      ctx.fillStyle = isAtm ? theme.accent : theme.rowBorder
-      ctx.fillRect(0, y + ROW_H - 1, w, 1)
+      if (full) {
+        ctx.fillStyle = isAtm ? theme.accent : theme.rowBorder
+        ctx.fillRect(0, y + ROW_H - 1, w, 1)
+      }
     }
 
     const paint = () => {
@@ -512,6 +550,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       if (fullDirty) {
         fullDirty = false
         dirtyRows.clear()
+        drawnBg.fill(-1)
         ctx.fillStyle = theme.panel
         ctx.fillRect(0, HEADER_H, w, bodyH)
         ctx.save()
@@ -519,7 +558,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
         ctx.rect(0, HEADER_H, w, bodyH)
         ctx.clip()
         for (let r = firstRow; r <= lastRow; r++) {
-          drawRow(r, HEADER_H + r * ROW_H - scrollTop)
+          drawRow(r, HEADER_H + r * ROW_H - scrollTop, true)
         }
         ctx.restore()
         drawHeader()
@@ -533,7 +572,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       ctx.clip()
       for (const r of dirtyRows) {
         if (r < firstRow || r > lastRow) continue
-        drawRow(r, HEADER_H + r * ROW_H - scrollTop)
+        drawRow(r, HEADER_H + r * ROW_H - scrollTop, false)
       }
       ctx.restore()
       dirtyRows.clear()

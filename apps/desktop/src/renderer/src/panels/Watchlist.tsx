@@ -143,6 +143,12 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     const flashDir = new Int8Array(n * 3)
     const flashExp = new Float64Array(n * 3)
     const seeded = new Uint8Array(n)
+    // Per-cell drawn cache for incremental cell-only redraws (9 data slots/row)
+    const COL_SLOTS = 9
+    const drawnText = new Array<string>(n * COL_SLOTS)
+    const drawnColor = new Array<string>(n * COL_SLOTS)
+    const drawnFlash = new Int8Array(n * COL_SLOTS)
+    const drawnBg = new Int8Array(n).fill(-1) // -1 = not drawn yet, 0 = normal, 1 = hover, 2 = selected
     const dirtyRows = new Set<number>()
 
     let width = 0
@@ -240,22 +246,26 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       ctx.stroke()
     }
 
-    const drawRow = (r: number, y: number) => {
+    const drawRow = (r: number, y: number, forceFull: boolean) => {
       const item = items[r]
       const q = getQuote(item.streamerSymbol)
       const isSelected = selectedSymRef.current === item.symbol
       const isHover = hoverRow === r
+      const bgMode = isSelected ? 2 : isHover ? (hoverRemove ? 3 : 1) : 0
+      const full = forceFull || drawnBg[r] !== bgMode
+      drawnBg[r] = bgMode
 
-      // Background
-      ctx.fillStyle = isSelected ? theme.selected : theme.panel
-      ctx.fillRect(0, y, width, ROW_H)
-      if (isHover && !isSelected) {
-        ctx.fillStyle = theme.hover
+      if (full) {
+        ctx.fillStyle = isSelected ? theme.selected : theme.panel
         ctx.fillRect(0, y, width, ROW_H)
-      }
-      if (isSelected) {
-        ctx.fillStyle = theme.accent
-        ctx.fillRect(0, y, 2, ROW_H)
+        if (isHover && !isSelected) {
+          ctx.fillStyle = theme.hover
+          ctx.fillRect(0, y, width, ROW_H)
+        }
+        if (isSelected) {
+          ctx.fillStyle = theme.accent
+          ctx.fillRect(0, y, 2, ROW_H)
+        }
       }
 
       const ref = q?.prevClose
@@ -264,6 +274,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const pct = chg !== undefined && ref ? chg / ref : undefined
       const dirColor = chg === undefined || !Number.isFinite(chg) || chg === 0 ? theme.text : chg > 0 ? theme.up : theme.down
       const base = r * 3
+      const cellBase = r * COL_SLOTS
       const midY = y + ROW_H / 2
       ctx.textBaseline = 'middle'
       let curFont = ''
@@ -271,19 +282,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i]
-        if (c.id === 'last' && flashDir[base] !== 0) {
-          ctx.fillStyle = flashDir[base] > 0 ? theme.upFlash : theme.downFlash
-          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
-        } else if (c.id === 'bid' && flashDir[base + 1] !== 0) {
-          ctx.fillStyle = flashDir[base + 1] > 0 ? theme.upFlash : theme.downFlash
-          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
-        } else if (c.id === 'ask' && flashDir[base + 2] !== 0) {
-          ctx.fillStyle = flashDir[base + 2] > 0 ? theme.upFlash : theme.downFlash
-          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
-        }
-
         if (c.id === 'act') {
-          if (isHover) {
+          if (full && isHover) {
             const cx = c.x + c.w - 11
             const cy = midY
             ctx.strokeStyle = hoverRemove ? theme.text : theme.muted
@@ -301,42 +301,76 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         let txt = '—'
         let color = theme.text
         let bold = false
+        let fDir = 0
+        let slot = 0
         switch (c.id) {
           case 'sym':
+            slot = 0
             txt = item.symbol
             bold = true
             break
           case 'last':
+            slot = 1
             txt = fmtPrice(last)
             color = dirColor
+            fDir = flashDir[base]
             break
           case 'chg':
+            slot = 2
             txt = fmtSigned(chg)
             color = dirColor
             break
           case 'pct':
+            slot = 3
             txt = fmtPct(pct)
             color = dirColor
             break
           case 'bid':
+            slot = 4
             txt = fmtPrice(q?.bid)
+            fDir = flashDir[base + 1]
             break
           case 'ask':
+            slot = 5
             txt = fmtPrice(q?.ask)
+            fDir = flashDir[base + 2]
             break
           case 'vol':
+            slot = 6
             txt = fmtInt(q?.volume)
             color = theme.muted
             break
           case 'high':
+            slot = 7
             txt = q?.high !== undefined ? q.high.toFixed(2) : '—'
             color = theme.muted
             break
           case 'low':
+            slot = 8
             txt = q?.low !== undefined ? q.low.toFixed(2) : '—'
             color = theme.muted
             break
         }
+
+        const ci = cellBase + slot
+        if (!full && drawnText[ci] === txt && drawnColor[ci] === color && drawnFlash[ci] === fDir) continue
+        drawnText[ci] = txt
+        drawnColor[ci] = color
+        drawnFlash[ci] = fDir
+
+        if (!full) {
+          ctx.fillStyle = isSelected ? theme.selected : theme.panel
+          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
+          if (isHover && !isSelected) {
+            ctx.fillStyle = theme.hover
+            ctx.fillRect(c.x, y, c.w, ROW_H - 1)
+          }
+        }
+        if (fDir !== 0) {
+          ctx.fillStyle = fDir > 0 ? theme.upFlash : theme.downFlash
+          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
+        }
+
         const f = bold ? theme.fontBold : theme.font
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
@@ -345,9 +379,10 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         ctx.fillText(txt, tx, midY)
       }
 
-      // Row divider
-      ctx.fillStyle = theme.rowBorder
-      ctx.fillRect(0, y + ROW_H - 1, width, 1)
+      if (full) {
+        ctx.fillStyle = theme.rowBorder
+        ctx.fillRect(0, y + ROW_H - 1, width, 1)
+      }
     }
 
     const paint = () => {
@@ -361,6 +396,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       if (fullDirty) {
         fullDirty = false
         dirtyRows.clear()
+        drawnBg.fill(-1)
         ctx.fillStyle = theme.panel
         ctx.fillRect(0, HEADER_H, width, bodyH)
         ctx.save()
@@ -368,7 +404,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         ctx.rect(0, HEADER_H, width, bodyH)
         ctx.clip()
         for (let r = firstRow; r <= lastRow; r++) {
-          drawRow(r, HEADER_H + r * ROW_H - scrollTop)
+          drawRow(r, HEADER_H + r * ROW_H - scrollTop, true)
         }
         ctx.restore()
         drawHeader()
@@ -382,7 +418,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       ctx.clip()
       for (const r of dirtyRows) {
         if (r < firstRow || r > lastRow) continue
-        drawRow(r, HEADER_H + r * ROW_H - scrollTop)
+        drawRow(r, HEADER_H + r * ROW_H - scrollTop, false)
       }
       ctx.restore()
       dirtyRows.clear()

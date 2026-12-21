@@ -13,7 +13,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "bench": "node --experimental-strip-types scripts/bench.ts",
+    "bench": "node --experimental-strip-types --expose-gc scripts/bench.ts",
     "demo": "vite demo --port 5199",
     "demo:build": "vite build demo --outDir ../dist-demo --emptyOutDir",
     "screenshots": "vite build demo --outDir ../dist-demo --emptyOutDir && node scripts/screenshots.mjs"

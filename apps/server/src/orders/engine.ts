@@ -157,14 +157,19 @@ export interface EngineOptions {
 }
 
 const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+/**
+ * A price exactly as frozen in the request (at least 2 decimals, up to the
+ * 8 the request keeps): what a trader authorizes must never be rounded (H14).
+ */
+export const exactPrice = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`
 const num8 = (x: number) => Number(x.toFixed(8))
 
 export function describeOrder(o: OrderRequest): string[] {
   const lines = o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol} (${l.instrumentType})`)
   let px: string = o.orderType
-  if (o.orderType === 'Limit') px += ` ${money(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}`
-  if (o.orderType === 'Stop') px += `, trigger ${money(o.stopTrigger ?? 0)}`
-  if (o.orderType === 'Stop Limit') px += ` ${money(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}, trigger ${money(o.stopTrigger ?? 0)}`
+  if (o.orderType === 'Limit') px += ` ${exactPrice(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}`
+  if (o.orderType === 'Stop') px += `, trigger ${exactPrice(o.stopTrigger ?? 0)}`
+  if (o.orderType === 'Stop Limit') px += ` ${exactPrice(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}, trigger ${exactPrice(o.stopTrigger ?? 0)}`
   lines.push(`${px}, ${o.timeInForce}${o.gtcDate ? ` until ${o.gtcDate}` : ''}`)
   return lines
 }
@@ -427,7 +432,7 @@ export class OrderEngine {
       request = toApiBracket(b, ext)
       summary = [
         ...describeOrder(f.order),
-        `Exits (${b.exitTif}): ${[b.takeProfit !== undefined ? `take profit ${money(b.takeProfit)}` : '', b.stopLoss !== undefined ? `stop loss ${money(b.stopLoss)}` : ''].filter(Boolean).join(', ')} → ${closingAction(leg.action)} ${leg.quantity}`
+        `Exits (${b.exitTif}): ${[b.takeProfit !== undefined ? `take profit ${exactPrice(b.takeProfit)}` : '', b.stopLoss !== undefined ? `stop loss ${exactPrice(b.stopLoss)}` : ''].filter(Boolean).join(', ')} → ${closingAction(leg.action)} ${leg.quantity}`
       ]
       context = { legs: f.legs, orderType: f.order.orderType, positionAtReview: pos }
       effectivePrice = this.effectivePrice(f.order, f.legs)
@@ -931,10 +936,16 @@ export class OrderEngine {
       this.intents.finish(r.id, dispatch, broker, error)
     } catch (e) {
       alarm = `tastytrade answered ${dispatch} for intent ${r.id} (account ${r.account}${broker?.orderId ? `, order ${broker.orderId}` : ''}) but the server could not save it: ${(e as Error).message}. Retrying; reconciliation will settle it.`
-      this.opts.alarm({ level: 'critical', intentId: r.id, accountNumber: r.account, message: alarm })
+      try {
+        this.opts.alarm({ level: 'critical', intentId: r.id, accountNumber: r.account, message: alarm })
+      } catch {
+        /* the answer still goes back to the caller */
+      }
       this.retryPersist(r.id, dispatch, broker, error, alarm)
     }
     const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome: outcomeOf({ review: r.review, dispatch, broker }), dispatchedAt: Date.now(), alarm: alarm ?? r.alarm, updatedAt: Date.now() }
+    // Everything below is bookkeeping after the broker answered: none of it
+    // may turn the broker's answer into an error for the caller (M2).
     this.safeAudit({
       ...this.auditActor(who),
       action: `orders.${r.operation === 'cancel' ? 'cancel' : 'submit'}`,
@@ -943,11 +954,24 @@ export class OrderEngine {
       outcome: dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : dispatch === 'refused' ? 'denied' : 'unknown',
       detail: [broker?.orderId && `order ${broker.orderId}`, broker?.complexOrderId && `complex ${broker.complexOrderId}`, r.externalId, error].filter(Boolean).join(' ')
     })
-    const latest = this.intents.get(r.id)
-    if (latest && !alarm) {
-      if (needsWatching(latest)) this.reconciler.track(latest)
-    } else this.reconciler.track({ ...r, dispatch, broker, error })
-    this.opts.publish(view)
+    try {
+      const latest = alarm ? undefined : this.intents.get(r.id)
+      if (latest) {
+        if (needsWatching(latest)) this.reconciler.track(latest)
+      } else this.reconciler.track({ ...r, dispatch, broker, error })
+    } catch (e) {
+      this.opts.log?.(`could not schedule reconciliation of ${r.id}: ${(e as Error).message}`)
+      try {
+        this.reconciler.track({ ...r, dispatch, broker, error })
+      } catch {
+        /* the persist retry re-tracks it */
+      }
+    }
+    try {
+      this.opts.publish(view)
+    } catch (e) {
+      this.opts.log?.(`could not publish ${r.id}: ${(e as Error).message}`)
+    }
     return view
   }
 

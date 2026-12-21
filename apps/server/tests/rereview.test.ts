@@ -412,3 +412,39 @@ describe('H7: brackets and replacements re-checked at dispatch', () => {
     expect(r.error).toMatch(/changed since/)
   })
 })
+
+describe('H14: frozen summaries keep the exact price', () => {
+  it('a limit of 1.23456789 is shown as such (agent approval and Touch ID use this summary)', async () => {
+    f = fixture()
+    const i = await f.engine.preview(device(), place('A1', limitBuy('AAPL', 1, 1.23456789)))
+    expect(i.summary.join(' ')).toContain('$1.23456789')
+    expect(i.summary.join(' ')).not.toMatch(/\$1\.23 /)
+    const b = await f.engine.preview(device(), { accountNumber: 'A1', operation: 'bracket', bracket: { entry: limitBuy('MSFT', 1, 100.125), takeProfit: 110.0625, stopLoss: 95.5, exitTif: 'GTC' } })
+    expect(b.summary.join(' ')).toContain('$100.125')
+    expect(b.summary.join(' ')).toContain('take profit $110.0625')
+    expect(b.summary.join(' ')).toContain('stop loss $95.50')
+  })
+})
+
+describe('M2: bookkeeping after the broker acknowledged never turns into an error', () => {
+  it('a full database outage after the ack still returns the broker answer, with an alarm', async () => {
+    f = fixture()
+    const me = device()
+    const i = await f.engine.preview(me, place('A1'))
+    const store = f.engine.intents as any
+    const down = () => {
+      throw new Error('database is offline')
+    }
+    f.broker.script = (op, b) => {
+      // the DB dies while the order is on its way
+      for (const k of ['get', 'finish', 'setAlarm', 'updateBroker', 'markChecked', 'list', 'open', 'inFlight']) store[k] = down
+      ;(f.engine as any).opts.audit = down
+      return b.accept(op)
+    }
+    const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    expect(r.outcome).toBe('accepted')
+    expect(r.broker?.orderId).toBeTruthy()
+    expect(r.alarm).toMatch(/could not save/)
+    expect(f.alarms.some((a) => a.level === 'critical' && a.intentId === i.id)).toBe(true)
+  })
+})

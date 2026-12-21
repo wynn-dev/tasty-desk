@@ -809,6 +809,7 @@ select.series-type {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
 }
 .ind-active {
+  flex: none;
   border-bottom: 1px solid var(--line);
   max-height: 220px;
   overflow: auto;
@@ -847,6 +848,8 @@ select.series-type {
   padding: 4px 8px;
 }
 .ind-list {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding-bottom: 4px;
 }
@@ -1706,6 +1709,7 @@ td.status-contingent {
 .app.stale .titlebar .kv b,
 .app.stale .workspace .grid tbody,
 .app.stale .workspace .quote-head,
+.app.stale .workspace .quote-strip,
 .app.stale .workspace .chart-host canvas {
   opacity: 0.62;
   transition: opacity 0.2s;

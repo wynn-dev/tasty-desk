@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react'
 import { tasty } from '../api'
 import { useFreshness, useStatus } from '../store/app'
 
+const ET_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' })
+
+/** "14:32 ET", or "Dec 19 14:32 ET" when not today (same zone as the status-bar clock). */
 export const fmtAsOf = (t: number) => {
-  const d = new Date(t)
-  const today = new Date().toDateString() === d.toDateString()
-  return d.toLocaleString([], today ? { hour: '2-digit', minute: '2-digit', hour12: false } : { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+  const day = ET_DAY.format(t)
+  return `${day === ET_DAY.format(Date.now()) ? '' : `${day} `}${ET_TIME.format(t)} ET`
 }
 
 /**

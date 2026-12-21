@@ -52,7 +52,7 @@ test('locks at launch, hides the account, unlocks with Touch ID and asks again f
   await page.locator('.modal').getByRole('button', { name: 'Close' }).click()
   await page.getByRole('button', { name: 'Lock Tasty Desk' }).click()
   await expect(lock).toBeVisible()
-  await expect(lock).toContainText('Locked.')
+  await expect(lock).toContainText('stays hidden until you unlock')
   await hooks(a, (t) => (t.auth = 'allow'))
   await page.getByRole('button', { name: /^Unlock with/ }).click()
   await expect(lock).toHaveCount(0)

@@ -8,7 +8,7 @@ const REASON: Record<string, string> = {
   idle: 'Locked after a period without activity.',
   sleep: 'Locked while your Mac was asleep.',
   screen: 'Locked with your screen.',
-  manual: 'Locked.'
+  manual: 'Your account stays hidden until you unlock.'
 }
 
 /**

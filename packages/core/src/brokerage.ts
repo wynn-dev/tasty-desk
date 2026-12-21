@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto'
-import { toApiBracket, toApiOrder, validateBracket, validateOrder } from '@shared/orders'
+import { toApiBracket, toApiOrder, validateBracket, validateOrder } from './orders'
 import type {
   AccountSnapshot,
   BracketRequest,
@@ -11,19 +10,27 @@ import type {
   OrderRequest,
   SubmitResult,
   Watchlist
-} from '@shared/types'
+} from './types'
 import { AccountStore } from './account'
-import { ApiError, HOSTS, HttpTransport, type Transport } from './api/http'
+import { ApiError, type Transport } from './api/http'
 import { TastyApi } from './api/tasty'
-import { MockTransport } from './mock/transport'
-import { FORCE_READ_ONLY, store } from './settings'
 import { AccountStreamer } from './stream/accountStreamer'
-import { MarketDataHub } from './stream/marketData'
-import { SymbolResolver } from './symbols'
+import { SymbolResolver } from './symbolResolver'
 
-export interface SessionEvents {
-  status(s: ConnectionStatus): void
-  account(s: AccountSnapshot): void
+export interface BrokerageOptions {
+  env: Env
+  transport: Transport
+  /** account streamer websocket URL */
+  streamerUrl: string
+  /** previously selected account, if any */
+  preferredAccount?: string
+  /** Throws when trading is blocked (read-only). Checked before every submit, replace and cancel. */
+  guardTrading(): void
+  onStatus(p: Partial<ConnectionStatus>): void
+  onAccount(s: AccountSnapshot): void
+  onSelectAccount?(accountNumber: string): void
+  /** delay between verification lookups after an uncertain submit (tests shorten it) */
+  verifyDelayMs?: number
 }
 
 const n = (v: unknown) => {
@@ -39,103 +46,73 @@ function etDate(offsetDays = 0) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(Date.now() + offsetDays * 86400_000)
 }
 
-/** Everything bound to one environment + credential set. Recreated on switch. */
-export class Session {
-  private static seq = 0
+/**
+ * Everything bound to one tastytrade login: REST, symbol resolver, account
+ * store and account streamer, plus order placement with the safety rules:
+ * unique external identifier per submission, never auto-retry a POST, and
+ * verify uncertain outcomes by looking the order up.
+ */
+export class Brokerage {
   readonly env: Env
-  status: ConnectionStatus
-  private transport: Transport | null = null
-  api: TastyApi | null = null
-  resolver: SymbolResolver | null = null
-  account: AccountStore | null = null
-  readonly md: MarketDataHub
+  readonly api: TastyApi
+  readonly resolver: SymbolResolver
+  readonly account: AccountStore
   private acctStream: AccountStreamer | null = null
   private disposed = false
+  private ready = false
 
-  constructor(private events: SessionEvents) {
-    this.env = store.settings.env
-    const creds = store.loadCredentials(this.env)
-    this.status = {
-      sessionId: ++Session.seq,
-      env: this.env,
-      hasCredentials: this.env === 'mock' || !!creds,
-      readOnly: store.settings.readOnly,
-      api: 'disconnected',
-      marketData: 'disconnected',
-      account: 'disconnected'
-    }
-    this.md = new MarketDataHub(
-      () => {
-        if (!this.api) return Promise.reject(new Error('not connected'))
-        return this.api.quoteToken()
-      },
-      (s, info) =>
-        this.setStatus({
-          marketData: s,
-          marketDataLevel: info?.level ?? this.status.marketDataLevel,
-          marketDataError: s === 'error' ? info?.error : undefined
-        }),
-      store.settings.flushIntervalMs
-    )
-  }
-
-  private setStatus(p: Partial<ConnectionStatus>) {
-    this.status = { ...this.status, ...p }
-    if (!this.disposed) this.events.status(this.status)
-  }
-
-  async start() {
-    const env = this.env
-    let streamerUrl: string
-    if (env === 'mock') {
-      const t = new MockTransport()
-      await t.start()
-      this.transport = t
-      streamerUrl = t.streamerUrl
-    } else {
-      const creds = store.loadCredentials(env)
-      if (!creds) {
-        this.setStatus({ api: 'disconnected', apiError: 'No credentials configured' })
-        return
-      }
-      this.transport = new HttpTransport(env, creds, (e) => this.setStatus({ api: 'error', apiError: e.message }))
-      streamerUrl = HOSTS[env].streamer
-    }
-    this.api = new TastyApi(this.transport)
+  constructor(private opts: BrokerageOptions) {
+    this.env = opts.env
+    this.api = new TastyApi(opts.transport)
     this.resolver = new SymbolResolver(this.api)
-    this.account = new AccountStore(this.api, this.resolver, (s) => !this.disposed && this.events.account(s))
-    this.setStatus({ api: 'connecting' })
+    this.account = new AccountStore(this.api, this.resolver, (s) => !this.disposed && opts.onAccount(s))
+  }
+
+  get transport() {
+    return this.opts.transport
+  }
+
+  get isReady() {
+    return this.ready
+  }
+
+  /** Authenticate, load accounts, then start the account streamer. */
+  async start() {
+    this.opts.onStatus({ api: 'connecting' })
     try {
-      await this.transport.accessToken()
-      await this.account.load(store.selectedAccount(env))
+      await this.opts.transport.accessToken()
+      await this.account.load(this.opts.preferredAccount)
       if (this.disposed) return
-      this.setStatus({ api: 'connected', apiError: undefined })
+      this.ready = true
+      this.opts.onStatus({ api: 'connected', apiError: undefined })
     } catch (e) {
-      this.setStatus({ api: 'error', apiError: (e as Error).message })
-      return
+      this.opts.onStatus({ api: 'error', apiError: (e as Error).message })
+      throw e
     }
-    this.md.start()
-    const t = this.transport
+    const t = this.opts.transport
     this.acctStream = new AccountStreamer(
-      streamerUrl,
+      this.opts.streamerUrl,
       () => t.accessToken(),
-      (m) => this.account?.apply(m),
-      (s, err) => this.setStatus({ account: s, accountError: err }),
-      () => void this.account?.resync().catch(() => {})
+      (m) => this.account.apply(m),
+      (s, err) => !this.disposed && this.opts.onStatus({ account: s, accountError: err }),
+      () => void this.account.resync().catch(() => {})
     )
     this.acctStream.start(this.account.accounts.map((a) => a.accountNumber))
   }
 
   stop() {
     this.disposed = true
-    this.md.stop()
     this.acctStream?.stop()
-    this.account?.dispose()
-    this.transport?.close()
+    this.account.dispose()
+    this.opts.transport.close()
   }
 
-  private need<T>(v: T | null): T {
-    if (!v) throw new Error(this.status.hasCredentials ? 'Not connected yet' : 'Add your tastytrade credentials first')
+  quoteToken() {
+    return this.api.quoteToken()
+  }
+
+  private need<T>(v: T): T {
+    if (!this.ready) throw new Error('Not connected to tastytrade yet')
     return v
   }
 
@@ -183,7 +160,7 @@ export class Session {
 
   async selectAccount(acct: string) {
     await this.need(this.account).select(acct)
-    store.setSelectedAccount(this.env, acct)
+    this.opts.onSelectAccount?.(acct)
   }
 
   // ------------------------------------------------------------ orders
@@ -196,8 +173,7 @@ export class Session {
 
   /** Blocks every state-changing order call: submit, replace and cancel (also used by the MCP server). */
   guardTrading() {
-    if (FORCE_READ_ONLY) throw new Error('This session was started read-only (TASTY_FORCE_READONLY); orders cannot be sent, changed or cancelled.')
-    if (store.settings.readOnly) throw new Error('Read-only mode is on. Disable it in Connection settings to trade.')
+    this.opts.guardTrading()
   }
 
   private mapDryRun(raw: any): DryRunResult {
@@ -255,7 +231,7 @@ export class Session {
     try {
       const res = await send()
       const out = extract(res?.data ?? {})
-      for (const o of out.raw ?? []) this.account?.upsertOrder(o)
+      for (const o of out.raw ?? []) this.account.upsertOrder(o)
       return { ok: true, externalIdentifier, orderId: out.orderId, complexOrderId: out.complexOrderId }
     } catch (e) {
       if (e instanceof ApiError && e.uncertain) {
@@ -276,8 +252,8 @@ export class Session {
     const api = this.need(this.api)
     const acct = this.acct()
     for (let i = 0; i < 3; i++) {
-      await new Promise((r) => setTimeout(r, 1000 * (i + 1)))
-      const local = this.account?.findOrderByExternalId(ext)
+      await new Promise((r) => setTimeout(r, (this.opts.verifyDelayMs ?? 1000) * (i + 1)))
+      const local = this.account.findOrderByExternalId(ext)
       if (local) return local.id
       try {
         const [live, recent] = await Promise.all([api.liveOrders(acct), api.ordersSince(acct, etDate(-1))])
@@ -293,7 +269,7 @@ export class Session {
   async submit(o: OrderRequest): Promise<SubmitResult> {
     this.guardTrading()
     const errs = validateOrder(o)
-    const ext = `td-${randomUUID()}`
+    const ext = `td-${crypto.randomUUID()}`
     if (errs.length) return { ok: false, externalIdentifier: ext, error: errs.join('; ') }
     const api = this.need(this.api)
     const acct = this.acct()
@@ -303,7 +279,7 @@ export class Session {
   async submitBracket(b: BracketRequest): Promise<SubmitResult> {
     this.guardTrading()
     const errs = validateBracket(b)
-    const ext = `td-${randomUUID()}`
+    const ext = `td-${crypto.randomUUID()}`
     if (errs.length) return { ok: false, externalIdentifier: ext, error: errs.join('; ') }
     const api = this.need(this.api)
     const acct = this.acct()
@@ -319,7 +295,7 @@ export class Session {
 
   async replace(orderId: string, o: OrderRequest): Promise<SubmitResult> {
     this.guardTrading()
-    const ext = `td-${randomUUID()}`
+    const ext = `td-${crypto.randomUUID()}`
     const api = this.need(this.api)
     const acct = this.acct()
     const body = toApiOrder(o, ext)
@@ -331,7 +307,7 @@ export class Session {
     try {
       this.guardTrading()
       const res = await this.need(this.api).cancel(this.acct(), orderId)
-      if (res?.data) this.account?.upsertOrder(res.data)
+      if (res?.data) this.account.upsertOrder(res.data)
       return { ok: true }
     } catch (e) {
       return { ok: false, error: (e as Error).message }

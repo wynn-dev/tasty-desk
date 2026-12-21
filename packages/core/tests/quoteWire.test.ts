@@ -10,8 +10,8 @@ import {
   encodeQuote,
   quoteFieldMask,
   skipQuoteMask
-} from '../src/shared/ipc'
-import type { Quote } from '../src/shared/types'
+} from '../src/quoteCodec'
+import type { Quote } from '../src/types'
 
 describe('packed quote wire codec', () => {
   it('round-trips a full 22-field Quote snapshot', () => {

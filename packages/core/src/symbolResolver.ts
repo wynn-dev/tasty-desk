@@ -1,7 +1,7 @@
-import { classifyInput, occToStreamer, parseOcc } from '@shared/symbols'
-import type { Instrument, InstrumentType } from '@shared/types'
-import { parseTickSizes } from '@shared/orders'
-import type { TickSize } from '@shared/types'
+import { classifyInput, occToStreamer, parseOcc } from './symbols'
+import type { Instrument, InstrumentType } from './types'
+import { parseTickSizes } from './orders'
+import type { TickSize } from './types'
 import { futureOptionMultiplier, type TastyApi } from './api/tasty'
 
 const n = (v: unknown) => {

@@ -8,8 +8,8 @@ import type {
   OrderLeg,
   Position,
   Watchlist
-} from '@shared/types'
-import { parseTickSizes } from '@shared/orders'
+} from '../types'
+import { parseTickSizes } from '../orders'
 import type { Transport } from './http'
 
 const n = (v: unknown): number => {

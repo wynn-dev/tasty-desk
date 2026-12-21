@@ -1,7 +1,7 @@
-import type { Account, AccountSnapshot, Balances, Order, Position } from '@shared/types'
+import type { Account, AccountSnapshot, Balances, Order, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
 import type { AccountMessage } from './stream/accountStreamer'
-import type { SymbolResolver } from './symbols'
+import type { SymbolResolver } from './symbolResolver'
 
 const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 const KEEP_TERMINAL_MS = 24 * 3600_000
@@ -13,7 +13,7 @@ export class AccountStore {
   balances?: Balances
   private positions = new Map<string, Position>()
   private orders = new Map<string, Order>()
-  private emitTimer: NodeJS.Timeout | null = null
+  private emitTimer: ReturnType<typeof setTimeout> | null = null
   private resyncing: Promise<void> | null = null
 
   constructor(

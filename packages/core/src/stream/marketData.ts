@@ -1,6 +1,4 @@
-import type { WebContents } from 'electron'
 import {
-  EVT,
   QF_ASK,
   QF_ASK_SIZE,
   QF_BID,
@@ -14,7 +12,6 @@ import {
   QF_LAST,
   QF_LAST_SIZE,
   QF_LOW,
-  QF_MAX_FLOATS_PER_QUOTE,
   QF_OPEN,
   QF_OPEN_INTEREST,
   QF_PREV_CLOSE,
@@ -24,28 +21,40 @@ import {
   QF_TS,
   QF_VEGA,
   QF_VOLUME,
-  candleKey,
-  encodeQuote,
-  quoteFieldMask
-} from '@shared/ipc'
-import type { Candle, ConnState, Quote, QuoteBatch, TimeSale } from '@shared/types'
+  candleKey
+} from '../quoteCodec'
+import type { Candle, CandleUpdate, ConnState, Quote, QuoteBatch, TimeSale, TimeSaleUpdate } from '../types'
 import { num } from './compact'
 import { DxLinkClient, type DxSub, type QuoteTokenInfo } from './dxlink'
+import { QuoteFanout } from './fanout'
+import type { Timer } from './socket'
 
 const FLAG_REMOVE = 0x02
 const FLAG_SNAPSHOT_END = 0x08
 const FLAG_SNAPSHOT_SNIP = 0x10
 const CANDLE_LIMIT = 100
+const TS_KEEP = 1000
 
-interface WindowInterest {
-  wc: WebContents
-  quotes: Map<string, number>
-  symToId: Map<string, number>
-  freeIds: number[]
-  nextId: number
-  needReset: boolean
+/**
+ * A consumer of market data: one renderer window, one network connection, or
+ * an internal job. `congested()` reports socket backpressure; while it is true
+ * the hub coalesces quotes per symbol and keeps only the latest candles and a
+ * capped T&S tail for the sink, so memory stays bounded however slow it is.
+ */
+export interface MarketSink {
+  quotes(batch: QuoteBatch): void
+  candles(update: CandleUpdate): void
+  timesales(update: TimeSaleUpdate): void
+  congested?(): boolean
+}
+
+interface SinkInterest {
+  sink: MarketSink
   candles: Map<string, number>
   ts: Map<string, number>
+  /** held back while congested */
+  pendingCandles: Map<string, { snapshot: boolean; bars: Map<number, Candle> }>
+  pendingTs: Map<string, TimeSale[]>
 }
 
 interface CandleSeries {
@@ -53,27 +62,32 @@ interface CandleSeries {
   snapshotSent: boolean
   dirty: Map<number, Candle>
   lastEventAt: number
+  /** resolvers waiting for the history snapshot (jobs) */
+  waiters: ((c: Candle[]) => void)[]
 }
 
 const isOptionStreamer = (s: string) => s.startsWith('.')
 
+export interface MarketDataHooks {
+  /** a candle series finished loading its history (used for the candle cache) */
+  onCandleSnapshot?(key: string, candles: Candle[]): void
+}
+
 /**
- * Fan-out hub between the single DXLink socket and every renderer.
+ * Fan-out hub between the single DXLink socket and every consumer.
  * Ticks are merged into per-symbol snapshots and flushed on a timer, so a
- * burst of 1,000 quote events costs each window at most one IPC message.
+ * burst of 1,000 quote events costs each sink at most one message per flush.
  */
 export class MarketDataHub {
   private dx: DxLinkClient
-  private quotes = new Map<string, Quote>()
-  private dirtyQuotes = new Map<string, number>()
-  private scratch = new Float64Array(4096)
+  readonly fan = new QuoteFanout()
   private refs = new Map<string, number>() // dx sub key -> refcount
-  private windows = new Map<number, WindowInterest>()
+  private sinks = new Map<MarketSink, SinkInterest>()
   private candles = new Map<string, CandleSeries>()
   private tsBuf = new Map<string, TimeSale[]>()
-  private flushTimer: NodeJS.Timeout | null = null
+  private flushTimer: Timer | null = null
+  private statsTimer: Timer | null = null
   private eventsSinceSample = 0
-  private patchesSinceSample = 0
   private sampleAt = Date.now()
   stats = { ticksPerSec: 0, patchesPerSec: 0, dxlinkMsgsPerSec: 0 }
   private lastMsgCount = 0
@@ -81,7 +95,8 @@ export class MarketDataHub {
   constructor(
     getToken: () => Promise<QuoteTokenInfo>,
     onState: (s: ConnState, info?: { level?: string; error?: string }) => void,
-    private flushIntervalMs = 33
+    private flushIntervalMs = 33,
+    private hooks: MarketDataHooks = {}
   ) {
     this.dx = new DxLinkClient(getToken, this.onRow, onState, (n) => (this.eventsSinceSample += n))
   }
@@ -90,22 +105,31 @@ export class MarketDataHub {
     return this.dx.subscriptionCount
   }
 
+  get connState() {
+    return this.dx.connState
+  }
+
   setFlushInterval(ms: number) {
     this.flushIntervalMs = Math.max(8, ms)
   }
 
-  private statsTimer: NodeJS.Timeout | null = null
-
   start() {
     this.dx.start()
-    this.statsTimer = setInterval(() => this.sampleStats(), 1000)
+    if (!this.statsTimer) this.statsTimer = setInterval(() => this.sampleStats(), 1000)
   }
 
   stop() {
     if (this.statsTimer) clearInterval(this.statsTimer)
+    this.statsTimer = null
     this.dx.stop()
     if (this.flushTimer) clearTimeout(this.flushTimer)
     this.flushTimer = null
+  }
+
+  /** Reconnect DXLink with a fresh quote token (e.g. after new credentials). */
+  restart() {
+    this.dx.stop()
+    this.dx.start()
   }
 
   private sampleStats() {
@@ -113,23 +137,22 @@ export class MarketDataHub {
     const dt = Math.max(1, now - this.sampleAt) / 1000
     this.stats = {
       ticksPerSec: Math.round(this.eventsSinceSample / dt),
-      patchesPerSec: Math.round(this.patchesSinceSample / dt),
+      patchesPerSec: Math.round(this.fan.patches / dt),
       dxlinkMsgsPerSec: Math.round((this.dx.msgCount - this.lastMsgCount) / dt)
     }
     this.lastMsgCount = this.dx.msgCount
-    this.eventsSinceSample = this.patchesSinceSample = 0
+    this.eventsSinceSample = this.fan.patches = 0
     this.sampleAt = now
     return this.stats
   }
 
   // ------------------------------------------------------------ interest
 
-  private interest(wc: WebContents): WindowInterest {
-    let w = this.windows.get(wc.id)
+  private interest(sink: MarketSink): SinkInterest {
+    let w = this.sinks.get(sink)
     if (!w) {
-      w = { wc, quotes: new Map(), symToId: new Map(), freeIds: [], nextId: 0, needReset: true, candles: new Map(), ts: new Map() }
-      this.windows.set(wc.id, w)
-      wc.once('destroyed', () => this.dropWindow(wc.id))
+      w = { sink, candles: new Map(), ts: new Map(), pendingCandles: new Map(), pendingTs: new Map() }
+      this.sinks.set(sink, w)
     }
     return w
   }
@@ -168,84 +191,30 @@ export class MarketDataHub {
     return subs
   }
 
-  private ensureScratch(minLen: number): Float64Array {
-    if (this.scratch.length < minLen) {
-      let cap = this.scratch.length
-      while (cap < minLen) cap *= 2
-      this.scratch = new Float64Array(cap)
-    }
-    return this.scratch
+  private quoteSink(sink: MarketSink) {
+    return { send: (b: QuoteBatch) => sink.quotes(b), congested: sink.congested ? () => sink.congested!() : undefined }
   }
 
-  private sendBatch(w: WindowInterest, buf: Float64Array, pos: number, defs: [number, string][] | undefined, ts: number) {
-    const batch: QuoteBatch = { ts, data: buf.slice(0, pos) }
-    if (w.needReset) {
-      batch.reset = true
-      w.needReset = false
-    }
-    if (defs) batch.defs = defs
-    w.wc.send(EVT.quotes, batch)
+  subscribeQuotes(sink: MarketSink, symbols: string[]) {
+    this.interest(sink)
+    const { added } = this.fan.subscribe(sink, this.quoteSink(sink), symbols)
+    if (added.length) this.retain(added.flatMap((s) => this.quoteSubs(s)))
   }
 
-  subscribeQuotes(wc: WebContents, symbols: string[]) {
-    const w = this.interest(wc)
-    const fresh: DxSub[] = []
-    let snapSyms: string[] | undefined
-    for (const sym of symbols) {
-      if (!sym) continue
-      const c = w.quotes.get(sym) ?? 0
-      w.quotes.set(sym, c + 1)
-      if (c > 0) continue
-      fresh.push(...this.quoteSubs(sym))
-      if (this.quotes.has(sym)) (snapSyms ??= []).push(sym)
-    }
-    if (fresh.length) this.retain(fresh)
-    if (snapSyms && !wc.isDestroyed()) {
-      const buf = this.ensureScratch(snapSyms.length * QF_MAX_FLOATS_PER_QUOTE)
-      let pos = 0
-      let defs: [number, string][] | undefined
-      for (const sym of snapSyms) {
-        const q = this.quotes.get(sym)
-        if (!q) continue
-        const mask = quoteFieldMask(q)
-        if (!mask) continue
-        let id = w.symToId.get(sym)
-        if (id === undefined) {
-          id = w.freeIds.length ? w.freeIds.pop()! : w.nextId++
-          w.symToId.set(sym, id)
-          ;(defs ??= []).push([id, sym])
-        }
-        pos = encodeQuote(buf, pos, id, mask, q)
-      }
-      if (pos) this.sendBatch(w, buf, pos, defs, Date.now())
-    }
-  }
-
-  unsubscribeQuotes(wc: WebContents, symbols: string[]) {
-    const w = this.windows.get(wc.id)
-    if (!w) return
-    const gone: DxSub[] = []
-    for (const sym of symbols) {
-      const c = w.quotes.get(sym) ?? 0
-      if (c <= 1) {
-        if (c === 1) {
-          w.quotes.delete(sym)
-          const id = w.symToId.get(sym)
-          if (id !== undefined) {
-            w.symToId.delete(sym)
-            w.freeIds.push(id)
-          }
-          gone.push(...this.quoteSubs(sym))
-        }
-      } else w.quotes.set(sym, c - 1)
-    }
-    if (gone.length) this.release(gone)
+  unsubscribeQuotes(sink: MarketSink, symbols: string[]) {
+    const { removed } = this.fan.unsubscribe(sink, symbols)
+    if (removed.length) this.release(removed.flatMap((s) => this.quoteSubs(s)))
     this.gcQuotes()
   }
 
-  subscribeCandles(wc: WebContents, symbol: string, period: string, fromTime: number, rth: boolean) {
+  /** A sink's ids were lost (its transport reconnected); the next batch resets them. */
+  resetSink(sink: MarketSink) {
+    this.fan.resetSink(sink)
+  }
+
+  subscribeCandles(sink: MarketSink, symbol: string, period: string, fromTime: number, rth: boolean) {
     const key = candleKey(symbol, period, rth)
-    const w = this.interest(wc)
+    const w = this.interest(sink)
     const c = w.candles.get(key) ?? 0
     w.candles.set(key, c + 1)
     if (c > 0) return
@@ -255,67 +224,69 @@ export class MarketDataHub {
         console.warn(`[md] candle subscription limit (${CANDLE_LIMIT}) reached; ignoring ${key}`)
         return
       }
-      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now() }
+      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
       this.candles.set(key, series)
-    } else if (series.snapshotSent && !wc.isDestroyed()) {
-      wc.send(EVT.candles, { key, snapshot: true, candles: sortedBars(series.bars) })
+    } else if (series.snapshotSent) {
+      this.sendCandles(w, { key, snapshot: true, candles: sortedBars(series.bars) })
     }
     this.retain([{ type: 'Candle', symbol: key, fromTime }])
     this.scheduleFlush()
   }
 
-  unsubscribeCandles(wc: WebContents, symbol: string, period: string, rth: boolean) {
+  unsubscribeCandles(sink: MarketSink, symbol: string, period: string, rth: boolean) {
     const key = candleKey(symbol, period, rth)
-    const w = this.windows.get(wc.id)
+    const w = this.sinks.get(sink)
     if (!w) return
     const c = w.candles.get(key) ?? 0
     if (c > 1) return void w.candles.set(key, c - 1)
     if (c === 0) return
     w.candles.delete(key)
+    w.pendingCandles.delete(key)
     this.release([{ type: 'Candle', symbol: key }])
     if (!this.refs.has(`Candle\u0001${key}`)) this.candles.delete(key)
   }
 
-  subscribeTimeSales(wc: WebContents, symbol: string) {
-    const w = this.interest(wc)
+  subscribeTimeSales(sink: MarketSink, symbol: string) {
+    const w = this.interest(sink)
     const c = w.ts.get(symbol) ?? 0
     w.ts.set(symbol, c + 1)
     if (c === 0) this.retain([{ type: 'TimeAndSale', symbol }])
   }
 
-  unsubscribeTimeSales(wc: WebContents, symbol: string) {
-    const w = this.windows.get(wc.id)
+  unsubscribeTimeSales(sink: MarketSink, symbol: string) {
+    const w = this.sinks.get(sink)
     if (!w) return
     const c = w.ts.get(symbol) ?? 0
     if (c > 1) return void w.ts.set(symbol, c - 1)
     if (c === 0) return
     w.ts.delete(symbol)
+    w.pendingTs.delete(symbol)
     this.release([{ type: 'TimeAndSale', symbol }])
   }
 
-  private dropWindow(id: number) {
-    const w = this.windows.get(id)
-    if (!w) return
-    this.windows.delete(id)
-    const subs: DxSub[] = []
-    for (const sym of w.quotes.keys()) subs.push(...this.quoteSubs(sym))
-    for (const key of w.candles.keys()) subs.push({ type: 'Candle', symbol: key })
-    for (const sym of w.ts.keys()) subs.push({ type: 'TimeAndSale', symbol: sym })
+  /** Forget everything a sink subscribed to (window closed, client disconnected). */
+  dropSink(sink: MarketSink) {
+    const w = this.sinks.get(sink)
+    const { removed } = this.fan.drop(sink)
+    const subs: DxSub[] = removed.flatMap((s) => this.quoteSubs(s))
+    if (w) {
+      this.sinks.delete(sink)
+      for (const key of w.candles.keys()) subs.push({ type: 'Candle', symbol: key })
+      for (const sym of w.ts.keys()) subs.push({ type: 'TimeAndSale', symbol: sym })
+    }
     this.release(subs)
-    for (const key of w.candles.keys()) if (!this.refs.has(`Candle\u0001${key}`)) this.candles.delete(key)
+    if (w) for (const key of w.candles.keys()) if (!this.refs.has(`Candle\u0001${key}`)) this.candles.delete(key)
     this.gcQuotes()
   }
 
-  /** Drop cached snapshots nobody watches so memory stays bounded. */
   private gcQuotes() {
-    if (this.quotes.size < 5000) return
-    for (const sym of this.quotes.keys()) if (!this.refs.has(`Quote\u0001${sym}`)) this.quotes.delete(sym)
+    this.fan.gc((sym) => this.refs.has(`Quote\u0001${sym}`))
   }
 
   // ------------------------------------------------------------ events
 
   private markDirty(sym: string, mask: number) {
-    this.dirtyQuotes.set(sym, (this.dirtyQuotes.get(sym) ?? 0) | mask)
+    this.fan.touch(sym, mask)
     if (this.waiters.size) this.waiters.get(sym)?.forEach((cb) => cb(sym))
     this.scheduleFlush()
   }
@@ -325,7 +296,7 @@ export class MarketDataHub {
   private waiters = new Map<string, Set<(sym: string) => void>>()
 
   /**
-   * One-shot quote snapshot for callers without a window (the MCP server).
+   * One-shot quote snapshot for callers without a stream (MCP tools, jobs).
    * Subscribes internally, waits until every symbol has fresh data (options
    * also greeks) or `timeoutMs` passes, then releases the subscription.
    */
@@ -333,13 +304,14 @@ export class MarketDataHub {
     const syms = [...new Set(symbols.filter(Boolean))]
     const out = new Map<string, Quote>()
     if (!syms.length) return out
-    // Symbols a window already streams have a live snapshot.
-    const fresh = new Set(syms.filter((s) => this.refs.has(`Quote\u0001${s}`) && this.quotes.has(s)))
+    const quotes = this.fan.quotes
+    // Symbols someone already streams have a live snapshot.
+    const fresh = new Set(syms.filter((s) => this.refs.has(`Quote\u0001${s}`) && quotes.has(s)))
     const subs = syms.flatMap((s) => this.quoteSubs(s))
     this.retain(subs)
     const ready = (s: string) => {
       if (!fresh.has(s)) return false
-      const q = this.quotes.get(s)
+      const q = quotes.get(s)
       if (!q || (q.bid === undefined && q.ask === undefined && q.last === undefined)) return false
       return !isOptionStreamer(s) || q.delta !== undefined
     }
@@ -372,17 +344,46 @@ export class MarketDataHub {
       this.release(subs)
     }
     for (const s of syms) {
-      const q = this.quotes.get(s)
+      const q = quotes.get(s)
       if (q && fresh.has(s)) out.set(s, { ...q })
     }
     return out
+  }
+
+  /**
+   * One-shot candle history (for jobs): subscribes, waits for the history
+   * snapshot or `timeoutMs`, releases, and returns the bars sorted by time.
+   */
+  async fetchCandles(symbol: string, period: string, fromTime: number, rth = false, timeoutMs = 10_000): Promise<Candle[]> {
+    const key = candleKey(symbol, period, rth)
+    let series = this.candles.get(key)
+    if (series?.snapshotSent) return sortedBars(series.bars)
+    if (!series) {
+      series = { bars: new Map(), snapshotSent: false, dirty: new Map(), lastEventAt: Date.now(), waiters: [] }
+      this.candles.set(key, series)
+    }
+    const s = series
+    this.retain([{ type: 'Candle', symbol: key, fromTime }])
+    try {
+      return await new Promise<Candle[]>((resolve) => {
+        const timer = setTimeout(() => resolve(sortedBars(s.bars)), timeoutMs)
+        s.waiters.push((c) => {
+          clearTimeout(timer)
+          resolve(c)
+        })
+        this.scheduleFlush()
+      })
+    } finally {
+      this.release([{ type: 'Candle', symbol: key }])
+      if (!this.refs.has(`Candle\u0001${key}`)) this.candles.delete(key)
+    }
   }
 
   private onRow = (type: string, row: unknown[], o: number, col: Record<string, number>) => {
     const sym = row[o + col.eventSymbol] as string
     switch (type) {
       case 'Quote': {
-        const q = this.snap(sym)
+        const q = this.fan.snapshot(sym)
         const m =
           setField(q, 'bid', QF_BID, row[o + col.bidPrice]) |
           setField(q, 'ask', QF_ASK, row[o + col.askPrice]) |
@@ -396,7 +397,7 @@ export class MarketDataHub {
       }
       case 'Trade':
       case 'TradeETH': {
-        const q = this.snap(sym)
+        const q = this.fan.snapshot(sym)
         const m =
           setField(q, 'last', QF_LAST, row[o + col.price]) |
           setField(q, 'change', QF_CHANGE, row[o + col.change]) |
@@ -409,7 +410,7 @@ export class MarketDataHub {
         return
       }
       case 'Summary': {
-        const q = this.snap(sym)
+        const q = this.fan.snapshot(sym)
         const m =
           setField(q, 'open', QF_OPEN, row[o + col.dayOpenPrice]) |
           setField(q, 'high', QF_HIGH, row[o + col.dayHighPrice]) |
@@ -421,7 +422,7 @@ export class MarketDataHub {
         return
       }
       case 'Greeks': {
-        const q = this.snap(sym)
+        const q = this.fan.snapshot(sym)
         const m =
           setField(q, 'iv', QF_IV, row[o + col.volatility]) |
           setField(q, 'delta', QF_DELTA, row[o + col.delta]) |
@@ -474,81 +475,67 @@ export class MarketDataHub {
           side: (row[o + col.aggressorSide] as TimeSale['side']) ?? 'UNDEFINED',
           exchange: String(row[o + col.exchangeCode] ?? '')
         })
-        if (buf.length > 1000) buf.splice(0, buf.length - 1000)
+        if (buf.length > TS_KEEP) buf.splice(0, buf.length - TS_KEEP)
         this.scheduleFlush()
         return
       }
     }
   }
 
-  private snap(sym: string): Quote {
-    let q = this.quotes.get(sym)
-    if (!q) this.quotes.set(sym, (q = {}))
-    return q
+  // ------------------------------------------------------------ delivery
+
+  private sendCandles(w: SinkInterest, u: CandleUpdate) {
+    if (!w.sink.congested?.() && !w.pendingCandles.has(u.key)) return w.sink.candles(u)
+    let p = w.pendingCandles.get(u.key)
+    if (u.snapshot || !p) {
+      // A snapshot replaces anything held; a lone update starts a held patch.
+      p = { snapshot: u.snapshot || (p?.snapshot ?? false), bars: u.snapshot ? new Map() : (p?.bars ?? new Map()) }
+      w.pendingCandles.set(u.key, p)
+    }
+    for (const c of u.candles) p.bars.set(c.time, c)
+  }
+
+  private sendTimeSales(w: SinkInterest, u: TimeSaleUpdate) {
+    if (!w.sink.congested?.() && !w.pendingTs.has(u.symbol)) return w.sink.timesales(u)
+    let buf = w.pendingTs.get(u.symbol)
+    if (!buf) w.pendingTs.set(u.symbol, (buf = []))
+    buf.push(...u.items)
+    if (buf.length > TS_KEEP) buf.splice(0, buf.length - TS_KEEP)
+  }
+
+  /** Send what a sink held back while it was congested. Returns true if still held. */
+  private drainHeld(w: SinkInterest): boolean {
+    if (!w.pendingCandles.size && !w.pendingTs.size) return false
+    if (w.sink.congested?.()) return true
+    const candles = w.pendingCandles
+    const ts = w.pendingTs
+    w.pendingCandles = new Map()
+    w.pendingTs = new Map()
+    for (const [key, p] of candles) w.sink.candles({ key, snapshot: p.snapshot, candles: sortedBars(p.bars) })
+    for (const [symbol, items] of ts) w.sink.timesales({ symbol, items })
+    return false
   }
 
   private sendCandleSnapshot(key: string, series: CandleSeries) {
     series.snapshotSent = true
     series.dirty.clear()
-    const payload = { key, snapshot: true, candles: sortedBars(series.bars) }
-    for (const w of this.windows.values()) if (w.candles.has(key) && !w.wc.isDestroyed()) w.wc.send(EVT.candles, payload)
+    const candles = sortedBars(series.bars)
+    for (const w of this.sinks.values()) if (w.candles.has(key)) this.sendCandles(w, { key, snapshot: true, candles })
+    const waiters = series.waiters
+    series.waiters = []
+    for (const cb of waiters) cb(candles)
+    if (candles.length) this.hooks.onCandleSnapshot?.(key, candles)
   }
 
-  private scheduleFlush() {
+  private scheduleFlush(ms = this.flushIntervalMs) {
     if (this.flushTimer) return
-    this.flushTimer = setTimeout(this.flush, this.flushIntervalMs)
+    this.flushTimer = setTimeout(this.flush, ms)
   }
 
   private flush = () => {
     this.flushTimer = null
     const now = Date.now()
-
-    if (this.dirtyQuotes.size) {
-      const dirty = this.dirtyQuotes
-      for (const w of this.windows.values()) {
-        if (w.wc.isDestroyed() || !w.quotes.size) continue
-        const buf = this.ensureScratch(Math.min(dirty.size, w.quotes.size) * QF_MAX_FLOATS_PER_QUOTE)
-        let pos = 0
-        let count = 0
-        let defs: [number, string][] | undefined
-        // Iterate the smaller set.
-        if (dirty.size <= w.quotes.size) {
-          for (const [sym, mask] of dirty) {
-            if (!w.quotes.has(sym)) continue
-            const q = this.quotes.get(sym)
-            if (!q) continue
-            let id = w.symToId.get(sym)
-            if (id === undefined) {
-              id = w.freeIds.length ? w.freeIds.pop()! : w.nextId++
-              w.symToId.set(sym, id)
-              ;(defs ??= []).push([id, sym])
-            }
-            pos = encodeQuote(buf, pos, id, mask, q)
-            count++
-          }
-        } else {
-          for (const sym of w.quotes.keys()) {
-            const mask = dirty.get(sym)
-            if (!mask) continue
-            const q = this.quotes.get(sym)
-            if (!q) continue
-            let id = w.symToId.get(sym)
-            if (id === undefined) {
-              id = w.freeIds.length ? w.freeIds.pop()! : w.nextId++
-              w.symToId.set(sym, id)
-              ;(defs ??= []).push([id, sym])
-            }
-            pos = encodeQuote(buf, pos, id, mask, q)
-            count++
-          }
-        }
-        if (count) {
-          this.patchesSinceSample += count
-          this.sendBatch(w, buf, pos, defs, now)
-        }
-      }
-      dirty.clear()
-    }
+    let again = this.fan.flush(now)
 
     let pendingCandles = false
     for (const [key, series] of this.candles) {
@@ -561,18 +548,19 @@ export class MarketDataHub {
       if (!series.dirty.size) continue
       const payload = { key, snapshot: false, candles: sortedBars(series.dirty) }
       series.dirty.clear()
-      for (const w of this.windows.values()) if (w.candles.has(key) && !w.wc.isDestroyed()) w.wc.send(EVT.candles, payload)
+      for (const w of this.sinks.values()) if (w.candles.has(key)) this.sendCandles(w, payload)
     }
 
     if (this.tsBuf.size) {
-      for (const [sym, items] of this.tsBuf) {
-        for (const w of this.windows.values())
-          if (w.ts.has(sym) && !w.wc.isDestroyed()) w.wc.send(EVT.timesales, { symbol: sym, items })
+      for (const [symbol, items] of this.tsBuf) {
+        for (const w of this.sinks.values()) if (w.ts.has(symbol)) this.sendTimeSales(w, { symbol, items })
       }
       this.tsBuf.clear()
     }
 
-    if (pendingCandles) this.flushTimer = setTimeout(this.flush, 100)
+    for (const w of this.sinks.values()) if (this.drainHeld(w)) again = true
+
+    if (pendingCandles || again) this.scheduleFlush(100)
   }
 }
 

@@ -1,0 +1,28 @@
+{
+  "name": "tasty-desk-workspace",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Tasty Desk: self-hosted tastytrade server and thin desktop client",
+  "scripts": {
+    "typecheck": "pnpm -r --workspace-concurrency=1 run typecheck",
+    "test": "vitest run && pnpm --filter @tasty-desk/server run test",
+    "test:e2e": "pnpm --filter tasty-desk run test:e2e",
+    "test:e2e:live": "pnpm --filter tasty-desk run test:e2e:live",
+    "test:live": "pnpm --filter @tasty-desk/core run test:live",
+    "dev": "pnpm --filter tasty-desk run dev",
+    "build": "pnpm --filter tasty-desk run build",
+    "server": "bun apps/server/src/cli.ts",
+    "server:build": "pnpm --filter @tasty-desk/server run build",
+    "bench": "pnpm --filter tasty-desk run bench"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  },
+  "packageManager": "pnpm@12.6.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

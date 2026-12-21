@@ -1,6 +1,6 @@
-import WebSocket from 'ws'
 import { EVENT_FIELDS, FieldIndex, walkCompact, walkFull, type RowHandler } from './compact'
-import type { ConnState } from '@shared/types'
+import type { ConnState } from '../types'
+import { messageText, type Timer } from './socket'
 
 export interface DxSub {
   type: string
@@ -19,20 +19,22 @@ const KEEPALIVE_MS = 30_000
 const SILENCE_TIMEOUT_MS = 65_000
 const TOKEN_MAX_AGE_MS = 20 * 3600_000
 const MAX_SUB_BATCH = 2000
+const HANDSHAKE_TIMEOUT_MS = 15_000
 
 export const subKey = (s: DxSub) => `${s.type}\u0001${s.symbol}`
 
 /**
  * Single shared DXLink connection. tastytrade allows only 5 concurrent sessions
- * per user, so every window's data comes through this one socket.
+ * per user, so every client's data comes through this one socket. Uses the
+ * standard WebSocket API only (Node 22+, Bun, browsers, iOS JS runtimes).
  */
 export class DxLinkClient {
   private ws: WebSocket | null = null
   private state: ConnState = 'disconnected'
   private stopped = true
   private attempt = 0
-  private reconnectTimer: NodeJS.Timeout | null = null
-  private keepaliveTimer: NodeJS.Timeout | null = null
+  private reconnectTimer: Timer | null = null
+  private keepaliveTimer: Timer | null = null
   private lastRx = 0
   private token: (QuoteTokenInfo & { fetchedAt: number }) | null = null
   private authSent = false
@@ -73,9 +75,10 @@ export class DxLinkClient {
     this.reconnectTimer = this.keepaliveTimer = null
     const ws = this.ws
     this.ws = null
-    ws?.removeAllListeners()
-    ws?.on('error', () => {})
-    ws?.terminate()
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
+      ws.close()
+    }
     this.setState('disconnected')
   }
 
@@ -151,30 +154,35 @@ export class DxLinkClient {
     if (this.stopped) return
     this.authSent = false
     this.channelOpen = false
-    const ws = new WebSocket(token.url, { perMessageDeflate: false, handshakeTimeout: 15_000 })
+    const ws = new WebSocket(token.url)
     this.ws = ws
-    ws.on('open', () => {
+    const handshake = setTimeout(() => {
+      if (ws.readyState !== WebSocket.OPEN) ws.close()
+    }, HANDSHAKE_TIMEOUT_MS)
+    ws.onopen = () => {
+      clearTimeout(handshake)
       this.lastRx = Date.now()
       this.send({ type: 'SETUP', channel: 0, version: '0.1-DXF-JS/0.3.0', keepaliveTimeout: 60, acceptKeepaliveTimeout: 60 })
       this.keepaliveTimer = setInterval(() => {
         this.send({ type: 'KEEPALIVE', channel: 0 })
-        if (Date.now() - this.lastRx > SILENCE_TIMEOUT_MS) ws.terminate()
+        if (Date.now() - this.lastRx > SILENCE_TIMEOUT_MS) ws.close()
       }, KEEPALIVE_MS)
-    })
-    ws.on('message', (raw) => {
+    }
+    ws.onmessage = (ev) => {
       this.lastRx = Date.now()
       let msg: any
       try {
-        msg = JSON.parse(raw.toString())
+        msg = JSON.parse(messageText(ev.data))
       } catch {
         return
       }
       this.handle(msg, token)
-    })
-    ws.on('error', (e) => {
-      this.setState('error', { error: e.message })
-    })
-    ws.on('close', () => {
+    }
+    ws.onerror = () => {
+      this.setState('error', { error: 'DXLink connection error' })
+    }
+    ws.onclose = () => {
+      clearTimeout(handshake)
       if (this.keepaliveTimer) clearInterval(this.keepaliveTimer)
       this.keepaliveTimer = null
       if (this.ws === ws) this.ws = null
@@ -183,7 +191,7 @@ export class DxLinkClient {
         if (this.state !== 'error') this.setState('connecting')
         this.scheduleReconnect()
       }
-    })
+    }
   }
 
   private handle(msg: any, token: QuoteTokenInfo) {

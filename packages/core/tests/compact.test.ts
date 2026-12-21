@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FieldIndex, num, walkCompact } from '../src/main/stream/compact'
+import { FieldIndex, num, walkCompact } from '../src/stream/compact'
 
 describe('COMPACT parsing', () => {
   it('walks multiple event types and rows', () => {

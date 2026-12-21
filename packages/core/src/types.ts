@@ -1,5 +1,5 @@
-// Types shared by main, preload and renderer. Keep this file free of runtime
-// imports so it can be used from any process.
+// Types shared by the server, the protocol SDK and every client. Keep this file
+// free of runtime imports so it can be used from any process or platform.
 
 export type Env = 'sandbox' | 'production' | 'mock'
 
@@ -117,6 +117,8 @@ export interface ConnectionStatus {
   env: Env
   hasCredentials: boolean
   readOnly: boolean
+  /** read-only is set by server config or TASTY_FORCE_READONLY and cannot be switched off remotely */
+  readOnlyLocked?: boolean
   api: ConnState
   apiError?: string
   marketData: ConnState
@@ -436,7 +438,7 @@ export interface AgentAuditEntry {
   detail?: string
 }
 
-/** What the renderer may know about agent access. Never includes the token. */
+/** What a client may know about agent access. Never includes the token. */
 export interface AgentStatus {
   settings: AgentSettings
   running: boolean
@@ -446,6 +448,8 @@ export interface AgentStatus {
   tokenHint?: string
   forceReadOnly: boolean
   audit: AgentAuditEntry[]
+  /** this device may change agent settings (admin permission) */
+  canAdmin?: boolean
 }
 
 /** An agent action waiting for the user's decision in the app. */
@@ -455,4 +459,46 @@ export interface AgentApproval {
   lines: string[]
   env: string
   expiresAt: number
+}
+
+// ---------------------------------------------------------------- server, devices
+
+/** Per-device permissions granted on the server. New devices get read + preview. */
+export type DevicePermission = 'read' | 'preview' | 'trade' | 'modify' | 'admin'
+export const DEVICE_PERMISSIONS: DevicePermission[] = ['read', 'preview', 'trade', 'modify', 'admin']
+export const DEFAULT_DEVICE_PERMISSIONS: DevicePermission[] = ['read', 'preview']
+
+export interface DeviceInfo {
+  id: string
+  name: string
+  permissions: DevicePermission[]
+  createdAt: string
+  lastSeenAt?: string
+  revokedAt?: string
+  connected?: boolean
+}
+
+/** A client's link to its Tasty Desk server. */
+export interface ServerLinkStatus {
+  state: ConnState | 'unpaired'
+  url?: string
+  error?: string
+  deviceId?: string
+  deviceName?: string
+  permissions: DevicePermission[]
+  serverName?: string
+  serverVersion?: string
+  /** SHA-256 of the pinned self-signed certificate, hex with colons */
+  pinnedFingerprint?: string
+}
+
+/** Progress or result of a server-side compute job. */
+export interface JobUpdate {
+  jobId: string
+  kind: string
+  state: 'running' | 'done' | 'error' | 'cancelled'
+  progress?: number
+  message?: string
+  result?: unknown
+  error?: string
 }

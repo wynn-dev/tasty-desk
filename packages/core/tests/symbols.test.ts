@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOcc, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc } from '@shared/symbols'
+import { buildOcc, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc } from '../src/symbols'
 
 describe('OCC symbols', () => {
   it('parses and rebuilds', () => {

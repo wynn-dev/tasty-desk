@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { parseTickSizes, roundToTick, tickFor } from '@shared/orders'
-import { futureOptionMultiplier } from '../src/main/api/tasty'
+import { parseTickSizes, roundToTick, tickFor } from '../src/orders'
+import { futureOptionMultiplier } from '../src/api/tasty'
 
 // Tables as returned by production on 2026-12-21.
 const CHRW_OPT = parseTickSizes([{ threshold: '3.0', value: '0.05' }, { value: '0.1' }])

@@ -9,14 +9,14 @@
  */
 import { readFileSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { toApiBracket, toApiOrder, roundToTick } from '@shared/orders'
-import { HOSTS, HttpTransport, type Query, type Transport } from '../../src/main/api/http'
-import { TastyApi } from '../../src/main/api/tasty'
-import { AccountStore } from '../../src/main/account'
-import { SymbolResolver } from '../../src/main/symbols'
-import { DxLinkClient, type DxSub } from '../../src/main/stream/dxlink'
-import { AccountStreamer } from '../../src/main/stream/accountStreamer'
-import type { Instrument, OptionChain, Position } from '@shared/types'
+import { toApiBracket, toApiOrder, roundToTick } from '../../src/orders'
+import { HOSTS, HttpTransport, type Query, type Transport } from '../../src/api/http'
+import { TastyApi } from '../../src/api/tasty'
+import { AccountStore } from '../../src/account'
+import { SymbolResolver } from '../../src/symbolResolver'
+import { DxLinkClient, type DxSub } from '../../src/stream/dxlink'
+import { AccountStreamer } from '../../src/stream/accountStreamer'
+import type { Instrument, OptionChain, Position } from '../../src/types'
 
 const env = (process.env.TASTY_LIVE_ENV === 'sandbox' ? 'sandbox' : 'production') as 'production' | 'sandbox'
 const read = (v?: string) => (v ? readFileSync(v, 'utf8').trim() : '')
@@ -144,7 +144,7 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
     optionSyms.push({ label: 'SPY put', symbol: mid.put, streamer: mid.putStreamer, type: 'Equity Option' })
 
     // Our OCC→streamer conversion must match what the server says.
-    const { occToStreamer } = await import('@shared/symbols')
+    const { occToStreamer } = await import('../../src/symbols')
     let mismatches = 0
     for (const x of spyChain.expirations.slice(0, 6))
       for (const s of x.strikes) {

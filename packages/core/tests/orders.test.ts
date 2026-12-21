@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPriceEffect, netMid, resolveAction, roundToTick, toApiBracket, toApiOrder, validateBracket, validateOrder } from '@shared/orders'
-import type { OrderRequest } from '@shared/types'
+import { defaultPriceEffect, netMid, resolveAction, roundToTick, toApiBracket, toApiOrder, validateBracket, validateOrder } from '../src/orders'
+import type { OrderRequest } from '../src/types'
 
 const eq = (over: Partial<OrderRequest> = {}): OrderRequest => ({
   orderType: 'Limit',

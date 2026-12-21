@@ -1,5 +1,5 @@
-import WebSocket from 'ws'
-import type { ConnState } from '@shared/types'
+import type { ConnState } from '../types'
+import { messageText, type Timer } from './socket'
 
 export interface AccountMessage {
   type: string
@@ -19,8 +19,8 @@ export class AccountStreamer {
   private stopped = true
   private attempt = 0
   private reqId = 0
-  private heartbeatTimer: NodeJS.Timeout | null = null
-  private reconnectTimer: NodeJS.Timeout | null = null
+  private heartbeatTimer: Timer | null = null
+  private reconnectTimer: Timer | null = null
   private accounts: string[] = []
   private lastRx = 0
   private connectedOnce = false
@@ -48,9 +48,10 @@ export class AccountStreamer {
     this.heartbeatTimer = this.reconnectTimer = null
     const ws = this.ws
     this.ws = null
-    ws?.removeAllListeners()
-    ws?.on('error', () => {})
-    ws?.terminate()
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
+      ws.close()
+    }
     this.onState('disconnected')
   }
 
@@ -73,17 +74,21 @@ export class AccountStreamer {
   private async connect() {
     if (this.stopped) return
     this.onState('connecting')
-    const ws = new WebSocket(this.url, { handshakeTimeout: 15_000 })
+    const ws = new WebSocket(this.url)
     this.ws = ws
-    ws.on('open', () => {
+    const handshake = setTimeout(() => {
+      if (ws.readyState !== WebSocket.OPEN) ws.close()
+    }, 15_000)
+    ws.onopen = () => {
+      clearTimeout(handshake)
       this.lastRx = Date.now()
       void this.sendConnect()
-    })
-    ws.on('message', (raw) => {
+    }
+    ws.onmessage = (ev) => {
       this.lastRx = Date.now()
       let msg: any
       try {
-        msg = JSON.parse(raw.toString())
+        msg = JSON.parse(messageText(ev.data))
       } catch {
         return
       }
@@ -94,7 +99,7 @@ export class AccountStreamer {
           if (!this.heartbeatTimer) {
             this.heartbeatTimer = setInterval(() => {
               void this.send('heartbeat').catch(() => {})
-              if (Date.now() - this.lastRx > HEARTBEAT_MS * 3) ws.terminate()
+              if (Date.now() - this.lastRx > HEARTBEAT_MS * 3) ws.close()
             }, HEARTBEAT_MS)
           }
           if (this.connectedOnce) this.onReconnected()
@@ -106,9 +111,10 @@ export class AccountStreamer {
       }
       if (msg.action === 'heartbeat') return
       if (msg.type && msg.data) this.onMessage(msg as AccountMessage)
-    })
-    ws.on('error', (e) => this.onState('error', e.message))
-    ws.on('close', () => {
+    }
+    ws.onerror = () => this.onState('error', 'account streamer connection error')
+    ws.onclose = () => {
+      clearTimeout(handshake)
       if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
       this.heartbeatTimer = null
       if (this.ws === ws) this.ws = null
@@ -119,6 +125,6 @@ export class AccountStreamer {
         this.reconnectTimer = null
         void this.connect()
       }, delay)
-    })
+    }
   }
 }

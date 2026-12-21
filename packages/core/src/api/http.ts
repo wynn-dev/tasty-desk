@@ -1,4 +1,4 @@
-import type { Env } from '@shared/types'
+import type { Env } from '../types'
 
 export const USER_AGENT = 'tasty-desk/0.1.0'
 

@@ -2,6 +2,8 @@
 
 **v2 (order safety).** Every order action names its account; orders are previewed into server-stored *intents* and submitted by intent id; one `account` event per account; new `intent` and `alarm` events. The server's minimum is v2: v1 clients are refused at the handshake (4400), and the v1 order methods answer `bad_request` with a pointer here.
 
+**v2.1 (options analytics, additive).** Same protocol number: `ready.features` lists `chain.enriched`, `market.metrics` and `analytics.surface`; new methods, two new events (`metrics`, `surface`) and new optional fields on `chain.get`. Older clients ignore all of it; newer clients check `ready.features` before calling the new methods (an older server answers `unknown_method`). See [Options analytics](#options-analytics).
+
 Clients (the desktop app, later iOS) talk to a Tasty Desk server over **one WebSocket**. JSON text frames carry the handshake, RPC and events; binary frames carry quote batches. The reference implementation is `packages/protocol` (`TastyDeskClient`, codecs, types). This document is what another client needs to interoperate.
 
 - Endpoint: `wss://<host>[:port]/v1/ws` (or `ws://` where the server allows plain HTTP; see the README's security model).
@@ -58,8 +60,11 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 ```json
 {"t":"ready","protocol":1,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
- "status":{ConnectionStatus}}
+ "status":{ConnectionStatus},
+ "features":["chain.enriched","market.metrics","analytics.surface"]}
 ```
+
+`features` (v2.1) lists additive capabilities; absent on older servers.
 
 ## 2. RPC
 
@@ -115,6 +120,10 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}` (all entries when both are omitted) | read |
 | `state.set` | `{key, value}` → `UserStateEntry` | read |
 | `state.delete` | `{key}` → `UserStateEntry` (`deleted: true`) | read |
+| `market.metrics` | `{symbols: string[]}` (≤ 100) → `MarketMetrics[]` (v2.1) | read |
+| `market.metrics.sub` / `.unsub` | `{symbols}` → current `MarketMetrics[]`; then `metrics` events (v2.1) | read |
+| `analytics.surface.subscribe` | `{symbol}` → current `VolSurface`; then `surface` events (v2.1) | read |
+| `analytics.surface.unsubscribe` | `{symbol}` (v2.1) | read |
 
 Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are in `packages/core/src/types.ts`; params in `packages/protocol/src/wire.ts`. Placements and changes are rate limited per device; cancels have their own, larger budget so getting out is never starved. Every dispatch is audited with the device id.
 
@@ -130,6 +139,76 @@ interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: 
 - `rev` is server-wide and increases with every write, so a client can drop an event older than what it already has.
 - Every write is pushed as a `userState` event to **every other** connection (other devices and the writer's other connections), not back to the connection that wrote it.
 - Clients that were offline call `state.get` again after reconnecting.
+
+### Options analytics
+
+Added in v2.1, all read-only and client-agnostic (the iOS app uses the same calls). Types are in `packages/core/src/types.ts`; the math is in `packages/core/src/options/` so every client computes the same numbers.
+
+**Market metrics** (`market.metrics`). tastytrade's `/market-metrics`, normalized: every volatility is a decimal (0.18 = 18%), including the 30-day IV and HV fields tastytrade sends in percent; ranks and percentiles are 0..1.
+
+```ts
+interface MarketMetrics {
+  symbol: string
+  ivIndex?, ivIndex15d?, ivIndex5dChange?, ivRank?, ivRankTos?, ivRankSource?, ivPercentile?
+  iv30?, hv30?, hv60?, hv90?, ivHv30Diff?
+  liquidityRating?, liquidityRank?, beta?, corrSpy3m?
+  dividendYield?, dividendExDate?, dividendPayDate?
+  earnings?: { date?, estimated?, timeOfDay?, lateFlag?, visible? }
+  borrowRate?, lendability?
+  expirationIvs: { date, chainType?, settlement?, iv }[]
+  fetchedAt: number            // ms epoch the server fetched it
+}
+```
+
+The server caches metrics for 60 s and coalesces concurrent requests into one REST call (≤ 100 symbols), so clients may ask freely. `market.metrics.sub` adds the symbols to this connection's set (≤ 500) and returns the current values; a `metrics` event (one symbol each) follows whenever a refresh (about every minute) changes the numbers. A failed refresh answers with the last values.
+
+**Enriched chains** (`chain.get`, feature `chain.enriched`). Every expiration gains optional fields, and the chain gains `roots` and `metrics`:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `W` weekly (including dailies), `M` standard monthly (tastytrade "Regular"), `Q` quarterly, `EOM` end of month, `?` other |
+| `chainType` | tastytrade `option-chain-type` (`Standard`, …) |
+| `t` | years to settlement. **Day count: calendar time / 365**, to 09:30 ET on the date for AM-settled options and 16:00 ET for PM-settled ones (at least 15 minutes) |
+| `iv` | tastytrade's implied volatility for this expiration (`option-expiration-implied-volatilities`, matched by date and settlement) |
+| `spot`, `expectedMove` | the underlying price the server saw and the 1σ move `spot · iv · √t` in points |
+| `straddleMove` | 0.85 × the ATM straddle mid, when the server had live quotes for it |
+| `earnings`, `exDividend` | the next earnings / ex-dividend date is today or later and on or before this expiration |
+
+Clients should recompute the expected move with their live spot (`expectedMove(spot, iv, t)` in core). Index chains list each root's expirations separately (SPX: `SPXW` PM dailies, weeklies, quarterlies and end-of-month; `SPX` AM monthlies; `SPXO` AM weeklies), each with its own `root` and `settlement`.
+
+**Volatility surfaces** (`analytics.surface.subscribe {symbol}`, feature `analytics.surface`). The server samples DXLink Greeks for up to 12 expirations (log-spaced in time, one root per date) and, per expiration, the strikes within about ±2.2σ√t of the spot (≈ 1Δ–99Δ): out-of-the-money puts below the spot, calls above, both sides at and next to the money. The options are subscribed through the shared hub (reference-counted with every client's quote subscriptions), at most **1,500 options per surface** and never past the server's DXLink budget (24,000 of tastytrade's 25,000), at most 4 surfaces at once (`rate_limited` beyond). Subscriptions are released 10 s after the last subscriber leaves; the strike plan is refreshed every 5 minutes as the spot moves. The surface is rebuilt every 3 s and a `surface` event goes to subscribers only when it changed.
+
+```ts
+interface VolSurface {
+  symbol: string
+  state: 'loading' | 'live' | 'stale' | 'error'   // stale: DXLink down or no IV newer than 2 min
+  error?: string
+  seq: number                  // increases with every published update
+  asOf: number                 // ms epoch computed
+  dataAt?: number              // newest Greeks that went into it
+  spot?: number
+  subscribed: number           // options this surface holds
+  gridDeltas: number[]         // grid columns: call-equivalent delta 0.95 (5Δ put) … 0.05 (5Δ call)
+  grid: (number | null)[][]    // IV per [expiry][delta]; null where nothing is known
+  gridFlags: number[][]        // quality per cell (below)
+  expiries: SurfaceExpiry[]    // ascending time
+  metrics?: { ivIndex?, ivRank?, ivPercentile?, hv30? }
+}
+interface SurfaceExpiry {
+  date, dte, t, kind, settlement?, root?, spot?
+  strikes: number[]            // smile, ascending
+  ivs: (number | null)[]       // OTM side; the two sides are averaged at the ATM strike
+  deltas: (number | null)[]    // call-equivalent (put delta + 1)
+  flags: number[]              // quality per strike
+  atmIv?, metricsIv?           // ATM IV at the spot; tastytrade's IV for the expiration (cross-check)
+  straddle?, expectedMove?     // ATM call + put mid; spot · atmIv · √t
+  rr25?, bf25?, rr10?, bf10?   // risk reversal IV(c) − IV(p); butterfly (IV(c) + IV(p)) / 2 − ATM
+  pcSkew?                      // (IV(25Δ put) − IV(25Δ call)) / ATM IV
+  quality: { points, live, stale, missing }
+}
+```
+
+Quality flags: `0` live, `1` interpolated between live points (a missing strike), `2` extrapolated flat beyond the sampled range, `3` stale (IV older than 2 minutes), `4` missing (no data for the whole expiration: its grid row is interpolated in total variance σ²t between its neighbours). Skew metrics are only given when the 25Δ / 10Δ points are inside the sampled range, never extrapolated. Under backpressure `surface` and `metrics` events coalesce per symbol (latest wins).
 
 ### Order intents
 
@@ -165,6 +244,8 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `device` | `DeviceInfo` | the device whose permissions changed |
 | `job` | `JobUpdate` (`running` with `progress`, then `done`/`error`/`cancelled`) | the device that started it |
 | `userState` | `UserStateEntry` | every connection except the one that wrote it |
+| `metrics` | `MarketMetrics` of one symbol (v2.1) | connections subscribed to that symbol |
+| `surface` | `VolSurface` (v2.1) | connections subscribed to that surface |
 
 ## 4. Binary quote batches
 

@@ -3,7 +3,23 @@ import { existsSync, rmSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import type { MarketSink } from '@tasty-desk/core'
-import type { BracketRequest, CandleUpdate, DevicePermission, Env, Instrument, OrderIntent, OrderRequest, QuoteBatch, ServerAlarm, TimeSaleUpdate } from '@tasty-desk/core/types'
+import type {
+  BracketRequest,
+  CandleUpdate,
+  ChainExpiration,
+  DevicePermission,
+  Env,
+  Instrument,
+  MarketMetrics,
+  OrderIntent,
+  OrderRequest,
+  Quote,
+  QuoteBatch,
+  ServerAlarm,
+  TimeSaleUpdate,
+  VolSurface
+} from '@tasty-desk/core/types'
+import { enrichChain, mid, nearestStrikeIndex } from '@tasty-desk/core/options'
 import {
   CLOSE,
   ERR,
@@ -11,6 +27,7 @@ import {
   MAX_SUBSCRIPTION_BATCH,
   METHOD_PERMISSION,
   MIN_PROTOCOL_VERSION,
+  PROTOCOL_FEATURES,
   PROTOCOL_VERSION,
   RpcError,
   USER_STATE_KEY_RE,
@@ -28,10 +45,13 @@ import {
   type RequestMsg,
   type ServerMsg
 } from '@tasty-desk/protocol'
+import { METRICS_SYMBOL_RE, MetricsService, type MetricsSubscriber } from './analytics/metrics'
+import { SurfaceService, type SurfaceOptions, type SurfaceSubscriber } from './analytics/surface'
 import { ApprovalBroker, type ApprovalTarget } from './approvals'
 import { authenticate, hasPermission, pair, parsePermissionList, publicDevice, type AuthOutcome } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
 import type { DeviceRecord, Store } from './db'
+import type { OptionChain } from '@tasty-desk/core/types'
 import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
 import { AgentService } from './mcp/agents'
@@ -61,14 +81,18 @@ const LEGACY_ORDER_METHODS = new Set(['orders.dryRun', 'orders.dryRunBracket', '
  * backpressure, keyed by what they describe (one slot per account, per
  * intent), never by event name alone.
  */
-const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent'])
+const COALESCE = new Set<EventName>(['status', 'account', 'agentStatus', 'device', 'intent', 'metrics', 'surface'])
 
 function holdKey(name: EventName, data: unknown): string {
-  const d = data as { accountNumber?: string; id?: string }
+  const d = data as { accountNumber?: string; id?: string; symbol?: string }
   if (name === 'account') return `account:${d?.accountNumber ?? ''}`
   if (name === 'intent') return `intent:${d?.id ?? ''}`
+  if (name === 'metrics' || name === 'surface') return `${name}:${d?.symbol ?? ''}`
   return name
 }
+
+/** Spot from a merged quote: mid, else last. */
+const spotOf = (q: Readonly<Quote> | undefined) => (q ? (mid(q.bid, q.ask) ?? (q.last && q.last > 0 ? q.last : undefined)) : undefined)
 
 export interface DeskServerOptions {
   config: ServerConfig
@@ -87,6 +111,8 @@ export interface DeskServerOptions {
   log?: (line: string) => void
   heartbeatMs?: number
   devicePollMs?: number
+  /** volatility-surface sampler tuning (tests) */
+  surface?: SurfaceOptions
 }
 
 interface SockData {
@@ -94,7 +120,7 @@ interface SockData {
   conn?: Conn
 }
 
-class Conn implements MarketSink, ApprovalTarget {
+class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, SurfaceSubscriber {
   private static seq = 0
   readonly connId = ++Conn.seq
   readonly nonce = randomBase64Url(32)
@@ -159,6 +185,12 @@ class Conn implements MarketSink, ApprovalTarget {
   congested() {
     return this.ws.getBufferedAmount() > SOFT_BUFFER
   }
+  pushMetrics(m: MarketMetrics) {
+    this.push('metrics', m)
+  }
+  pushSurface(s: VolSurface) {
+    this.push('surface', s)
+  }
 
   kick(code: number, reason: string) {
     try {
@@ -178,6 +210,12 @@ const strList = (v: unknown, name: string, max = 5000): string[] => {
   if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 128))
     throw new RpcError(ERR.badRequest, `${name} must be a list of symbols`)
   return v as string[]
+}
+const metricSymbols = (v: unknown): string[] => {
+  const list = strList(v, 'symbols', 100).map((s) => s.trim().toUpperCase())
+  const bad = list.find((s) => !METRICS_SYMBOL_RE.test(s))
+  if (bad) throw new RpcError(ERR.badRequest, `Not a symbol: ${bad}`)
+  return list
 }
 const stateKey = (v: unknown): string => {
   if (typeof v !== 'string' || !USER_STATE_KEY_RE.test(v)) throw new RpcError(ERR.badRequest, 'key must be 1-128 characters of letters, digits and ._:/-')
@@ -235,6 +273,8 @@ export class DeskServer {
   readonly agents: AgentService
   readonly jobs: JobRunner
   readonly engine: OrderEngine
+  readonly metrics: MetricsService
+  readonly surfaces: SurfaceService
   tls: TlsInfo | null = null
   listen!: ListenDecision
   url = ''
@@ -291,6 +331,14 @@ export class DeskServer {
       log: (l) => this.log(l)
     })
     this.agents.attachEngine(this.engine)
+    this.metrics = new MetricsService((symbols) => this.brokerage().api.marketMetrics(symbols), { log: (l) => this.log(l) })
+    this.surfaces = new SurfaceService({
+      hub: this.session.hub,
+      resolve: (s) => this.brokerage().resolve(s),
+      chain: (u) => this.brokerage().chain(u),
+      metrics: (s) => this.metrics.getOne(s),
+      log: (l) => this.log(l)
+    }, opts.surface)
     this.session.on({
       status: (s) => this.broadcast('status', s),
       account: (s) => this.broadcast('account', s),
@@ -440,6 +488,8 @@ export class DeskServer {
     this.timers = []
     this.approvals.rejectAll()
     this.engine.stop()
+    this.metrics.stop()
+    this.surfaces.stop()
     for (const c of this.conns.values()) c.kick(CLOSE.shutdown, 'Server shutting down')
     this.conns.clear()
     this.session.stop()
@@ -506,6 +556,8 @@ export class DeskServer {
     this.session.hub.dropSink(c)
     this.approvals.detach(c)
     this.jobs.cancelOwner(c)
+    this.metrics.drop(c)
+    this.surfaces.drop(c)
   }
 
   private onMessage(ws: ServerWebSocket<SockData>, raw: string | Buffer) {
@@ -580,7 +632,8 @@ export class DeskServer {
       device: publicDevice(out.device, true),
       paired: out.paired,
       status: this.session.status,
-      heartbeatMs: this.opts.heartbeatMs ?? 15_000
+      heartbeatMs: this.opts.heartbeatMs ?? 15_000,
+      features: [...PROTOCOL_FEATURES]
     })
     this.approvals.attach(c)
   }
@@ -699,6 +752,47 @@ export class DeskServer {
     return pref && b.account(pref) ? pref : b.accounts[0]?.accountNumber
   }
 
+  /**
+   * The chain plus analytics (protocol 2.1 `chain.enriched`): expiration
+   * kind, time to settlement, tastytrade's per-expiration IV, expected moves
+   * at the current spot, straddle-implied moves where live quotes exist,
+   * earnings / ex-dividend markers, and the underlying's market metrics.
+   * Metrics and the spot are fetched alongside the chain and are optional:
+   * a failure there never fails the chain.
+   */
+  private async enrichedChain(u: Instrument): Promise<OptionChain> {
+    const b = this.brokerage()
+    const hub = this.session.hub
+    const metricsSym = u.instrumentType === 'Future' || u.symbol.startsWith('/') ? undefined : u.symbol
+    const spotSym = u.streamerSymbol || u.symbol
+    const [chain, metrics, snap] = await Promise.all([
+      b.chain(u),
+      metricsSym ? this.metrics.getOne(metricsSym).catch(() => undefined) : undefined,
+      spotOf(hub.peek(spotSym)) === undefined ? hub.snapshotQuotes([spotSym], 1500).catch(() => undefined) : undefined
+    ])
+    const spots = new Map<string, number | undefined>()
+    const spotFor = (e: ChainExpiration) => {
+      const s = e.underlyingStreamer ?? spotSym
+      if (!spots.has(s)) spots.set(s, spotOf(hub.peek(s)) ?? spotOf(snap?.get(s)))
+      return spots.get(s)
+    }
+    return enrichChain(chain, {
+      metrics,
+      spot: spotFor,
+      straddle: (e) => {
+        const spot = spotFor(e)
+        if (spot === undefined) return undefined
+        const k = e.strikes[nearestStrikeIndex(e.strikes, spot)]
+        if (!k) return undefined
+        const c = hub.peek(k.callStreamer)
+        const p = hub.peek(k.putStreamer)
+        const cm = mid(c?.bid, c?.ask)
+        const pm = mid(p?.bid, p?.ask)
+        return cm !== undefined && pm !== undefined ? cm + pm : undefined
+      }
+    })
+  }
+
   private brokerage() {
     try {
       return this.session.need()
@@ -716,7 +810,33 @@ export class DeskServer {
       const u = obj(p.underlying)
       str(u.symbol, 'underlying.symbol', 64)
       str(u.instrumentType, 'underlying.instrumentType', 32)
-      return this.brokerage().chain(u as unknown as Instrument)
+      return this.enrichedChain(u as unknown as Instrument)
+    },
+    'market.metrics': (_c, p) => this.metrics.get(metricSymbols(p.symbols)),
+    'market.metrics.sub': async (c, p) => {
+      try {
+        return await this.metrics.subscribe(c, metricSymbols(p.symbols))
+      } catch (e) {
+        if (e instanceof RpcError) throw e
+        throw new RpcError(ERR.badRequest, (e as Error).message)
+      }
+    },
+    'market.metrics.unsub': (c, p) => {
+      this.metrics.unsubscribe(c, strList(p.symbols, 'symbols', 500))
+      return null
+    },
+    'analytics.surface.subscribe': (c, p) => {
+      const symbol = str(p.symbol, 'symbol', 32)
+      if (!this.session.brokerage) throw new RpcError(ERR.notConnected, 'Not connected to tastytrade')
+      try {
+        return this.surfaces.subscribe(c, symbol)
+      } catch (e) {
+        throw new RpcError(ERR.rateLimited, (e as Error).message)
+      }
+    },
+    'analytics.surface.unsubscribe': (c, p) => {
+      this.surfaces.unsubscribe(c, str(p.symbol, 'symbol', 32))
+      return null
     },
     'account.snapshot': (c, p) => {
       const acct = p.accountNumber === undefined ? this.defaultAccount(c) : str(p.accountNumber, 'accountNumber', 32)

@@ -19,6 +19,7 @@ import {
   type MethodName,
   type Params,
   type PreviewParams,
+  type ProtocolFeature,
   type ReadyMsg,
   type Result,
   type ServerInfo,
@@ -127,6 +128,10 @@ export class TastyDeskClient {
   private quoteSubs = new Map<string, number>()
   private candleSubs = new Map<string, { symbol: string; period: string; fromTime: number; rth: boolean; count: number }>()
   private tsSubs = new Map<string, number>()
+  private metricsSubs = new Map<string, number>()
+  /** additive features the server announced in `ready` */
+  features: string[] | undefined
+  private surfaceSubs = new Map<string, number>()
 
   constructor(private opts: ClientOptions) {}
 
@@ -353,6 +358,7 @@ export class TastyDeskClient {
       case 'ready': {
         this._device = msg.device
         this._status = msg.status
+        this.features = Array.isArray(msg.features) ? msg.features : []
         this.heartbeatMs = Math.max(1000, msg.heartbeatMs || 15_000)
         this.attempt = 0
         this.startHeartbeat()
@@ -633,10 +639,87 @@ export class TastyDeskClient {
     this.notify('ts.unsub', { symbol })
   }
 
+  /** The server supports an additive feature (protocol 2.1+, see PROTOCOL_FEATURES). */
+  hasFeature(f: ProtocolFeature | string) {
+    return !!this.features?.includes(f)
+  }
+
+  /**
+   * Market metrics for these symbols, pushed as `metrics` events when they
+   * change (reference-counted, replayed after a reconnect). The first values
+   * arrive as `metrics` events too.
+   */
+  subscribeMetrics(symbols: string[]) {
+    const fresh: string[] = []
+    for (const s of symbols) {
+      if (!s) continue
+      const c = this.metricsSubs.get(s) ?? 0
+      this.metricsSubs.set(s, c + 1)
+      if (c === 0) fresh.push(s)
+    }
+    if (fresh.length) this.subMetrics(fresh)
+  }
+
+  private subMetrics(symbols: string[]) {
+    if (this._state !== 'ready' || !this.hasFeature('market.metrics')) return
+    this.call('market.metrics.sub', { symbols }).then(
+      (list) => {
+        for (const m of list) if (this.metricsSubs.has(m.symbol)) this.emit('metrics', m)
+      },
+      (e: Error) => this.opts.log?.(`market.metrics.sub failed: ${e.message}`)
+    )
+  }
+
+  unsubscribeMetrics(symbols: string[]) {
+    const gone: string[] = []
+    for (const s of symbols) {
+      const c = this.metricsSubs.get(s) ?? 0
+      if (c > 1) this.metricsSubs.set(s, c - 1)
+      else if (c === 1) {
+        this.metricsSubs.delete(s)
+        gone.push(s)
+      }
+    }
+    if (gone.length && this.hasFeature('market.metrics')) this.notify('market.metrics.unsub', { symbols: gone })
+  }
+
+  /**
+   * Watch the volatility surface of an underlying: `surface` events while
+   * subscribed (reference-counted, replayed after a reconnect; the current
+   * state arrives as a `surface` event too).
+   */
+  subscribeSurface(symbol: string) {
+    const c = this.surfaceSubs.get(symbol) ?? 0
+    this.surfaceSubs.set(symbol, c + 1)
+    if (c === 0) this.subSurface(symbol)
+  }
+
+  private subSurface(symbol: string) {
+    if (this._state !== 'ready' || !this.hasFeature('analytics.surface')) return
+    this.call('analytics.surface.subscribe', { symbol }).then(
+      (s) => this.surfaceSubs.has(symbol) && this.emit('surface', s),
+      (e: Error) => {
+        this.opts.log?.(`analytics.surface.subscribe ${symbol} failed: ${e.message}`)
+        if (this.surfaceSubs.has(symbol))
+          this.emit('surface', { symbol, state: 'error', error: e.message, seq: 0, asOf: Date.now(), subscribed: 0, gridDeltas: [], grid: [], gridFlags: [], expiries: [] })
+      }
+    )
+  }
+
+  unsubscribeSurface(symbol: string) {
+    const c = this.surfaceSubs.get(symbol) ?? 0
+    if (c > 1) return void this.surfaceSubs.set(symbol, c - 1)
+    if (c === 0) return
+    this.surfaceSubs.delete(symbol)
+    if (this.hasFeature('analytics.surface')) this.notify('analytics.surface.unsubscribe', { symbol })
+  }
+
   private replaySubscriptions() {
     // Set-based, batched and acknowledged (a 6,000-symbol replay is 6 requests).
     this.sendBatched('quotes.sub', [...this.quoteSubs.keys()])
     for (const c of this.candleSubs.values()) this.notify('candles.sub', { symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
     for (const s of this.tsSubs.keys()) this.notify('ts.sub', { symbol: s })
+    if (this.metricsSubs.size) this.subMetrics([...this.metricsSubs.keys()])
+    for (const s of this.surfaceSubs.keys()) this.subSurface(s)
   }
 }

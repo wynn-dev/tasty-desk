@@ -139,6 +139,13 @@ export interface Account {
   nickname?: string
   accountType?: string
   marginOrCash?: string
+  /**
+   * The login's authority on this account, from tastytrade's
+   * `/customers/me/accounts` (`authority-level`, e.g. "owner"). Kept verbatim.
+   */
+  authorityLevel?: string
+  /** derived from authorityLevel: this login may place, change and cancel orders */
+  canTrade?: boolean
 }
 
 export interface Balances {
@@ -166,6 +173,8 @@ export interface Position {
   multiplier: number
   realizedDayGain: number
   createdAt?: string
+  /** ms epoch from `updated-at`, when tastytrade sends it */
+  updatedAt?: number
   streamerSymbol?: string
 }
 
@@ -226,14 +235,30 @@ export interface Order {
   updatedAt?: number
   terminalAt?: string
   rejectReason?: string
+  /** server-local: when this version was merged (never sent by tastytrade) */
+  localAt?: number
 }
 
+/**
+ * State of ONE account. Protocol v2: the server pushes one of these per
+ * account; which account a client shows is the client's own view state.
+ */
 export interface AccountSnapshot {
+  /** the account this snapshot describes (absent only when there is none) */
+  accountNumber?: string
+  /** every account on the login (same list in each snapshot) */
   accounts: Account[]
+  /** @deprecated v1 name for accountNumber; kept equal to it */
   selected?: string
   balances?: Balances
   positions: Position[]
   orders: Order[]
+  /** bumps on every change of this account's state */
+  seq?: number
+  /** bumps every time a full REST snapshot was installed */
+  generation?: number
+  /** a REST snapshot was installed at least once */
+  loaded?: boolean
 }
 
 // ---------------------------------------------------------------- orders

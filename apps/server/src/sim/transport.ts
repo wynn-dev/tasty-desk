@@ -295,6 +295,7 @@ export class MockTransport implements Transport {
       ...extra
     }
     this.orders.set(id, o)
+    this.prune()
     this.push('Order', o)
     return o
   }
@@ -324,6 +325,16 @@ export class MockTransport implements Transport {
     if (l['instrument-type'] === 'Equity Option') return parseOcc(l.symbol)?.root ?? l.symbol
     if (l['instrument-type'] === 'Future') return l.symbol.replace(/[FGHJKMNQUVXZ]\d$/, '')
     return l.symbol
+  }
+
+  /** Keep the simulator's order book bounded: drop old terminal orders. */
+  private prune() {
+    if (this.orders.size < 2000) return
+    const cutoff = Date.now() - 86400_000
+    for (const [id, o] of this.orders) if (['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status) && Number(o['updated-at']) < cutoff) this.orders.delete(id)
+    if (this.orders.size < 2000) return
+    const terminal = [...this.orders.values()].filter((o) => ['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status))
+    for (const o of terminal.slice(0, terminal.length - 1000)) this.orders.delete(o.id)
   }
 
   private setStatus(o: any, status: string) {

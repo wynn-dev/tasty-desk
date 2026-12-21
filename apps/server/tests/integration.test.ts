@@ -154,6 +154,23 @@ describe('market data', () => {
     expect(snap.positions.length).toBeGreaterThan(0)
   })
 
+  it('replays large subscription sets in acknowledged batches, counted once (finding #20)', async () => {
+    const c = await pairClient(h)
+    const syms = Array.from({ length: 2500 }, (_, i) => `ZZ${i}`)
+    const subsOnServer = () => {
+      const conns = (h.server as unknown as { conns: Map<number, { deviceId: string; quoteSubs: Set<string> }> }).conns
+      return [...conns.values()].find((x) => x.deviceId === c.deviceId)?.quoteSubs.size ?? 0
+    }
+    c.client.subscribeQuotes(syms)
+    c.client.subscribeQuotes(syms.slice(0, 10)) // refcounted locally: nothing new is sent
+    await waitFor(() => subsOnServer() === 2500, 5000, 'first subscription')
+    h.server.dropConnections(CLOSE.tooSlow, 'test drop')
+    await waitFor(() => c.client.state !== 'ready', 3000, 'drop')
+    await waitFor(() => c.client.state === 'ready', 8000, 'reconnect')
+    await waitFor(() => subsOnServer() === 2500, 5000, 'replayed subscription')
+    c.client.close()
+  })
+
   it('resubscribes after the connection drops', async () => {
     const c = await pairClient(h)
     const book = quoteBook(c)

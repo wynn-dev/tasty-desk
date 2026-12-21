@@ -7,13 +7,10 @@ You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has
 
 ## Install
 
-Download the latest **edge** build (rebuilt on every push to `main`) from [Releases](../../releases/tag/edge): the `.dmg` for your Mac (`arm64` = Apple Silicon, `x64` = Intel).
+- **Notarized releases** (recommended): download the `.dmg` for your Mac from the latest versioned [release](../../releases) (`arm64` = Apple Silicon, `x64` = Intel). They are signed with a Developer ID and notarized by Apple, so they open without warnings.
+- **Edge builds** are rebuilt on every push to `main` ([edge](../../releases/tag/edge)). They only have an ad-hoc signature, so macOS quarantines them after download: right-click → **Open** the first time, or run `xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"`.
 
-The app is not notarized by Apple (it has an ad-hoc signature only), so macOS quarantines it after download. Either right-click the app → **Open** the first time, or run:
-
-```bash
-xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"
-```
+Maintainers build a notarized release with `scripts/release-mac.sh` (Developer ID certificate in the keychain plus an App Store Connect API key; see the script header).
 
 ## Develop
 
@@ -141,4 +138,3 @@ It prints CPU as **% of one core** per process, plus memory. Lower is better. Re
 - No Level 2 / market depth: tastytrade's API does not provide it.
 - Before 9:30 ET, a stock's **Last** is the previous regular-session close. tastytrade's stream has no extended-hours trade event (`TradeETH`), but bid/ask and charts are live in extended hours.
 - Futures-option P&L uses the multiplier tastytrade reports on the position. That path was not checked against a real futures-option position yet.
-- Builds are not notarized (see Install).

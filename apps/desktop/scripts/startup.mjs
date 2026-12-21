@@ -70,9 +70,11 @@ try {
     if (hasMarks) {
       await page.waitForTimeout(500)
       marks = (await app.evaluate(() => globalThis.__tastyTest.startup())).marks
-      // Wake from sleep: the socket is re-made and subscriptions replayed.
+      // Wake from sleep: the socket is re-made and subscriptions replayed. Each wake
+      // is a new device auth, and the server allows 20 a minute per IP: sample
+      // only the first runs.
       const samples = []
-      for (let k = 0; k < 3; k++) {
+      for (let k = 0; k < (i < 2 ? 3 : 0); k++) {
         await app.evaluate(() => {
           delete globalThis.__tastyTest.startup().marks['resume-live']
           globalThis.__tastyTest.resume()
@@ -89,11 +91,12 @@ try {
       }
       wake = samples.sort((a, b) => a - b)[Math.floor(samples.length / 2)]
     }
+    const ms = (t) => Math.round(t - launchedAt)
     const r = {
-      firstContent: (marks['first-content'] ?? seenContent) - launchedAt,
-      firstContentProbe: seenContent - launchedAt,
-      liveQuotes: (marks['first-live-quote'] ?? seenLive) - launchedAt,
-      liveQuotesProbe: seenLive - launchedAt,
+      firstContent: ms(marks['first-content'] ?? seenContent),
+      firstContentProbe: ms(seenContent),
+      liveQuotes: ms(marks['first-live-quote'] ?? seenLive),
+      liveQuotesProbe: ms(seenLive),
       wake
     }
     results.push(r)

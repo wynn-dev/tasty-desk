@@ -156,7 +156,6 @@ export interface EngineOptions {
   log?(line: string): void
 }
 
-const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 /**
  * A price exactly as frozen in the request (at least 2 decimals, up to the
  * 8 the request keeps): what a trader authorizes must never be rounded (H14).

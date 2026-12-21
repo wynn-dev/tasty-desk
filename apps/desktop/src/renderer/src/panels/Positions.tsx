@@ -1,12 +1,12 @@
-import { memo, useMemo } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef } from 'react'
 import { isOption, optionLabel } from '@shared/symbols'
 import { quoteMid } from '@shared/orders'
 import type { Position, Quote } from '@shared/types'
 import { tasty } from '../api'
-import { Empty, LinkPicker, PriceCell, Toolbar } from '../components/common'
-import { fmtMoney, fmtQty, fmtSigned, signClass } from '../format'
+import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
+import { fmtMoney, fmtPrice, fmtQty, fmtSigned, signClass } from '../format'
 import { setLinked, useAccount } from '../store/app'
-import { getQuote, useQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
+import { getQuote, subscribeQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
 export function markOf(p: Position, q: Quote | undefined): number | undefined {
@@ -25,16 +25,93 @@ export function pnl(p: Position, q: Quote | undefined) {
   return { mark, open, day, value: mark * p.quantity * p.multiplier }
 }
 
+function setCellText(td: HTMLTableCellElement, text: string) {
+  const n = td.firstChild
+  if (n && n.nodeType === 3) (n as Text).data = text
+  else td.textContent = text
+}
+
 const Row = memo(function Row({ p, onClose, onSelect }: { p: Position; onClose: (p: Position) => void; onSelect: (p: Position) => void }) {
-  const q = useQuote(p.streamerSymbol)
-  const { mark, open, day } = pnl(p, q)
-  const delta = isOption(p.instrumentType)
-    ? q?.delta !== undefined
-      ? q.delta * p.quantity * p.multiplier
-      : undefined
-    : p.instrumentType === 'Future'
-      ? p.quantity * p.multiplier
-      : p.quantity
+  const markRef = useRef<HTMLTableCellElement>(null)
+  const dayRef = useRef<HTMLTableCellElement>(null)
+  const openRef = useRef<HTMLTableCellElement>(null)
+  const dltRef = useRef<HTMLTableCellElement>(null)
+
+  useLayoutEffect(() => {
+    let prevMark: number | undefined
+    let prevMarkTxt = ''
+    let prevDayTxt = ''
+    let prevDayCls = ''
+    let prevOpenTxt = ''
+    let prevOpenCls = ''
+    let prevDltTxt = ''
+    let seeded = false
+    const opt = isOption(p.instrumentType)
+
+    const apply = (q: Quote | undefined) => {
+      const { mark, open, day } = pnl(p, q)
+      const delta = opt
+        ? q?.delta !== undefined
+          ? q.delta * p.quantity * p.multiplier
+          : undefined
+        : p.instrumentType === 'Future'
+          ? p.quantity * p.multiplier
+          : p.quantity
+
+      const markEl = markRef.current
+      if (markEl) {
+        const t = fmtPrice(mark)
+        if (t !== prevMarkTxt) {
+          prevMarkTxt = t
+          setCellText(markEl, t)
+        }
+        if (seeded && prevMark !== undefined && mark !== undefined && mark !== prevMark) flashCell(markEl, mark > prevMark ? 1 : -1)
+        prevMark = mark
+      }
+
+      const dayEl = dayRef.current
+      if (dayEl) {
+        const t = fmtSigned(day)
+        if (t !== prevDayTxt) {
+          prevDayTxt = t
+          setCellText(dayEl, t)
+        }
+        const cls = signClass(day)
+        if (cls !== prevDayCls) {
+          prevDayCls = cls
+          dayEl.className = cls ? `num ${cls}` : 'num'
+        }
+      }
+
+      const openEl = openRef.current
+      if (openEl) {
+        const t = fmtSigned(open)
+        if (t !== prevOpenTxt) {
+          prevOpenTxt = t
+          setCellText(openEl, t)
+        }
+        const cls = signClass(open)
+        if (cls !== prevOpenCls) {
+          prevOpenCls = cls
+          openEl.className = cls ? `num ${cls}` : 'num'
+        }
+      }
+
+      const dltEl = dltRef.current
+      if (dltEl) {
+        const t = delta !== undefined ? delta.toFixed(0) : '—'
+        if (t !== prevDltTxt) {
+          prevDltTxt = t
+          setCellText(dltEl, t)
+        }
+      }
+      seeded = true
+    }
+
+    apply(getQuote(p.streamerSymbol))
+    return p.streamerSymbol ? subscribeQuote(p.streamerSymbol, apply) : undefined
+  }, [p])
+
   return (
     <tr onClick={() => onSelect(p)}>
       <td className="sym" title={p.symbol}>
@@ -42,10 +119,10 @@ const Row = memo(function Row({ p, onClose, onSelect }: { p: Position; onClose: 
       </td>
       <td className={`num ${p.quantity < 0 ? 'down' : 'up'}`}>{fmtQty(p.quantity)}</td>
       <td className="num">{p.averageOpenPrice.toFixed(2)}</td>
-      <PriceCell value={mark} />
-      <td className={`num ${signClass(day)}`}>{fmtSigned(day)}</td>
-      <td className={`num ${signClass(open)}`}>{fmtSigned(open)}</td>
-      <td className="num muted">{delta !== undefined ? delta.toFixed(0) : '—'}</td>
+      <td ref={markRef} className="num">—</td>
+      <td ref={dayRef} className="num">—</td>
+      <td ref={openRef} className="num">—</td>
+      <td ref={dltRef} className="num muted">—</td>
       <td className="actions">
         <button
           className="small row-action"

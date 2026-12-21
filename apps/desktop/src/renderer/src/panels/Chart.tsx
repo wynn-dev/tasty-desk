@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CME_SESSION,
   darkTheme,
@@ -17,10 +17,11 @@ import { candleKey } from '@shared/ipc'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
+import { getGridTheme } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtPct, fmtPrice, fmtQty, signClass } from '../format'
+import { fmtPct, fmtPrice, fmtQty } from '../format'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
-import { useQuote } from '../store/quotes'
+import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import {
@@ -67,15 +68,68 @@ const MORE_INTERVALS = INTERVALS.filter((i) => !FAVORITE_INTERVALS.includes(i))
 const sessionFor = (streamer: string | undefined) => (streamer?.startsWith('/') ? CME_SESSION : US_EQUITY_SESSION)
 
 const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: string | undefined }) {
-  const q = useQuote(streamer)
-  const last = q?.last
-  if (last === undefined) return null
-  const chg = q?.prevClose ? last - q.prevClose : undefined
-  return (
-    <span className={`quote-head ${signClass(chg)}`}>
-      {fmtPrice(last)} {chg !== undefined && q?.prevClose ? `${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})` : ''}
-    </span>
-  )
+  const ref = useRef<HTMLCanvasElement>(null)
+  useLayoutEffect(() => {
+    const canvas = ref.current
+    if (!canvas) return
+    if (!streamer) {
+      canvas.style.display = 'none'
+      return
+    }
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) return
+    const theme = getGridTheme()
+    const dpr = window.devicePixelRatio || 1
+    const cssW = 165
+    const cssH = 18
+    canvas.width = Math.round(cssW * dpr)
+    canvas.height = Math.round(cssH * dpr)
+    canvas.style.width = `${cssW}px`
+    canvas.style.height = `${cssH}px`
+
+    retain([streamer])
+    let prevTxt = ''
+    let prevColor = ''
+    let shown = false
+    const apply = (q: import('@shared/types').Quote | undefined) => {
+      const last = q?.last
+      if (last === undefined) {
+        if (shown) {
+          canvas.style.display = 'none'
+          shown = false
+        }
+        return
+      }
+      const chg = q?.prevClose ? last - q.prevClose : undefined
+      const color = chg === undefined || !Number.isFinite(chg) || chg === 0 ? theme.text : chg > 0 ? theme.up : theme.down
+      const txt =
+        chg !== undefined && q?.prevClose
+          ? `${fmtPrice(last)} ${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})`
+          : fmtPrice(last)
+      if (shown && txt === prevTxt && color === prevColor) return
+      prevTxt = txt
+      prevColor = color
+      if (!shown) {
+        canvas.style.display = 'inline-block'
+        shown = true
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, cssW, cssH)
+      ctx.font = theme.fontBold
+      ctx.fillStyle = color
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'right'
+      ctx.fillText(txt, cssW, cssH / 2)
+    }
+    apply(getQuote(streamer))
+    const off = subscribeQuote(streamer, apply)
+    return () => {
+      off()
+      release([streamer])
+    }
+  }, [streamer])
+  return <canvas ref={ref} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
 })
 
 type Pending = { kind: 'replace'; order: Order; price: number; from?: number } | { kind: 'cancel'; order: Order }
@@ -303,9 +357,17 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     const months = interval === '1M' ? new MonthBuilder() : null
     setLoading(true)
     let last = 0
+    const pendingBars = new Map<number, import('@shared/types').Candle>()
+    const flushBars = () => {
+      if (!pendingBars.size) return
+      for (const b of pendingBars.values()) engine.updateBar(b)
+      pendingBars.clear()
+    }
     const off = tasty.on('candles', (u) => {
       if (u.key !== key) return
       if (u.snapshot) {
+        pendingBars.clear()
+        cancelTrailingFlush(flushBars)
         const bars = months ? months.set(u.candles) : u.candles
         engine.setBars(bars)
         last = bars.at(-1)?.time ?? 0
@@ -313,15 +375,20 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
         setStaleBars(!!u.stale)
         return
       }
+      let added = false
       for (const b of months ? months.update(u.candles) : u.candles) {
         if (b.time < last) continue
-        engine.updateBar(b)
+        pendingBars.set(b.time, b)
         last = b.time
+        added = true
       }
+      if (added) scheduleTrailingFlush(flushBars)
     })
     tasty.subscribeCandles(streamer, period, lookbackFrom(interval), rth)
     return () => {
       off()
+      cancelTrailingFlush(flushBars)
+      pendingBars.clear()
       tasty.unsubscribeCandles(streamer, period, rth)
     }
   }, [engine, streamer, interval, rth, status?.sessionId])

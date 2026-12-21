@@ -251,6 +251,11 @@ export class ChartEngine {
     return this.kinetic.active
   }
 
+  /** True while interactive overlay elements (crosshair, drag, drawing creation) are active. */
+  get hasActiveOverlay(): boolean {
+    return this.crosshair.visible || this.drag !== null || this.creating !== null
+  }
+
   // -------------------------------------------------------------------------
   // Data
 

@@ -16,8 +16,7 @@ test('paints the cached desk on the first frame while the server is down', async
   const firstPosition = (await positions.first().locator('td').first().textContent())!.trim()
   const netLiq = page.locator('.titlebar .kv', { hasText: 'Net liq' }).locator('b')
   await expect(netLiq).toHaveText(/\$/)
-  const spyLast = panel(page, 'watchlist').locator('tr', { hasText: /^SPY/ }).first().locator('td.num').first()
-  await expect(spyLast).toHaveText(/\d+\.\d{2}/)
+  await expect.poll(() => panel(page, 'watchlist').locator('canvas.grid-canvas').evaluate((el: any) => el.__grid?.getRow('SPY')?.last ?? '')).toMatch(/\d+\.\d{2}/)
   await pickSymbol(panel(page, 'chart'), 'SPY')
   await expect.poll(() => panel(page, 'chart').locator('.chart-canvas').evaluate((el: any) => el.__engine.series.length)).toBeGreaterThan(50)
   await expect(page.locator('.app')).not.toHaveClass(/stale/)
@@ -32,7 +31,7 @@ test('paints the cached desk on the first frame while the server is down', async
   // The desk is there with the last values, marked as cached.
   await expect(panel(p2, 'positions').locator('tbody tr').first()).toContainText(firstPosition, { timeout: 5000 })
   await expect(p2.locator('.titlebar .kv', { hasText: 'Net liq' }).locator('b')).toHaveText(/\$[\d,]+\.\d{2}/)
-  await expect(panel(p2, 'watchlist').locator('tr', { hasText: /^SPY/ }).first().locator('td.num').first()).toHaveText(/\d+\.\d{2}/)
+  await expect.poll(() => panel(p2, 'watchlist').locator('canvas.grid-canvas').evaluate((el: any) => el.__grid?.getRow('SPY')?.last ?? '')).toMatch(/\d+\.\d{2}/)
   await expect.poll(() => panel(p2, 'chart').locator('.chart-canvas').evaluate((el: any) => el.__engine.series.length)).toBeGreaterThan(50)
   await expect(panel(p2, 'chart').locator('.symbol-input input')).toHaveValue('SPY')
   await expect(panel(p2, 'chart').locator('.chart-host')).toHaveClass(/stale/)

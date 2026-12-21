@@ -236,7 +236,7 @@ export function App({ init }: { init: DesktopInit }) {
         if (t !== null) clearTimeout(t)
         t = window.setTimeout(() => tasty.saveLayout(api.toJSON()), 300)
       })
-      tasty.saveLayout(api.toJSON())
+      if (!restored) tasty.saveLayout(api.toJSON())
       markFirstContent()
     },
     [init]

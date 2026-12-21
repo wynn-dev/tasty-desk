@@ -10,6 +10,7 @@ type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
 export class CanvasPainter implements Painter {
   pixelRatio: number
+  clearOnBegin = true
   private fontSize = 11
   private fontWeight = 400
   private fontKey = ''
@@ -32,7 +33,7 @@ export class CanvasPainter implements Painter {
   beginFrame(width: number, height: number): void {
     const c = this.ctx
     c.setTransform(this.pixelRatio, 0, 0, this.pixelRatio, 0, 0)
-    c.clearRect(0, 0, width, height)
+    if (this.clearOnBegin) c.clearRect(0, 0, width, height)
     c.globalAlpha = 1
     c.setLineDash([])
     this.dash = []

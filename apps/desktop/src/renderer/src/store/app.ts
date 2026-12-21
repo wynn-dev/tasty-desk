@@ -85,9 +85,6 @@ export function initAppStores(boot: BootState) {
   tasty.on('agentStatus', (a) => agentBox.set(a))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
-  void tasty.intents().then((list) => {
-    for (const i of list) putIntent(i)
-  }, () => {})
   tasty.on('lock', (l) => lockBox.set(l))
   tasty.on('freshness', (f) => freshnessBox.set(f))
   const { status } = boot
@@ -101,9 +98,15 @@ export function initAppStores(boot: BootState) {
   lockBox.set(boot.lock)
   freshnessBox.set(boot.freshness)
   if (boot.agent) agentBox.set(boot.agent)
-  else void tasty.agentStatus().then((a) => !agentBox.get() && agentBox.set(a), () => {})
   seedQuotes(boot.quotes)
   initUserState(boot.userState)
+  // Defer secondary IPC fetches until after the first painted frame.
+  setTimeout(() => {
+    void tasty.intents().then((list) => {
+      for (const i of list) putIntent(i)
+    }, () => {})
+    if (!boot.agent && !agentBox.get()) void tasty.agentStatus().then((a) => !agentBox.get() && agentBox.set(a), () => {})
+  }, 0)
 }
 
 export const useStatus = () => statusBox.use()

@@ -1,47 +1,225 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
+import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtPrice, fmtTime } from '../format'
 import { setLinked, useLinked, useStatus } from '../store/app'
+import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
 const MAX = 300
+const ROW_H = 19
+const HEADER_H = 24
+const PAD_X = 6
+
+const MONO_FONT = "400 11.5px ui-monospace, 'SF Mono', Menlo, monospace"
+
+let lastSec = -1
+let lastSecStr = ''
+function fmtTimeCached(ms: number): string {
+  const sec = Math.floor(ms / 1000)
+  if (sec !== lastSec) {
+    lastSec = sec
+    lastSecStr = fmtTime(ms)
+  }
+  return lastSecStr
+}
 
 export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & { symbol?: string; streamer?: string }>) {
   const linked = useLinked(params.link)
   const status = useStatus()
   const symbol = linked?.symbol ?? params.symbol
   const streamer = linked?.streamerSymbol ?? params.streamer
-  const [rows, setRows] = useState<TimeSale[]>([])
+  const [hasRows, setHasRows] = useState(false)
   const buf = useRef<TimeSale[]>([])
-  const raf = useRef<number | null>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const spacerRef = useRef<HTMLDivElement>(null)
+  const scheduleRef = useRef<() => void>(() => {})
 
   useEffect(() => setTitle(symbol ? `T&S · ${symbol}` : 'Time & Sales'), [symbol, setTitle])
 
   useEffect(() => {
     if (!streamer) return
     buf.current = []
-    setRows([])
+    setHasRows(false)
+    const flushTs = () => scheduleRef.current()
     tasty.subscribeTimeSales(streamer)
     const off = tasty.on('timesales', (u) => {
-      if (u.symbol !== streamer) return
-      // newest first, capped
-      const next = [...u.items].reverse().concat(buf.current)
-      buf.current = next.length > MAX ? next.slice(0, MAX) : next
-      if (raf.current === null)
-        raf.current = requestAnimationFrame(() => {
-          raf.current = null
-          setRows(buf.current)
-        })
+      if (u.symbol !== streamer || !u.items.length) return
+      const cur = buf.current
+      const add = u.items
+      const nextLen = Math.min(MAX, cur.length + add.length)
+      const next = new Array<TimeSale>(nextLen)
+      let k = 0
+      for (let i = add.length - 1; i >= 0 && k < nextLen; i--) next[k++] = add[i]
+      for (let i = 0; i < cur.length && k < nextLen; i++) next[k++] = cur[i]
+      buf.current = next
+      if (!cur.length) setHasRows(true)
+      else scheduleTrailingFlush(flushTs)
     })
     return () => {
       off()
+      cancelTrailingFlush(flushTs)
       tasty.unsubscribeTimeSales(streamer)
-      if (raf.current !== null) cancelAnimationFrame(raf.current)
-      raf.current = null
     }
   }, [streamer, status?.sessionId])
+
+  useLayoutEffect(() => {
+    if (!hasRows) return
+    const scrollEl = scrollRef.current
+    const canvas = canvasRef.current
+    const spacer = spacerRef.current
+    if (!scrollEl || !canvas || !spacer) return
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) return
+    const theme = getGridTheme()
+
+    let w = 0
+    let h = 0
+    let dpr = window.devicePixelRatio || 1
+    let atlas: NumericAtlas | null = tryGetNumericAtlas(dpr, theme)
+    let scrollTop = scrollEl.scrollTop
+    let raf = 0
+    let destroyed = false
+    let lastSpacerH = 0
+
+    const paint = () => {
+      raf = 0
+      if (destroyed || w <= 0 || h <= 0) return
+      const rows = buf.current
+      const n = rows.length
+      const wantH = HEADER_H + n * ROW_H > h ? HEADER_H + n * ROW_H : 0
+      if (wantH !== lastSpacerH) {
+        lastSpacerH = wantH
+        spacer.style.height = `${wantH}px`
+      }
+
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, w, h)
+
+      // Column positions matching original 4-col table (Time, Price, Size, Ex)
+      const exW = 28
+      const sizeW = Math.max(48, Math.round((w - exW) * 0.22))
+      const priceW = Math.max(72, Math.round((w - exW) * 0.36))
+      const timeW = Math.max(70, w - exW - sizeW - priceW)
+      const xTime = PAD_X
+      const xPrice = timeW + priceW - PAD_X
+      const xSize = timeW + priceW + sizeW - PAD_X
+      const xEx = timeW + priceW + sizeW + PAD_X
+
+      // Body rows
+      const bodyH = Math.max(0, h - HEADER_H)
+      const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H))
+      const lastRow = Math.min(n - 1, Math.ceil((scrollTop + bodyH) / ROW_H))
+
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, HEADER_H, w, bodyH)
+      ctx.clip()
+      ctx.textBaseline = 'middle'
+
+      for (let i = firstRow; i <= lastRow; i++) {
+        const r = rows[i]
+        const prev = rows[i + 1]
+        const dir = r.side === 'BUY' ? 1 : r.side === 'SELL' ? -1 : prev ? (r.price > prev.price ? 1 : r.price < prev.price ? -1 : 0) : 0
+        const y = HEADER_H + i * ROW_H - scrollTop
+        const midY = y + ROW_H / 2
+
+        ctx.font = MONO_FONT
+        ctx.fillStyle = theme.muted
+        ctx.textAlign = 'left'
+        ctx.fillText(fmtTimeCached(r.time), xTime, midY)
+
+        const a = atlas ?? (atlas = tryGetNumericAtlas(dpr, theme))
+        const priceTxt = fmtPrice(r.price)
+        const priceColorRow = dir > 0 ? COLOR_UP : dir < 0 ? COLOR_DOWN : COLOR_TEXT
+        if (!a || !drawNumericRight(ctx, a, priceTxt, priceColorRow, xPrice, midY)) {
+          ctx.font = theme.font
+          ctx.fillStyle = dir > 0 ? theme.up : dir < 0 ? theme.down : theme.text
+          ctx.textAlign = 'right'
+          ctx.fillText(priceTxt, xPrice, midY)
+        }
+
+        const sizeTxt = String(r.size)
+        if (!a || !drawNumericRight(ctx, a, sizeTxt, COLOR_TEXT, xSize, midY)) {
+          ctx.font = theme.font
+          ctx.fillStyle = theme.text
+          ctx.textAlign = 'right'
+          ctx.fillText(sizeTxt, xSize, midY)
+        }
+
+        ctx.font = theme.font
+        ctx.fillStyle = theme.muted
+        ctx.textAlign = 'left'
+        ctx.fillText(r.exchange ?? '', xEx, midY)
+
+        ctx.fillStyle = theme.rowBorder
+        ctx.fillRect(0, y + ROW_H - 1, w, 1)
+      }
+      ctx.restore()
+
+      // Header
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, w, HEADER_H)
+      ctx.font = theme.fontHead
+      ctx.fillStyle = theme.muted
+      ctx.textBaseline = 'middle'
+      const hm = HEADER_H / 2
+      ctx.textAlign = 'left'
+      ctx.fillText('TIME', xTime, hm)
+      ctx.textAlign = 'right'
+      ctx.fillText('PRICE', xPrice, hm)
+      ctx.fillText('SIZE', xSize, hm)
+      ctx.textAlign = 'left'
+      ctx.fillText('EX', xEx, hm)
+
+      ctx.strokeStyle = theme.lineStrong
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      const by = snapH(HEADER_H, dpr)
+      ctx.moveTo(0, by)
+      ctx.lineTo(w, by)
+      ctx.stroke()
+    }
+
+    const schedule = () => {
+      if (!raf && !destroyed) raf = requestAnimationFrame(paint)
+    }
+    scheduleRef.current = schedule
+
+    const resize = () => {
+      dpr = window.devicePixelRatio || 1
+      atlas = tryGetNumericAtlas(dpr, theme)
+      w = Math.max(1, scrollEl.clientWidth)
+      h = Math.max(1, scrollEl.clientHeight)
+      canvas.width = Math.round(w * dpr)
+      canvas.height = Math.round(h * dpr)
+      canvas.style.width = `${w}px`
+      canvas.style.height = `${h}px`
+      schedule()
+    }
+
+    const onScroll = () => {
+      scrollTop = scrollEl.scrollTop
+      schedule()
+    }
+
+    scrollEl.addEventListener('scroll', onScroll, { passive: true })
+    const ro = new ResizeObserver(resize)
+    ro.observe(scrollEl)
+    resize()
+    paint()
+
+    return () => {
+      destroyed = true
+      if (raf) cancelAnimationFrame(raf)
+      scrollEl.removeEventListener('scroll', onScroll)
+      ro.disconnect()
+    }
+  }, [hasRows])
 
   return (
     <div className="panel">
@@ -54,35 +232,14 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       </Toolbar>
       {!streamer ? (
         <Empty>Enter a symbol</Empty>
-      ) : !rows.length ? (
+      ) : !hasRows ? (
         <Empty>Waiting for prints…</Empty>
       ) : (
-        <div className="scroll">
-          <table className="grid tight">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th className="num">Price</th>
-                <th className="num">Size</th>
-                <th>Ex</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => {
-                // Colour by aggressor when known (at ask = buy, at bid = sell), else by tick direction.
-                const prev = rows[i + 1]
-                const dir = r.side === 'BUY' ? 'up' : r.side === 'SELL' ? 'down' : prev ? (r.price > prev.price ? 'up' : r.price < prev.price ? 'down' : '') : ''
-                return (
-                  <tr key={`${r.time}-${i}`} className={`ts-${dir || 'flat'}`}>
-                    <td className="muted mono">{fmtTime(r.time)}</td>
-                    <td className={`num ${dir}`}>{fmtPrice(r.price)}</td>
-                    <td className="num">{r.size}</td>
-                    <td className="muted">{r.exchange}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+        <div className="scroll grid-scroll" ref={scrollRef}>
+          <div className="grid-sticky">
+            <canvas className="grid-canvas" ref={canvasRef} aria-label="Time & Sales" />
+          </div>
+          <div className="grid-spacer" ref={spacerRef} style={{ height: HEADER_H }} />
         </div>
       )}
     </div>

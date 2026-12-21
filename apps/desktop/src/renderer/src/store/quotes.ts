@@ -8,6 +8,7 @@ import { tasty } from '../api'
 
 const quotes = new Map<string, Quote>()
 const listeners = new Map<string, Set<() => void>>()
+const directListeners = new Map<string, Set<(q: Quote | undefined) => void>>()
 const refs = new Map<string, number>()
 let pendingSub = new Set<string>()
 let pendingUnsub = new Set<string>()
@@ -73,17 +74,56 @@ export function getQuote(sym: string | undefined): Quote | undefined {
 }
 
 const NOTIFY_INTERVAL_MS = 50
+const TRAILING_SYNC_MS = 45
 const dirtySyms = new Set<string>()
 let notifyTimer: number | null = null
 let microQueued = false
 let lastFlushAt = 0
 const flushHooks = new Set<() => void>()
+const trailingHooks = new Set<() => void>()
+let trailingTimer: number | null = null
 
 /** Register a callback invoked once at the end of each coalesced quote flush (e.g. flash sweep). */
 export function onQuoteFlush(cb: () => void): () => void {
   flushHooks.add(cb)
   return () => {
     flushHooks.delete(cb)
+  }
+}
+
+function runTrailingHooks() {
+  if (trailingTimer !== null) {
+    clearTimeout(trailingTimer)
+    trailingTimer = null
+  }
+  if (!trailingHooks.size) return
+  const cbs = [...trailingHooks]
+  trailingHooks.clear()
+  for (let i = 0; i < cbs.length; i++) cbs[i]()
+}
+
+/**
+ * Queue a one-shot callback to piggyback on the next quote flush (or run within
+ * 45 ms if no quotes arrive), aligning Chart/T&S to the same compositor frame
+ * without triggering an extra leading-edge flush.
+ */
+export function scheduleTrailingFlush(cb: () => void) {
+  trailingHooks.add(cb)
+  if (trailingTimer === null) trailingTimer = window.setTimeout(runTrailingHooks, TRAILING_SYNC_MS)
+}
+
+export function cancelTrailingFlush(cb: () => void) {
+  trailingHooks.delete(cb)
+}
+
+/** Subscribe directly to coalesced 50 ms quote flushes without triggering React re-renders. */
+export function subscribeQuote(sym: string, cb: (q: Quote | undefined) => void): () => void {
+  let set = directListeners.get(sym)
+  if (!set) directListeners.set(sym, (set = new Set()))
+  set.add(cb)
+  return () => {
+    set!.delete(cb)
+    if (!set!.size) directListeners.delete(sym)
   }
 }
 
@@ -95,15 +135,22 @@ function flushNotifications() {
     const syms = [...dirtySyms]
     dirtySyms.clear()
     for (let i = 0; i < syms.length; i++) {
-      const set = listeners.get(syms[i])
+      const sym = syms[i]
+      const dl = directListeners.get(sym)
+      if (dl) {
+        const q = quotes.get(sym)
+        for (const l of dl) l(q)
+      }
+      const set = listeners.get(sym)
       if (set) for (const l of set) l()
     }
   }
+  runTrailingHooks()
   for (const h of flushHooks) h()
 }
 
 function notify(sym: string) {
-  if (!listeners.has(sym)) return
+  if (!directListeners.has(sym) && !listeners.has(sym)) return
   dirtySyms.add(sym)
   if (microQueued || notifyTimer !== null) return
   const elapsed = performance.now() - lastFlushAt
@@ -140,9 +187,14 @@ tasty.on(
           continue
         }
         const prev = quotes.get(sym)
-        const next: Quote = prev ? { ...prev } : {}
-        i = applyQuoteMask(next, data, i, mask, ts)
-        quotes.set(sym, next)
+        // Only clone when React useSyncExternalStore listeners need a fresh object identity.
+        if (prev && !listeners.has(sym)) {
+          i = applyQuoteMask(prev, data, i, mask, ts)
+        } else {
+          const next: Quote = prev ? { ...prev } : {}
+          i = applyQuoteMask(next, data, i, mask, ts)
+          quotes.set(sym, next)
+        }
         notify(sym)
         count++
       }

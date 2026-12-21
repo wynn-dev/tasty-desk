@@ -45,7 +45,8 @@ async function start(home, extra = {}) {
 
 const LIVE_ROW = (sel) => {
   const td = document.querySelector('[data-panel="watchlist"] tbody tr td.num')
-  return td && /\d/.test(td.textContent ?? '') && (!sel || !document.querySelector('.app.stale')) ? Date.now() : 0
+  const txt = td ? (td.textContent ?? '') : (document.querySelector('[data-panel="watchlist"] canvas.grid-canvas')?.__grid?.getRow(0)?.last ?? '')
+  return /\d/.test(txt) && (!sel || !document.querySelector('.app.stale')) ? Date.now() : 0
 }
 
 const server = await startSimServer()

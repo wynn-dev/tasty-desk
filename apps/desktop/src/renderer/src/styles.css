@@ -255,6 +255,24 @@ button.row-action {
   overflow: auto;
   contain: strict;
 }
+.grid-scroll {
+  position: relative;
+}
+.grid-sticky {
+  position: sticky;
+  top: 0;
+  left: 0;
+  height: 0;
+  z-index: 1;
+}
+.grid-canvas {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'cv11' 1;
+}
+.grid-spacer {
+  pointer-events: none;
+}
 .empty {
   flex: 1;
   display: flex;
@@ -551,6 +569,9 @@ td.clickable:hover {
 .quote-head {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'cv11' 1;
+  white-space: nowrap;
+  contain: layout style;
 }
 
 /* link colors */
@@ -1710,6 +1731,7 @@ td.status-contingent {
 .app.stale .workspace .grid tbody,
 .app.stale .workspace .quote-head,
 .app.stale .workspace .quote-strip,
+.app.stale .workspace .grid-canvas,
 .app.stale .workspace .chart-host canvas {
   opacity: 0.62;
   transition: opacity 0.2s;

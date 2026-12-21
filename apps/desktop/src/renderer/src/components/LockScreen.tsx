@@ -18,18 +18,22 @@ const REASON: Record<string, string> = {
 export function LockScreen() {
   const lock = useLock()
   const status = useStatus()
+  const locked = !!lock?.locked
   const [now, setNow] = useState(Date.now())
 
   useEffect(() => {
+    if (!locked) return
+    setNow(Date.now())
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
-  }, [])
+  }, [locked])
 
   const unlock = () => {
     if (!lock?.authenticating) void tasty.unlock()
   }
 
   useEffect(() => {
+    if (!locked) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
@@ -38,9 +42,9 @@ export function LockScreen() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [locked, lock?.authenticating])
 
-  if (!lock?.locked) return null
+  if (!locked) return null
   const server = status?.server
   const up = server?.state === 'connected'
   const method = lock.touchId ? 'Touch ID' : 'your Mac password'

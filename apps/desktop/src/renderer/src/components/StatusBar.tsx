@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import type { ConnState, Env, PerfStats } from '@shared/types'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
@@ -17,6 +17,15 @@ function Dot({ state, label, title }: { state: ConnState; label: string; title?:
   )
 }
 
+const Clock = memo(function Clock() {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  return <span className="clock">{fmtTimeET(now)} ET</span>
+})
+
 export function StatusBar({
   onOpenConnection,
   onOpenAgents,
@@ -32,13 +41,7 @@ export function StatusBar({
   const account = useAccount()
   const fresh = useFreshness()
   const lock = useLock()
-  const [now, setNow] = useState(Date.now())
   const [stats, setStats] = useState<PerfStats | null>(null)
-
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
 
   useEffect(() => {
     if (!perf) return
@@ -119,7 +122,7 @@ export function StatusBar({
           <Icon name="lock" />
         </button>
       )}
-      <span className="clock">{fmtTimeET(now)} ET</span>
+      <Clock />
     </div>
   )
 }

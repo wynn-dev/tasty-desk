@@ -8,18 +8,18 @@ import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/
 import * as UI from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
-import { chainWindow, fitColumns, windowIsOff } from '../lib/chain'
+import { chainStatsFit, chainWindow, fitColumns, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
-import { STRATEGIES, buildStrategy } from '../lib/options'
+import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
 import { editTicket } from '../lib/orders'
 import { withMid } from '../lib/pricing'
-import { useQuote } from '../lib/quotes'
 import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
 import { draftOf, stageLeg, type TicketDraft } from '../lib/ticket'
+import { barText, pt, useTextScale } from '../lib/textScale'
 import { Empty, Seg } from './bits'
 import { ColumnPicker } from './chain/Columns'
 import { ChainGrid } from './chain/Grid'
@@ -28,9 +28,12 @@ import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
 import type { ScrollHandle } from './grid/openAt'
 import { VOL_VIEWS, VolView } from './vol/VolView'
+import { TallSheet } from './SheetBody'
+import { useSize } from './size'
 
-/** Room of the CHAIN | VOL switch. */
+/** Room of the CHAIN | VOL switch, at the standard text size. */
 const SEG_W = 120
+const TOOLS_H = 38
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -40,7 +43,7 @@ function underlyingOf(i: Instrument): Instrument {
 
 export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
   const box = useRef<HTMLDivElement | null>(null)
-  const [width, setWidth] = useState(0)
+  const { w: width, h: height } = useSize(box)
   const symbol = useStore(ui, (s) => s.symbol)
   const und = useMemo(() => underlyingOf(symbol), [symbol])
   const online = useStore(conn, (c) => c.state === 'ready')
@@ -64,16 +67,6 @@ export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?:
     }
   }, [und.symbol, online])
 
-  useEffect(() => {
-    const el = box.current
-    if (!el) return
-    const m = () => setWidth(Math.round(el.getBoundingClientRect().width))
-    m()
-    const ro = new ResizeObserver(m)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
   const status =
     error && !chain
       ? `Could not load the chain: ${error}`
@@ -86,12 +79,12 @@ export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?:
           : null
   return (
     <div ref={box} className="panel grow" data-testid={testID}>
-      {status || !chain ? <Empty>{status}</Empty> : width > 0 ? <Loaded key={und.symbol} und={und} chain={chain} width={width} mode={mode} onTrade={onTrade} /> : null}
+      {status || !chain ? <Empty>{status}</Empty> : width > 0 ? <Loaded key={und.symbol} und={und} chain={chain} width={width} height={height} mode={mode} onTrade={onTrade} /> : null}
     </div>
   )
 }
 
-function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: OptionChain; width: number; mode: ChainMode; onTrade?: () => void }) {
+function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument; chain: OptionChain; width: number; height: number; mode: ChainMode; onTrade?: () => void }) {
   const [multi, setMulti] = useState(false)
   const [picker, setPicker] = useState(false)
   const draft = useStore(ticket)
@@ -100,6 +93,10 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
   const picked = useStore(selection, (s) => s[und.symbol]?.expiry)
   const volView = useStore(ui, (s) => s.volView)
   const metrics = useMetrics(und.symbol)
+  const text = useTextScale()
+  const bar = barText(text)
+  const segW = SEG_W * bar
+  const toolsH = Math.round(TOOLS_H * bar)
   // on a narrow panel the last views are off to the right: bring the shown one in
   const tools = useRef<ScrollHandle | null>(null)
   const chips = useRef<HTMLDivElement | null>(null)
@@ -107,10 +104,10 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
     const r = requestAnimationFrame(() => {
       const last = mode === 'vol' && VOL_VIEWS.findIndex((v) => v.id === volView) > 2
       const content = chips.current?.getBoundingClientRect().width ?? 0
-      tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - SEG_W)) : 0, y: 0, animated: false })
+      tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - segW)) : 0, y: 0, animated: false })
     })
     return () => cancelAnimationFrame(r)
-  }, [mode, volView, width])
+  }, [mode, volView, width, segW])
 
   // the picked expiration, or the first at least a week out
   const byDate = useMemo(() => [...chain.expirations].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), [chain])
@@ -138,7 +135,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
   useQuoteSubs(draft.legs.map((l) => l.instrument.streamerSymbol))
 
   const top = rows.length ? rows[rows.length - 1].strike : 0
-  const fit = useMemo(() => fitColumns(normalizeChainColumns(chosen), width, Math.min(top, spot ?? top)), [chosen, width, top, spot === undefined])
+  const fit = useMemo(() => fitColumns(normalizeChainColumns(chosen), width, Math.min(top, spot ?? top), text), [chosen, width, top, spot === undefined, text])
 
   const onStage = useCallback(
     (inst: Instrument, side: 'buy' | 'sell') => {
@@ -151,10 +148,10 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
 
   return (
     <>
-      <OptionStats underlying={und} exp={exp} width={width} />
+      {chainStatsFit(height, text) ? <OptionStats underlying={und} exp={exp} width={width} /> : null}
       <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} />
-      <div className="row" style={{ flex: 'none', height: 39, borderBottom: '1px solid var(--line)' }}>
-        <div className="row" style={{ paddingLeft: 8, width: SEG_W, boxSizing: 'border-box', flex: 'none' }}>
+      <div className="row bar" style={{ flex: 'none', height: toolsH + 1, borderBottom: '1px solid var(--line)' }}>
+        <div className="row" style={{ paddingLeft: 8, width: segW, boxSizing: 'border-box', flex: 'none' }}>
           <Seg<ChainMode>
             value={mode}
             options={[
@@ -165,8 +162,8 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
             testID="chain-mode"
           />
         </div>
-        <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: 38 }}>
-          <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: 38, width: 'max-content' }}>
+        <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: toolsH }}>
+          <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: toolsH, width: 'max-content' }}>
             {mode === 'vol' ? (
               VOL_VIEWS.map((v) => (
                 <button
@@ -207,7 +204,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
           </div>
         </UI.Scroll>
         {mode === 'chain' ? (
-          <button type="button" className="iconBtn" style={{ borderLeft: '1px solid var(--line)', height: 38, padding: '0 10px' }} onClick={() => setPicker(true)} data-testid="chain-columns">
+          <button type="button" className="iconBtn" style={{ borderLeft: '1px solid var(--line)', height: toolsH, padding: '0 10px' }} onClick={() => setPicker(true)} data-testid="chain-columns">
             COLS
           </button>
         ) : null}
@@ -216,17 +213,17 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
         <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} />
       ) : (
         <>
-          <div className="thead" style={{ padding: 0 }}>
+          <div className="thead" style={{ padding: 0, '--fs': String(Math.min(bar, fit.zoom)) }}>
             {fit.side.map((c) => (
-              <span key={c.id} className="th" style={{ width: c.width, boxSizing: 'border-box', paddingRight: 6 }}>
+              <span key={c.id} className="th" style={{ width: c.width * fit.zoom, boxSizing: 'border-box', paddingRight: 6 * fit.zoom }}>
                 {c.label}
               </span>
             ))}
-            <span className="th" style={{ width: fit.strikeWidth, textAlign: 'center' }}>
+            <span className="th" style={{ width: fit.strikeWidth * fit.zoom, textAlign: 'center' }}>
               STRIKE
             </span>
             {[...fit.side].reverse().map((c) => (
-              <span key={c.id} className="th" style={{ width: c.width, boxSizing: 'border-box', paddingRight: 6 }}>
+              <span key={c.id} className="th" style={{ width: c.width * fit.zoom, boxSizing: 'border-box', paddingRight: 6 * fit.zoom }}>
                 {c.label}
               </span>
             ))}
@@ -235,37 +232,30 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
           <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
         </>
       )}
-      <Staged draft={draft} spotSym={spotSym} multiplier={exp.multiplier ?? chain.sharesPerContract} onTrade={onTrade} />
+      <Staged draft={draft} onTrade={onTrade} />
     </>
   )
 }
 
-function Staged({ draft, spotSym, multiplier, onTrade }: { draft: TicketDraft; spotSym: string; multiplier: number; onTrade?: () => void }) {
+function Staged({ draft, onTrade }: { draft: TicketDraft; onTrade?: () => void }) {
   const [risk, setRisk] = useState(false)
   return (
     <>
       <StagedBar draft={draft} onRisk={() => setRisk(true)} onTrade={onTrade} />
-      <UI.Sheet.Root open={risk} onOpenChange={setRisk} snapPoints={[0.62, 0.95]}>
-        <UI.Sheet.Viewport>
-          <UI.Sheet.Popup>
-            <div className="td sheetBody" style={{ height: 500 }}>
-              <div className="row" style={{ justifyContent: 'flex-end', padding: '4px 8px 0' }}>
-                <button type="button" className="iconBtn accent" onClick={() => setRisk(false)} data-testid="risk-close">
-                  DONE
-                </button>
-              </div>
-              <LiveRisk draft={draft} spotSym={spotSym} multiplier={multiplier} />
-            </div>
-          </UI.Sheet.Popup>
-        </UI.Sheet.Viewport>
-      </UI.Sheet.Root>
+      <TallSheet open={risk} title="Risk" share={0.7} onClose={() => setRisk(false)} closeID="risk-close">
+        <LiveRisk draft={draft} />
+      </TallSheet>
     </>
   )
 }
 
-function LiveRisk({ draft, spotSym, multiplier }: { draft: TicketDraft; spotSym: string; multiplier: number }) {
-  useQuote(spotSym)
-  return <RiskGraph draft={draft} spot={spotOf(spotSym)} multiplier={multiplier} />
+/** The staged legs keep their own underlying when another symbol is followed. */
+function LiveRisk({ draft }: { draft: TicketDraft }) {
+  const market = useMemo(() => riskMarketOf(draft.legs, chains.values()), [draft.legs])
+  const streamer = typeof market === 'string' ? undefined : market.streamer
+  useQuoteSubs(streamer ? [streamer] : [])
+  const spot = useSpot(streamer)
+  return typeof market === 'string' ? <Empty>{market}</Empty> : <RiskGraph draft={draft} spot={spot} market={market} />
 }
 
 function StagedBar({ draft, onRisk, onTrade }: { draft: TicketDraft; onRisk: () => void; onTrade?: () => void }) {
@@ -278,7 +268,7 @@ function StagedBar({ draft, onRisk, onTrade }: { draft: TicketDraft; onRisk: () 
         <span className="lbl">
           {draft.legs.length} leg{draft.legs.length > 1 ? 's' : ''} · {n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'}
         </span>
-        <span style={{ fontSize: 11.5 }} className="muted">
+        <span style={{ fontSize: pt(11.5) }} className="muted">
           {draft.legs.map((l) => `${l.side === 'buy' ? '+' : '−'}${l.ratio} ${l.instrument.symbol.slice(-9, -8)}${Number(l.instrument.symbol.slice(-8)) / 1000 || l.instrument.symbol}`).join('  ')}
         </span>
       </div>

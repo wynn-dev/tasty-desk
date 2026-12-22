@@ -2,13 +2,18 @@
 // the link, or paste it), then turn on Face ID / Touch ID order confirmation.
 // No password, ever.
 import { parsePairingLink } from '@tasty-desk/protocol'
-import { useEffect, useState } from 'react'
+import { One } from 'one'
+import { useEffect, useRef, useState } from 'react'
 import { conn, pair, setUpTradeKey } from '../lib/conn'
 import { biometry } from '../lib/device'
 import { haptic } from '../lib/haptics'
+import { useKeyboardHeight } from '../lib/keyboard'
+import { pairWith } from '../lib/pairForm'
 import { useStore } from '../lib/store'
-import { useTopRight } from './reserve'
+import { pt } from '../lib/textScale'
+import { usePage } from './reserve'
 import { canScan, scanQr } from './scanQr'
+import { useDark } from './theme'
 
 /**
  * iOS hands an opened link to the app twice (the router's /pair route and
@@ -35,7 +40,11 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const go = (l = link) => attempt(() => pair(manual ? { url, code, name } : { link: l, name }))
+  const go = (scanned?: string) => {
+    // the answer is beneath the keyboard
+    One.Keyboard.dismiss()
+    return attempt(() => pair(pairWith({ manual, link, url, code, name }, scanned)))
+  }
 
   async function attempt(run: () => Promise<void>) {
     setBusy(true)
@@ -59,24 +68,44 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialLink])
 
-  const island = useTopRight()
+  const page = usePage()
+  const dark = useDark()
+  // With the keyboard up the form gets the room above it: Pair stays at its
+  // bottom edge and the field being typed in scrolls clear of both.
+  const keys = useKeyboardHeight()
+  const field = useRef<HTMLElement | null>(null)
+  const codeField = useRef<HTMLInputElement | null>(null)
+  const showField = () => field.current?.scrollIntoView({ block: 'center' })
+  useEffect(() => {
+    if (keys) requestAnimationFrame(showField)
+  }, [keys])
+  const onEnter = (e: { key: string }) => {
+    if (e.key === 'Enter') void go()
+  }
   return (
-    <div className="td" data-testid="pairing">
-      <div className="col scroll" style={{ flex: 1 }}>
-      <div className="col" style={{ paddingLeft: 24, paddingRight: 24, paddingBottom: 24, paddingTop: island ? island.y + island.height + 12 : 60, gap: 18, maxWidth: 560, alignSelf: 'center', width: '100%', boxSizing: 'border-box' }}>
+    <div className={dark ? 'td' : 'td td-light'} data-testid="pairing" style={{ paddingBottom: keys, boxSizing: 'border-box' }}>
+      <div
+        className="col scroll"
+        style={{ flex: 1, ...page.room }}
+        onFocus={(e) => {
+          field.current = e.target as HTMLElement
+          if (keys) showField()
+        }}
+      >
+      <div className="col" style={{ ...page.pad, gap: 18, maxWidth: 560, alignSelf: 'center', width: '100%', boxSizing: 'border-box' }}>
         <span className="brandMark">Tasty Desk</span>
-        <span className="strong" style={{ fontSize: 22 }}>
+        <span className="strong" style={{ fontSize: pt(22) }}>
           Pair with your server
         </span>
-        <span className="muted" style={{ fontSize: 13 }}>
-          On the server run <span className="mono accent">tdsrv pair --permissions read,preview,trade,modify</span>, then scan its QR code or paste the link. You pair once; the key never leaves this
+        <span className="muted" style={{ fontSize: pt(13) }}>
+          On the server run <span className="mono accent">{'tdsrv pair --permissions read,\u200bpreview,\u200btrade,\u200bmodify'}</span>, then scan its QR code or paste the link. You pair once; the key never leaves this
           iPhone's Secure Enclave.
         </span>
         {canScan() ? (
           <button
             type="button"
             className="btn btnPrimary"
-            style={{ height: 48 }}
+            style={{ minHeight: 48, flex: 'none' }}
             disabled={busy}
             onClick={async () => {
               const l = await scanQr()
@@ -97,14 +126,13 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
               className="input"
               data-testid="pair-link"
               aria-label="Pairing link"
-              placeholder="tastydesk://pair?url=…&code=…"
+              placeholder="tastydesk://pair?…"
               autoCapitalize="none"
               autoCorrect="off"
               value={link}
               onChange={(e) => setLink((e.target as HTMLInputElement).value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && link.trim()) void go()
-              }}
+              enterKeyHint="go"
+              onKeyDown={onEnter}
             />
           </div>
         ) : (
@@ -115,11 +143,16 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
                 className="input"
                 aria-label="Server address"
                 data-testid="pair-url"
-                placeholder="https://desk.example.com or http://100.x.y.z:7420"
+                placeholder="https://desk.example.com"
                 autoCapitalize="none"
                 autoCorrect="off"
                 value={url}
                 onChange={(e) => setUrl((e.target as HTMLInputElement).value)}
+                inputMode="url"
+                enterKeyHint="next"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') codeField.current?.focus()
+                }}
               />
             </div>
             <div className="field">
@@ -133,23 +166,28 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
                 autoCorrect="off"
                 value={code}
                 onChange={(e) => setCode((e.target as HTMLInputElement).value)}
+                ref={codeField}
+                enterKeyHint="go"
+                onKeyDown={onEnter}
               />
             </div>
           </>
         )}
         <div className="field">
           <span className="lbl">Device name (shown in tdsrv devices list)</span>
-          <input className="input" aria-label="Device name" value={name} onChange={(e) => setName((e.target as HTMLInputElement).value)} />
+          <input className="input" aria-label="Device name" value={name} onChange={(e) => setName((e.target as HTMLInputElement).value)} enterKeyHint="go" onKeyDown={onEnter} />
         </div>
-        {error ? (
-          <span className="down" style={{ fontSize: 13 }} data-testid="pair-error">
-            {error}
-          </span>
-        ) : null}
-        <button type="button" className="btn btnPrimary" style={{ height: 48 }} disabled={busy} onClick={() => void go()} data-testid="pair-submit">
-          {busy ? 'Pairing…' : 'Pair'}
-        </button>
-        <button type="button" className="btn btnGhost" onClick={() => setManual((m) => !m)}>
+        <div className="col" style={{ position: 'sticky', bottom: 0, flex: 'none', gap: 10, paddingTop: 8, paddingBottom: 8, backgroundColor: 'var(--bg)' }}>
+          {error ? (
+            <span className="down" style={{ fontSize: pt(13) }} data-testid="pair-error">
+              {error}
+            </span>
+          ) : null}
+          <button type="button" className="btn btnPrimary" style={{ minHeight: 48, flex: 'none' }} disabled={busy} onClick={() => void go()} data-testid="pair-submit">
+            {busy ? 'Pairing…' : 'Pair'}
+          </button>
+        </div>
+        <button type="button" className="btn btnGhost" style={{ flex: 'none' }} onClick={() => setManual((m) => !m)}>
           {manual ? 'Use a pairing link instead' : 'Enter the address and code instead'}
         </button>
       </div>
@@ -163,10 +201,12 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   const c = useStore(conn)
   const [busy, setBusy] = useState(false)
   const bio = biometry()
+  const page = usePage()
   return (
-    <div className="cover" style={{ zIndex: 40, padding: 32 }} data-testid="tradekey-setup">
-      <span className="brandMark">Paired with {c.pairing?.serverName ?? 'your server'}</span>
-      <span className="strong" style={{ fontSize: 20, textAlign: 'center' }}>
+    <div className="col scroll" style={{ flex: 1, ...page.room }} data-testid="tradekey-setup">
+      <div className="col" style={{ ...page.pad, flex: '1 0 auto', gap: 18, alignItems: 'center', justifyContent: 'center' }}>
+      <span className="brandMark" style={{ textAlign: 'center' }}>Paired with {c.pairing?.serverName ?? 'your server'}</span>
+      <span className="strong" style={{ fontSize: pt(20), textAlign: 'center' }}>
         Confirm every order with {bio.name}
       </span>
       <span className="muted" style={{ textAlign: 'center', maxWidth: 420 }}>
@@ -177,7 +217,7 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
       <button
         type="button"
         className="btn btnPrimary"
-        style={{ height: 48, minWidth: 260 }}
+        style={{ minHeight: 48, minWidth: 260 }}
         disabled={busy || !bio.available}
         data-testid="tradekey-enable"
         onClick={async () => {
@@ -197,6 +237,7 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
       <button type="button" className="btn btnGhost" onClick={onSkip} data-testid="tradekey-later">
         Later (trading stays off)
       </button>
+      </div>
     </div>
   )
 }

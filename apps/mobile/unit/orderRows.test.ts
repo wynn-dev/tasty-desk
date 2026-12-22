@@ -1,0 +1,72 @@
+import type { Order, OrderIntent } from '@tasty-desk/core/types'
+import { describe, expect, it, vi } from 'vitest'
+import { cancelOf } from '../lib/intents'
+import { donePrice, doneStatus, doneWords, priceName, priceOf } from '../lib/orderRows'
+import { intentOf } from './intents'
+
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
+
+const leg = (x: Partial<Order['legs'][0]> = {}): Order['legs'][0] => ({ instrumentType: 'Equity', symbol: 'JPM', quantity: 1, action: 'Buy to Open', ...x })
+const order = (x: Partial<Order> = {}): Order => ({ id: '77', accountNumber: 'SIM0001', status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 315.83, priceEffect: 'Debit', underlying: 'JPM', legs: [leg()], cancellable: true, editable: true, ...x })
+
+describe('order rows', () => {
+  it('names a filled order by what filled, not by what remains', () => {
+    const o = order({ status: 'Filled', legs: [leg({ remainingQuantity: 0, fills: [{ price: 315.8, quantity: 1 } as never] })] })
+    expect([doneWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 1 JPM', 'Filled', '315.80'])
+  })
+
+  it('says how much of a cancelled order filled, and at what average', () => {
+    const o = order({ status: 'Cancelled', legs: [leg({ quantity: 3, remainingQuantity: 0, fills: [{ price: 10, quantity: 1 } as never, { price: 11, quantity: 1 } as never] })] })
+    expect([doneWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 3 JPM', 'Cancelled, 2 of 3 filled', '10.50'])
+    expect(donePrice(order({ status: 'Cancelled' }))).toBe('315.83')
+    expect(donePrice(order({ status: 'Cancelled', orderType: 'Market', price: undefined, priceEffect: undefined }))).toBe('—')
+  })
+
+  it('shows the price of a fill exactly, and rounds an average to its ticks', () => {
+    const zb = (...prices: number[]) => order({ status: 'Filled', legs: [leg({ symbol: '/ZBH7', instrumentType: 'Future', quantity: prices.length, fills: prices.map((price) => ({ price, quantity: 1 }) as never) })] })
+    expect(donePrice(zb(117.53125))).toBe('117.53125')
+    expect(donePrice(zb(117.53125, 117.5625, 117.5625))).toBe('117.55208')
+    expect(donePrice(zb(680.1, 680.2, 680.2))).toBe('680.1667')
+  })
+
+  it('an unfilled stop shows its trigger; a fill the server has no price for shows a dash', () => {
+    expect(donePrice(order({ status: 'Cancelled', orderType: 'Stop', price: undefined, stopTrigger: 290 }))).toBe('290.00')
+    expect(donePrice(order({ status: 'Filled', legs: [leg({ quantity: 2, fills: [{ price: 10, quantity: 1 } as never] })] }))).toBe('—')
+  })
+
+  it('nets what a spread traded at', () => {
+    const at = (price: number, quantity: number) => [{ price, quantity } as never]
+    const o = order({ status: 'Filled', price: 1.2, legs: [leg({ quantity: 2, fills: at(3, 2) }), leg({ quantity: 2, action: 'Sell to Open', fills: at(1.75, 2) })] })
+    expect(donePrice(o)).toBe('1.25 DB')
+  })
+
+  it('gives both exits of a bracket names that differ, with side, size, symbol, type and price', () => {
+    const exit = { legs: [leg({ quantity: 4, remainingQuantity: 3, action: 'Sell to Close' })], timeInForce: 'GTC', priceEffect: 'Credit' as const }
+    expect(priceName(order({ ...exit, orderType: 'Stop', price: undefined, stopTrigger: 290 }))).toBe('Change price, SELL CLOSE 3 JPM, Stop 290.00 CR, GTC')
+    expect(priceName(order({ ...exit, price: 340 }))).toBe('Change price, SELL CLOSE 3 JPM, Limit 340.00 CR, GTC')
+    expect(priceOf(order({ orderType: 'Stop Limit', stopTrigger: 117.53125, price: 117.5 }))).toBe('117.53125/117.50')
+  })
+})
+
+describe('whose cancel it is', () => {
+  const entry = order({ id: '77', status: 'Filled', complexOrderId: '9' })
+  const stop = order({ id: '79', status: 'Cancelled', complexOrderId: '9' })
+  const cancel = (x: Partial<OrderIntent>) => [intentOf({ operation: 'cancel', targetComplexOrderId: '9', outcome: 'accepted', ...x })]
+
+  it('a bracket cancel is about the exits it ended, not the entry that had filled', () => {
+    const list = cancel({ broker: { orders: [{ id: '78', status: 'Cancelled' }, { id: '79', status: 'Cancelled' }], cancelResult: 'cancelled' } })
+    expect(cancelOf(list, entry)).toBeUndefined()
+    expect(cancelOf(list, stop)).toBe(list[0])
+  })
+
+  it('before the server lists them it is about what still works', () => {
+    const list = cancel({ outcome: 'pending' })
+    expect(cancelOf(list, entry)).toBeUndefined()
+    expect(cancelOf(list, { ...stop, status: 'Live' })).toBe(list[0])
+  })
+
+  it('an entry that filled while its own cancel was on the way still says so', () => {
+    const list = [intentOf({ operation: 'cancel', targetOrderId: '77', outcome: 'accepted', broker: { orders: [{ id: '77', status: 'Filled' }], cancelResult: 'filled' } })]
+    expect(cancelOf(list, entry)).toBe(list[0])
+  })
+})

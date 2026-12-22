@@ -1,10 +1,16 @@
 // The lock cover (Face ID / Touch ID, never a password) and the agent
 // approval sheet (pushed by the server; approve is signed with the trade key).
+//
+// On iOS the cover lies beneath the lock window, which hides the sheets too
+// (lib/lock.ts): it is there from the first frame, before that window is up.
 import type { AgentApproval, OrderIntent } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
+import { aside, setAside, toShow } from '../lib/approvals'
+import { conn } from '../lib/conn'
 import { approvals } from '../lib/data'
 import { biometry } from '../lib/device'
+import { tradeKeyReason } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
@@ -12,37 +18,37 @@ import { answerApproval, approvalReview } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { describeApproval, type ShownEnv } from '../lib/ticket'
+import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
+import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
+import { SheetBody, SheetTitle } from './SheetBody'
 
 export function LockCover() {
   const s = useStore(lock)
   const bio = biometry()
-  useEffect(() => {
-    if (s.locked && !s.prompting) void unlock()
-    // prompt once when the cover appears
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.locked])
   if (!s.locked) return null
   return (
     <div className="cover" data-testid="lock-cover" style={{ zIndex: 50 }}>
       <span className="brandMark">Tasty Desk</span>
-      <span className="muted" style={{ fontSize: 12 }}>
+      <span className="muted" style={{ fontSize: pt(12) }}>
         Locked
       </span>
-      <button type="button" className="btn btnPrimary" style={{ height: 48, minWidth: 220 }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
+      <button type="button" className="btn btnPrimary" style={{ minHeight: 48, minWidth: 220 }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
         {s.prompting ? `${bio.name}…` : `Unlock with ${bio.name}`}
       </button>
-      {s.message ? <span className="down" style={{ fontSize: 12 }}>{s.message}</span> : null}
+      {s.message ? <span className="down" style={{ fontSize: pt(12) }}>{s.message}</span> : null}
     </div>
   )
 }
 
 export function ApprovalSheet() {
-  const list = useStore(approvals)
-  const locked = useStore(lock, (s) => s.locked)
+  const all = useStore(approvals)
+  const away = useStore(aside)
+  const list = toShow(all, away, useStore(conn, (c) => !tradeKeyReason(c)))
+  // stays open beneath the lock screen: closing it would answer it
   // keyed by request: a tap meant for one request can never answer the next
-  return list.length && !locked ? <Approval key={list[0].id} a={list[0]} more={list.length - 1} /> : null
+  return list.length ? <Approval key={list[0].id} a={list[0]} more={list.length - 1} /> : null
 }
 
 const ENVS: Record<string, ShownEnv> = { LIVE: 'production', SANDBOX: 'sandbox', SIMULATOR: 'mock' }
@@ -57,6 +63,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
+  const cannot = useStore(conn, tradeKeyReason)
   // The request does not carry the review's warnings; the stored intent does.
   // Nothing is approved before they are on screen.
   const known = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
@@ -67,6 +74,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     if (missing) approvalReview(a.intentId!).then(setLoaded, (e: Error) => setError(`Its warnings could not be loaded, so it cannot be approved here: ${e.message}`))
   }, [missing, a.intentId])
   const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
+  const noApprove = missing || left === 0 || !!cannot
   const respond = async (approved: boolean) => {
     if (answering.current) return
     answering.current = true
@@ -83,22 +91,23 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     }
   }
   return (
-    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && void respond(false)}>
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void respond(false))}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="approval-sheet">
+          <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>
-              <UI.Sheet.Title>
-                <span className="lbl accent">Agent request</span>
-              </UI.Sheet.Title>
+              <SheetTitle>
+                <span className="accent">Agent request</span>
+              </SheetTitle>
               <EnvTag env={ENVS[a.env] ?? 'unknown'} />
-              {a.accountNumber ? <span className="muted" style={{ fontSize: 12 }}>{tail(a.accountNumber)}</span> : null}
+              {a.accountNumber ? <span className="muted" style={{ fontSize: pt(12) }}>{tail(a.accountNumber)}</span> : null}
               <span className="grow" />
-              <span className="muted" style={{ fontSize: 12 }}>
+              <span className="muted" style={{ fontSize: pt(12) }}>
                 {left}s
               </span>
             </div>
-            <span className="strong" style={{ fontSize: 17 }}>
+            {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}
+            <span className="strong" style={{ fontSize: pt(17) }}>
               {a.title}
             </span>
             <div className="col" style={{ gap: 4 }}>
@@ -112,14 +121,14 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{error}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
+              <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} disabled={busy || missing || left === 0} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>

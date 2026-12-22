@@ -38,8 +38,11 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.
-  - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel". Filled and closed orders from today are listed below.
-  - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button.
+  - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel".
+  - A cancel is reviewed first: the server lists every open order it ends (side, remaining quantity, price, stop, time in force), and Face ID / Touch ID signs that list. If one of them only has less left to fill by then, it still goes out, and the result says how much filled. If anything else changed, or a bracket's entry got its first fill, so that there is now a position the cancel would leave without its exits, nothing is sent and the new list is shown.
+  - Filled and closed orders from today are listed below.
+  - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button. The app never repeats a cancel by itself: once a check shows its orders still working, the server offers another one, which is reviewed and signed like the first.
+  - A cancel that did not simply cancel (partly filled, rejected, or a bracket whose orders ended differently) stays there too, until you hide it on this iPhone. Hiding covers what was shown: it comes back when the server learns more, or when the outcome turns out to be another.
   - With more than one account on the login, you pick which one to look at. Orders always name the account they were reviewed for.
   - Each position shows its day and open P/L. In a narrow pane or at large text they share a column, and mark, average and greeks go first.
   - The account line shows NET LIQ, DAY P/L, option and stock BP and the account, as many as fit, in that order. P/L moves with the quotes.
@@ -121,7 +124,7 @@ pnpm server pair --config /tmp/tdsrv --permissions read,preview,trade,modify
 
 On the simulator: enrol Touch ID / Face ID under Features › Touch ID / Face ID › Enrolled, or with `xcrun simctl spawn <udid> notifyutil -p com.apple.BiometricKit.enrollmentChanged`. Answer a prompt with Features › Matching Touch, or `notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match`.
 
-Pure logic has unit tests in the repo's vitest run (`unit/`): the ticket, the order flow and its state machine, accounts and intents, prices, Black-Scholes and the risk curves, the Duo layouts, formatting.
+Pure logic has unit tests in the repo's vitest run (`unit/`): the ticket, the order flow and its state machine, accounts and intents, prices, Black-Scholes and the risk curves, the Duo layouts, formatting. How the app cancels is tested against a real simulator server, in `apps/server/tests/phoneCancels.test.ts`.
 
 ## Tests on the iOS Simulator (`one test`)
 
@@ -136,7 +139,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `ticket` (folded Duo) | A DAY buy with a take profit and a stop loss: the review scrolls into view, and Send names both exits as GTC. |
 | `ticket` (folded Duo, no stop price) | Review says "Enter a stop price" in view, also when it fails twice in a row. |
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
-| `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe: three server intents, each signed once with the trade key and sent once. |
+| `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
 | `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |
 | `readable` | In every pose of the Duo, on every tab, at 90%, 100%, 135% and 200% text: no text is cut, written over, or under the housing, the clock or the home indicator (`lib/audit.ts`). |

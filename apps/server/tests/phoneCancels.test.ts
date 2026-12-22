@@ -1,0 +1,491 @@
+// Cancels as the iPhone app sends them: its own modules (apps/mobile/lib)
+// against a real simulator server. Only what is iOS itself is stood in for:
+// storage, Face ID, the Secure Enclave keys and the native lock window.
+import { join } from 'node:path'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import type { BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
+import { rawToDer, type DeviceSigner } from '@tasty-desk/protocol'
+import { createPairingCode } from '../src/auth'
+import { makeSigner, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+
+const A1 = '5WT00001'
+const MOBILE = join(import.meta.dir, '../../mobile')
+
+// ------------------------------------------------------------------ the iPhone
+
+interface Signed {
+  /** the words of the Face ID prompt */
+  prompt: string
+  /** the lines of the review the signature covers */
+  summary: string[]
+}
+
+const ios = {
+  storage: new Map<string, string>(),
+  state: 'active',
+  listeners: new Set<(s: string) => void>(),
+  unlock: undefined as undefined | ((ok: boolean) => void),
+  keys: new Map<string, DeviceSigner>(),
+  signed: [] as Signed[],
+  /** while the Face ID prompt of an order action is up */
+  onFaceId: undefined as undefined | (() => unknown)
+}
+const go = (state: 'active' | 'inactive' | 'background') => {
+  ios.state = state
+  for (const l of ios.listeners) l(state)
+}
+const keyInfo = (k: DeviceSigner) => ({ publicKey: k.publicKey, secureEnclave: true })
+
+mock.module('one', () => ({
+  getSystemScheme: () => 'dark',
+  onUserSchemeChange: () => () => {},
+  One: {
+    Storage: {
+      getItem: (k: string) => ios.storage.get(k) ?? null,
+      setItem: (k: string, v: string) => void ios.storage.set(k, v),
+      removeItem: (k: string) => void ios.storage.delete(k)
+    },
+    AppState: { current: () => ios.state, subscribe: (l: (s: string) => void) => (ios.listeners.add(l), () => ios.listeners.delete(l)) },
+    LocalAuthentication: { canEvaluatePolicy: () => ({ available: true, biometryType: 'faceID' }), evaluatePolicy: () => new Promise<boolean>((r) => (ios.unlock = r)) }
+  }
+}))
+mock.module('one/values', () => ({ Values: { value: (v: unknown) => ({ get: () => v, set: (n: unknown) => (v = n), subscribe: () => () => {} }) } }))
+mock.module('react', () => ({ useSyncExternalStore: () => {}, useCallback: () => {}, useEffect: () => {}, useState: () => [] }))
+mock.module(join(MOBILE, 'lib/lockWindow.ts'), () => ({ LockWindow: { update: async () => {}, cameBack: async () => {}, onUnlock: () => () => {}, onUse: () => () => {} } }))
+mock.module(join(MOBILE, 'lib/keys.ts'), () => ({
+  DeskKeys: {
+    processStartMs: async () => 0,
+    publicKey: async (tag: string) => (ios.keys.has(tag) ? keyInfo(ios.keys.get(tag)!) : null),
+    ensureKey: async (tag: string) => {
+      if (!ios.keys.has(tag)) ios.keys.set(tag, await makeSigner())
+      return keyInfo(ios.keys.get(tag)!)
+    },
+    deleteKey: async (tag: string) => ios.keys.delete(tag),
+    async sign(tag: string, data: Uint8Array, prompt: string) {
+      const raw = await ios.keys.get(tag)!.sign(data)
+      if (!tag.startsWith('trade')) return raw
+      const [, kind, ...rest] = new TextDecoder().decode(data).split('\n')
+      if (kind === 'trade') {
+        ios.signed.push({ prompt, summary: JSON.parse(rest.at(-1)!).summary })
+        const during = ios.onFaceId
+        ios.onFaceId = undefined
+        await during?.()
+      }
+      return rawToDer(raw)
+    }
+  }
+}))
+
+/** Imported by path, so that the server's type check does not take in the app and One. */
+const load = (name: string) => import(join(MOBILE, `lib/${name}.ts`))
+interface Phase {
+  kind: string
+  intent: OrderIntent
+  note?: string
+  messages: string[]
+}
+interface Target {
+  accountNumber: string
+  orderId?: string
+  complexOrderId?: string
+  after?: string
+}
+interface Phone {
+  conn: { get(): { state: string; tradeKey: string; device: { id: string } | null } }
+  getClient(): { ws: { close(): void; send(m: string): void } }
+  pair(p: { url: string; code: string; name: string }): Promise<void>
+  setUpTradeKey(): Promise<void>
+  watchAppState(): () => void
+  loadIntents(): Promise<void>
+  lock: { get(): { locked: boolean } }
+  lockNow(): void
+  intents: { get(): OrderIntent[] }
+  isOpen(i: OrderIntent, deviceId?: string): boolean
+  outcomeOf(i: OrderIntent): { text: string; tone: string }
+  cancelPhase: { get(): Phase }
+  reviewCancel(t: Target): Promise<void>
+  editCancel(): void
+  sendCancel(): Promise<void>
+  recheck(i: OrderIntent): Promise<void>
+  acknowledge(i: OrderIntent): Promise<void>
+  isWorking(o: Order): boolean
+  bracketMates(o: Order, orders: Order[]): Order[]
+}
+
+let h: Harness
+let desk: TestClient
+let app: Phone
+
+beforeAll(async () => {
+  h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
+  await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+  desk = await pairClient(h, ['read', 'preview', 'trade', 'modify'], 'darwin')
+  app = Object.assign({}, await load('lock'), await load('conn'), await load('intents'), await load('orders'))
+  app.watchAppState()
+  await app.pair({ url: h.url, code: createPairingCode(h.store, { ttlMs: 60_000, permissions: ['read', 'preview', 'trade', 'modify'] }), name: 'iPhone' })
+  await app.setUpTradeKey()
+  await waitFor(() => app.conn.get().tradeKey === 'ready', 3000, 'trade key')
+})
+afterAll(async () => {
+  desk?.client.close()
+  await h?.close()
+  mock.restore()
+})
+
+// ------------------------------------------------------------------ the broker
+
+const sim = () =>
+  h.server.session.sim! as unknown as {
+    faults: { on: string; kind: string }[]
+    mutations: { method: string; path: string }[]
+    allOrders(): any[]
+    fillNow(id: number, fraction?: number): void
+    setStatus(o: any, status: string): void
+    createOrder(account: string, body: any, extra: any): any
+  }
+const deletes = () => sim().mutations.filter((m) => m.method === 'DELETE').length
+
+const buy = (symbol: string, quantity: number, price: number): OrderRequest => ({
+  orderType: 'Limit',
+  timeInForce: 'Day',
+  price,
+  priceEffect: 'Debit',
+  legs: [{ instrumentType: 'Equity', symbol, quantity, action: 'Buy to Open' }]
+})
+
+/** What a cancel is about, with the orders the simulator holds of it. */
+interface Working {
+  target: Target
+  orders(): any[]
+  open(): any[]
+}
+
+/** Working orders of the desktop, which the phone then cancels. */
+async function placed(what: { order: OrderRequest } | { bracket: BracketRequest }): Promise<Working> {
+  const i = await desk.client.preview({ accountNumber: A1, ...what })
+  const { orderId, complexOrderId } = (await desk.client.submitIntent({ intentId: i.id, accountNumber: A1 })).broker!
+  const orders = () => sim().allOrders().filter((o) => (complexOrderId ? String(o['complex-order-id']) === complexOrderId : String(o.id) === orderId))
+  expect(orders()).toHaveLength(complexOrderId ? 3 : 1)
+  return {
+    target: { accountNumber: A1, ...(complexOrderId ? { complexOrderId } : { orderId }) },
+    orders,
+    open: () => orders().filter((o) => ['Received', 'Live', 'Contingent'].includes(o.status))
+  }
+}
+const single = () => placed({ order: buy('AMD', 10, 1) })
+const bracket = () => placed({ bracket: { entry: buy('AMD', 10, 1), takeProfit: 5000, stopLoss: 0.5, exitTif: 'GTC' } })
+
+// ------------------------------------------------------------------ helpers
+
+const phase = () => app.cancelPhase.get()
+const mine = () => app.conn.get().device?.id
+/** This intent as the phone has it now. */
+const known = (id: string) => app.intents.get().find((i) => i.id === id)!
+/** The notices of this test's cancels: one of an earlier test may still be settling. */
+const notices = () => app.intents.get().filter((i) => app.isOpen(i, mine()) && !earlier.has(i.id))
+let earlier = new Set<string>()
+const ids = (orders: any[]) => orders.map((o) => String(o.id)).sort()
+/** The orders a review lists, one line each. */
+const listed = (summary: string[]) => summary.flatMap((l) => /^#(\d+) /.exec(l)?.[1] ?? []).sort()
+
+async function shown(w: Working, target: Target = w.target) {
+  await app.reviewCancel(target)
+  expect(phase().messages ?? []).toEqual([])
+  expect(phase().kind).toBe('reviewed')
+  expect(listed(phase().intent.summary)).toEqual(ids(w.open()))
+  return phase().intent
+}
+const cancelled = (w: Working) => waitFor(() => !w.open().length && !w.orders().some((o) => o.status === 'Cancel Requested'), 3000, 'the orders to end')
+const result = (id: string, r: string) => waitFor(() => known(id)?.broker?.cancelResult === r && known(id), 5000, `the cancel to be ${r}`)
+
+beforeEach(async () => {
+  go('active')
+  await waitFor(() => app.conn.get().state === 'ready', 5000, 'the phone to be connected')
+  ios.onFaceId = undefined
+  ios.unlock = undefined
+  ios.signed = []
+  app.editCancel()
+  earlier = new Set(app.intents.get().map((i) => i.id))
+  for (const o of sim().allOrders()) if (['Live', 'Contingent'].includes(o.status)) sim().setStatus(o, 'Cancelled')
+})
+
+// ------------------------------------------------------------------ the table
+
+/** What happens between the review on screen and the result, and what then went out. */
+const EVENTS: Record<string, (w: Working) => Promise<void>> = {
+  async 'nothing else happens'(w) {
+    const i = await shown(w)
+    await app.sendCancel()
+    expect(ios.signed.map((s) => s.summary)).toEqual([i.summary])
+    expect(ios.signed[0].prompt).toMatch(/^Cancel .* · SIM · account …0001$/)
+    await cancelled(w)
+    const done = await result(i.id, 'cancelled')
+    expect(app.outcomeOf(done)).toEqual({ text: 'Cancel: cancelled', tone: 'ok' })
+    expect(deletes()).toBe(1)
+    expect(notices()).toEqual([])
+  },
+
+  async 'an order is changed while Face ID is up'(w) {
+    const i = await shown(w)
+    const old = w.orders().at(-1)!
+    ios.onFaceId = () => {
+      const { 'complex-order-id': id, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco, status } = old
+      if (!id) return sim().setStatus(Object.assign(old, { price: '1.05' }), 'Live')
+      // the stop is moved: the old one goes, and a new one joins the same bracket
+      sim().setStatus(old, 'Cancelled')
+      const legs = old.legs.map(({ fills: _, 'remaining-quantity': __, ...l }: any) => l)
+      const moved = sim().createOrder(A1, { ...old, 'stop-trigger': '0.6', legs }, { 'complex-order-id': id, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco })
+      sim().setStatus(moved, status)
+    }
+    await app.sendCancel()
+    await refusedThenReviewedAgain(w, i)
+    expect(phase().intent.summary.join('\n')).toContain(w.target.orderId ? '$1.05' : 'trigger $0.60')
+    await thenSent(w)
+  },
+
+  async 'an order fills in part while Face ID is up'(w) {
+    let i = await shown(w)
+    const [o] = w.orders()
+    let [more, filled] = [0.4, 4]
+    if (w.target.complexOrderId) {
+      // a bracket's entry: its first fill makes a position, and that it will be without these exits is said before they go
+      ios.onFaceId = () => sim().fillNow(o.id, 0.2)
+      await app.sendCancel()
+      await refusedThenReviewedAgain(w, i)
+      i = phase().intent
+      expect(phase().note).toContain(`The entry #${o.id} filled 2 of 10`)
+      expect(i.summary).toContain(`The entry #${o.id} filled 2 of 10: after this cancel that position is without these exits`)
+      ios.signed = []
+      ;[more, filled] = [0.5, 6]
+    }
+    ios.onFaceId = () => sim().fillNow(o.id, more)
+    await app.sendCancel()
+    // what was signed covers it: there is only less left to cancel
+    expect(ios.signed.map((s) => s.summary)).toEqual([i.summary])
+    await cancelled(w)
+    expect(deletes()).toBe(1)
+    // and what the owner holds now is said, until they saw it
+    const { text, tone } = app.outcomeOf(await result(i.id, w.target.orderId ? 'partial' : 'mixed'))
+    expect(tone).toBe('bad')
+    expect(text).toContain(`#${o.id} filled ${filled} of 10 (Cancelled)`)
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+  },
+
+  async 'an order fills completely while Face ID is up'(w) {
+    const i = await shown(w)
+    const [o] = w.orders()
+    ios.onFaceId = () => sim().fillNow(o.id, 1)
+    await app.sendCancel()
+    if (w.target.orderId) {
+      expect(deletes()).toBe(0)
+      expect(phase()).toMatchObject({ kind: 'failed', messages: [`Cancel: FILLED before the cancel took effect · #${o.id} filled 10 of 10 (Filled)`, `Order ${o.id} is already Filled`] })
+      return
+    }
+    // a bracket's entry: that the new position will be without these exits is said before they go
+    await refusedThenReviewedAgain(w, i)
+    expect(phase().note).toContain(`The entry #${o.id} filled 10 of 10`)
+    expect(phase().intent.summary).toContain(`The entry #${o.id} filled 10 of 10: after this cancel that position is without these exits`)
+    await thenSent(w)
+  },
+
+  async "tastytrade's answer is lost"(w) {
+    const i = await shown(w)
+    sim().faults.push({ on: 'cancel', kind: 'fail-before' })
+    await app.sendCancel()
+    expect(phase()).toMatchObject({ kind: 'sent', intent: { id: i.id, outcome: 'unknown' } })
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+    // the phone does nothing more by itself, and the server takes no second cancel yet
+    await app.reviewCancel(w.target)
+    if (phase().kind === 'reviewed') await app.sendCancel()
+    expect(deletes()).toBe(1)
+    // another one, once the server has seen the orders still working, and only as it offers it
+    await app.recheck(i)
+    const [again, ...more] = known(i.id).cancelAgain ?? []
+    expect(more).toEqual([])
+    expect([...again.orders].sort()).toEqual(ids(w.open()))
+    ios.signed = []
+    const second = await shown(w, { accountNumber: A1, orderId: again.orderId, after: i.id })
+    expect(second.summary[0]).toMatch(/earlier cancel.*unknown/i)
+    expect(deletes()).toBe(1)
+    await app.sendCancel()
+    expect(ios.signed.map((s) => s.summary)).toEqual([second.summary])
+    await cancelled(w)
+    await result(second.id, 'cancelled')
+    expect(deletes()).toBe(2)
+  },
+
+  async 'the phone goes to the background as it is sent'(w) {
+    const i = await shown(w)
+    const list = sim().mutations
+    // iOS suspends the app with the request at tastytrade: its answer never arrives
+    list.push = (...m) => {
+      go('inactive')
+      go('background')
+      app.getClient().ws.close()
+      delete (list as { push?: unknown }).push
+      return list.push(...m)
+    }
+    await app.sendCancel()
+    expect(deletes()).toBe(1)
+    expect(phase()).toMatchObject({ kind: 'sent', note: expect.stringMatching(/outcome .* is unknown/) })
+    expect(known(i.id).wasUnknown).toBe(true)
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+    go('inactive')
+    go('active')
+    await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+    await cancelled(w)
+    const done = await result(i.id, 'cancelled')
+    expect(app.outcomeOf(done).text).toBe('Cancel: cancelled')
+    await waitFor(() => phase().kind === 'sent' && phase().intent.outcome === 'accepted', 6000, 'the sheet to follow')
+    expect(ios.signed).toHaveLength(1)
+    expect(deletes()).toBe(1)
+    expect(notices()).toEqual([])
+  },
+
+  async 'the screen locks while Face ID is up'(w) {
+    const i = await shown(w)
+    ios.onFaceId = () => app.lockNow()
+    await app.sendCancel()
+    expect(app.lock.get().locked).toBe(true)
+    // the review is still there, beneath the lock; nothing gets out from under it
+    expect(phase()).toMatchObject({ kind: 'reviewed', intent: { id: i.id }, note: expect.stringMatching(/locked\. Nothing was sent/) })
+    await app.sendCancel()
+    expect(deletes()).toBe(0)
+    expect(w.open()).toHaveLength(w.orders().length)
+    await waitFor(() => ios.unlock, 1000, 'the unlock prompt')
+    ios.unlock!(true)
+    await waitFor(() => !app.lock.get().locked, 1000, 'unlock')
+    expect(deletes()).toBe(0)
+    await app.sendCancel()
+    await cancelled(w)
+    await result(i.id, 'cancelled')
+    expect(deletes()).toBe(1)
+  }
+}
+
+/** Nothing went out; the sheet says why and lists what is open now, for a signature of its own. */
+async function refusedThenReviewedAgain(w: Working, first: OrderIntent) {
+  expect(deletes()).toBe(0)
+  expect(known(first.id).outcome).toBe('refused')
+  expect(ios.signed.map((s) => s.summary)).toEqual([first.summary])
+  const p = phase()
+  expect(p.kind).toBe('reviewed')
+  expect(p.note).toMatch(/changed since the review.*Nothing was sent/i)
+  expect(p.intent.id).not.toBe(first.id)
+  expect(p.intent.summary).not.toEqual(first.summary)
+  expect(listed(p.intent.summary)).toEqual(ids(w.open()))
+}
+async function thenSent(w: Working) {
+  const { summary } = phase().intent
+  await app.sendCancel()
+  expect(ios.signed.at(-1)!.summary).toEqual(summary)
+  await cancelled(w)
+  expect(deletes()).toBe(1)
+}
+
+for (const [target, place] of Object.entries({ 'an order': single, 'a bracket': bracket }))
+  describe(`a cancel of ${target} from the iPhone`, () => {
+    for (const [event, run] of Object.entries(EVENTS))
+      it(`sends exactly what was shown and signed, or nothing: ${event}`, async () => {
+        const w = await place()
+        sim().mutations.length = 0
+        await run(w)
+      }, 15_000)
+  })
+
+it('an order that filled completely is not offered for cancel, whatever status it still has', () => {
+  const o = (id: string, status: string, remainingQuantity: number) => ({ id, status, accountNumber: A1, complexOrderId: '9', legs: [{ quantity: 10, remainingQuantity }] }) as Order
+  const orders = [o('1', 'Live', 0), o('2', 'Live', 6), o('3', 'Contingent', 10), o('4', 'Cancelled', 10)]
+  expect(orders.filter(app.isWorking).map((x) => x.id)).toEqual(['2', '3'])
+  expect(app.bracketMates(orders[1], orders).map((x) => x.id)).toEqual(['3'])
+})
+
+// ------------------------------------------------------------------ what a cancel came to
+
+describe('a cancel that did not simply cancel stays on the iPhone until it was seen as it is', () => {
+  /** This many newer order actions than the cancel. */
+  async function newer(n: number) {
+    for (let k = 0; k < n; k += 50) await Promise.all(Array.from({ length: Math.min(50, n - k) }, () => desk.client.preview({ accountNumber: A1, order: buy('MSFT', 1, 1) })))
+    await app.loadIntents()
+  }
+
+  it('partly filled before it was cancelled', async () => {
+    const w = await single()
+    const i = await shown(w)
+    sim().faults.push({ on: 'cancel', kind: 'fill-first' })
+    await app.sendCancel()
+    const done = await result(i.id, 'partial')
+    expect(app.outcomeOf(done)).toEqual({ text: `Cancel: partly filled, rest cancelled · #${w.target.orderId} filled 5 of 10 (Cancelled)`, tone: 'bad' })
+    await newer(210)
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+  }, 30_000)
+
+  it('unknown, hidden, then filled', async () => {
+    const w = await single()
+    const i = await shown(w)
+    sim().faults.push({ on: 'cancel', kind: 'fail-before' })
+    await app.sendCancel()
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+    sim().fillNow(w.orders()[0].id, 0.5)
+    await waitFor(() => notices().length, 5000, 'the notice to come back')
+    expect(known(i.id).outcome).toBe('unknown')
+    expect(app.outcomeOf(known(i.id)).text).toContain(`#${w.target.orderId} filled 5 of 10`)
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+  }, 15_000)
+
+  it('lost on its way and hidden as unknown, then expired unsent: that is shown, until it is hidden too', async () => {
+    const w = await single()
+    const i = await shown(w)
+    const sent = deletes()
+    // the connection drops as the phone sends it: the server never gets it
+    const ws = app.getClient().ws
+    const send = ws.send.bind(ws)
+    ws.send = (m) => (m.includes('"orders.submit"') ? ws.close() : send(m))
+    await app.sendCancel()
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+    await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+    expect(h.server.engine.get(null, i.id).outcome).toBe('reviewed')
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+    expect(known(i.id).outcome).toBe('unknown')
+    // its review runs out
+    h.store.db.query('UPDATE intents SET expires_at = 1 WHERE id = ?').run(i.id)
+    expect(h.server.engine.get(null, i.id).outcome).toBe('expired')
+    await waitFor(() => notices().length, 5000, 'the notice that it was never sent')
+    expect(app.outcomeOf(known(i.id))).toEqual({ text: 'Not sent: the review expired', tone: 'bad' })
+    expect(deletes()).toBe(sent)
+    expect(w.open()).toHaveLength(1)
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+  }, 15_000)
+
+  it('partly filled, and then it expired while the outcome was unknown: no cancel is claimed', async () => {
+    const w = await single()
+    const i = await shown(w)
+    const [o] = w.orders()
+    sim().faults.push({ on: 'cancel', kind: 'fail-before' })
+    await app.sendCancel()
+    sim().fillNow(o.id, 0.4)
+    sim().setStatus(o, 'Expired')
+    expect(app.outcomeOf(await result(i.id, 'partial')).text).toBe(`Cancel: partly filled, rest expired · #${o.id} filled 4 of 10 (Expired)`)
+  }, 15_000)
+
+  it('ended without a fill: no fill is claimed', async () => {
+    const w = await bracket()
+    const i = await shown(w)
+    // the first two are cancelled, the last one expires instead
+    const last = w.orders().at(-1)!
+    const off = setInterval(() => last.status === 'Cancel Requested' && sim().setStatus(last, 'Expired'), 5)
+    await app.sendCancel()
+    const done = await result(i.id, 'mixed').finally(() => clearInterval(off))
+    const { text, tone } = app.outcomeOf(done)
+    expect(tone).toBe('bad')
+    expect(text).toContain(`#${last.id} Expired`)
+    expect(text).not.toMatch(/filled|positions/)
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+  }, 15_000)
+})

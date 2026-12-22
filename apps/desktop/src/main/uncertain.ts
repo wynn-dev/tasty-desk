@@ -1,5 +1,5 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
-import { unseenFailure, type CancelTarget } from '@shared/cancels'
+import { acknowledgement, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
@@ -67,6 +67,18 @@ export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent,
   if ((prev?.outcome !== 'unknown' && !prev?.wasUnknown) || next.outcome !== 'reviewed') return next
   if (now > next.expiresAt) return { ...next, outcome: 'expired', error: 'The server never sent it.' }
   return { ...next, dispatch: 'unknown', outcome: 'unknown', error: prev.error }
+}
+
+/**
+ * What the server just reported, as this app shows it after `prev`. This
+ * device's acknowledgement (`me`) is of what it was shown, so it is held
+ * against that: hiding "unknown" hides neither a refusal nor an expiry after it.
+ */
+export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, now = Date.now()): OrderIntent {
+  const i = withLostAnswer(prev, raw, now)
+  const ack = acknowledgement(i, me)
+  const mine = !!me && raw.principal.kind === 'device' && raw.principal.id === me
+  return { ...i, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by, wasUnknown: (mine && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 
 const LOCAL = 'local-'

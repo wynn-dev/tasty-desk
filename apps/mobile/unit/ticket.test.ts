@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { bracketWords, buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, describeOrder, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { bracketWords, buildBracket, buildOrder, cancelHeadline, describeApproval, describeChange, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -280,16 +280,6 @@ describe('changes, cancels and requests of agents in words', () => {
     expectEveryPart(i, words)
   })
 
-  it('names every order a cancel ends, with its price, type and time in force', () => {
-    expect(describeCancel([order()], 'mock')).toBe('CANCEL #77 BUY OPEN 4 AAPL · LMT 100 · DAY · SIM')
-    expect(describeCancel([order({ orderType: 'Stop Limit', stopTrigger: 95, timeInForce: 'GTD', gtcDate: '2027-01-15' })], 'production')).toBe('CANCEL #77 BUY OPEN 4 AAPL · STP LMT 95/100 · GTD 2027-01-15 · LIVE')
-    expect(describeCancel([order({ orderType: 'Market', price: undefined })], 'mock')).toBe('CANCEL #77 BUY OPEN 4 AAPL · MKT · DAY · SIM')
-    const exit = (id: string, x: Partial<Order>) => order({ id, status: 'Contingent', timeInForce: 'GTC', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 4, action: 'Sell to Close' }], ...x })
-    expect(describeCancel([order(), exit('78', { price: 110 }), exit('79', { orderType: 'Stop', price: undefined, stopTrigger: 95 })], 'mock', '9')).toBe(
-      'CANCEL BRACKET #9: #77 BUY OPEN 4 AAPL · LMT 100 · DAY / #78 SELL CLOSE 4 AAPL · LMT 110 · GTC / #79 SELL CLOSE 4 AAPL · STP 95 · GTC · SIM'
-    )
-  })
-
   it('a working row names the order and the bracket a swipe would cancel', () => {
     // two orders alike in everything but their number
     expect([order({ id: '1000' }), order({ id: '1001' })].map(rowWords)).toEqual(['#1000 · LIMIT · DAY · Live', '#1001 · LIMIT · DAY · Live'])
@@ -297,6 +287,18 @@ describe('changes, cancels and requests of agents in words', () => {
     expect(rowWords(entry)).toBe('#77 · LIMIT · DAY · Live · OTOCO')
     expect(bracketWords(entry, [])).toBe('Bracket #9')
     expect(bracketWords(entry, [order({ id: '78', price: 110 })])).toBe('Bracket #9 with #78 BUY OPEN 4 AAPL · LMT 110 · DAY')
+  })
+
+  it('a cancel: Face ID gets every line, the button under the list gets its headline', () => {
+    const order = '#77 stop loss of OTOCO 9: Sell to Close 4 of 10 AAPL remaining · Stop, trigger $95.00, GTC · Live'
+    const cancel = (...summary: string[]) => intentOf({ operation: 'cancel', summary })
+    const bracket = cancel('Cancel complex order 9: 1 open order', order, 'Account SIM0001')
+    expect(describeSummary(bracket)).toBe(`Cancel complex order 9: 1 open order · ${order} · Account SIM0001 · SIM`)
+    expect(cancelHeadline(bracket)).toBe('Cancel complex order 9: 1 open order · SIM')
+    // another one, after an unknown one
+    expect(cancelHeadline(cancel('An earlier cancel (intent i1) has an unknown outcome. This sends another one.', 'Cancel order #77', order))).toBe('Cancel order #77 · SIM')
+    // a server that words it differently: everything, rather than nothing
+    expect(cancelHeadline(cancel('Ends order #77', order))).toBe(`Ends order #77 · ${order} · SIM`)
   })
 
   it("says every line of an agent's request", () => {

@@ -3,17 +3,16 @@
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
 import { orderStatus } from '@tasty-desk/core/orderStatus'
-import type { Order, OrderIntent, Position } from '@tasty-desk/core/types'
+import type { Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useRef, useState } from 'react'
 import { conn } from '../lib/conn'
 import { account, instrumentOf } from '../lib/data'
 import { compact, dir, money, pnl, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
-import { haptic } from '../lib/haptics'
-import { alarms, cancelOf, intents, isOpen, outcomeOf } from '../lib/intents'
+import { alarms, cancelOf, intents, isOpen } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { acknowledge, bracketMates, cancelOrder, isWorking, recheck, selectAccount } from '../lib/orders'
+import { bracketMates, isWorking, selectAccount, type CancelTarget } from '../lib/orders'
 import { doneStatus, donePrice, doneWords, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
@@ -23,7 +22,9 @@ import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderPrice, orderWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { Empty, KV } from './bits'
+import { CancelReview } from './CancelReview'
 import { ChangePrice } from './ChangePrice'
+import { IntentNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 import { useSize } from './size'
 
@@ -183,26 +184,11 @@ function TwoLines({ name, group, short, average, mark, day, open, delta, theta, 
 /** A greek as a whole number, never "-0". */
 const plain = (v: number | undefined) => (v === undefined ? '—' : String(Math.round(v) || 0).replace('-', '−'))
 
-/** Order actions being sent or with an unknown outcome, and server alarms. Nothing here resends. */
-function Unresolved() {
+/** Server alarms, and the order actions that need the owner. */
+function Unresolved({ onCancel }: { onCancel: (t: CancelTarget) => void }) {
   const list = useStore(intents)
   const alarmList = useStore(alarms)
   const deviceId = useStore(conn, (c) => c.device?.id)
-  const accountNumber = useStore(account, (a) => a?.accountNumber)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const open = list.filter((i) => isOpen(i, deviceId))
-  const act = async (i: OrderIntent, fn: (i: OrderIntent) => Promise<void>) => {
-    setBusy(i.id)
-    setError(null)
-    try {
-      await fn(i)
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(null)
-    }
-  }
   return (
     <>
       {alarmList.map((a) => (
@@ -216,34 +202,16 @@ function Unresolved() {
           </button>
         </div>
       ))}
-      {open.map((i) => (
-        <div key={i.id} className="section" style={{ gap: 6 }} data-testid={`intent-${i.id}`}>
-          <span className="lbl accent">
-            {i.operation === 'cancel' ? 'Cancel' : i.operation === 'replace' ? 'Price change' : 'Order'}
-            {i.accountNumber !== accountNumber ? ` · account ${tail(i.accountNumber)}` : ''}
-          </span>
-          <span className="mono" style={{ fontSize: pt(12) }}>
-            {i.summary.join(' · ')}
-          </span>
-          <IntentOutcome intent={i} />
-          {i.outcome === 'unknown' ? (
-            <div className="row" style={{ gap: 8 }}>
-              <button type="button" className="btn btnSm" disabled={busy === i.id} onClick={() => void act(i, recheck)}>
-                Check now
-              </button>
-              <button type="button" className="btn btnSm" disabled={busy === i.id} onClick={() => void act(i, acknowledge)}>
-                Hide on this iPhone
-              </button>
-            </div>
-          ) : null}
-        </div>
-      ))}
-      {error ? <div className="banner bannerErr">{error}</div> : null}
+      {list
+        .filter((i) => isOpen(i, deviceId))
+        .map((i) => (
+          <IntentNotice key={i.id} intent={i} testID={`intent-${i.id}`} onCancel={onCancel} />
+        ))}
     </>
   )
 }
 
-/** The latest cancel of an order, followed until the order is done. */
+/** The cancel of an order, followed until the order is done. */
 function CancelState({ order }: { order: Order }) {
   const i = useStore(intents, (l) => cancelOf(l, order))
   return i ? <IntentOutcome intent={i} testID={`cancel-${order.id}`} /> : null
@@ -254,31 +222,13 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const c = useStore(conn)
   const gate = tradeGate(c)
   const [edit, setEdit] = useState<Order | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [cancel, setCancel] = useState<CancelTarget | null>(null)
   const orders = a?.orders ?? []
   const working = orders.filter(isWorking)
   const done = orders.filter((o) => !isWorking(o)).slice(0, 50)
-  async function cancel(o: Order, bracket: boolean) {
-    setError(null)
-    try {
-      const i = await cancelOrder(o, bracket)
-      // the row follows the cancel from here; a refusal is final and says why
-      const r = outcomeOf(i)
-      if (r.tone === 'bad') throw new Error(`#${o.id} ${r.text}`)
-      haptic.success()
-    } catch (e) {
-      haptic.error()
-      setError((e as Error).message)
-    }
-  }
   return (
     <div className="col scroll grow" data-testid={testID}>
-      <Unresolved />
-      {error ? (
-        <div className="banner bannerErr" data-testid="orders-error">
-          {error}
-        </div>
-      ) : null}
+      <Unresolved onCancel={setCancel} />
       {!gate.canModify && gate.reason && working.length ? <div className="banner bannerWarn">{gate.reason}</div> : null}
       <span className="lbl" style={{ padding: '10px 12px 4px' }}>
         Working · {working.length}
@@ -311,12 +261,12 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             {row}
             <UI.Swipeable.Actions edge="trailing">
               {o.complexOrderId ? (
-                <UI.Swipeable.Action destructive onAction={() => void cancel(o, true)}>
+                <UI.Swipeable.Action destructive onAction={() => setCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}>
                   Cancel bracket
                 </UI.Swipeable.Action>
               ) : null}
               {o.cancellable ? (
-                <UI.Swipeable.Action destructive onAction={() => void cancel(o, false)}>
+                <UI.Swipeable.Action destructive onAction={() => setCancel({ accountNumber: o.accountNumber, orderId: o.id })}>
                   Cancel
                 </UI.Swipeable.Action>
               ) : null}
@@ -331,7 +281,8 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       </span>
       {!done.length ? <Empty>Nothing yet.</Empty> : null}
       {done.map((o) => (
-        <div key={o.id} className="tr" style={{ minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
+        // flex none: with a minHeight of its own, a row would shrink to it under its text once the list is longer than the screen
+        <div key={o.id} className="tr" style={{ flex: 'none', minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
           <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
             <span style={{ fontSize: pt(12.5) }}>{doneWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>
@@ -346,6 +297,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
         </div>
       ))}
       <ChangePrice order={edit} onDone={() => setEdit(null)} />
+      <CancelReview target={cancel} onDone={() => setCancel(null)} />
     </div>
   )
 }

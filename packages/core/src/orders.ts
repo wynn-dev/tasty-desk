@@ -235,6 +235,12 @@ export function orderTerms(o: Pick<Order, 'orderType' | 'price' | 'priceEffect' 
   return [type, ...(stop ? [`trigger ${price(o.stopTrigger)}`] : []), `${o.timeInForce}${until}`].join(', ')
 }
 
+/** The order of a group whose fill makes the position the others are for: by its tag, or by its legs when it has none. */
+export function isEntry(o: Order): boolean {
+  const part = o.complexOrderTag?.split('::')[1]
+  return part ? part === 'trigger-order' : o.legs.some((l) => isOpening(l.action))
+}
+
 /** What an order does in its group ("stop loss of OTOCO 88"), as far as its tag and legs show it. */
 function groupRole(o: Order): string {
   const [type, part] = o.complexOrderTag?.split('::') ?? []

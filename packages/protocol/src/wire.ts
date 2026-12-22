@@ -13,6 +13,7 @@ import type {
   MarketMetrics,
   OptionChain,
   Order,
+  IntentOutcome,
   OrderIntent,
   OrderRequest,
   OrderType,
@@ -321,18 +322,20 @@ export interface Methods {
   'orders.preview': { params: PreviewParams; result: OrderIntent }
   /** send exactly the reviewed intent, at most once; repeats return the stored state */
   'orders.submit': { params: SubmitParams; result: OrderIntent }
-  /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId */
+  /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId; not for a device that signs its trades, which reviews it first */
   'orders.cancel': { params: CancelParams; result: OrderIntent }
+  /** review a cancel: its summary lists every open order it ends (nothing is sent until orders.submit, and only while they are as listed) */
+  'orders.prepareCancel': { params: CancelParams; result: OrderIntent }
   /** review another cancel after an unknown one (nothing is sent until orders.submit) */
   'orders.cancelAgain': { params: CancelAgainParams; result: OrderIntent }
   /** by id, or this device's own by the request id it was sent with (`not_found` = the server has no record of it) */
   'intents.get': { params: { intentId: string } | { accountNumber: string; clientRequestId: string }; result: OrderIntent }
-  /** recent intents; `unresolved: true` lists every unknown/pending one, and this device's cancels that ended with a fill (or otherwise) it has not acknowledged since, regardless of age (no recency limit) */
+  /** recent intents; `unresolved: true` lists every unknown/pending one, and this device's cancels that were rejected or ended with a fill (or otherwise) it has not acknowledged since, regardless of age (no recency limit) */
   'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
   /** look for evidence of an unknown outcome now */
   'intents.recheck': { params: { intentId: string }; result: OrderIntent }
-  /** the user saw the unknown-outcome warning or a cancel's result (kept, not erased); `seen` is the `broker.updatedAt` they were shown (0 without one), and without it no result is acknowledged */
-  'intents.acknowledge': { params: { intentId: string; seen?: number }; result: OrderIntent }
+  /** the user saw the unknown-outcome warning or a cancel's result (kept, not erased); `seen` is the `broker.updatedAt` they were shown (0 without one), and without it no result is acknowledged; `outcome` is the one they were shown (an app's own "unknown" while an answer is lost counts), and any other one is unseen again */
+  'intents.acknowledge': { params: { intentId: string; seen?: number; outcome?: IntentOutcome }; result: OrderIntent }
   'server.setReadOnly': { params: { readOnly: boolean }; result: ConnectionStatus }
   'devices.list': { params: void; result: DeviceInfo[] }
   'devices.grant': { params: { deviceId: string; permissions: DevicePermission[] }; result: DeviceInfo }
@@ -406,6 +409,7 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   // plus trade for place/bracket, modify for replace; a reviewed cancel needs only modify: checked per intent by the server
   'orders.submit': 'preview',
   'orders.cancel': 'modify',
+  'orders.prepareCancel': 'modify',
   'orders.cancelAgain': 'modify',
   'intents.get': 'read',
   'intents.list': 'read',
@@ -449,7 +453,7 @@ export const ORDER_ACTIONS: readonly MethodName[] = ['orders.submit', 'orders.ca
  * with a trade key. `approvals.respond` needs one only to approve; the last
  * four only when they hand trading power to an agent or a device.
  */
-export const CONFIRMED_ACTIONS: readonly MethodName[] = [...ORDER_ACTIONS, 'approvals.respond', 'agent.update', 'agent.token', 'devices.grant', 'server.setReadOnly']
+export const CONFIRMED_ACTIONS: readonly MethodName[] = ['orders.submit', 'approvals.respond', 'agent.update', 'agent.token', 'devices.grant', 'server.setReadOnly']
 
 /** Size limits for synced data. */
 export const SYNC_LIMITS = { lists: 50, itemsPerList: 500 } as const

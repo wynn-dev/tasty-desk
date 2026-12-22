@@ -1,4 +1,4 @@
-import { asSent, bracketAsSent, closingAction, compareVersions, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, orderTerms, QTY_EPS, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { asSent, bracketAsSent, closingAction, compareVersions, describeOpenOrder, easternDate, exactPrice, executedLeg, executedOf, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, QTY_EPS, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -10,6 +10,7 @@ import type {
   IntentBroker,
   IntentDispatch,
   IntentOperation,
+  IntentOutcome,
   IntentPrincipal,
   LegAction,
   Order,
@@ -247,9 +248,31 @@ function newest(port: BrokerPort, o: Order): Order {
   return cached && compareVersions(o, cached) === 'take' ? cached : o
 }
 
+/**
+ * What a cancel's review says of these orders: a line for each open one, and
+ * one for each filled entry whose exits are among them, as the position it
+ * made is then without them (whether they work yet is in their own lines).
+ * `listed` is the same for a send to compare, without the orders' status:
+ * tastytrade moves that by itself (Received, Live), and it does not change
+ * what is cancelled.
+ */
+function cancelReview(orders: Order[]): { open: Order[]; lines: string[]; listed: NonNullable<IntentContext['listed']> } {
+  const open = orders.filter((o) => !isDone(o))
+  const filled = open.every(isEntry) ? [] : orders.filter((o) => isEntry(o) && executedOf(o) > QTY_EPS)
+  const entries = filled.map((o) => {
+    const { filledQuantity, quantity } = brokerOrder(o, 'target')
+    return { id: o.id, line: `The entry #${o.id} filled ${filledQuantity} of ${quantity}: after this cancel that position is without these exits` }
+  })
+  return {
+    open,
+    lines: [...open.map(describeOpenOrder), ...entries.map((x) => x.line)],
+    listed: { orders: open.map((o) => ({ id: o.id, material: materialOf(o), filled: o.legs.map((l) => executedLeg(o.status, l)) })), entries }
+  }
+}
+
 /** The open orders of these are exactly the ones a cancel's review listed. */
 function sameOpen(components: string[] | undefined, orders: Order[]): boolean {
-  const open = orders.filter((o) => !isTerminal(o.status))
+  const open = orders.filter((o) => !isDone(o))
   return open.length === components?.length && open.every((o) => components.includes(o.id))
 }
 
@@ -624,14 +647,19 @@ export class OrderEngine {
     if (!first || first.env !== this.opts.env || first.operation !== 'cancel') throw new OrderError('not_found', 'No such cancel')
     if (first.account !== params.accountNumber) throw new OrderError('bad_request', `This cancel is for account ${first.account}, not ${params.accountNumber}. Nothing was sent.`)
     const orderId = params.orderId ?? first.targetOrderId
-    return this.reviewCancel(p, { accountNumber: first.account, orderId, complexOrderId: orderId ? undefined : first.targetComplexId, clientRequestId: params.clientRequestId }, first)
+    return this.reviewCancel(p, { accountNumber: first.account, orderId, complexOrderId: orderId ? undefined : first.targetComplexId, clientRequestId: params.clientRequestId }, { first, shown: true })
   }
 
+  /**
+   * Review a cancel for someone who decides on what its summary lists: every
+   * open order with its legs, what is left, its terms. `submit` sends it only
+   * while all of that still holds.
+   */
   async prepareCancel(p: EnginePrincipal, params: CancelParams): Promise<OrderIntent> {
-    return this.reviewCancel(p, params)
+    return this.reviewCancel(p, params, { shown: true })
   }
 
-  private async reviewCancel(p: EnginePrincipal, params: CancelParams, first?: IntentRow): Promise<OrderIntent> {
+  private async reviewCancel(p: EnginePrincipal, params: CancelParams, { first, shown }: { first?: IntentRow; shown: boolean }): Promise<OrderIntent> {
     if (!params.orderId === !params.complexOrderId) throw new OrderError('bad_request', 'Pass exactly one of orderId or complexOrderId')
     const target = { targetOrderId: params.orderId ? String(params.orderId) : undefined, targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined }
     const fingerprint = requestFingerprint(this.opts.env, { account: String(params.accountNumber), operation: 'cancel', ...target, payload: first && { resendOf: first.id } })
@@ -647,7 +675,7 @@ export class OrderEngine {
     const id = crypto.randomUUID()
     const now = Date.now()
     let summary: string[]
-    let components: string[]
+    let review: ReturnType<typeof cancelReview>
     let done: string[] = []
     let cancelGroup = target.targetComplexId
     let targetTypes: string[]
@@ -661,17 +689,17 @@ export class OrderEngine {
         o = await port.getOrder(acct.accountNumber, String(params.orderId))
         read = [o]
         // What tastytrade then does to the rest of its group is not known: an agent must be allowed every type in it.
-        if (p.ref.kind === 'agent' && o.complexOrderId) siblings = (await port.getComplexOrder(acct.accountNumber, o.complexOrderId)).orders.filter((x) => !isTerminal(x.status))
+        if (p.ref.kind === 'agent' && o.complexOrderId) siblings = (await port.getComplexOrder(acct.accountNumber, o.complexOrderId)).orders.filter((x) => !isDone(x))
         port.store(acct.accountNumber).observeOrder(o, readMark)
-        o = newest(port, o) // the stream may be ahead of the answer
+        o = this.effective(port, o) // the stream may be ahead of the answer
       } catch (e) {
         throw new OrderError('bad_request', `Could not load order ${params.orderId}: ${(e as Error).message}`)
       }
       cancelGroup = o.complexOrderId
-      if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
-      components = [o.id]
+      if (isDone(o)) throw new OrderError('bad_request', `Order ${o.id} is already ${orderStatus(o)}`)
+      review = cancelReview([o])
       targetTypes = legTypes([o, ...siblings])
-      summary = [`Cancel order #${o.id}`, describeOpenOrder(o)]
+      summary = [`Cancel order #${o.id}`, ...review.lines]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
     } else {
       let group: { id: string; orders: Order[] }
@@ -682,15 +710,16 @@ export class OrderEngine {
       }
       read = group.orders
       for (const o of read) port.store(acct.accountNumber).observeOrder(o, readMark)
-      const orders = read.map((o) => newest(port, o))
-      const open = orders.filter((o) => !isTerminal(o.status))
+      const orders = read.map((o) => this.effective(port, o))
+      review = cancelReview(orders)
+      const { open } = review
       if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
-      components = open.map((o) => o.id)
-      done = orders.filter((o) => isTerminal(o.status)).map((o) => o.id)
+      done = orders.filter(isDone).map((o) => o.id)
       targetTypes = legTypes(open)
-      summary = [`Cancel complex order ${group.id}: ${open.length} open order${open.length > 1 ? 's' : ''}`, ...open.map(describeOpenOrder)]
+      summary = [`Cancel complex order ${group.id}: ${open.length} open order${open.length > 1 ? 's' : ''}`, ...review.lines]
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
+    const components = review.open.map((o) => o.id)
     summary.push(`Account ${acct.accountNumber}`)
     if (first) {
       // As it is by now: the read above may have shown something newer.
@@ -712,7 +741,7 @@ export class OrderEngine {
       fingerprint,
       ...target,
       view: { summary, warnings: [] },
-      context: { components, targetTypes, done, group: cancelGroup, resendOf: first?.id },
+      context: { components, listed: shown ? review.listed : undefined, targetTypes, done, group: cancelGroup, resendOf: first?.id },
       broker,
       brokerageGen: gen,
       review: 'reviewed',
@@ -767,7 +796,7 @@ export class OrderEngine {
    * target, or nothing is sent (finding C1).
    */
   async cancel(p: EnginePrincipal, params: CancelParams, hooks: SubmitHooks = {}): Promise<OrderIntent> {
-    const intent = await this.prepareCancel(p, params)
+    const intent = await this.reviewCancel(p, params, { shown: false })
     const expect = { operation: 'cancel' as const, targetOrderId: params.orderId ? String(params.orderId) : undefined, targetComplexId: params.complexOrderId ? String(params.complexOrderId) : undefined }
     checkExpected(intent, params.accountNumber, expect)
     return this.submit(p, { intentId: intent.id, accountNumber: params.accountNumber, expect }, hooks)
@@ -954,8 +983,13 @@ export class OrderEngine {
       store.observeOrder(o, readMark)
       return { answered: [o], generation }
     }
-    if (r.context.resendOf || r.targetComplexId) {
-      const targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
+    if (r.context.resendOf || r.targetComplexId || r.context.listed) {
+      let targets: Order[]
+      try {
+        targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
+      } catch (e) {
+        throw new Error(`Could not check ${r.targetComplexId ? `complex order ${r.targetComplexId}` : `order ${r.targetOrderId}`} right before cancelling it: ${(e as Error).message}. Nothing was sent; review it again.`)
+      }
       for (const o of targets) store.observeOrder(o, readMark)
       return { answered: targets, generation }
     }
@@ -1012,13 +1046,14 @@ export class OrderEngine {
     if (r.operation === 'cancel') {
       const targets = (r.context.components ?? []).map(known)
       // Only a finished order holds back a first cancel: tastytrade decides about any other.
-      if (targets.length && targets.every((o) => o && isTerminal(o.status)))
+      if (targets.length && targets.every((o) => o && isDone(o)))
         throw new Error(`${targets.map((o) => `Order ${o!.id} is now ${orderStatusText(o!)}`).join(', ')} and cannot be cancelled; nothing was sent.`)
     }
     if (r.operation === 'cancel' && facts.answered) {
-      const orders = facts.answered.map((o) => newest(port, o))
-      if (!sameOpen(r.context.components, orders))
-        throw new Error(`${r.targetComplexId ? `The orders of complex order ${r.targetComplexId}` : `Order ${r.targetOrderId}`} changed since the review (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}). Nothing was sent; review it again.`)
+      const orders = facts.answered.map((o) => this.effective(port, o))
+      if (r.context.listed) this.stillAsReviewed(r, r.context.listed, orders, facts.answered, port)
+      else if (!sameOpen(r.context.components, orders))
+        throw new Error(`${r.targetComplexId ? `The orders of complex order ${r.targetComplexId}` : `Order ${r.targetOrderId}`} changed since the review (${orders.map((o) => `#${o.id} ${orderStatus(o)}`).join(', ')}). Nothing was sent; review it again.`)
     }
     if (r.operation === 'bracket' && r.context.legs?.[0]) {
       const leg = r.context.legs[0]
@@ -1035,6 +1070,34 @@ export class OrderEngine {
       const pending = this.intents.inFlight(r.env, r.account).filter((x) => x.id !== r.id && (x.context.legs ?? []).some((l) => l.symbol === leg.symbol))
       if (pending.length) throw new Error(`An order in ${leg.symbol} is still being sent or its outcome is pending (intent ${pending[0].id}); the bracket was not sent.`)
     }
+  }
+
+  /**
+   * A reviewed cancel goes out only if its review, made again from what is
+   * known now, says the same, or that a listed order has less left to fill
+   * (none, once it filled completely). Any other line that is new or gone
+   * refuses: an order that ended some other way may live on as one the review
+   * did not list, and an entry's first fill makes a position the review did not
+   * speak of, which would then be without its exits.
+   */
+  private stillAsReviewed(r: IntentRow, was: NonNullable<IntentContext['listed']>, orders: Order[], answered: Order[], port: BrokerPort) {
+    // `orders` are the group as it was just read; the stream may have told of one more since.
+    const joined = r.targetComplexId ? port.store(r.account).workingOrders().filter((o) => o.complexOrderId === r.targetComplexId && !orders.some((x) => x.id === o.id)) : []
+    const known = [...orders, ...joined.map((o) => this.effective(port, o))]
+    const now = cancelReview(known)
+    const listed = (id: string) => was.orders.find((x) => x.id === id)
+    const sameOrLess = (o: Order) => {
+      const before = listed(o.id)
+      const same = [o, ...answered.filter((x) => x.id === o.id)].every((x) => canonical(materialOf(x)) === canonical(before?.material))
+      return same && o.legs.every((l, i) => executedLeg(o.status, l) >= before!.filled[i] - QTY_EPS) && (!isDone(o) || orderStatus(o) === 'Filled')
+    }
+    const changed = [
+      ...now.listed.entries.filter((x) => !was.entries.some((y) => y.line === x.line || (y.id === x.id && listed(x.id)))).map((x) => x.line),
+      ...known.filter((o) => (listed(o.id) || !isDone(o)) && !sameOrLess(o)).map((o) => (isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
+      ...was.orders.filter((x) => !orders.some((o) => o.id === x.id)).map((x) => `#${x.id} not found at tastytrade`)
+    ]
+    if (!changed.length && !now.open.length) changed.push(...known.map((o) => `#${o.id} is ${orderStatusText(o)}`))
+    if (changed.length) throw new Error(`Changed since the review: ${changed.join('; ')}. Nothing was sent; review it again.`)
   }
 
   private refuseRow(row: IntentRow, p: EnginePrincipal, message: string): OrderIntent {
@@ -1298,10 +1361,10 @@ export class OrderEngine {
   }
 
   /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. */
-  acknowledge(id: string, by: string, seen?: number): OrderIntent {
+  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
-    this.intents.acknowledge(id, by, seen)
+    this.intents.acknowledge(id, by, seen, outcome)
     return this.publishById(id)!
   }
 

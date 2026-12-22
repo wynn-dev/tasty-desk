@@ -1,37 +1,41 @@
 // Every order action the app takes goes through this module, on protocol v2:
 //
-//   review   orders.preview stores the exact order on the server as an intent
+//   review   orders.preview (a cancel: orders.prepareCancel or cancelAgain)
+//            stores the exact action on the server as an intent
 //   send     the trade key signs that intent (Face ID / Touch ID) and
 //            orders.submit names it, once; nothing is ever resent by the app
 //   outcome  only the server says what happened, in intent events
 //
 // Every call names its account. A lost answer means "unknown" until the server
 // reports the intent (lib/orderFlow.ts, lib/intents.ts).
+import { shownVersion } from '@tasty-desk/core/cancels'
+import { isDone } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
-import { randomBase64Url, type PreviewParams } from '@tasty-desk/protocol'
-import { call, conn, getClient, loadIntents, onServer, signingClient } from './conn'
+import { randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams } from '@tasty-desk/protocol'
+import { call, getClient, onServer, signingClient } from './conn'
 import { account, accountLive, chooseAccount, positionQty } from './data'
 import { confirmTrade } from './device'
-import { putIntents, putLost } from './intents'
-import { createOrderFlow, isLostAnswer, tail, type OrderApi } from './orderFlow'
+import { outcomeOf, putIntents, putLost } from './intents'
+import { createOrderFlow, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { ticket } from './state'
-import { buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, emptyDraft, validateDraft, type TicketDraft } from './ticket'
+import { buildBracket, buildOrder, describeApproval, describeChange, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
-const api: OrderApi = {
-  preview: (p) => call('orders.preview', p),
+const api = {
+  preview: (p: PreviewParams) => call('orders.preview', p),
   submit: async (i, prompt) => signingClient().submitConfirmed(i, confirmTrade, prompt),
   get: (intentId) => call('intents.get', { intentId })
-}
+} satisfies OrderApi<PreviewParams>
 const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost }
 
-/** The ticket, and a price change of a working order: each reviews and sends one intent at a time. */
+/** The ticket, a price change of a working order, and a cancel: each reviews and sends one intent at a time. */
 const ticketFlow = createOrderFlow(api, sink)
 const changeFlow = createOrderFlow(api, sink)
+const cancelFlow = createOrderFlow<CancelParams | CancelAgainParams>({ ...api, preview: (p) => ('intentId' in p ? call('orders.cancelAgain', p) : call('orders.prepareCancel', p)) }, sink)
+const flows = [ticketFlow, changeFlow, cancelFlow]
 onServer('intent', (i) => {
-  ticketFlow.note(i)
-  changeFlow.note(i)
+  for (const flow of flows) flow.note(i)
 })
 
 // A replacement client has no history. Even a finished order can get a
@@ -40,7 +44,7 @@ onServer('ready', () => {
   const c = getClient()
   if (!c) return
   const tracked = new Set(c.pendingIntents)
-  for (const flow of [ticketFlow, changeFlow]) {
+  for (const flow of flows) {
     const p = flow.phase.get()
     if (p.kind === 'sent' && !tracked.has(p.intent.id)) void c.refreshIntent(p.intent.id).catch((e) => console.warn('intents.get', e))
   }
@@ -152,7 +156,48 @@ account.subscribe(() => {
   if (!now || materialOf(now) !== changing.material) changeFlow.fail(['The order changed while its new price was being reviewed. Look at it again.'])
 })
 
-// ------------------------------------------------------------------ cancels, approvals
+// ------------------------------------------------------------------ cancels
+
+/** What a cancel ends: one order, or everything still open of a bracket. */
+export interface CancelTarget {
+  accountNumber: string
+  orderId?: string
+  complexOrderId?: string
+  /** an earlier cancel whose outcome is unknown: send another one, one of those the server offers for it */
+  after?: string
+}
+
+export const cancelPhase = cancelFlow.phase
+
+let cancelling: CancelTarget | undefined
+
+/** Drop the review of a cancel (its sheet closed). */
+export function editCancel() {
+  cancelling = undefined
+  cancelFlow.edit()
+}
+
+/** Have the server list what a cancel of this target ends now, and store it. `note`: why the last one was not sent. */
+export async function reviewCancel(target: CancelTarget, note?: string): Promise<void> {
+  cancelling = target
+  const { accountNumber, orderId, complexOrderId, after } = target
+  const params = after ? { accountNumber, intentId: after, orderId } : { accountNumber, orderId, complexOrderId }
+  await cancelFlow.review({ ...params, clientRequestId: requestId() }, describeSummary, note)
+}
+
+/**
+ * Sign the reviewed cancel and send it, once. The server sends it only while
+ * its orders are as the review lists them; when they are not, what they are now
+ * is reviewed right away, and takes a signature of its own.
+ */
+export async function sendCancel(): Promise<void> {
+  const target = cancelling
+  await cancelFlow.send()
+  const p = cancelPhase.get()
+  if (target && target === cancelling && p.kind === 'sent' && p.intent.outcome === 'refused') await reviewCancel(target, outcomeOf(p.intent).text)
+}
+
+// ------------------------------------------------------------------ approvals
 
 const busy = new Set<string>()
 
@@ -171,33 +216,10 @@ async function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
 export const bracketMates = (o: Order, orders: readonly Order[] = []) =>
   o.complexOrderId ? orders.filter((x) => x.complexOrderId === o.complexOrderId && x.accountNumber === o.accountNumber && x.id !== o.id && isWorking(x)) : []
 
-/** What Face ID / Touch ID shows for a cancel: the exact orders and account. */
-export function cancelWords(o: Order, bracket: boolean): string {
-  const orders = bracket ? [o, ...bracketMates(o, account.get()?.orders)] : [o]
-  return `${describeCancel(orders, conn.get().status?.env, bracket ? o.complexOrderId : undefined)} · account ${tail(o.accountNumber)}`
-}
-
-/** Cancel this order, or the whole bracket it belongs to. Sent once; the intent says what became of it. */
-export function cancelOrder(o: Order, bracket = false): Promise<OrderIntent> {
-  const target = bracket && o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }
-  return once(`cancel:${o.accountNumber}:${o.id}`, async () => {
-    try {
-      const i = await signingClient().cancelConfirmed({ accountNumber: o.accountNumber, ...target, clientRequestId: requestId() }, confirmTrade, cancelWords(o, bracket))
-      putIntents(i)
-      return i
-    } catch (e) {
-      // The server may have it. After a reconnect the app asks for every open
-      // intent; if the connection is still up, ask now.
-      if (isLostAnswer(e)) void loadIntents().catch(() => {})
-      throw e
-    }
-  })
-}
-
 /** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
 export const recheck = async (i: OrderIntent) => putIntents(await call('intents.recheck', { intentId: i.id }))
 /** Seen: stop showing the warning on this phone. The server keeps checking. */
-export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: i.broker?.updatedAt ?? 0 }))
+export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
 
 /** The stored order behind an agent's request, with its review's warnings: the request leaves them out, and this phone may never have been sent the review. */
 export const approvalReview = (intentId: string) => call('intents.get', { intentId })
@@ -215,5 +237,4 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
   })
 }
 
-const WORKING: readonly string[] = ['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent']
-export const isWorking = (o: Order) => WORKING.includes(o.status)
+export const isWorking = (o: Order) => !isDone(o)

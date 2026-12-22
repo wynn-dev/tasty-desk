@@ -5,8 +5,9 @@ import { ERR, RpcError, type PreviewParams } from '@tasty-desk/protocol'
 import { createStore, type Store } from './store'
 import { canSend, step, type FlowEvent, type Phase } from './ticketMachine'
 
-export interface OrderApi {
-  preview(p: PreviewParams): Promise<OrderIntent>
+/** `P`: what a review asks the server for. */
+export interface OrderApi<P> {
+  preview(p: P): Promise<OrderIntent>
   /** sign exactly this intent (Face ID / Touch ID showing `prompt`) and send it once */
   submit(i: OrderIntent, prompt: string): Promise<OrderIntent>
   get(id: string): Promise<OrderIntent>
@@ -18,12 +19,12 @@ export interface IntentSink {
   lost(i: OrderIntent): void
 }
 
-export interface OrderFlow {
+export interface OrderFlow<P> {
   phase: Store<Phase>
   /** the order changed (or a new one starts): drop the review */
   edit(): void
-  /** `label` puts the stored intent into words; those words are shown and signed */
-  review(params: PreviewParams, label: (i: OrderIntent) => string): Promise<void>
+  /** `label` puts the stored intent into words; those words are shown and signed. `note`: why the last try did not go out, said with this review */
+  review(params: P, label: (i: OrderIntent) => string, note?: string): Promise<void>
   /** the review could not even be asked for */
   fail(messages: string[]): void
   send(): Promise<void>
@@ -37,7 +38,7 @@ export const isLostAnswer = (e: unknown): boolean => e instanceof RpcError && LO
 
 const RECHECK_MS = 5000
 
-export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
+export function createOrderFlow<P extends { accountNumber: string } = PreviewParams>(api: OrderApi<P>, sink: IntentSink): OrderFlow<P> {
   const phase = createStore<Phase>({ kind: 'editing' })
   const dispatch = (e: FlowEvent) => phase.set((p) => step(p, e))
   let seq = 0
@@ -82,7 +83,7 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
     edit: () => dispatch({ type: 'edit' }),
     fail: (messages) => dispatch({ type: 'reviewFailed', seq: start(), messages }),
     note: (i) => dispatch({ type: 'intent', intent: i }),
-    async review(params, label) {
+    async review(params, label, note) {
       if (sending) return
       const n = start()
       const started = Date.now()
@@ -93,10 +94,10 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
         // The server starts the lifetime before the dry run. Measure from the
         // request, so clock skew and time spent in preview never add time.
         until = started + (i.expiresAt - i.createdAt)
-        dispatch({ type: 'reviewed', seq: n, intent: i, label: label(i) })
+        dispatch({ type: 'reviewed', seq: n, intent: i, label: label(i), note })
         checkExpiry(i.id)
       } catch (e) {
-        dispatch({ type: 'reviewFailed', seq: n, messages: [(e as Error).message] })
+        dispatch({ type: 'reviewFailed', seq: n, messages: [...(note ? [note] : []), (e as Error).message] })
       }
     },
     async send() {

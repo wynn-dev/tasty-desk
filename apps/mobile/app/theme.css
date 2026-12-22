@@ -829,6 +829,8 @@
   color: var(--muted);
 }
 .sendBtn {
+  /* a sheet longer than its room would squeeze it to this height, under its own words */
+  flex: none;
   min-height: 54px;
   padding: 8px 14px;
   border-radius: 3px;

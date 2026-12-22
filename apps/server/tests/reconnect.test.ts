@@ -1041,14 +1041,13 @@ describe('S5: a change is never sent over a known fill', () => {
     const o = rawOrder()
     d = await desk([o])
     const me = device()
-    const i = await d.engine.prepareCancel(me, { accountNumber: 'A1', orderId: String(o.id) })
     d.socket().push('Order', { ...o, legs: [{ ...o.legs[0], 'remaining-quantity': '0.5' }] })
     const request = d.transport.request.bind(d.transport)
     d.transport.request = async (m: any, path: string, ...rest: any[]) =>
       m === 'DELETE'
         ? { data: { ...o, status: 'Cancelled', 'updated-at': o['updated-at'] + 1, legs: [{ ...o.legs[0], 'remaining-quantity': '0' }] } }
         : (request as any)(m, path, ...rest)
-    const r = await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+    const r = await d.engine.cancel(me, { accountNumber: 'A1', orderId: String(o.id), clientRequestId: 'c' })
     expect(r.broker?.cancelResult).toBe('partial')
     expect(r.broker?.orders[0].filledQuantity).toBe(0.5)
   })

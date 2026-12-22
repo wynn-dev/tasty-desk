@@ -1,7 +1,7 @@
+import { acknowledgement, endedOtherwise } from '@tasty-desk/core/cancels'
 import type { OrderIntent } from './types'
 
-/** Statuses where an order is still working at the exchange (or about to be). */
-export const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
+export { acknowledgement, endedOtherwise, shownVersion } from '@tasty-desk/core/cancels'
 
 /** What a cancel is aimed at: one order, or a whole complex order (bracket). */
 export interface CancelTarget {
@@ -9,21 +9,6 @@ export interface CancelTarget {
   orderId?: string
   complexOrderId?: string
 }
-
-/** The orders ended (or partly ended) some other way than "all cancelled unfilled". */
-export function endedOtherwise(i: OrderIntent): boolean {
-  const r = i.broker?.cancelResult
-  return r !== undefined && r !== 'requested' && r !== 'cancelled'
-}
-
-/** This device's acknowledgement, if it covers what is known now: anything newer than the version it was shown is unseen again. */
-export function acknowledgement(i: OrderIntent, deviceId: string | undefined) {
-  const a = i.acknowledgements?.find((x) => x.by === deviceId)
-  return a && (a.seen ?? a.at) >= shownVersion(i) ? a : undefined
-}
-
-/** What an acknowledgement of this intent, as shown, covers. */
-export const shownVersion = (i: OrderIntent): number => i.broker?.updatedAt ?? 0
 
 /** Why an order action did not happen, if it definitely did not (unknown and still-being-cancelled are not failures, nor is a cancel whose order ended). */
 export function cancelFailure(i: OrderIntent): string | undefined {

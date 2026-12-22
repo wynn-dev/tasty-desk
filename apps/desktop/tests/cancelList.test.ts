@@ -5,6 +5,7 @@ vi.mock('electron', () => ({ app: { isPackaged: false }, powerMonitor: {}, syste
 const { cancelPrompt, cancelTargets, describeCancels } = await import('../src/main/cancels')
 const { cancelFailure, unseenCancelResult, unseenFailure } = await import('../src/shared/cancels')
 const { batchStatus, cancelResultText } = await import('../src/renderer/src/orders')
+const { cancelTerms } = await import('../src/shared/terms')
 
 const order = (id: string, symbol: string, extra = {}) =>
   ({ id, status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 1, legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }], ...extra }) as any
@@ -38,6 +39,17 @@ describe('what a cancel will hit (finding 11)', () => {
     expect(groups[0].lines).toHaveLength(1)
     expect(groups[0].lines[0]).toMatch(/^bracket #C1: #20 .*, #21 /)
     expect(groups[0].lines[0]).not.toContain('#22')
+  })
+
+  it('leaves out an order of a bracket that filled completely, whatever status it still has', () => {
+    const member = (id: string, remainingQuantity: number) => order(id, 'NVDA', { accountNumber: 'A1', complexOrderId: 'C1', legs: [{ instrumentType: 'Equity', symbol: 'NVDA', quantity: 10, remainingQuantity, action: 'Buy to Open' }] })
+    const bracket = cancelTargets([{ accountNumber: 'A1', complexOrderId: 'C1' }])
+    const orders = [member('20', 0), member('21', 6), member('22', 10)]
+    const [line] = describeCancels(bracket, new Map([['A1', { orders } as any]])).groups[0].lines
+    expect(line).toMatch(/^bracket #C1: #21 .*, #22 /)
+    expect(line).not.toContain('#20')
+    // nor does the button that sends it name that order
+    expect(cancelTerms(bracket, orders)).toMatch(/^bracket #C1: #21 .* \/ #22 [^#]*$/)
   })
 
   it("gives each order in full, in the words of the server's own cancel review", () => {
@@ -93,6 +105,12 @@ describe('what became of a cancel (finding 12)', () => {
     expect(unseenFailure({ ...i, acknowledgedAt: 5 })).toBe(false)
     expect(unseenFailure({ ...i, outcome: 'accepted' })).toBe(false)
     expect(unseenFailure({ ...i, wasUnknown: undefined })).toBe(false)
+  })
+
+  it.each(['Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])('an order that ended %s: only its own status says how', (status) => {
+    const text = (cancelResult: string, filledQuantity: number) => cancelResultText(intent('1', { outcome: 'settled', broker: { cancelResult, orders: [{ id: '7', status, quantity: 10, filledQuantity }] } }))
+    expect(text('partial', 4)).toBe(`partly filled, rest ${status.toLowerCase()} · #7 filled 4 of 10 (${status})`)
+    if (status !== 'Cancelled') expect(text('other', 0)).toBe(`ended without a confirmed cancel · #7 ${status}`)
   })
 
   it('never calls "other" a fill, and gives the number filled', () => {

@@ -197,7 +197,7 @@ export interface TastyApi {
   intents(): Promise<OrderIntent[]>
   recheckIntent(intentId: string): Promise<OrderIntent>
   /** `seen`: the `broker.updatedAt` that was on screen (0 without one); anything newer is shown again. */
-  acknowledgeIntent(intentId: string, seen: number): Promise<OrderIntent>
+  acknowledgeIntent(intentId: string, seen: number, outcome: OrderIntent['outcome']): Promise<OrderIntent>
 
   /** The owner's lists at tastytrade, to import. */
   remoteWatchlists(): Promise<Watchlist[]>

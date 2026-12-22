@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
-import { orderStatusText } from '@tasty-desk/core/orderStatus'
+import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { cancelTerms, intentTerms } from '@shared/terms'
 import { nameOf } from '@shared/symbols'
 import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
@@ -15,8 +15,6 @@ import { fmtExact, fmtFill, fmtQty, fmtTimeET } from '../format'
 import { batchStatus, ENV_NAME, frozenPrice } from '../orders'
 import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
-
-const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
 
 export interface OrdersParams extends BaseParams {
   filter?: 'working' | 'filled' | 'all'
@@ -51,7 +49,7 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
   const [err, setErr] = useState<string | null>(null)
   const [change, setChange] = useState<OrderIntent | null>(null)
   const [busy, setBusy] = useState(false)
-  const working = WORKING.has(o.status)
+  const working = !isDone(o)
   const noChanges = useNoChanges()
   /** bumps whenever a review becomes outdated: an answer for an older token is dropped */
   const reviewToken = useRef(0)
@@ -377,7 +375,7 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
                   </button>
                 )}
                 {!i.acknowledgedAt && (
-                  <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
+                  <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
                     Acknowledge
                   </button>
                 )}
@@ -407,7 +405,7 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
         <div key={i.id} className="error-box" data-intent={i.id}>
           {i.summary[0]} did not go through: {cancelFailure(i)}
           {actErrs[i.id] && ` · ${actErrs[i.id]}`}
-          <button className="small ghost" disabled={busy === i.id} onClick={() => act(i.id, 'Dismiss', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
+          <button className="small ghost" disabled={busy === i.id} onClick={() => act(i.id, 'Dismiss', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
             Dismiss
           </button>
         </div>
@@ -441,10 +439,10 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   /** the last confirmed batch of each account; what it shows follows each cancel's latest state */
   const [batches, setBatches] = useState<Record<string, CancelJobResult[]>>({})
   const batch = batches[account ?? ''] ?? []
-  const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? WORKING.has(o.status) : o.status === 'Filled'))
+  const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? !isDone(o) : orderStatus(o) === 'Filled'))
   // The server lists the last changed first. Rows with buttons keep their place: none may move under a press.
   if (filter === 'working') shown.sort((a, b) => Number(b.id) - Number(a.id))
-  const working = orders.filter((o) => WORKING.has(o.status) && o.cancellable && o.status !== 'Cancel Requested')
+  const working = orders.filter((o) => !isDone(o) && o.cancellable && o.status !== 'Cancel Requested')
   const noChanges = useNoChanges()
 
   // One request per bracket (its complex id), one per standalone order: never a sibling twice (main drops repeats).
@@ -461,7 +459,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           value={filter}
           onChange={(f) => update({ filter: f })}
           options={[
-            { v: 'working', label: `Working (${orders.filter((o) => WORKING.has(o.status)).length})` },
+            { v: 'working', label: `Working (${orders.filter((o) => !isDone(o)).length})` },
             { v: 'filled', label: 'Filled' },
             { v: 'all', label: 'All' }
           ]}

@@ -31,7 +31,6 @@ import {
   MAX_SUBSCRIPTION_BATCH,
   METHOD_PERMISSION,
   MIN_PROTOCOL_VERSION,
-  ORDER_ACTIONS,
   PROTOCOL_FEATURES,
   PROTOCOL_VERSION,
   RpcError,
@@ -41,7 +40,6 @@ import {
   WS_PATH,
   agentContent,
   approvalContent,
-  cancelContent,
   canonicalJson,
   encodeQuoteFrame,
   grantContent,
@@ -49,7 +47,6 @@ import {
   randomBase64Url,
   readOnlyContent,
   type AuthMsg,
-  type CancelParams,
   type ClientMsg,
   type ConfirmedContent,
   type EventMap,
@@ -65,7 +62,7 @@ import { ApprovalBroker, type ApprovalTarget } from './approvals'
 import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
 import type { DeviceRecord, Store } from './db'
-import type { OptionChain } from '@tasty-desk/core/types'
+import { INTENT_OUTCOMES, type IntentOutcome, type OptionChain } from '@tasty-desk/core/types'
 import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
 import { lockDataDir } from './lock'
@@ -74,7 +71,7 @@ import { checkHost, loopbackHosts } from './mcp/security'
 import { agentTokenSeenBy } from './mcp/token'
 import { bracketSchema, orderPowers, orderSchema, replaceChangesSchema } from './mcp/tools'
 import { IntentStore, type IntentRow } from './orders/intents'
-import { OrderEngine, OrderError, plainId, type EnginePrincipal } from './orders/engine'
+import { OrderEngine, OrderError, plainId, type CancelParams, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
 import { KeyedRateLimiter } from './ratelimit'
 import type { SecretBox } from './secrets'
@@ -264,6 +261,13 @@ const str = (v: unknown, name: string, max = 256): string => {
   if (typeof v !== 'string' || !v.trim() || v.length > max) throw new RpcError(ERR.badRequest, `${name} must be a non-empty string`)
   return v.trim()
 }
+/** The one order or complex order a cancel names, on which account, and its request id. */
+const cancelTarget = (p: Record<string, unknown>): CancelParams => ({
+  accountNumber: str(p.accountNumber, 'accountNumber', 32),
+  orderId: p.orderId === undefined ? undefined : plainId(str(p.orderId, 'orderId', 64)),
+  complexOrderId: p.complexOrderId === undefined ? undefined : plainId(str(p.complexOrderId, 'complexOrderId', 64)),
+  clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
+})
 const strList = (v: unknown, name: string, max = 5000): string[] => {
   if (!Array.isArray(v) || v.length > max || !v.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 128))
     throw new RpcError(ERR.badRequest, `${name} must be a list of symbols`)
@@ -481,7 +485,6 @@ export class DeskServer {
   /** What a confirmed call is about, from the server's own records (see checkConfirmation). */
   private confirmedContent(c: Conn, method: MethodName, p: Record<string, unknown>): ConfirmedContent {
     if (method === 'orders.submit') return intentContent(this.engine.get(this.devicePrincipal(c), str(p.intentId, 'intentId', 64)))
-    if (method === 'orders.cancel') return cancelContent(this.session.env, p as unknown as CancelParams)
     if (method === 'approvals.respond') {
       const pending = this.approvals.pendingRequest(str(p.id, 'id', 64))
       if (!pending) throw new RpcError(ERR.forbidden, 'This approval is no longer pending')
@@ -494,7 +497,7 @@ export class DeskServer {
 
   /** Whether a device that signs its trades must sign this call (one of CONFIRMED_ACTIONS). */
   private needsSignature(method: MethodName, p: Record<string, unknown>): boolean {
-    if (ORDER_ACTIONS.includes(method)) return true
+    if (method === 'orders.submit') return true
     return method === 'approvals.respond' ? p.approved === true : !!this.handover(method, p)
   }
 
@@ -916,7 +919,7 @@ export class DeskServer {
       })
     }
     const params = obj(msg.params)
-    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
+    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.prepareCancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
     // never write a confirmation signature to the audit log
     const { confirm: _confirm, ...auditParams } = params
     let allowed: boolean
@@ -1179,15 +1182,15 @@ export class DeskServer {
         request: p.request === undefined ? undefined : obj(p.request)
       })
     },
-    'orders.cancel': (c, p, confirmed) =>
+    'orders.cancel': (c, p) => {
+      // It has no review, so there is nothing a trade key could sign: which orders a group still holds is only read here.
+      if (this.opts.store.device(c.deviceId)?.needsTradeKey)
+        throw new RpcError(ERR.confirmRequired, 'This device confirms every order with its trade key, so a cancel is reviewed first (orders.prepareCancel), then submitted. Nothing was sent.')
       // The engine binds the request id to (account, cancel, target) and sends
       // only an intent that is exactly that cancel (C1).
-      this.engine.cancel(this.devicePrincipal(c, confirmed?.key), {
-        accountNumber: str(p.accountNumber, 'accountNumber', 32),
-        orderId: p.orderId === undefined ? undefined : plainId(str(p.orderId, 'orderId', 64)),
-        complexOrderId: p.complexOrderId === undefined ? undefined : plainId(str(p.complexOrderId, 'complexOrderId', 64)),
-        clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
-      }),
+      return this.engine.cancel(this.devicePrincipal(c), cancelTarget(p))
+    },
+    'orders.prepareCancel': (c, p) => this.engine.prepareCancel(this.devicePrincipal(c), cancelTarget(p)),
     'orders.cancelAgain': (c, p) =>
       this.engine.prepareCancelAgain(this.devicePrincipal(c), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
@@ -1210,7 +1213,8 @@ export class DeskServer {
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {
       if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined)
+      if (p.outcome !== undefined && !INTENT_OUTCOMES.includes(p.outcome as IntentOutcome)) throw new RpcError(ERR.badRequest, `outcome must be one of ${INTENT_OUTCOMES.join(', ')}`)
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined)
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },

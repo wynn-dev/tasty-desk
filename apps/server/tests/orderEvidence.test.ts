@@ -554,7 +554,7 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
             const out = review instanceof Error ? undefined : await submit(review)
 
             // reviewed after the first ended (or left), the group is the other order alone, once that is stored
-            const rest = what === 'a group' && at === 'review' && ENDED.includes(answer) && save !== 'cannot be saved'
+            const rest = what === 'a group' && at === 'review' && [...ENDED, 'Live, but all filled'].includes(answer) && save !== 'cannot be saved'
             expect(deletes()).toHaveLength(WORKS.includes(answer) || rest ? 2 : 1)
             if (rest) expect(ids(out!.broker!.orders)).toEqual([String(sibling!.id)])
             if (deletes().length === 1 && out) expect(out.outcome).toBe('refused')

@@ -12,26 +12,37 @@ import { pt } from '../lib/textScale'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
 
-/** A passing review: every leg and setting the server will send, buying power, fees, warnings. */
+/** A passing review: every leg and setting the server will send, warnings, and what a dry run said of buying power and fees (a cancel has none). */
 export function IntentReview({ intent: i }: { intent: OrderIntent }) {
   const r = i.dryRun
   return (
     <>
-      <div className="col" style={{ gap: 3 }} data-testid="review-summary">
-        {i.summary.map((l, n) => (
-          <span key={n} className="mono" style={{ fontSize: pt(12) }}>
-            {l}
-          </span>
-        ))}
+      <div data-testid="review-summary">
+        <Summary intent={i} />
       </div>
-      <div className="row" style={{ gap: 18, flexWrap: 'wrap' }}>
-        <Kv k="BP effect" v={money(r?.buyingPowerChange)} />
-        <Kv k="New BP" v={money(r?.newBuyingPower)} />
-        <Kv k="Fees" v={money(r?.fees)} />
-        {r?.marginChange !== undefined ? <Kv k="Margin" v={money(r.marginChange)} /> : null}
-      </div>
+      {r ? (
+        <div className="row" style={{ gap: 18, flexWrap: 'wrap' }}>
+          <Kv k="BP effect" v={money(r.buyingPowerChange)} />
+          <Kv k="New BP" v={money(r.newBuyingPower)} />
+          <Kv k="Fees" v={money(r.fees)} />
+          {r.marginChange !== undefined ? <Kv k="Margin" v={money(r.marginChange)} /> : null}
+        </div>
+      ) : null}
       <Warnings intent={i} />
     </>
+  )
+}
+
+/** What the server stored, line by line. A cancel lists whole orders, each over several lines, so those stand further apart. */
+export function Summary({ intent: i }: { intent: OrderIntent }) {
+  return (
+    <div className="col" style={{ gap: i.operation === 'cancel' ? 8 : 3 }}>
+      {i.summary.map((l, n) => (
+        <span key={n} className="mono" style={{ fontSize: pt(12) }}>
+          {l}
+        </span>
+      ))}
+    </div>
   )
 }
 
@@ -51,8 +62,9 @@ export function Warnings({ intent }: { intent: OrderIntent }) {
  * Signs and sends what was reviewed. It says every part of it, in the words
  * Face ID / Touch ID shows, and stands right under the review in the same
  * scroll area: whoever reaches it has the review in view or scrolled past it.
+ * `text` replaces those words where the review itself already lists them.
  */
-export function SendButton({ phase, canSend, onSend, testID }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string }) {
+export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string; text?: string }) {
   const { label, intent } = phase
   const tone = !canSend ? 'sendOff' : label.startsWith('BUY') ? 'sendBuy' : label.startsWith('SELL') ? 'sendSell' : 'sendChange'
   return (
@@ -67,7 +79,7 @@ export function SendButton({ phase, canSend, onSend, testID }: { phase: Extract<
         onSend()
       }}
     >
-      <span>{label}</span>
+      <span>{text ?? label}</span>
       <span className="sendSub">{phase.kind === 'sending' ? 'Sending…' : canSend ? `Confirm with ${biometry().name} · account ${tail(intent.accountNumber)}` : 'Trading disabled'}</span>
     </button>
   )

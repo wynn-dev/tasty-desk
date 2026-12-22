@@ -11,7 +11,7 @@
 // knows: those figures come back as `undefined` with the reason, never as an
 // estimate.
 
-import { normCdf, normInv, probItm } from './math'
+import { bsD1, mid, normCdf } from './math'
 import type { StrategyLeg } from './strategies'
 
 export type PayoffLeg = Pick<StrategyLeg, 'strike' | 'right' | 'side' | 'ratio' | 'expiration' | 'root'>
@@ -119,48 +119,77 @@ function mixedRisk(legs: readonly PayoffLeg[], net: number, american: boolean): 
   return out
 }
 
-/** What one strike of the live smile says about finishing above it. */
-export interface SmilePoint {
-  strike: number
-  /** probability (0..1) that the underlying finishes above the strike */
-  above: number
+/** Implied volatilities of one strike and when they were read (ms epoch). */
+export interface StrikeIv {
+  call?: number
+  put?: number
+  at: number
+}
+
+/** Everything the chance of finishing above a price depends on, read at one moment. */
+export interface Outlook<S extends { strike: number } = { strike: number }> {
+  /** every listed strike of the expiration, ascending */
+  strikes: readonly S[]
+  /** the newest volatilities known for a listed strike */
+  iv: (s: S) => StrikeIv | undefined
+  /** where the underlying is priced for the expiration now (`impliedForward`) */
+  forward: number | undefined
+  /** years left now */
+  t: number
+  /** ms epoch */
+  now: number
+}
+
+/** A volatility read longer ago than this is not used: the scan of a whole expiration repeats every minute. */
+export const MAX_IV_AGE_MS = 90_000
+
+type Market = { bid?: number; ask?: number } | undefined
+
+/**
+ * The forward that the call and the put at the strike nearest the money trade
+ * at (put-call parity), so interest and dividends are in it. It is the spot
+ * itself unless their markets rule that out. Undefined without two two-sided
+ * markets.
+ */
+export function impliedForward(strike: number, call: Market, put: Market, spot?: number): number | undefined {
+  if (mid(call?.bid, call?.ask) === undefined || mid(put?.bid, put?.ask) === undefined) return undefined
+  const lo = strike + call!.bid! - put!.ask!
+  const hi = strike + call!.ask! - put!.bid!
+  return spot === undefined ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, spot))
+}
+
+/** The two listed strikes either side of `x` (the outermost two beyond the list). Undefined with fewer than two. */
+export function strikesAround<S extends { strike: number }>(strikes: readonly S[], x: number): [S, S] | undefined {
+  if (strikes.length < 2) return undefined
+  const i = strikes.findIndex((s) => s.strike >= x)
+  const hi = i < 0 ? strikes.length - 1 : Math.max(1, i)
+  return [strikes[hi - 1], strikes[hi]]
 }
 
 /**
- * Probability of finishing above a strike, from the live greeks of its call or
- * put. The out-of-the-money side is preferred (the tighter market).
+ * Probability (risk-neutral) of finishing above `x`: N(d2) at the strikes
+ * around it, from their volatility, the forward and the time left now. Its
+ * normal score is close to linear in ln(strike), so it is interpolated there.
+ * Undefined when either strike has no recent volatility: never a guess from
+ * strikes further away, or from old deltas.
  */
-export function probAboveStrike(
-  strike: number,
-  spot: number | undefined,
-  t: number,
-  call: { delta?: number; iv?: number } | undefined,
-  put: { delta?: number; iv?: number } | undefined
-): number | undefined {
-  const fromCall = probItm(call?.delta, call?.iv, t, true)
-  const itm = probItm(put?.delta, put?.iv, t, false)
-  const fromPut = itm === undefined ? undefined : 1 - itm
-  return spot !== undefined && strike < spot ? (fromPut ?? fromCall) : (fromCall ?? fromPut)
-}
-
-/**
- * Probability of finishing above `x`, between the listed strikes: the normal
- * score of `above` is close to linear in ln(strike), so it is interpolated
- * there. `points` must be ascending by strike; beyond them the last two
- * strikes are extended. Undefined with fewer than two usable strikes.
- */
-export function probAbove(points: readonly SmilePoint[], x: number): number | undefined {
+export function probAbove<S extends { strike: number }>(o: Outlook<S>, x: number): number | undefined {
   if (x <= 0) return 1
   if (x === Infinity) return 0
-  const ps = points.filter((p) => p.strike > 0 && p.above > 0 && p.above < 1)
-  if (ps.length < 2) return undefined
-  let i = ps.findIndex((p) => p.strike >= x)
-  if (i < 0) i = ps.length - 1
-  if (i === 0) i = 1
-  const a = ps[i - 1]
-  const b = ps[i]
-  const za = normInv(a.above)
-  const zb = normInv(b.above)
+  const f = o.forward
+  const around = strikesAround(o.strikes, x)
+  if (!around || f === undefined || !(f > 0)) return undefined
+  const score = (s: S): number | undefined => {
+    const v = o.iv(s)
+    if (!v || o.now - v.at > MAX_IV_AGE_MS) return undefined
+    // the out-of-the-money side has the tighter market
+    const iv = s.strike < f ? (v.put ?? v.call) : (v.call ?? v.put)
+    return iv !== undefined && iv > 0 && s.strike > 0 ? bsD1(f, s.strike, o.t, iv) - iv * Math.sqrt(o.t) : undefined
+  }
+  const [a, b] = around
+  const za = score(a)
+  const zb = score(b)
+  if (za === undefined || zb === undefined) return undefined
   return normCdf(za + ((zb - za) * Math.log(x / a.strike)) / Math.log(b.strike / a.strike))
 }
 

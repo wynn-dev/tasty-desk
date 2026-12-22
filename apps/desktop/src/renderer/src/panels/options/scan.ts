@@ -1,10 +1,9 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import { probAboveStrike, yearsToExpiry, type SmilePoint } from '@shared/options'
-import type { ChainExpiration, Quote } from '@shared/types'
-import { getLiveQuote, release, retain } from '../../store/quotes'
+import type { ChainExpiration } from '@shared/types'
+import { getLiveIv, getLiveQuote, release, retain } from '../../store/quotes'
 
-// The chain only streams the strikes on screen. Put/call ratios, strikes by
-// delta and the probability of profit need the whole expiration, so it is read
+// The chain only streams the strikes on screen. Put/call ratios and strikes by
+// delta need the whole expiration, so it is read
 // in passes: a few strikes are subscribed, their first values kept, and they
 // are let go again. Shared by every panel in the window that shows the
 // expiration, one pass at a time, and only while somebody is looking.
@@ -41,7 +40,7 @@ export interface ExpirationScan {
   /** contracts that reported any volume or open interest, of `contracts` */
   reported: number
   contracts: number
-  /** ms epoch when the pass finished */
+  /** ms epoch when the pass began: nothing in it is older */
   at: number
 }
 
@@ -60,7 +59,10 @@ let running = false
 /** Unique per underlying and expiration: the first contract's symbol. */
 const jobKey = (e: ChainExpiration) => e.strikes[0]?.callStreamer ?? ''
 
-const side = (q: Quote | undefined): ScanSide => (q ? { delta: q.delta, iv: q.iv, openInterest: q.openInterest, volume: q.volume } : {})
+const side = (sym: string): ScanSide => {
+  const q = getLiveQuote(sym)
+  return q ? { delta: q.delta, iv: getLiveIv(sym), openInterest: q.openInterest, volume: q.volume } : {}
+}
 
 /** Totals of a finished pass. */
 export function summarize(rows: ScanRow[], at: number): ExpirationScan {
@@ -76,18 +78,19 @@ export function summarize(rows: ScanRow[], at: number): ExpirationScan {
 }
 
 async function readChunk(syms: string[]): Promise<void> {
-  // A symbol seen before still holds its old quote: wait for a newer one.
+  // A symbol seen before still holds its old quote, and its last greeks are sent again: wait for a newer one with a live side.
   const before = syms.map((s) => getLiveQuote(s)?.ts)
   retain(syms)
   const until = performance.now() + CHUNK_MS
   const fresh = (s: string, i: number) => {
     const q = getLiveQuote(s)
-    return !!q && q.ts !== before[i] && q.openInterest !== undefined && q.delta !== undefined
+    return !!q && q.ts !== before[i] && q.openInterest !== undefined && q.delta !== undefined && getLiveIv(s) !== undefined
   }
   while (performance.now() < until && !syms.every(fresh)) await new Promise((r) => setTimeout(r, POLL_MS))
 }
 
 async function pass(job: Job): Promise<void> {
+  const at = Date.now()
   const rows: ScanRow[] = []
   const strikes = job.exp.strikes
   for (let i = 0; i < strikes.length; i += CHUNK / 2) {
@@ -95,13 +98,13 @@ async function pass(job: Job): Promise<void> {
     const syms = part.flatMap((s) => [s.callStreamer, s.putStreamer]).filter(Boolean)
     try {
       await readChunk(syms)
-      for (const s of part) rows.push({ strike: s.strike, call: side(getLiveQuote(s.callStreamer)), put: side(getLiveQuote(s.putStreamer)) })
+      for (const s of part) rows.push({ strike: s.strike, call: side(s.callStreamer), put: side(s.putStreamer) })
     } finally {
       release(syms)
     }
     if (!job.refs) return
   }
-  const data = summarize(rows, Date.now())
+  const data = summarize(rows, at)
   // Nothing came at all (stream down): keep what there was and try again later.
   if (!data.reported && !rows.some((r) => r.call.delta !== undefined)) return
   job.data = data
@@ -152,18 +155,6 @@ function watch(exp: ChainExpiration, cb: () => void): () => void {
 export function useExpirationScan(exp: ChainExpiration | undefined): ExpirationScan | undefined {
   const subscribe = useMemo(() => (cb: () => void) => (exp?.strikes.length ? watch(exp, cb) : () => {}), [exp])
   return useSyncExternalStore(subscribe, () => (exp?.strikes.length ? jobs.get(jobKey(exp))?.data : undefined))
-}
-
-/** Chance of finishing above each strike, from the scanned greeks. */
-export function smileOf(exp: ChainExpiration, scan: ExpirationScan | undefined, spot: number | undefined): SmilePoint[] {
-  if (!scan) return []
-  const t = yearsToExpiry(exp.date, exp.settlement, scan.at)
-  const out: SmilePoint[] = []
-  for (const r of scan.rows) {
-    const above = probAboveStrike(r.strike, spot, t, r.call, r.put)
-    if (above !== undefined) out.push({ strike: r.strike, above })
-  }
-  return out
 }
 
 /** True once `ms` have passed since `key` last changed: "loading" turns into "not available". */

@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { commonMultiplier, midNet, naturalNet, premiumDollars } from '@tasty-desk/core/pricing'
-import { easternDateOf, expirationKey, daysBetween, probAbove, probabilityOfProfit, sameExpiration, STRATEGIES, strategyName, strategyRisk, strikeIndex, type Bound, type LegMark, type StrategyKind, type StrategyLeg } from '@shared/options'
+import { easternDateOf, expirationKey, daysBetween, impliedForward, probAbove, probabilityOfProfit, sameExpiration, STRATEGIES, strategyName, strategyRisk, strikeIndex, strikesAround, yearsToExpiry, type Bound, type LegMark, type StrategyKind, type StrategyLeg } from '@shared/options'
 import { quoteMid, roundToTick, tickFor } from '@shared/orders'
-import type { ChainExpiration, Instrument, LinkColor, OptionChain } from '@shared/types'
+import type { ChainExpiration, ChainStrike, Instrument, LinkColor, OptionChain } from '@shared/types'
 import { tasty } from '../../api'
 import { Icon, Seg } from '../../components/common'
 import { fmtExact, fmtMoney, fmtPrice } from '../../format'
-import { getLiveQuote, getQuote, useQuoteSubscriptions, useThrottledQuotes } from '../../store/quotes'
+import { getLiveIv, getLiveQuote, getQuote, useQuoteSubscriptions, useThrottledQuotes } from '../../store/quotes'
 import { defaultFar, farExpirations, legKey, legsOf, liveT, NEEDS_RIGHT, PAIR, place, usualDelta, usualSide, whole, widthPoints, type BuilderChoice, type Placement } from './builder'
 import { shortDate } from './OptionsHeader'
 import { PayoffChart } from './PayoffChart'
-import { smileOf, useExpirationScan, useSettled } from './scan'
+import { useExpirationScan, useSettled } from './scan'
 import './options.css'
 
 /** The diagonal has two strikes to choose; it is left to the chain itself. */
@@ -97,7 +97,6 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
 
   // ---- strikes: placed once, then kept until a choice changes
   const scan = useExpirationScan(exp)
-  useThrottledQuotes(useMemo(() => (spotSym ? [spotSym] : []), [spotSym]), 500)
   const spot = quoteMid(getQuote(spotSym)) ?? exp.spot
   const scanned = useMemo(() => new Map(scan?.rows.map((r) => [r.strike, r])), [scan])
   const placeKey = [exp.strikes[0]?.call, expirationKey(exp), c.kind, NEEDS_RIGHT.has(c.kind) ? c.right : '', c.by, c.by === 'delta' ? c.delta : (c.strike ?? 'atm'), again].join(' ')
@@ -132,7 +131,6 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
   // ---- price: only live, two-sided quotes, on the tick the ticket will use
   const syms = useMemo(() => legs.map((l) => l.streamerSymbol), [legs])
   useQuoteSubscriptions(syms)
-  useThrottledQuotes(syms, 250)
   const quotes = legs.map((l) => getLiveQuote(l.streamerSymbol))
   const apiLegs = legs.map((l) => ({ action: l.side === 'buy' ? ('Buy to Open' as const) : ('Sell to Open' as const), quantity: l.ratio }))
   const priced = legs.length ? (at === 'mid' ? midNet(apiLegs, quotes) : naturalNet(apiLegs, quotes)) : undefined
@@ -147,11 +145,30 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
   const mult = 'multiplier' in common ? common.multiplier : undefined
   const money = (points: number) => (mult === undefined ? `${fmtPrice(points)} pts` : qty === undefined ? '—' : fmtMoney(premiumDollars(points, qty, mult)))
 
-  // ---- what it can make and lose
-  const smile = useMemo(() => smileOf(exp, scan, spot), [exp, scan])
+  // ---- what it can make and lose. Every figure, the price included, is worked out in this render from the quotes of this moment.
   const together = legs.length > 0 && sameExpiration(legs)
   const risk = net === undefined ? undefined : strategyRisk(legs, net, chain.american)
-  const pop = net === undefined || !together ? undefined : probabilityOfProfit(legs, net, (x) => probAbove(smile, x))
+  // The probability needs the strikes around each breakeven and at the money, so those stream too; the scan stands in until they arrive.
+  const atm = together && spot !== undefined ? exp.strikes[strikeIndex(exp.strikes, spot)] : undefined
+  const edges = together ? (risk?.breakevens?.flatMap((b) => strikesAround(exp.strikes, b) ?? []) ?? []) : []
+  const around = [...new Set([...(atm ? [atm] : []), ...edges].flatMap((s) => [s.callStreamer, s.putStreamer]))]
+  useQuoteSubscriptions(around)
+  useThrottledQuotes([...(spotSym ? [spotSym] : []), ...syms, ...around], 250)
+  const now = Date.now()
+  const outlook = {
+    strikes: exp.strikes,
+    forward: atm && impliedForward(atm.strike, getLiveQuote(atm.callStreamer), getLiveQuote(atm.putStreamer), spot),
+    t: yearsToExpiry(exp.date, exp.settlement, now),
+    now,
+    iv: (s: ChainStrike) => {
+      const call = getLiveIv(s.callStreamer)
+      const put = getLiveIv(s.putStreamer)
+      if (call !== undefined || put !== undefined) return { call, put, at: now }
+      const r = scanned.get(s.strike)
+      return r && scan ? { call: r.call.iv, put: r.put.iv, at: scan.at } : undefined
+    }
+  }
+  const pop = net === undefined || !together ? undefined : probabilityOfProfit(legs, net, (x) => probAbove(outlook, x))
   const range = spot !== undefined && exp.iv ? spot * exp.iv * Math.sqrt(liveT(exp)) : (exp.expectedMove ?? 0)
 
   const today = easternDateOf(Date.now())
@@ -326,8 +343,8 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
             </div>
             <div>
               <dt>Prob. of profit</dt>
-              <dd title={risk?.why ?? 'Chance of any profit at expiration, before fees, from the deltas of this expiration'}>
-                {!risk ? '—' : !together ? <i>Not defined</i> : pop === undefined ? (scan ? <i>No greeks</i> : '…') : `${(pop * 100).toFixed(0)}%`}
+              <dd title={risk?.why ?? (risk && pop === undefined ? 'No current implied volatility at the strikes around the breakeven' : 'Chance of any profit at expiration, before fees, from the implied volatility around the breakeven now')}>
+                {!risk ? '—' : !together ? <i>Not defined</i> : pop === undefined ? (gaveUp ? <i>Not available</i> : '…') : `${(pop * 100).toFixed(0)}%`}
               </dd>
             </div>
           </dl>

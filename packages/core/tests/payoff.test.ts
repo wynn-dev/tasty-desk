@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
-  bsDelta,
   breakevens,
+  impliedForward,
+  MAX_IV_AGE_MS,
   payoffAt,
   payoffLine,
   probAbove,
-  probAboveStrike,
   probabilityOfProfit,
   putCallRatio,
   strategyRisk,
   type PayoffLeg,
-  type SmilePoint
+  type Outlook
 } from '../src/options'
 
 // Every number below is worked by hand from the leg prices in the comment.
@@ -174,12 +174,12 @@ describe('strategies across two expirations', () => {
 
 describe('probability of profit', () => {
   // S = 100, σ = 20%, three months: σ√t = 0.1, no carry
-  const t = 0.25
-  const greeks = (k: number, call: boolean) => ({ delta: bsDelta(100, k, t, 0.2, call), iv: 0.2 })
-  const smile: SmilePoint[] = Array.from({ length: 31 }, (_, i) => 70 + 2 * i).map((k) => ({ strike: k, above: probAboveStrike(k, 100, t, greeks(k, true), greeks(k, false))! }))
-  const above = (x: number) => probAbove(smile, x)
+  const strikes = Array.from({ length: 31 }, (_, i) => ({ strike: 70 + 2 * i }))
+  const now = 1_800_000_000_000
+  const flat: Outlook = { strikes, iv: () => ({ call: 0.2, put: 0.2, at: now }), forward: 100, t: 0.25, now }
+  const above = (x: number) => probAbove(flat, x)
 
-  it('reads N(d2) off the greeks', () => {
+  it('is N(d2) at the forward, with the time left', () => {
     // K = 105: d2 = (ln(100/105) − 0.005) / 0.1 = −0.5379 → N(d2) = 0.2953
     expect(above(105)).toBeCloseTo(0.2953, 3)
     // K = 95: d2 = (0.05129 − 0.005) / 0.1 = 0.4629 → 0.6783
@@ -197,10 +197,31 @@ describe('probability of profit', () => {
   })
 
   it('works without a call or put side, and gives up without enough strikes', () => {
-    expect(probAboveStrike(105, 100, t, undefined, greeks(105, false))).toBeCloseTo(0.2953, 3)
-    expect(probAboveStrike(105, 100, t, undefined, undefined)).toBeUndefined()
-    expect(probAbove(smile.slice(0, 1), 100)).toBeUndefined()
+    expect(probAbove({ ...flat, iv: () => ({ put: 0.2, at: now }) }, 105)).toBeCloseTo(0.2953, 3)
+    expect(probAbove({ ...flat, iv: () => ({ at: now }) }, 105)).toBeUndefined()
+    expect(probAbove({ ...flat, strikes: strikes.slice(0, 1) }, 100)).toBeUndefined()
+    expect(probAbove({ ...flat, forward: undefined }, 100)).toBeUndefined()
     expect(probabilityOfProfit(legs('+1C100'), 5, () => undefined)).toBeUndefined()
+  })
+
+  it('needs a recent volatility at the two strikes around the price, and only there', () => {
+    const old = (stale: (k: number) => boolean): Outlook => ({ ...flat, iv: (s) => ({ call: 0.2, put: 0.2, at: stale(s.strike) ? now - MAX_IV_AGE_MS - 1 : now - MAX_IV_AGE_MS }) })
+    // 105 lies between 104 and 106
+    expect(probAbove(old((k) => k !== 104 && k !== 106), 105)).toBeCloseTo(0.2953, 3)
+    expect(probAbove(old((k) => k === 104), 105)).toBeUndefined()
+    expect(probAbove(old((k) => k === 106), 105)).toBeUndefined()
+  })
+
+  it('takes the forward from the call and the put at the money, no further from the spot than their markets say', () => {
+    // C 3.10 × 3.20, P 2.00 × 2.10 at 100: between 100 + 3.10 − 2.10 = 101 and 100 + 3.20 − 2.00 = 101.20
+    const call = { bid: 3.1, ask: 3.2 }
+    const put = { bid: 2, ask: 2.1 }
+    expect(impliedForward(100, call, put, 100)).toBeCloseTo(101, 9)
+    expect(impliedForward(100, call, put, 101.1)).toBeCloseTo(101.1, 9)
+    expect(impliedForward(100, call, put, 102)).toBeCloseTo(101.2, 9)
+    expect(impliedForward(100, call, put)).toBeCloseTo(101.1, 9)
+    expect(impliedForward(100, call, { bid: 2 }, 100)).toBeUndefined()
+    expect(impliedForward(100, undefined, put, 100)).toBeUndefined()
   })
 
   it('is 0 where no price is profitable and 1 where every price is', () => {

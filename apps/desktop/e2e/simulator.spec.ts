@@ -232,6 +232,8 @@ test('the strategy builder confirms only what a ticket took', async () => {
   // A single leg staged at a price is a limit order, whatever the ticket was set to.
   await builder.getByRole('tab', { name: 'Single' }).click()
   await expect(builder.locator('.sb-price')).toContainText('debit')
+  // Its breakeven lies between strikes that are not legs: they stream for the probability too.
+  await expect(builder.locator('.sb-figs > div', { hasText: 'Prob. of profit' }).locator('dd')).toHaveText(/^[1-9]\d?%$/)
   await builder.getByRole('button', { name: 'Stage ticket' }).click()
   await expect(note).toContainText(/Staged at [\d.]+ debit/)
   await expect(type).toHaveValue('Limit')

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
+import { dropProxy } from './dropProxy'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
 
 // Positions, Orders and the ticket always say what happened (desktop sweep
@@ -383,3 +384,29 @@ for (const how of ['answered', 'lost'] as const)
     await expect(send).toBeEnabled()
     await onlyOrders(page, [1])
   })
+
+test('D9: a change with an unknown outcome closes its editor, which would say the order stays as it is', async () => {
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  try {
+    const page = await open({ server, permissions: false, env: proxy.env() })
+    expect((await placeOrder(page, stopOrder(500))).ok).toBe(true)
+    const orders = await ordersPanel(page)
+    await orders.locator('tbody tr', { hasText: 'AAPL' }).first().getByText('stop 500.00').click()
+    await orders.getByLabel('New stop trigger').fill('490')
+    await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+    await expect(orders.locator('.frozen-change')).toContainText('490')
+    proxy.lose('requests')
+    await orders.getByRole('button', { name: 'Send change' }).click()
+    await page.waitForTimeout(700)
+    proxy.cut()
+    await page.evaluate(() => void (window as any).tasty.reconnectServer())
+    await expect(orders.locator('.inflight-row')).toContainText('Outcome unknown')
+    await expect(orders.locator('.frozen-change')).toHaveCount(0)
+    await expect(orders).not.toContainText('The order stays as it is')
+  } finally {
+    await a.close()
+    await proxy.stop()
+    await server.stop()
+  }
+})

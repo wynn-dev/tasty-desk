@@ -126,9 +126,9 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
     try {
       const r = await tasty.submitIntent({ intentId: change.id, accountNumber: change.accountNumber })
       putIntent(r)
-      if (r.outcome === 'accepted' || r.outcome === 'pending') setEditing(false)
       // an unknown one has its own row until the server says what happened
-      else if (r.outcome !== 'unknown') setErr(r.error ?? `Change ${r.outcome}`)
+      if (['accepted', 'pending', 'unknown'].includes(r.outcome)) setEditing(false)
+      else setErr(r.error ?? `Change ${r.outcome}`)
     } catch (e) {
       setErr(cleanError(e))
     } finally {

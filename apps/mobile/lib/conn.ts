@@ -396,6 +396,7 @@ export function call<M extends MethodName>(method: M, ...args: Params<M> extends
  * else from this phone (PROTOCOL.md §2a).
  */
 export function signingClient(): TastyDeskClient {
+  assertUnlocked()
   const c = client
   if (!c || c.state !== 'ready') throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server. Nothing was sent.')
   const why = tradeKeyReason(conn.get())

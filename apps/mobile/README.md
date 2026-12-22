@@ -36,7 +36,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button.
   - With more than one account on the login, you pick which one to look at. Orders always name the account they were reviewed for.
   - The account line shows NET LIQ, DAY P/L and BP.
-- **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID; rejecting doesn't.
+- **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID; rejecting doesn't. A phone without a trade key says so first, offers to turn it on, and can leave the request to another device: closing the sheet does not reject it.
 - **Settings.**
   - Server: address, connection state and read-only, which any device can turn on and only an admin can turn off.
   - This device: name, permissions and trade key.
@@ -71,6 +71,10 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - If the key is lost, an admin runs `tdsrv devices trade-key-reset <id>`.
 - **No password, ever.**
   - Face ID / Touch ID unlocks on open and after the idle timeout.
+  - The lock screen is a window of its own above every sheet, dialog and keyboard (`native/DeskKeys/LockWindow.swift`). While it is up, nothing beneath it can be seen, tapped or read by VoiceOver. What was open stays open: the staged order and the sheet are there after unlocking.
+  - While locked, nothing that acts runs either: `lib/deskClient.ts` and `lib/lock.ts` refuse every order, approval, pairing and settings change.
+  - Too many failed attempts, or turning Face ID off for the app in iPhone Settings, do not open it.
+  - With a lock on (on open or after idle), the same window covers the app in the app switcher.
   - The app stays paired until you unpair it or the server revokes it; a revoked device is told so and stops.
 - **Launch cache.** The cache of quotes, account and lists sits in the app's sandbox (One.Storage) so the first frame has content. Keys live only in the Secure Enclave and keychain.
 - **Order calls.** They all go through `lib/orders.ts`, on the server's order intents (PROTOCOL.md, "Order intents"). The steps are in `lib/orderFlow.ts` and `lib/ticketMachine.ts`: editing → reviewing → reviewed → sending → sent.
@@ -113,7 +117,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | Suite | What it checks |
 |---|---|
 | `pairing` | A wrong code is refused. A pairing link pairs the device (Secure Enclave key), turns on the trade key and goes live. The server lists the device with the right permissions and a trade key. |
-| `lock` | A failed biometric check keeps the cover up, and no password field ever appears; a passing check unlocks. |
+| `lock` | Locked over the desk and over Settings: only the lock screen can be found, a cancelled or failed check keeps it up, no password field ever appears, and a passing check brings back what was open. |
 | `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. Dragging the first symbol down three rows and back updates the server's saved order. |
 | `ticket` | Bid, mid and ask follow the market. Review first, then the exact send text. An edit drops the review. The send is signed with the trade key (the server's audit log says so), and there is exactly one submit. |
 | `ticket` (folded Duo) | A DAY buy with a take profit and a stop loss: the review scrolls into view, and Send names both exits as GTC. |

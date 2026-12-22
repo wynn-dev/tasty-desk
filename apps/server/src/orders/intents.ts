@@ -294,8 +294,11 @@ export class IntentStore {
    * only if nobody claimed it and it has not expired. Returns true for the
    * one caller allowed to transmit.
    */
-  claim(id: string, now: number): boolean {
+  claim(id: string, now: number, authorize?: () => void): boolean {
     return this.db.transaction(() => {
+      // Under the write lock: no other process can change a permission between
+      // this check and the claim. Throwing refuses, and nothing is claimed.
+      authorize?.()
       const res = this.db
         .query(
           "UPDATE intents SET dispatch = 'dispatching', dispatched_at = ?, updated_at = ? WHERE id = ? AND dispatch IS NULL AND review IN ('reviewed', 'approved') AND expires_at > ?"

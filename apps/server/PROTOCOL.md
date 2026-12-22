@@ -294,7 +294,7 @@ Mask bits (`QF_*` in `packages/core/src/quoteCodec.ts`): 0 bid, 1 ask, 2 bidSize
 | 4429 | rate limited | back off, reconnect later |
 | 4500 | server error | reconnect |
 
-Revoking a device (`tdsrv devices revoke`, or an admin device) closes its live connections with 4403 within half a second.
+Revoking a device (`tdsrv devices revoke`, or an admin device) closes its live connections with 4403 within half a second. Every request, approval and dispatch is checked against the stored device record, so a lowered permission counts from the next one; the `device` event follows within half a second. When `read` is taken away or given back the connection is closed with 4001 instead: reconnect as usual.
 
 ## 7. MCP
 

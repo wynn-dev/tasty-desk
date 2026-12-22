@@ -94,9 +94,11 @@ export class AgentService {
     }
   }
 
-  private saveToken(t: string) {
+  /** Store a new token. The caller starts using it once that is committed. */
+  private storeNewToken(): string {
+    const t = generateToken()
     this.opts.store.setSecret(TOKEN_SECRET, this.opts.box.encrypt(TOKEN_SECRET, t))
-    this.token = t
+    return t
   }
 
   status(canAdmin = false): AgentStatus {
@@ -115,19 +117,23 @@ export class AgentService {
     return this.opts.store.recentAudit('agent', AUDIT_KEEP).map(({ actor: _a, deviceId: _d, ...e }) => e)
   }
 
-  update(patch: Partial<AgentSettings>): void {
+  /** `commit` runs the writes in one transaction; nothing in memory changes and nobody is told unless it succeeds. */
+  update(patch: Partial<AgentSettings>, commit: <T>(write: () => T) => T): void {
     const clean = sanitize(patch)
-    const cur = this.settings
-    const next = { ...cur, ...clean, permissions: { ...cur.permissions, ...(clean.permissions ?? {}) } }
-    this.opts.store.setKv('agent', next)
-    if (next.enabled && !this.token) this.saveToken(generateToken())
-    if (!next.enabled) this.opts.approvals.rejectAll()
+    const { enabled, token } = commit(() => {
+      const cur = this.settings
+      const next = { ...cur, ...clean, permissions: { ...cur.permissions, ...(clean.permissions ?? {}) } }
+      this.opts.store.setKv('agent', next)
+      return { enabled: next.enabled, token: next.enabled && !this.token ? this.storeNewToken() : this.token }
+    })
+    this.token = token
+    if (!enabled) this.opts.approvals.rejectAll()
     this.opts.onChange()
   }
 
-  regenerateToken(): void {
+  regenerateToken(commit: <T>(write: () => T) => T): void {
     // The handler reads the token on every request: the old one stops working now.
-    this.saveToken(generateToken())
+    this.token = commit(() => this.storeNewToken())
     this.opts.onChange()
   }
 

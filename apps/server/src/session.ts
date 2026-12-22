@@ -133,17 +133,20 @@ export class ServerSession {
   }
 
   /** Turning read-only on is always allowed; turning it off needs admin and no lock. */
-  setReadOnly(on: boolean, isAdmin: boolean) {
-    if (!on) {
-      if (this.readOnlyLocked)
-        throw new Error(
-          this.opts.forceReadOnly
-            ? 'The server was started read-only (TASTY_FORCE_READONLY / --read-only); it cannot be switched off remotely.'
-            : 'Read-only is set in the server config; it cannot be switched off remotely.'
-        )
-      if (!isAdmin) throw new Error('Only a device with the admin permission can turn read-only off.')
-    }
-    this.opts.store.setKv('readOnly', on)
+  setReadOnly(on: boolean, isAdmin: () => boolean) {
+    this.opts.store.exclusive(() => {
+      if (!on) {
+        if (this.readOnlyLocked)
+          throw new Error(
+            this.opts.forceReadOnly
+              ? 'The server was started read-only (TASTY_FORCE_READONLY / --read-only); it cannot be switched off remotely.'
+              : 'Read-only is set in the server config; it cannot be switched off remotely.'
+          )
+        if (!isAdmin()) throw new Error('Only a device with the admin permission can turn read-only off.')
+      }
+      this.opts.store.setKv('readOnly', on)
+    })
+    // Only once it is stored: a failed commit must not tell anyone otherwise.
     this.setStatus({ readOnly: this.readOnly, readOnlyLocked: this.readOnlyLocked })
   }
 

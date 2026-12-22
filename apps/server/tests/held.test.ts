@@ -9,7 +9,7 @@ describe('held events', () => {
     let buffered = 300 * 1024
     const sent: string[] = []
     const ws = { send: (m: string) => sent.push(m), getBufferedAmount: () => buffered, close() {}, data: {} }
-    const c = new Conn(ws as never, '127.0.0.1')
+    const c = new Conn(ws as never, '127.0.0.1', () => undefined)
     c.push('account', { accountNumber: 'A1', accounts: [], positions: [], orders: [], seq: 7 })
     expect(sent).toHaveLength(0)
     buffered = 0

@@ -6,9 +6,10 @@ import { FUTURE_PRODUCTS, isAdjustedRoot, MockMarket, nextFridays, simExpiration
 import { MockStreamServer } from './streamServer'
 
 /** The simulator has two accounts so account routing is exercised end to end. */
+const prefix = process.env.TDSRV_SIM_ACCOUNT_PREFIX || '5WT'
 export const SIM_ACCOUNTS = [
-  { number: '5WT00001', nickname: 'Simulator', type: 'Individual', authority: 'owner' },
-  { number: '5WT00002', nickname: 'Simulator IRA', type: 'Traditional IRA', authority: 'owner' }
+  { number: `${prefix}00001`, nickname: 'Simulator', type: 'Individual', authority: 'owner' },
+  { number: `${prefix}00002`, nickname: 'Simulator IRA', type: 'Traditional IRA', authority: 'owner' }
 ] as const
 const ACCT = SIM_ACCOUNTS[0].number
 const PER_PAGE_MAX = 200

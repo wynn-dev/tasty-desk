@@ -150,7 +150,7 @@ Things to know:
 See [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 
 - **Dense tables:** the Skia canvas grid holds 60/60 fps with zero long frames under streaming, where text rows drop about 5% of frames. It is the default.
-- **Startup:** the app's own share is about 190 ms to cached content and about 250 ms to live. One's runtime takes 1.3–1.7 s before JavaScript on the simulator, which puts cold start over budget there; needs measuring on a device.
+- **Startup:** on the Duo simulator, median cached content took 1.34 s and live quotes 1.37 s. About 1.2 s elapsed before the JS timing module ran, even with a nearly empty One app. Both budgets still need checking on hardware.
 - **Resume:** live again in 12–26 ms.
 
 ## Release (TestFlight)

@@ -1,5 +1,5 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
-import { acknowledgement, cancelWaiting, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
+import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
@@ -28,7 +28,14 @@ export interface SentAction {
   deviceId: string
   summary: string[]
   target?: CancelTarget
+  /** when nothing was left to wait for or to see; see `mayStillFill` */
+  settledAt?: number
 }
+
+/** A one-call cancel of an older version, whose answer was lost: that knew only its own request id, not the server's id. */
+const OLD_CANCEL = 'local-'
+/** The request id it was sent with, if it is one of those. */
+export const oldRequest = (id: string) => (id.startsWith(OLD_CANCEL) ? id.slice(OLD_CANCEL.length) : undefined)
 
 /** The sends that went out to this server. One with no server named belongs to whichever is paired. */
 export const sentTo = (sent: SentAction[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
@@ -91,12 +98,12 @@ export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me:
 
 /**
  * What to show when the server answers that it has no intent with an id it
- * gave out itself. The simulator forgets them when it is restarted: nothing is
- * left to wait for. On a real account this proves nothing about the order, and
+ * gave out itself (never so for an older version's cancel). The simulator
+ * forgets them when it is restarted: nothing is left to wait for. On a real account this proves nothing about the order, and
  * an outcome already known stands.
  */
 export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial<OrderIntent> {
-  if (i.env === 'mock' && serverEnv === 'mock')
+  if (i.env === 'mock' && serverEnv === 'mock' && !oldRequest(i.id))
     return { gone: true, outcome: 'unknown', error: 'The simulator was restarted; this order no longer exists.', cancelAgain: undefined, acknowledgedAt: undefined }
   if (!['unknown', 'pending'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))) return {}
   const what = i.operation === 'cancel' ? 'cancel' : i.operation === 'replace' ? 'change' : 'order'
@@ -106,8 +113,16 @@ export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial
 /** What became of a send is known, and the owner has seen what needs to be: a failure after it was unknown, or a cancel whose order filled or ended otherwise. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i)) && !unseenFailure(i) && !unseenCancelResult(i)
 
-/** The stored sends that can be read; anything else is left out. */
-export const readSent = (raw: unknown): SentAction[] =>
+/**
+ * A cancel that went out and needed no dismissal: the server can still learn
+ * of a fill after it said "cancelled". It stays this computer's for a day
+ * more, whatever it is paired as by then.
+ */
+export const mayStillFill = (i: OrderIntent) => i.operation === 'cancel' && !neverSent(i) && !i.acknowledgedAt
+const SETTLED_MS = 24 * 3600_000
+
+/** The stored sends that can be read and still matter; anything else is left out. */
+export const readSent = (raw: unknown, now = Date.now()): SentAction[] =>
   (Array.isArray(raw) ? raw : []).filter(
-    (a) => a && [a.id, a.accountNumber, a.operation, a.env, a.deviceId].every((x) => typeof x === 'string') && Number.isFinite(a.sentAt) && Array.isArray(a.summary) && typeof a.summary[0] === 'string'
+    (a) => a && !(a.settledAt < now - SETTLED_MS) && [a.id, a.accountNumber, a.operation, a.env, a.deviceId].every((x) => typeof x === 'string') && Number.isFinite(a.sentAt) && Array.isArray(a.summary) && typeof a.summary[0] === 'string'
   )

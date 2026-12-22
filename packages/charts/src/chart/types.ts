@@ -59,7 +59,8 @@ export interface ChartCallbacks {
   onRequestRender?(): void
   /**
    * Final price after dragging a working order line (snapped to tickSize, or by setPriceSnap): the price the line is
-   * drawn at. `at` is every order drawn where the line was taken, topmost (`id`) first: with more than one, ask which.
+   * drawn at. `at` is every order drawn where the line was taken, topmost (`id`) first: with more than one, ask which
+   * (the line is back at its order's own price).
    */
   onOrderDrag?(id: string, price: number, at: string[]): void
   /** Live preview while dragging. */

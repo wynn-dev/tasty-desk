@@ -1,6 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterLostAnswer, noRecord, notSent, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
+import { afterLostAnswer, mayStillFill, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
 import { unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
@@ -100,6 +100,24 @@ describe('an order action whose answer was lost (finding 13)', () => {
   it('a cancel that still waits is kept', () => {
     expect(resultSeen(intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'requested' } }))).toBe(false)
     expect(resultSeen(intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' } }))).toBe(true)
+  })
+
+  it('a cancel that ended without a fill stays this computer\'s for a day: the fill can come later', () => {
+    const cancelled = (extra = {}) => intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' }, ...extra })
+    expect(mayStillFill(cancelled())).toBe(true)
+    // dismissed, never sent, or no cancel: nothing more to say
+    for (const i of [cancelled({ acknowledgedAt: 9 }), cancelled({ outcome: 'refused' }), intent({ outcome: 'accepted' })]) expect(mayStillFill(i)).toBe(false)
+    const day = 24 * 3600_000
+    const settled = { ...action, settledAt: 1000 }
+    expect(readSent([settled, action], 1000 + day)).toEqual([settled, action])
+    expect(readSent([settled, action], 1001 + day)).toEqual([action])
+  })
+
+  it('a cancel of an older version is known by its request id, and the server not knowing its made-up id says nothing', () => {
+    expect([oldRequest('local-r1'), oldRequest('i1')]).toEqual(['r1', undefined])
+    const said = noRecord(intent({ id: 'local-r1', operation: 'cancel', outcome: 'unknown' }), 'mock')
+    expect(said.gone).toBeUndefined()
+    expect(said.error).toMatch(/can't be checked from this pairing/)
   })
 
   it('only a restarted simulator settles an intent the server does not know; anywhere else its absence proves nothing', () => {

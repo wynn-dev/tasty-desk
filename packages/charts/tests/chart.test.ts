@@ -363,8 +363,9 @@ describe('interaction', () => {
       const { chart, drag, onOrderDrag } = stacked([{ id: 'day' }, { id: 'gtc' }, { id: 'far', at: 60 }])
       drag(0, pointer)
       expect(onOrderDrag.mock.calls.map((c) => [c[0], c[2]])).toEqual([['gtc', ['gtc', 'day']]])
-      // until the app answers, the line on top is drawn where it was dropped
-      expect(chart.hitTest(300, chart.mainScale.toY(onOrderDrag.mock.calls[0]![1]))).toMatchObject({ kind: 'order', id: 'gtc' })
+      // which one moves is not known, and may never be: none is drawn at a price it does not have
+      expect(chart.hitTest(300, chart.mainScale.toY(onOrderDrag.mock.calls[0]![1])).kind).not.toBe('order')
+      expect(chart.hitTest(300, chart.mainScale.toY(chart.series.close[499]! - 1))).toMatchObject({ kind: 'order', ids: ['gtc', 'day'] })
     })
     it.each(['mouse', 'touch'] as const)('%s: two lines apart are told apart by which is nearer', (pointer) => {
       const { drag, onOrderDrag } = stacked([{ id: 'a' }, { id: 'b', at: 4 }])

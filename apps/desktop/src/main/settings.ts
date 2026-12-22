@@ -139,6 +139,14 @@ class Store {
     this.onUnsaved(v)
   }
 
+  /** Nothing is left to wait for or to see (`at`), or there is again. */
+  settleSent(id: string, at: number | undefined) {
+    const a = this.sent.find((x) => x.id === id)
+    if (!a || !a.settledAt === !at) return
+    this.state.sent = this.sent.map((x) => (x === a ? { ...x, settledAt: at } : x))
+    this.scheduleSave()
+  }
+
   dropSent(id: string) {
     if (!this.sent.some((x) => x.id === id)) return
     this.state.sent = this.sent.filter((x) => x.id !== id)

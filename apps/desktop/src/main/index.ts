@@ -34,7 +34,7 @@ import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, noRecord, notSent, resultSeen, sentTo, shownIntent, standIn } from './uncertain'
+import { afterLostAnswer, mayStillFill, noRecord, notSent, oldRequest, resultSeen, sentTo, shownIntent, standIn } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -142,7 +142,11 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
   const i = shownIntent(prev, raw, me, sentHere().some((a) => a.id === raw.id))
-  if (i.own && resultSeen(i)) store.dropSent(i.id)
+  if (i.own) {
+    const seen = resultSeen(i)
+    if (seen && !mayStillFill(i)) store.dropSent(i.id)
+    else store.settleSent(i.id, seen ? Date.now() : undefined)
+  }
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
@@ -165,12 +169,30 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
   return next
 }
 
+/** Hide a stand-in for good: the server has no such intent. */
+function dropStandIn(id: string): OrderIntent | undefined {
+  const i = intents.get(id)
+  const hidden = i && noteStandIn(i, { acknowledgedAt: Date.now() })
+  intents.delete(id)
+  store.dropSent(id)
+  return hidden
+}
+
 store.onUnsaved = (unsaved) => broadcast(EVT.unsaved, unsaved)
 
 /** What the server says about an intent, by the id it gave it. */
 async function ask(c: TastyDeskClient, id: string, method: 'intents.get' | 'intents.recheck'): Promise<OrderIntent> {
   try {
-    return noteFrom(c, await c.call(method, { intentId: id }))
+    const old = store.sent.find((a) => a.id === id && oldRequest(id))
+    if (!old) return noteFrom(c, await c.call(method, { intentId: id }))
+    const found = await c.call('intents.get', { accountNumber: old.accountNumber, clientRequestId: oldRequest(id)! })
+    if (!sameServer(c)) return found
+    // The server's record takes the stand-in's place: it was unknown here until now.
+    const shown = intents.get(found.id)
+    intents.set(found.id, standIn({ ...old, id: found.id }))
+    store.addSent({ ...old, id: found.id })
+    dropStandIn(id)
+    return noteIntent(shown && shown.updatedAt > found.updatedAt ? shown : found)
   } catch (e) {
     const i = intents.get(id)
     if (!i || !sameServer(c) || (e as RpcError).code !== ERR.notFound) throw new Error((e as Error).message)
@@ -379,7 +401,7 @@ function client() {
 function setupLink() {
   link = new ServerLink(pushStatus, resetDesk)
   // Sends of an earlier run whose result nobody has seen: unknown again, and looked up on `ready`. Never sent again.
-  if (store.server) for (const a of sentHere()) intents.set(a.id, standIn(a))
+  if (store.server) for (const a of sentHere()) if (!a.settledAt) intents.set(a.id, standIn(a))
   link.onClient((c) => {
     // Wake → live: the first quotes from a connection made after the wake.
     const born = Date.now()
@@ -442,7 +464,11 @@ function setupLink() {
         () => {}
       )
       // Sent to this server before the app was paired again, or paired with another one.
-      for (const a of sentHere()) if (!intents.has(a.id)) noteIntent(standIn(a))
+      for (const a of sentHere())
+        if (!intents.has(a.id)) {
+          if (a.settledAt) void ask(c, a.id, 'intents.get').catch(() => {})
+          else noteIntent(standIn(a))
+        }
       // What this app still shows as open, asked for one by one: it may have
       // ended while we were away, behind any number of newer intents.
       // Wake replaces the SDK client, so it may not know our working orders.
@@ -686,13 +712,9 @@ function registerIpc() {
     try {
       return noteFrom(c, await c.call('intents.acknowledge', { intentId: String(id), seen: Number(seen), outcome }))
     } catch (e) {
-      const i = intents.get(String(id))
-      if (!i || !sameServer(c) || (e as RpcError).code !== ERR.notFound) throw new Error((e as Error).message)
+      if (!intents.has(String(id)) || !sameServer(c) || (e as RpcError).code !== ERR.notFound) throw new Error((e as Error).message)
       // The server keeps no record of it, so it is only this app's to hide, and to stop looking for.
-      const hidden = noteStandIn(i, { acknowledgedAt: Date.now() })
-      intents.delete(i.id)
-      store.dropSent(i.id)
-      return hidden
+      return dropStandIn(String(id))!
     }
   })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))

@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
@@ -121,8 +123,9 @@ test('two orders at one price on the chart: × and a drag ask which one, and onl
     }, price)
   await expect.poll(x).toBeGreaterThan(0)
   const box = (await canvas.boundingBox())!
-  const y = await inChart((e, p) => e.mainScale.toY(p), price)
-  await page.mouse.click(box.x + (await x()), box.y + y)
+  // where the line is now: the axis follows the market
+  const lineY = async () => box.y + (await inChart((e, p) => e.mainScale.toY(p), price))
+  await page.mouse.click(box.x + (await x()), await lineY())
   const which = page.getByRole('dialog', { name: 'Which order?' })
   await expect(which).toContainText(`#${day} Buy to Open 1 AAPL · Limit $${price.toFixed(2)} debit, Day`)
   await expect(which).toContainText(`#${gtc} Buy to Open 1 AAPL · Limit $${price.toFixed(2)} debit, GTC`)
@@ -135,9 +138,10 @@ test('two orders at one price on the chart: × and a drag ask which one, and onl
 
   // the same for a price: the line is taken with both on it
   const drag = async () => {
-    await page.mouse.move(box.x + 100, box.y + y)
+    const y = await lineY()
+    await page.mouse.move(box.x + 100, y)
     await page.mouse.down()
-    await page.mouse.move(box.x + 100, box.y + y + 40, { steps: 8 })
+    await page.mouse.move(box.x + 100, y + 40, { steps: 8 })
     await page.mouse.up()
   }
   await drag()
@@ -150,7 +154,7 @@ test('two orders at one price on the chart: × and a drag ask which one, and onl
   await expect(dialog).toHaveCount(0)
   await expect.poll(async () => (await orders()).filter(([, p]: any) => p === price)).toEqual([[gtc, price]])
   // one order is there now: no question
-  await page.mouse.click(box.x + (await x()), box.y + y)
+  await page.mouse.click(box.x + (await x()), await lineY())
   await expect(dialog).toContainText(`#${gtc} `)
   await dialog.getByRole('button', { name: 'Cancel order' }).click()
   await expect.poll(async () => (await orders()).length).toBe(1)
@@ -237,4 +241,94 @@ test('a fill whose answer was lost waits while the app is paired with another se
   await expect(a.page.locator('.cancel-results .alarm')).toContainText(`#${id} filled 5 of 10`)
   await other.stop()
   await stop()
+})
+
+test('a fill the server learns of after it said "cancelled" shows after pairing again and a restart', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
+  a = await launch({ server })
+  await expectConnected(a.page)
+  const orderId: string = (await placeOrder(a.page, buy({ quantity: 10 }))).intent.broker.orderId
+  const plan = await a.page.evaluate((t) => (window as any).tasty.planCancels([t]), { accountNumber: ACCOUNT, orderId })
+  // the app hears "cancelled" and nothing of the fill, then restarts: only the server knows
+  await a.app.evaluate(() => {
+    const c = (globalThis as any).__tastyTest.client()
+    const emit = c.emit.bind(c)
+    const call = c.call.bind(c)
+    const early = (i: any) => {
+      if (i?.broker?.cancelResult !== 'partial') return i
+      const e = structuredClone(i)
+      Object.assign(e, { outcome: 'accepted', updatedAt: i.updatedAt - 1 })
+      Object.assign(e.broker, { cancelResult: 'cancelled', updatedAt: i.broker.updatedAt - 1 })
+      e.broker.orders[0].filledQuantity = 0
+      return e
+    }
+    c.emit = (name: string, i: any, ...rest: any[]) => emit(name, name === 'intent' ? early(i) : i, ...rest)
+    c.call = async (...args: any[]) => early(await call(...args))
+    const submit = c.submitIntent.bind(c)
+    c.submitIntent = async (...args: any[]) => early(await submit(...args))
+  })
+  await a.page.evaluate((id) => (window as any).tasty.cancelOrders(id), plan.id)
+  const mine = () => a.page.evaluate(async (id) => (await (window as any).tasty.intents()).find((i: any) => i.id === id)?.broker?.cancelResult, plan.items[0].intent.id)
+  await expect.poll(mine).toBe('cancelled')
+  const { home } = a
+  await a.close({ keepHome: true, keepServer: true })
+  const file = join(home, 'state.json')
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  expect(state.sent).toHaveLength(1)
+  expect(state.sent[0].settledAt).toBeGreaterThan(0)
+  // paired as a new device before it hears of the fill
+  writeFileSync(file, JSON.stringify({ ...state, server: undefined }))
+  a = await launch({ server, home, env: { TASTY_DESK_PAIR: server.pair('all').link } })
+  await expectConnected(a.page)
+  expect((await a.page.evaluate(() => (window as any).tasty.server())).deviceId).not.toBe(state.server.deviceId)
+  const result = () => a.page.locator('.cancel-results .alarm')
+  await expect(result()).toContainText(`#${orderId} filled 5 of 10`)
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ server, home })
+  await expectConnected(a.page)
+  await expect(result()).toContainText(`#${orderId} filled 5 of 10`)
+  await result().getByRole('button', { name: 'Dismiss' }).click()
+  await expect(result()).toHaveCount(0)
+  await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).sent).toEqual([])
+  await a.close()
+  await server.stop()
+})
+
+test('cancels an older version sent and got no answer to: found by request id, and one that never arrived is not called gone', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
+  a = await launch({ server })
+  await expectConnected(a.page)
+  const place = async () => (await placeOrder(a.page, buy({ quantity: 10 }))).intent.broker.orderId as string
+  const [arrived, lost] = [await place(), await place()]
+  const received = crypto.randomUUID()
+  await a.app.evaluate(async (_e, p) => {
+    const c = (globalThis as any).__tastyTest.client()
+    const i = await c.prepareCancel(p)
+    await c.submitIntent({ intentId: i.id, accountNumber: p.accountNumber })
+  }, { accountNumber: ACCOUNT, orderId: arrived, clientRequestId: received })
+  const { home } = a
+  await a.close({ keepHome: true, keepServer: true })
+  const file = join(home, 'state.json')
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  delete state.sent
+  // as the version before this one kept them
+  state.server.sent = [[received, arrived], [crypto.randomUUID(), lost]].map(([clientRequestId, orderId]) => ({ id: `local-${clientRequestId}`, clientRequestId, env: 'mock', operation: 'cancel', accountNumber: ACCOUNT, sentAt: Date.now(), deviceId: state.server.deviceId, summary: [`Cancel #${orderId}`, `Account ${ACCOUNT}`], target: { accountNumber: ACCOUNT, orderId } }))
+  writeFileSync(file, JSON.stringify(state))
+  a = await launch({ server, home })
+  const { page } = a
+  await expectConnected(page)
+  await expect(page.locator('.cancel-results .alarm')).toContainText(`#${arrived} filled 5 of 10`)
+  await showTab(page, 'Orders')
+  const row = page.locator('.inflight-row')
+  await expect(row).toHaveCount(1)
+  await expect(row).toContainText(`#${lost}`)
+  await expect(row).toContainText("can't be checked from this pairing. Look at the order's own status in Orders.")
+  await row.getByRole('button', { name: 'Recheck' }).click()
+  await expect(row).not.toContainText(/no longer exists|again/i)
+  // what was found is kept under the server's id, for the next pairing
+  await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).sent.filter((x: any) => !x.id.startsWith('local-')).map((x: any) => x.target.orderId)).toEqual([arrived])
+  await row.getByRole('button', { name: 'Acknowledge' }).click()
+  await expect(row).toHaveCount(0)
+  await a.close()
+  await server.stop()
 })

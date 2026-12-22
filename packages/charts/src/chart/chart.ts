@@ -1883,7 +1883,8 @@ export class ChartEngine {
       case 'order':
         this.cursor = 'crosshair'
         if (d.moved) {
-          this.pending.set(d.id, d.price)
+          // with several orders there nobody knows yet which one moves: the line goes back to where it is
+          if (d.at.length < 2) this.pending.set(d.id, d.price)
           if (d.alert) this.opts.onAlertDrag?.(d.id, d.price)
           else this.opts.onOrderDrag?.(d.id, d.price, d.at)
           this.invalidate(LAYER_MAIN | LAYER_OVERLAY)

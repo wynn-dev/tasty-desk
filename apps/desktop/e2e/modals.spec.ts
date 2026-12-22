@@ -282,12 +282,17 @@ test('orders: "Send another cancel?" cannot be kept once sent, even when another
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([lost, lost]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   try {
     const page = await start({ server })
-    for (const s of ['AAPL', 'MSFT']) expect((await placeOrder(page, order(s, 1))).ok).toBe(true)
+    const ids: Record<string, string> = {}
+    for (const s of ['AAPL', 'MSFT']) {
+      const r = await placeOrder(page, order(s, 1))
+      expect(r.ok).toBe(true)
+      ids[s] = r.intent.broker.orderId
+    }
     await showTab(page, 'Orders')
     const orders = panel(page, 'orders')
     await orders.getByRole('button', { name: /^Working/ }).click()
-    // the row names the order by its number: AAPL is #1000, MSFT #1001
-    const unknown = (s: string) => orders.locator('.inflight-row', { hasText: 'Outcome unknown' }).filter({ hasText: s === 'AAPL' ? '#1000' : '#1001' })
+    // the row names the order by its number
+    const unknown = (s: string) => orders.locator('.inflight-row', { hasText: 'Outcome unknown' }).filter({ hasText: `#${ids[s]}` })
     for (const s of ['AAPL', 'MSFT']) {
       await orders.locator('tbody tr', { hasText: s }).getByRole('button', { name: 'Cancel', exact: true }).click()
       await expect(unknown(s)).toBeVisible()

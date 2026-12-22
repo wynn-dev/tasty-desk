@@ -96,8 +96,12 @@ describe('upgrading a database', () => {
     })
   })
 
-  it('from before the simulator kept its order numbers: none it can have used comes back, and an old cancel is refused', async () => {
-    old(DEVICES, INTENTS, A0C39B2)
+  // Servers from before the count hand out #1000 and #50 in every run, and leave no count behind.
+  for (const [name, setup] of [
+    ['from before the simulator kept its order numbers', () => old(DEVICES, INTENTS, A0C39B2)],
+    ['made by this version, then run by such an older server', () => ((dir = mkdtempSync(join(tmpdir(), 'td-migrate-'))), open(() => {}))]
+  ] as const) it(`${name}: none it can have used comes back, and an old cancel is refused`, async () => {
+    setup()
     const h = await startServer({ dataDir: dir })
     try {
       await waitFor(() => h.server.session.brokerage?.isReady, 10_000, 'the simulator')
@@ -115,11 +119,8 @@ describe('upgrading a database', () => {
     } finally {
       await h.close()
     }
-    // and it goes on from there after a restart; a new database starts where it always did
-    open((s) => expect(s.next('sim_order')).toBeGreaterThan(1_000_000))
-    rmSync(dir, { recursive: true, force: true })
-    open((s) => expect([s.next('sim_order'), s.next('sim_complex')]).toEqual([1000, 50]))
-    open((s) => expect([s.next('sim_order'), s.next('sim_complex')]).toEqual([1001, 51]))
+    // and it goes on from there after a restart
+    open((s) => expect(Math.min(s.next('sim_order'), s.next('sim_complex'))).toBeGreaterThan(1_000_000))
   }, 20_000)
 
   it('from the iPhone test server, keeping its trade keys', () => {

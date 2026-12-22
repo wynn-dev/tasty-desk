@@ -98,6 +98,7 @@ test('moving a reviewed ticket opens an empty ticket and requires a fresh review
   const moved = panel(await popped, 'ticket')
   await expect(ticket).toHaveCount(0)
   await expect(moved).toContainText('Enter a symbol')
+  await expect(moved.locator('.link-none')).toBeVisible()
   await expect(moved.locator('.ticket-body')).toHaveCount(0)
   await pickSymbol(moved, 'AAPL')
   await expect(moved.getByRole('button', { name: 'Review' })).toBeVisible()

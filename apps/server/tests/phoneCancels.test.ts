@@ -247,13 +247,13 @@ const EVENTS: Record<string, (w: Working) => Promise<void>> = {
     const [o] = w.orders()
     let [more, filled] = [0.4, 4]
     if (w.target.complexOrderId) {
-      // a bracket's entry: its first fill makes a position the exits protect, and that is said before they go
+      // a bracket's entry: its first fill makes a position, and that it will be without these exits is said before they go
       ios.onFaceId = () => sim().fillNow(o.id, 0.2)
       await app.sendCancel()
       await refusedThenReviewedAgain(w, i)
       i = phase().intent
       expect(phase().note).toContain(`The entry #${o.id} filled 2 of 10`)
-      expect(i.summary).toContain(`The entry #${o.id} filled 2 of 10: its exits protect that position`)
+      expect(i.summary).toContain(`The entry #${o.id} filled 2 of 10: after this cancel that position is without these exits`)
       ios.signed = []
       ;[more, filled] = [0.5, 6]
     }
@@ -280,10 +280,10 @@ const EVENTS: Record<string, (w: Working) => Promise<void>> = {
       expect(phase()).toMatchObject({ kind: 'failed', messages: [`Cancel: FILLED before the cancel took effect · #${o.id} filled 10 of 10 (Filled)`, `Order ${o.id} is already Filled`] })
       return
     }
-    // a bracket's entry: its exits protect the new position now, and that is said before they go
+    // a bracket's entry: that the new position will be without these exits is said before they go
     await refusedThenReviewedAgain(w, i)
     expect(phase().note).toContain(`The entry #${o.id} filled 10 of 10`)
-    expect(phase().intent.summary).toContain(`The entry #${o.id} filled 10 of 10: its exits protect that position`)
+    expect(phase().intent.summary).toContain(`The entry #${o.id} filled 10 of 10: after this cancel that position is without these exits`)
     await thenSent(w)
   },
 

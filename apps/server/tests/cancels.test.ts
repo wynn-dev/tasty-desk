@@ -736,7 +736,8 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     expect(cancels()).toBe(0)
   })
 
-  // The entry's first fill makes a position, and the exits then are its protection.
+  // The entry's first fill makes a position, and the cancel would leave it without its exits. Nothing is said
+  // of what the exits do by then: they may work already, or still wait for the rest of the entry.
   for (const [what, n, entryIs] of [
     ['filled', 10, { status: 'Filled', legs: [leg(10, 0)] }],
     ['filled and is still called Live', 10, { status: 'Live', legs: [leg(10, 0)] }],
@@ -744,18 +745,18 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     ['was cancelled after a part of it filled', 4, { status: 'Cancelled', legs: [leg(10, 6)] }]
   ] as const)
     for (const streamed of [true, false])
-      it(`a bracket whose entry ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: reviewed again with what is open now, and what its exits protect`, async () => {
+      it(`a bracket whose entry ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: reviewed again with what is open now, and that the position will be without its exits`, async () => {
         f = fixture()
         reaches()
         const { of } = targets['a bracket']()
         const [entry, ...exits] = f.broker.held.get('A1')!
         const review = await prepare(of())
-        expect(review.summary.join()).not.toMatch(/protect/)
+        expect(review.summary.join()).not.toMatch(/The entry/)
         change(entry, entryIs, streamed)
-        const protects = `The entry #${entry.id} filled ${n} of 10: its exits protect that position`
+        const says = `The entry #${entry.id} filled ${n} of 10: after this cancel that position is without these exits`
         const out = await send(review)
         expect(out.outcome).toBe('refused')
-        expect(out.error).toStartWith(`Changed since the review: ${protects}`)
+        expect(out.error).toStartWith(`Changed since the review: ${says}`)
         expect(out.error).toEndWith('Nothing was sent; review it again.')
         expect(cancels()).toBe(0)
         const fresh = await prepare(of())
@@ -766,7 +767,7 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
           ...works.map((o) => expect.stringMatching(new RegExp(`^#${o.id} entry .*Buy to Open 6 of 10 AAPL remaining`))),
           expect.stringMatching(new RegExp(`^#${exits[0].id} take profit`)),
           expect.stringMatching(new RegExp(`^#${exits[1].id} stop loss`)),
-          protects,
+          says,
           'Account A1'
         ])
         expect((await send(fresh)).outcome).toBe('accepted')
@@ -780,7 +781,7 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     const orders = f.broker.held.get('A1')!
     change(orders[0], { legs: [leg(10, 8)] })
     const review = await prepare(of())
-    expect(review.summary).toContain(`The entry #${orders[0].id} filled 2 of 10: its exits protect that position`)
+    expect(review.summary).toContain(`The entry #${orders[0].id} filled 2 of 10: after this cancel that position is without these exits`)
     change(orders[0], { legs: [leg(10, 6)] }, false)
     const sent = await send(review)
     expect(sent).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'requested', orders: [{ filledQuantity: 4, quantity: 10 }, {}, {}] } })
@@ -805,7 +806,7 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
         return m ? [{ id: m[1], left: Number(m[3]), rest: [m[2], m[4] ?? m[3], m[5]].join() }] : []
       }),
       entries: summary.flatMap((l) => {
-        const m = /^The entry #(\d+) filled (\d+) of (\d+): its exits protect that position$/.exec(l)
+        const m = /^The entry #(\d+) filled (\d+) of (\d+): after this cancel that position is without these exits$/.exec(l)
         return m ? [{ id: m[1], filled: m[2], whole: m[2] === m[3] }] : []
       })
     })

@@ -250,22 +250,23 @@ function newest(port: BrokerPort, o: Order): Order {
 
 /**
  * What a cancel's review says of these orders: a line for each open one, and
- * one for each filled entry whose exits are among them, as they protect the
- * position it made. `listed` is the same for a send to compare, without the
- * orders' status: tastytrade moves that by itself (Received, Live), and it
- * does not change what is cancelled.
+ * one for each filled entry whose exits are among them, as the position it
+ * made is then without them (whether they work yet is in their own lines).
+ * `listed` is the same for a send to compare, without the orders' status:
+ * tastytrade moves that by itself (Received, Live), and it does not change
+ * what is cancelled.
  */
 function cancelReview(orders: Order[]): { open: Order[]; lines: string[]; listed: NonNullable<IntentContext['listed']> } {
   const open = orders.filter((o) => !isDone(o))
-  const entries = open.every(isEntry) ? [] : orders.filter((o) => isEntry(o) && executedOf(o) > QTY_EPS)
-  const protects = entries.map((o) => {
+  const filled = open.every(isEntry) ? [] : orders.filter((o) => isEntry(o) && executedOf(o) > QTY_EPS)
+  const entries = filled.map((o) => {
     const { filledQuantity, quantity } = brokerOrder(o, 'target')
-    return { entry: o.id, line: `The entry #${o.id} filled ${filledQuantity} of ${quantity}: its exits protect that position` }
+    return { id: o.id, line: `The entry #${o.id} filled ${filledQuantity} of ${quantity}: after this cancel that position is without these exits` }
   })
   return {
     open,
-    lines: [...open.map(describeOpenOrder), ...protects.map((x) => x.line)],
-    listed: { orders: open.map((o) => ({ id: o.id, material: materialOf(o), filled: o.legs.map((l) => executedLeg(o.status, l)) })), protects }
+    lines: [...open.map(describeOpenOrder), ...entries.map((x) => x.line)],
+    listed: { orders: open.map((o) => ({ id: o.id, material: materialOf(o), filled: o.legs.map((l) => executedLeg(o.status, l)) })), entries }
   }
 }
 
@@ -1076,8 +1077,8 @@ export class OrderEngine {
    * known now, says the same, or that a listed order has less left to fill
    * (none, once it filled completely). Any other line that is new or gone
    * refuses: an order that ended some other way may live on as one the review
-   * did not list, and an entry's first fill makes its exits the protection of
-   * a position the review did not speak of.
+   * did not list, and an entry's first fill makes a position the review did not
+   * speak of, which would then be without its exits.
    */
   private stillAsReviewed(r: IntentRow, was: NonNullable<IntentContext['listed']>, orders: Order[], answered: Order[], port: BrokerPort) {
     // `orders` are the group as it was just read; the stream may have told of one more since.
@@ -1091,7 +1092,7 @@ export class OrderEngine {
       return same && o.legs.every((l, i) => executedLeg(o.status, l) >= before!.filled[i] - QTY_EPS) && (!isDone(o) || orderStatus(o) === 'Filled')
     }
     const changed = [
-      ...now.listed.protects.filter((x) => !was.protects.some((y) => y.line === x.line || (y.entry === x.entry && listed(x.entry)))).map((x) => x.line),
+      ...now.listed.entries.filter((x) => !was.entries.some((y) => y.line === x.line || (y.id === x.id && listed(x.id)))).map((x) => x.line),
       ...known.filter((o) => (listed(o.id) || !isDone(o)) && !sameOrLess(o)).map((o) => (isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
       ...was.orders.filter((x) => !orders.some((o) => o.id === x.id)).map((x) => `#${x.id} not found at tastytrade`)
     ]

@@ -656,7 +656,7 @@ describe('user state', () => {
     desk2.on('userState', (e) => seen.desk2.push(e))
 
     const drawings = { drawings: [{ id: 'd1', type: 'hline', points: [{ time: 1700000000, price: 412.5 }] }] }
-    const set = await desk.client.call('state.set', { key: 'chart/SPY', value: drawings })
+    const set = await desk.client.call('state.set', { key: 'chart/SPY', value: drawings, baseRev: 0 })
     expect(set).toMatchObject({ key: 'chart/SPY', value: drawings, deviceId: desk.deviceId })
     expect(set.rev).toBeGreaterThan(0)
     // Everyone else hears about it; the writer's own connection does not.
@@ -672,9 +672,12 @@ describe('user state', () => {
     expect(charts.rev).toBeGreaterThan(set.rev)
     expect((await desk.client.call('state.get', { keys: ['prefs/theme', 'missing'] })).entries).toMatchObject([{ key: 'prefs/theme', value: 'dark' }])
 
-    // Last write wins; deletes are pushed too.
-    const later = await phone.client.call('state.set', { key: 'chart/SPY', value: { drawings: [] } })
+    // A write to another key doesn't invalidate SPY. A stale writer can't overwrite it.
+    await expect(phone.client.call('state.set', { key: 'chart/SPY', value: {}, baseRev: 0 })).rejects.toMatchObject({ code: 'conflict' })
+    const later = await phone.client.call('state.set', { key: 'chart/SPY', value: { drawings: [] }, baseRev: set.rev })
     expect(later.rev).toBeGreaterThan(set.rev)
+    await expect(desk.client.call('state.set', { key: 'chart/SPY', value: drawings, baseRev: set.rev })).rejects.toMatchObject({ code: 'conflict' })
+    expect((await desk.client.call('state.get', { keys: ['chart/SPY'] })).entries).toEqual([later])
     await waitFor(() => seen.desk.length >= 1, 5000, 'desk sees the phone')
     const del = await desk.client.call('state.delete', { key: 'chart/QQQ' })
     expect(del).toMatchObject({ key: 'chart/QQQ', deleted: true, value: null })

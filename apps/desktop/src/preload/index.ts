@@ -98,7 +98,7 @@ const api: TastyApi = {
   lockNow: () => ipcRenderer.send(SEND.lockNow),
   updateLock: (p) => invoke(IPC.lockUpdate, p),
 
-  setUserState: (key, value) => ipcRenderer.send(SEND.userStateSet, key, value),
+  setUserState: (key, value, source) => ipcRenderer.send(SEND.userStateSet, key, value, source),
 
   on: ((evt: string, cb: (p: unknown) => void) => {
     const ch = events[evt]

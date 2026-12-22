@@ -220,6 +220,7 @@ const cache = new StartupCache(() => ({
   ...market.cacheSnapshot(),
   userState: userState.all(),
   pendingUserState: userState.pendingKeys(),
+  chartBases: userState.chartBases(),
   watchlists: watchlists.forCache(),
   link: linkState
 }))
@@ -232,7 +233,7 @@ const market = new DesktopMarket(store.settings.flushIntervalMs, {
 })
 const analytics = new DesktopAnalytics((id) => windows.syncVisibility(id))
 const userState = new UserStateSync(
-  { entries: cached.userState, pending: cached.pendingUserState },
+  { entries: cached.userState, pending: cached.pendingUserState, chartBases: cached.chartBases },
   (e, except) => broadcast(EVT.userState, e, except),
   () => cache.touch()
 )
@@ -800,9 +801,9 @@ function registerIpc() {
   ipcMain.on(SEND.tsSub, (e, sym: string) => !reloading.has(e.sender) && market.subscribeTimeSales(e.sender, sym))
   ipcMain.on(SEND.tsUnsub, (e, sym: string) => market.unsubscribeTimeSales(e.sender, sym))
 
-  ipcMain.on(SEND.userStateSet, (e, key: unknown, value: unknown) => {
+  ipcMain.on(SEND.userStateSet, (e, key: unknown, value: unknown, source?: unknown) => {
     if (reloading.has(e.sender) || typeof key !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(key)) return
-    userState.set(key, value === undefined ? null : value, e.sender.id)
+    userState.set(key, value === undefined ? null : value, e.sender.id, source)
   })
 
   handle(IPC.unlock, () => lock.unlock())

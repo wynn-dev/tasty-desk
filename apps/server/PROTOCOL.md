@@ -65,7 +65,7 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 {"t":"ready","protocol":2,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
  "status":{ConnectionStatus},
- "features":["tradeConfirm","watchlists","drawings","chain.enriched","market.metrics","analytics.surface"]}
+ "features":["tradeConfirm","watchlists","chain.enriched","market.metrics","analytics.surface"]}
 ```
 
 `features` (v2.1) lists additive capabilities. Older servers omit it; clients must not call a feature's methods when it is missing.
@@ -123,14 +123,12 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `jobs.start` | `{kind, params}` → `{jobId}` | read |
 | `jobs.cancel` | `{jobId}` | read |
 | `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}` (all entries when both are omitted) | read |
-| `state.set` | `{key, value}` → `UserStateEntry` | read |
+| `state.set` | `{key, value, baseRev?}` → `UserStateEntry` | read |
 | `state.delete` | `{key}` → `UserStateEntry` (`deleted: true`) | read |
 | `device.setTradeKey` | `{publicKey, proof, previous?}` (see §2a) | read |
 | `devices.clearTradeKey` | `{deviceId}`; a device cannot clear its own | admin |
 | `watchlists.get` | – → `{lists, rev}` | read |
 | `watchlists.set` | `{lists, baseRev}` → `{lists, rev}`; `conflict` unless `baseRev` is current | read |
-| `drawings.get` | `{symbol}` → `{symbol, drawings, rev}` | read |
-| `drawings.set` | `{symbol, drawings}` (≤ 500 drawings, ≤ 256 KiB) | read |
 | `market.metrics` | `{symbols: string[]}` (≤ 100) → `MarketMetrics[]` (v2.1) | read |
 | `market.metrics.sub` / `.unsub` | `{symbols}` → current `MarketMetrics[]`; then `metrics` events (v2.1) | read |
 | `analytics.surface.subscribe` | `{symbol}` → current `VolSurface`; then `surface` events (v2.1) | read |
@@ -140,7 +138,7 @@ Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are
 
 ### User state
 
-`state.*` stores small JSON documents that the owner's apps share: chart drawings, indicators and series type per symbol (`chart/<symbol>`), and later preferences. It is **per server**, not per device, so every paired device reads and writes the same values (any device with `read` may, since it is the owner's own UI state, not brokerage data). Writes are last-write-wins. Watchlists have methods of their own (`watchlists.*`), with a revision.
+`state.*` stores small JSON documents that the owner's apps share: chart drawings, indicators and series type per symbol (`chart/<symbol>`), and later preferences. It is **per server**, not per device, so every paired device reads and writes the same values (any device with `read` may, since it is the owner's own UI state, not brokerage data). Without `baseRev`, the last write wins. Watchlists have methods of their own (`watchlists.*`), with a revision.
 
 ```ts
 interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: string; deviceId?: string; deleted?: boolean }
@@ -148,6 +146,8 @@ interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: 
 
 - Keys: 1–128 characters of `A–Z a–z 0–9 . _ : / -`. Values: any JSON up to 256 KiB serialized. At most 5,000 keys.
 - `rev` is server-wide and increases with every write, so a client can drop an event older than what it already has.
+- For `state.set`, pass the entry's `rev` as `baseRev` (0 for a missing key). A mismatch returns `conflict` without writing. Read the key again, merge and retry.
+- Both apps use this check for `chart/<symbol>` and merge drawings by ID. The phone changes only `drawings` and keeps its chart settings local.
 - Every write is pushed as a `userState` event to **every other** connection (other devices and the writer's other connections), not back to the connection that wrote it.
 - Clients that were offline call `state.get` again after reconnecting.
 
@@ -330,7 +330,6 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `job` | `JobUpdate` (`running` with `progress`, then `done`/`error`/`cancelled`) | the device that started it |
 | `userState` | `UserStateEntry` | every connection except the one that wrote it |
 | `watchlists` | `{lists, rev}` | every other device, after a `watchlists.set` |
-| `drawings` | `{symbol, drawings, rev, deviceId}` | every other device, after a `drawings.set` |
 | `metrics` | `MarketMetrics` of one symbol (v2.1) | connections subscribed to that symbol |
 | `surface` | `VolSurface` (v2.1) | connections subscribed to that surface |
 

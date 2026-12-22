@@ -142,14 +142,14 @@ describe('no waiting for the poll: the stored record decides at the moment of th
     let quotes = 0
     a.client.on('intent', (v) => events.push(v.id))
     a.client.on('watchlists', () => events.push('watchlists'))
-    a.client.on('drawings', () => events.push('drawings'))
+    a.client.on('userState', () => events.push('userState'))
     a.client.on('quotes', () => quotes++)
     a.client.subscribeQuotes(['AAPL', 'SPY'])
     await waitFor(() => quotes > 0, 5000, 'quotes')
     h.store.setPermissions(a.deviceId, [])
     await b.client.preview({ accountNumber: A1, order: order() })
     await b.client.call('watchlists.set', { lists: [], baseRev: (await b.client.call('watchlists.get')).rev })
-    await b.client.call('drawings.set', { symbol: 'AAPL', drawings: [] })
+    await b.client.call('state.set', { key: 'chart/AAPL', value: { drawings: [] } })
     expect(await refused(a.client.call('device.me'))).toBe('forbidden') // everything sent before this has arrived
     expect(events).toEqual([])
     poll()

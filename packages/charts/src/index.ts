@@ -2,6 +2,7 @@
 export { ChartEngine, Pane, newId } from './chart/chart.ts'
 export * from './chart/types.ts'
 export { SERIES_TYPES, type SeriesType } from './chart/renderSeries.ts'
+export { DEFAULT_SYMBOL_STATE, isSymbolState, mergeDrawings, mergeSymbolState, type SymbolChartState } from './chart/symbolState.ts'
 
 // Core
 export { BarSeries, heikinAshi, type Bar, type BarColumns, type UpdateResult } from './core/series.ts'

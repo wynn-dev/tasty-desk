@@ -1285,10 +1285,10 @@ export class DeskServer {
         this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.token', outcome: 'ok', detail: 'token revealed to device' })
         return out
       }),
-    'approvals.respond': (c, p) => {
+    'approvals.respond': (c, p, confirmed) => {
       if (typeof p.approved !== 'boolean') throw new RpcError(ERR.badRequest, 'approved must be true or false')
       try {
-        this.approvals.respond(c, str(p.id, 'id', 64), p.approved)
+        this.approvals.respond(c, str(p.id, 'id', 64), p.approved, confirmed?.key)
       } catch (e) {
         throw new RpcError(ERR.forbidden, (e as Error).message)
       }

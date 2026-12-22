@@ -1,8 +1,10 @@
+import { executedLeg, orderStatus } from './orderStatus'
 import { midNet, toSigned } from './pricing'
 import type {
   BracketRequest,
   InstrumentType,
   LegAction,
+  Order,
   OrderRequest,
   PriceEffect,
   Quote,
@@ -172,6 +174,46 @@ export function toApiOrder(o: OrderRequest, externalIdentifier?: string): Record
   if (o.timeInForce === 'GTD' && o.gtcDate) body['gtc-date'] = o.gtcDate
   if (externalIdentifier) body['external-identifier'] = externalIdentifier
   return body
+}
+
+/**
+ * A price exactly as frozen in the request (at least 2 decimals, up to the
+ * 8 the request keeps): what a trader authorizes must never be rounded (H14).
+ */
+export const exactPrice = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`
+
+/** Type, prices and time in force: "Stop Limit $12.32 debit, trigger $12.34, GTD until 2027-01-15". A missing price says so. */
+export function orderTerms(o: Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger' | 'timeInForce' | 'gtcDate'>): string {
+  const price = (x: number | undefined) => (x === undefined ? '(price unknown)' : exactPrice(x))
+  // A type we do not know shows whatever prices it has.
+  const other = !['Limit', 'Market', 'Stop', 'Stop Limit'].includes(o.orderType)
+  const limit = o.orderType === 'Limit' || o.orderType === 'Stop Limit' || (other && o.price !== undefined)
+  const stop = o.orderType === 'Stop' || o.orderType === 'Stop Limit' || (other && o.stopTrigger !== undefined)
+  const type = [o.orderType, ...(limit ? [price(o.price), o.priceEffect?.toLowerCase()] : [])].filter(Boolean).join(' ')
+  const until = o.gtcDate ? ` until ${o.gtcDate}` : o.timeInForce === 'GTD' ? ' (date unknown)' : ''
+  return [type, ...(stop ? [`trigger ${price(o.stopTrigger)}`] : []), `${o.timeInForce}${until}`].join(', ')
+}
+
+/** What an order does in its group ("stop loss of OTOCO 88"), as far as its tag and legs show it. */
+function groupRole(o: Order): string {
+  const [type, part] = o.complexOrderTag?.split('::') ?? []
+  const closing = o.legs.length > 0 && o.legs.every((l) => (l.action.endsWith(' to Close') ? true : !isOpening(l.action) && !!type?.startsWith('OTO')))
+  const role = part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType.startsWith('Stop') ? 'stop loss' : 'exit'
+  return `${role} of ${type || 'complex order'} ${o.complexOrderId}`
+}
+
+/**
+ * An open order in full, the same words wherever someone allows its cancel
+ * (review, Touch ID, an agent's approval): id, role in its group, every leg
+ * with what is left of it, terms and status.
+ * "#5002 stop loss of OTOCO 88: Sell to Close 4 of 10 AAPL remaining · Stop, trigger $95.00, GTC · Live"
+ */
+export function describeOpenOrder(o: Order): string {
+  const legs = o.legs.map((l) => {
+    const left = Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
+    return `${l.action} ${left === l.quantity ? `${left} ${l.symbol}` : `${left} of ${l.quantity} ${l.symbol} remaining`}`
+  })
+  return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatus(o)].join(' · ')}`
 }
 
 /** The exit action for an opening entry action. */

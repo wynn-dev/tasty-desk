@@ -1,4 +1,4 @@
-import { closingAction, compareVersions, easternDate, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { closingAction, compareVersions, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, orderTerms, QTY_EPS, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -11,6 +11,7 @@ import type {
   IntentDispatch,
   IntentOperation,
   IntentPrincipal,
+  LegAction,
   Order,
   OrderIntent,
   OrderRequest,
@@ -65,6 +66,8 @@ export interface BrokerPort {
   accountUnavailable?(acct: string): string | undefined
   transmit(op: TransmitOp): Promise<TransmitResult>
   getOrder(acct: string, id: string): Promise<Order>
+  /** GET positions: read now, not the store's */
+  positions(acct: string): Promise<Position[]>
   getComplexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }>
   scanOrders(acct: string, startDate: string): Promise<{ live: ScanResult; history: ScanResult }>
 }
@@ -170,20 +173,11 @@ export interface EngineOptions {
   log?(line: string): void
 }
 
-/**
- * A price exactly as frozen in the request (at least 2 decimals, up to the
- * 8 the request keeps): what a trader authorizes must never be rounded (H14).
- */
-export const exactPrice = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`
 const num8 = (x: number) => Number(x.toFixed(8))
 
 export function describeOrder(o: OrderRequest): string[] {
   const lines = o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol} (${l.instrumentType})`)
-  let px: string = o.orderType
-  if (o.orderType === 'Limit') px += ` ${exactPrice(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}`
-  if (o.orderType === 'Stop') px += `, trigger ${exactPrice(o.stopTrigger ?? 0)}`
-  if (o.orderType === 'Stop Limit') px += ` ${exactPrice(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}, trigger ${exactPrice(o.stopTrigger ?? 0)}`
-  lines.push(`${px}, ${o.timeInForce}${o.gtcDate ? ` until ${o.gtcDate}` : ''}`)
+  lines.push(orderTerms(o))
   return lines
 }
 
@@ -227,6 +221,8 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
 interface Facts {
   /** replace, cancel of a group, another cancel: the targets exactly as tastytrade just answered, before any merge */
   answered?: Order[]
+  /** bracket: the position in the entry symbol tastytrade just answered */
+  position?: number
   /** the account's REST snapshot when they were asked for: a later one makes them outdated */
   generation?: number
 }
@@ -262,6 +258,12 @@ function sameOpen(components: string[] | undefined, orders: Order[]): boolean {
 /** Every leg's instrument type; 'unknown' for a leg without one and for an order without legs. */
 function legTypes(orders: Order[]): string[] {
   return orders.flatMap((o) => (o.legs.length ? o.legs.map((l) => l.instrumentType || 'unknown') : ['unknown']))
+}
+
+/** Why a bracket's entry may not go out over these positions: it would close (part of) one, and its exits would then open one. */
+function offsetting(leg: { symbol: string; action: LegAction }, positions: (number | undefined)[]): string | undefined {
+  const held = positions.find((q) => q !== undefined && (isBuy(leg.action) ? q < 0 : q > 0))
+  return held === undefined ? undefined : `A bracket must not close a position: the account is ${held < 0 ? 'short' : 'long'} ${Math.abs(held)} ${leg.symbol}, and ${leg.action} would reduce it`
 }
 
 /** Why a cancel is not sent: another one of the same order already was. */
@@ -469,8 +471,21 @@ export class OrderEngine {
       const leg = f.order.legs[0]
       const unsynced = port.accountUnavailable?.(acct.accountNumber)
       if (unsynced) throw new OrderError('not_connected', `${unsynced}; a bracket needs the account's positions and orders. Try again shortly.`)
-      const store = port.store(acct.accountNumber)
-      const pos = store.quantityOf(leg.symbol)
+      // The position must include every fill known of: read it after the last one, and both it and the stream's must agree.
+      const executed = this.reconciler.executed(acct.accountNumber, leg.symbol)
+      let pos: number
+      try {
+        pos = await this.readPosition(port, acct.accountNumber, leg.symbol)
+      } catch (e) {
+        throw new OrderError('bad_request', (e as Error).message)
+      }
+      if (this.executedSince(acct.accountNumber, leg.symbol, executed))
+        throw new OrderError('bad_request', `An order in ${leg.symbol} filled while its position was being read. Review the bracket again.`)
+      const cached = port.store(acct.accountNumber).quantityOf(leg.symbol)
+      if (cached !== pos)
+        throw new OrderError('bad_request', `The ${leg.symbol} position here (${cached}) is still catching up with tastytrade's (${pos}). Review the bracket again in a moment.`)
+      const offset = offsetting(leg, [cached, pos])
+      if (offset) throw new OrderError('bad_request', offset)
       if (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell') && pos !== 0)
         throw new OrderError('bad_request', `A futures bracket must open from flat; the account holds ${pos} ${leg.symbol}`)
       const conflicting = this.workingIn(port, acct.accountNumber, leg.symbol)
@@ -481,7 +496,7 @@ export class OrderEngine {
         ...describeOrder(f.order),
         `Exits (${b.exitTif}): ${[b.takeProfit !== undefined ? `take profit ${exactPrice(b.takeProfit)}` : '', b.stopLoss !== undefined ? `stop loss ${exactPrice(b.stopLoss)}` : ''].filter(Boolean).join(', ')} → ${closingAction(leg.action)} ${leg.quantity}`
       ]
-      context = { legs: f.legs, orderType: f.order.orderType, positionAtReview: pos }
+      context = { legs: f.legs, orderType: f.order.orderType, positionAtReview: pos, executedAtReview: executed }
       effectivePrice = this.effectivePrice(f.order, f.legs)
     } else {
       const orderId = params.orderId
@@ -665,7 +680,7 @@ export class OrderEngine {
       if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
       components = [o.id]
       targetTypes = legTypes([o, ...siblings])
-      summary = [`Cancel order #${o.id} (${o.status})`, ...o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`)]
+      summary = [`Cancel order #${o.id}`, describeOpenOrder(o)]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
     } else {
       let group: { id: string; orders: Order[] }
@@ -682,7 +697,7 @@ export class OrderEngine {
       components = open.map((o) => o.id)
       done = orders.filter((o) => isTerminal(o.status)).map((o) => o.id)
       targetTypes = legTypes(open)
-      summary = [`Cancel complex order ${group.id}: ${open.map((o) => `#${o.id} (${o.status})`).join(', ')}`]
+      summary = [`Cancel complex order ${group.id}: ${open.length} open order${open.length > 1 ? 's' : ''}`, ...open.map(describeOpenOrder)]
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     summary.push(`Account ${acct.accountNumber}`)
@@ -730,7 +745,7 @@ export class OrderEngine {
 
   /**
    * Why another cancel of exactly these open orders may not follow `firstId`
-   * now, or nothing if it may: it must be one of the stored choices
+   * now, or nothing if it may: it must be one of the choices
    * (`cancelsAgain`), and the broker's answer just fetched for it (`read`) must
    * show each of these orders working, by itself and with all that is known.
    * What is stored may lack that answer: a save can fail, a merge can keep another version.
@@ -770,7 +785,7 @@ export class OrderEngine {
   // ------------------------------------------------------------ approval (agents)
 
   /** Run one approval per intent; a retried call joins the pending one. */
-  async approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>): Promise<boolean> {
+  async approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string; tradeKey?: string }>): Promise<boolean> {
     const cur = this.intents.get(row.id)
     if (cur?.review === 'approved') return true
     let p = this.approving.get(row.id)
@@ -781,7 +796,7 @@ export class OrderEngine {
             this.intents.setReview(row.id, ['reviewed'], 'denied', { error: 'The owner rejected this (or nobody answered in time).' })
             return false
           }
-          const approval: IntentApproval = { approvalId: r.approvalId ?? '', deviceId: r.deviceId, at: Date.now() }
+          const approval: IntentApproval = { approvalId: r.approvalId ?? '', deviceId: r.deviceId, tradeKey: r.tradeKey, at: Date.now() }
           return this.intents.setReview(row.id, ['reviewed'], 'approved', { approval }) || this.intents.get(row.id)?.review === 'approved'
         })
         .finally(() => this.approving.delete(row.id))
@@ -851,7 +866,7 @@ export class OrderEngine {
     let claimed: boolean
     let held = undefined as string | undefined
     let refusal: Error | undefined
-    let passed: IntentRow[] = []
+    let passed: string[] = []
     try {
       claimed = this.intents.claim(fresh.id, () => {
         // Getting the write lock can take seconds: whatever changed meanwhile counts.
@@ -870,9 +885,7 @@ export class OrderEngine {
         held = fresh.context.resendOf ? this.notOffered(port, fresh.context.resendOf, fresh.targetOrderId, ids, facts.answered ?? []) : sent[0] && alreadyCancelling(sent[0])
         if (held) return false
         // What the recheck showed of these orders is used up, for every cancel about them: yet another needs its own.
-        passed = sent.filter((c) => c.workingIds?.some((id) => ids.includes(id)))
-        for (const c of passed) this.intents.setWorking(c.id, c.workingIds!.filter((id) => !ids.includes(id)))
-        this.reconciler.cancelling(fresh.account, ids)
+        passed = this.reconciler.cancelling(fresh.account, ids)
         return true
       })
     } catch (e) {
@@ -892,7 +905,7 @@ export class OrderEngine {
       sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
     }
     this.publishSafely(fresh.id)
-    for (const c of passed) this.publishSafely(c.id)
+    for (const id of passed) this.publishSafely(id)
     let res: TransmitResult
     try {
       res = await sending
@@ -955,7 +968,22 @@ export class OrderEngine {
       for (const o of targets) store.observeOrder(o, readMark)
       return { answered: targets, generation }
     }
+    if (r.operation === 'bracket' && r.context.legs?.[0]) return { position: await this.readPosition(port, r.account, r.context.legs[0].symbol) }
     return {}
+  }
+
+  /** The position in a symbol as tastytrade has it now, for a bracket. */
+  private async readPosition(port: BrokerPort, account: string, symbol: string): Promise<number> {
+    try {
+      return (await port.positions(account)).find((x) => x.symbol === symbol)?.quantity ?? 0
+    } catch (e) {
+      throw new Error(`Could not read the positions of account ${account}, which a bracket needs: ${(e as Error).message}. Nothing was sent; review it again.`)
+    }
+  }
+
+  /** Is more known to have executed in the symbol than `before`? Also when `before` is not known. */
+  private executedSince(account: string, symbol: string, before: number | undefined): boolean {
+    return before === undefined || Math.abs(this.reconciler.executed(account, symbol) - before) > QTY_EPS
   }
 
   /** Ids of the working orders in a symbol: those listed, and those of our own accepted intents that are not known to be finished. */
@@ -1003,9 +1031,14 @@ export class OrderEngine {
     }
     if (r.operation === 'bracket' && r.context.legs?.[0]) {
       const leg = r.context.legs[0]
-      const store = port.store(r.account)
-      const now = store.quantityOf(leg.symbol)
-      if (now !== (r.context.positionAtReview ?? 0)) throw new Error(`The ${leg.symbol} position changed since review (${r.context.positionAtReview ?? 0} → ${now}); nothing was sent. Review it again.`)
+      // The review's position has every fill known of then. One heard of since may be missing from any position read, here or at tastytrade.
+      if (this.executedSince(r.account, leg.symbol, r.context.executedAtReview)) throw new Error(`An order in ${leg.symbol} filled since the review; the bracket was not sent. Review it again.`)
+      const held = [port.store(r.account).quantityOf(leg.symbol), facts.position]
+      const offset = offsetting(leg, held)
+      if (offset) throw new Error(`${offset}; nothing was sent`)
+      const before = r.context.positionAtReview ?? 0
+      const now = held.find((q) => q !== before)
+      if (now !== undefined || facts.position === undefined) throw new Error(`The ${leg.symbol} position changed since review (${before} → ${now ?? 'unknown'}); nothing was sent. Review it again.`)
       const working = this.workingIn(port, r.account, leg.symbol)
       if (working.length) throw new Error(`There are working orders in ${leg.symbol} (${working.map((id) => `#${id}`).join(', ')}); the bracket was not sent. Cancel them first.`)
       const pending = this.intents.inFlight(r.env, r.account).filter((x) => x.id !== r.id && (x.context.legs ?? []).some((l) => l.symbol === leg.symbol))
@@ -1241,18 +1274,25 @@ export class OrderEngine {
   get(p: EnginePrincipal | null, id: string): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env || (p && !p.owns(r))) throw new OrderError('not_found', 'No such order intent')
+    return this.current(r)
+  }
+
+  /** An intent somebody looked up, as it is now. One of another environment has nothing to choose, and is no news here. */
+  private current(r: IntentRow): OrderIntent {
+    const here = r.env === this.opts.env
     // Past its expiry an unsent review can never go out (the claim refuses it).
     // Say so, so a client that lost the answer to a submit learns nothing was sent.
-    if (r.dispatch === undefined && Date.now() >= r.expiresAt && this.intents.setReview(id, ['reviewed', 'approved'], 'expired')) return this.publishById(id)!
+    if (r.dispatch === undefined && Date.now() >= r.expiresAt && this.intents.setReview(r.id, ['reviewed', 'approved'], 'expired') && here) return this.publishById(r.id)!
     // Read again: another process may have sent or expired it since.
-    return this.toView(this.intents.get(id) ?? r)
+    const now = this.intents.get(r.id) ?? r
+    return here ? this.toView(now) : toView(now)
   }
 
   /** A principal's own intent on one account, by the request id it was sent with, in whichever environment. `not_found` = there is no such record. */
   byRequest(p: EnginePrincipal, account: string, clientRequestId: string): OrderIntent {
     const r = this.intents.byClientRequest(p.ref, clientRequestId)
     if (!r || r.account !== account) throw new OrderError('not_found', 'This device has no order intent with that request id on that account')
-    return toView(r)
+    return this.current(r)
   }
 
   list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean; device?: string } = {}): OrderIntent[] {

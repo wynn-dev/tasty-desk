@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
-import type { AgentApproval, AgentSettings, BracketRequest, DevicePermission, OrderRequest } from '@tasty-desk/core/types'
+import { mapOrder } from '@tasty-desk/core'
+import type { AgentApproval, AgentSettings, BracketRequest, DevicePermission, OrderRequest, Position } from '@tasty-desk/core/types'
 import { ApprovalBroker, type ApprovalTarget } from '../src/approvals'
 import { AgentService } from '../src/mcp/agents'
 import { SecretBox } from '../src/secrets'
 import type { ServerSession } from '../src/session'
-import { device, fixture, limitBuy, until, type Fixture } from './fakeBroker'
+import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
 
 // Round 3 of the order-safety review, findings A1 to A5: every limit the owner
 // sets for agents holds. The real AgentService, engine, intent store and
@@ -35,7 +36,8 @@ function setup(patch: Partial<AgentSettings> = {}) {
       queueMicrotask(() => onAsk(data as AgentApproval))
     }
   }
-  onAsk = (r) => approvals.respond(owner, r.id, true)
+  // as the server does: with the trade key that signed the answer, here always the device's current one
+  onAsk = (r) => approvals.respond(owner, r.id, true, f.store.device(owner.id)?.tradeKeyPublic)
   approvals = new ApprovalBroker(
     () => [owner],
     (req, outcome, deviceId) => f.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
@@ -524,7 +526,7 @@ describe('everything that can change is decided again under the write lock', () 
   const other = (patch: Partial<AgentSettings>) => () => service().update(patch, commit)
   let spare: string
 
-  const rows: { what: string; change(id: string): void; error: RegExp; only?: 'place'; order?: OrderRequest }[] = [
+  const rows: { what: string; change(id: string): void; error: RegExp; only?: 'place'; order?: OrderRequest; key?: string }[] = [
     { what: 'the cap is lowered', change: other({ maxNotional: 100 }), error: /Net premium \$900\.00 is above the \$100\.00 cap/, only: 'place' },
     { what: 'the ask ages past five seconds', change: () => setSystemTime(Date.now() + 200), error: /No fresh ask for AAPL \(stale/, only: 'place', order: market },
     { what: 'the review expires', change: (id) => setSystemTime(f.engine.intents.get(id)!.expiresAt), error: /^expired: / },
@@ -534,13 +536,18 @@ describe('everything that can change is decided again under the write lock', () 
     { what: 'the account is unticked', change: other({ accounts: ['B2'] }), error: /Account A1 is not enabled for agents/ },
     { what: 'the instrument type is unticked', change: other({ allowedInstrumentTypes: ['Future'] }), error: /may not trade Equity/ },
     { what: 'the approving device is revoked', change: () => f.store.revokeDevice(owner.id), error: /device that approved this was revoked/ },
+    { what: 'the trade key that approved is reset', key: 'k1', change: () => f.store.setTradeKey(owner.id, null), error: /trade key .* changed/ },
+    { what: 'the trade key that approved is replaced', key: 'k1', change: () => f.store.setTradeKey(owner.id, 'k2'), error: /trade key .* changed/ },
+    { what: 'the approving device gets its first trade key', change: () => f.store.setTradeKey(owner.id, 'k1'), error: /trade key .* changed/ },
+    { what: 'the approving device must sign from now on', change: () => f.store.requireTradeKey(owner.id), error: /trade key .* changed/ },
     { what: 'another process uses the last action', change: () => sentByAnother(spare), error: /Rate limit/ },
     { what: 'read-only is turned on', change: () => void (f.readOnly.on = true), error: /Read-only/ }
   ]
 
   /** Ready to send, as the owner allows it: `send` asks, is approved and goes out unless something changes. */
-  async function ready(op: 'place' | 'cancel', order: OrderRequest = limitBuy('AAPL', 10, 90)) {
+  async function ready(op: 'place' | 'cancel', order: OrderRequest = limitBuy('AAPL', 10, 90), key?: string) {
     setup({ requireApproval: true, maxActionsPerMinute: 1 })
+    if (key) f.store.setTradeKey(owner.id, key)
     const now = Date.now()
     setSystemTime(now)
     f.quotes.get = () => {
@@ -560,14 +567,14 @@ describe('everything that can change is decided again under the write lock', () 
   for (const row of rows)
     for (const op of row.only ? [row.only] : (['place', 'cancel'] as const))
       it(`${op}: ${row.what}`, async () => {
-        const early = await ready(op, row.order)
+        const early = await ready(op, row.order, row.key)
         beforeEarlyCheck(row.change, early.id)
         const expected = await early.send()
         expect(expected.text).toMatch(row.error)
         f.close()
         setSystemTime()
 
-        const late = await ready(op, row.order)
+        const late = await ready(op, row.order, row.key)
         atLock(row.change)
         const r = await late.send()
         expect(r.isError).toBe(true)
@@ -576,8 +583,8 @@ describe('everything that can change is decided again under the write lock', () 
         expect(f.engine.intents.get(late.id())?.dispatchedAt).toBeUndefined()
       })
 
-  it.each(['place', 'cancel', 'market'])('%s: nothing changes, one send', async (what) => {
-    const { send } = await ready(what === 'cancel' ? 'cancel' : 'place', what === 'market' ? market : undefined)
+  it.each(['place', 'cancel', 'market', 'signed'])('%s: nothing changes, one send', async (what) => {
+    const { send } = await ready(what === 'cancel' ? 'cancel' : 'place', what === 'market' ? market : undefined, what === 'signed' ? 'k1' : undefined)
     let claims = 0
     atLock(() => claims++)
     expect((await send()).json.outcome).toBe('accepted')
@@ -618,5 +625,89 @@ describe('everything that can change is decided again under the write lock', () 
       return setReview(...args)
     }
     expect(f.engine.get(me, id).outcome).toBe('pending')
+  })
+})
+
+describe('an agent bracket goes out only on a position with every known fill', () => {
+  const args = { accountNumber: 'A1', bracket: { entry: limitBuy('AAPL', 5, 100), takeProfit: 110, exitTif: 'GTC' } }
+  /** the server hears of a fill; the position it holds does not show it yet */
+  const fill = () => f.engine.onOrders('A1', [mapOrder(rawOrder({ status: 'Filled', legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '0', action: 'Buy to Open', fills: [{ quantity: '1', 'fill-price': '1' }] }] }))])
+
+  it('refuses the preview while the position is behind', async () => {
+    setup()
+    fill()
+    f.broker.positions = async () => [{ accountNumber: 'A1', symbol: 'AAPL', quantity: 1 } as Position]
+    const p = await call('preview_order', args)
+    expect(p.isError).toBe(true)
+    expect(p.text).toMatch(/AAPL position .* catching up/)
+  })
+
+  it('refuses the send after a fill, also one heard of while the owner approves', async () => {
+    setup({ requireApproval: true })
+    const answer = onAsk
+    onAsk = (r) => {
+      fill()
+      answer(r)
+    }
+    const p = await call('preview_order', args)
+    const r = await call('place_order', { intentId: p.json.intentId, accountNumber: 'A1' })
+    expect(r.text).toMatch(/^refused: .*AAPL filled since the review/)
+    expect(f.broker.transmits).toHaveLength(0)
+  })
+})
+
+describe('what an approval shows', () => {
+  const leg = (action: string, quantity: string, left = quantity, symbol = 'AAPL', type = 'Equity') => ({ 'instrument-type': type, symbol, quantity, 'remaining-quantity': left, action, fills: [] })
+  const exit = (tag: string, over: object) => ({ 'complex-order-id': 88, 'complex-order-tag': tag, 'time-in-force': 'GTC', 'price-effect': 'Credit', legs: [leg('Sell to Close', '10')], ...over })
+  const stop = { 'order-type': 'Stop', price: undefined, 'price-effect': undefined, 'stop-trigger': '95.0' }
+  /** the orders tastytrade holds (the first is cancelled, or its whole group), and the line of each open one after its id */
+  const targets: [string, Record<string, unknown>[], string[]][] = [
+    ['a limit', [{ price: '12.345' }], ['Buy to Open 1 AAPL · Limit $12.345 debit, Day · Live']],
+    ['a stop', [{ ...stop, legs: [leg('Sell to Close', '10')] }], ['Sell to Close 10 AAPL · Stop, trigger $95.00, Day · Live']],
+    ['a stop-limit', [{ 'order-type': 'Stop Limit', price: '12.32', 'stop-trigger': '12.34', 'time-in-force': 'GTC' }], ['Buy to Open 1 AAPL · Stop Limit $12.32 debit, trigger $12.34, GTC · Live']],
+    ['a market order', [{ 'order-type': 'Market', price: undefined, 'price-effect': undefined, status: 'Received' }], ['Buy to Open 1 AAPL · Market, Day · Received']],
+    ['a GTD order', [{ 'time-in-force': 'GTD', 'gtc-date': '2030-01-15' }], ['Buy to Open 1 AAPL · Limit $1.00 debit, GTD until 2030-01-15 · Live']],
+    ['several legs', [{ 'price-effect': 'Credit', legs: [leg('Buy to Open', '2', '2', 'AAPL  300118C00100000', 'Equity Option'), leg('Sell to Open', '2', '2', 'AAPL  300118C00110000', 'Equity Option')] }], ['Buy to Open 2 AAPL  300118C00100000 / Sell to Open 2 AAPL  300118C00110000 · Limit $1.00 credit, Day · Live']],
+    ['a partly filled order', [{ legs: [leg('Buy to Open', '10', '4')] }], ['Buy to Open 4 of 10 AAPL remaining · Limit $1.00 debit, Day · Live']],
+    ['a price tastytrade left out', [{ price: undefined }], ['Buy to Open 1 AAPL · Limit (price unknown) debit, Day · Live']],
+    [
+      'a bracket not entered yet',
+      [exit('OTOCO::trigger-order', { 'time-in-force': 'Day', 'price-effect': 'Debit', legs: [leg('Buy to Open', '10')] }), exit('OTOCO::order', { price: '110', status: 'Contingent' }), exit('OTOCO::order', { ...stop, status: 'Contingent' })],
+      ['entry of OTOCO 88: Buy to Open 10 AAPL · Limit $1.00 debit, Day · Live', 'take profit of OTOCO 88: Sell to Close 10 AAPL · Limit $110.00 credit, GTC · Contingent', 'stop loss of OTOCO 88: Sell to Close 10 AAPL · Stop, trigger $95.00, GTC · Contingent']
+    ],
+    [
+      'an OCO, one of it filled in part',
+      [exit('OCO::order', { price: '110', legs: [leg('Sell to Close', '10', '7')] }), exit('OCO::order', { ...stop, 'order-type': 'Stop Limit', price: '94.5' })],
+      ['take profit of OCO 88: Sell to Close 7 of 10 AAPL remaining · Limit $110.00 credit, GTC · Live', 'stop loss of OCO 88: Sell to Close 10 AAPL · Stop Limit $94.50, trigger $95.00, GTC · Live']
+    ],
+    [
+      'futures exits, the entry filled',
+      [exit('OTOCO::trigger-order', { ...FUTURE, status: 'Filled' }), exit('OTOCO::order', { ...FUTURE, price: '5000' }), exit('OTOCO::order', { ...FUTURE, ...stop })],
+      ['take profit of OTOCO 88: Sell 1 /ESZ6 · Limit $5,000.00 credit, GTC · Live', 'stop loss of OTOCO 88: Sell 1 /ESZ6 · Stop, trigger $95.00, GTC · Live']
+    ]
+  ]
+  for (const [name, held, words] of targets)
+    it(`a cancel of ${name} says all of it, to a device and to who approves it for an agent`, async () => {
+      setup({ requireApproval: true, allowedInstrumentTypes: ['Equity', 'Equity Option', 'Future'] })
+      const raws = held.map((o) => f.broker.hold('A1', o))
+      const open = raws.filter((o) => o.status !== 'Filled')
+      const lines = open.map((o, i) => `#${o.id} ${words[i]}`)
+      const group = held.length > 1
+      const summary = [group ? `Cancel complex order 88: ${open.length} open orders` : `Cancel order #${raws[0].id}`, ...lines, 'Account A1']
+      const target = { accountNumber: 'A1', ...(group ? { complexOrderId: '88' } : { orderId: String(raws[0].id) }) }
+      expect((await f.engine.prepareCancel(device('phone'), target)).summary).toEqual(summary)
+      const r = await call('cancel_order', { ...target, requestId: `req-${String(++key).padStart(8, '0')}` })
+      expect(r.text).not.toContain('rejected')
+      expect(asked[0].lines).toEqual(summary)
+      // one order of the group says what it is there, too
+      if (group) expect((await f.engine.prepareCancel(device('phone'), { accountNumber: 'A1', orderId: String(open[0].id) })).summary).toEqual([`Cancel order #${open[0].id}`, lines[0], 'Account A1'])
+    })
+
+  it("the review's warnings are among the lines that are approved", async () => {
+    setup({ requireApproval: true })
+    f.broker.dryRunResult = { ...f.broker.dryRunResult, warnings: [{ code: 'tif_next_valid_sesssion', message: 'Your order will begin working during next valid session.' }] }
+    const i = await preview()
+    await call('place_order', { accountNumber: 'A1', intentId: i.intentId })
+    expect(asked[0].lines).toContain('Warning: Your order will begin working during next valid session.')
   })
 })

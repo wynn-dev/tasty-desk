@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { mapOrder } from '@tasty-desk/core'
-import type { OrderRequest } from '@tasty-desk/core/types'
+import type { LegAction, OrderRequest, Position } from '@tasty-desk/core/types'
 import { OrderError } from '../src/orders/engine'
 import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
 
@@ -430,6 +430,56 @@ describe('brackets (finding #12, L)', () => {
     expect(r.outcome).toBe('refused')
     expect(f.broker.transmits).toHaveLength(0)
   })
+
+  // The entry never closes (part of) a position, whichever source shows it and whatever the action is called.
+  const instruments = [
+    { instrumentType: 'Equity' as const, symbol: 'AAPL' },
+    { instrumentType: 'Equity Option' as const, symbol: 'AAPL  261218C00200000' },
+    { instrumentType: 'Future' as const, symbol: '/ESZ6' }
+  ]
+  for (const inst of instruments)
+    for (const action of ['Buy to Open', 'Sell to Open', ...(inst.instrumentType === 'Future' ? ['Buy', 'Sell'] : [])] as LegAction[])
+      for (const held of [1, 0, -1]) {
+        const buy = action.startsWith('Buy')
+        const offsets = buy ? held < 0 : held > 0
+        const entry: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 100, priceEffect: buy ? 'Debit' : 'Credit', legs: [{ ...inst, quantity: 1, action }] }
+        const params = { accountNumber: 'A1', bracket: { entry, takeProfit: buy ? 110 : 90, exitTif: 'GTC' as const } }
+        /** what the account store and GET positions show */
+        const show = (store: number, get: number) => {
+          f.broker.store('A1').positions.set(inst.symbol, store)
+          f.broker.positions = async () => [{ accountNumber: 'A1', symbol: inst.symbol, quantity: get } as Position]
+        }
+        const what = `${inst.instrumentType}, ${action} with ${held}`
+
+        it(`${what}: ${offsets ? 'refused' : 'as before'} at the review`, async () => {
+          f = fixture()
+          show(held, held)
+          const review = f.engine.preview(device(), params)
+          if (offsets) await expect(review).rejects.toThrow(/must not close a position/)
+          else if (held && !action.endsWith('Open')) await expect(review).rejects.toThrow(/must open from flat/)
+          else expect((await review).review).toBe('reviewed')
+          if (!held) return
+          for (const [store, get] of [[held, 0], [0, held]]) {
+            show(store, get)
+            await expect(f.engine.preview(device(), params)).rejects.toThrow(/catching up/)
+          }
+        })
+
+        for (const source of ['both', 'the account store', 'GET positions'])
+          it(`${what} in ${source}: ${offsets ? 'refused' : 'as before'} at the send`, async () => {
+            f = fixture()
+            show(0, 0)
+            const i = await f.engine.preview(device(), params)
+            // reviewed over that position, as a server without the rule at the review would have
+            f.store.db.query("UPDATE intents SET context = json_set(context, '$.positionAtReview', ?) WHERE id = ?").run(held, i.id)
+            show(source === 'GET positions' ? 0 : held, source === 'the account store' ? 0 : held)
+            const r = await f.engine.submit(device(), { intentId: i.id, accountNumber: 'A1' })
+            if (offsets) expect(r.error).toMatch(/must not close a position/)
+            else if (held && source !== 'both') expect(r.error).toMatch(/position changed since review/)
+            else expect(r.outcome).toBe('accepted')
+            expect(f.broker.transmits).toHaveLength(r.outcome === 'accepted' ? 1 : 0)
+          })
+      }
 })
 
 describe('market valuation (finding #9, K)', () => {

@@ -1,7 +1,7 @@
 import type { CancelPlan } from '@shared/ipc'
 import { WORKING, type CancelTarget } from '@shared/cancels'
-import type { AccountSnapshot, Order, OrderRequest } from '@shared/types'
-import { describeOrder } from './lock'
+import type { AccountSnapshot } from '@shared/types'
+import { describeOpenOrder } from '@tasty-desk/core/orders'
 
 // What a cancel will hit, in words, built here from the exact targets and the
 // orders of their own account (finding 11): never from text a renderer passes.
@@ -22,17 +22,15 @@ export function cancelTargets(raw: unknown): CancelTarget[] {
   return [...out.values()]
 }
 
-const line = (o: Order) => `#${o.id} ${describeOrder(o as unknown as OrderRequest)}`
-
-/** "#1000 buy 1 AAPL limit 1", or a bracket with each of its working orders. */
+/** The order in full (the words of the server's own cancel review), or a bracket with each of its working orders. */
 export function describeTarget(t: CancelTarget, accounts: Accounts): string {
   const orders = accounts.get(t.accountNumber)?.orders ?? []
   if (t.complexOrderId) {
     const members = orders.filter((o) => o.complexOrderId === t.complexOrderId && WORKING.has(o.status))
-    return `bracket #${t.complexOrderId}: ${members.length ? members.map(line).join(', ') : 'its orders are not in the list this app has'}`
+    return `bracket #${t.complexOrderId}: ${members.length ? members.map(describeOpenOrder).join(', ') : 'its orders are not in the list this app has'}`
   }
   const o = orders.find((x) => x.id === t.orderId)
-  return o ? line(o) : `#${t.orderId} (not in the list this app has)`
+  return o ? describeOpenOrder(o) : `#${t.orderId} (not in the list this app has)`
 }
 
 const count = (n: number, one: string) => (n ? `${n} ${one}${n > 1 ? 's' : ''}` : '')

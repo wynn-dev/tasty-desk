@@ -60,7 +60,7 @@ export interface AgentEngine {
   /** read-only (or similar) blocks trading right now */
   tradingBlocked(): string | undefined
   /** one owner approval per intent; a retry joins it */
-  approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>): Promise<boolean>
+  approveOnce(row: IntentRow, ask: () => Promise<{ approved: boolean; approvalId?: string; deviceId?: string; tradeKey?: string }>): Promise<boolean>
 }
 
 export interface ApprovalAsk {
@@ -86,7 +86,7 @@ export interface ToolContext {
   /** Snapshot quotes for streamer symbols, waiting up to timeoutMs for first data. */
   quotes(streamerSymbols: string[], timeoutMs: number): Promise<Map<string, Quote>>
   /** Resolves when the owner answers on a connected device (approved only with a deviceId). */
-  approve(ask: ApprovalAsk, signal?: AbortSignal): Promise<{ approved: boolean; approvalId?: string; deviceId?: string }>
+  approve(ask: ApprovalAsk, signal?: AbortSignal): Promise<{ approved: boolean; approvalId?: string; deviceId?: string; tradeKey?: string }>
   audit(e: AgentAuditEntry): void
 }
 
@@ -321,6 +321,7 @@ async function sendIntent(
     const lines = [...intent.summary]
     if (intent.operation !== 'cancel') lines.push(`Net premium about ${money(value)}`)
     if (intent.dryRun?.buyingPowerChange !== undefined) lines.push(`Buying power effect ${money(intent.dryRun.buyingPowerChange)}`)
+    lines.push(...intent.warnings.map((w) => `Warning: ${w.message}`))
     const ok = await e.approveOnce(row, () =>
       ctx.approve(
         {

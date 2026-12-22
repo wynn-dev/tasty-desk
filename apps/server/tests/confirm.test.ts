@@ -492,7 +492,8 @@ describe('trade key on order intents', () => {
     // a signature for the request before does not approve this one
     expect(await code(raw(t, 'approvals.respond', await signedParams({ t, key, method: 'approvals.respond', params, signedParams: { id: first.a.id, approved: true }, content: approvalContent(first.a) })))).toBe('confirm_required')
     await t.client.approveConfirmed(second.a, signs(key), 'approve')
-    expect(await second.decision).toMatchObject({ approved: true, deviceId: t.deviceId })
+    // the key that signed is kept with the approval: the send checks it again
+    expect(await second.decision).toMatchObject({ approved: true, deviceId: t.deviceId, tradeKey: key.publicKey })
     t.client.close()
   })
 

@@ -142,6 +142,10 @@ export class FakeBroker implements BrokerPort {
     if (!raw) throw new Error('Order not found')
     return mapOrder(raw)
   }
+  /** GET positions: the same as the store's, unless a test says otherwise */
+  async positions(acct: string): Promise<Position[]> {
+    return [...this.store(acct).positions].map(([symbol, quantity]) => ({ accountNumber: acct, symbol, quantity }) as Position)
+  }
   async getComplexOrder(acct: string, id: string) {
     const orders = (this.held.get(acct) ?? []).filter((o) => String(o['complex-order-id']) === id).map(mapOrder)
     if (!orders.length) throw new Error('not found')

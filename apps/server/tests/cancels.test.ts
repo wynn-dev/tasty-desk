@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
 import { mapOrder } from '@tasty-desk/core'
@@ -309,6 +310,144 @@ describe('another cancel after an unknown one', () => {
       f.broker.scanScript = null
       expect((await f.engine.recheck(first.id)).cancelAgain).toBeDefined()
     })
+
+  // Every report of the broker counts, whichever version of the order it loses to.
+  type Report = [status: string, at: number]
+  const stops: { heard: Report[] }[] = [
+    { heard: [['Cancel Requested', 1], ['Live', 2]] },
+    { heard: [['Live', 2], ['Cancel Requested', 1]] },
+    { heard: [['Cancel Requested', -1]] },
+    { heard: [['Cancel Requested', 0], ['Live', 2]] },
+    { heard: [['Live', 3], ['Live', 2], ['Cancel Requested', 1]] },
+    { heard: [['Live', 2], ['Cancel Requested', 1], ['Live', 3]] }
+  ]
+  for (const { heard } of stops)
+    for (const when of ['after the recheck', 'during it', 'some during, some after', 'after the review'])
+      it(`${heard.map(([s, at]) => `${s} (${at})`).join(', ')} ${when}: not offered until a new recheck`, async () => {
+        const { o, first } = await unknownCancel(false)
+        const t = Number(o['updated-at'])
+        const orders = [mapOrder(o)]
+        const left = [...heard]
+        const hear = (n = left.length) => {
+          for (const [status, at] of left.splice(0, n)) {
+            const seen = mapOrder({ ...o, status, 'updated-at': t + at })
+            f.engine.onOrders('A1', [seen])
+            f.broker.store('A1').observeOrder(seen)
+          }
+        }
+        f.broker.scanScript = () => {
+          if (when === 'during it') hear()
+          else if (when.startsWith('some')) hear(1)
+          return { live: { orders, complete: true }, history: { orders: [], complete: true } }
+        }
+        await f.engine.recheck(first.id)
+        const review = when === 'after the review' ? await again(first, 'early') : undefined
+        hear()
+        expect(f.engine.view(first.id)!.cancelAgain).toBeUndefined()
+        expect(f.published.findLast((i) => i.id === first.id)!.cancelAgain).toBeUndefined()
+        if (review) expect((await send(review)).outcome).toBe('refused')
+        await expect(again(first, 'two')).rejects.toThrow(/complete recheck/)
+        expect(cancels()).toBe(1)
+        // the order still works: a fresh complete recheck offers it again
+        Object.assign(o, { status: 'Live', 'updated-at': t + 10 })
+        f.broker.scanScript = null
+        expect((await f.engine.recheck(first.id)).cancelAgain).toBeDefined()
+        expect((await send(await again(first, 'three'))).outcome).toBe('accepted')
+        expect(cancels()).toBe(2)
+      })
+
+  // The permission does not wait for the database: another connection holds its write lock while the report arrives.
+  for (const when of ['after the recheck', 'after the review', 'during the recheck'])
+    for (const status of ['Cancel Requested', 'Cancelled', 'Filled'])
+      it(`${status} while nothing can be saved, ${when}: not offered or sent until a new recheck`, async () => {
+        const { o, first } = await unknownCancel(false)
+        f.store.db.exec('PRAGMA busy_timeout = 0')
+        const other = new Database(f.store.db.filename)
+        const orders = [mapOrder(o)]
+        const hear = () => {
+          other.exec('BEGIN IMMEDIATE')
+          f.engine.onOrders('A1', [mapOrder({ ...o, status, 'updated-at': Number(o['updated-at']) - 1 })])
+          other.exec('ROLLBACK')
+        }
+        f.broker.scanScript = () => {
+          if (when === 'during the recheck') hear()
+          return { live: { orders, complete: true }, history: { orders: [], complete: true } }
+        }
+        await f.engine.recheck(first.id)
+        const review = when === 'after the review' ? await again(first, 'early') : undefined
+        if (when !== 'during the recheck') hear()
+        other.close()
+        expect(f.engine.view(first.id)!.cancelAgain).toBeUndefined()
+        expect(f.published.findLast((i) => i.id === first.id)!.cancelAgain).toBeUndefined()
+        if (review) expect((await send(review)).outcome).toBe('refused')
+        await expect(again(first, 'two')).rejects.toThrow()
+        expect(cancels()).toBe(1)
+        if (status !== 'Cancel Requested') return
+        f.broker.scanScript = null
+        expect((await f.engine.recheck(first.id)).cancelAgain).toBeDefined()
+        expect((await send(await again(first, 'three'))).outcome).toBe('accepted')
+        expect(cancels()).toBe(2)
+      })
+
+  it('after a restart it takes a new complete recheck, also for a cancel reviewed before', async () => {
+    const { first } = await unknownCancel()
+    const review = await again(first, 'early')
+    f.engine.stop()
+    // the new server's own first check does not see everything
+    const orders = f.broker.held.get('A1')!.map(mapOrder)
+    f.broker.scanScript = () => ({ live: { orders, complete: true }, history: { orders: [], complete: false } })
+    const e = f.restart()
+    e.reconciler.stop()
+    await e.recheck(first.id)
+    expect(e.view(first.id)!.cancelAgain).toBeUndefined()
+    expect((await e.submit(owner, { intentId: review.id, accountNumber: 'A1' })).outcome).toBe('refused')
+    expect(cancels()).toBe(1)
+    f.broker.scanScript = null
+    expect((await e.recheck(first.id)).cancelAgain).toBeDefined()
+    const next = await e.prepareCancelAgain(owner, { accountNumber: 'A1', intentId: first.id, clientRequestId: 'late' })
+    expect((await e.submit(owner, { intentId: next.id, accountNumber: 'A1' })).outcome).toBe('accepted')
+    expect(cancels()).toBe(2)
+  })
+
+  it('of a group, only the order a late report is about stops counting', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const [a, b] = [f.broker.hold('A1', { 'complex-order-id': 88 }), f.broker.hold('A1', { 'complex-order-id': 88 })]
+    lost()
+    const first = await f.engine.cancel(owner, { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'one' })
+    expect((await f.engine.recheck(first.id)).cancelAgain).toEqual([{ orders: [String(a.id), String(b.id)] }])
+    f.engine.onOrders('A1', [mapOrder({ ...a, status: 'Cancel Requested', 'updated-at': Number(a['updated-at']) - 1 })])
+    expect(f.engine.view(first.id)!.cancelAgain).toEqual([{ orderId: String(b.id), orders: [String(b.id)] }])
+    // the same order id on another account says nothing about this one
+    f.engine.onOrders('B2', [mapOrder({ ...b, 'account-number': 'B2', status: 'Cancel Requested' })])
+    expect(f.engine.view(first.id)!.cancelAgain).toHaveLength(1)
+  })
+
+  it('found by its request id: the same choices and the same expiry as by its id', async () => {
+    const { first } = await unknownCancel()
+    const byId = f.engine.get(owner, first.id)
+    expect(byId.cancelAgain).toBeDefined()
+    expect(f.engine.byRequest(owner, 'A1', 'one')).toEqual(byId)
+    // never sent, and past its expiry
+    const o = f.broker.hold('A1')
+    const unsent = await f.engine.prepareCancel(owner, cancelOf(o, 'two'))
+    pass(unsent.expiresAt - Date.now() + 1)
+    expect(f.engine.byRequest(owner, 'A1', 'two').outcome).toBe('expired')
+    expect(f.published.findLast((i) => i.id === unsent.id)!.outcome).toBe('expired')
+    expect(f.engine.get(owner, unsent.id).outcome).toBe('expired')
+  })
+
+  it('found by its request id in another environment: expired like any, with nothing to choose or publish', async () => {
+    const { first } = await unknownCancel()
+    const unsent = await f.engine.prepareCancel(owner, cancelOf(f.broker.hold('A1'), 'two'))
+    f.store.db.query("UPDATE intents SET env = 'sandbox'").run()
+    const told = f.published.length
+    pass(unsent.expiresAt - Date.now() + 1)
+    expect(f.engine.byRequest(owner, 'A1', 'one')).toMatchObject({ id: first.id, env: 'sandbox', outcome: 'unknown' })
+    expect(f.engine.byRequest(owner, 'A1', 'one').cancelAgain).toBeUndefined()
+    expect(f.engine.byRequest(owner, 'A1', 'two').outcome).toBe('expired')
+    expect(f.published).toHaveLength(told)
+  })
 
   it('a plain cancel is still refused, so cancelling everything never sends another', async () => {
     const { o } = await unknownCancel()

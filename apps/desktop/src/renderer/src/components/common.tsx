@@ -1,7 +1,8 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
 import { tasty } from '../api'
 import { fmtPrice } from '../format'
+import { startPick } from '../store/app'
 import { onQuoteFlush } from '../store/quotes'
 
 type FlashEntry = { dir: 1 | -1; expires: number }
@@ -94,6 +95,9 @@ export const PriceCell = memo(function PriceCell({
   )
 })
 
+/** The link color of the panel a component is in. */
+export const PanelLink = createContext<LinkColor>('none')
+
 export function LinkPicker({ value, onChange }: { value: LinkColor; onChange: (c: LinkColor) => void }) {
   const [open, setOpen] = useState(false)
   return (
@@ -145,18 +149,20 @@ async function findSymbols(q: string): Promise<Hit[]> {
  * Symbol picker. Enter takes the highlighted row, and nothing else; with no
  * rows on screen for the current text it resolves exactly that text. An
  * Enter still being looked up is dropped once something newer is typed,
- * entered or shown (`initial`, `selection`), unless `keepAll` is set.
+ * entered, shown (`initial`, `selection`) or picked in the panel's link group,
+ * unless `keepAll` is set.
  */
 export function SymbolInput({
   onResolve,
   placeholder = 'Symbol',
-  initial = '',
+  initial,
   selection,
   keepAll,
   autoFocus
 }: {
   onResolve: (inst: Instrument) => void
   placeholder?: string
+  /** the panel's symbol, for a picker that sets it (and with it the link group's) */
   initial?: string
   /** what else the panel follows, when `initial` alone does not show that it changed */
   selection?: string
@@ -164,7 +170,9 @@ export function SymbolInput({
   keepAll?: boolean
   autoFocus?: boolean
 }) {
-  const [text, setText] = useState(initial)
+  const [text, setText] = useState(initial ?? '')
+  const panelLink = useContext(PanelLink)
+  const link = initial === undefined ? 'none' : panelLink
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [hits, setHits] = useState<Hit[]>([])
@@ -189,7 +197,7 @@ export function SymbolInput({
   }
 
   useEffect(() => {
-    setText(initial)
+    setText(initial ?? '')
     return supersede
   }, [initial, selection])
 
@@ -211,17 +219,27 @@ export function SymbolInput({
     const v = value.trim()
     if (!v) return
     const my = ++submitSeq.current
+    const newest = startPick(link)
+    const dropped = () => {
+      if (keepAll) return false
+      if (my !== submitSeq.current) return true
+      if (newest()) return false
+      // Another panel picked after this Enter: show the panel's symbol again.
+      supersede()
+      setText(initial ?? '')
+      return true
+    }
     closeHits()
     setText(v)
     setBusy(true)
     setErr(null)
     try {
       const inst = await tasty.resolve(v)
-      if (!keepAll && my !== submitSeq.current) return
+      if (dropped()) return
       setText((t) => (t === v ? inst.symbol : t))
       onResolve(inst)
     } catch (e) {
-      if (keepAll || my === submitSeq.current) setErr(cleanError(e))
+      if (!dropped()) setErr(cleanError(e))
     } finally {
       if (my === submitSeq.current) setBusy(false)
     }

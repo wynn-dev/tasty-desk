@@ -13,7 +13,7 @@ import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
-import { Icon } from './components/common'
+import { Icon, PanelLink } from './components/common'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
@@ -105,7 +105,9 @@ function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BasePa
     return (
       <div data-panel={kind} style={{ display: 'contents' }}>
         <PanelBoundary>
-          <Inner params={params} update={update} setTitle={setTitle} />
+          <PanelLink.Provider value={params.link}>
+            <Inner params={params} update={update} setTitle={setTitle} />
+          </PanelLink.Provider>
         </PanelBoundary>
       </div>
     )

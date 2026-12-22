@@ -3,7 +3,7 @@ import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
 import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
-import { fmtPrice, fmtTime } from '../format'
+import { fmtPrice, fmtTimeET } from '../format'
 import { setLinked, useLinked, useStatus } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
@@ -21,7 +21,7 @@ function fmtTimeCached(ms: number): string {
   const sec = Math.floor(ms / 1000)
   if (sec !== lastSec) {
     lastSec = sec
-    lastSecStr = fmtTime(ms)
+    lastSecStr = fmtTimeET(ms)
   }
   return lastSecStr
 }
@@ -171,7 +171,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       ctx.textBaseline = 'middle'
       const hm = HEADER_H / 2
       ctx.textAlign = 'left'
-      if (showTime) ctx.fillText('TIME', xTime, hm)
+      if (showTime) ctx.fillText('TIME ET', xTime, hm)
       ctx.textAlign = 'right'
       ctx.fillText('PRICE', xPrice, hm)
       ctx.fillText('SIZE', xSize, hm)

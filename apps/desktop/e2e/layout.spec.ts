@@ -214,3 +214,28 @@ test('no blue in the link groups, and the hints can be read', async () => {
   })
   expect(contrast).toBeGreaterThanOrEqual(4.5)
 })
+
+test('the tape runs on Eastern time, like the clock below it, wherever the computer is', async () => {
+  a = await launch({ env: { TZ: 'Asia/Tokyo' } })
+  const { page } = a
+  await expectConnected(page)
+  expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('Asia/Tokyo')
+  await page.evaluate(() => {
+    const drawn: string[] = ((window as any).__drawn = [])
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (this: CanvasRenderingContext2D, text: string, ...at: [number, number]) {
+      if (this.canvas.getAttribute('aria-label') === 'Time & Sales') drawn.push(text)
+      return fill.call(this, text, ...at)
+    }
+  })
+  await page.locator('.dv-actions button[title="Add panel"]').nth(1).click()
+  await page.locator('.add-menu').getByText('Time & Sales').click()
+  await pickSymbol(panel(page, 'timesales'), 'MSFT')
+  const drawn = () => page.evaluate(() => [...new Set((window as any).__drawn as string[])])
+  await expect.poll(async () => (await drawn()).some((t) => /^\d\d:\d\d:\d\d$/.test(t)), { timeout: 30_000 }).toBe(true)
+  const texts = await drawn()
+  expect(texts).toContain('TIME ET')
+  const et = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: '2-digit', hourCycle: 'h23' })
+  const hours = [et(Date.now()), et(Date.now() - 60_000)]
+  for (const t of texts.filter((x) => /^\d\d:\d\d:\d\d$/.test(x))) expect(hours).toContain(t.slice(0, 2))
+})

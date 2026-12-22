@@ -119,6 +119,27 @@ test('rotates the surface, reads a point, and keeps one selection across the vie
   expect(seen.size).toBe(5)
 })
 
+test('a slip across two expiration labels in the heatmap leaves the selection alone', async () => {
+  const { page } = a
+  const surface = panel(page, 'surface')
+  await surface.getByRole('button', { name: 'Heatmap' }).click()
+  const canvas = surface.locator('.vs-main canvas')
+  await expect.poll(() => frames(canvas)).toBeGreaterThan(0)
+  const { x, y, selected } = await canvas.evaluate((el: any) => {
+    const { model, current } = el.__stage
+    const selected = model.selected().slice.key
+    const row = current.rows.find((r: any, i: number) => i > 0 && r.s.key !== selected)
+    const box = el.getBoundingClientRect()
+    return { x: box.left + 12, y: box.top + row.y0, selected }
+  })
+  await page.mouse.move(x, y - 1)
+  await page.mouse.down()
+  await page.mouse.move(x, y + 1)
+  await page.mouse.up()
+  expect(await canvas.evaluate((el: any) => el.__stage.model.selected().slice.key)).toBe(selected)
+  await surface.getByRole('button', { name: 'Surface' }).click()
+})
+
 test('draws only while it is seen, shares one WebGL context and gives it back', async () => {
   const { page } = a
   const canvas = panel(page, 'surface').locator('.vs-main canvas')

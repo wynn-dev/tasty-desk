@@ -161,6 +161,11 @@ test('arrow keys, mouse and Escape', async () => {
   await expect(ticket.hi).toHaveText('AAP Advance Auto Parts')
   await ticket.input.press('ArrowDown')
   await expect(ticket.hi).toHaveText('AAPL Apple Inc.')
+  // A press that slips off a result leaves the search open.
+  await page.mouse.down()
+  await ticket.input.hover()
+  await page.mouse.up()
+  await expect(ticket.hits).toHaveCount(2)
   // Escape closes the list; Enter is then the text again.
   await ticket.input.press('Escape')
   await expect(ticket.hits).toHaveCount(0)

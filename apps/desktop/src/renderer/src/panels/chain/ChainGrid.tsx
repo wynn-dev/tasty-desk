@@ -18,7 +18,7 @@ import {
   type ChainLevels,
   type ChainMark
 } from '@shared/options'
-import type { ChainStrike, Quote } from '@shared/types'
+import type { ChainStrike, LinkColor, Quote } from '@shared/types'
 import {
   COLOR_MUTED,
   COLOR_STRONG,
@@ -30,6 +30,7 @@ import {
   tryGetNumericAtlas,
   type NumericAtlas
 } from '../../components/canvasGrid'
+import { bindCanvasPress } from '../../components/canvasPress'
 import { fmtExact, fmtInt, fmtPrice } from '../../format'
 import { getQuote, onQuoteFlush, release, retain, subscribeQuote } from '../../store/quotes'
 import { noRoom } from '../volsurface/plot'
@@ -61,6 +62,7 @@ export interface ChainGridProps {
   strikes: ChainStrike[]
   /** changes with the expiration: the grid then opens at the money again */
   expKey: string
+  link: LinkColor
   spotSym: string | undefined
   /** price for the first frames, before the underlying's quote is in */
   spotHint?: number
@@ -856,12 +858,23 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       pointer.current = null
       look()
     }
-    const onClick = (e: MouseEvent) => {
-      const at = onMove(e)
-      if (at.spot) return centre(true)
-      if (at.r < 0) return
-      if (isPrice(at.col)) live.current.onPick(strikes[at.r], at.col.right, at.col.id === 'bid' ? 'sell' : 'buy', e.shiftKey || e.metaKey)
-      else if (at.strike) live.current.onStrike?.(strikes[at.r].strike)
+    const pick = (e: MouseEvent) => {
+      // A scroll event may still be on its way. Don't pick through it.
+      if (Math.abs(scrollEl.scrollTop - scrollTop) >= 1 || Math.abs(scrollEl.scrollLeft - scrolledTo) >= 1) return
+      const { r, col, strike, spot } = onMove(e)
+      if (spot) return { key: 'centre', act: () => centre(true) }
+      if (r < 0) return
+      const s = strikes[r]
+      const { link, onPick, onStrike } = live.current
+      if (isPrice(col)) {
+        const append = e.shiftKey || e.metaKey
+        const symbol = col.right === 'call' ? s.call : s.put
+        return {
+          key: JSON.stringify([link, expKey, symbol, col.right, col.id, append]),
+          act: () => onPick(s, col.right, col.id === 'bid' ? 'sell' : 'buy', append)
+        }
+      }
+      if (strike && onStrike) return { key: JSON.stringify([link, expKey, s.strike]), act: () => onStrike(s.strike) }
     }
 
     // ---- wiring ----
@@ -932,7 +945,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     canvas.addEventListener('mouseenter', onMove)
     canvas.addEventListener('mousemove', onMove)
     canvas.addEventListener('mouseleave', onLeave)
-    canvas.addEventListener('click', onClick)
+    const unbind = bindCanvasPress(canvas, pick, onLeave)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
     readLevels()
@@ -957,7 +970,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       canvas.removeEventListener('mouseenter', onMove)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mouseleave', onLeave)
-      canvas.removeEventListener('click', onClick)
+      unbind()
       ro.disconnect()
     }
   }, [strikes, expKey, spotSym, columns, decimals])

@@ -1,3 +1,4 @@
+import { bindCanvasPress } from '../../components/canvasPress'
 import { windowVisibleBox } from '../../store/app'
 import type { PointRef, SurfaceModel } from './model'
 
@@ -131,7 +132,7 @@ export class Stage {
     const quoted = (p: { key: string; strike?: number } | undefined): PointRef | undefined => (p?.strike === undefined ? undefined : { key: p.key, strike: p.strike })
     let last: { x: number; y: number } | undefined
     on('pointerdown', (e) => {
-      if (e.button !== 0) return
+      if (e.button !== 0 || !e.isPrimary) return
       c.setPointerCapture(e.pointerId)
       this.down = { x: e.offsetX, y: e.offsetY, moved: false, id: e.pointerId }
       last = { x: e.offsetX, y: e.offsetY }
@@ -152,18 +153,24 @@ export class Stage {
       }
       this.model.setHover(quoted(this.view.pick(e.offsetX, e.offsetY)))
     })
-    const release = (e: PointerEvent, click: boolean) => {
-      const d = this.down
-      this.down = undefined
-      c.classList.remove('dragging')
-      if (!d || d.moved || !click) return
+    const pick = (e: MouseEvent) => {
+      if (this.down?.moved) return
       const p = this.view.pick(e.offsetX, e.offsetY)
       if (!p) return
-      if (e.shiftKey || e.metaKey || e.ctrlKey) this.model.toggleCompare(p.key)
-      else this.model.pick(this.view.expiryOnly ? { key: p.key } : p)
+      const compare = e.shiftKey || e.metaKey || e.ctrlKey
+      return {
+        key: JSON.stringify([this.model.symbol, p.key, p.strike, compare]),
+        act: () => compare ? this.model.toggleCompare(p.key) : this.model.pick(this.view.expiryOnly ? { key: p.key } : p)
+      }
     }
-    on('pointerup', (e) => release(e, true))
-    on('pointercancel', (e) => release(e, false))
+    this.cleanup.push(bindCanvasPress(c, pick, () => this.model.setHover(undefined)))
+    const release = (e: PointerEvent) => {
+      if (this.down?.id !== e.pointerId) return
+      this.down = undefined
+      c.classList.remove('dragging')
+    }
+    on('pointerup', release)
+    on('pointercancel', release)
     on('pointerleave', () => !this.down && this.model.setHover(undefined))
     on(
       'wheel',

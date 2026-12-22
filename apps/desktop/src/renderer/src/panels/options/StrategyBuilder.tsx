@@ -4,6 +4,7 @@ import { easternDateOf, expirationKey, daysBetween, impliedForward, probAbove, p
 import { quoteMid, roundToTick, tickFor } from '@shared/orders'
 import type { ChainExpiration, ChainStrike, Instrument, LinkColor, OptionChain } from '@shared/types'
 import { tasty } from '../../api'
+import { ActButton } from '../../components/ActButton'
 import { Icon, Seg } from '../../components/common'
 import { fmtExact, fmtMoney, fmtPrice } from '../../format'
 import { getLiveIv, getLiveQuote, getQuote, useQuoteSubscriptions, useThrottledQuotes } from '../../store/quotes'
@@ -372,9 +373,9 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
                   ? 'The contract multiplier is not known, so figures are in points.'
                   : 'At expiration, before fees. Staging fills the ticket and sends nothing.')}
         </span>
-        <button className="primary" disabled={!legs.length || !!badInput} onClick={stage}>
+        <ActButton className="primary" disabled={!legs.length || !!badInput} terms={stageKey} onAct={stage}>
           {legs.length > 1 ? `Stage ${legs.length}-leg ticket` : 'Stage ticket'}
-        </button>
+        </ActButton>
       </div>
     </section>
   )

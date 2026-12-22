@@ -191,6 +191,8 @@ export async function pairPhone(server: SimServer, permissions = 'read,preview')
  * `ok: false` with the message.
  */
 export async function tryPlaceOrder(page: Page, order: Record<string, unknown>) {
+  // Even a test expecting a locked submission needs a live account for preview.
+  await expect.poll(() => page.evaluate(async () => (await window.tasty.init()).boot.freshness.live)).toBe(true)
   return page.evaluate(async (o) => {
     const t = (window as any).tasty
     try {
@@ -206,9 +208,8 @@ export async function tryPlaceOrder(page: Page, order: Record<string, unknown>) 
   }, order)
 }
 
-/** Setup needs the same live, selected account as Review. A connected stream can precede its snapshot. */
+/** Fail setup with the server's message if the order was refused. */
 export async function placeOrder(page: Page, order: Record<string, unknown>) {
-  await expect.poll(() => page.evaluate(async () => (await window.tasty.init()).boot.freshness.live)).toBe(true)
   const result = await tryPlaceOrder(page, order)
   expect(result.ok, result.error ?? result.outcome).toBe(true)
   return result

@@ -1127,6 +1127,78 @@ test('a chain in the lowest groups shows a row to trade, before and after a shor
   }
 })
 
+test('under a pointer that stays still, a chain highlights, names and stages one and the same quote as it moves', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(DESK[0]!, DESK[1]!)
+  const g = await spot(page, 'positions')
+  await g.getByRole('button', { name: 'Add panel' }).click()
+  await g.locator('.add-menu').getByText('Option Chain').click()
+  await divider(page, 'chain', 'top', -500)
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'SPX')
+  const dates = chain.locator('.exp-strip button')
+  await expect(dates.filter({ hasText: 'AM' }).first()).toBeAttached()
+  await dates.last().click()
+  await expect(dates.last()).toHaveClass('on')
+  const box = chain.locator('.panel').first()
+  await box.evaluate((el: HTMLElement) => { el.style.width = '240px' })
+  const canvas = chain.locator('canvas.grid-canvas')
+  await canvas.evaluate((el) => (el.closest('.grid-scroll')!.scrollLeft = 0))
+  await expect.poll(() => canvas.evaluate((el: any) => { const g = el.__grid; const r = g.visibleRows()[0] + 1; return [Boolean(g.drawn(r, 'cBid')), g.cellPoint(r, 'cBid').x < 40] })).toEqual([true, true])
+  const at = { x: 55, y: 37 + 22 + 11 }
+  await canvas.hover({ position: at })
+  const ticket = panel(page, 'ticket')
+  /** The outlined quote as painted, the tooltip, and what a click without another move stages. */
+  const quote = async (where: string) => {
+    const shown = await canvas.evaluate(async (el: any, at) => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+      const css = getComputedStyle(document.documentElement)
+      const rgb = (name: string) => css.getPropertyValue(name).trim().replace(/#(..)(..)(..)/, (_, ...c) => c.slice(0, 3).map((x: string) => parseInt(x, 16)).join())
+      // every outline there is: its colour on the top line of a row
+      const outlines: { row: number; color: string; x0: number; x1: number }[] = []
+      const ctx = el.getContext('2d')
+      const dpr = devicePixelRatio
+      const [first, last] = el.__grid.visibleRows()
+      for (let r = first; r <= last; r++) {
+        const y = Math.floor((37 + (r - first) * 22 + 0.5) * dpr)
+        if (y >= el.height) break
+        const line = ctx.getImageData(0, y, el.width, 1).data
+        for (const color of ['--up', '--down']) {
+          const xs = [...Array(el.width).keys()].filter((x) => [line[4 * x], line[4 * x + 1], line[4 * x + 2]].join() === rgb(color))
+          if (xs.length > 20) outlines.push({ row: r, color, x0: xs[0]! / dpr, x1: xs.at(-1)! / dpr })
+        }
+      }
+      const [o] = outlines
+      return {
+        outlines: outlines.length,
+        under: !!o && o.x0 <= at.x && o.x1 >= at.x && o.row === first + Math.floor((at.y - 37) / 22),
+        side: o && (o.color === '--up' ? 'Buy' : 'Sell'),
+        title: el.title,
+        strike: o && el.__grid.getRow(o.row).strike
+      }
+    }, at)
+    expect(shown, where).toMatchObject({ outlines: 1, under: true, title: `${shown.side} call (shift: add leg)` })
+    await page.mouse.down()
+    await page.mouse.up()
+    await expect(ticket.locator('.legs'), where).toContainText(`${shown.strike}C`)
+    await expect(ticket.locator('.side-toggle .on'), where).toHaveText(new RegExp(shown.side!, 'i'))
+    return `${shown.side} ${shown.strike}`
+  }
+  const bid = await quote('at rest')
+  expect(bid).toMatch(/^Sell/)
+  await page.mouse.wheel(5, 0)
+  const ask = await quote('a column on')
+  expect(ask).toBe(bid.replace('Sell', 'Buy'))
+  await page.mouse.wheel(0, 22)
+  const next = await quote('a row on')
+  expect(next).toMatch(/^Buy/)
+  expect(next).not.toBe(ask)
+  await box.evaluate((el: HTMLElement) => { el.style.width = '260px' })
+  expect(await quote('after a resize')).toBe(next.replace('Buy', 'Sell'))
+})
+
 test('a Smile in a low dock shows the state of the chosen quote and the way back to the money', async () => {
   a = await launch()
   const { page } = a

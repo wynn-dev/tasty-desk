@@ -179,6 +179,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const sizes = useRef<{ expKey: string; widths: Widths }>({ expKey: '', widths: startWidths() })
   /** where the reader is: kept when the strike window moves, dropped with the expiration */
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
+  /** Where on the screen the pointer is, while it is over the grid: it stays there when the grid is built anew. */
+  const pointer = useRef<{ x: number; y: number } | null>(null)
 
   // Marks, legs and the σ move only repaint: they never rebuild the grid.
   useLayoutEffect(() => redraw.current(), [props.marks, props.legs, props.sigma, props.t, props.spotHint])
@@ -263,7 +265,6 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     let levels: ChainLevels | undefined
     let hoverRow = -1
     let hoverCol: Col | null = null
-    let pointerIn = false
     let maxOi = 0
     let raf = 0
     let flashTimer: number | null = null
@@ -354,8 +355,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       }
       // Time value is measured from spot: look at those cells again, whatever their own quotes do.
       if (spot !== wasSpot && layout.calls.some((c) => c.id === 'extrinsic')) for (let r = firstRow(); r <= lastRow(); r++) touch(r, 3)
-      // Follow the money only once it nears the edge, and never under the pointer.
-      if (levels && !pointerIn && levels.spot !== was?.spot) {
+      // Follow the money only once it nears the edge, and never under the pointer once the grid has opened at it.
+      if (levels && (!pointer.current || !was) && levels.spot !== was?.spot) {
         const y = rowY(levels.spot) - HEADER_H
         const body = h - HEADER_H
         if (y < body * 0.25 || y > body * 0.75) centre()
@@ -660,6 +661,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
 
     const paint = () => {
+      cancelAnimationFrame(raf)
       raf = 0
       if (destroyed || w <= 0) return
       if (grew) relayout()
@@ -668,6 +670,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         ctx.fillStyle = theme.panel
         ctx.fillRect(0, 0, panelW, h)
         noRoom(ctx, panelW, h)
+        look()
         return
       }
       const first = firstRow()
@@ -699,7 +702,10 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       if (anyDirty) dirty.fill(0)
       fullDirty = anyDirty = headDirty = false
       // A text wider than its column so far: once more with room for it, before anyone sees this.
-      if (grew) paint()
+      if (grew) return paint()
+      // The pointer may be over something else now: its highlight follows in the same frame.
+      look()
+      if (anyDirty) paint()
     }
 
     // ---- size, scroll, pointer ----
@@ -788,19 +794,22 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       schedule()
     }
 
-    const hit = (e: MouseEvent): { r: number; col: Col | null; strike: boolean; head: Col | null; spot: boolean } => {
+    const NOTHING = { r: -1, col: null, strike: false, head: null, spot: false }
+    /** What is under the pointer, by where it was last: all that is shown of it and done with it comes from here. */
+    const hit = (): { r: number; col: Col | null; strike: boolean; head: Col | null; spot: boolean } => {
+      if (!roomy || !pointer.current) return NOTHING
       const box = canvas.getBoundingClientRect()
-      const x = e.clientX - box.left + scrollLeft
-      const y = e.clientY - box.top
+      const x = pointer.current.x - box.left + scrollLeft
+      const y = pointer.current.y - box.top
+      if (x < scrollLeft || x >= scrollLeft + panelW || y < 0 || y >= h) return NOTHING
       const { calls, puts, strikeW } = layout
       const strike = x >= strikeLeft() && x < strikeLeft() + strikeW
       const cols = [...calls, ...puts]
       const i = strike ? -1 : cols.findIndex((c) => x >= c.x && x < c.x + c.w)
       const col = cols[i] ?? null
-      if (!roomy) return { r: -1, col: null, strike: false, head: null, spot: false }
       if (y < HEADER_H) return { r: -1, col: null, strike, head: col, spot: strike && spotOff() !== 0 }
       const r = firstRow() + Math.floor((y - HEADER_H) / ROW_H)
-      return r < 0 || r >= n ? { r: -1, col: null, strike: false, head: null, spot: false } : { r, col: col && drawnText[r * slots + i] ? col : null, strike: strike && above(rowY(r)), head: null, spot: false }
+      return r < 0 || r >= n ? NOTHING : { r, col: col && drawnText[r * slots + i] ? col : null, strike: strike && above(rowY(r)), head: null, spot: false }
     }
 
     const isPrice = (c: Col | null): c is Col => c?.id === 'bid' || c?.id === 'ask'
@@ -815,9 +824,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       return out.join('\n')
     }
 
-    const onMove = (e: MouseEvent) => {
-      pointerIn = true
-      const at = hit(e)
+    /** Shows what is under the pointer. Runs when the pointer moves and after every paint, as the grid moves too. */
+    const look = () => {
+      const at = hit()
       const cell = isPrice(at.col)
       canvas.style.cursor = cell || at.spot || (at.strike && at.r >= 0 && live.current.onStrike) ? 'pointer' : ''
       const title = at.spot
@@ -831,24 +840,24 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
               : ''
       if (canvas.title !== title) canvas.title = title
       const col = cell ? at.col : null
-      if (at.r === hoverRow && col === hoverCol) return
+      if (at.r === hoverRow && col === hoverCol) return at
       const prev = hoverRow
       hoverRow = at.r
       hoverCol = col
       touch(prev, 4)
       touch(hoverRow, 4)
+      return at
+    }
+    const onMove = (e: MouseEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY }
+      return look()
     }
     const onLeave = () => {
-      pointerIn = false
-      canvas.style.cursor = ''
-      canvas.title = ''
-      const prev = hoverRow
-      hoverRow = -1
-      hoverCol = null
-      touch(prev, 4)
+      pointer.current = null
+      look()
     }
     const onClick = (e: MouseEvent) => {
-      const at = hit(e)
+      const at = onMove(e)
       if (at.spot) return centre(true)
       if (at.r < 0) return
       if (isPrice(at.col)) live.current.onPick(strikes[at.r], at.col.right, at.col.id === 'bid' ? 'sell' : 'buy', e.shiftKey || e.metaKey)
@@ -920,6 +929,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
 
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
+    canvas.addEventListener('mouseenter', onMove)
     canvas.addEventListener('mousemove', onMove)
     canvas.addEventListener('mouseleave', onLeave)
     canvas.addEventListener('click', onClick)
@@ -944,6 +954,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       redraw.current = () => {}
       for (const u of unsubs) u()
       scrollEl.removeEventListener('scroll', onScroll)
+      canvas.removeEventListener('mouseenter', onMove)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mouseleave', onLeave)
       canvas.removeEventListener('click', onClick)

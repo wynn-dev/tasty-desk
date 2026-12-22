@@ -150,8 +150,8 @@ test('a strike shows a position and an order on the same contract, and every exp
   for (const p of prices) expect(p.has, `${p.side} price column`).toBeGreaterThanOrEqual(p.needs)
   await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth))
   const view = (await scroller.boundingBox())!
-  const lastAsk = await read<{ x: number }>(page, 'cellPoint', 0, 'pAsk')
-  expect((await grid(page).boundingBox())!.x + lastAsk.x).toBeLessThan(view.x + view.width - 20)
+  // The grid follows a frame after the scroll.
+  await expect.poll(async () => (await grid(page).boundingBox())!.x + (await read<{ x: number }>(page, 'cellPoint', 0, 'pAsk')).x).toBeLessThan(view.x + view.width - 20)
   await scroller.evaluate((el) => (el.scrollLeft = 0))
 
   // Time value follows spot, also while the option's own quote stands still.

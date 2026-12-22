@@ -59,6 +59,7 @@ function clampToPrimary(b: Rectangle): Rectangle {
 interface Managed {
   id: string
   win: BrowserWindow
+  visible?: boolean
   record: WindowRecord
   seed?: PanelSeed[]
 }
@@ -137,7 +138,18 @@ export class WindowManager {
 
     if (record?.maximized) win.maximize()
     if (record?.fullscreen) win.setFullScreen(true)
-    win.once('ready-to-show', () => win.show())
+    const wcId = win.webContents.id
+    const syncVisibility = () => this.syncVisibility(wcId)
+    win.once('ready-to-show', () => {
+      win.show()
+      syncVisibility()
+    })
+    win.on('show', syncVisibility)
+    win.on('hide', syncVisibility)
+    win.on('minimize', syncVisibility)
+    win.on('restore', syncVisibility)
+    win.on('focus', syncVisibility)
+    win.webContents.on('did-navigate', () => { m.visible = undefined })
 
     const track = () => {
       if (win.isDestroyed()) return
@@ -152,7 +164,6 @@ export class WindowManager {
     win.on('unmaximize', track)
     win.on('enter-full-screen', track)
     win.on('leave-full-screen', track)
-    const wcId = win.webContents.id
     win.on('closed', () => {
       this.windows.delete(id)
       this.byWebContents.delete(wcId)
@@ -179,6 +190,15 @@ export class WindowManager {
     do id = `w${Date.now().toString(36)}${(this.counter++).toString(36)}`
     while (this.windows.has(id))
     return id
+  }
+
+  syncVisibility(webContentsId: number) {
+    const m = this.byWebContents.get(webContentsId)
+    if (!m || m.win.isDestroyed()) return
+    const visible = !m.win.isMinimized() && (m.win.isVisible() || m.win.isFocused())
+    if (m.visible === visible) return
+    m.visible = visible
+    m.win.webContents.send(EVT.windowVisible, visible)
   }
 
   initFor(webContentsId: number): WindowInit {

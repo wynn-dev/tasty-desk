@@ -26,6 +26,8 @@ export class DesktopAnalytics {
   private metrics = new Map<string, MarketMetrics>()
   private surfaces = new Map<string, VolSurface>()
 
+  constructor(private syncVisibility?: (webContentsId: number) => void) {}
+
   detach() {
     for (const off of this.offs) off()
     this.offs = []
@@ -67,7 +69,13 @@ export class DesktopAnalytics {
   private pushSurface(s: VolSurface) {
     if (!this.othersWant('surfaces', s.symbol)) return
     this.surfaces.set(s.symbol, s)
-    for (const w of this.windows.values()) if (w.surfaces.has(s.symbol)) w.wc.send(EVT.surface, s)
+    for (const w of this.windows.values()) if (w.surfaces.has(s.symbol)) this.sendSurface(w.wc, s)
+  }
+
+  private sendSurface(wc: WebContents, s: VolSurface) {
+    // macOS can omit the hide event. Deliver native visibility before the data that could draw.
+    this.syncVisibility?.(wc.id)
+    wc.send(EVT.surface, s)
   }
 
   private win(wc: WebContents): WindowInterest {
@@ -118,7 +126,8 @@ export class DesktopAnalytics {
     const c = w.surfaces.get(s) ?? 0
     w.surfaces.set(s, c + 1)
     if (c > 0) return
-    if (this.surfaces.has(s)) wc.send(EVT.surface, this.surfaces.get(s))
+    const cached = this.surfaces.get(s)
+    if (cached) this.sendSurface(wc, cached)
     if (!this.othersWant('surfaces', s, wc.id)) this.client?.subscribeSurface(s)
   }
 

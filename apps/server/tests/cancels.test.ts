@@ -920,13 +920,13 @@ describe('a cancel the broker rejects still says what became of its order', () =
     f.broker.script = () => (move(a, 'Filled'), rejected)
     const c = await f.engine.cancel(device('owner'), { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'one' })
     await until(() => f.engine.view(c.id)?.broker?.orders.some((o) => o.status === 'Filled'), 1000, 'the fill')
-    expect(list()).toEqual([]) // one is still working: no result yet
+    expect(f.engine.view(c.id)!.broker!.cancelResult).toBeUndefined() // one is still working: no result yet
     f.engine.onOrder('A1', move(b, 'Cancelled'))
     expect(f.engine.view(c.id)).toMatchObject({ ...refused, broker: { cancelResult: 'mixed' } })
     expect(list()).toEqual([c.id])
   })
 
-  it('an order it left working needs no notice, and can be cancelled as usual', async () => {
+  it('an order it left working: listed until its device saw that, and can be cancelled as usual', async () => {
     f = fixture()
     f.engine.reconciler.stop()
     const o = f.broker.hold('A1')
@@ -935,6 +935,9 @@ describe('a cancel the broker rejects still says what became of its order', () =
     f.broker.script = null
     await f.engine.recheck(c.id)
     expect(f.engine.view(c.id)).toMatchObject({ ...refused, broker: { status: 'Live' } })
+    // the owner may take it for cancelled: listed however many newer ones there are, until seen
+    expect(list()).toEqual([c.id])
+    f.engine.acknowledge(c.id, 'owner', f.engine.view(c.id)!.broker!.updatedAt)
     expect(list()).toEqual([])
     expect((await f.engine.cancel(device('owner'), cancelOf(o, 'two'))).outcome).toBe('accepted')
   })

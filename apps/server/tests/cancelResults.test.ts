@@ -225,8 +225,14 @@ describe('S6: a cancel succeeded only when the broker shows it', () => {
         expect((await f.engine.recheck(first.id)).cancelAgain).toBeDefined()
       }
       await check(learned === 'before its review' ? 6 : 10)
-      const second = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: first.id, clientRequestId: 'again' })
-      if (learned === 'after its review') await check(6)
+      const again = (clientRequestId: string) => f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: first.id, clientRequestId })
+      let second = await again('again')
+      if (learned === 'after its review') {
+        await check(6)
+        // not what was reviewed any more
+        expect(await submit(second)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/Changed since the review.*6 of 10/) })
+        second = await again('and again')
+      }
       f.broker.script = () => {
         stream(held, { status: 'Cancelled', legs: legs(10, 0) })
         return { kind: 'acknowledged', orderId: String(held.id), orders: [mapOrder(held)] }
@@ -330,12 +336,14 @@ describe('one record of what executed, whoever was watching when it was seen', (
     f = fixture()
     const store = realStore()
     const held = f.broker.hold('A1', { legs: legs(10, 10) })
-    const [a, b] = await twoCancels(held)
+    const [a, old] = await twoCancels(held)
     const at = (later: number, over: object) => mapOrder({ ...held, 'updated-at': held['updated-at'] + later, ...over })
     f.broker.getOrder = async () => {
       store.observeOrder(at(2, { legs: [{ ...legs(10, 0)[0], 'remaining-quantity': undefined }] }))
       return at(1, { legs: legs(10, 6, 4) })
     }
+    expect((await submit(old)).outcome).toBe('refused')
+    const b = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: a.id, clientRequestId: 'three' })
     const end = at(3, { status: 'Cancelled', legs: legs(10, 0) })
     f.broker.script = () => {
       store.observeOrder(end)
@@ -374,9 +382,9 @@ describe('one record of what executed, whoever was watching when it was seen', (
     const held = f.broker.hold('A1', { legs: two(10, 10) })
     const at = (later: number, status: string, a: number, b: number) => mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs: two(a, b) })
     const partial = (filledQuantity: number) => ({ cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity }] })
-    const [a, b] = await twoCancels(held)
     // one share is recorded, and more of that leg and the other one can't be
     store.observeOrder(at(1, 'Live', 9, 10))
+    const [a, b] = await twoCancels(held)
     const end = at(4, 'Cancelled', 0, 0)
     f.broker.script = () => {
       f.store.db.exec("CREATE TRIGGER full BEFORE INSERT ON order_fills BEGIN SELECT RAISE(ABORT, 'disk full'); END")

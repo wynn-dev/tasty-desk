@@ -180,11 +180,12 @@ function fromRaw(r: Raw): IntentRow {
 }
 
 /**
- * A cancel one device sent whose orders filled, partly filled or ended some
- * other way, unless that device acknowledged the version that says so.
+ * A cancel one device sent that was rejected, or whose orders filled, partly
+ * filled or ended some other way, unless that device acknowledged the version
+ * that says so.
  */
 const UNSEEN_RESULT = `(operation = 'cancel' AND principal_kind = 'device' AND principal_id = ?
-  AND json_extract(broker, '$.cancelResult') NOT IN ('requested', 'cancelled')
+  AND COALESCE(json_extract(broker, '$.cancelResult'), dispatch) IN ('rejected', 'filled', 'partial', 'mixed', 'other')
   AND NOT EXISTS (SELECT 1 FROM json_each(acks) a WHERE json_extract(a.value, '$.by') = ?
     AND COALESCE(json_extract(a.value, '$.seen'), json_extract(a.value, '$.at')) >= COALESCE(json_extract(broker, '$.updatedAt'), 0)))`
 

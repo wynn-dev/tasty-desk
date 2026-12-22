@@ -11,7 +11,7 @@ import { cellText, type ChainColumnsFit, type SideColumn } from '../../lib/chain
 import { account } from '../../lib/data'
 import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
-import { freshTick, getQuote, isFresh, quoteTick, useQuote } from '../../lib/quotes'
+import { freshTick, getQuote, isFresh, quoteTick, useFresh, useQuote } from '../../lib/quotes'
 import { useStore } from '../../lib/store'
 import type { TicketDraft } from '../../lib/ticket'
 import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
@@ -75,6 +75,7 @@ function CanvasChain(p: ChainGridProps) {
     [cols, p.fit]
   )
   const signals = useMemo(() => [quoteTick, freshTick], [])
+  const live = useFresh(p.spotSym)
   const ticks = p.exp.tickSizes ?? p.chain.tickSizes
   const t = p.view?.t ?? p.exp.t
 
@@ -141,7 +142,7 @@ function CanvasChain(p: ChainGridProps) {
       cell={cell}
       palette={pal}
       signals={signals}
-      openAt={{ key: p.openKey, row: openRow(p) }}
+      openAt={{ key: p.openKey, row: openRow(p), live }}
       rowId={(r) => p.rows[r]?.strike ?? r}
       overlay={overlay}
       testID="chain-canvas"
@@ -190,9 +191,10 @@ function TextChain(p: ChainGridProps) {
     return () => ro.disconnect()
   }, [])
   useQuote(p.spotSym)
+  const live = useFresh(p.spotSym)
   const spot = spotOf(p.spotSym)
   const levels = chainLevels(p.rows, spot, p.view?.move)
-  const scroll = useOpenAt({ openAt: { key: p.openKey, row: openRow(p) }, rows: p.rows.length, rowHeight: ROW_H, viewport: height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
+  const scroll = useOpenAt({ openAt: { key: p.openKey, row: openRow(p), live }, rows: p.rows.length, rowHeight: ROW_H, viewport: height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
   const ticks = p.exp.tickSizes ?? p.chain.tickSizes
   return (
     <div ref={host} className="col" style={{ flex: 1 }} data-testid="chain-rows">

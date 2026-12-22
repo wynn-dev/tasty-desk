@@ -1,7 +1,7 @@
 import { DEFAULT_CHAIN_COLUMNS } from '@tasty-desk/core/options'
 import type { ChainStrike, Quote } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { cellText, centredOffset, chainWindow, count, expiryDate, fitColumns, headerStats, moveText, optionPx, rowAtCentre, sumActivity, windowIsOff } from '../lib/chain'
+import { cellText, centredOffset, chainWindow, count, expiryDate, fitColumns, headerStats, moveText, opensAgain, optionPx, rowAtCentre, sumActivity, windowIsOff } from '../lib/chain'
 
 const strikes = (from: number, to: number, step: number): ChainStrike[] => {
   const out: ChainStrike[] = []
@@ -11,6 +11,23 @@ const strikes = (from: number, to: number, step: number): ChainStrike[] => {
 
 describe('where the chain opens', () => {
   const all = strikes(100, 300, 2.5)
+
+  it("opens again when yesterday's cached price turns live, and never under a finger", () => {
+    const at = { key: 'NVDA|0108|at', viewport: 400, ids: '25|150|210', live: false }
+    expect(opensAgain({ key: undefined, viewport: 0, ids: '', live: false, dragged: false }, at)).toBe(true)
+    const cached = { ...at, dragged: false }
+    expect(opensAgain(cached, at)).toBe(false)
+    expect(opensAgain(cached, { ...at, live: true })).toBe(true)
+    // a fold, or other rows around a moved price
+    expect(opensAgain(cached, { ...at, viewport: 500 })).toBe(true)
+    expect(opensAgain(cached, { ...at, ids: '25|160|220' })).toBe(true)
+    // the connection dropped: nothing to open at
+    expect(opensAgain({ ...cached, live: true }, at)).toBe(false)
+    const dragged = { ...at, dragged: true }
+    expect(opensAgain(dragged, { ...at, live: true, viewport: 500, ids: 'x' })).toBe(false)
+    // another expiration
+    expect(opensAgain(dragged, { ...at, key: 'NVDA|0115|at' })).toBe(true)
+  })
 
   it('takes the strikes around the money, out to the 2σ lines', () => {
     const near = chainWindow(all, 182.3, undefined, 12)

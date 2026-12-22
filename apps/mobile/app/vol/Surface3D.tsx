@@ -127,12 +127,17 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
       const id = shades[across[i]]
       let e = i + 1
       while (e < cols && shades[across[e]] === id) e++
+      const kind = id >> 8
+      // only one of the two expirations is quoted here: there is no sheet
+      if (kind === CELL.none) {
+        i = e
+        continue
+      }
       const a = Math.min(across[i], across[e - 1])
       const z = Math.max(across[i], across[e - 1]) + 1
       let d = `M${s0[a]}`
       for (let j = a + 1; j <= z; j++) d += `L${s0[j]}`
       for (let j = z; j >= a; j--) d += `L${s1[j]}`
-      const kind = id >> 8
       paint.setColor(color(rampCss((id & 255) / (SHADES - 1), dark)))
       if (kind !== CELL.quoted) paint.setAlphaf(kind === CELL.stale ? 0.55 : 0.3)
       shape(`${d}Z`, paint)
@@ -141,8 +146,9 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
     // mesh: lines of constant delta over this strip, and its near edge when that is an expiration
     const near = p.rowsDown ? r : r + 1
     let d = ''
-    for (let j = 0; j <= cols; j += 2) d += `M${s0[j]}L${s1[j]}`
-    shape(d, meshAcross)
+    const open = (j: number) => shades[j] !== undefined && shades[j] >> 8 !== CELL.none
+    for (let j = 0; j <= cols; j += 2) if (open(j - 1) || open(j)) d += `M${s0[j]}L${s1[j]}`
+    if (d) shape(d, meshAcross)
     if (near % SUB === 0) shape(`M${text[near].join('L')}`, meshAlong)
     if (near === selRow) mark()
   }

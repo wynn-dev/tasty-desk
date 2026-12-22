@@ -45,6 +45,23 @@ export function centredOffset(row: number, rowHeight: number, viewport: number, 
   return Math.max(0, Math.min(row * rowHeight - viewport / 2, rows * rowHeight - viewport))
 }
 
+export interface OpenState {
+  key: string | undefined
+  viewport: number
+  /** which rows are shown */
+  ids: string
+  /** the price the opening row came from is live, not yesterday's from the cache */
+  live: boolean
+  dragged: boolean
+}
+
+/** Go (back) to the opening row? A ticking price alone never does; nor does anything but a new key once a finger moved the table. */
+export function opensAgain(was: OpenState, now: Omit<OpenState, 'dragged'>): boolean {
+  if (was.key !== now.key) return true
+  if (was.dragged) return false
+  return was.viewport !== now.viewport || was.ids !== now.ids || (now.live && !was.live)
+}
+
 /** Row whose middle is nearest to the middle of the view. */
 export function rowAtCentre(offset: number, rowHeight: number, viewport: number, rows: number): number {
   return Math.max(0, Math.min(rows - 1, Math.floor((offset + viewport / 2) / rowHeight)))

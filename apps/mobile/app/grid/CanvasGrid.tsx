@@ -14,7 +14,7 @@ import { TEST_HOOKS } from '../../lib/hooks'
 import { noCanvas } from '../../lib/testing'
 import { useStore } from '../../lib/store'
 import { rowAtCentre } from '../../lib/chain'
-import { useOpenAt, type OpenAt } from './openAt'
+import { useOpenAt, type OpenAt, type ScrollEvent } from './openAt'
 
 export type SkContext = Parameters<ComponentProps<typeof UI.Canvas>['draw']>[0]
 
@@ -77,6 +77,8 @@ export function CanvasGrid(p: CanvasGridProps) {
   const host = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const scrollY = useValue(0)
+  // test builds: where a finger scrolled to (native writes to scrollY call no subscribers)
+  const heard = useValue(0)
   const flashClock = useValue(0)
   const propsRef = useRef(p)
   propsRef.current = p
@@ -215,23 +217,28 @@ export function CanvasGrid(p: CanvasGridProps) {
         style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
         scrollOffset={scrollY}
         {...(p.openAt ? scroll : null)}
+        {...(TEST_HOOKS && still ? { onScroll: (e: ScrollEvent) => (scroll.onScroll(e), heard.set(e.offset.y)) } : null)}
       >
         <div ref={gestures} style={{ height: Math.max(size.h, p.rows * p.rowHeight), width: '100%' }} />
       </UI.Scroll>
-      {TEST_HOOKS && still && p.rowId ? <CentreRow offset={scrollY} rows={p.rows} rowHeight={p.rowHeight} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
+      {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={p.rowHeight} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
       {p.children}
     </div>
   )
 }
 
 /** Test builds with the canvas off: the row in the middle of the view, as text. */
-function CentreRow(p: { offset: Value<number>; rows: number; rowHeight: number; height: number; rowId: (row: number) => string | number; testID: string }) {
-  const [y, setY] = useState(p.offset.get())
-  useEffect(() => p.offset.subscribe(() => setY(p.offset.get())), [p.offset])
+function CentreRow(p: { offsets: readonly [Value<number>, Value<number>]; rows: number; rowHeight: number; height: number; rowId: (row: number) => string | number; testID: string }) {
+  const [a, b] = p.offsets
+  const [y, setY] = useState(a.get())
+  useEffect(() => {
+    const offs = [a, b].map((v) => v.subscribe(() => setY(v.get())))
+    return () => offs.forEach((o) => o())
+  }, [a, b])
   if (!p.rows || !p.height) return null
   return (
-    <span data-testid={p.testID} style={{ position: 'absolute', left: 4, top: 4, fontSize: 10 }}>
+    <button type="button" data-testid={p.testID} style={{ position: 'absolute', left: 4, top: 4, fontSize: 10 }}>
       {String(p.rowId(rowAtCentre(y, p.rowHeight, p.height, p.rows)))}
-    </span>
+    </button>
   )
 }

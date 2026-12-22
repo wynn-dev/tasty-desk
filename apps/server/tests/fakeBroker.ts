@@ -157,6 +157,23 @@ export class FakeBroker implements BrokerPort {
   }
 }
 
+/** Like core `Brokerage`: every order in an answer is handed over (`onOrders`) before the caller gets the answer. */
+function watched(broker: FakeBroker, seen: (acct: string, orders: Order[]) => void): BrokerPort {
+  const answers = new Set<PropertyKey>(['getOrder', 'getComplexOrder', 'scanOrders', 'transmit'])
+  return new Proxy(broker, {
+    get(b, key) {
+      const v = Reflect.get(b, key)
+      if (typeof v !== 'function') return v
+      if (!answers.has(key)) return v.bind(b)
+      return async (what: string | TransmitOp, ...rest: unknown[]) => {
+        const r = await v.call(b, what, ...rest)
+        seen(typeof what === 'string' ? what : what.account, 'live' in r ? [...r.live.orders, ...r.history.orders] : 'legs' in r ? [r] : (r.orders ?? []))
+        return r
+      }
+    }
+  })
+}
+
 export interface Fixture {
   store: Store
   broker: FakeBroker
@@ -195,10 +212,11 @@ export function fixture(opts: { ttlMs?: number } = {}): Fixture {
   const gen = { value: 1 }
   const engines: OrderEngine[] = []
   const make = () => {
-    const e = new OrderEngine({
+    const port = watched(broker, (acct, orders) => e.onOrders(acct, orders))
+    const e: OrderEngine = new OrderEngine({
       intents: new IntentStore(store.db),
       env: 'mock',
-      broker: () => ({ port: broker, gen: gen.value }),
+      broker: () => ({ port, gen: gen.value }),
       quotes: { executable: (s, side) => quotes.get(`${s}:${side}`) ?? { reason: 'missing' }, snapshotQuotes: async () => new Map() },
       guardTrading: () => {
         if (readOnly.on) throw new Error('Read-only mode is on.')

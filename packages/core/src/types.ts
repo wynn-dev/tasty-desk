@@ -756,20 +756,23 @@ export type IntentDispatch = 'dispatching' | 'acknowledged' | 'rejected' | 'refu
  * - rejected: tastytrade refused it (at once or later)
  * - refused: the server refused to send it (nothing was sent)
  * - expired / denied: never sent
- * - unknown: sent, outcome not known yet; reconciling, never resent
+ * - unknown: sent, outcome not known yet; reconciling, never resent. Also a
+ *   cancel tastytrade answered without showing the order being cancelled
  */
 /**
  * `settled`: a cancel whose request had an unknown outcome, but whose
  * target(s) are all done (filled before the cancel, mixed, expired): the
- * order's fate is known (see `broker.cancelResult`); whether the cancel
- * request itself reached tastytrade is unknown and no longer matters.
+ * order's fate is known (see `broker.cancelResult`); whether tastytrade
+ * acted on the cancel request is unknown and no longer matters.
  */
 export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown' | 'settled'
 
 /**
  * What a cancel achieved, from the target orders' states (separate from
- * whether the cancel request was acknowledged):
- * requested: Cancel Requested, nothing filled yet · cancelled: every target cancelled ·
+ * whether the cancel request was acknowledged: a `rejected` cancel can carry
+ * one too, e.g. `filled`). Targets are the orders that were open when the
+ * cancel was prepared:
+ * requested: every target still open is Cancel Requested (some may have filled, see `filledQuantity`) · cancelled: every target cancelled ·
  * filled: filled before the cancel took effect · partial: partly filled, rest cancelled ·
  * mixed: a group whose components ended differently (some filled, some cancelled) ·
  * other: expired, rejected or removed

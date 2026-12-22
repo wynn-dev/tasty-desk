@@ -1,0 +1,550 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { AccountStore, mapOrder } from '@tasty-desk/core'
+import type { Order } from '@tasty-desk/core/types'
+import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
+
+// What an intent reports about a cancel or a fill is what the broker showed,
+// whichever answer came first and however often a write had to be retried.
+
+let f: Fixture
+afterEach(() => f?.close())
+
+const me = device()
+const legs = (quantity: number, remaining: number, filled = 0) => [
+  { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: String(quantity), 'remaining-quantity': String(remaining), action: 'Buy to Open', fills: filled ? [{ 'fill-price': '1', quantity: String(filled) }] : [] }
+]
+/** The broker's order moves on, and the account stream says so. */
+const stream = (raw: any, over: Record<string, unknown>) => {
+  Object.assign(raw, { 'updated-at': Number(raw['updated-at']) + 5, ...over })
+  const o = mapOrder(raw)
+  f.broker.store('A1').observeOrder(o)
+  f.engine.onOrder('A1', o)
+}
+/** Lists can't be read: only the stream and direct reads give evidence. */
+const noScans = () => (f.broker.scanScript = () => ({ live: { orders: [], complete: false }, history: { orders: [], complete: false } }))
+const cancel = (raw: any) => f.engine.cancel(me, { accountNumber: 'A1', orderId: String(raw.id), clientRequestId: 'c' })
+const cancelGroup = () => f.engine.cancel(me, { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'c' })
+const member = (kind: 'trigger-order' | 'order', status: string) => f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': `OTOCO::${kind}`, status })
+const view = (id: string) => f.engine.view(id)!
+const duplicates = () => f.alarms.filter((a) => /carry the external identifier/.test(a.message))
+const place = async (order = limitBuy()) => f.engine.preview(me, { accountNumber: 'A1', operation: 'place', order })
+const bracket = () =>
+  f.engine.preview(me, { accountNumber: 'A1', operation: 'bracket', bracket: { entry: limitBuy('AAPL', 10, 100), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' } })
+const submit = (i: { id: string }) => f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+
+describe('S6: a cancel succeeded only when the broker shows it', () => {
+  it('answered 200 with the order still Live: unknown until Cancel Requested shows', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => ({ kind: 'acknowledged', orderId: String(held.id), orders: [mapOrder(held)] })
+    const c = await cancel(held)
+    expect(c.outcome).toBe('unknown')
+    expect(c.error).toMatch(/does not show/)
+    expect(f.engine.list({ unresolved: true }).map((i) => i.id)).toContain(c.id)
+    stream(held, { status: 'Cancel Requested' })
+    expect(view(c.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'requested' } })
+    expect(view(c.id).error).toBeUndefined()
+    expect(f.broker.transmits).toHaveLength(1)
+  })
+
+  it('such a cancel holds back others past the review time; only a device, after a complete recheck, can send another', async () => {
+    f = fixture({ ttlMs: 100 })
+    f.engine.reconciler.stop()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => ({ kind: 'acknowledged', orderId: String(held.id), orders: [mapOrder(held)] })
+    const c = await cancel(held)
+    f.broker.script = null
+    await until(() => Date.now() > c.dispatchedAt! + 150, 1000, 'the review time')
+    const agent = { ...me, ref: { kind: 'agent' as const, id: 'mc' }, owns: () => true }
+    const other = await f.engine.cancel(agent, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'other' })
+    expect(other).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/outcome is unknown.*Recheck it/) })
+    expect((await cancel(held)).id).toBe(c.id)
+    expect(view(c.id).canCancelAgain).toBeUndefined()
+    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    const again = { accountNumber: 'A1', intentId: c.id, clientRequestId: 'again' }
+    await expect(f.engine.prepareCancelAgain(agent, again)).rejects.toThrow(/Only a paired device/)
+    expect((await submit(await f.engine.prepareCancelAgain(me, again))).outcome).toBe('accepted')
+    expect(f.broker.transmits).toHaveLength(2)
+  })
+
+  it('a group answered with only its id is unknown', async () => {
+    f = fixture()
+    noScans()
+    member('order', 'Live')
+    f.broker.script = () => ({ kind: 'acknowledged', complexOrderId: '88', orders: [] })
+    expect((await cancelGroup()).outcome).toBe('unknown')
+  })
+
+  it('a group with one member cancelling and one still Live is unknown', async () => {
+    f = fixture()
+    noScans()
+    const a = member('order', 'Live')
+    const b = member('order', 'Live')
+    f.broker.script = () => ({ kind: 'acknowledged', complexOrderId: '88', orders: [mapOrder({ ...a, status: 'Cancel Requested' }), mapOrder(b)] })
+    const c = await cancelGroup()
+    expect(c.outcome).toBe('unknown')
+    stream(a, { status: 'Cancelled' })
+    expect(view(c.id).outcome).toBe('unknown')
+    stream(b, { status: 'Cancelled' })
+    expect(view(c.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
+  })
+
+  it('a fill during a cancel that is then rejected is reported', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => {
+      stream(held, { status: 'Filled', legs: legs(1, 0, 1) })
+      return { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' }
+    }
+    const c = await cancel(held)
+    const want = { outcome: 'rejected', error: 'Order is not cancellable', broker: { status: 'Filled', cancelResult: 'filled' } }
+    expect(c).toMatchObject(want)
+    expect(view(c.id)).toMatchObject(want)
+  })
+
+  it('a rejected cancel looks the order up once, so a fill the stream has not told yet is reported', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => {
+      Object.assign(held, { status: 'Filled', 'updated-at': Number(held['updated-at']) + 5, legs: legs(1, 0, 1) })
+      return { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' }
+    }
+    const c = await cancel(held)
+    await until(() => view(c.id).broker?.cancelResult === 'filled', 1000, 'fill')
+    expect(view(c.id).outcome).toBe('rejected')
+  })
+
+  it('a partial fill known only from the remaining quantity is not lost', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1', { legs: legs(10, 6) })
+    const c = await cancel(held)
+    stream(held, { status: 'Cancelled', 'updated-at': Date.now() + 50, legs: legs(10, 0) })
+    expect(view(c.id).broker).toMatchObject({ cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 4 }] })
+  })
+
+  const partial = { outcome: 'accepted', broker: { cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 4 }] } }
+
+  it('a partial fill only the older of two scanned versions shows is not lost', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    const c = await cancel(held)
+    const scan = (status: string, remaining: number, later: number) => ({ complete: true, orders: [mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs: legs(10, remaining) })] })
+    f.broker.scanScript = () => ({ live: scan('Live', 6, 1), history: scan('Cancelled', 0, 2) })
+    expect(await f.engine.recheck(c.id)).toMatchObject(partial)
+  })
+
+  it('a partial fill streamed while the cancel is being sent is not lost', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    f.broker.script = () => {
+      stream(held, { legs: legs(10, 6) })
+      stream(held, { status: 'Cancelled', legs: legs(10, 0) })
+      return { kind: 'unknown', reason: 'timeout' }
+    }
+    expect(await cancel(held)).toMatchObject(partial)
+  })
+
+  const half = { outcome: 'accepted', broker: { cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 0.5 }] } }
+
+  it('a fill only history shows survives a newer live copy without it, and the cancel after that', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    const c = await cancel(held)
+    const copy = (later: number, filled: number) => ({ complete: true, orders: [mapOrder({ ...held, 'updated-at': held['updated-at'] + later, legs: legs(1, 1, filled) })] })
+    f.broker.scanScript = () => ({ live: copy(2, 0), history: copy(1, 0.5) })
+    expect((await f.engine.recheck(c.id)).broker!.orders[0]).toMatchObject({ status: 'Live', filledQuantity: 0.5 })
+    stream(held, { status: 'Cancelled', legs: legs(1, 0) })
+    expect(view(c.id)).toMatchObject(half)
+  })
+
+  for (const when of ['before', 'during'] as const)
+    it(`a remaining quantity that drops ${when} the cancel, answered with 0 remaining and no fills, is a partial fill`, async () => {
+      f = fixture()
+      noScans()
+      const held = f.broker.hold('A1')
+      if (when === 'before') stream(held, { legs: legs(1, 0.5) })
+      f.broker.script = () => {
+        if (when === 'during') stream(held, { legs: legs(1, 0.5) })
+        return { kind: 'acknowledged', orderId: String(held.id), orders: [mapOrder({ ...held, status: 'Cancelled', 'updated-at': held['updated-at'] + 5, legs: legs(1, 0) })] }
+      }
+      expect(await cancel(held)).toMatchObject(half)
+    })
+
+  for (const answer of ['before', 'after'] as const)
+    it(`a partial fill only an older scanned version shows is not lost when the cancel is answered ${answer} that scan ends`, async () => {
+      f = fixture()
+      f.engine.reconciler.stop()
+      const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+      store.onOrder = (o) => f.engine.onOrder('A1', o)
+      f.broker.stores.set('A1', store as never)
+      const other = await f.engine.cancel(me, { accountNumber: 'A1', orderId: String(f.broker.hold('A1').id) })
+      const held = f.broker.hold('A1', { legs: legs(10, 10) })
+      const scan = (status: string, remaining: number, later: number) => ({ complete: true, orders: [mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs: legs(10, remaining) })] })
+      let end!: () => void
+      const ended = new Promise<void>((r) => (end = r))
+      f.broker.scanOrders = async () => {
+        await ended
+        return { live: scan('Live', 6, 1), history: scan('Cancelled', 0, 2) }
+      }
+      let checked!: Promise<unknown>
+      f.broker.script = async () => {
+        checked = f.engine.recheck(other.id)
+        if (answer === 'after') await (end(), checked)
+        return { kind: 'unknown', reason: 'timeout' }
+      }
+      const c = await cancel(held)
+      end()
+      await checked
+      expect(view(c.id)).toMatchObject(partial)
+      store.dispose()
+    })
+
+  for (const learned of ['before its review', 'after its review'] as const)
+    it(`another cancel of the order keeps the fill the first one learned ${learned}`, async () => {
+      f = fixture()
+      f.engine.reconciler.stop()
+      const held = f.broker.hold('A1', { legs: legs(10, 10) })
+      f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+      const first = await cancel(held)
+      const copy = (later: number, remaining: number) => ({ complete: true, orders: [mapOrder({ ...held, 'updated-at': held['updated-at'] + later, legs: legs(10, remaining) })] })
+      const check = async (remaining: number) => {
+        f.broker.scanScript = () => ({ history: copy(1, remaining), live: copy(2, 10) })
+        expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+      }
+      await check(learned === 'before its review' ? 6 : 10)
+      const second = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: first.id, clientRequestId: 'again' })
+      if (learned === 'after its review') await check(6)
+      f.broker.script = () => {
+        stream(held, { status: 'Cancelled', legs: legs(10, 0) })
+        return { kind: 'acknowledged', orderId: String(held.id), orders: [mapOrder(held)] }
+      }
+      expect(await submit(second)).toMatchObject(partial)
+      for (const id of [first.id, second.id]) expect(view(id)).toMatchObject(partial)
+    })
+
+  it('a fill streamed while a rejected cancel looks the order up beats the older answer', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => {
+      f.broker.getOrder = async () => {
+        const older = mapOrder(held)
+        stream(held, { status: 'Filled', legs: legs(1, 0, 1) })
+        return older
+      }
+      return { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' }
+    }
+    const c = await cancel(held)
+    await until(() => view(c.id).broker?.cancelResult === 'filled', 1000, 'fill')
+    expect(view(c.id)).toMatchObject({ outcome: 'rejected', broker: { status: 'Filled' } })
+  })
+
+  it('a bracket member done before the cancel is no result of it', async () => {
+    f = fixture()
+    const trigger = member('trigger-order', 'Filled')
+    const exits = [member('order', 'Live'), member('order', 'Live')]
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    const c = await cancelGroup()
+    expect(c.outcome).toBe('unknown')
+    for (const e of exits) Object.assign(e, { status: 'Cancelled', 'updated-at': Date.now() + 5 })
+    await until(() => view(c.id).outcome !== 'unknown', 3000, 'resolved')
+    expect(view(c.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
+    expect(view(c.id).broker!.orders.map((o) => o.id)).not.toContain(String(trigger.id))
+  })
+
+  it('an exit that fills during the cancel is still reported', async () => {
+    f = fixture()
+    noScans()
+    member('trigger-order', 'Filled')
+    const exits = [member('order', 'Live'), member('order', 'Live')]
+    f.broker.script = () => ({ kind: 'acknowledged', complexOrderId: '88', orders: exits.map((e) => mapOrder({ ...e, status: 'Cancel Requested' })) })
+    const c = await cancelGroup()
+    expect(c).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'requested' } })
+    stream(exits[0], { status: 'Filled' })
+    stream(exits[1], { status: 'Cancelled' })
+    expect(view(c.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'mixed' } })
+  })
+})
+
+describe('one record of what executed, whoever was watching when it was seen', () => {
+  /** The real account store behind the fake broker: it passes on only the versions that win. */
+  const realStore = () => {
+    const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+    store.onOrder = (o) => f.engine.onOrder('A1', o)
+    f.broker.stores.set('A1', store as never)
+    f.engine.reconciler.stop()
+    return store
+  }
+  const lost = () => ({ kind: 'unknown' as const, reason: 'timeout' })
+  const both = { cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 4 }] }
+  /** An unknown cancel, rechecked, and a second one prepared after it. */
+  const twoCancels = async (held: any) => {
+    f.broker.script = lost
+    const a = await cancel(held)
+    await f.engine.recheck(a.id)
+    return [a, await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: a.id, clientRequestId: 'two' })]
+  }
+
+  it('a scan that returns after the cancel settled still tells both cancels of the fill', async () => {
+    f = fixture()
+    const store = realStore()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    const [a, b] = await twoCancels(held)
+    const version = (status: string, remaining: number, later: number) => mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs: legs(10, remaining) })
+    const end = version('Cancelled', 0, 3)
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    f.broker.scanOrders = async () => {
+      await gate
+      return { live: { complete: true, orders: [version('Live', 6, 1)] }, history: { complete: true, orders: [end] } }
+    }
+    let checked: Promise<unknown> | undefined
+    f.broker.script = () => {
+      checked = f.engine.recheck(a.id)
+      store.observeOrder(end)
+      return { kind: 'acknowledged', orderId: String(held.id), orders: [end] }
+    }
+    await submit(b)
+    release()
+    await checked
+    for (const id of [a.id, b.id]) {
+      expect(view(id).broker).toMatchObject(both)
+      expect(f.published.filter((v) => v.id === id).at(-1)!.broker).toMatchObject(both)
+    }
+    store.dispose()
+  })
+
+  it('a fill only the last read before sending shows is kept, though a newer version without it wins', async () => {
+    f = fixture()
+    const store = realStore()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    const [a, b] = await twoCancels(held)
+    const at = (later: number, over: object) => mapOrder({ ...held, 'updated-at': held['updated-at'] + later, ...over })
+    f.broker.getOrder = async () => {
+      store.observeOrder(at(2, { legs: [{ ...legs(10, 0)[0], 'remaining-quantity': undefined }] }))
+      return at(1, { legs: legs(10, 6, 4) })
+    }
+    const end = at(3, { status: 'Cancelled', legs: legs(10, 0) })
+    f.broker.script = () => {
+      store.observeOrder(end)
+      return { kind: 'acknowledged', orderId: String(held.id), orders: [end] }
+    }
+    await submit(b)
+    for (const id of [a.id, b.id]) expect(view(id).broker).toMatchObject(both)
+    store.dispose()
+  })
+
+  it('an order seen filling before any cancel existed, and one that ended Cancelled though all of it filled', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    f.engine.onOrders('A1', [mapOrder({ ...held, legs: legs(10, 0, 10) })])
+    const c = await cancel(held)
+    stream(held, { status: 'Cancelled', 'updated-at': Date.now() + 50, legs: legs(10, 0) })
+    expect(view(c.id).broker).toMatchObject({ cancelResult: 'filled', orders: [{ filledQuantity: 10 }] })
+  })
+
+  it('a fill seen while the database refuses writes is recorded once it accepts them', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    const c = await cancel(held)
+    f.store.db.exec("CREATE TRIGGER full BEFORE INSERT ON order_fills BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    f.engine.onOrders('A1', [mapOrder({ ...held, legs: legs(10, 6) })])
+    f.store.db.exec('DROP TRIGGER full')
+    await until(() => view(c.id).broker?.orders[0].filledQuantity === 4, 2000, 'the fill')
+  })
+
+  // The same answers in any order, through any call, with cancels being
+  // prepared, sent, refused and settled around them.
+  for (let seed = 1; seed <= 60; seed++)
+    it(`any order of the same answers ends at the same quantity for every intent (seed ${seed})`, async () => {
+      let x = seed * 2654435761
+      const rnd = (n: number) => {
+        x = (Math.imul(x ^ (x >>> 15), 2246822519) + 0x9e3779b9) >>> 0
+        return x % n
+      }
+      f = fixture()
+      const store = realStore()
+      const answer = (o: Order) => ({ kind: 'acknowledged' as const, orderId: o.id, orders: [o] })
+      let raw: any
+      f.broker.script = (op) => answer(mapOrder((raw = rawOrder({ 'external-identifier': (op as any).body['external-identifier'] }))))
+      const pair = (a: object, b: object) => [{ ...legs(10, 10)[0], ...a }, { ...legs(10, 10)[0], symbol: 'MSFT', ...b }]
+      const left = (n: number | undefined) => ({ 'remaining-quantity': n })
+      const fill = (n: number) => ({ fills: [{ 'fill-price': '1', quantity: String(n) }] })
+      await submit(await place())
+      const version = (later: number, status: string, legs: unknown) => mapOrder({ ...raw, status, 'updated-at': raw['updated-at'] + later, legs })
+      const base = version(0, 'Live', pair({}, {}))
+      // 4 of the first leg and 3 of the second are only ever shown apart, by versions that lose to later ones.
+      const pending = [
+        version(1, 'Live', pair(left(6), {})),
+        version(2, 'Live', pair({}, left(7))),
+        version(3, 'Live', pair(left(undefined), { ...left(undefined), ...fill(2) })),
+        version(4, 'Cancel Requested', pair({}, {})),
+        version(5, 'Cancelled', pair(left(0), left(0)))
+      ]
+      store.observeOrder(base)
+      f.broker.getOrder = async () => base
+      let n = 0
+      const prepare = () => f.engine.prepareCancel(me, { accountNumber: 'A1', orderId: base.id, clientRequestId: `r${n++}` }).catch(() => undefined)
+      const scans: Promise<void>[] = []
+      const releases: (() => void)[] = []
+      while (pending.length) {
+        const o = pending.splice(rnd(pending.length), 1)[0]
+        let delivered = false
+        const now = () => ((delivered = true), o)
+        const how = rnd(4)
+        if (rnd(3) === 0) await prepare()
+        if (how === 0) {
+          f.broker.getOrder = async () => now()
+          await prepare()
+          f.broker.getOrder = async () => base
+        } else if (how === 1) {
+          // answered now, or only after what comes next
+          const gate = rnd(2) ? new Promise<void>((r) => releases.push(r)) : undefined
+          f.broker.scanOrders = async () => {
+            delivered = true
+            await gate
+            return { live: { complete: true, orders: [o] }, history: { complete: true, orders: [] } }
+          }
+          const scan = f.engine.reconciler.scan('A1')
+          scans.push(scan)
+          if (!gate && !releases.length) await scan
+        } else if (how === 2) {
+          const c = await prepare()
+          f.broker.script = () => (rnd(3) ? answer(now()) : lost())
+          if (c) await submit(c)
+        }
+        if (!delivered) {
+          f.engine.onOrders('A1', [o])
+          store.observeOrder(o)
+        }
+        if (rnd(3) === 0) for (const r of releases.splice(0)) r()
+      }
+      for (const r of releases) r()
+      await Promise.all(scans)
+      await prepare()
+      const all = f.engine.list({ limit: 100 })
+      expect(all.length).toBeGreaterThan(1)
+      for (const i of all) {
+        expect([i.operation, i.outcome, i.broker?.orders.find((b) => b.id === base.id)?.filledQuantity]).toEqual([i.operation, i.outcome, 7])
+        const last = f.published.filter((v) => v.id === i.id).at(-1)
+        if (last) expect(last.broker?.orders.find((b) => b.id === base.id)?.filledQuantity).toBe(7)
+      }
+      store.dispose()
+    })
+})
+
+describe('S8: a late write never undoes newer evidence', () => {
+  it('a fill that arrives while the bracket group is fetched stays', async () => {
+    f = fixture()
+    const i = await bracket()
+    const trigger = rawOrder({ 'external-identifier': i.externalIdentifier, 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order' })
+    const stale = [mapOrder(trigger), mapOrder(rawOrder({ 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', status: 'Contingent' }))]
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    let answer: (() => void) | undefined
+    f.broker.getComplexOrder = (_a, id) => new Promise((r) => (answer = () => r({ id, orders: stale })))
+    f.broker.held.get('A1')!.push(trigger)
+    await submit(i)
+    await until(() => answer, 3000, 'group fetch')
+    stream(trigger, { status: 'Filled', legs: legs(1, 0, 1) })
+    answer!()
+    await until(() => view(i.id).broker?.orders.some((o) => o.role === 'exit'), 1000, 'exits')
+    expect(view(i.id).broker!.orders.find((o) => o.role === 'trigger')).toMatchObject({ status: 'Filled', filledQuantity: 1 })
+  })
+
+  const failFirstFinish = () => {
+    const finish = f.engine.intents.finish
+    f.engine.intents.finish = () => {
+      f.engine.intents.finish = finish
+      throw new Error('disk I/O error')
+    }
+  }
+  const saved = (id: string) => until(() => /saved on retry/.test(view(id).alarm ?? ''), 3000, 'the retry')
+
+  it('a fill between a failed save of a cancel and its retry stays', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1')
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    failFirstFinish()
+    const c = await cancel(held)
+    stream(held, { status: 'Filled', legs: legs(1, 0, 1) })
+    expect(view(c.id).broker?.cancelResult).toBe('filled')
+    await saved(c.id)
+    expect(view(c.id)).toMatchObject({ outcome: 'settled', broker: { status: 'Filled', cancelResult: 'filled' } })
+    expect(view(c.id).error).toMatch(/filled before/)
+  })
+
+  it('a fill between a failed save of a placement and its retry stays', async () => {
+    f = fixture()
+    noScans()
+    failFirstFinish()
+    const r = await submit(await place())
+    stream(f.broker.held.get('A1')![0], { status: 'Filled', legs: legs(1, 0, 1) })
+    await saved(r.id)
+    expect(view(r.id)).toMatchObject({ outcome: 'accepted', broker: { orderId: r.broker!.orderId, status: 'Filled', orders: [{ filledQuantity: 1 }] } })
+  })
+})
+
+describe('S9: two orders with one identifier raise the alarm', () => {
+  const filled = (ext: string | undefined) => rawOrder({ 'external-identifier': ext, status: 'Filled', legs: legs(1, 0, 1) })
+
+  it('both already known when the answer is lost', async () => {
+    f = fixture()
+    noScans()
+    const i = await place()
+    f.broker.script = () => {
+      for (let n = 0; n < 2; n++) f.broker.store('A1').observeOrder(mapOrder(filled(i.externalIdentifier)))
+      return { kind: 'unknown', reason: 'timeout' }
+    }
+    const r = await submit(i)
+    expect(duplicates()).toHaveLength(1)
+    expect(r.alarm).toMatch(/2 orders carry/)
+    expect(view(i.id).alarm).toMatch(/2 orders carry/)
+  })
+
+  for (const answer of ['lost', 'accepted'] as const)
+    it(`one by one, after the first is done (answer ${answer})`, async () => {
+      f = fixture()
+      noScans()
+      const i = await place()
+      if (answer === 'lost') f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+      await submit(i)
+      stream(f.broker.held.get('A1')![0] ?? filled(i.externalIdentifier), { status: 'Filled' })
+      expect(view(i.id).outcome).toBe('accepted')
+      expect(f.engine.reconciler.isTracked(i.id)).toBe(false)
+      expect(duplicates()).toHaveLength(0)
+      const second = filled(i.externalIdentifier)
+      stream(second, { status: 'Live' })
+      expect(duplicates()).toHaveLength(1)
+      expect(view(i.id).alarm).toContain(String(second.id))
+      // it is followed like any order of ours, and not reported again
+      stream(second, { status: 'Filled' })
+      expect(view(i.id).broker!.orders.map((o) => o.status)).toEqual(['Filled', 'Filled'])
+      expect(duplicates()).toHaveLength(1)
+    })
+
+  it('the exits of our own bracket raise none, tagged or not', async () => {
+    f = fixture()
+    noScans()
+    const i = await bracket()
+    const r = await submit(i)
+    expect(r.outcome).toBe('accepted')
+    for (const tag of ['OTOCO::order', undefined]) stream(rawOrder({ 'external-identifier': i.externalIdentifier, 'complex-order-id': 77, 'complex-order-tag': tag }), { status: 'Contingent' })
+    expect(view(i.id).broker!.orders.map((o) => o.role)).toEqual(['trigger', 'exit', 'exit'])
+    expect(duplicates()).toHaveLength(0)
+    // a second bracket with our identifier does
+    stream(rawOrder({ 'external-identifier': i.externalIdentifier, 'complex-order-id': 78, 'complex-order-tag': 'OTOCO::trigger-order' }), { status: 'Live' })
+    expect(duplicates()).toHaveLength(1)
+  })
+})

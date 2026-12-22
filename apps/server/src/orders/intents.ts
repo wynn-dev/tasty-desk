@@ -83,6 +83,15 @@ export interface IntentRow {
   workingSeenAt?: number
 }
 
+/** How much of one leg of a broker order was seen executed. */
+export interface LegFill {
+  env: Env
+  account: string
+  orderId: string
+  leg: string
+  filled: number
+}
+
 interface Raw {
   id: string
   env: string
@@ -170,7 +179,7 @@ const UNSEEN_RESULT = `(operation = 'cancel' AND principal_kind = 'device' AND p
 const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 
 /** Public outcome from the three state dimensions. */
-export function outcomeOf(r: Pick<IntentRow, 'review' | 'dispatch' | 'broker'>): IntentOutcome {
+export function outcomeOf(r: Pick<IntentRow, 'operation' | 'review' | 'dispatch' | 'broker'>): IntentOutcome {
   if (r.review === 'expired') return 'expired'
   if (r.review === 'denied') return 'denied'
   switch (r.dispatch) {
@@ -186,6 +195,8 @@ export function outcomeOf(r: Pick<IntentRow, 'review' | 'dispatch' | 'broker'>):
       // a cancel whose targets are all done: the exposure is known, the attempt is not
       return r.broker?.cancelResult && r.broker.cancelResult !== 'requested' ? 'settled' : 'unknown'
     case 'acknowledged':
+      // a cancel is only accepted once its targets show it
+      if (r.operation === 'cancel' && !r.broker?.cancelResult) return 'unknown'
       return r.broker?.status === 'Rejected' ? 'rejected' : 'accepted'
   }
 }
@@ -197,6 +208,10 @@ export function outcomeOf(r: Pick<IntentRow, 'review' | 'dispatch' | 'broker'>):
  */
 export const mayCancelAgain = (r: IntentRow): boolean =>
   r.operation === 'cancel' && outcomeOf(r) === 'unknown' && r.workingSeenAt !== undefined && allWorking(r.context.components, r.broker?.orders ?? [])
+
+/** An unknown cancel none of whose targets shows as being cancelled or done. Once that stops holding, an earlier recheck no longer counts. */
+export const stillWorking = (r: Pick<IntentRow, 'operation' | 'review' | 'dispatch' | 'broker'>): boolean =>
+  outcomeOf(r) === 'unknown' && !r.broker?.orders.some((o) => o.role === 'target' && (o.status === 'Cancel Requested' || TERMINAL.has(o.status)))
 
 export function toView(r: IntentRow): OrderIntent {
   return {
@@ -294,7 +309,8 @@ export class IntentStore {
   /**
    * The cancel already sent for this one's target, if any (M1: one DELETE per
    * target). Unsent ones never count. One in flight or with an unknown outcome
-   * counts until that is resolved, however old; one the broker accepted counts
+   * (no answer, or one that showed no evidence) counts until that is resolved,
+   * however old; one the broker accepted counts
    * if it was sent since `acceptedSince`, and for as long as its target is
    * reported Cancel Requested.
    */
@@ -303,11 +319,41 @@ export class IntentStore {
       .query(
         `SELECT * FROM intents WHERE env = ? AND account = ? AND operation = 'cancel' AND id != ?
            AND ${r.targetOrderId ? 'target_order_id = ?' : 'target_complex_id = ?'}
-           AND (dispatch IN ('dispatching', 'unknown') OR (dispatch = 'acknowledged' AND (dispatched_at >= ? OR json_extract(broker, '$.cancelResult') = 'requested')))
+           AND (dispatch IN ('dispatching', 'unknown') OR (dispatch = 'acknowledged' AND (dispatched_at >= ? OR COALESCE(json_extract(broker, '$.cancelResult'), 'requested') = 'requested')))
          ORDER BY dispatched_at DESC`
       )
       .get(r.env, r.account, r.id, (r.targetOrderId ?? r.targetComplexId)!, acceptedSince) as Raw | null
     return raw ? fromRaw(raw) : undefined
+  }
+
+  /** Record how much of an order leg executed. It only ever goes up; true when it did. */
+  raiseFill(f: LegFill): boolean {
+    return (
+      this.db
+        .query(
+          `INSERT INTO order_fills (env, account, order_id, leg, filled) VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT DO UPDATE SET filled = excluded.filled WHERE excluded.filled > filled`
+        )
+        .run(f.env, f.account, f.orderId, f.leg, f.filled).changes === 1
+    )
+  }
+
+  /** The most of an order ever seen executed, over its legs. */
+  filled(env: Env, account: string, orderId: string): number {
+    return (this.db.query('SELECT TOTAL(filled) AS n FROM order_fills WHERE env = ? AND account = ? AND order_id = ?').get(env, account, orderId) as { n: number }).n
+  }
+
+  /** Every intent that lists an order, finished ones too. */
+  about(env: Env, account: string, orderId: string): IntentRow[] {
+    const rows = this.db
+      .query("SELECT * FROM intents WHERE env = ? AND account = ? AND EXISTS (SELECT 1 FROM json_each(broker, '$.orders') WHERE json_extract(value, '$.id') = ?)")
+      .all(env, account, orderId) as Raw[]
+    return rows.map(fromRaw)
+  }
+
+  /** All of it is saved, or none. */
+  atomically<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate()
   }
 
   get(id: string): IntentRow | undefined {
@@ -360,23 +406,30 @@ export class IntentStore {
     return this.db.query("UPDATE intents SET dispatch = 'refused', error = ?, updated_at = ? WHERE id = ? AND dispatch IS NULL").run(error, now, id).changes === 1
   }
 
-  /** Record what happened to a claimed intent. */
-  finish(id: string, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined) {
-    const now = Date.now()
-    this.db
-      .query("UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ? WHERE id = ? AND dispatch IN ('dispatching', 'unknown')")
-      .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, now, id)
+  /** Record what happened to a claimed intent, if it still is as `from` was read. */
+  finish(from: IntentRow, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined): boolean {
+    return (
+      this.db
+        .query('UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ?, working_seen_at = IIF(?, working_seen_at, NULL) WHERE id = ? AND dispatch IS ? AND broker IS ?')
+        .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, Date.now(), stillWorking({ ...from, dispatch, broker }) ? 1 : 0, from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null).changes === 1
+    )
   }
 
-  /** Broker lifecycle update (and, for an unknown, the evidence that resolved it). */
-  /** `error`: undefined keeps it, null clears it (a resolved unknown drops its "checking" message). */
-  updateBroker(id: string, broker: IntentBroker, dispatch?: IntentDispatch, error?: string | null) {
+  /**
+   * Broker lifecycle update (and, for an unknown, the evidence that resolved
+   * it), if the intent still is as `from` was read.
+   * `error`: undefined keeps it, null clears it (a resolved unknown drops its "checking" message).
+   * A cancel that is not `stillWorking` loses its recheck: sending another then needs a new one.
+   */
+  updateBroker(from: IntentRow, broker: IntentBroker, dispatch?: IntentDispatch, error?: string | null): boolean {
     const now = Date.now()
     const sets = ['broker = ?', 'updated_at = ?']
     const args: (string | number | null)[] = [JSON.stringify(broker), now]
     if (dispatch) sets.push('dispatch = ?'), args.push(dispatch)
     if (error !== undefined) sets.push('error = ?'), args.push(error)
-    this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ?`).run(...args, id)
+    if (!stillWorking({ ...from, broker, dispatch: dispatch ?? from.dispatch })) sets.push('working_seen_at = NULL')
+    args.push(from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null)
+    return this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ? AND dispatch IS ? AND broker IS ?`).run(...args).changes === 1
   }
 
   /** `workingSeenAt`: undefined keeps it (a failed or partial check proves nothing), null clears it. */
@@ -446,8 +499,10 @@ export class IntentStore {
     if (opts.account) where.push('account = ?'), args.push(opts.account)
     if (opts.principal) where.push('principal_kind = ? AND principal_id = ?'), args.push(opts.principal.kind, opts.principal.id)
     if (opts.since) where.push('updated_at >= ?'), args.push(opts.since)
-    // Unresolved: every unknown or in-flight intent, however old or buried under newer ones.
-    if (opts.unresolved) where.push(`(dispatch IN ('dispatching', 'unknown') OR ${UNSEEN_RESULT})`), args.push(opts.device ?? '', opts.device ?? '')
+    // Unresolved: every unknown or in-flight intent, however old or buried under newer ones
+    // (and every cancel that was answered but shows no evidence, see outcomeOf).
+    if (opts.unresolved)
+      where.push(`(dispatch IN ('dispatching', 'unknown') OR (operation = 'cancel' AND dispatch = 'acknowledged' AND json_extract(broker, '$.cancelResult') IS NULL) OR ${UNSEEN_RESULT})`), args.push(opts.device ?? '', opts.device ?? '')
     args.push(opts.unresolved ? 5000 : Math.min(500, opts.limit ?? 100))
     const rows = this.db.query(`SELECT * FROM intents WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`).all(...args) as Raw[]
     return rows.map(fromRaw)

@@ -436,6 +436,7 @@ export class DeskServer {
         if (this.server && (s.readOnly !== this.runtimeMode?.readOnly || s.readOnlyLocked !== this.runtimeMode?.readOnlyLocked || s.env !== this.runtimeMode?.env)) this.writeRuntime()
       },
       account: (s) => this.broadcast('account', s),
+      orders: (acct, orders) => this.engine.onOrders(acct, orders),
       order: (acct, o) => this.engine.onOrder(acct, o),
       resynced: (acct) => this.engine.onResynced(acct)
     })

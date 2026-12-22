@@ -25,6 +25,8 @@ export interface BrokerageOptions {
   onStatus(p: Partial<ConnectionStatus>): void
   /** one account's state changed */
   onAccount(s: AccountSnapshot): void
+  /** every order of an account in any answer or stream message, as it arrives: before any check, comparison or filter */
+  onOrders?(account: string, orders: Order[]): void
   /** every accepted order version, per account (the reconciler listens) */
   onOrder?(account: string, o: Order, source: OrderSource): void
   /** an account finished a REST resync after a (re)subscription */
@@ -36,6 +38,38 @@ export interface BrokerageOptions {
 
 /** Retries of a failed post-subscription resync before the account stays unavailable (M6). */
 const RESYNC_RETRIES = 4
+
+/**
+ * The orders of account `acct` in a broker payload: a list, one order, or a
+ * complex order with its members. Whatever is not one is skipped.
+ */
+function ordersIn(d: any, acct: string): Order[] {
+  const group = (x: any) => (isObj(x) ? [x['trigger-order'], ...(Array.isArray(x.orders) ? x.orders : [])] : [])
+  const found = isObj(d) ? [d, d.order, ...(Array.isArray(d.items) ? d.items : []), ...group(d), ...group(d['complex-order'])] : []
+  return found.flatMap((o) => {
+    if (!isObj(o) || !hasId(o) || o['account-number'] !== acct || !Array.isArray(o.legs)) return []
+    try {
+      return [mapOrder(o)]
+    } catch {
+      return []
+    }
+  })
+}
+
+/** The transport, telling `seen` about every order in an answer before the caller gets it. Dry-runs create no order. */
+function watched(t: Transport, seen: (acct: string, d: unknown) => void): Transport {
+  return {
+    request: async (method, path, opts) => {
+      const r: any = await t.request(method, path, opts)
+      const acct = /^\/accounts\/([^/]+)\/(?:complex-)?orders(?!.*\/dry-run$)/.exec(path)?.[1]
+      if (acct) seen(decodeURIComponent(acct), r?.data)
+      return r
+    },
+    accessToken: () => t.accessToken(),
+    prepareMutation: t.prepareMutation && (() => t.prepareMutation!()),
+    close: () => t.close()
+  }
+}
 
 /** A state-changing broker call. Bodies are the exact JSON sent; nothing is rebuilt here. */
 export type TransmitOp =
@@ -268,8 +302,13 @@ export class Brokerage {
 
   constructor(private opts: BrokerageOptions) {
     this.env = opts.env
-    this.api = new TastyApi(opts.transport)
+    this.api = new TastyApi(watched(opts.transport, this.seen))
     this.resolver = new SymbolResolver(this.api)
+  }
+
+  private seen = (acct: string, d: unknown) => {
+    const orders = this.opts.onOrders ? ordersIn(d, acct) : []
+    if (orders.length) this.opts.onOrders!(acct, orders)
   }
 
   get transport() {
@@ -314,7 +353,9 @@ export class Brokerage {
       () => t.accessToken(),
       (m) => {
         const acct = m.data?.['account-number']
-        if (typeof acct === 'string') this.stores.get(acct)?.apply(m)
+        if (typeof acct !== 'string') return
+        if (m.type === 'Order') this.seen(acct, m.data)
+        this.stores.get(acct)?.apply(m)
       },
       (s, err) => !this.disposed && this.opts.onStatus({ account: s, accountError: err }),
       (accts) => {

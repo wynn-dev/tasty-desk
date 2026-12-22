@@ -93,6 +93,15 @@ CREATE TABLE IF NOT EXISTS intents (
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
 CREATE INDEX IF NOT EXISTS intents_account ON intents (env, account, created_at);
+-- The most each order leg was ever seen to have executed, in any broker answer.
+CREATE TABLE IF NOT EXISTS order_fills (
+  env TEXT NOT NULL,
+  account TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  leg TEXT NOT NULL,
+  filled REAL NOT NULL,
+  PRIMARY KEY (env, account, order_id, leg)
+) WITHOUT ROWID;
 `
 
 const CANDLE_SCHEMA = `

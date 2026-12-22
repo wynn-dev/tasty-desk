@@ -8,7 +8,6 @@ import type {
   Env,
   Instrument,
   IntentBroker,
-  IntentBrokerOrder,
   IntentDispatch,
   IntentOperation,
   IntentPrincipal,
@@ -23,7 +22,7 @@ import type {
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
 import { IntentStore, mayCancelAgain, needsWatching, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
-import { Reconciler, allWorking, fold } from './reconciler'
+import { Reconciler, allWorking, brokerOrder, putOrder } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
 // devices and agents alike:
@@ -207,16 +206,6 @@ const stripRaw = (d: DryRunResult): DryRunResult => {
   return rest
 }
 
-function brokerOrder(o: Order, role: IntentBrokerOrder['role']): IntentBrokerOrder {
-  let filled = 0
-  let qty = 0
-  for (const l of o.legs) {
-    qty += l.quantity
-    for (const f of l.fills ?? []) filled += f.quantity
-  }
-  return { id: o.id, status: o.status, role, filledQuantity: filled || undefined, quantity: qty || undefined, rejectReason: o.rejectReason, updatedAt: o.updatedAt }
-}
-
 /** The body tastytrade's replace (PUT) takes: no legs. */
 export function replaceBody(o: OrderRequest, externalIdentifier: string): Record<string, unknown> {
   const body = toApiOrder(o, externalIdentifier)
@@ -252,11 +241,11 @@ function alreadyCancelling(sent: IntentRow): string {
   const state =
     sent.dispatch === 'dispatching'
       ? 'an earlier cancel is being sent'
-      : sent.dispatch === 'unknown'
+      : outcomeOf(sent) === 'unknown'
         ? "an earlier cancel's outcome is unknown and is still being checked"
         : 'an earlier cancel was accepted by tastytrade'
   const way =
-    sent.dispatch === 'unknown' ? ' Recheck it: if the order is still working, another cancel can be reviewed where the app offers it. You can always cancel the order at tastytrade.' : ''
+    outcomeOf(sent) === 'unknown' ? ' Recheck it: if the order is still working, another cancel can be reviewed where the app offers it. You can always cancel the order at tastytrade.' : ''
   return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.${way}`
 }
 
@@ -678,6 +667,7 @@ export class OrderEngine {
     // Every request gets an intent of its own, so its request id is bound to
     // this target. An unsent cancel, whoever prepared it, holds back nobody;
     // the claim lets one through. One already sent is reported right away.
+    broker.orders = broker.orders.map((o) => ({ ...o, filledQuantity: this.intents.filled(row.env, row.account, o.id) || undefined }))
     const stored = this.insertOrJoin(p, row)
     const sent = stored === row ? this.sentCancel(row) : undefined
     return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : toView(stored)
@@ -972,58 +962,70 @@ export class OrderEngine {
         }
       }
       case 'cancel': {
-        const prev = r.broker?.orders ?? []
-        const byId = new Map(res.orders.map((o) => [o.id, o]))
-        const orders = prev.map((x) => (byId.has(x.id) ? brokerOrder(byId.get(x.id)!, 'target') : x))
+        const orders = [...(r.broker?.orders ?? [])]
+        for (const o of res.orders) if (orders.some((x) => x.id === o.id)) putOrder(orders, brokerOrder(o, 'target'))
         const primary = r.targetOrderId ? orders.find((x) => x.id === r.targetOrderId) : undefined
         return { orderId: r.targetOrderId, complexOrderId: r.targetComplexId, status: primary?.status, orders, updatedAt: now }
       }
     }
   }
 
-  /** Persist the dispatch result, then publish. If persisting fails, the caller still gets the broker's answer. */
-  private record(r: IntentRow, who: IntentPrincipal, res: TransmitResult): OrderIntent {
+  /** The broker's answer merged into the intent as it is stored now (`cur`), with what the account store already saw. */
+  private resolve(cur: IntentRow, res: TransmitResult): { dispatch: IntentDispatch; broker?: IntentBroker; error?: string; alarm?: string } {
     let dispatch: IntentDispatch
-    let broker: IntentBroker | undefined = r.broker
+    let broker: IntentBroker | undefined = cur.broker
     let error: string | undefined
     switch (res.kind) {
       case 'acknowledged':
         dispatch = 'acknowledged'
-        broker = this.brokerFor(r, res)
+        broker = this.brokerFor(cur, res)
+        // what is already known of these orders may be newer than the answer
+        for (const o of cur.broker?.orders ?? []) putOrder(broker.orders, o)
         break
       case 'rejected':
         dispatch = 'rejected'
         error = res.message
         break
       case 'unknown':
-        dispatch = 'unknown'
-        error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
+        if (cur.dispatch === 'acknowledged' || cur.dispatch === 'rejected') {
+          // evidence settled it meanwhile
+          dispatch = cur.dispatch
+          error = cur.error
+        } else {
+          dispatch = 'unknown'
+          error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
+        }
         break
       case 'not_sent':
         // Definitely never left the server (e.g. no fresh token at send time).
-        dispatch = 'refused'
-        error = res.reason
-        break
+        return { dispatch: 'refused', broker, error: res.reason }
     }
     // Consume broker evidence already observed (the account stream can beat
     // the HTTP answer, e.g. a Rejected before an older ack, or a fill before a
     // rejected cancel) before anything is persisted or published (H9).
-    if (dispatch !== 'refused') {
-      try {
-        const seen = this.observed(r, broker)
-        if (dispatch !== 'rejected' || seen.length) {
-          const folded = fold({ ...r, dispatch, broker, error }, seen)
-          dispatch = folded.dispatch ?? dispatch
-          broker = folded.broker
-          error = folded.error
-        }
-      } catch (e) {
-        this.opts.log?.(`could not fold observed evidence into ${r.id}: ${(e as Error).message}`)
-      }
+    try {
+      const seen = this.observed(cur, broker)
+      if (dispatch === 'rejected' && !seen.length) return { dispatch, broker, error }
+      const folded = this.reconciler.fold({ ...cur, dispatch, broker, error }, seen)
+      return { dispatch: folded.dispatch ?? dispatch, broker: folded.broker, error: folded.error, alarm: folded.alarm }
+    } catch (e) {
+      this.opts.log?.(`could not fold observed evidence into ${cur.id}: ${(e as Error).message}`)
+      return { dispatch, broker, error }
     }
+  }
+
+  /** Persist the dispatch result, then publish. If persisting fails, the caller still gets the broker's answer. */
+  private record(claimed: IntentRow, who: IntentPrincipal, res: TransmitResult): OrderIntent {
+    let r = claimed
+    try {
+      r = this.intents.get(claimed.id) ?? claimed
+    } catch {
+      /* saving fails too, and is retried */
+    }
+    const { dispatch, broker, error, alarm: duplicate } = this.resolve(r, res)
     let alarm: string | undefined
     try {
-      this.intents.finish(r.id, dispatch, broker, error)
+      if (!this.intents.finish(r, dispatch, broker, error)) throw new Error('it changed meanwhile')
     } catch (e) {
       alarm = `tastytrade answered ${dispatch} for intent ${r.id} (account ${r.account}${broker?.orderId ? `, order ${broker.orderId}` : ''}) but the server could not save it: ${(e as Error).message}. Retrying; reconciliation will settle it.`
       try {
@@ -1031,9 +1033,15 @@ export class OrderEngine {
       } catch {
         /* the answer still goes back to the caller */
       }
-      this.retryPersist(r.id, dispatch, broker, error, alarm)
+      this.retryPersist(r.id, res, alarm)
     }
-    const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome: outcomeOf({ review: r.review, dispatch, broker }), dispatchedAt: Date.now(), alarm: alarm ?? r.alarm, updatedAt: Date.now() }
+    try {
+      this.reconciler.raise(r, duplicate)
+    } catch (e) {
+      this.opts.log?.(`could not raise the alarm of ${r.id}: ${(e as Error).message}`)
+    }
+    const outcome = outcomeOf({ operation: r.operation, review: r.review, dispatch, broker })
+    const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome, dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
     // Everything below is bookkeeping after the broker answered: none of it
     // may turn the broker's answer into an error for the caller (M2).
     this.safeAudit({
@@ -1041,7 +1049,7 @@ export class OrderEngine {
       action: `orders.${r.operation === 'cancel' ? 'cancel' : 'submit'}`,
       permission: r.operation === 'place' || r.operation === 'bracket' ? 'trade' : 'modify',
       args: `${r.operation} ${r.account} ${r.id}`,
-      outcome: dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : dispatch === 'refused' ? 'denied' : 'unknown',
+      outcome: outcome === 'unknown' ? 'unknown' : dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : dispatch === 'refused' ? 'denied' : 'unknown',
       detail: [broker?.orderId && `order ${broker.orderId}`, broker?.complexOrderId && `complex ${broker.complexOrderId}`, r.externalId, error].filter(Boolean).join(' ')
     })
     try {
@@ -1080,16 +1088,23 @@ export class OrderEngine {
     return [...out.values()]
   }
 
-  private retryPersist(id: string, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined, alarm: string, attempt = 0) {
+  /** Save the broker's answer later, merged into the intent as it is by then (never the values computed now). */
+  private retryPersist(id: string, res: TransmitResult, alarm: string, attempt = 0) {
     const t = setTimeout(
       () => {
         this.persistRetries.delete(id)
         try {
-          this.intents.finish(id, dispatch, broker, error)
-          this.intents.setAlarm(id, `${alarm} (saved on retry ${attempt + 1})`)
+          const cur = this.intents.get(id)
+          if (!cur) return
+          const { dispatch, broker, error, alarm: duplicate } = this.resolve(cur, res)
+          if (!this.intents.finish(cur, dispatch, broker, error)) throw new Error('it changed meanwhile')
+          if (duplicate) this.reconciler.raise(cur, duplicate)
+          else this.intents.setAlarm(id, `${alarm} (saved on retry ${attempt + 1})`)
+          const saved = this.intents.get(id)
+          if (saved) this.reconciler.track(saved)
           this.publishById(id)
         } catch (e) {
-          if (attempt < 30) this.retryPersist(id, dispatch, broker, error, alarm, attempt + 1)
+          if (attempt < 30) this.retryPersist(id, res, alarm, attempt + 1)
           else this.opts.alarm({ level: 'critical', intentId: id, message: `Still cannot save the result of intent ${id}: ${(e as Error).message}` })
         }
       },
@@ -1176,6 +1191,11 @@ export class OrderEngine {
   /** For tools: the server-side row (agents never see context). */
   row(id: string): IntentRow | undefined {
     return this.intents.get(id)
+  }
+
+  /** Every order in any broker answer, before any check. */
+  onOrders(acct: string, orders: Order[]) {
+    this.reconciler.onOrders(acct, orders)
   }
 
   /** Account stream / ack: every accepted order version. */

@@ -31,6 +31,8 @@ export interface SessionEvents {
   account(s: AccountSnapshot): void
   /** an accepted order version (stream, REST or ack), for the reconciler */
   order?(account: string, o: Order): void
+  /** every order of an account in any broker answer, as it arrives (see BrokerageOptions.onOrders) */
+  orders?(account: string, orders: Order[]): void
   /** an account finished its REST resync after a stream (re)subscription */
   resynced?(account: string): void
 }
@@ -234,6 +236,10 @@ export class ServerSession {
       onAccount: (s) => {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.account(s)
+      },
+      // What an order executed stays true whichever connection heard it.
+      onOrders: (acct, orders) => {
+        for (const l of this.listeners) l.orders?.(acct, orders)
       },
       onOrder: (acct, o) => {
         if (this.brokerage !== b) return

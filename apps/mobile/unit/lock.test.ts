@@ -131,7 +131,7 @@ const ACTIONS: Record<string, (a: App) => unknown> = {
   'Pairing: another server': (a) => a.pair({ url: 'http://127.0.0.1:1', code: '7KQ2M-9XD4P', name: 'x' }),
   'Settings: read-only off': (a) => a.setReadOnly(false),
   'Agent request: reject': (a) => a.answerApproval(request, false),
-  'Agent request: approve': (a) => a.answerApproval(request, true),
+  'Agent request: approve': (a) => a.answerApproval(request, true, { id: 'i1' } as never),
   'Account: cancel an order': (a) => a.cancelOrder(order),
   'Account: switch': (a) => a.call('account.select', { accountNumber: 'SIM0002' }),
   'Ticket: review an order': (a) => a.call('orders.preview', {} as never)

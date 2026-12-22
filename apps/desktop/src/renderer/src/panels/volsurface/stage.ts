@@ -1,3 +1,4 @@
+import { windowVisibleBox } from '../../store/app'
 import type { PointRef, SurfaceModel } from './model'
 
 /** One drawing of the model. Views keep their own camera or zoom; the stage owns the canvas. */
@@ -59,6 +60,7 @@ export class Stage {
       () => ro.disconnect(),
       () => io.disconnect(),
       () => document.removeEventListener('visibilitychange', onVisible),
+      windowVisibleBox.subscribe(onVisible),
       model.subscribe(() => this.invalidate())
     )
     this.listen()
@@ -80,7 +82,7 @@ export class Stage {
   }
 
   private get shown() {
-    return this.onScreen && !this.paused && !document.hidden && this.w > 0 && this.h > 0
+    return this.onScreen && !this.paused && windowVisibleBox.get() && !document.hidden && this.w > 0 && this.h > 0
   }
 
   private wake() {

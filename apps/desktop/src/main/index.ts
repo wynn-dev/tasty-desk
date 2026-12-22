@@ -226,7 +226,7 @@ const market = new DesktopMarket(store.settings.flushIntervalMs, {
   cachedCandles: (key) => cache.candles(key),
   onDirty: () => cache.touch()
 })
-const analytics = new DesktopAnalytics()
+const analytics = new DesktopAnalytics((id) => windows.syncVisibility(id))
 const userState = new UserStateSync(
   { entries: cached.userState, pending: cached.pendingUserState },
   (e, except) => broadcast(EVT.userState, e, except),

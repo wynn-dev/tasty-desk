@@ -13,6 +13,7 @@ const events: Record<string, string> = {
   stageTaken: EVT.stageTaken,
   settings: EVT.settings,
   addPanel: EVT.addPanel,
+  windowVisible: EVT.windowVisible,
   agentStatus: EVT.agentStatus,
   agentApproval: EVT.agentApproval,
   agentApprovalDone: EVT.agentApprovalDone,

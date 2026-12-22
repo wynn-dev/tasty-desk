@@ -103,6 +103,7 @@ export const EVT = {
   stageTaken: 'link:stagedTaken',
   settings: 'settings:update',
   addPanel: 'win:addPanel',
+  windowVisible: 'win:visible',
   agentStatus: 'agent:statusUpdate',
   agentApproval: 'agent:approval',
   agentApprovalDone: 'agent:approvalDone',
@@ -240,6 +241,7 @@ export interface TastyApi {
   on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
+  on(evt: 'windowVisible', cb: (visible: boolean) => void): () => void
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
   on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void
   on(evt: 'agentApprovalDone', cb: (id: string) => void): () => void

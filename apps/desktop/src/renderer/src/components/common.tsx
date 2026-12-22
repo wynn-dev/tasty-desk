@@ -184,7 +184,8 @@ export function SymbolInput({
   const box = useRef<HTMLInputElement>(null)
   /** text is being typed: not entered, and the box not left */
   const typing = useRef(false)
-  const shown = useRef(initial)
+  /** the panel's symbol changed under this typing; the box shows it once left */
+  const missed = useRef(false)
 
   /** Close the list and drop any search still on its way: rows on screen always belong to the current text. */
   const closeHits = () => {
@@ -202,13 +203,14 @@ export function SymbolInput({
   }
 
   const showPanelSymbol = () => {
-    shown.current = initial
+    missed.current = false
     supersede()
     setText(initial ?? '')
   }
 
   useEffect(() => {
-    if (!typing.current) showPanelSymbol()
+    if (typing.current) missed.current = true
+    else showPanelSymbol()
   }, [initial, selection])
   useEffect(() => supersede, [])
 
@@ -235,7 +237,7 @@ export function SymbolInput({
   const submit = async (value: string) => {
     const v = value.trim()
     if (!v) return
-    typing.current = false
+    typing.current = missed.current = false
     const my = ++submitSeq.current
     const newest = startPick(link)
     const dropped = () => {
@@ -277,9 +279,8 @@ export function SymbolInput({
         onFocus={(e) => e.target.select()}
         onBlur={() => {
           closeHits()
-          // The panel's symbol changed while this was being typed: show it now.
-          if (typing.current && shown.current !== initial) showPanelSymbol()
           typing.current = false
+          if (missed.current) showPanelSymbol()
         }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' && hits.length) {

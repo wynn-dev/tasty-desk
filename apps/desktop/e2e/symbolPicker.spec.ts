@@ -49,7 +49,11 @@ async function start(held: { search?: string[]; resolve?: string[] } = {}) {
   /** Let one held answer through, once the app has asked for it. */
   const release = async (key: string) => {
     await expect.poll(() => app.evaluate((_e, k) => k in (globalThis as any).__picker.waiting, key)).toBe(true)
-    await app.evaluate((_e, k) => (globalThis as any).__picker.waiting[k](), key)
+    await app.evaluate((_e, k) => {
+      const { waiting } = (globalThis as any).__picker
+      waiting[k]()
+      delete waiting[k]
+    }, key)
   }
   return { page, ticket: at('ticket'), chart: at('chart'), watchlist: at('watchlist'), release }
 }
@@ -359,5 +363,47 @@ test('text left without Enter gives way to the symbol that landed meanwhile', as
   await expect(ticket.legs).toContainText('AAPL')
   await expect(ticket.input).toHaveValue('FD')
   await ticket.input.blur()
+  await expect(ticket.input).toHaveValue('AAPL')
+})
+
+test('a symbol that landed while typing is shown on leaving, also when the box showed it before', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['AAPL', 'MSFT'] })
+  const land = async (symbol: string, typed: string) => {
+    await chart.input.fill(symbol)
+    await chart.input.press('Enter')
+    await ticket.input.click()
+    await page.keyboard.type(typed)
+    await release(`resolve ${symbol}`)
+    await expect(ticket.legs).toContainText(symbol)
+    await expect(ticket.input).toHaveValue(typed)
+  }
+  await ticket.input.fill('MSFT')
+  await ticket.input.press('Enter')
+  await release('resolve MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+  // AAPL lands while AAPL is typed, and Enter confirms it: the panel's symbol does not change again.
+  await land('AAPL', 'AAPL')
+  await ticket.input.press('Enter')
+  await release('resolve AAPL')
+  await expect(page.locator('[data-panel="ticket"] .symbol-input .spinner')).toHaveCount(0)
+  await ticket.input.press('Tab')
+  await expect(ticket.input).toHaveValue('AAPL')
+  await land('MSFT', 'FDX')
+  await ticket.input.press('Tab')
+  await expect(ticket.input).toHaveValue('MSFT')
+})
+
+test('a symbol that landed while typing is shown on leaving, also when the text was erased', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['AAPL'] })
+  await chart.input.fill('AAPL')
+  await chart.input.press('Enter')
+  await ticket.input.click()
+  await page.keyboard.type('FD')
+  await release('resolve AAPL')
+  await expect(ticket.legs).toContainText('AAPL')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Backspace')
+  await expect(ticket.input).toHaveValue('')
+  await ticket.input.press('Tab')
   await expect(ticket.input).toHaveValue('AAPL')
 })

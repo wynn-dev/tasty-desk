@@ -310,6 +310,30 @@ for (const unknown of [1, 3])
     await page.mouse.up()
     await expect.poll(() => group.evaluate((el) => el.clientHeight)).toBe(120)
     await reachable('divider-stop')
+    // narrower, where Acknowledge goes under Recheck, a scroll bar says so and leads to it
+    const drag = async (by: number) => {
+      const r = (await group.boundingBox())!
+      await page.mouse.move(r.x + r.width, r.y + r.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(r.x + r.width + by, r.y + r.height / 2, { steps: 6 })
+      await page.mouse.up()
+    }
+    for (const by of [-8, -10, -500]) {
+      await drag(by)
+      const seen = await orders.locator('.notices').evaluate((n) => {
+        n.scrollTo(0, 0)
+        const b = [...n.querySelectorAll('button')].find((b) => b.textContent === 'Acknowledge')!.getBoundingClientRect()
+        const box = n.getBoundingClientRect()
+        return { whole: b.bottom <= box.top + n.clientHeight, bar: (n as HTMLElement).offsetWidth > n.clientWidth }
+      })
+      const width = await group.evaluate((el) => el.clientWidth)
+      // (a Mac's scroll bars may lie over the panel and take no room)
+      if (process.platform !== 'darwin') expect(seen.whole || seen.bar, `${width} wide: ${JSON.stringify(seen)}`).toBe(true)
+      await notices.first().getByRole('button', { name: 'Acknowledge' }).click({ trial: true, timeout: 3000 })
+    }
+    expect(await group.evaluate((el) => el.clientWidth)).toBe(160)
+    await orders.locator('.notices').evaluate((n) => n.scrollTo(0, 0))
+    await page.screenshot({ path: test.info().outputPath('160x120.png') })
     // and they work there
     await notices.first().getByRole('button', { name: 'Acknowledge' }).click()
     await expect(notices).toHaveCount(unknown - 1)

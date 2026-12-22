@@ -2262,6 +2262,12 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
+/* a scroll bar that takes up space would push Acknowledge off that line; narrower it is off anyway, and the bar leads to it */
+@container panel (max-height: 190px) and (min-width: 236px) and (max-width: 260px) {
+  .notices {
+    scrollbar-width: none;
+  }
+}
 @container panel (max-height: 190px) and (max-width: 260px) {
   .inflight-head .if-room {
     display: none;
@@ -2311,6 +2317,7 @@ body:has(.app.locked) .modal-backdrop {
   padding: 2px 0;
 }
 .link-symbol {
+  display: inline-block; /* a name on several lines is one target, also beside its short lines */
   cursor: pointer;
 }
 .link-symbol:hover {

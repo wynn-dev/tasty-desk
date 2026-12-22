@@ -35,13 +35,15 @@ export function AccountStrip() {
       <span className="brand">Tasty Desk</span>
       <span className={`env-tag env-tag-${status.env}`}>{env}</span>
       {selected && <span className="acct mono">{selected}</span>}
-      <span className="spacer" />
-      {items.map(([k, v, cls]) => (
-        <span className="kv" key={k}>
-          <span>{k}</span>
-          <b className={cls}>{v}</b>
-        </span>
-      ))}
+      {/* Most important first: a number that does not fit whole is not shown (the Account panel has them all). */}
+      <div className="kvs">
+        {items.map(([k, v, cls]) => (
+          <span className="kv" key={k}>
+            <span>{k}</span>
+            <b className={cls}>{v}</b>
+          </span>
+        ))}
+      </div>
     </div>
   )
 }

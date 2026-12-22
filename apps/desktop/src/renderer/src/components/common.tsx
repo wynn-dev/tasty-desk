@@ -98,11 +98,14 @@ export const PriceCell = memo(function PriceCell({
 /** The link color of the panel a component is in. */
 export const PanelLink = createContext<LinkColor>('none')
 
+/** Group ids are stored in layouts; "blue" keeps its id but is drawn, and named, white. */
+const linkName = (c: LinkColor) => (c === 'blue' ? 'white' : c)
+
 export function LinkPicker({ value, onChange }: { value: LinkColor; onChange: (c: LinkColor) => void }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="link-picker" title="Link color: panels with the same color follow the same symbol">
-      <button className={`link-dot link-${value}`} onClick={() => setOpen((o) => !o)} aria-label={`Link group ${value}`} />
+      <button className={`link-dot link-${value}`} onClick={() => setOpen((o) => !o)} aria-label={`Link group ${linkName(value)}`} />
       {open && (
         <div className="link-menu" onMouseLeave={() => setOpen(false)}>
           {LINK_COLORS.map((c) => (
@@ -113,8 +116,8 @@ export function LinkPicker({ value, onChange }: { value: LinkColor; onChange: (c
                 onChange(c)
                 setOpen(false)
               }}
-              aria-label={c}
-              title={c}
+              aria-label={linkName(c)}
+              title={linkName(c)}
             />
           ))}
         </div>

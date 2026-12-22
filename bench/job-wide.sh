@@ -17,7 +17,7 @@ for w,sym in (("w1","SPY"),("w2","QQQ")):
 open(p,"w").write(s)
 P
   fi
-  (cd $d; pnpm install --frozen-lockfile >$D/$d.i 2>&1 || { tail -30 $D/$d.i; exit 1; }; cd apps/desktop; npx electron-vite build --minify false >$D/$d.b 2>&1 || { tail -30 $D/$d.b; exit 1; })
+  (cd $d; pnpm install --frozen-lockfile >$D/$d.i 2>&1 || { tail -30 $D/$d.i; exit 1; }; cd apps/desktop; npx electron-vite build >$D/$d.b 2>&1 || { tail -30 $D/$d.b; exit 1; })
 done
 bench() { echo "## $1" | tee -a $D/nums; (cd $1/apps/desktop; XDG_DATA_HOME=$(mktemp -d) xvfb-run -a -s "-screen 0 1920x1200x24" node scripts/bench.mjs --no-build --runs 1 --out $D/r-$1 2>&1 | grep -E "^run|rror" | grep -v dbus | head -4) | tee -a $D/nums; }
 sleep 60

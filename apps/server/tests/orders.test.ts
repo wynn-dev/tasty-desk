@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { mapOrder } from '@tasty-desk/core'
 import type { OrderRequest } from '@tasty-desk/core/types'
 import { OrderError } from '../src/orders/engine'
@@ -8,7 +8,10 @@ import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fake
 // crash recovery, persistence failures, reconciliation, account binding.
 
 let f: Fixture
-afterEach(() => f?.close())
+afterEach(() => {
+  setSystemTime()
+  f?.close()
+})
 
 const place = (acct = 'A1', order: OrderRequest = limitBuy()) => ({ accountNumber: acct, operation: 'place' as const, order })
 
@@ -64,22 +67,22 @@ describe('at-most-once dispatch', () => {
   })
 
   it('an expired review is never sent', async () => {
-    f = fixture({ ttlMs: 20 })
+    f = fixture()
     const me = device()
     const i = await f.engine.preview(me, place())
-    await new Promise((r) => setTimeout(r, 40))
+    setSystemTime(i.expiresAt)
     expect((await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('expired')
     expect(f.broker.transmits).toHaveLength(0)
   })
 
   it('reports an unsent review as expired once it can no longer go out, and never a sent one', async () => {
-    f = fixture({ ttlMs: 60 })
+    f = fixture()
     const me = device()
     const lost = await f.engine.preview(me, place())
     const sent = await f.engine.preview(me, place())
     await f.engine.submit(me, { intentId: sent.id, accountNumber: 'A1' })
     expect(f.engine.get(me, lost.id).outcome).toBe('reviewed')
-    await new Promise((r) => setTimeout(r, 80))
+    setSystemTime(sent.expiresAt) // both reviews are over
     // A client whose submit never arrived asks, and learns that nothing was sent.
     const now = f.engine.get(me, lost.id)
     expect(now.outcome).toBe('expired')

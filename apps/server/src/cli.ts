@@ -149,14 +149,15 @@ const pairAgain = (a: Args) =>
   `This server was upgraded from a version where the simulator and the live server shared this data folder, so it can't tell which devices and agents were allowed only in the simulator. Its devices, pairing codes, agent token and agent settings were removed, once; everything else was kept. Pair each device again: tdsrv pair${configFlag(a)}`
 
 function openStore(a: Args, cfg: ServerConfig) {
+  const world = cfg.env === 'simulator' ? 'simulator' : 'live'
   let store: Store
   try {
-    store = new Store(cfg.dataDir)
+    store = new Store(cfg.dataDir, world)
   } catch (e) {
     throw new Error(`Cannot open database in ${cfg.dataDir}: ${(e as Error).message}`)
   }
   try {
-    if (store.claim(cfg.env === 'simulator' ? 'simulator' : 'live', () => refuseUnlockedServer(cfg.dataDir))) {
+    if (store.claim(world, () => refuseUnlockedServer(cfg.dataDir))) {
       store.audit({ actor: 'cli', action: 'upgrade.grantsRemoved', outcome: 'ok' })
       // `start` says it itself, until a device is paired
       if (a._[0] !== 'start') err(pairAgain(a))

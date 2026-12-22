@@ -227,11 +227,14 @@ function toDevice(r: DeviceRow): DeviceRecord {
 
 const REMOVED_DEVICES = 'removed_devices'
 
+type World = 'live' | 'simulator'
+
 export class Store {
   readonly db: Database
   private candleCaches = new Map<string, CandleCache>()
 
-  constructor(readonly dataDir: string) {
+  /** `world`: who opens it, when it must be allowed to (see `refuseOther`) before anything in it changes. */
+  constructor(readonly dataDir: string, world?: World) {
     ensureDir(dataDir)
     const path = join(dataDir, DB_FILE)
     const fresh = !existsSync(path)
@@ -243,10 +246,18 @@ export class Store {
     // The simulator's store is made by whichever command comes first, `start`
     // and `pair` at once too: wait for each other, and add columns one by one.
     this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
-    this.exclusive(() => {
-      this.db.exec(SCHEMA)
-      this.migrate()
-    })
+    try {
+      this.exclusive(() => {
+        const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
+        if (world && !empty) this.refuseOther(world)
+        this.db.exec(SCHEMA)
+        this.migrate()
+        if (empty) this.setMeta('world', 'new')
+      })
+    } catch (e) {
+      this.db.close()
+      throw e
+    }
     // Before 0.3 the candle cache lived here with no record of which market
     // data source (simulator or real) produced it. Drop it: it cannot be trusted.
     this.db.exec('DROP TABLE IF EXISTS candles')
@@ -340,6 +351,18 @@ export class Store {
   // ------------------------------------------------------------ whose store it is
 
   /**
+   * `meta.world` says whose store this is: 'new' until someone claims it, and
+   * nothing at all in one of an earlier version. That one may be a live
+   * server's, also in a folder named `simulator`, so the simulator never takes it.
+   */
+  private refuseOther(world: World) {
+    const is = this.meta('world')
+    if (is === world || is === 'new' || (!is && world === 'live')) return
+    if (!is) throw new Error(`${this.dataDir} holds data of an earlier version, which may be a live server's. The simulator doesn't use it: give the simulator another data folder.`)
+    throw new Error(`${this.dataDir} is ${is === 'live' ? "a live server's" : "a simulator's"} data folder. Use another one for ${world === 'live' ? 'the live server' : 'the simulator'}.`)
+  }
+
+  /**
    * Called before the CLI uses this store: from the first time on it is the
    * live server's or the simulator's, never the other's. In earlier versions
    * both used the same one, and nothing in it says what was allowed where. So
@@ -349,11 +372,10 @@ export class Store {
    * `before` runs before the store is claimed, and may throw to stop it.
    * Returns whether anything was removed.
    */
-  claim(world: 'live' | 'simulator', before: () => void): boolean {
+  claim(world: World, before: () => void): boolean {
     return this.exclusive(() => {
-      const is = this.meta('world')
-      if (is === world) return false
-      if (is) throw new Error(`${this.dataDir} is ${is === 'live' ? "a live server's" : "a simulator's"} data folder. Use another one for ${world === 'live' ? 'the live server' : 'the simulator'}.`)
+      if (this.meta('world') === world) return false
+      this.refuseOther(world)
       before()
       this.setMeta('world', world)
       const has = (sql: string) => this.db.query(`SELECT 1 FROM ${sql} LIMIT 1`).get() !== null

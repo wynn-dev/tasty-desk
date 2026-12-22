@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,7 +7,7 @@ import type { TastyDeskClient } from '@tasty-desk/protocol'
 import { REMOVED_BY_UPGRADE } from '../src/auth'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
-import { LOCK_FILE, RUNTIME_FILE } from '../src/paths'
+import { DB_FILE, LOCK_FILE, RUNTIME_FILE } from '../src/paths'
 import { makeSigner, newClient, waitFor } from './helpers'
 
 // Real server processes, as an owner starts them. The live ones have no
@@ -126,8 +127,8 @@ function sentLive(s: Store) {
 }
 
 /** The data folder as an earlier version left it, whether it ran live or the simulator: all in the folder itself, all allowed. */
-async function oldFolder() {
-  const s = new Store(data())
+async function oldFolder(dir = data()) {
+  const s = new Store(dir)
   const signer = await makeSigner()
   const d = s.addDevice({ name: 'Phone', publicKey: signer.publicKey, permissions: ['read', 'preview', 'trade', 'modify', 'admin'] })
   s.addPairingCode('AAAAABBBBB', ['read', 'trade', 'admin'], 600_000)
@@ -136,8 +137,8 @@ async function oldFolder() {
   s.close()
   return { signer, id: d.id }
 }
-const allowed = () => {
-  const s = new Store(data())
+const allowed = (dir = data()) => {
+  const s = new Store(dir)
   const r = { devices: s.devices().length, codes: s.activePairingCodes(), agent: s.getKv('agent'), token: s.getSecret('mcp_token') }
   s.close()
   return r
@@ -314,6 +315,60 @@ describe('simulator data and live data never share a store', () => {
     await ok('init', '--env', 'production', '--port', '0', '--yes', '--force', '--data', folder)
     expect((await tdsrv('init', '--env', 'simulator', '--port', '0', '--yes', '--force', '--data', join(root, 'other'))).err).toContain("is a live server's data folder")
   }, 60_000)
+
+  // Every store either server can find in `data/simulator`: a live server's own folder may be there too.
+  for (const world of ['live', 'simulator'] as const)
+    for (const [store, mark, runs] of [
+      ['a new store', null, true],
+      ["an earlier version's store", undefined, world === 'live'],
+      ["a live server's store", 'live', world === 'live'],
+      ["a simulator's store", 'simulator', world === 'simulator']
+    ] as const)
+      it(`${world} on ${store}: ${runs ? 'starts' : 'refused, and nothing in it changes'}`, async () => {
+        const dir = data('simulator')
+        const all = () => {
+          const db = new Database(join(dir, DB_FILE), { readonly: true })
+          const tables = db.query('SELECT name, sql FROM sqlite_master ORDER BY name').all() as { name: string; sql: string | null }[]
+          const r = tables.map((t) => [t, /^CREATE TABLE/.test(t.sql ?? '') ? db.query(`SELECT * FROM "${t.name}"`).all() : null])
+          db.close()
+          return r
+        }
+        await init()
+        const goLive = () => {
+          const p = join(cfg(), 'config.json')
+          writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, 'utf8')), dataDir: dir }))
+        }
+        if (mark !== null) {
+          await oldFolder(dir)
+          const s = new Store(dir)
+          s.setKv('readOnly', true)
+          if (mark) s.setMeta('world', mark)
+          else s.db.exec("DELETE FROM meta WHERE key = 'world'; ALTER TABLE intents DROP COLUMN working_ids; CREATE TABLE candles (symbol TEXT)")
+          s.close()
+        }
+        const before = mark === null ? null : all()
+        if (world === 'live') goLive()
+        const run = await start(...(world === 'live' ? [] : [SIM]))
+        if (runs) {
+          expect(run.url).toBeDefined()
+          await run.end()
+          expect(allowed(dir).devices).toBe(mark ? 1 : 0)
+          return
+        }
+        expect(run.code).toBe(1)
+        expect(run.log).toContain(dir)
+        expect(all()).toEqual(before!)
+        if (mark || world === 'live') return
+        // The earlier live server's owner upgrades it as if the simulator had never been tried.
+        expect((await tdsrv('pair', SIM)).code).toBe(1)
+        expect((await tdsrv('init', '--env', 'simulator', '--port', '0', '--yes', '--force')).err).toContain(dir)
+        expect(all()).toEqual(before!)
+        goLive()
+        const live = await start()
+        expect(live.log).toContain('LIVE (read-only)')
+        expect(live.log).toContain('Pair each device again')
+        expect(allowed(dir)).toEqual(NOTHING)
+      }, 60_000)
 
   it("with a public URL for live, pairing with the simulator beside it is one step, at its own address", async () => {
     await init('production', '--public-url', 'https://desk.example.com')

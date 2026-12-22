@@ -139,12 +139,12 @@ class Store {
     this.onUnsaved(v)
   }
 
-  /** What `next` makes of a stored send; undefined: it is dropped. */
-  updateSent(id: string, next: (a: SentAction) => SentAction | undefined) {
+  /** Store what `next` makes of a send (undefined: nothing is stored of it). */
+  updateSent(id: string, next: (a: SentAction | undefined) => SentAction | undefined) {
     const a = this.sent.find((x) => x.id === id)
-    const b = a && next(a)
+    const b = next(a)
     if (a === b) return
-    this.state.sent = this.sent.flatMap((x) => (x !== a ? x : b ?? []))
+    this.state.sent = [...this.sent.filter((x) => x !== a), ...(b ? [b] : [])]
     this.scheduleSave()
   }
 

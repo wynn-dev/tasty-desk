@@ -250,18 +250,14 @@ test('a fill whose answer was lost waits while the app is paired with another se
   await stop()
 })
 
-test('a fill the server learns of after it said "cancelled" shows after a day closed, pairing again and a restart', async () => {
-  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
-  a = await launch({ server })
-  await expectConnected(a.page)
-  const orderId: string = (await placeOrder(a.page, buy({ quantity: 10 }))).intent.broker.orderId
-  const plan = await a.page.evaluate((t) => (window as any).tasty.planCancels([t]), { accountNumber: ACCOUNT, orderId })
-  // the app hears "cancelled" and nothing of the fill, then restarts: only the server knows
-  await a.app.evaluate(() => {
+/** From now on the app hears "cancelled" of every cancel, and nothing of a fill: only the server knows. `correct(id)` lets it hear the truth. */
+const hearNoFill = () =>
+  a.app.evaluate(() => {
     const c = (globalThis as any).__tastyTest.client()
     const emit = c.emit.bind(c)
     const call = c.call.bind(c)
-    const early = (i: any) => {
+    const early = (i: any): any => {
+      if (Array.isArray(i)) return i.map(early)
       if (i?.broker?.cancelResult !== 'partial') return i
       const e = structuredClone(i)
       Object.assign(e, { outcome: 'accepted', updatedAt: i.updatedAt - 1 })
@@ -273,33 +269,80 @@ test('a fill the server learns of after it said "cancelled" shows after a day cl
     c.call = async (...args: any[]) => early(await call(...args))
     const submit = c.submitIntent.bind(c)
     c.submitIntent = async (...args: any[]) => early(await submit(...args))
+    c.correct = async (intentId: string) => emit('intent', await call('intents.get', { intentId }))
   })
+
+/** An order whose cancel filled 5 of 10, which the app heard as "cancelled" 25 hours ago. It is closed. */
+async function unheardFill() {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
+  const proxy = await dropProxy(server)
+  a = await launch({ server, permissions: false, env: proxy.env() })
+  await expectConnected(a.page)
+  const orderId: string = (await placeOrder(a.page, buy({ quantity: 10 }))).intent.broker.orderId
+  const plan = await a.page.evaluate((t) => (window as any).tasty.planCancels([t]), { accountNumber: ACCOUNT, orderId })
+  await hearNoFill()
   await a.page.evaluate((id) => (window as any).tasty.cancelOrders(id), plan.id)
-  const mine = () => a.page.evaluate(async (id) => (await (window as any).tasty.intents()).find((i: any) => i.id === id)?.broker?.cancelResult, plan.items[0].intent.id)
-  await expect.poll(mine).toBe('cancelled')
+  const intentId: string = plan.items[0].intent.id
+  const heard = () => a.page.evaluate(async (id) => (await (window as any).tasty.intents()).find((i: any) => i.id === id)?.broker?.cancelResult, intentId)
+  await expect.poll(heard).toBe('cancelled')
   const { home } = a
   await a.close({ keepHome: true, keepServer: true })
   const file = join(home, 'state.json')
-  const state = JSON.parse(readFileSync(file, 'utf8'))
+  const saved = () => JSON.parse(readFileSync(file, 'utf8'))
+  const state = saved()
   expect(state.sent).toHaveLength(1)
   expect(state.sent[0].settledAt).toBeGreaterThan(0)
-  // closed for more than a day, and paired as a new device before it hears of the fill
   for (const k of ['sentAt', 'settledAt']) state.sent[0][k] -= 25 * 3600_000
-  writeFileSync(file, JSON.stringify({ ...state, server: undefined }))
-  a = await launch({ server, home, env: { TASTY_DESK_PAIR: server.pair('all').link } })
-  await expectConnected(a.page)
-  expect((await a.page.evaluate(() => (window as any).tasty.server())).deviceId).not.toBe(state.server.deviceId)
-  const result = () => a.page.locator('.cancel-results .alarm')
-  await expect(result()).toContainText(`#${orderId} filled 5 of 10`)
+  writeFileSync(file, JSON.stringify(state))
+  return {
+    server, proxy, home, intentId, heard, saved,
+    /** open the closed app again, paired as a new device */
+    pairAgain: async () => {
+      const { server: old, ...rest } = saved()
+      writeFileSync(file, JSON.stringify(rest))
+      a = await launch({ server, home, env: proxy.env() })
+      await expectConnected(a.page)
+      expect((await a.page.evaluate(() => (window as any).tasty.server())).deviceId).not.toBe(old.deviceId)
+    },
+    shown: () => expect(a.page.locator('.cancel-results .alarm')).toContainText(`#${orderId} filled 5 of 10`),
+    dismiss: async () => {
+      const result = a.page.locator('.cancel-results .alarm')
+      await result.getByRole('button', { name: 'Dismiss' }).click()
+      await expect(result).toHaveCount(0)
+      await expect.poll(() => saved().sent).toEqual([])
+      await a.close()
+      await proxy.stop()
+      await server.stop()
+    }
+  }
+}
+
+test('a fill the server learns of after it said "cancelled" shows after a day closed, pairing again and a restart', async () => {
+  const { server, home, pairAgain, shown, dismiss } = await unheardFill()
+  await pairAgain()
+  await shown()
   await a.close({ keepHome: true, keepServer: true })
   a = await launch({ server, home })
   await expectConnected(a.page)
-  await expect(result()).toContainText(`#${orderId} filled 5 of 10`)
-  await result().getByRole('button', { name: 'Dismiss' }).click()
-  await expect(result()).toHaveCount(0)
-  await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).sent).toEqual([])
-  await a.close()
-  await server.stop()
+  await shown()
+  await dismiss()
+})
+
+test('a fill the server learns of after it said "cancelled" again a day later shows after pairing again, until dismissed', async () => {
+  const { server, proxy, home, intentId, heard, saved, pairAgain, shown, dismiss } = await unheardFill()
+  proxy.cut()
+  a = await launch({ server, home })
+  await hearNoFill()
+  proxy.restore()
+  await expectConnected(a.page)
+  await expect.poll(heard).toBe('cancelled')
+  await a.app.evaluate((_e, id) => (globalThis as any).__tastyTest.client().correct(id), intentId)
+  await shown()
+  await a.close({ keepHome: true, keepServer: true })
+  expect(saved().sent).toHaveLength(1)
+  await pairAgain()
+  await shown()
+  await dismiss()
 })
 
 test('cancels an older version sent and got no answer to: found by request id, and one that never arrived is not called gone', async () => {

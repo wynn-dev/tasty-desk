@@ -1,6 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterAnswer, afterLostAnswer, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
+import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
 import { unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
@@ -102,27 +102,52 @@ describe('an order action whose answer was lost (finding 13)', () => {
     expect(resultSeen(intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' } }))).toBe(true)
   })
 
-  describe('a cancel that ended without a fill stays until dismissed, or the server says so again a day later', () => {
+  describe('a cancel that ended without a fill stays until dismissed, unknown to its server, or 30 days old', () => {
     const hour = 3600_000
-    const now = 100 * hour
-    const answer = (result: string, extra = {}) => intent({ operation: 'cancel', outcome: result === 'cancelled' ? 'accepted' : 'settled', own: true, broker: { cancelResult: result, orders: [] }, ...extra })
-    const settled = (hours: number) => ({ ...action, operation: 'cancel' as const, sentAt: now - hours * hour, settledAt: now - hours * hour })
-    it.each([1, 23, 24, 25, 1000])('settled %d hours ago', (hours) => {
-      const a = settled(hours)
-      // no answer: what was saved is still there after a restart
-      expect(readSent(JSON.parse(JSON.stringify([a])))).toEqual([a])
-      expect(afterAnswer(a, answer('cancelled'), now)).toBe(hours < 24 ? a : undefined)
-      // a fill: open again, so kept however often it is told
-      const filled = afterAnswer(a, answer('partial'), now)!
-      expect(filled).toEqual({ ...a, settledAt: undefined })
-      expect(afterAnswer(filled, answer('partial'), now + 1000 * hour)).toBe(filled)
-      expect(afterAnswer(a, answer('partial', { acknowledgedAt: 9 }), now)).toBeUndefined()
+    const now = 1000 * hour
+    const cancel = { ...action, operation: 'cancel' as const, serverId: 's1', target: { accountNumber: 'A1', orderId: '7' } }
+    const settled = (hours: number) => ({ ...cancel, sentAt: now - hours * hour, settledAt: now - hours * hour })
+    const said = (result: string, extra: object = {}) =>
+      intent({ operation: 'cancel', targetOrderId: '7', outcome: result === 'cancelled' ? 'accepted' : 'settled', broker: { cancelResult: result, orders: [] }, updatedAt: 8, ...extra })
+    const ages = [['1 h', 1], ['25 h', 25], ['31 d', 31 * 24]] as const
+    for (const [pairing, me] of [['same pairing', 'me'], ['paired again', 'new device']] as const) {
+      const heard = (i: any, stored = true) => shownIntent(undefined, i, me, stored)
+      const dismissed = (outcome: string) => ({ acknowledgements: [{ by: me, at: 9, seen: 8, outcome }] })
+      it.each(ages)(`settled %s ago, ${pairing}`, (_name, hours) => {
+        const a = settled(hours)
+        const inTime = hours > 30 * 24 ? undefined : a
+        const open = { ...a, settledAt: undefined }
+        expect(keptSend(a, undefined, 's1', now)).toBe(inTime)
+        // said again, any number of times
+        expect(keptSend(keptSend(a, heard(said('cancelled')), 's1', now), heard(said('cancelled')), 's1', now)).toBe(inTime)
+        expect(keptSend(a, 'not found', 's1', now)).toBeUndefined()
+        expect(keptSend(a, heard(said('cancelled', dismissed('accepted'))), 's1', now)).toBeUndefined()
+        // a fill nobody dismissed: kept, whatever its age and whatever is heard next
+        expect(keptSend(a, heard(said('partial')), 's1', now)).toEqual(open)
+        for (const next of [undefined, 'not found', heard(said('partial'))] as const) expect(keptSend(open, next, 's1', now + 1000 * hour)).toBe(open)
+        expect(keptSend(open, heard(said('partial', dismissed('settled'))), 's1', now)).toBeUndefined()
+      })
+    }
+    it('a fill of this computer\'s own cancel that is not stored is stored again, until dismissed', () => {
+      const again = keptSend(undefined, shownIntent(undefined, said('partial', { createdAt: 5 }), 'me', false), 's1', now)
+      expect(again).toEqual(cancel)
+      expect(readSent([again])).toEqual([again])
+      // dismissed, no fill, or not this computer's: nothing to store
+      expect(keptSend(undefined, shownIntent(undefined, said('partial', { acknowledgements: [{ by: 'me', at: 9, seen: 8, outcome: 'settled' }] }), 'me', false), 's1', now)).toBeUndefined()
+      expect(keptSend(undefined, shownIntent(undefined, said('cancelled'), 'me', false), 's1', now)).toBeUndefined()
+      expect(keptSend(undefined, shownIntent(undefined, said('partial'), 'another device', false), 's1', now)).toBeUndefined()
     })
-    it('the first answer starts the day, however old the cancel is; nothing else gets one', () => {
+    it('what is not settled is never dropped by its age or by "not found"; nor is one whose server is not known', () => {
       const { settledAt: _, ...open } = settled(1000)
-      expect(afterAnswer(open, answer('cancelled'), now)).toEqual({ ...open, settledAt: now })
-      expect(afterAnswer(open, answer('cancelled', { outcome: 'refused' }), now)).toBeUndefined()
-      expect(afterAnswer(action, intent({ outcome: 'accepted' }), now)).toBeUndefined()
+      for (const heard of [undefined, 'not found'] as const) expect(keptSend(open, heard, 's1', now)).toBe(open)
+      const nowhere = { ...settled(1), serverId: undefined }
+      expect(keptSend(nowhere, 'not found', 's1', now)).toBe(nowhere)
+    })
+    it('the first answer starts the 30 days, however old the cancel is; nothing else gets them', () => {
+      const { settledAt: _, ...open } = settled(1000)
+      expect(keptSend(open, said('cancelled'), 's1', now)).toEqual({ ...open, settledAt: now })
+      expect(keptSend(open, said('cancelled', { outcome: 'refused' }), 's1', now)).toBeUndefined()
+      expect(keptSend(action, intent({ outcome: 'accepted' }), 's1', now)).toBeUndefined()
     })
   })
 

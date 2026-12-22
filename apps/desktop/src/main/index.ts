@@ -34,7 +34,7 @@ import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterAnswer, afterLostAnswer, noRecord, notSent, oldRequest, sentTo, shownIntent, standIn } from './uncertain'
+import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, sentAction, sentTo, shownIntent, standIn } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -142,7 +142,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
   const i = shownIntent(prev, raw, me, sentHere().some((a) => a.id === raw.id))
-  if (i.own) store.updateSent(i.id, (a) => afterAnswer(a, i))
+  if (i.own) store.updateSent(i.id, (a) => keptSend(a, i, store.server?.serverId))
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
@@ -190,8 +190,10 @@ async function ask(c: TastyDeskClient, id: string, method: 'intents.get' | 'inte
     dropStandIn(id)
     return noteIntent(shown && shown.updatedAt > found.updatedAt ? shown : found)
   } catch (e) {
+    const unknown = sameServer(c) && (e as RpcError).code === ERR.notFound
+    if (unknown) store.updateSent(id, (a) => keptSend(a, 'not found'))
     const i = intents.get(id)
-    if (!i || !sameServer(c) || (e as RpcError).code !== ERR.notFound) throw new Error((e as Error).message)
+    if (!i || !unknown) throw new Error((e as Error).message)
     return noteStandIn(i, noRecord(i, link.connectionStatus().env))
   }
 }
@@ -357,17 +359,7 @@ const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIn
 async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Promise<OrderIntent> {
   grant.assertValid()
   if (!sameServer(c)) throw new Error('This app was paired with another server meanwhile. Nothing was sent.')
-  store.addSent({
-    id: i.id,
-    sentAt: Date.now(),
-    serverId: c.server?.id,
-    deviceId: c.deviceId ?? '',
-    accountNumber: i.accountNumber,
-    operation: i.operation,
-    env: i.env,
-    summary: i.summary,
-    target: { accountNumber: i.accountNumber, orderId: i.targetOrderId, complexOrderId: i.targetComplexOrderId }
-  })
+  store.addSent(sentAction(i, c.server?.id, c.deviceId ?? '', Date.now()))
   try {
     // The SDK retries with the same intent id across reconnects (never sends
     // twice), and only while the grant holds (locking stops it).
@@ -462,7 +454,10 @@ function setupLink() {
       // Sent to this server before the app was paired again, or paired with another one.
       for (const a of sentHere())
         if (!intents.has(a.id)) {
-          if (a.settledAt) void ask(c, a.id, 'intents.get').catch(() => {})
+          if (a.settledAt)
+            void ask(c, a.id, 'intents.get')
+              .catch(() => {})
+              .then(() => store.updateSent(a.id, (x) => keptSend(x, undefined)))
           else noteIntent(standIn(a))
         }
       // What this app still shows as open, asked for one by one: it may have

@@ -28,7 +28,7 @@ export interface SentAction {
   deviceId: string
   summary: string[]
   target?: CancelTarget
-  /** when nothing was left to wait for or to see; see `afterAnswer` */
+  /** when nothing was left to wait for or to see; see `keptSend` */
   settledAt?: number
 }
 
@@ -113,20 +113,40 @@ export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial
 /** What became of a send is known, and the owner has seen what needs to be: a failure after it was unknown, or a cancel whose order filled or ended otherwise. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i)) && !unseenFailure(i) && !unseenCancelResult(i)
 
-const SETTLED_MS = 24 * 3600_000
+/** What is stored of a send of the reviewed intent `i`, sent as `deviceId`. */
+export const sentAction = (i: OrderIntent, serverId: string | undefined, deviceId: string, sentAt: number): SentAction => ({
+  id: i.id,
+  sentAt,
+  serverId,
+  deviceId,
+  accountNumber: i.accountNumber,
+  operation: i.operation,
+  env: i.env,
+  summary: i.summary,
+  target: { accountNumber: i.accountNumber, orderId: i.targetOrderId, complexOrderId: i.targetComplexOrderId }
+})
+
+const FORGET_MS = 30 * 24 * 3600_000
 
 /**
- * What to keep of a send now that the server says `i` of it; undefined:
- * nothing. The server can still learn of a fill after it said "cancelled", so
- * a cancel that went out is kept until the owner dismissed its result, or the
- * server still shows no fill a day after it first said so. Only an answer
- * ends it, never time alone: this app may have been closed for that day.
+ * The one rule for what stays stored of this computer's send `a` (undefined:
+ * nothing is). `heard`: the intent as its server now has it, that the server
+ * does not know it, or nothing.
+ *
+ * The server can learn of a fill long after it said "cancelled", however often
+ * it said so. So a cancel whose fill nobody dismissed is always stored, and
+ * one that ended without a fill goes only when it is dismissed, when the server
+ * it went to no longer knows it, or after 30 days.
  */
-export function afterAnswer(a: SentAction, i: OrderIntent, now = Date.now()): SentAction | undefined {
-  if (!resultSeen(i)) return a.settledAt ? { ...a, settledAt: undefined } : a
-  if (i.operation !== 'cancel' || neverSent(i) || i.acknowledgedAt) return undefined
-  if (!a.settledAt) return { ...a, settledAt: now }
-  return now - a.settledAt < SETTLED_MS ? a : undefined
+export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found' | undefined, serverId?: string, now = Date.now()): SentAction | undefined {
+  if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
+  if (heard) {
+    if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
+    if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
+    if (heard.operation !== 'cancel' || neverSent(heard) || heard.acknowledgedAt) return undefined
+    if (a && !a.settledAt) return { ...a, settledAt: now }
+  }
+  return a?.settledAt && now - a.settledAt > FORGET_MS ? undefined : a
 }
 
 /** The stored sends that can be read; anything else is left out. */

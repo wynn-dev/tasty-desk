@@ -117,6 +117,13 @@ export class DesktopMarket {
     this.client = null
   }
 
+  /** A different server starts with fresh subscriptions from the reloaded windows. */
+  reset() {
+    for (const id of this.windows.keys()) this.dropWindow(id)
+    this.serverIds.clear()
+    this.fan.quotes.clear()
+  }
+
   // ------------------------------------------------------------ from the server
 
   private onServerQuotes(b: QuoteBatch) {

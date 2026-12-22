@@ -130,30 +130,27 @@ const rendererPerf = new Map<number, { fps: number; longTasks: number; patchAppl
 // ------------------------------------------------------------------ startup cache
 
 const cache = new StartupCache(() => ({
-  serverUrl: store.server?.url,
   env: (() => {
     const e = link?.ready ? link.connectionStatus().env : undefined
     return e && e !== 'unknown' ? e : cache.data.env
   })(),
-  account: accounts.size ? shown() : cache.data.account,
+  account: accounts.size ? shown() : undefined,
   ...market.cacheSnapshot(),
   userState: userState.all(),
   pendingUserState: userState.pendingKeys(),
   link: linkState
 }))
-const cached = cache.forServer(store.server?.url)
+const cached = cache.data
 linkState = { ...(cached.link ?? {}) }
 let resumeAt = 0
 const market = new DesktopMarket(store.settings.flushIntervalMs, {
-  cachedCandles: (key) => cache.forServer(store.server?.url).candles.find((c) => c.key === key)?.bars,
+  cachedCandles: (key) => cache.candles(key),
   onDirty: () => cache.touch()
 })
 const analytics = new DesktopAnalytics()
 const userState = new UserStateSync(
   { entries: cached.userState, pending: cached.pendingUserState },
-  (e, except) => {
-    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents.id !== except) w.webContents.send(EVT.userState, e)
-  },
+  (e, except) => broadcast(EVT.userState, e, except),
   () => cache.touch()
 )
 
@@ -166,7 +163,7 @@ function updateFreshness() {
   const live = !!link?.ready && !!selected && liveAccounts.has(selected) && !fromCache.has(selected)
   if (live) lastLiveAt = Date.now()
   if (live === freshness.live) return
-  freshness = live ? { live: true } : { live: false, asOf: lastLiveAt || cached.savedAt || undefined }
+  freshness = live ? { live: true } : { live: false, asOf: lastLiveAt || freshness.asOf || undefined }
   broadcast(EVT.freshness, freshness)
 }
 
@@ -177,10 +174,36 @@ const lock = new AppLock(
   (s: LockSettings) => store.setLock(s),
   (s) => broadcast(EVT.lock, s)
 )
+
+// A renderer owns local tickets, charts, quote IDs and pending approvals. Only
+// the next document in each window may interact with the new server.
+const reloading = new WeakSet<Electron.WebContents>()
 if (cached.account) noteAccount(cached.account, false)
 
-function broadcast(channel: string, payload: unknown) {
-  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload)
+function resetDesk() {
+  accounts.clear()
+  intents.clear()
+  selected = undefined
+  liveAccounts.clear()
+  fromCache.clear()
+  freshness = { live: false }
+  lastLiveAt = 0
+  linkState = {}
+  market.reset()
+  analytics.reset()
+  userState.reset()
+  cache.reset()
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed()) continue
+    reloading.add(w.webContents)
+    w.reload()
+  }
+}
+
+function broadcast(channel: string, payload: unknown, except?: number) {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed() && !reloading.has(w.webContents) && w.webContents.id !== except) w.webContents.send(channel, payload)
+  }
 }
 
 /** Settings as the renderers see them: local preferences plus the server's env and read-only. */
@@ -211,7 +234,9 @@ async function call<M extends MethodName>(method: M, ...args: Params<M> extends 
   if (!c) throw new Error('Not paired with a Tasty Desk server. Open Server settings to pair.')
   if (ORDER_ACTIONS.includes(method)) await authorize(`${method}:${JSON.stringify(args[0] ?? null)}`, orderPrompt(method, args[0], shown().orders, intents))
   try {
-    return await c.call(method, ...args)
+    const result = await c.call(method, ...args)
+    if (c !== link.client) throw new Error('The server connection changed.')
+    return result
   } catch (e) {
     throw new Error((e as Error).message)
   }
@@ -221,8 +246,11 @@ async function call<M extends MethodName>(method: M, ...args: Params<M> extends 
 const tradingEnv = () => link?.connectionStatus().env
 
 /** A Touch ID grant for exactly one order action (see AppLock.authorize). */
-function authorize(scope: string, what: string): Promise<OrderGrant> {
-  return lock.authorize(scope, what, tradingEnv())
+async function authorize(scope: string, what: string): Promise<OrderGrant> {
+  const c = client()
+  const grant = await lock.authorize(scope, what, tradingEnv())
+  if (c !== link.client) throw new Error('The server connection changed.')
+  return grant
 }
 
 /**
@@ -265,8 +293,7 @@ function client() {
 }
 
 function setupLink() {
-  link = new ServerLink(() => pushStatus())
-  link.cachedEnv = cached.env
+  link = new ServerLink(pushStatus, resetDesk)
   link.onClient((c) => {
     // Wake → live: the first quotes from a connection made after the wake.
     const born = Date.now()
@@ -276,20 +303,27 @@ function setupLink() {
       console.log(`[startup] wake → live quotes ${Date.now() - resumeAt} ms`)
       resumeAt = 0
     })
-    market.attach(c)
-    analytics.attach(c)
+    // Wait for identity before replaying the old windows' subscriptions.
+    market.detach()
+    analytics.detach()
+    const firstReady = c.on('ready', () => {
+      firstReady()
+      if (c !== link.client) return
+      market.attach(c)
+      analytics.attach(c)
+    })
     userState.attach(c)
     c.on('ready', () => {
+      if (c !== link.client) return
       // A new connection: every account needs a fresh snapshot before it counts as live.
       liveAccounts.clear()
       updateFreshness()
       // This device's default account (kept on the server), then every account.
-      void c
-        .call('account.snapshot')
+      void call('account.snapshot')
         .then((a) => {
           if (!selected || !accounts.has(selected)) selected = a.accountNumber
           noteAccount(a)
-          return c.call('account.snapshots')
+          return call('account.snapshots')
         })
         .then((all) => {
           for (const a of all) noteAccount(a)
@@ -297,32 +331,34 @@ function setupLink() {
         })
         .catch(() => {})
       // Recent intents, and separately every unresolved one however old (H10).
-      void c.call('intents.list', { limit: 100 }).then(
+      void call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
         },
         () => {}
       )
-      void c.call('intents.list', { unresolved: true }).then(
+      void call('intents.list', { unresolved: true }).then(
         (list) => {
           for (const i of list) noteIntent(i)
         },
         () => {}
       )
-      void c.call('agent.status').then(
+      void call('agent.status').then(
         (a) => broadcast(EVT.agentStatus, a),
         () => {}
       )
       pushStatus()
     })
-    c.on('account', (a) => noteAccount(a))
-    c.on('intent', (i) => noteIntent(i))
+    c.on('account', (a) => c === link.client && noteAccount(a))
+    c.on('intent', (i) => c === link.client && noteIntent(i))
     c.on('alarm', (a) => {
+      if (c !== link.client) return
       console.error(`[server alarm] ${a.message}`)
       broadcast(EVT.alarm, a)
     })
-    c.on('agentStatus', (a) => broadcast(EVT.agentStatus, a))
+    c.on('agentStatus', (a) => c === link.client && broadcast(EVT.agentStatus, a))
     c.on('approval', (a) => {
+      if (c !== link.client) return
       broadcast(EVT.agentApproval, a)
       const w = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.isVisible())
       if (w && !w.isDestroyed()) {
@@ -331,7 +367,7 @@ function setupLink() {
         setTimeout(() => !w.isDestroyed() && w.flashFrame(false), 10_000)
       }
     })
-    c.on('approvalDone', ({ id }) => broadcast(EVT.agentApprovalDone, id))
+    c.on('approvalDone', ({ id }) => c === link.client && broadcast(EVT.agentApprovalDone, id))
   })
 }
 
@@ -358,11 +394,15 @@ function offlineAgentStatus(): AgentStatus {
 }
 
 function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEvent, ...args: A) => R | Promise<R>) {
-  ipcMain.handle(channel, async (e, ...args) => fn(e, ...(args as A)))
+  ipcMain.handle(channel, async (e, ...args) => {
+    if (channel === IPC.init) reloading.delete(e.sender)
+    else if (reloading.has(e.sender)) throw new Error('The server changed.')
+    return fn(e, ...(args as A))
+  })
 }
 
 function bootState(): BootState {
-  const quotes = new Map<string, Quote>(Object.entries(cache.forServer(store.server?.url).quotes))
+  const quotes = new Map<string, Quote>(Object.entries(cache.data.quotes))
   for (const [s, q] of market.liveQuoteEntries()) quotes.set(s, q)
   return {
     status: link.connectionStatus(),
@@ -411,15 +451,9 @@ function registerIpc() {
   handle(IPC.serverPair, (_e, input: PairInput) => link.pair(input ?? {}))
   handle(IPC.serverForget, () => {
     market.detach()
+    analytics.detach()
     userState.detach()
     link.forget()
-    accounts.clear()
-    intents.clear()
-    selected = undefined
-    broadcast(EVT.account, EMPTY_ACCOUNT)
-    liveAccounts.clear()
-    fromCache.clear()
-    updateFreshness()
     return link.status()
   })
   handle(IPC.serverReconnect, async () => {
@@ -433,9 +467,9 @@ function registerIpc() {
   handle(IPC.metrics, (_e, symbols: string[]) => call('market.metrics', { symbols: Array.isArray(symbols) ? symbols.slice(0, 100).map(String) : [] }))
   const symList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 32).slice(0, 100) : [])
   const sym = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 32 ? v : '')
-  ipcMain.on(SEND.metricsSub, (e, s: unknown) => analytics.subscribeMetrics(e.sender, symList(s)))
+  ipcMain.on(SEND.metricsSub, (e, s: unknown) => !reloading.has(e.sender) && analytics.subscribeMetrics(e.sender, symList(s)))
   ipcMain.on(SEND.metricsUnsub, (e, s: unknown) => analytics.unsubscribeMetrics(e.sender, symList(s)))
-  ipcMain.on(SEND.surfaceSub, (e, s: unknown) => sym(s) && analytics.subscribeSurface(e.sender, sym(s)))
+  ipcMain.on(SEND.surfaceSub, (e, s: unknown) => !reloading.has(e.sender) && sym(s) && analytics.subscribeSurface(e.sender, sym(s)))
   ipcMain.on(SEND.surfaceUnsub, (e, s: unknown) => sym(s) && analytics.unsubscribeSurface(e.sender, sym(s)))
   handle(IPC.accountSnapshot, () => shown())
   handle(IPC.selectAccount, async (_e, accountNumber: string) => {
@@ -530,27 +564,28 @@ function registerIpc() {
   })
 
   handle(IPC.linkGet, () => linkState)
-  ipcMain.on(SEND.linkSet, (_e, color: LinkColor, inst: Instrument) => {
-    if (color === 'none') return
+  ipcMain.on(SEND.linkSet, (e, color: LinkColor, inst: Instrument) => {
+    if (reloading.has(e.sender) || color === 'none') return
     linkState[color] = inst
     broadcast(EVT.link, linkState)
     cache.touch()
   })
   ipcMain.on(SEND.stage, (e, order: StagedOrder) => {
+    if (reloading.has(e.sender)) return
     // Staged orders go to the sender's window first (ticket in same window),
     // and to all windows so a ticket on another monitor in the same color picks it up.
     broadcast(EVT.stage, { ...order, origin: e.sender.id })
   })
 
-  ipcMain.on(SEND.quoteSub, (e, syms: string[]) => market.subscribeQuotes(e.sender, syms))
+  ipcMain.on(SEND.quoteSub, (e, syms: string[]) => !reloading.has(e.sender) && market.subscribeQuotes(e.sender, syms))
   ipcMain.on(SEND.quoteUnsub, (e, syms: string[]) => market.unsubscribeQuotes(e.sender, syms))
-  ipcMain.on(SEND.candleSub, (e, sym: string, period: string, from: number, rth: boolean) => market.subscribeCandles(e.sender, sym, period, from, rth))
+  ipcMain.on(SEND.candleSub, (e, sym: string, period: string, from: number, rth: boolean) => !reloading.has(e.sender) && market.subscribeCandles(e.sender, sym, period, from, rth))
   ipcMain.on(SEND.candleUnsub, (e, sym: string, period: string, rth: boolean) => market.unsubscribeCandles(e.sender, sym, period, rth))
-  ipcMain.on(SEND.tsSub, (e, sym: string) => market.subscribeTimeSales(e.sender, sym))
+  ipcMain.on(SEND.tsSub, (e, sym: string) => !reloading.has(e.sender) && market.subscribeTimeSales(e.sender, sym))
   ipcMain.on(SEND.tsUnsub, (e, sym: string) => market.unsubscribeTimeSales(e.sender, sym))
 
   ipcMain.on(SEND.userStateSet, (e, key: unknown, value: unknown) => {
-    if (typeof key !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(key)) return
+    if (reloading.has(e.sender) || typeof key !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(key)) return
     userState.set(key, value === undefined ? null : value, e.sender.id)
   })
 
@@ -611,6 +646,7 @@ function installTestHooks() {
     prompts: [] as string[],
     idleSeconds: 0,
     settle: null as null | ((ok: boolean) => void),
+    client: () => link.client,
     startup: () => startup,
     lockNow: () => lock.lockNow('manual'),
     resume: () => powerMonitor.emit('resume')

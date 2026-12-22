@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { EVT, QF_ASK, QF_BID, applyQuoteMask, encodeQuote } from '@shared/ipc'
 import type { CandleUpdate, Quote, QuoteBatch } from '@shared/types'
+import { DesktopAnalytics } from '../src/main/analytics'
 import { DesktopMarket } from '../src/main/market'
 
 /** A stand-in for Electron's WebContents. */
@@ -38,6 +39,8 @@ function fakeClient() {
     extendCandles(sym: string, _period: string, from: number) {
       this.extended.push([sym, from])
     },
+    subscribeMetrics: vi.fn(),
+    subscribeSurface: vi.fn(),
     unsubscribeCandles: vi.fn(),
     subscribeTimeSales: vi.fn(),
     unsubscribeTimeSales: vi.fn()
@@ -111,6 +114,30 @@ describe('DesktopMarket', () => {
     expect(w2.sent[0]).toEqual([EVT.candles, snap])
   })
 
+  it('a different server never replays old quotes, bars or subscriptions into a reloaded window', () => {
+    const m = new DesktopMarket()
+    const w = fakeWindow(1)
+    const a = fakeClient()
+    m.attach(a as never)
+    m.subscribeQuotes(w as never, ['QQQ'])
+    m.subscribeCandles(w as never, 'QQQ', '5m', 0, false)
+    a.emit('quotes', serverBatch([[7, 'QQQ']], [[7, { bid: 1 }]]))
+    a.emit('candles', { key: 'QQQ{=5m}', snapshot: true, candles: [{ time: 1 }] })
+    expect(m.cacheSnapshot().candles).toHaveLength(1)
+    expect(m.cacheSnapshot().quotes.QQQ.bid).toBe(1)
+
+    m.detach()
+    m.reset()
+    const b = fakeClient()
+    m.attach(b as never)
+    expect(m.subscriptionCount).toBe(0)
+    w.sent.length = 0
+    m.subscribeQuotes(w as never, ['QQQ'])
+    m.subscribeCandles(w as never, 'QQQ', '5m', 0, false)
+    expect(w.sent).toEqual([])
+    expect(m.cacheSnapshot()).toEqual({ quotes: {}, candles: [] })
+  })
+
   it('a window asking for longer history than the shared subscription extends it (M5)', () => {
     const m = new DesktopMarket(10)
     const c = fakeClient()
@@ -132,4 +159,35 @@ describe('DesktopMarket', () => {
     m.attach(c2 as never)
     expect(starts).toEqual([now - 60 * 86400_000])
   })
+})
+
+it('keeps analytics through reconnects but drops subscriptions and values on a server switch', () => {
+  const analytics = new DesktopAnalytics()
+  const w = fakeWindow(1)
+  const a = fakeClient()
+  analytics.attach(a as never)
+  analytics.subscribeMetrics(w as never, ['QQQ'])
+  analytics.subscribeSurface(w as never, 'QQQ')
+  a.emit('metrics', { symbol: 'QQQ' })
+  a.emit('surface', { symbol: 'QQQ' })
+  expect(w.sent).toHaveLength(2)
+
+  analytics.detach()
+  const reconnected = fakeClient()
+  analytics.attach(reconnected as never)
+  expect(reconnected.subscribeMetrics).toHaveBeenCalledWith(['QQQ'])
+  expect(reconnected.subscribeSurface).toHaveBeenCalledWith('QQQ')
+
+  analytics.detach()
+  analytics.reset()
+  const b = fakeClient()
+  analytics.attach(b as never)
+  expect(b.subscribeMetrics).not.toHaveBeenCalled()
+  expect(b.subscribeSurface).not.toHaveBeenCalled()
+  w.sent.length = 0
+  analytics.subscribeMetrics(w as never, ['QQQ'])
+  analytics.subscribeSurface(w as never, 'QQQ')
+  a.emit('metrics', { symbol: 'QQQ' })
+  reconnected.emit('surface', { symbol: 'QQQ' })
+  expect(w.sent).toEqual([])
 })

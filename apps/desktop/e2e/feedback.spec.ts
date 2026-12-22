@@ -1,0 +1,227 @@
+import { expect, test, type Page } from '@playwright/test'
+import { startSimServer } from '../scripts/sim-server.mjs'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
+
+// Positions, Orders and the ticket always say what happened (desktop sweep
+// D7-D11, D13, P3-P5), against a simulator server.
+
+let a: Launched
+test.afterEach(async () => {
+  await a?.close()
+})
+
+async function open(opts?: LaunchOptions): Promise<Page> {
+  a = await launch(opts)
+  await expectConnected(a.page)
+  return a.page
+}
+
+const ACCT = '5WT00001'
+const order = (o: Record<string, unknown> = {}, symbol = 'AAPL') => ({
+  orderType: 'Limit',
+  timeInForce: 'Day',
+  price: 1,
+  priceEffect: 'Debit',
+  legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }],
+  ...o
+})
+const stopOrder = (stopTrigger: number, symbol = 'AAPL') => order({ orderType: 'Stop', price: undefined, priceEffect: undefined, stopTrigger }, symbol)
+
+async function setLink(page: Page, kind: string, color: string) {
+  await panel(page, kind).locator('.link-picker > button').click()
+  await panel(page, kind).locator(`.link-menu .link-${color}`).click()
+}
+
+async function ordersPanel(page: Page) {
+  await showTab(page, 'Orders')
+  return panel(page, 'orders')
+}
+
+const field = (page: Page, label: string) => panel(page, 'ticket').locator('label', { hasText: label }).locator('input, select')
+
+test('D7: Close says when no ticket shares the link, and leaves other tickets alone', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  const positions = panel(page, 'positions')
+  await pickSymbol(ticket, 'QQQ')
+  await expect(ticket.locator('.legs')).toContainText('QQQ')
+  await setLink(page, 'positions', 'purple')
+  const close = positions.locator('tbody tr', { hasText: 'AAPL' }).first().getByRole('button', { name: 'Close' })
+  await close.click()
+  await expect(positions.locator('.warn-box')).toContainText('No open ticket')
+  await expect(ticket.locator('.legs')).toContainText('QQQ')
+  // on the ticket's link the same click stages it, and the message goes
+  await setLink(page, 'positions', 'red')
+  await expect(positions.locator('.warn-box')).toHaveCount(0)
+  await close.click()
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  await page.waitForTimeout(800)
+  await expect(positions.locator('.warn-box')).toHaveCount(0)
+})
+
+test('D7: a ticket in another window counts', async () => {
+  const page = await open()
+  const second = a.app.waitForEvent('window')
+  await page.evaluate(() => (window as any).tasty.popout({ component: 'ticket', params: { link: 'purple' } }, 200, 200))
+  const other = await second
+  await expect(panel(other, 'ticket')).toContainText('Enter a symbol')
+  await setLink(page, 'positions', 'purple')
+  await panel(page, 'positions').locator('tbody tr', { hasText: 'AAPL' }).first().getByRole('button', { name: 'Close' }).click()
+  await expect(panel(other, 'ticket').locator('.legs')).toContainText('AAPL')
+  await page.waitForTimeout(800)
+  await expect(panel(page, 'positions').locator('.warn-box')).toHaveCount(0)
+})
+
+test('D8: clicking the symbol of an order links it, like Positions', async () => {
+  const page = await open()
+  expect((await placeOrder(page, order({}, 'MSFT'))).ok).toBe(true)
+  const orders = await ordersPanel(page)
+  await orders.locator('tbody tr', { hasText: 'MSFT' }).locator('.sym').click()
+  await expect(panel(page, 'ticket').locator('.legs')).toContainText('MSFT')
+})
+
+test('D9: a stop change starts from its trigger, and an invalid price says why', async () => {
+  const page = await open()
+  expect((await placeOrder(page, stopOrder(500))).ok).toBe(true)
+  const orders = await ordersPanel(page)
+  const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+  await row.getByText('stop 500.00').click()
+  const input = row.locator('input')
+  await expect(input).toHaveValue('500')
+  for (const bad of ['bad', '', '-1']) {
+    await input.fill(bad)
+    await input.press('Enter')
+    await expect(orders.locator('.price-change')).toContainText('Enter a stop trigger')
+  }
+  await input.fill('510.125')
+  await expect(orders.locator('.price-change')).not.toContainText('Enter a stop trigger')
+  await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+  await expect(orders.locator('.frozen-change')).toContainText('510.125')
+  await orders.getByRole('button', { name: 'Discard' }).click()
+  // reopened, it starts from the order again, not from what was typed
+  await row.getByText('stop 500.00').click()
+  await expect(input).toHaveValue('500')
+  await orders.locator('.price-change').getByRole('button', { name: 'Discard' }).click()
+  await expect(input).toHaveCount(0)
+})
+
+test('P3: Orders shows full prices and Eastern time, whatever the computer is set to', async () => {
+  const page = await open({ env: { TZ: 'Asia/Tokyo' } })
+  expect((await placeOrder(page, order({ price: 1 }))).ok).toBe(true)
+  expect((await placeOrder(page, stopOrder(500.5, 'MSFT'))).ok || (await placeOrder(page, stopOrder(900.5, 'MSFT'))).ok).toBe(true)
+  const orders = await ordersPanel(page)
+  await expect(orders.locator('th').first()).toHaveText('Time ET')
+  const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+  await expect(row).toContainText('1.00 db')
+  await expect(orders.locator('tbody tr', { hasText: 'MSFT' }).first()).toContainText('00.50')
+  const received = await page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.find((o: any) => o.legs[0].symbol === 'AAPL').receivedAt)
+  const et = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(received))
+  await expect(row.locator('td').first()).toHaveText(et)
+})
+
+test('P3: one position is counted in the singular', async () => {
+  const page = await open()
+  await page.evaluate(() => (window as any).tasty.selectAccount('5WT00002'))
+  await expect(panel(page, 'positions').locator('.toolbar')).toContainText(/\b1 position\b/)
+})
+
+test('D10: without trade permission the ticket reviews, and says why it cannot send', async () => {
+  const page = await open({ permissions: 'read,preview' })
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await expect(ticket.locator('.note.warn')).toContainText('no trade permission')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review-frozen')).toBeVisible()
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toHaveCount(0)
+  await expect(ticket.locator('.note.warn')).toContainText('no trade permission')
+})
+
+test('D10: without modify permission Orders says why it cannot cancel or change', async () => {
+  const page = await open({ permissions: 'read,preview' })
+  const phone = await pairPhone(a.server, 'read,preview,trade')
+  const i = await phone.preview({ accountNumber: ACCT, order: order() as never, clientRequestId: crypto.randomUUID() })
+  await phone.submitIntent({ intentId: i.id, accountNumber: ACCT })
+  const orders = await ordersPanel(page)
+  const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+  const cancel = row.getByRole('button', { name: 'Cancel' })
+  await expect(cancel).toBeDisabled()
+  await expect(cancel).toHaveAttribute('title', /no modify permission/)
+  await expect(orders.getByRole('button', { name: 'Cancel all' })).toBeDisabled()
+  await row.getByText('1.00 db').click()
+  await expect(row.locator('input')).toHaveCount(0)
+  phone.close()
+})
+
+test('D11: a stop has no dollar estimate, whatever price was typed before', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.locator('.price-row input').fill('123')
+  await expect(ticket.locator('.facts')).toContainText('$123.00')
+  await field(page, 'Order type').selectOption('Stop')
+  await field(page, 'Stop trigger').fill('500')
+  await expect(ticket.locator('.facts')).not.toContainText('$')
+  await expect(ticket.locator('.facts')).toContainText('Market price once triggered')
+})
+
+test('P5: the simulator is named as the checker', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review.ok')).toHaveText('Order checked by the simulator. No warnings.')
+})
+
+test('P4: the review countdown never exceeds the time the review is valid', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.locator('.price-row input').fill('1')
+  await page.waitForTimeout(4000)
+  await page.evaluate(() => {
+    const seen: number[] = ((window as any).__valid = [])
+    new MutationObserver(() => {
+      const m = /Review valid (\d+)s/.exec(document.querySelector('.review-frozen')?.textContent ?? '')
+      if (m) seen.push(Number(m[1]))
+    }).observe(document.body, { childList: true, subtree: true, characterData: true })
+  })
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review.ok')).toBeVisible()
+  await page.waitForTimeout(2200)
+  const seen = await page.evaluate(() => (window as any).__valid as number[])
+  expect(Math.max(...seen)).toBeLessThanOrEqual(120)
+  // and it counts down
+  expect(Math.min(...seen)).toBeLessThan(Math.max(...seen))
+})
+
+test('D13: a failed Recheck or Acknowledge says so and keeps the outcome unresolved', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  try {
+    const page = await open({ server })
+    const ticket = panel(page, 'ticket')
+    await pickSymbol(ticket, 'AAPL')
+    await ticket.locator('.price-row input').fill('1')
+    await ticket.getByRole('button', { name: 'Review' }).click()
+    await ticket.getByRole('button', { name: /^Send/ }).click()
+    const box = ticket.locator('.outcome-unknown')
+    await expect(box).toContainText('Outcome unknown')
+    const row = (await ordersPanel(page)).locator('.inflight-row')
+    await expect(row).toContainText('Outcome unknown')
+    await server.stop()
+    await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/, { timeout: 30_000 })
+    await box.getByRole('button', { name: 'Recheck' }).click()
+    await expect(box).toContainText('Recheck failed')
+    await expect(box).toContainText('Outcome unknown')
+    for (const name of ['Recheck', 'Acknowledge']) {
+      await row.getByRole('button', { name }).click()
+      await expect(row).toContainText(`${name} failed`)
+      await expect(row).toContainText('Outcome unknown')
+      await expect(row.getByRole('button', { name })).toBeEnabled()
+    }
+  } finally {
+    await a.close()
+    await server.stop()
+  }
+})

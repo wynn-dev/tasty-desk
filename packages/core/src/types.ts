@@ -525,6 +525,8 @@ export interface LinkState {
 
 /** An order the user staged from another panel (e.g. option chain click). */
 export interface StagedOrder {
+  /** set when the sender wants to know that a ticket took it */
+  id?: string
   color: LinkColor
   legs: { instrument: Instrument; side: 'buy' | 'sell'; ratio: number }[]
   price?: number

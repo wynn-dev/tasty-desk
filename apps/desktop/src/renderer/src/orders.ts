@@ -29,6 +29,9 @@ export function frozenPrice(i: OrderIntent): number | undefined {
 /** How an environment is named wherever an order is authorized. */
 export const ENV_NAME: Record<string, string> = { production: 'LIVE', sandbox: 'SANDBOX', mock: 'SIMULATOR' }
 
+/** Who checks and takes orders in an environment. */
+export const BROKER_NAME: Record<string, string> = { production: 'tastytrade', sandbox: 'the tastytrade sandbox', mock: 'the simulator' }
+
 /** What a cancel achieved, in words (the cancel request and the order's fate are separate). */
 export const CANCEL_RESULT_TEXT: Record<string, string> = {
   requested: 'cancel requested',

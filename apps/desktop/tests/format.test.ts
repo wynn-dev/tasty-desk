@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtExact, fmtPrice } from '../src/renderer/src/format'
+import { fmtExact, fmtPrice, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
 import { frozenPrice } from '../src/renderer/src/orders'
 
 describe('H14: prices a trader authorizes are never rounded', () => {
@@ -17,5 +17,16 @@ describe('H14: prices a trader authorizes are never rounded', () => {
     expect(frozenPrice(i({ 'order-type': 'Stop', 'stop-trigger': 95.125 }))).toBe(95.125)
     expect(frozenPrice(i({ 'trigger-order': { 'order-type': 'Limit', price: 100.0625 } }, 'bracket'))).toBe(100.0625)
     expect(frozenPrice(i({ 'order-type': 'Market' }))).toBeUndefined()
+  })
+})
+
+describe('P3: tables keep the decimals a price has', () => {
+  it('priceDecimals is 2 to 4, never fewer than the price needs', () => {
+    expect([690, 4.1, 265.333333, 0.0123, 6870.25, 110.015625].map((v) => fmtPrice(v, priceDecimals(v)))).toEqual(['690.00', '4.10', '265.3333', '0.0123', '6,870.25', '110.0156'])
+  })
+
+  it('fmtTimeET is Eastern and starts the day at 00', () => {
+    expect(fmtTimeET(Date.UTC(2026, 11, 22, 9, 30, 54))).toBe('04:30:54')
+    expect(fmtTimeET(Date.UTC(2026, 11, 22, 5, 0, 1))).toBe('00:00:01')
   })
 })

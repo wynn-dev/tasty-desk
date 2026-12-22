@@ -595,6 +595,7 @@ function registerIpc() {
     // and to all windows so a ticket on another monitor in the same color picks it up.
     broadcast(EVT.stage, { ...order, origin: e.sender.id })
   })
+  ipcMain.on(SEND.stageTaken, (_e, id: string) => broadcast(EVT.stageTaken, id))
 
   ipcMain.on(SEND.quoteSub, (e, syms: string[]) => !reloading.has(e.sender) && market.subscribeQuotes(e.sender, syms))
   ipcMain.on(SEND.quoteUnsub, (e, syms: string[]) => market.unsubscribeQuotes(e.sender, syms))

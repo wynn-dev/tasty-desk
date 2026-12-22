@@ -1,6 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterLostAnswer, mayStillFill, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
+import { afterAnswer, afterLostAnswer, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
 import { unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
@@ -102,15 +102,28 @@ describe('an order action whose answer was lost (finding 13)', () => {
     expect(resultSeen(intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' } }))).toBe(true)
   })
 
-  it('a cancel that ended without a fill stays this computer\'s for a day: the fill can come later', () => {
-    const cancelled = (extra = {}) => intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' }, ...extra })
-    expect(mayStillFill(cancelled())).toBe(true)
-    // dismissed, never sent, or no cancel: nothing more to say
-    for (const i of [cancelled({ acknowledgedAt: 9 }), cancelled({ outcome: 'refused' }), intent({ outcome: 'accepted' })]) expect(mayStillFill(i)).toBe(false)
-    const day = 24 * 3600_000
-    const settled = { ...action, settledAt: 1000 }
-    expect(readSent([settled, action], 1000 + day)).toEqual([settled, action])
-    expect(readSent([settled, action], 1001 + day)).toEqual([action])
+  describe('a cancel that ended without a fill stays until dismissed, or the server says so again a day later', () => {
+    const hour = 3600_000
+    const now = 100 * hour
+    const answer = (result: string, extra = {}) => intent({ operation: 'cancel', outcome: result === 'cancelled' ? 'accepted' : 'settled', own: true, broker: { cancelResult: result, orders: [] }, ...extra })
+    const settled = (hours: number) => ({ ...action, operation: 'cancel' as const, sentAt: now - hours * hour, settledAt: now - hours * hour })
+    it.each([1, 23, 24, 25, 1000])('settled %d hours ago', (hours) => {
+      const a = settled(hours)
+      // no answer: what was saved is still there after a restart
+      expect(readSent(JSON.parse(JSON.stringify([a])))).toEqual([a])
+      expect(afterAnswer(a, answer('cancelled'), now)).toBe(hours < 24 ? a : undefined)
+      // a fill: open again, so kept however often it is told
+      const filled = afterAnswer(a, answer('partial'), now)!
+      expect(filled).toEqual({ ...a, settledAt: undefined })
+      expect(afterAnswer(filled, answer('partial'), now + 1000 * hour)).toBe(filled)
+      expect(afterAnswer(a, answer('partial', { acknowledgedAt: 9 }), now)).toBeUndefined()
+    })
+    it('the first answer starts the day, however old the cancel is; nothing else gets one', () => {
+      const { settledAt: _, ...open } = settled(1000)
+      expect(afterAnswer(open, answer('cancelled'), now)).toEqual({ ...open, settledAt: now })
+      expect(afterAnswer(open, answer('cancelled', { outcome: 'refused' }), now)).toBeUndefined()
+      expect(afterAnswer(action, intent({ outcome: 'accepted' }), now)).toBeUndefined()
+    })
   })
 
   it('a cancel of an older version is known by its request id, and the server not knowing its made-up id says nothing', () => {

@@ -139,18 +139,17 @@ class Store {
     this.onUnsaved(v)
   }
 
-  /** Nothing is left to wait for or to see (`at`), or there is again. */
-  settleSent(id: string, at: number | undefined) {
+  /** What `next` makes of a stored send; undefined: it is dropped. */
+  updateSent(id: string, next: (a: SentAction) => SentAction | undefined) {
     const a = this.sent.find((x) => x.id === id)
-    if (!a || !a.settledAt === !at) return
-    this.state.sent = this.sent.map((x) => (x === a ? { ...x, settledAt: at } : x))
+    const b = a && next(a)
+    if (a === b) return
+    this.state.sent = this.sent.flatMap((x) => (x !== a ? x : b ?? []))
     this.scheduleSave()
   }
 
   dropSent(id: string) {
-    if (!this.sent.some((x) => x.id === id)) return
-    this.state.sent = this.sent.filter((x) => x.id !== id)
-    this.scheduleSave()
+    this.updateSent(id, () => undefined)
   }
 
   get lock(): LockSettings | undefined {

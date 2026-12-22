@@ -243,7 +243,7 @@ test('a fill whose answer was lost waits while the app is paired with another se
   await stop()
 })
 
-test('a fill the server learns of after it said "cancelled" shows after pairing again and a restart', async () => {
+test('a fill the server learns of after it said "cancelled" shows after a day closed, pairing again and a restart', async () => {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
   a = await launch({ server })
   await expectConnected(a.page)
@@ -276,7 +276,8 @@ test('a fill the server learns of after it said "cancelled" shows after pairing 
   const state = JSON.parse(readFileSync(file, 'utf8'))
   expect(state.sent).toHaveLength(1)
   expect(state.sent[0].settledAt).toBeGreaterThan(0)
-  // paired as a new device before it hears of the fill
+  // closed for more than a day, and paired as a new device before it hears of the fill
+  for (const k of ['sentAt', 'settledAt']) state.sent[0][k] -= 25 * 3600_000
   writeFileSync(file, JSON.stringify({ ...state, server: undefined }))
   a = await launch({ server, home, env: { TASTY_DESK_PAIR: server.pair('all').link } })
   await expectConnected(a.page)

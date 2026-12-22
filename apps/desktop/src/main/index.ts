@@ -34,7 +34,7 @@ import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, mayStillFill, noRecord, notSent, oldRequest, resultSeen, sentTo, shownIntent, standIn } from './uncertain'
+import { afterAnswer, afterLostAnswer, noRecord, notSent, oldRequest, sentTo, shownIntent, standIn } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -142,11 +142,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
   const i = shownIntent(prev, raw, me, sentHere().some((a) => a.id === raw.id))
-  if (i.own) {
-    const seen = resultSeen(i)
-    if (seen && !mayStillFill(i)) store.dropSent(i.id)
-    else store.settleSent(i.id, seen ? Date.now() : undefined)
-  }
+  if (i.own) store.updateSent(i.id, (a) => afterAnswer(a, i))
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]

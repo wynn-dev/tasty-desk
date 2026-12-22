@@ -28,7 +28,7 @@ export interface SentAction {
   deviceId: string
   summary: string[]
   target?: CancelTarget
-  /** when nothing was left to wait for or to see; see `mayStillFill` */
+  /** when nothing was left to wait for or to see; see `afterAnswer` */
   settledAt?: number
 }
 
@@ -113,16 +113,24 @@ export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial
 /** What became of a send is known, and the owner has seen what needs to be: a failure after it was unknown, or a cancel whose order filled or ended otherwise. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i)) && !unseenFailure(i) && !unseenCancelResult(i)
 
-/**
- * A cancel that went out and needed no dismissal: the server can still learn
- * of a fill after it said "cancelled". It stays this computer's for a day
- * more, whatever it is paired as by then.
- */
-export const mayStillFill = (i: OrderIntent) => i.operation === 'cancel' && !neverSent(i) && !i.acknowledgedAt
 const SETTLED_MS = 24 * 3600_000
 
-/** The stored sends that can be read and still matter; anything else is left out. */
-export const readSent = (raw: unknown, now = Date.now()): SentAction[] =>
+/**
+ * What to keep of a send now that the server says `i` of it; undefined:
+ * nothing. The server can still learn of a fill after it said "cancelled", so
+ * a cancel that went out is kept until the owner dismissed its result, or the
+ * server still shows no fill a day after it first said so. Only an answer
+ * ends it, never time alone: this app may have been closed for that day.
+ */
+export function afterAnswer(a: SentAction, i: OrderIntent, now = Date.now()): SentAction | undefined {
+  if (!resultSeen(i)) return a.settledAt ? { ...a, settledAt: undefined } : a
+  if (i.operation !== 'cancel' || neverSent(i) || i.acknowledgedAt) return undefined
+  if (!a.settledAt) return { ...a, settledAt: now }
+  return now - a.settledAt < SETTLED_MS ? a : undefined
+}
+
+/** The stored sends that can be read; anything else is left out. */
+export const readSent = (raw: unknown): SentAction[] =>
   (Array.isArray(raw) ? raw : []).filter(
-    (a) => a && !(a.settledAt < now - SETTLED_MS) && [a.id, a.accountNumber, a.operation, a.env, a.deviceId].every((x) => typeof x === 'string') && Number.isFinite(a.sentAt) && Array.isArray(a.summary) && typeof a.summary[0] === 'string'
+    (a) => a && [a.id, a.accountNumber, a.operation, a.env, a.deviceId].every((x) => typeof x === 'string') && Number.isFinite(a.sentAt) && Array.isArray(a.summary) && typeof a.summary[0] === 'string'
   )

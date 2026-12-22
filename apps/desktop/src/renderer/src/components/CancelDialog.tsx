@@ -44,7 +44,7 @@ export function CancelDialog({ targets, onDone, onClose }: { targets: CancelTarg
   }
 
   return (
-    <Confirm title="Cancel these orders?" confirmLabel="Cancel orders" danger busy={busy || !plan || !!err} onConfirm={() => void confirm()} onCancel={() => !busy && onClose()}>
+    <Confirm title="Cancel these orders?" confirmLabel="Cancel orders" danger busy={!plan || !!err} sending={busy} onConfirm={() => void confirm()} onCancel={onClose}>
       <div className="cancel-list">
         {plan?.groups.map((g) => (
           <div key={g.title}>

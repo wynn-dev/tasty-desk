@@ -367,11 +367,16 @@ test('ticket, order change, Cancel all and agent approval: while the reply is he
 
   // Cancel all
   answer = await hold('orders.cancel', 'failed')
-  page.once('dialog', (d) => void d.accept())
   await orders.getByRole('button', { name: 'Cancel all' }).click()
+  const all = page.getByRole('alertdialog', { name: 'Cancel these orders?' })
+  await all.getByRole('button', { name: 'Cancel orders' }).click()
   await answer.held()
-  await expect(orders.getByRole('button', { name: 'Cancelling…' })).toBeDisabled()
+  await expectAllDisabled(all, 'Cancel all')
+  await page.keyboard.press('Escape')
+  await page.mouse.click(5, 5)
+  await expect(all).toBeVisible()
   await answer.release()
+  await expect(all).toHaveCount(0)
   await expect(orders.getByRole('button', { name: 'Cancel all' })).toBeEnabled()
 
   // agent approval

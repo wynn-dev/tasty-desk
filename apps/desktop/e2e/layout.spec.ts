@@ -622,9 +622,9 @@ test('numbers in the Watchlist never run together', async () => {
       return { columns: runs.length, widest: Math.max(...runs), width: c.clientWidth }
     })
   await resize(1500, 920)
-  for (const [width, columns] of [[430, 6], [330, 5], [260, 4], [225, 3], [160, 2]] as const) {
-    const now = await group(page, 'watchlist').evaluate((g) => g.getBoundingClientRect().width)
-    await divider(page, 'watchlist', 'right', width - now)
+  // The width of the grid itself, beside a scroll bar that takes some of the panel's; last, a panel as narrow as it gets.
+  for (const [width, columns] of [[430, 6], [330, 5], [260, 4], [225, 3], [160, 2], [0, 2]] as const) {
+    await divider(page, 'watchlist', 'right', width - (await canvas.evaluate((c) => c.clientWidth)))
     // Each column stands apart, and none is wider than one number or symbol.
     await expect.poll(async () => { const g = await gaps(); return { columns: g.columns, one: g.widest < 60 } }, { message: `columns at ${width}` }).toEqual({ columns, one: true })
   }
@@ -820,8 +820,10 @@ test('a chain in a low group says which expiration it shows, and changes it', as
     await expect.poll(chosen).toEqual({ last: true, inside: true })
   }
   // In a high, narrow group the facts above the strikes are there too, none running into the next.
+  // Without the chart above, it is high enough on a small display as well.
   await resize(DESK[0]!, 900)
-  await divider(page, 'chain', 'top', -500)
+  await group(page, 'chart').locator('.dv-default-tab-action').click()
+  await expect(panel(page, 'chart')).toHaveCount(0)
   await expect(chain.locator('.oh-cell').first()).toBeVisible()
   expect(await chain.locator('.chain-body').evaluate((el) => el.clientHeight)).toBeGreaterThan(360)
   const facts = await chain.locator('.oh-cell').evaluateAll((all) =>
@@ -1140,7 +1142,8 @@ test('under a pointer that stays still, a chain highlights, names and stages one
   await expect(dates.filter({ hasText: 'AM' }).first()).toBeAttached()
   await dates.last().click()
   await expect(dates.last()).toHaveClass('on')
-  const box = chain.locator('.panel').first()
+  // The grid's own box: a toolbar that wraps at another width would move the grid under the pointer.
+  const box = chain.locator('.chain-body')
   await box.evaluate((el: HTMLElement) => { el.style.width = '240px' })
   const canvas = chain.locator('canvas.grid-canvas')
   await canvas.evaluate((el) => (el.closest('.grid-scroll')!.scrollLeft = 0))
@@ -1156,7 +1159,12 @@ test('under a pointer that stays still, a chain highlights, names and stages one
     const width = (g.cellPoint(row, 'pBid').x + g.cellPoint(row, 'pAsk').x) / 2
     return { at: { x: (bid.x + ask.x) / 2 - 10, y: bid.y }, width }
   })
-  const size = (w: number) => box.evaluate((el: HTMLElement, w) => { el.style.width = `${w}px` }, w)
+  // The width of the grid: a scroll bar that takes up space comes on top.
+  const size = (w: number) =>
+    box.evaluate((el: HTMLElement, w) => {
+      const view = el.querySelector<HTMLElement>('.grid-scroll')!
+      el.style.width = `${w + view.offsetWidth - view.clientWidth}px`
+    }, w)
   await size(width - 20)
   await canvas.hover({ position: at })
   const ticket = panel(page, 'ticket')

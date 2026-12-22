@@ -7,6 +7,7 @@ import type {
   Instrument,
   OptionChain,
   Order,
+  OrderRequest,
   Watchlist
 } from './types'
 import { AccountStore, type OrderSource } from './account'
@@ -58,47 +59,106 @@ const n = (v: unknown) => {
   const x = Number(v)
   return Number.isFinite(x) ? x : undefined
 }
+const EFFECTS: ReadonlySet<unknown> = new Set(['Debit', 'Credit', 'None'])
+/** Without a known effect the sign, and so the amount, is unknown. */
 const signed = (v: unknown, effect: unknown) => {
   const x = n(v)
-  return x === undefined ? undefined : effect === 'Debit' ? -x : x
+  return x === undefined || !EFFECTS.has(effect) ? undefined : effect === 'Debit' ? -x : x
 }
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 const hasId = (o: Record<string, any>) => o.id !== undefined && o.id !== null && o.id !== ''
-const finite = (v: unknown) => v !== undefined && v !== null && v !== '' && Number.isFinite(Number(v))
+const finite = (v: unknown) => (typeof v === 'number' || (typeof v === 'string' && v.trim() !== '')) && Number.isFinite(Number(v))
+/** The same amount, however it is written ('1', '1.0', 1). */
+const same = (a: unknown, b: unknown) => finite(a) && finite(b) && Number(a) === Number(b)
 /** Looks like an order: an order type and at least one leg. */
 const isOrderShape = (o: unknown): o is Record<string, any> => isObj(o) && typeof o['order-type'] === 'string' && Array.isArray(o.legs) && o.legs.length > 0
 
 export interface DryRunExpect {
   account: string
   kind: 'place' | 'bracket' | 'replace'
+  /** the frozen request the dry-run is for */
+  body: Record<string, unknown>
+  /** replace: the legs of the original order (the request carries none) */
+  legs?: OrderRequest['legs']
+}
+
+/** The echoed legs are exactly the legs sent, in any order, each standing for one. `intent`: what a bracket's legs do. */
+function sameLegs(got: unknown, sent: unknown, intent?: 'Open' | 'Close'): boolean {
+  const sym = (s: unknown) => String(s).replace(/\s+/g, ' ')
+  // A plain futures Buy/Sell may come back with its open/close intent.
+  const action = (g: unknown, s: unknown) => g === s || ((s === 'Buy' || s === 'Sell') && (intent ? [intent] : ['Open', 'Close']).some((i) => g === `${s} to ${i}`))
+  if (!Array.isArray(got) || !Array.isArray(sent) || got.length !== sent.length) return false
+  const left = [...got]
+  return sent.every((s) => {
+    const i = left.findIndex((g) => isObj(g) && sym(g.symbol) === sym(s.symbol) && g['instrument-type'] === s['instrument-type'] && same(g.quantity, s.quantity) && action(g.action, s.action))
+    return i >= 0 && left.splice(i, 1).length === 1
+  })
+}
+
+/** Which term of an order echoed by a dry-run is not the one sent, if any (S10). */
+function wrongTerm(got: unknown, sent: Record<string, any>, intent?: 'Open' | 'Close'): string | undefined {
+  if (!isObj(got)) return 'order'
+  if (got['order-type'] !== sent['order-type']) return 'order type'
+  if (got['time-in-force'] !== sent['time-in-force']) return 'time in force'
+  if (!sameLegs(got.legs, sent.legs, intent)) return 'legs'
+  if (sent.price !== undefined && !same(got.price, sent.price)) return 'price'
+  // An even-money price has no direction.
+  if (sent.price !== undefined && Number(sent.price) !== 0 && got['price-effect'] !== sent['price-effect']) return 'price effect'
+  if (sent['stop-trigger'] !== undefined && !same(got['stop-trigger'], sent['stop-trigger'])) return 'stop trigger'
+  // These may be left out of an answer; the terms above identify the order.
+  if (sent['gtc-date'] !== undefined && String(got['gtc-date'] ?? sent['gtc-date']).slice(0, 10) !== sent['gtc-date']) return 'GTD date'
+  if (sent['external-identifier'] !== undefined && (got['external-identifier'] ?? sent['external-identifier']) !== sent['external-identifier']) return 'external id'
+  return undefined
 }
 
 /**
  * Parse a dry-run response. It must carry a real buying-power effect (a
  * numeric change and its effect) and the order (or, for a bracket, the
  * complex order with its trigger) it was computed for, on the expected
- * account. Anything less is malformed and throws: a dry-run we cannot read
- * never counts as passing (finding H11).
+ * account and with the terms of the frozen request. Anything less is
+ * malformed and throws: a dry-run we cannot read, or of something else,
+ * never counts as passing (findings H11, S10).
  */
-export function mapDryRun(raw: any, expect?: DryRunExpect): DryRunResult {
+export function mapDryRun(raw: any, expect: DryRunExpect): DryRunResult {
   const d = raw?.data
   const malformed = (why: string) => new ApiError(`Malformed dry-run response from tastytrade (${why})`, 200, 'malformed_response')
   if (!isObj(d)) throw malformed('no data')
   const bpe = d['buying-power-effect']
-  if (!isObj(bpe) || !finite(bpe['change-in-buying-power']) || typeof bpe['change-in-buying-power-effect'] !== 'string') throw malformed('no buying-power effect')
-  let order: Record<string, any> | undefined
-  if (expect?.kind === 'bracket' || (!expect && !isObj(d.order))) {
-    const co = d['complex-order']
-    const trig = isObj(co) ? co['trigger-order'] : undefined
-    if (!isOrderShape(trig)) throw malformed('no complex order')
-    order = trig
+  if (!isObj(bpe) || !finite(bpe['change-in-buying-power']) || !EFFECTS.has(bpe['change-in-buying-power-effect'])) throw malformed('no buying-power effect')
+  if (bpe['change-in-buying-power-effect'] === 'None' && Number(bpe['change-in-buying-power']) !== 0) throw malformed('a buying-power change without a direction')
+  // Left out when there are none.
+  if (!Array.isArray(d.errors ?? [])) throw malformed('unreadable errors')
+  let order: Record<string, any>
+  let sent = expect.body as Record<string, any>
+  let group: Record<string, any> | undefined
+  let exits: any[] = []
+  if (expect.kind === 'bracket') {
+    group = isObj(d['complex-order']) ? d['complex-order'] : {}
+    if (!isOrderShape(group['trigger-order'])) throw malformed('no complex order')
+    order = group['trigger-order']
+    if ((group.type ?? sent.type) !== sent.type) throw malformed(`a ${group.type}, not the ${sent.type} sent`)
+    // The exits, when returned, are exactly the ones sent (a limit and/or a stop).
+    if (group.orders !== undefined && group.orders !== null) {
+      exits = group.orders
+      const want = sent.orders as Record<string, any>[]
+      if (!Array.isArray(exits) || exits.length !== want.length || !want.every((w) => exits.some((x) => !wrongTerm(x, w, 'Close')))) throw malformed('its exits are not the ones sent')
+    } else if ((order['external-identifier'] ?? undefined) === undefined) {
+      // Only this review's own external id then ties the answer to its exits.
+      throw malformed('neither its exits nor its external id')
+    }
+    sent = sent['trigger-order']
   } else {
     if (!isOrderShape(d.order)) throw malformed('no order')
     order = d.order
+    if (expect.kind === 'replace') sent = { ...sent, legs: expect.legs?.map((l) => ({ 'instrument-type': l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action })) }
   }
-  if (expect && order['account-number'] !== undefined && order['account-number'] !== expect.account)
-    throw new ApiError(`tastytrade answered the dry-run for another account (${order['account-number']}, not ${expect.account})`, 200, 'malformed_response')
+  const accounts = [order, group, ...exits].map((o) => o?.['account-number'] ?? undefined)
+  const other = accounts.find((a) => a !== undefined && a !== expect.account)
+  if (other !== undefined) throw new ApiError(`tastytrade answered the dry-run for another account (${other}, not ${expect.account})`, 200, 'malformed_response')
+  if ((accounts[0] ?? accounts[1]) === undefined) throw malformed('no account')
+  const wrong = wrongTerm(order, sent, expect.kind === 'bracket' ? 'Open' : undefined)
+  if (wrong) throw malformed(`its ${wrong} is not the one sent`)
   const fee = isObj(d['fee-calculation']) ? d['fee-calculation'] : {}
   const list = (v: unknown) => (Array.isArray(v) ? v : []).map((e: any) => ({ code: String(e?.code ?? ''), message: String(e?.message ?? e?.code ?? '') }))
   const errors = list(d.errors)
@@ -404,13 +464,17 @@ export class Brokerage {
 
   // ------------------------------------------------------------ orders
 
-  /** Dry-run exactly this body. Throws ApiError on transport errors or a malformed response. */
-  async dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string): Promise<DryRunResult> {
+  /**
+   * Dry-run exactly this body (for a replace, with the original order's legs
+   * to check the answer against). Throws ApiError on transport errors, or a
+   * response that is malformed or about anything else.
+   */
+  async dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string, legs?: OrderRequest['legs']): Promise<DryRunResult> {
     this.store(acct)
     const api = this.need(this.api)
     const raw =
       kind === 'bracket' ? await api.dryRunComplex(acct, body) : kind === 'replace' ? await api.dryRunReplace(acct, orderId!, body) : await api.dryRun(acct, body)
-    return mapDryRun(raw, { account: acct, kind })
+    return mapDryRun(raw, { account: acct, kind, body, legs })
   }
 
   /**
@@ -472,7 +536,7 @@ export class Brokerage {
     this.store(acct)
     const api = this.need(this.api)
     const [live, history] = await Promise.all([
-      api.orderPages(`/accounts/${encodeURIComponent(acct)}/orders/live`, {}),
+      api.orderPages(acct, 'orders/live'),
       api.ordersSince(acct, startDate)
     ])
     return { live, history }

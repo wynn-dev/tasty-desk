@@ -200,6 +200,15 @@ describe('pagination (finding #14)', () => {
   })
 })
 
+/** The request `rawOrder(0, 'Received', 1)` answers. */
+const DRY_BODY = {
+  'order-type': 'Limit',
+  'time-in-force': 'Day',
+  price: '1.00',
+  'price-effect': 'Debit',
+  legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }]
+}
+
 describe('response validation (finding #5)', () => {
   it('a 2xx submit without an order id is unknown, not ok', () => {
     expect(classifyAck({ kind: 'place', account: 'A1', body: {} }, { data: {} }).kind).toBe('unknown')
@@ -210,11 +219,12 @@ describe('response validation (finding #5)', () => {
   })
 
   it('a malformed dry-run throws instead of passing', () => {
-    expect(() => mapDryRun({})).toThrow(/Malformed/)
-    expect(() => mapDryRun({ data: { warnings: [] } })).toThrow(/Malformed/)
-    expect(() => mapDryRun('garbage')).toThrow(/Malformed/)
+    const sent = { account: 'A1', kind: 'place' as const, body: DRY_BODY }
+    expect(() => mapDryRun({}, sent)).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { warnings: [] } }, sent)).toThrow(/Malformed/)
+    expect(() => mapDryRun('garbage', sent)).toThrow(/Malformed/)
     const bpe = { 'change-in-buying-power': '10', 'change-in-buying-power-effect': 'Debit' }
-    expect(mapDryRun({ data: { order: rawOrder(0, 'Received', 1), 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place' })).toMatchObject({ ok: true, buyingPowerChange: -10 })
+    expect(mapDryRun({ data: { order: rawOrder(0, 'Received', 1), 'buying-power-effect': bpe } }, sent)).toMatchObject({ ok: true, buyingPowerChange: -10 })
   })
 })
 
@@ -223,13 +233,13 @@ describe('response validation is endpoint-specific and correlated (H11)', () => 
   const body = { 'external-identifier': 'td-x', 'order-type': 'Limit', legs: [{ symbol: 'AAPL' }] }
 
   it('empty order and buying-power objects do not pass a dry-run', () => {
-    expect(() => mapDryRun({ data: { order: {}, 'buying-power-effect': {} } }, { account: 'A1', kind: 'place' })).toThrow(/Malformed/)
-    expect(() => mapDryRun({ data: { order: {}, 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place' })).toThrow(/Malformed/)
-    expect(() => mapDryRun({ data: { order: rawOrder(0, 'Received', 1), 'buying-power-effect': {} } }, { account: 'A1', kind: 'place' })).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { order: {}, 'buying-power-effect': {} } }, { account: 'A1', kind: 'place', body: DRY_BODY })).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { order: {}, 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place', body: DRY_BODY })).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { order: rawOrder(0, 'Received', 1), 'buying-power-effect': {} } }, { account: 'A1', kind: 'place', body: DRY_BODY })).toThrow(/Malformed/)
     // a dry-run answered for another account is not this order's review
-    expect(() => mapDryRun({ data: { order: rawOrder(0, 'Received', 1, 'B2'), 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place' })).toThrow(/another account/)
+    expect(() => mapDryRun({ data: { order: rawOrder(0, 'Received', 1, 'B2'), 'buying-power-effect': bpe } }, { account: 'A1', kind: 'place', body: DRY_BODY })).toThrow(/another account/)
     // complex: needs the group
-    expect(() => mapDryRun({ data: { 'complex-order': {}, 'buying-power-effect': bpe } }, { account: 'A1', kind: 'bracket' })).toThrow(/Malformed/)
+    expect(() => mapDryRun({ data: { 'complex-order': {}, 'buying-power-effect': bpe } }, { account: 'A1', kind: 'bracket', body: DRY_BODY })).toThrow(/Malformed/)
   })
 
   it('a placement ack naming another account, or another external id, is unknown', () => {

@@ -684,6 +684,8 @@ export interface AgentStatus {
   url: string
   /** last 4 characters of the token, if one exists */
   tokenHint?: string
+  /** revoked devices that could have copied this token; it still works for whoever has it */
+  tokenMayBeKnownTo?: { id: string; name: string; revokedAt: string }[]
   forceReadOnly: boolean
   audit: AgentAuditEntry[]
   /** this device may change agent settings (admin permission) */

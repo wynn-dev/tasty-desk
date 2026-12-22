@@ -197,6 +197,7 @@ function toolContext(over: Partial<AgentSettings> = {}): Ctx {
     session: () => session,
     engine: () => engine,
     settings: () => settings,
+    stillAdmitted: () => {},
     quotes: async (syms) => new Map<string, Quote>(syms.map((s) => [s, { bid: 99, ask: 100, last: 99.5 }])),
     approve: approve as unknown as ToolContext['approve'],
     audit: (x) => audit.push(x)
@@ -527,7 +528,7 @@ describe('HTTP endpoint', () => {
   const handler = new McpHandler({
     token: () => token,
     permissions: () => settings.permissions,
-    context: ctx,
+    context: () => ctx,
     version: 'test',
     allowedHosts: () => loopbackHosts(port),
     allowedOrigins: () => [`http://127.0.0.1:${port}`]

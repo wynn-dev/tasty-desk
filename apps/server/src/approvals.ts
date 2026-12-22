@@ -66,7 +66,7 @@ export class ApprovalBroker {
       request: ask.request
     }
     if (!asked.length) {
-      this.onDecision?.(req, 'no-device')
+      this.record(req, 'no-device')
       return Promise.resolve({ approved: false, approvalId: req.id })
     }
     return new Promise<ApprovalDecision>((resolve) => {
@@ -95,7 +95,13 @@ export class ApprovalBroker {
     if (!p) throw new Error('This approval is no longer pending')
     if (!p.asked.has(t.connId) || !mayAnswer(t, p.permission))
       throw new Error(`Approving this needs the ${p.permission} permission`)
-    this.finish(id, approved, approved ? 'approved' : 'rejected', t.deviceId)
+    // The timer can run late (a busy or suspended process); the deadline cannot.
+    if (Date.now() >= p.req.expiresAt) {
+      this.finish(id, false, 'expired')
+      throw new Error('This approval has expired; nothing was sent')
+    }
+    if (!this.finish(id, approved, approved ? 'approved' : 'rejected', t.deviceId) && approved)
+      throw new Error('This approval could not be recorded, so it counts as rejected; nothing was sent')
   }
 
   /** The request as it was shown, while it waits (a trade-key signature is checked against it). */
@@ -138,13 +144,27 @@ export class ApprovalBroker {
     return this.pending.size
   }
 
-  private finish(id: string, ok: boolean, outcome: 'approved' | 'rejected' | 'expired', deviceId?: string) {
+  /** Write the decision to the audit log. A failure is logged and never holds up the waiting call. */
+  private record(...decision: Parameters<NonNullable<ApprovalBroker['onDecision']>>): boolean {
+    try {
+      this.onDecision?.(...decision)
+      return true
+    } catch (e) {
+      console.error(`[approvals] could not record that ${decision[0].id} was ${decision[1]}: ${(e as Error).message}`)
+      return false
+    }
+  }
+
+  /** Settles the waiting call, always. An approval that cannot be recorded counts as rejected. Was it recorded? */
+  private finish(id: string, ok: boolean, outcome: 'approved' | 'rejected' | 'expired', deviceId?: string): boolean {
     const p = this.pending.get(id)
-    if (!p) return
+    if (!p) return false
     this.pending.delete(id)
     p.cleanup()
+    const recorded = this.record(p.req, outcome, deviceId)
+    const approved = ok && recorded
+    p.resolve({ approved, approvalId: id, deviceId: approved ? deviceId : undefined })
     for (const t of p.asked.values()) t.push('approvalDone', { id })
-    this.onDecision?.(p.req, outcome, deviceId)
-    p.resolve({ approved: ok, approvalId: id, deviceId: ok ? deviceId : undefined })
+    return recorded
   }
 }

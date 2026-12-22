@@ -7,15 +7,15 @@ import type { Store } from '../db'
 import type { SecretBox } from '../secrets'
 import type { ServerSession } from '../session'
 import { VERSION } from '../version'
-import { RateLimiter } from './guards'
-import { generateToken, maskToken } from './security'
+import { checkIntentInstruments, RateLimiter } from './guards'
+import { maskToken } from './security'
+import { agentTokenBlob, agentTokenMayBeKnownTo, decryptAgentToken, newAgentToken } from './token'
 import { OrderError, type EnginePrincipal, type OrderEngine } from '../orders/engine'
 import type { IntentRow } from '../orders/intents'
 import { McpHandler } from './server'
 import { orderPowers, type AgentEngine, type ToolContext, type TradingSession } from './tools'
 
 const AUDIT_KEEP = 20
-const TOKEN_SECRET = 'mcp_token'
 const INSTRUMENT_TYPES: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
 const PERMS: AgentPermission[] = ['market:read', 'account:read', 'orders:read', 'orders:preview', 'orders:place', 'orders:modify']
 
@@ -40,21 +40,18 @@ export interface AgentServiceOptions {
  * to admin devices (which copy it to the clipboard, never into a UI).
  */
 export class AgentService {
-  private token: string | null
+  /** the decrypted token, and the ciphertext it came from */
+  private cached: { blob?: string; token: string | null } = { token: null }
   private limiter: RateLimiter
-  private cancelLimiter: RateLimiter
   private engine: OrderEngine | null = null
   readonly handler: McpHandler
 
   constructor(private opts: AgentServiceOptions) {
-    this.token = this.loadToken()
     this.limiter = new RateLimiter(() => this.settings.maxActionsPerMinute)
-    // Cancels have their own budget so an agent can always get out.
-    this.cancelLimiter = new RateLimiter(() => this.settings.maxActionsPerMinute * 3)
     this.handler = new McpHandler({
       token: () => (this.settings.enabled ? this.token : null),
       permissions: () => this.settings.permissions,
-      context: this.context(),
+      context: (token) => this.context(principalId(token)),
       version: VERSION,
       allowedHosts: opts.allowedHosts,
       allowedOrigins: opts.allowedOrigins
@@ -75,32 +72,28 @@ export class AgentService {
     }
   }
 
-  /** The agent principal is bound to the current token: a new token cannot send intents made under the old one. */
-  private principalId(): string {
-    const t = this.token ?? ''
-    return `agent:${new Bun.CryptoHasher('sha256').update(t).digest('hex').slice(0, 16)}`
-  }
-
   get url() {
     return `${this.opts.publicUrl()}/mcp`
   }
 
-  private loadToken(): string | null {
-    const blob = this.opts.store.getSecret(TOKEN_SECRET)
-    if (!blob) return null
+  /** Always the stored token: the CLI can regenerate it while the server runs. */
+  private get token(): string | null {
+    const blob = agentTokenBlob(this.opts.store)
+    if (blob === this.cached.blob) return this.cached.token
+    let token: string | null = null
     try {
-      return this.opts.box.decrypt(TOKEN_SECRET, blob)
+      if (blob) token = decryptAgentToken(this.opts.box, blob)
     } catch (e) {
       console.error('[mcp] could not decrypt the agent token', (e as Error).message)
-      return null
     }
+    this.cached = { blob, token }
+    return token
   }
 
-  /** Store a new token. The caller starts using it once that is committed. */
-  private storeNewToken(): string {
-    const t = generateToken()
-    this.opts.store.setSecret(TOKEN_SECRET, this.opts.box.encrypt(TOKEN_SECRET, t))
-    return t
+  /** Is this the agent that has access right now? */
+  private current(id: string): boolean {
+    const token = this.token
+    return this.settings.enabled && !!token && principalId(token) === id
   }
 
   private settingsVersion(): string {
@@ -113,12 +106,14 @@ export class AgentService {
   }
 
   status(canAdmin = false): AgentStatus {
+    const known = agentTokenMayBeKnownTo(this.opts.store)
     return {
       settings: this.settings,
       settingsVersion: this.settingsVersion(),
       running: this.settings.enabled && !!this.token,
       url: this.url,
       tokenHint: maskToken(this.token),
+      tokenMayBeKnownTo: known.length ? known.map(({ id, name, revokedAt }) => ({ id, name, revokedAt })) : undefined,
       forceReadOnly: this.opts.forceReadOnly,
       audit: this.audit(),
       canAdmin
@@ -153,25 +148,26 @@ export class AgentService {
 
   /** `commit` runs the writes in one transaction; nothing in memory changes and nobody is told unless it succeeds. */
   update(patch: Partial<AgentSettings>, commit: <T>(write: () => T) => T): void {
-    const { enabled, token } = commit(() => {
+    const enabled = commit(() => {
       const next = this.patched(patch)
       this.opts.store.setKv('agent', next)
-      return { enabled: next.enabled, token: next.enabled && !this.token ? this.storeNewToken() : this.token }
+      if (next.enabled && !this.token) newAgentToken(this.opts.store, this.opts.box)
+      return next.enabled
     })
-    this.token = token
     if (!enabled) this.opts.approvals.rejectAll()
     this.opts.onChange()
   }
 
   regenerateToken(commit: <T>(write: () => T) => T): void {
     // The handler reads the token on every request: the old one stops working now.
-    this.token = commit(() => this.storeNewToken())
+    commit(() => newAgentToken(this.opts.store, this.opts.box))
     this.opts.onChange()
   }
 
   revealToken(): { token: string; url: string } {
-    if (!this.token || !this.settings.enabled) throw new Error('Turn on agent access first to create a token')
-    return { token: this.token, url: this.url }
+    const token = this.token
+    if (!token || !this.settings.enabled) throw new Error('Turn on agent access first to create a token')
+    return { token, url: this.url }
   }
 
   /** Serve /mcp. Disabled access answers 404 so the endpoint is invisible. */
@@ -197,40 +193,43 @@ export class AgentService {
   }
 
   /**
-   * The agent as an order-engine principal. Everything is re-read right
-   * before dispatch: agent access on, the permission for this operation,
+   * The agent a call was admitted as, as an order-engine principal. Everything is re-read right
+   * before dispatch, under the claim's write lock: agent access on, the permission for this operation,
    * the account still enabled for agents, instrument types, the token (by
    * principal id), and, when approval is required, an approval of THIS
-   * intent by a device that still exists and still holds the permission.
+   * intent by a device that still exists and still holds the permission, and
+   * the actions of the last minute.
    */
-  principal(): EnginePrincipal {
-    const id = this.principalId()
+  private principal(id: string): EnginePrincipal {
     const store = this.opts.store
     return {
       ref: { kind: 'agent', id, name: 'Agent (MCP)' },
-      take: (kind) => (kind === 'cancel' ? this.cancelLimiter : this.limiter).take(),
+      take: () => this.limiter.take(),
       owns: (row: IntentRow) => row.principal.kind === 'agent' && row.principal.id === id,
       authorize: (row: IntentRow) => {
         const st = this.settings
-        if (!st.enabled || !this.token || this.principalId() !== row.principal.id) throw new OrderError('forbidden', 'Agent access was turned off or its token changed; nothing was sent')
+        if (row.principal.id !== id || !this.current(id)) throw new OrderError('forbidden', 'Agent access was turned off or its token changed; nothing was sent')
         const perm: AgentPermission = row.operation === 'place' || row.operation === 'bracket' ? 'orders:place' : 'orders:modify'
         if (st.permissions[perm] !== true) throw new OrderError('forbidden', `The ${perm} agent permission is off; nothing was sent`)
         if (!st.accounts.includes(row.account)) throw new OrderError('forbidden', `Account ${row.account} is not enabled for agents; nothing was sent`)
-        const bad = (row.context.legs ?? []).map((l) => l.instrumentType as InstrumentType).filter((t) => !st.allowedInstrumentTypes.includes(t))
-        if (bad.length) throw new OrderError('forbidden', `Agents may not trade ${[...new Set(bad)].join(', ')}; nothing was sent`)
+        const bad = checkIntentInstruments(row, st.allowedInstrumentTypes)
+        if (bad) throw new OrderError('forbidden', `${bad}; nothing was sent`)
         if (st.requireApproval) {
           if (row.review !== 'approved' || !row.approval) throw new OrderError('forbidden', 'This action was not approved by the owner; nothing was sent')
           const d = store.device(row.approval.deviceId)
           if (!d || d.revokedAt || lacks(d.permissions, powerToSend(row.operation) === 'place' ? 'approve:trade' : 'approve:modify')) throw new OrderError('forbidden', 'The device that approved this was revoked or lost the permission; nothing was sent')
         }
+        // The limiter only counts attempts in this process; the sends on record decide.
+        if (this.engine!.intents.agentSends(row.env, Date.now() - 60_000) >= st.maxActionsPerMinute)
+          throw new OrderError('rate_limited', 'Rate limit for agent order actions reached; nothing was sent. Try again in a minute.')
       }
     }
   }
 
-  private engineAdapter(): AgentEngine {
+  private engineAdapter(id: string): AgentEngine {
     const e = this.engine
     if (!e) throw new Error('The order engine is not ready')
-    const p = this.principal()
+    const p = this.principal(id)
     return {
       preview: (params) => e.preview(p, params),
       prepareCancel: (params) => e.prepareCancel(p, params),
@@ -247,11 +246,14 @@ export class AgentService {
     }
   }
 
-  private context(): ToolContext {
+  private context(id: string): ToolContext {
     return {
       session: () => this.sessionAdapter(),
-      engine: () => this.engineAdapter(),
+      engine: () => this.engineAdapter(id),
       settings: () => this.settings,
+      stillAdmitted: () => {
+        if (!this.current(id)) throw new Error('Agent access was turned off or its token changed; nothing was done')
+      },
       quotes: (syms, ms) => this.opts.session().hub.snapshotQuotes(syms, ms),
       approve: (ask, signal) => this.opts.approvals.request(ask, ENV_LABEL[this.opts.session().env], signal),
       audit: (e) => {
@@ -261,6 +263,9 @@ export class AgentService {
     }
   }
 }
+
+/** An agent is its token: a new token cannot send intents made under the old one. */
+const principalId = (token: string) => `agent:${new Bun.CryptoHasher('sha256').update(token).digest('hex').slice(0, 16)}`
 
 /** Accept only well-formed values from clients. */
 export function sanitize(p: Partial<AgentSettings>): Partial<AgentSettings> {

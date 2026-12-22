@@ -265,6 +265,10 @@ export class Store {
         this.db.exec('ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0')
         this.db.exec('UPDATE devices SET needs_trade_key = 1 WHERE trade_key IS NOT NULL')
       })
+    // Who has seen the current agent token was only in the audit log, which is pruned.
+    if (this.getKv('agent_token_seen') === undefined)
+      this.db.exec(`INSERT OR IGNORE INTO kv (key, value) SELECT 'agent_token_seen', json_group_array(DISTINCT a.device_id)
+        FROM audit a JOIN secrets s ON s.name = 'mcp_token' AND a.time >= s.updated_at WHERE a.action = 'agent.token' AND a.device_id IS NOT NULL`)
   }
 
   /** Run a check and the change it allows under one write lock: no other process can write in between. */
@@ -322,6 +326,11 @@ export class Store {
 
   getSecret(name: string): string | undefined {
     return (this.db.query('SELECT value FROM secrets WHERE name = ?').get(name) as { value: string } | null)?.value
+  }
+
+  /** When a secret was last written (ISO time). */
+  secretTime(name: string): string | undefined {
+    return (this.db.query('SELECT updated_at FROM secrets WHERE name = ?').get(name) as { updated_at: string } | null)?.updated_at
   }
 
   setSecret(name: string, ciphertext: string) {

@@ -638,7 +638,7 @@ export class OrderEngine {
     }
     summary.push(`Account ${acct.accountNumber}`)
     if (first) {
-      this.checkStillWorking(first.context.components, loaded)
+      this.checkStillWorking(first.context.components, loaded.filter((o) => first.context.components?.includes(o.id)))
       summary.unshift(`An earlier cancel (intent ${first.id}) has an unknown outcome. This sends another one.`)
     }
     if (params.clientRequestId) {
@@ -681,8 +681,9 @@ export class OrderEngine {
     return sent?.id === first.id && mayCancelAgain(first) ? undefined : (sent ?? first)
   }
 
+  /** These orders all work, and no other in `orders` is open: a group's DELETE would cancel that one too. */
   private checkStillWorking(components: string[] | undefined, orders: Order[]) {
-    if (!allWorking(components, orders))
+    if (!allWorking(components, orders) || orders.some((o) => !isTerminal(o.status) && !components?.includes(o.id)))
       throw new OrderError('bad_request', `The order changed since the recheck (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}); no other cancel was sent. Recheck it.`)
   }
 

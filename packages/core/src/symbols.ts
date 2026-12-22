@@ -59,6 +59,9 @@ export type InputKind =
   | { kind: 'future-option'; symbol: string }
   | { kind: 'crypto'; symbol: string }
 
+/** tastytrade writes a share class with a slash: BRK.B is BRK/B. Anything else is left alone. */
+const slashShareClass = (symbol: string) => symbol.replace(/^([A-Z]{1,5})\.([A-Z])$/, '$1/$2')
+
 /** Classify free-form user input into a lookup strategy. */
 export function classifyInput(raw: string): InputKind {
   const input = raw.trim().toUpperCase()
@@ -69,7 +72,7 @@ export function classifyInput(raw: string): InputKind {
   }
   if (parseOcc(input)) return { kind: 'equity-option', symbol: raw.toUpperCase() }
   if (/^[A-Z]{2,6}\/USD$/.test(input)) return { kind: 'crypto', symbol: input }
-  return { kind: 'equity', symbol: input }
+  return { kind: 'equity', symbol: slashShareClass(input) }
 }
 
 export function instrumentTypeOfSymbol(symbol: string): InstrumentType {
@@ -96,9 +99,9 @@ export const ROOT_UNDERLYING: Readonly<Record<string, string>> = { SPXW: 'SPX', 
 export function underlyingSymbol(symbol: string): string {
   const root = parseOcc(symbol)?.root
   // a digit marks a contract adjusted for a corporate action (AAPL1)
-  if (root) return ROOT_UNDERLYING[root] ?? root.replace(/\d$/, '')
+  if (root) return ROOT_UNDERLYING[root] ?? slashShareClass(root.replace(/\d$/, ''))
   const future = /^\.(\/\S+)/.exec(symbol)
-  return future ? future[1] : symbol
+  return future ? future[1] : slashShareClass(symbol)
 }
 
 export function isOption(t: InstrumentType): boolean {

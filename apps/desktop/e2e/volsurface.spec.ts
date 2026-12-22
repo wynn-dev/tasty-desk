@@ -160,8 +160,7 @@ test('draws every view in the low default dock, and calls nothing live while the
   await link(page, false)
   const surface = panel(page, 'surface')
   await expect(field(surface, 'iv')).toContainText(/\d+\.\d/, { timeout: 30_000 })
-  // the size of this dock on the default 1500 x 920 desk
-  await surface.evaluate((el) => Object.assign((el as HTMLElement).style, { width: '500px', height: '245px' }))
+  // the dock as it is: about 500 x 280 on the default desk, 340 wide on a 1024 px screen
   const canvas = surface.locator('.vs-main canvas')
   for (const view of ['Term', 'Skew', 'Heatmap', 'Smile']) {
     await surface.getByRole('button', { name: view, exact: true }).click()

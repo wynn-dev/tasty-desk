@@ -66,7 +66,7 @@ export class SmileView implements View {
       text(ctx, `No quotes for ${dateText(sel.slice.date, sel.slice.dte)}`, w / 2, h / 2, c.muted, 'center')
       return
     }
-    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 30) return noRoom(ctx, w, h)
+    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < (short ? 20 : 30)) return noRoom(ctx, w, h)
 
     let lo = Infinity
     let hi = -Infinity

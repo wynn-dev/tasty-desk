@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test'
+import { rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
 
 // Instant start: the last session's desk is painted from the disk cache on the
@@ -6,6 +9,28 @@ import { expectConnected, launch, panel, pickSymbol, type Launched } from './app
 
 let a: Launched
 test.afterEach(async () => a?.close())
+
+test('an early update for another account never chooses the account on startup', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_EARLY_ACCOUNT: '1' } })
+  try {
+    a = await launch({ server })
+    await expectConnected(a.page)
+    const picker = a.page.locator('.acct-select')
+    await expect(picker).toHaveValue('5WT00001')
+    await a.page.evaluate(() => window.tasty.selectAccount('5WT00002'))
+    await expect(picker).toHaveValue('5WT00002')
+
+    // Keep the paired device but load its saved choice from the server alone.
+    const { home } = a
+    await a.close({ keepHome: true })
+    rmSync(join(home, 'cache.json'), { force: true })
+    a = await launch({ server, home })
+    await expectConnected(a.page)
+    await expect(a.page.locator('.acct-select')).toHaveValue('5WT00002')
+  } finally {
+    await server.stop()
+  }
+})
 
 test('paints the cached desk on the first frame while the server is down', async () => {
   a = await launch()

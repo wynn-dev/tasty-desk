@@ -427,6 +427,13 @@ test('after a lost cancel of a bracket whose exits are already being cancelled, 
   expect(listed.broker.orders.map((o: any) => [o.id === id, o.status]).sort()).toEqual([[false, 'Cancel Requested'], [false, 'Cancel Requested'], [true, 'Live']])
   await expect(offers).toHaveText(`Cancel only #${id}…`)
   await expect(unknown).toContainText(`#${id} still working`)
+  // without permission to cancel, the offer says why instead of failing when clicked
+  const device = JSON.parse(server.cli(['devices', 'list', '--json']))[0].id
+  server.cli(['devices', 'deny', device, 'modify'])
+  await expect(offers).toBeDisabled()
+  await expect(offers).toHaveAttribute('title', /no modify permission/)
+  server.cli(['devices', 'grant', device, 'modify'])
+  await expect(offers).toBeEnabled()
   // what is not listed is refused before anything is asked of the server
   expect(await page.evaluate((i) => (window as any).tasty.reviewCancelAgain(i).catch((e: Error) => e.message), listed.id)).toMatch(/not possible right now/)
   await offers.click()

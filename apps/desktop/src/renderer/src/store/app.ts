@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { Freshness, LockState } from '@shared/desktop'
-import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import { tasty } from '../api'
 import { resubscribeAll, seedQuotes } from './quotes'
 import { applyUserState } from './userState'
@@ -48,12 +48,27 @@ export function dismissAlarm(a: ServerAlarm) {
   alarmsBox.set(alarmsBox.get().filter((x) => x !== a))
 }
 
-const stageListeners = new Set<(o: StagedOrder & { origin?: number }) => void>()
-export function onStage(cb: (o: StagedOrder & { origin?: number }) => void) {
+type StageListener = (o: StagedOrder & { origin?: number }) => boolean
+const stageListeners = new Set<StageListener>()
+/** `cb` returns whether its ticket took the order. */
+export function onStage(cb: StageListener) {
   stageListeners.add(cb)
   return () => {
     stageListeners.delete(cb)
   }
+}
+
+let staging: { id: string; timer: ReturnType<typeof setTimeout>; done: (taken: boolean) => void } | null = null
+/**
+ * Stage an order and learn whether a ticket, in any window, took it. Nobody
+ * answers when none is there, so `false` comes after a short wait; a ticket
+ * that answers later still corrects it with `true`.
+ */
+export function stageOrder(order: StagedOrder, done: (taken: boolean) => void) {
+  if (staging) clearTimeout(staging.timer)
+  const id = crypto.randomUUID()
+  staging = { id, done, timer: setTimeout(() => done(false), 400) }
+  tasty.stage({ ...order, id })
 }
 
 let hooks = false
@@ -129,7 +144,16 @@ export async function initAppStores() {
   tasty.on('settings', afterSnapshot((s) => settingsBox.set(s)))
   tasty.on('account', afterSnapshot((a) => accountBox.set(a)))
   tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
-  tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
+  tasty.on('stage', (o) => {
+    const taken = [...stageListeners].map((cb) => cb(o)).includes(true)
+    if (taken && o.id) tasty.stageTaken(o.id)
+  })
+  tasty.on('stageTaken', (id) => {
+    if (staging?.id !== id) return
+    clearTimeout(staging.timer)
+    staging.done(true)
+    staging = null
+  })
   tasty.on('agentStatus', afterSnapshot(showAgent))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('linkPick', countPick)
@@ -202,6 +226,21 @@ export function setLinked(color: LinkColor, inst: Instrument) {
   startPick(color)
   linkBox.set({ ...linkBox.get(), [color]: inst })
   tasty.setLink(color, inst)
+}
+
+/** Show `symbol` in every panel of the link group (a click on a position or an order). */
+export function linkTo(color: LinkColor, symbol: string) {
+  const newest = startPick(color)
+  void tasty
+    .resolve(symbol)
+    .then((inst) => newest() && setLinked(color, inst))
+    .catch(() => {})
+}
+
+/** Connected, and the server did not grant this device `p`. Only says so: the server is what refuses. */
+export function useLacks(p: DevicePermission): boolean {
+  const server = useStatus()?.server
+  return server?.state === 'connected' && !server.permissions.includes(p)
 }
 
 export function positionQty(symbol: string): number {

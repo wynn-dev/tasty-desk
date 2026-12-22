@@ -42,6 +42,12 @@ export function fmtFill(o: Order): string {
   return executedOf(o) > 0 ? (fillPrice(o)?.toFixed(2) ?? '—') : ''
 }
 
+/** Decimals to show `v` with: at least 2, and at most `max` when it has more (sub-cent prices, 1/32 ticks, averages). */
+export function priceDecimals(v: number, max = 4): number {
+  const s = String(Number(v.toFixed(max)))
+  return Math.max(2, s.includes('.') ? s.length - s.indexOf('.') - 1 : 0)
+}
+
 export function fmtSigned(v: number | undefined, decimals = 2): string {
   if (v === undefined || !Number.isFinite(v)) return '—'
   return (v > 0 ? '+' : '') + fmtFixed(v, decimals)
@@ -73,7 +79,8 @@ export function fmtQty(v: number): string {
 
 export const signClass = (v: number | undefined) => (v === undefined || !Number.isFinite(v) || v === 0 ? '' : v > 0 ? 'up' : 'down')
 
-const etTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+const etTime = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+/** The one clock of the trading panels: market time, whatever the computer is set to. */
 export const fmtTimeET = (ms: number) => etTime.format(ms)
 const localTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
 export const fmtTime = (ms: number) => localTime.format(ms)

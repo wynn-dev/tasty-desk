@@ -18,9 +18,10 @@ import type {
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
+import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
+import { BROKER_NAME } from '../orders'
 import type { PanelProps } from './types'
 
 interface TicketLeg {
@@ -167,7 +168,7 @@ const OUTCOME_TEXT: Record<string, string> = {
   refused: 'Not sent',
   expired: 'Review expired: review again',
   denied: 'Not sent',
-  unknown: 'Outcome unknown: checking with tastytrade (it will not be resent)',
+  unknown: 'Outcome unknown: still being checked (it will not be resent)',
   settled: 'Cancel outcome unknown, but the order is done',
   reviewed: 'Reviewed'
 }
@@ -273,9 +274,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(
     () =>
       onStage((o) => {
-        if (o.color !== params.link) return
-        if (o.color === 'none' && !document.hasFocus()) return
-        if (o.id) tasty.stageTaken(o.id)
+        if (o.color !== params.link) return false
+        if (o.color === 'none' && !document.hasFocus()) return false
         setNotice(null)
         // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
         if (o.replace || closeSrc || lookup) {
@@ -286,7 +286,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             setEffect(o.priceEffect)
           }
           if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
-          return
+          return true
         }
         clearPrices()
         setLegs((prev) => {
@@ -298,6 +298,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           }
           return next.slice(0, 4)
         })
+        return true
       }),
     [params.link, closeSrc, lookup]
   )
@@ -385,9 +386,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }, [key])
 
   const readOnly = !!settings?.readOnly
+  const noTrade = useLacks('trade')
+  /** nothing can be sent from here: reviews only */
+  const reviewOnly = readOnly || noTrade
   // Review + send in one action only where the server allows it (never production,
   // and never when the environment is not known).
-  const quickSend = !!settings && !settings.confirmOrders && (status?.env === 'mock' || status?.env === 'sandbox') && !readOnly
+  const quickSend = !!settings && !settings.confirmOrders && (status?.env === 'mock' || status?.env === 'sandbox') && !reviewOnly
   const current = phase.kind === 'outcome' ? followed(intents, phase.intentId) : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
   const reviewed = phase.kind === 'reviewed' && phase.key === key && phase.intent.accountNumber === acct ? phase.intent : undefined
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
@@ -441,7 +445,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }
 
   const doSend = async () => {
-    if (sendLock.current || !reviewed || readOnly) return
+    if (sendLock.current || !reviewed || reviewOnly) return
     sendLock.current = true
     const intent = reviewed
     const sentKey = key
@@ -503,7 +507,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const el = e.target as HTMLElement
     if (el.tagName === 'BUTTON' || el.tagName === 'SELECT' || el.closest('.symbol-input')) return
     e.preventDefault()
-    if (e.repeat || !reviewed || readOnly) return
+    if (e.repeat || !reviewed || reviewOnly) return
     void doSend()
   }
 
@@ -524,13 +528,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const live = status?.env === 'production'
   const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'
   const review = reviewed?.dryRun ?? (phase.kind === 'sending' ? phase.intent.dryRun : undefined)
-  const [now, setNow] = useState(Date.now())
+  const [, setSecond] = useState(0)
   useEffect(() => {
     if (!reviewed) return
-    const t = setInterval(() => setNow(Date.now()), 1000)
+    const t = setInterval(() => setSecond((n) => n + 1), 1000)
     return () => clearInterval(t)
   }, [reviewed])
-  const expiresIn = reviewed ? Math.max(0, Math.round((reviewed.expiresAt - now) / 1000)) : 0
+  const expiresIn = reviewed ? Math.max(0, Math.round((reviewed.expiresAt - Date.now()) / 1000)) : 0
 
   // The picker stays as it was during a lookup: a change here tells it that something newer is shown.
   const picker = lookup?.picker ?? { initial: single ? (first?.symbol ?? '') : '', selection: [drafts, linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join() }
@@ -723,7 +727,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <dl className="facts">
             <dt>{priceEffect === 'Credit' ? 'Est. credit' : 'Est. cost'}</dt>
-            <dd>{orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
+            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
             {review?.ok && (
               <>
                 <dt>Buying power effect</dt>
@@ -745,7 +749,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           </dl>
 
           {reviewed && (
-            <div className="review-frozen" title="Exactly what the server will send to tastytrade">
+            <div className="review-frozen" title={`Exactly what the server will send to ${BROKER_NAME[reviewed.env] ?? 'the broker'}`}>
               {reviewed.summary.map((l, i) => (
                 <div key={i} className={i === reviewed.summary.length - 1 ? 'muted' : ''}>
                   {l}
@@ -773,7 +777,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               ))}
             </div>
           )}
-          {reviewed?.dryRun?.ok && reviewed.warnings.length === 0 && <div className="review ok">Order checked by tastytrade. No warnings.</div>}
+          {reviewed?.dryRun?.ok && reviewed.warnings.length === 0 && <div className="review ok">Order checked by {BROKER_NAME[reviewed.env] ?? 'the server'}. No warnings.</div>}
           {phase.kind === 'outcome' && phase.error && !phase.intentId && <div className="review bad">{phase.error}</div>}
           {phase.kind === 'outcome' && current?.outcome === 'denied' && current.dispatch === undefined ? (
             <div className="review bad">
@@ -789,13 +793,15 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           {sendError && <div className="error-box">{sendError}</div>}
 
           <div className="ticket-actions">
-            {readOnly ? (
+            {reviewOnly ? (
               <>
                 <button className="primary" disabled={busy || qty <= 0 || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
                   {busy ? 'Checking…' : 'Review'}
                   <small>{waitHint ?? describe()}</small>
                 </button>
-                <div className="note warn">Read-only: orders can be reviewed, not sent.</div>
+                <div className="note warn">
+                  {readOnly ? 'Read-only: orders can be reviewed, not sent.' : 'This device has no trade permission: orders can be reviewed, not sent. Server shows how to allow it.'}
+                </div>
               </>
             ) : reviewed || phase.kind === 'sending' ? (
               <>
@@ -848,7 +854,6 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
           Account {intent.accountNumber} · ref {intent.externalIdentifier}
           {intent.lastCheckAt ? ` · last checked ${new Date(intent.lastCheckAt).toLocaleTimeString([], { hour12: false })}${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
         </div>
-        {failed && <div className="down">{failed}</div>}
         <button
           className="small"
           disabled={busy}
@@ -857,12 +862,13 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
             setFailed(null)
             void tasty
               .recheckIntent(intent.id)
-              .then(putIntent, (e) => setFailed(`Recheck failed: ${cleanError(e)}`))
+              .then(putIntent, (e) => setFailed(cleanError(e)))
               .finally(() => setBusy(false))
           }}
         >
           Recheck
         </button>
+        {failed && <div className="down">Recheck failed: {failed}. The outcome is still unknown.</div>}
       </div>
     )
   return <div className="error-box">{`${text}${intent.error ? `: ${intent.error}` : intent.broker?.rejectReason ? `: ${intent.broker.rejectReason}` : ''}`}</div>

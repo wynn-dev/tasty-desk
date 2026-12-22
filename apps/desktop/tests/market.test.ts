@@ -139,6 +139,24 @@ describe('DesktopMarket', () => {
     expect(w2.sent[0]).toEqual([EVT.candles, snap])
   })
 
+  it('a second chart of the same symbol in a window gets the history too, and the first keeps its bars when it closes', () => {
+    const m = new DesktopMarket(10)
+    const c = fakeClient()
+    m.attach(c as never)
+    const w = fakeWindow(1)
+    m.subscribeCandles(w as never, 'QQQ', '5m', 0, false)
+    const snap: CandleUpdate = { key: 'QQQ{=5m}', snapshot: true, candles: [{ time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 }] }
+    c.emit('candles', snap)
+    w.sent.length = 0
+    m.subscribeCandles(w as never, 'QQQ', '5m', 0, false)
+    expect(w.sent).toEqual([[EVT.candles, snap]])
+    expect(c.candleSubs).toEqual(['QQQ']) // not asked twice
+    m.unsubscribeCandles(w as never, 'QQQ', '5m', false)
+    expect(c.unsubscribeCandles).not.toHaveBeenCalled()
+    m.unsubscribeCandles(w as never, 'QQQ', '5m', false)
+    expect(c.unsubscribeCandles).toHaveBeenCalledTimes(1)
+  })
+
   it('a different server never replays old quotes, bars or subscriptions into a reloaded window', () => {
     const m = new DesktopMarket()
     const w = fakeWindow(1)

@@ -18,7 +18,7 @@ it('leaves a readable plot in every panel an iPhone can have', () => {
   for (let height = 240; height <= 900; height += 10)
     for (const width of [160, 340, 402, 466, 640, 874]) {
       const f = chartFit(width, height)
-      const plot = height - 38 - (f.intervals === 'row' ? 41 : 0) - (f.stats ? 84 : 0)
+      const plot = height - 38 - (f.intervals === 'row' ? 41 : 0) - (f.stats ? 100 : 0)
       expect(plot).toBeGreaterThanOrEqual(f.intervals === 'row' && f.tools === 'title' ? 200 : 160)
     }
 })

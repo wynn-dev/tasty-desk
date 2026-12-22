@@ -11,13 +11,13 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 ## What it does
 
-- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe to remove, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
+- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe a row left to remove it, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). EDIT also makes, renames and deletes lists. While the server is away the lists can't be changed, and the screen says so. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;
-  - 17 drawing tools with touch handles, synced per symbol through the server;
+  - 17 drawing tools with touch handles, notes you can write and edit, synced per symbol through the server. Each edit is kept on the phone until the server has it;
   - position and working-order lines; drag an order line to change its price, confirmed with Face ID or Touch ID;
-  - quote stats underneath.
+  - quote stats underneath, where the panel is tall enough. In a low or narrow panel the plot keeps its room and the rest gives way (`lib/chartFit.ts`).
 - **Option chain.** An expirations strip and strikes around the money, with delta and IV when there is room.
   - Tap a bid to sell or an ask to buy. MULTI-LEG appends legs.
   - One-tap builders: calls, puts, debit and credit verticals, straddles, strangles, iron condors.

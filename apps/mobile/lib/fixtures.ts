@@ -8,7 +8,7 @@ import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
 import { stored, writeJson } from './persist'
 import { settings, ui, type CompactTab, type SideTab, type VolViewId } from './state'
-import { DUO_POSES, layoutOverride, noCanvas } from './testing'
+import { auditing, DUO_POSES, layoutOverride, noCanvas } from './testing'
 import { forcedText } from './textScale'
 import { emptyDraft } from './ticket'
 
@@ -33,6 +33,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   }
   const canvas = p.get('canvas')
   if (canvas === '0' || canvas === '1') noCanvas.set(canvas === '0')
+  if (p.get('audit')) auditing.set(p.get('audit') === '1')
   const bio = p.get('biometry')
   if (bio) One.Storage.setItem(stored('td.test.biometry'), bio)
   const grid = p.get('grid')

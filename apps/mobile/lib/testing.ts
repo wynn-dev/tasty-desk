@@ -9,6 +9,9 @@ import { createStore } from './store'
  */
 export const noCanvas = createStore(false)
 
+/** Log what cannot be read on the screen (lib/audit.ts) whenever that changes. */
+export const auditing = createStore(false)
+
 /** Force a window shape (size class, hinge, segments) for layout tests. */
 export const layoutOverride = createStore<LayoutInput | null>(null)
 

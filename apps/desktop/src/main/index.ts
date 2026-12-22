@@ -638,6 +638,8 @@ function registerIpc() {
   // that intent. Every call names its account; nothing is rebuilt here.
   handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
     const i = noteIntent(await call('orders.preview', p))
+    // An older server would send it whatever is held by then.
+    if (p.closes && i.outcome === 'reviewed' && !i.effects) throw new Error('This server cannot check that the order still closes the position. Nothing was sent. Update the server.')
     // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
     const send = submit && i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i, []) === said
     return send ? submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said) : i

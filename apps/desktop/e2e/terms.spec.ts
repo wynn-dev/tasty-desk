@@ -114,6 +114,7 @@ test('quick send: Space held still, Enter and a click without a pointer (VoiceOv
   const page = await open({ quick: true })
   const { ticket, send } = await sellAapl(page)
   const out: string[] = []
+  let left = 100
   for (const [n, go] of [
     [2, () => send.press('Space', { delay: 60 })],
     [3, () => send.press('Enter')],
@@ -125,7 +126,9 @@ test('quick send: Space held still, Enter and a click without a pointer (VoiceOv
     await expect(ticket.locator('.ok-box')).toBeVisible()
     out.push(`place Sell to Close ${n} AAPL`)
     expect(await sent(page)).toEqual(out)
-    await page.waitForTimeout(50)
+    // the next one is for the position this one leaves: a fill between its review and its send refuses it
+    left -= n
+    await expect.poll(() => page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).positions.find((p: any) => p.symbol === 'AAPL').quantity)).toBe(left)
   }
 })
 

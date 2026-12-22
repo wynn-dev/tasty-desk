@@ -19,11 +19,16 @@ import { outcomeOf, putIntents, putLost } from './intents'
 import { createOrderFlow, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { ticket } from './state'
-import { buildBracket, buildOrder, describeApproval, describeChange, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
+import { buildBracket, buildOrder, closesFuture, describeApproval, describeChange, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
 const api = {
-  preview: (p: PreviewParams) => call('orders.preview', p),
+  async preview(p: PreviewParams) {
+    const i = await call('orders.preview', p)
+    // An older server would send it whatever is held by then.
+    if (p.closes && i.outcome === 'reviewed' && !i.effects) throw new Error('This server cannot check that the order still closes the position. Nothing was sent. Update the server.')
+    return i
+  },
   submit: async (i, prompt) => signingClient().submitConfirmed(i, confirmTrade, prompt),
   get: (intentId) => call('intents.get', { intentId })
 } satisfies OrderApi<PreviewParams>
@@ -75,7 +80,9 @@ export function newTicket(draft: TicketDraft = emptyDraft()) {
 
 function paramsFor(d: TicketDraft, accountNumber: string): PreviewParams {
   const bracket = buildBracket(d, positionQty)
-  return bracket ? { accountNumber, operation: 'bracket', bracket } : { accountNumber, operation: 'place', order: buildOrder(d, positionQty) }
+  if (bracket) return { accountNumber, operation: 'bracket', bracket }
+  const order = buildOrder(d, positionQty)
+  return { accountNumber, operation: 'place', order, closes: closesFuture(order, positionQty) }
 }
 
 let reviewedFrom = ''

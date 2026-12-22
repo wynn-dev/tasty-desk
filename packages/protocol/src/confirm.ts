@@ -40,8 +40,9 @@ export function tradeKeyPayload(p: { serverId: string; deviceId: string; publicK
 export type ConfirmedContent = Record<string, unknown>
 
 /**
- * `orders.submit`: the reviewed intent, down to the exact broker request and
- * the words it was shown with (a cancel's are the open orders it ends).
+ * `orders.submit`: the reviewed intent, down to the exact broker request, the
+ * words it was shown with (a cancel's are the open orders it ends) and what it
+ * does to each position.
  */
 export function intentContent(i: OrderIntent): ConfirmedContent {
   return {
@@ -52,7 +53,8 @@ export function intentContent(i: OrderIntent): ConfirmedContent {
     targetComplexOrderId: i.targetComplexOrderId,
     externalIdentifier: i.externalIdentifier,
     request: i.request,
-    summary: i.summary
+    summary: i.summary,
+    effects: i.effects
   }
 }
 

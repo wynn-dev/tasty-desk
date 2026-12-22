@@ -486,16 +486,13 @@ describe('brackets (finding #12, L)', () => {
         })
 
         for (const source of ['both', 'the account store', 'GET positions'])
-          it(`${what} in ${source}: ${offsets ? 'refused' : 'as before'} at the send`, async () => {
+          it(`${what} in ${source}: ${held ? 'refused' : 'as before'} at the send`, async () => {
             f = fixture()
             show(0, 0)
             const i = await f.engine.preview(device(), params)
-            // reviewed over that position, as a server without the rule at the review would have
-            f.store.db.query("UPDATE intents SET context = json_set(context, '$.positionAtReview', ?) WHERE id = ?").run(held, i.id)
             show(source === 'GET positions' ? 0 : held, source === 'the account store' ? 0 : held)
             const r = await f.engine.submit(device(), { intentId: i.id, accountNumber: 'A1' })
-            if (offsets) expect(r.error).toMatch(/must not close a position/)
-            else if (held && source !== 'both') expect(r.error).toMatch(/position changed since review/)
+            if (held) expect(r.error).toMatch(/position changed since review/)
             else expect(r.outcome).toBe('accepted')
             expect(f.broker.transmits).toHaveLength(r.outcome === 'accepted' ? 1 : 0)
           })

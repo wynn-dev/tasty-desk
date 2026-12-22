@@ -416,12 +416,12 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
   // orders, in every state, after every kind of recheck, with another cancel
   // already sent or not: what is offered is accepted, covers what the recheck
   // showed working and nothing else, and goes out once.
-  const STATUS = ['Live', 'Cancel Requested', 'partly filled', 'Filled', 'Cancelled']
+  const STATUS = ['Live', 'not cancellable', 'Cancel Requested', 'partly filled', 'Filled', 'Cancelled']
   const RECHECK = ['complete', 'incomplete', 'complete, then incomplete', 'without the first order'] as const
   const EARLIER = ['no other cancel', 'another of the group, unknown', 'another of the group, on its way', 'another of the first, unknown', 'another of the first, on its way'] as const
   const groups = (n: number): string[][] => (n ? groups(n - 1).flatMap((g) => STATUS.map((x) => [...g, x])) : [[]])
   const legs = (left: number) => [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': String(left), action: 'Buy to Open', fills: [] }]
-  const move = (raw: any, status: string) => change(raw, { status: status === 'partly filled' ? 'Live' : status, legs: legs(status === 'Filled' ? 0 : status === 'partly filled' ? 6 : 10) })
+  const move = (raw: any, status: string) => change(raw, { status: ['partly filled', 'not cancellable'].includes(status) ? 'Live' : status, cancellable: ['Live', 'partly filled'].includes(status), legs: legs(status === 'Filled' ? 0 : status === 'partly filled' ? 6 : 10) })
   const choices = (id: string) => view(id).cancelAgain ?? []
   const table = async (states: string[], recheck: (typeof RECHECK)[number], earlier: (typeof EARLIER)[number]) => {
     const raws = states.map(() => member('order', 'Live', { legs: legs(10) }))

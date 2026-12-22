@@ -1,0 +1,51 @@
+name: check
+
+# Every pull request (docs-only ones too: no path filter, so there is always a
+# result) runs the same checks as `edge` on main. Nothing is packaged or
+# published here, and the token can only read.
+
+on:
+  pull_request:
+
+# A newer push to the same pull request replaces its older run.
+concurrency:
+  group: check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm typecheck
+      # vitest (core, protocol, desktop) + bun test (server: unit and integration)
+      - run: pnpm test
+
+  e2e:
+    name: e2e
+    # The desktop app ships for macOS, and its e2e suite runs there.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Simulator server only; the live spec skips without credentials.
+      - run: pnpm test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: |
+            apps/desktop/e2e-report
+            apps/desktop/e2e-results
+          retention-days: 7

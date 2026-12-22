@@ -35,7 +35,7 @@ test(
     const server = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'watch', pair: server.pairLink(['read']) })
     const saved = () => {
-      const db = join(server.config, 'data', 'tdsrv.db')
+      const db = join(server.config, 'data', 'simulator', 'tdsrv.db')
       const value = execFileSync('sqlite3', [db, "select value from kv where key='watchlists'"], { encoding: 'utf8' })
       const lists: SyncedWatchlists = JSON.parse(value)
       return lists.lists[0]!.items.map((item) => item.symbol)

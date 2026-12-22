@@ -30,6 +30,10 @@ export function defaultDataDir(configDir: string): string {
 export const CONFIG_FILE = 'config.json'
 export const MASTER_KEY_FILE = 'master.key'
 export const DB_FILE = 'tdsrv.db'
+/** the simulator's own data folder, inside the data folder */
+export const SIMULATOR_DIR = 'simulator'
+/** locked by the one server running on a data folder */
+export const LOCK_FILE = 'server.lock'
 /** written by a running server: pid and the URL it actually listens on */
 export const RUNTIME_FILE = 'server.json'
 /** written by `service install`: exactly what it created */

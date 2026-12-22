@@ -1,5 +1,5 @@
 import type { Server, ServerWebSocket } from 'bun'
-import { existsSync, rmSync } from 'node:fs'
+import { rmSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import type { MarketSink } from '@tasty-desk/core'
@@ -8,7 +8,6 @@ import type {
   CandleUpdate,
   ChainExpiration,
   DevicePermission,
-  Env,
   Instrument,
   InstrumentType,
   MarketMetrics,
@@ -70,6 +69,7 @@ import type { DeviceRecord, Store } from './db'
 import type { OptionChain } from '@tasty-desk/core/types'
 import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
+import { lockDataDir } from './lock'
 import { AgentService } from './mcp/agents'
 import { checkHost, loopbackHosts } from './mcp/security'
 import { agentTokenSeenBy } from './mcp/token'
@@ -117,8 +117,6 @@ export interface DeskServerOptions {
   box: SecretBox
   /** TASTY_FORCE_READONLY=1 or --read-only */
   forceReadOnly: boolean
-  /** --simulator */
-  env?: Env
   /** --insecure: allow plain HTTP on any address (loud warning) */
   insecure?: boolean
   /** --allow-private-http (or config) */
@@ -381,7 +379,7 @@ export class DeskServer {
   constructor(private opts: DeskServerOptions) {
     const cfg = opts.config
     this.log = opts.log ?? ((l) => console.log(l))
-    this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly, env: opts.env })
+    this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly })
     this.approvals = new ApprovalBroker(
       () => [...this.conns.values()].filter((c) => c.device),
       (req, outcome, deviceId) =>
@@ -575,6 +573,19 @@ export class DeskServer {
   // ------------------------------------------------------------ lifecycle
 
   async start() {
+    // First of all: a start that finds another server here must change nothing.
+    this.unlock = lockDataDir(this.opts.store.dataDir)
+    try {
+      this.run()
+    } catch (e) {
+      await this.stop()
+      throw e
+    }
+  }
+
+  private unlock: (() => void) | null = null
+
+  private run() {
     const cfg = this.opts.config
     const host = this.opts.host ?? cfg.listen.host
     const port = this.opts.port ?? cfg.listen.port
@@ -647,7 +658,7 @@ export class DeskServer {
     try {
       writeSecretFile(
         join(this.opts.config.dataDir, RUNTIME_FILE),
-        JSON.stringify({ pid: process.pid, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
+        JSON.stringify({ pid: process.pid, locks: true, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
       )
     } catch (e) {
       this.log(`could not write the runtime file: ${(e as Error).message}`)
@@ -666,8 +677,11 @@ export class DeskServer {
     this.session.stop()
     this.server?.stop(true)
     this.server = null
-    const rt = join(this.opts.config.dataDir, RUNTIME_FILE)
-    if (existsSync(rt)) rmSync(rt, { force: true })
+    // Without the lock, the runtime file is another server's.
+    if (!this.unlock) return
+    rmSync(join(this.opts.config.dataDir, RUNTIME_FILE), { force: true })
+    this.unlock()
+    this.unlock = null
   }
 
   /** Close every client connection (clients reconnect unless the code is fatal). */

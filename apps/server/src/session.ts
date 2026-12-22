@@ -45,8 +45,6 @@ export interface SessionOptions {
   box: SecretBox
   /** TASTY_FORCE_READONLY=1 or `start --read-only`: locked for the life of the process */
   forceReadOnly: boolean
-  /** override the environment (start --simulator) */
-  env?: Env
 }
 
 const EMPTY: AccountSnapshot = { accounts: [], positions: [], orders: [] }
@@ -82,7 +80,7 @@ export class ServerSession {
   brokerageGen = 0
 
   constructor(private opts: SessionOptions) {
-    this.env = opts.env ?? toCoreEnv(opts.config.env)
+    this.env = toCoreEnv(opts.config.env)
     this.status = {
       sessionId: ++ServerSession.seq,
       env: this.env,

@@ -90,11 +90,14 @@ function tlsMismatch(ctx: AuthContext, reported?: string): boolean {
   return !sameFingerprint(reported, ctx.tlsFingerprint)
 }
 
+/** Apps show this as it is. It goes in the close frame, so at most 123 bytes. */
+export const REMOVED_BY_UPGRADE = "Server upgraded: it can't tell old live pairings from simulator ones. Pair this device again: run tdsrv pair on the server."
+
 export async function authenticate(ctx: AuthContext, msg: AuthMsg): Promise<AuthOutcome> {
   if (typeof msg.deviceId !== 'string' || typeof msg.signature !== 'string')
     return { ok: false, code: 'bad_request', message: 'Malformed auth message' }
   const device = ctx.store.device(msg.deviceId)
-  if (!device) return { ok: false, code: 'auth_failed', message: 'Unknown device. Pair it again.' }
+  if (!device) return { ok: false, code: 'auth_failed', message: ctx.store.removedDevices()?.includes(msg.deviceId) ? REMOVED_BY_UPGRADE : 'Unknown device. Pair it again.' }
   if (device.revokedAt) return { ok: false, code: 'revoked', message: 'This device was revoked on the server. Pair it again.' }
   if (tlsMismatch(ctx, msg.tlsFingerprint)) return { ok: false, code: 'auth_failed', message: 'TLS certificate mismatch' }
   let sig: Uint8Array

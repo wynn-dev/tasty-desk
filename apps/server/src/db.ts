@@ -225,11 +225,16 @@ function toDevice(r: DeviceRow): DeviceRecord {
   }
 }
 
+const REMOVED_DEVICES = 'removed_devices'
+
+type World = 'live' | 'simulator'
+
 export class Store {
   readonly db: Database
   private candleCaches = new Map<string, CandleCache>()
 
-  constructor(readonly dataDir: string) {
+  /** `world`: who opens it, when it must be allowed to (see `refuseOther`) before anything in it changes. */
+  constructor(readonly dataDir: string, world?: World) {
     ensureDir(dataDir)
     const path = join(dataDir, DB_FILE)
     const fresh = !existsSync(path)
@@ -238,9 +243,21 @@ export class Store {
     // synchronous = FULL: an intent claimed for dispatch is on disk before
     // the order goes out. This file only holds low-volume bookkeeping; the
     // candle cache lives in its own files.
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;')
-    this.db.exec(SCHEMA)
-    this.migrate()
+    // The simulator's store is made by whichever command comes first, `start`
+    // and `pair` at once too: wait for each other, and add columns one by one.
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
+    try {
+      this.exclusive(() => {
+        const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
+        if (world && !empty) this.refuseOther(world)
+        this.db.exec(SCHEMA)
+        this.migrate()
+        if (empty) this.setMeta('world', 'new')
+      })
+    } catch (e) {
+      this.db.close()
+      throw e
+    }
     // Before 0.3 the candle cache lived here with no record of which market
     // data source (simulator or real) produced it. Drop it: it cannot be trusted.
     this.db.exec('DROP TABLE IF EXISTS candles')
@@ -260,11 +277,10 @@ export class Store {
     const devices = cols('devices')
     if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')
     // Set for the phone app, and for any device that ever registered a trade key: it never trades without one.
-    if (!devices.has('needs_trade_key'))
-      this.exclusive(() => {
-        this.db.exec('ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0')
-        this.db.exec('UPDATE devices SET needs_trade_key = 1 WHERE trade_key IS NOT NULL')
-      })
+    if (!devices.has('needs_trade_key')) {
+      this.db.exec('ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0')
+      this.db.exec('UPDATE devices SET needs_trade_key = 1 WHERE trade_key IS NOT NULL')
+    }
     // Who has seen the current agent token was only in the audit log, which is pruned.
     if (this.getKv('agent_token_seen') === undefined)
       this.db.exec(`INSERT OR IGNORE INTO kv (key, value) SELECT 'agent_token_seen', json_group_array(DISTINCT a.device_id)
@@ -330,6 +346,52 @@ export class Store {
 
   setKv(key: string, value: unknown) {
     this.db.query('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value))
+  }
+
+  // ------------------------------------------------------------ whose store it is
+
+  /**
+   * `meta.world` says whose store this is: 'new' until someone claims it, and
+   * nothing at all in one of an earlier version. That one may be a live
+   * server's, also in a folder named `simulator`, so the simulator never takes it.
+   */
+  private refuseOther(world: World) {
+    const is = this.meta('world')
+    if (is === world || is === 'new' || (!is && world === 'live')) return
+    if (!is) throw new Error(`${this.dataDir} holds data of an earlier version, which may be a live server's. The simulator doesn't use it: give the simulator another data folder.`)
+    throw new Error(`${this.dataDir} is ${is === 'live' ? "a live server's" : "a simulator's"} data folder. Use another one for ${world === 'live' ? 'the live server' : 'the simulator'}.`)
+  }
+
+  /**
+   * Called before the CLI uses this store: from the first time on it is the
+   * live server's or the simulator's, never the other's. In earlier versions
+   * both used the same one, and nothing in it says what was allowed where. So
+   * the first time it is used for live, its devices, pairing codes, agent token
+   * and agent settings are removed, once; everything else stays. (A device
+   * only revoked could not pair again: an app does so with the key it has.)
+   * `before` runs before the store is claimed, and may throw to stop it.
+   * Returns whether anything was removed.
+   */
+  claim(world: World, before: () => void): boolean {
+    return this.exclusive(() => {
+      if (this.meta('world') === world) return false
+      this.refuseOther(world)
+      before()
+      this.setMeta('world', world)
+      const has = (sql: string) => this.db.query(`SELECT 1 FROM ${sql} LIMIT 1`).get() !== null
+      if (world === 'simulator' || !(has('devices') || has('pairing_codes') || has("secrets WHERE name = 'mcp_token'") || has("kv WHERE key = 'agent'"))) return false
+      // Their apps are told why (see authenticate).
+      this.setKv(REMOVED_DEVICES, this.devices().map((d) => d.id))
+      this.db.exec("DELETE FROM devices; DELETE FROM pairing_codes; DELETE FROM kv WHERE key IN ('agent', 'agent_token_seen')")
+      this.deleteSecret('mcp_token')
+      this.bump('devices_rev')
+      return true
+    })
+  }
+
+  /** The devices `claim` removed; undefined when it removed nothing. */
+  removedDevices(): string[] | undefined {
+    return this.getKv<string[]>(REMOVED_DEVICES)
   }
 
   // ------------------------------------------------------------ secrets (ciphertext only)

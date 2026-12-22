@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import type { AgentSettings, Env } from '@tasty-desk/core/types'
-import { CONFIG_FILE, defaultDataDir } from './paths'
+import { CONFIG_FILE, defaultDataDir, SIMULATOR_DIR } from './paths'
 
 export type ServerEnv = 'production' | 'sandbox' | 'simulator'
 
@@ -88,6 +88,18 @@ export function defaultConfig(configDir: string, patch: Partial<ServerConfig> = 
 
 export function toCoreEnv(e: ServerEnv): Env {
   return e === 'simulator' ? 'mock' : e
+}
+
+/**
+ * The server a config describes, or with `simulator` the simulator beside it.
+ * The simulator, configured or asked for, has its own data folder, so its
+ * devices, agent settings, token and read-only switch are never the live
+ * server's. To clients it is another server: they tell servers apart by id.
+ * Beside a live server it is not at that one's public URL either.
+ */
+export function serverFor(c: ServerConfig, simulator = false): ServerConfig {
+  if (!simulator && c.env !== 'simulator') return c
+  return { ...c, publicUrl: c.env === 'simulator' ? c.publicUrl : undefined, env: 'simulator', serverId: `${c.serverId}-simulator`, dataDir: join(c.dataDir, SIMULATOR_DIR) }
 }
 
 export const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }

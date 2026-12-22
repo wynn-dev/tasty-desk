@@ -301,7 +301,8 @@ export interface Methods {
   'devices.grant': { params: { deviceId: string; permissions: DevicePermission[] }; result: DeviceInfo }
   'devices.revoke': { params: { deviceId: string }; result: DeviceInfo }
   'agent.status': { params: void; result: AgentStatus }
-  'agent.update': { params: { patch: Partial<AgentSettings> }; result: AgentStatus }
+  /** With `settingsVersion`, a change that lets agents do more unapproved is refused if the settings are no longer that version. */
+  'agent.update': { params: { patch: Partial<AgentSettings>; settingsVersion?: string }; result: AgentStatus }
   'agent.regenerateToken': { params: void; result: AgentStatus }
   /** reveals the MCP bearer token (admin only; the desktop puts it on the clipboard) */
   'agent.token': { params: void; result: { token: string; url: string } }

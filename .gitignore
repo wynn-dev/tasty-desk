@@ -1,6 +1,7 @@
 node_modules/
 out/
 dist/
+*.bun-build
 *.log
 .DS_Store
 bench-results/

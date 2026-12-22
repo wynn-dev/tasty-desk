@@ -177,16 +177,30 @@
   color: var(--muted);
   margin-left: 6px;
 }
+/* Legs, price and chart side by side while their longest lines fit, otherwise the next one below. */
 .sb-body {
-  display: grid;
-  grid-template-columns: minmax(250px, 1.2fr) minmax(200px, 1fr) minmax(180px, 1.1fr);
+  display: flex;
+  flex-wrap: wrap;
+  overflow: hidden;
 }
 .sb-body > div {
   padding: 7px 8px;
-  min-width: 0;
+  /* the first divider of each row and column falls under the clipped edge */
+  margin: -1px 0 0 -1px;
+  border: solid var(--line);
+  border-width: 1px 0 0 1px;
 }
-.sb-body > div + div {
-  border-left: 1px solid var(--line);
+.sb-body > .sb-legs {
+  flex: 1.2 1 min-content;
+  min-width: 250px;
+}
+.sb-body > .sb-risk {
+  flex: 1 1 min-content;
+  min-width: 200px;
+}
+.sb-body > .sb-plot {
+  flex: 1.1 1 180px;
+  min-width: 0;
 }
 .sb h3 {
   margin: 0 0 4px;
@@ -228,6 +242,7 @@
   color: var(--muted);
 }
 .sb-price .seg {
+  flex: none;
   align-self: center;
   margin-right: 4px;
 }
@@ -357,23 +372,24 @@
   .oh-exp {
     display: none;
   }
+  /* a leg too long for the panel breaks after its date, so its quote stays in view */
+  .sb-legs td:nth-child(2) {
+    white-space: normal;
+  }
+  .sb-legs td:nth-child(2) span {
+    white-space: nowrap;
+  }
+}
+
+@container (max-width: 340px) {
+  .oh-cell {
+    padding: 4px 4px 5px;
+  }
 }
 
 @container (max-width: 760px) {
-  .sb-body {
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  }
   .sb-body > .sb-plot {
     display: none;
-  }
-}
-@container (max-width: 520px) {
-  .sb-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .sb-body > div + div {
-    border-left: none;
-    border-top: 1px solid var(--line);
   }
 }
 

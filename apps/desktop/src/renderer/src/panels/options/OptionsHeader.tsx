@@ -45,11 +45,12 @@ function earningsText(m: MarketMetrics | undefined, today: string) {
   const days = daysBetween(today, date)
   const when = e?.timeOfDay === 'BTO' ? 'before the open' : e?.timeOfDay === 'AMC' ? 'after the close' : 'time not announced'
   const tag = e?.timeOfDay === 'BTO' ? 'BMO' : e?.timeOfDay === 'AMC' ? 'AMC' : ''
-  if (days < 0) return { value: 'Not set', note: `last ${shortDate(date, today)}`, muted: true, title: `Last reported ${date}. The next date is not announced.` }
+  if (days < 0) return { value: 'TBA', note: `last ${shortDate(date, today)}`, muted: true, title: `Last reported ${date}. The next date is not announced.` }
   return {
     value: shortDate(date, today),
-    note: [days === 0 ? 'today' : `${days}d`, tag, e?.estimated ? 'est.' : ''].filter(Boolean).join(' '),
+    note: [days === 0 ? 'today' : `${days}d`, tag].filter(Boolean).join(' '),
     muted: false,
+    estimated: !!e?.estimated,
     title: `Next earnings ${date}, ${when}${e?.estimated ? '. The date is an estimate, not confirmed by the company' : ''}`
   }
 }
@@ -107,7 +108,7 @@ export function OptionsHeader({ chain, exp, under }: { chain: OptionChain | null
             note={diff !== undefined ? 'pts' : undefined}
             title="30-day implied minus 30-day historical volatility, in volatility points. Positive: options price in more movement than there has been."
           />
-          <Cell label="Earnings" {...earnings} note={earn?.note} title={earn?.title ?? (m ? `${symbol} has no earnings date` : undefined)} />
+          <Cell label={earn?.estimated ? 'Earnings (est.)' : 'Earnings'} {...earnings} note={earn?.note} title={earn?.title ?? (m ? `${symbol} has no earnings date` : undefined)} />
           <Cell
             label="Ex-div"
             {...exDiv}

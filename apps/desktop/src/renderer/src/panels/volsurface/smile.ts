@@ -75,7 +75,10 @@ export class SmileView implements View {
         hi = Math.max(hi, p.iv, p.ask ?? p.iv)
       }
     const scale = niceScale(lo, hi, Math.max(2, Math.min(8, (b.y1 - b.y0) / 46)))
-    const y = yAxis(ctx, b, scale, undefined, [sel.point?.iv, m.hover && m.at(m.hover)?.point.iv])
+    // the hovered point, when its expiration is on this chart
+    const over = m.hover && m.at(m.hover)
+    const hv = over && all.includes(over.slice) ? over : undefined
+    const y = yAxis(ctx, b, scale, undefined, [sel.point?.iv, hv?.point.iv])
     const raw = axisDomain(m.axis, all)
     const pad = (raw[1] - raw[0]) * 0.02
     const dom: [number, number] = [raw[0] - pad, raw[1] + pad]
@@ -86,8 +89,7 @@ export class SmileView implements View {
     }
     const taken = new Labels()
     const reserve = (q: { slice: Slice; point: SlicePoint } | undefined) => {
-      const at = q && all.includes(q.slice) ? xOf(q.slice, q.point) : undefined
-      return at
+      return q && xOf(q.slice, q.point)
     }
 
     // spot and one expected move either side, where they fall on this axis
@@ -117,7 +119,7 @@ export class SmileView implements View {
     }
 
     // x labels; the selected and hovered strikes get their own tags later
-    const tags = [reserve(sel.point && { slice: s0, point: sel.point }), reserve(m.hover && m.at(m.hover))]
+    const tags = [reserve(sel.point && { slice: s0, point: sel.point }), reserve(hv)]
     for (const t of axisTicks(m.axis, dom, Math.max(2, (b.x1 - b.x0) / 74))) {
       const x = X(t.pos)
       line(ctx, px(x), b.y1, px(x), b.y1 + 4, c.strong)
@@ -163,8 +165,7 @@ export class SmileView implements View {
       tag(ctx, pct(p.iv), b.x0 - 2, y(p.iv), { fg: '#111111', bg: plate, align: 'right', x0: 0 })
     }
     if (sel.point) mark(s0, sel.point, 'rgba(224, 163, 54, 0.4)', c.accent, c.accent)
-    const hv = m.hover && m.at(m.hover)
-    if (hv && all.includes(hv.slice)) mark(hv.slice, hv.point, 'rgba(255, 255, 255, 0.4)', c.bright, '#f0f0f0')
+    if (hv) mark(hv.slice, hv.point, 'rgba(255, 255, 255, 0.4)', c.bright, '#f0f0f0')
   }
 
   private smile(

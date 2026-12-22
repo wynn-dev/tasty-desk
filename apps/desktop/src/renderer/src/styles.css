@@ -2262,11 +2262,13 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
-@container panel (max-height: 190px) and (max-width: 260px) {
-  /* a scroll bar that takes up space would push Acknowledge off that line; the wheel still scrolls */
+/* a scroll bar that takes up space would push Acknowledge off that line; narrower it is off anyway, and the bar leads to it */
+@container panel (max-height: 190px) and (min-width: 236px) and (max-width: 260px) {
   .notices {
     scrollbar-width: none;
   }
+}
+@container panel (max-height: 190px) and (max-width: 260px) {
   .inflight-head .if-room {
     display: none;
   }

@@ -387,6 +387,7 @@ test('after a lost cancel of a bracket whose exits are already being cancelled, 
   await expect(orders.locator('tbody tr')).toHaveCount(3)
   await orders.getByRole('button', { name: 'Cancel bracket' }).first().click()
   const dialog = page.getByRole('alertdialog')
+  await dialog.getByRole('button', { name: 'Cancel orders' }).click()
   const unknown = orders.locator('.inflight-row', { hasText: 'Outcome unknown' })
   await expect(unknown).toBeVisible()
   const offers = unknown.getByRole('button', { name: /^Cancel / })
@@ -414,6 +415,24 @@ test('after a lost cancel of a bracket whose exits are already being cancelled, 
   await server.stop()
 })
 
+test('a group cancel that is not settled names the order still working, and offers another cancel of the group', async () => {
+  const { server, page, orders, unknown, again } = await lostCancel()
+  const error = 'Order #1007 is in this group and still working (Live); it was not there when the cancel was reviewed.'
+  await a.app.evaluate(
+    ({ BrowserWindow }, i) => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('intent:update', i)),
+    await page.evaluate(async (error) => {
+      const i = (await (window as any).tasty.intents()).find((x: any) => x.operation === 'cancel')
+      return { ...i, targetOrderId: undefined, targetComplexOrderId: '77', error, cancelAgain: [{ orders: ['1000', '1007'] }], updatedAt: i.updatedAt + 1 }
+    }, error)
+  )
+  await expect(unknown).toContainText(error)
+  await expect(unknown).toContainText('an order of the group is still working')
+  await expect(again).toBeEnabled()
+  await expect(orders).not.toContainText('did not go through')
+  await a.close()
+  await server.stop()
+})
+
 test('the offer of another cancel is withdrawn, with its open review, when another device cancels the order', async () => {
   const { server, page, id, unknown, again, dialog } = await lostCancel()
   await unknown.getByRole('button', { name: 'Recheck' }).click()
@@ -425,7 +444,7 @@ test('the offer of another cancel is withdrawn, with its open review, when anoth
   expect((await phone.submitIntent({ intentId: review.id, accountNumber: review.accountNumber })).outcome).toBe('accepted')
   await expect(dialog).toHaveCount(0)
   await expect(again).toHaveCount(0)
-  await expect(panel(page, 'orders')).toContainText('the other cancel was not sent')
+  await expect(panel(page, 'orders')).toContainText('no longer confirmed what still works, so the other cancel was not sent')
   // the phone's is the only other one that went out
   expect(await sentCancels(page, id)).toEqual({ sent: 2, again: 1 })
   phone.close()

@@ -270,7 +270,7 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
   useEffect(() => {
     if (!withdrawn) return
     setAgain(null)
-    note(again.review.accountNumber, { failed: 'The order is no longer confirmed as working, so the other cancel was not sent.' })
+    note(again.review.accountNumber, { failed: 'It is no longer confirmed what still works, so the other cancel was not sent. Recheck to see it.' })
   }, [withdrawn])
   if (!open.length && !late.length && !again && !err) return null
   const reviewAgain = async (first: OrderIntent, orderId?: string) => {
@@ -325,14 +325,14 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
           </span>
           {i.outcome === 'unknown' && (
             <>
-              <span className="muted"> · never resent automatically{i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : 'the order is'} still working` : ''}</span>
+              <span className="muted"> · never resent automatically{i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working` : ''}</span>
               {i.error && <div className="muted">{i.error}</div>}
               <button className="small" disabled={busy === i.id} onClick={() => act(i.id, () => tasty.recheckIntent(i.id))}>
                 Recheck
               </button>
               {i.cancelAgain?.map(({ orderId }) => (
                 // stays enabled during its own review: a disabled button loses the focus the dialog gives back
-                <button key={orderId ?? ''} className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : orderId ? 'Review a cancel of this order only' : 'Review another cancel of this order'} onClick={() => void reviewAgain(i, orderId)}>
+                <button key={orderId ?? ''} className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working'} onClick={() => void reviewAgain(i, orderId)}>
                   {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
                 </button>
               ))}

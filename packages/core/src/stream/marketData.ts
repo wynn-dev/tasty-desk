@@ -167,12 +167,7 @@ export class MarketDataHub {
     if (was && !this.connected) {
       this.gen++
       this.sides.clear()
-      const mask = QF_BID | QF_ASK | QF_BID_SIZE | QF_ASK_SIZE
-      for (const [sym, q] of this.fan.quotes) {
-        if (q.bid === undefined && q.ask === undefined && q.bidSize === undefined && q.askSize === undefined) continue
-        q.bid = q.ask = q.bidSize = q.askSize = undefined
-        this.fan.touch(sym, mask)
-      }
+      for (const sym of this.fan.quotes.keys()) this.fan.clearSides(sym)
       this.scheduleFlush()
     }
   }
@@ -311,6 +306,8 @@ export class MarketDataHub {
 
   subscribeQuotes(sink: MarketSink, symbols: string[]) {
     this.interest(sink)
+    // A snapshot nobody streamed since is old: a new watcher must not get its bid and ask as current.
+    for (const s of symbols) if (!this.refs.has(`Quote\u0001${s}`)) this.fan.clearSides(s)
     const { added } = this.fan.subscribe(sink, this.quoteSink(sink), symbols)
     if (added.length) this.retain(added.flatMap((s) => this.quoteSubs(s)))
   }

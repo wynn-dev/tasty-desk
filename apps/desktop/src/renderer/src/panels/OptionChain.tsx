@@ -16,7 +16,7 @@ import {
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPrice } from '../format'
 import { setLinked, useLinked } from '../store/app'
-import { getQuote, onQuoteFlush, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
+import { getLiveQuote, getQuote, onQuoteFlush, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
 const ROW_H = 22
@@ -737,10 +737,11 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
       const s = strikes[r]
       const append = e.shiftKey || e.metaKey
       const optType = optTypeRef.current
-      if (col === 'cBid') pickRef.current({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'sell', append, getQuote(s.callStreamer)?.bid)
-      else if (col === 'cAsk') pickRef.current({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'buy', append, getQuote(s.callStreamer)?.ask)
-      else if (col === 'pBid') pickRef.current({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'sell', append, getQuote(s.putStreamer)?.bid)
-      else if (col === 'pAsk') pickRef.current({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'buy', append, getQuote(s.putStreamer)?.ask)
+      // Only a live side prices the order; an old one on screen stages no price.
+      if (col === 'cBid') pickRef.current({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'sell', append, getLiveQuote(s.callStreamer)?.bid)
+      else if (col === 'cAsk') pickRef.current({ symbol: s.call, instrumentType: optType, streamerSymbol: s.callStreamer }, 'buy', append, getLiveQuote(s.callStreamer)?.ask)
+      else if (col === 'pBid') pickRef.current({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'sell', append, getLiveQuote(s.putStreamer)?.bid)
+      else if (col === 'pAsk') pickRef.current({ symbol: s.put, instrumentType: optType, streamerSymbol: s.putStreamer }, 'buy', append, getLiveQuote(s.putStreamer)?.ask)
     }
 
     ;(canvas as unknown as Record<string, unknown>).__grid = {

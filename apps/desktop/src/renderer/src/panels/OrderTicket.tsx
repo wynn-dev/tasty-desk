@@ -32,7 +32,9 @@ const TIFS: TimeInForce[] = ['Day', 'GTC', 'GTD', 'Ext', 'GTC Ext', 'Ext Overnig
 const TYPES: OrderType[] = ['Limit', 'Market', 'Stop', 'Stop Limit']
 
 function legAction(l: TicketLeg, single: boolean): LegAction {
-  return l.action ?? resolveAction(l.side, l.instrument.instrumentType, positionQty(l.instrument.symbol), single)
+  // An override the select does not offer (a future's "Sell to Open" once it is the only leg) does not count.
+  if (l.action && legActions(l, single).includes(l.action)) return l.action
+  return resolveAction(l.side, l.instrument.instrumentType, positionQty(l.instrument.symbol), single)
 }
 
 function legActions(leg: TicketLeg, single: boolean): LegAction[] {
@@ -40,6 +42,9 @@ function legActions(leg: TicketLeg, single: boolean): LegAction[] {
     ? ['Buy', 'Sell']
     : ['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close']
 }
+
+/** A quote as field text, without binary noise (504.15000000000003 is 504.15). */
+const priceText = (v: number) => String(Number(v.toPrecision(12)))
 
 function ActionSelect({ leg, single = true, onChange }: { leg: TicketLeg; single?: boolean; onChange: (l: TicketLeg) => void }) {
   const action = legAction(leg, single)
@@ -195,6 +200,26 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** quick send (simulator/sandbox): one stable operation id per frozen draft, so a retry can never send twice */
   const quickOp = useRef<{ key: string; id: string } | null>(null)
 
+  /** Prices belong to exactly these legs: other legs start without any. */
+  const clearPrices = () => {
+    setOrderType('Limit')
+    setPrice('')
+    setStop('')
+    setEffect(undefined)
+    setBracket(false)
+    setTp('')
+    setSl('')
+  }
+  /** A new order: nothing of the previous one (size, side, prices, time in force) carries over. */
+  const startDraft = (next: TicketLeg[], quantity = 1) => {
+    clearPrices()
+    setTif('Day')
+    setGtcDate('')
+    setQty(quantity)
+    setLegs(next)
+    setCloseSrc(null)
+  }
+
   const single = legs.length === 1
   const staged = legs[0]?.instrument
   // Panels like Positions/Watchlist stage bare instruments; fetch the full one
@@ -224,8 +249,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (!linked || legs.length > 1) return
     if (legs[0]?.instrument.symbol === linked.symbol) return
-    setLegs([{ instrument: linked, side: legs[0]?.side ?? 'buy', ratio: 1 }])
-    setPrice('')
+    if (closeSrc) setNotice(`The linked symbol changed to ${linked.symbol}: the closing order for ${legs[0]?.instrument.symbol} was cleared.`)
+    startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked?.symbol])
 
@@ -236,9 +261,15 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         if (o.color !== params.link) return
         if (o.color === 'none' && !document.hasFocus()) return
         setNotice(null)
-        setCloseSrc(o.replace && o.source?.kind === 'close' ? { positionKey: o.source.positionKey, quantity: o.source.quantity } : null)
+        // A leg added to a staged close starts a new order: the position's size is not the new leg's.
+        if (o.replace || closeSrc) {
+          startDraft(o.legs.map((l) => ({ instrument: l.instrument, side: l.side, ratio: 1 })), o.replace ? (o.legs[0]?.ratio ?? 1) : 1)
+          if (o.replace && o.price !== undefined) setPrice(priceText(o.price))
+          if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
+          return
+        }
+        clearPrices()
         setLegs((prev) => {
-          if (o.replace) return o.legs.map((l) => ({ instrument: l.instrument, side: l.side, ratio: 1 }))
           const next = [...prev]
           for (const l of o.legs) {
             const i = next.findIndex((x) => x.instrument.symbol === l.instrument.symbol)
@@ -247,14 +278,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           }
           return next.slice(0, 4)
         })
-        if (o.replace) {
-          setQty(o.legs[0]?.ratio ?? 1)
-          setPrice(o.price !== undefined ? String(o.price) : '')
-          setEffect(undefined)
-          setBracket(false)
-        } else setPrice('')
       }),
-    [params.link]
+    [params.link, closeSrc]
   )
 
   // A staged close is only good while its position is exactly what it was and live (H3).
@@ -264,8 +289,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (phase.kind === 'sending' || (phase.kind === 'outcome' && phase.sent)) return setCloseSrc(null)
     const pos = account.positions.find((p) => p.key === closeSrc.positionKey)
     if (dataLive && pos && pos.quantity === closeSrc.quantity) return
-    setCloseSrc(null)
-    setLegs([])
+    startDraft([])
     setPhase({ kind: 'editing' })
     setNotice(dataLive ? 'The position changed since Close was clicked: the closing order was cleared. Close it again from Positions.' : 'Account data is not live: the staged closing order was cleared.')
   }, [closeSrc, account.positions, dataLive, phase])
@@ -293,7 +317,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const setFromSide = (which: 'bid' | 'ask') => {
     if (single) {
       const v = quotes[0]?.[which]
-      if (v !== undefined) setPrice(String(v))
+      if (v !== undefined) setPrice(priceText(v))
       return
     }
     // Ask = natural (pay up / sell down), Bid = far side. Keep the sign: a
@@ -349,7 +373,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
   const missingPrice = priced && !(limitPrice !== undefined && Number.isFinite(limitPrice) && limitPrice >= 0)
-  const waitHint = !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a quote… or enter a limit price' : 'Enter a valid limit price') : undefined
+  const waitHint = !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : undefined
 
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
@@ -420,6 +444,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setLegs((ls) => ls.map((l, i) => (i === 0 ? { ...l, side, action: undefined } : l)))
   }
 
+  /** The leg left alone has no ratio field: its ratio moves into the quantity, so what is shown is what is sent. */
+  const removeLeg = (i: number) => {
+    const rest = legs.filter((_, j) => j !== i)
+    clearPrices()
+    if (rest.length === 1) setQty(qty * rest[0].ratio)
+    setLegs(rest.length === 1 ? [{ ...rest[0], ratio: 1 }] : rest)
+  }
+
   /** Enter in an order field reviews (never sends). Auto-repeat and anything while busy are ignored. */
   const onFieldKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'Enter' || e.metaKey || e.ctrlKey) return
@@ -472,11 +504,9 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           selection={[linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join()}
           placeholder="Symbol"
           onResolve={(inst) => {
-            setCloseSrc(null)
             setNotice(null)
             if (params.link !== 'none') setLinked(params.link, inst)
-            setLegs([{ instrument: inst, side: legs[0]?.side ?? 'buy', ratio: 1 }])
-            setPrice('')
+            startDraft([{ instrument: inst, side: 'buy', ratio: 1 }])
           }}
         />
         <span className="spacer" />
@@ -517,7 +547,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                     leg={l}
                     single={false}
                     onChange={(nl) => setLegs((ls) => ls.map((x, j) => (j === i ? nl : x)))}
-                    onRemove={() => setLegs((ls) => ls.filter((_, j) => j !== i))}
+                    onRemove={() => removeLeg(i)}
                   />
                 ))}
               </tbody>

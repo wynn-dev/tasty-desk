@@ -54,3 +54,25 @@ describe('guarded market valuation (H6)', () => {
     expect(h.executable('DIA', 'ask', 5000)).toMatchObject({ reason: 'no_timestamp' })
   })
 })
+
+describe('a symbol nobody was streaming', () => {
+  it('starts without the bid and ask from the last time it was watched', () => {
+    const { hub: h, quote } = hub('api')
+    const got: { bid?: number }[] = []
+    const sink = () => ({ quotes: (b: any) => got.push(b), candles: () => {}, timeSales: () => {} }) as any
+    const s1 = sink()
+    h.subscribeQuotes(s1, ['SPY'])
+    quote('SPY', 100, 100.1, Date.now())
+    // a second watcher of a streaming symbol gets it at once
+    const s2 = sink()
+    h.subscribeQuotes(s2, ['SPY'])
+    expect(got.length).toBe(1)
+    h.unsubscribeQuotes(s1, ['SPY'])
+    h.unsubscribeQuotes(s2, ['SPY'])
+    got.length = 0
+    h.subscribeQuotes(s1, ['SPY'])
+    const sent = got.map((b: any) => [...b.data])
+    expect(sent.flat()).not.toContain(100)
+    expect(sent.flat()).not.toContain(100.1)
+  })
+})

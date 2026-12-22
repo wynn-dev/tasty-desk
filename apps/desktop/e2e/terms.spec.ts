@@ -358,6 +358,10 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
   for (const [window, height] of [[1500, 920], [1024, 677], [720, 480]] as const) {
     await win.evaluate((w, s) => w.setSize(s[0]!, s[1]!), [window, height])
     await page.waitForFunction((w) => innerWidth === w, window)
+    // the dock lays out its panels in the frame after the one that sees the new size
+    await page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r))
+    })
     for (const width of window === 1500 ? [500] : window === 1024 ? [340, 300, 262, 240, 220, 160] : [200, 160]) {
       // by the divider at its left
       const g = (await group.boundingBox())!

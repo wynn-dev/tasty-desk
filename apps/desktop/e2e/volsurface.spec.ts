@@ -155,14 +155,13 @@ test('draws only while it is seen, shares one WebGL context and gives it back', 
 
 test('draws every view in the low default dock, and calls nothing live while the server is away', async () => {
   const { page, server } = a
-  const group = page.locator('.dv-groupview:has([data-panel=positions])')
-  await group.locator('button[title="Add panel"]').click()
+  await page.locator('.dv-groupview:has([data-panel=positions]) button[title="Add panel"]').click()
   await page.locator('.add-menu').getByText('Vol Surface').click()
   await link(page, false)
   const surface = panel(page, 'surface')
   await expect(field(surface, 'iv')).toContainText(/\d+\.\d/, { timeout: 30_000 })
   // the size of this dock on the default 1500 x 920 desk
-  await group.evaluate((g) => Object.assign((g.querySelector('[data-panel=surface]') as HTMLElement).style, { width: '500px', height: '245px' }))
+  await surface.evaluate((el) => Object.assign((el as HTMLElement).style, { width: '500px', height: '245px' }))
   const canvas = surface.locator('.vs-main canvas')
   for (const view of ['Term', 'Skew', 'Heatmap', 'Smile']) {
     await surface.getByRole('button', { name: view, exact: true }).click()

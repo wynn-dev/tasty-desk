@@ -138,3 +138,90 @@ test('D13: a failed Recheck says so and keeps the outcome unresolved', async () 
     await server.stop()
   }
 })
+
+/** The server answers reviews and quick sends as usual, but each answer reaches the ticket only on release(n), or as a lost connection on lose(n). */
+async function holdReviews() {
+  await a.app.evaluate(({ ipcMain }) => {
+    const held: { ok: () => void; no: () => void }[] = ((globalThis as any).__held = [])
+    const real = (ipcMain as any)._invokeHandlers.get('order:preview')
+    ipcMain.removeHandler('order:preview')
+    ipcMain.handle('order:preview', async (e, p) => {
+      const answer = await real(e, p)
+      return new Promise((ok, no) => held.push({ ok: () => ok(answer), no: () => no(new Error('Connection lost')) }))
+    })
+  })
+  const answered = (n: number) => expect.poll(() => a.app.evaluate(() => (globalThis as any).__held.length)).toBe(n + 1)
+  return {
+    answered,
+    release: (n: number) => a.app.evaluate((_e, n) => (globalThis as any).__held[n].ok(), n),
+    lose: (n: number) => a.app.evaluate((_e, n) => (globalThis as any).__held[n].no(), n)
+  }
+}
+
+async function limitTicket(page: Page) {
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await expect(ticket.locator('.legs')).toContainText('AAPL')
+  const price = ticket.locator('.price-row input')
+  await price.fill('1')
+  return { ticket, price, review: ticket.getByRole('button', { name: 'Review' }), send: ticket.locator('.ticket-actions').getByRole('button', { name: /^Send/ }), frozen: ticket.locator('.review-frozen') }
+}
+
+test('an edit while a review loads drops it: Review works at once, and the late answer is never shown or sendable', async () => {
+  const page = await open()
+  const { ticket, price, review, send, frozen } = await limitTicket(page)
+  const { answered, release } = await holdReviews()
+  await review.click()
+  await answered(0)
+  await expect(ticket.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+  await price.fill('2')
+  // the new values are reviewed without waiting for the old answer
+  await review.click()
+  await answered(1)
+  // the old answer comes while the new review loads: still loading, and a second click cannot start a third
+  await release(0)
+  await page.waitForTimeout(300)
+  await expect(ticket.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+  await expect(frozen).toHaveCount(0)
+  await expect(send).toHaveCount(0)
+  await release(1)
+  await expect(frozen).toContainText('2.00')
+  await expect(send).toBeEnabled()
+  // the other way round: the old answer comes last, over a finished review
+  await price.fill('3')
+  await review.click()
+  await answered(2)
+  await price.fill('4')
+  await review.click()
+  await answered(3)
+  await release(3)
+  await expect(frozen).toContainText('4.00')
+  await release(2)
+  await page.waitForTimeout(300)
+  await expect(frozen).toContainText('4.00')
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  const orders = await page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.filter((o: any) => o.legs[0].symbol === 'AAPL').map((o: any) => o.price))
+  expect(orders).toEqual([4])
+})
+
+for (const how of ['answered', 'lost'] as const)
+  test(`an edit while a quick send is on its way leaves the ticket busy until that send is ${how}`, async () => {
+    const page = await open()
+    await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+    const { ticket, price, send } = await limitTicket(page)
+    const held = await holdReviews()
+    await send.click()
+    await held.answered(0)
+    await price.fill('2')
+    // no Send that looks ready and does nothing
+    await expect(ticket.getByRole('button', { name: 'Checking…' })).toBeDisabled()
+    await expect(send).toHaveCount(0)
+    await held[how === 'lost' ? 'lose' : 'release'](0)
+    // what happened to it is said, never dropped; the new values are a new order
+    if (how === 'lost') await expect(ticket.locator('.review.bad')).toContainText('Connection lost')
+    else await expect(ticket.locator('.ok-box')).toBeVisible()
+    await expect(send).toBeEnabled()
+    const orders = await page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.filter((o: any) => o.legs[0].symbol === 'AAPL').map((o: any) => o.price))
+    expect(orders).toEqual([1])
+  })

@@ -151,7 +151,8 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
  */
 type Phase =
   | { kind: 'editing' }
-  | { kind: 'reviewing'; token: number; key: string }
+  /** `send`: a quick send, which may go out: busy until its answer, whatever is edited meanwhile */
+  | { kind: 'reviewing'; token: number; key: string; send: boolean }
   | { kind: 'reviewed'; key: string; intent: OrderIntent }
   | { kind: 'sending'; key: string; intent: OrderIntent }
   | { kind: 'outcome'; intentId: string; error?: string; key?: string; sent?: boolean }
@@ -376,8 +377,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (lastKey.current === key) return
     lastKey.current = key
     reviewSeq.current++
+    // The new values can be reviewed at once: the old answer is dropped when it comes.
+    reviewLock.current = false
     setPhase((p) => {
-      if (p.kind === 'reviewing' || p.kind === 'reviewed') return { kind: 'editing' }
+      if ((p.kind === 'reviewing' && !p.send) || p.kind === 'reviewed') return { kind: 'editing' }
       // A material edit releases the latch of a sent draft (a new order); a
       // failed review is about the old draft: clear it either way.
       if (p.kind === 'outcome') return { kind: 'editing' }
@@ -414,8 +417,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const frozenKey = draftKey({ acct, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
-    setPhase({ kind: 'reviewing', token, key: frozenKey })
     const send = quickSend
+    setPhase({ kind: 'reviewing', token, key: frozenKey, send })
     // Quick send has its own stable operation id per frozen draft: a retry returns the same intent.
     if (send && quickOp.current?.key !== frozenKey) quickOp.current = { key: frozenKey, id: crypto.randomUUID() }
     if (send) {
@@ -431,15 +434,16 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       })
       putIntent(intent)
       // An answer to an out-of-date review is ignored (a quick send still latches).
-      if (token !== reviewSeq.current && !(send && intent.dispatch !== undefined)) return
+      if (token !== reviewSeq.current && !(send && intent.dispatch !== undefined)) return send ? setPhase({ kind: 'editing' }) : undefined
       if (send && intent.dispatch !== undefined) setPhase({ kind: 'outcome', intentId: intent.id, key: frozenKey, sent: true })
       else setPhase(intent.outcome === 'reviewed' ? { kind: 'reviewed', key: frozenKey, intent } : { kind: 'outcome', intentId: intent.id })
     } catch (e) {
-      if (token !== reviewSeq.current) return
-      // A quick send that failed in transit may have gone out: stay latched.
+      if (token !== reviewSeq.current && !send) return
+      // A quick send that failed in transit may have gone out: stay latched, and say so also after an edit.
       setPhase({ kind: 'outcome', intentId: '', error: cleanError(e), key: frozenKey, sent: send })
     } finally {
-      reviewLock.current = false
+      // an out-of-date review no longer holds the lock: a newer one may
+      if (send || token === reviewSeq.current) reviewLock.current = false
       if (send) sendLock.current = false
     }
   }

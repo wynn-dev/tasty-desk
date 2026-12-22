@@ -39,6 +39,8 @@ export interface CanvasGridProps {
   rowHeight: number
   columns: GridColumn[]
   cell: (row: number, col: number) => GridCell | null
+  /** clear views over the rows that scroll with them (swipe actions) */
+  rowLayer?: ReactNode
   rowBackground?: (row: number) => string | undefined
   /** extra painting per row (sparklines) */
   paintRow?: (canvas: SkContext, row: number, y: number, width: number) => void
@@ -204,7 +206,7 @@ export function CanvasGrid(p: CanvasGridProps) {
         ref={scroller as never}
         scrollOffset={scrollY}
       >
-        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * p.rowHeight), width: '100%' }} />
+        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * p.rowHeight), width: '100%' }}>{p.rowLayer}</div>
       </UI.Scroll>
       {p.children}
     </div>

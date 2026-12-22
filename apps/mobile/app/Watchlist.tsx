@@ -4,21 +4,22 @@
 import type { WatchItem } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useValue } from 'one/values'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { instrumentOf, watchlists } from '../lib/data'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { haptic } from '../lib/haptics'
-import { moveSymbol, removeSymbol } from '../lib/lists'
+import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
 import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteClock, freshTick } from '../lib/quotes'
 import { selectSymbol, ui, type CompactTab } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { ensureSparks, sparkTick, sparkline } from '../lib/sparks'
-import { clientRef } from '../lib/conn'
+import { clientRef, conn } from '../lib/conn'
 import { FixedList } from './FixedList'
 import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
 import type { GridPalette } from './grid/textCache'
 import { useDark, usePalette, useGridMode } from './theme'
+import { ListSheet, ManageLists, type ListSheetOf } from './ManageLists'
 import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
@@ -34,8 +35,30 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const items = list?.items ?? []
   const [editing, setEditing] = useState(false)
   const [search, setSearch] = useState(false)
+  const [sheet, setSheet] = useState<ListSheetOf | null>(null)
   const mode = useGridMode()
   const client = useStore(clientRef)
+  const locked = listsLocked(useStore(conn), lists.rev)
+  const lockedFor = useSettled(locked)
+  // why the last edit did not stick
+  const [failed, setFailed] = useState<string | null>(null)
+  const run = useCallback((edit: Promise<void>) => {
+    setFailed(null)
+    edit.catch((e: Error) => {
+      haptic.error()
+      setFailed(e.message)
+    })
+  }, [])
+  const remove = useCallback(
+    (symbol: string) => {
+      haptic.tap('medium')
+      if (list) run(removeSymbol(list.name, symbol))
+    },
+    [list?.name, run]
+  )
+  useEffect(() => {
+    if (locked) setEditing(false)
+  }, [locked])
   const streamers = useMemo(() => items.map((i) => i.streamerSymbol), [items])
   useQuoteSubs(streamers)
   useEffect(() => {
@@ -70,13 +93,24 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
             ))}
           </div>
         </UI.Scroll>
-        <button type="button" className="iconBtn" aria-label={editing ? 'Done' : 'Edit watchlist'} onClick={() => setEditing((e) => !e)}>
+        <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
           {editing ? 'DONE' : 'EDIT'}
         </button>
-        <button type="button" className="iconBtn" aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: 20 }}>
+        <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: 20 }}>
           +
         </button>
       </div>
+      {editing ? <ManageLists current={list} onOpen={setSheet} /> : null}
+      {failed ?? lockedFor ? (
+        <div className="banner" data-testid="watch-notice">
+          <span className={failed ? 'down grow' : 'grow'}>{failed ?? lockedFor}</span>
+          {failed ? (
+            <button type="button" className="iconBtn" aria-label="Dismiss" onClick={() => setFailed(null)}>
+              ✕
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="thead">
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>
           {editing ? 'Drag to reorder' : 'Symbol'} {lists.rev < 0 ? '· cached' : ''}
@@ -91,31 +125,63 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       </div>
       {!items.length ? (
         <div className="col" style={{ padding: 24, alignItems: 'center', gap: 10 }}>
-          <span className="muted">This list is empty.</span>
-          <button type="button" className="btn btnSm" onClick={() => setSearch(true)}>
+          <span className="muted">{list ? 'This list is empty.' : 'There are no lists.'}</span>
+          <button type="button" className="btn btnSm" disabled={!!locked} onClick={() => setSearch(true)}>
             Add a symbol
           </button>
         </div>
       ) : editing ? (
-        <Editor key={list!.name} list={list!.name} items={items} selected={selected} />
+        <Editor key={list!.name} list={list!.name} items={items} selected={selected} run={run} onRemove={remove} />
       ) : mode === 'canvas' ? (
-        <WatchCanvas items={items} rowH={rowH} dense={!!dense} selected={selected} onSelect={select} onEdit={() => setEditing(true)} />
+        <WatchCanvas
+          items={items}
+          rowH={rowH}
+          dense={!!dense}
+          selected={selected}
+          onSelect={select}
+          onEdit={locked ? undefined : () => setEditing(true)}
+          onRemove={locked || dense ? undefined : remove}
+        />
       ) : (
         <FixedList
           items={items}
           rowHeight={rowH}
           keyOf={(i) => i.symbol}
           render={(it) => (
-            <WatchRow item={it} rowH={rowH} dense={!!dense} selected={it.symbol === selected} list={list!.name} onSelect={select} />
+            <WatchRow item={it} rowH={rowH} dense={!!dense} selected={it.symbol === selected} onSelect={select} onRemove={locked || dense ? undefined : remove} />
           )}
         />
       )}
+      <ListSheet sheet={sheet} lists={lists.lists} onClose={() => setSheet(null)} />
       <SymbolSearch open={search} onClose={() => setSearch(false)} list={list?.name ?? 'Main'} />
     </div>
   )
 }
 
-function Editor({ list, items, selected }: { list: string; items: WatchItem[]; selected: string }) {
+/** The reason once it has held for a moment: connecting at launch is not worth a banner. */
+function useSettled(why: string | null): string | null {
+  const [settled, setSettled] = useState<string | null>(null)
+  useEffect(() => {
+    if (!why) return setSettled(null)
+    const t = setTimeout(() => setSettled(why), 1500)
+    return () => clearTimeout(t)
+  }, [why])
+  return settled
+}
+
+function Editor({
+  list,
+  items,
+  selected,
+  run,
+  onRemove
+}: {
+  list: string
+  items: WatchItem[]
+  selected: string
+  run: (edit: Promise<void>) => void
+  onRemove: (symbol: string) => void
+}) {
   const dark = useDark()
   useQuoteClock()
   const rows = items.map(({ symbol, streamerSymbol }) => {
@@ -130,12 +196,9 @@ function Editor({ list, items, selected }: { list: string; items: WatchItem[]; s
       dark={dark}
       onReorder={(symbol, anchor, after) => {
         haptic.select()
-        void moveSymbol(list, symbol, anchor, after)
+        run(moveSymbol(list, symbol, anchor, after))
       }}
-      onRemove={(symbol) => {
-        haptic.tap('medium')
-        void removeSymbol(list, symbol)
-      }}
+      onRemove={onRemove}
     />
   )
 }
@@ -164,15 +227,15 @@ const WatchRow = memo(function WatchRow({
   rowH,
   dense,
   selected,
-  list,
-  onSelect
+  onSelect,
+  onRemove
 }: {
   item: WatchItem
   rowH: number
   dense: boolean
   selected: boolean
-  list: string
   onSelect: (it: WatchItem) => void
+  onRemove?: (symbol: string) => void
 }) {
   const q = useQuote(item.streamerSymbol)
   const fresh = useFresh(item.streamerSymbol)
@@ -201,18 +264,21 @@ const WatchRow = memo(function WatchRow({
     </div>
   )
   // dense (desk) rows use EDIT for removal; swipe actions are for the phone layout
-  if (dense) return row
+  return onRemove ? <SwipeToRemove symbol={item.symbol} onRemove={onRemove}>{row}</SwipeToRemove> : row
+})
+
+function SwipeToRemove({ symbol, onRemove, children }: { symbol: string; onRemove: (symbol: string) => void; children: ReactNode }) {
   return (
     <UI.Swipeable.Root>
-      {row}
+      {children}
       <UI.Swipeable.Actions edge="trailing">
-        <UI.Swipeable.Action destructive onAction={() => void removeSymbol(list, item.symbol)}>
+        <UI.Swipeable.Action destructive onAction={() => onRemove(symbol)}>
           Remove
         </UI.Swipeable.Action>
       </UI.Swipeable.Actions>
     </UI.Swipeable.Root>
   )
-})
+}
 
 function PctOrChg({ q }: { q: ReturnType<typeof getQuote> }) {
   return (
@@ -285,14 +351,16 @@ function WatchCanvas({
   dense,
   selected,
   onSelect,
-  onEdit
+  onEdit,
+  onRemove
 }: {
   items: WatchItem[]
   rowH: number
   dense: boolean
   selected: string
   onSelect: (it: WatchItem) => void
-  onEdit: () => void
+  onEdit?: () => void
+  onRemove?: (symbol: string) => void
 }) {
   const pal = usePalette()
   const columns = useMemo<GridColumn[]>(
@@ -356,10 +424,21 @@ function WatchCanvas({
       }}
       onLongPress={() => {
         // long-press opens edit mode (reorder, remove) like the system lists
+        if (!onEdit) return
         haptic.tap('medium')
         onEdit()
       }}
+      rowLayer={onRemove ? <SwipeRows items={items} rowH={rowH} onRemove={onRemove} /> : null}
       testID="watch-canvas"
     />
   )
 }
+
+/** The same swipe as the text rows: clear rows over the drawn ones, untouched by ticks. */
+const SwipeRows = memo(function SwipeRows({ items, rowH, onRemove }: { items: WatchItem[]; rowH: number; onRemove: (symbol: string) => void }) {
+  return items.map((it) => (
+    <SwipeToRemove key={it.symbol} symbol={it.symbol} onRemove={onRemove}>
+      <div style={{ height: rowH }} data-testid={`watch-swipe-${it.symbol}`} />
+    </SwipeToRemove>
+  ))
+})

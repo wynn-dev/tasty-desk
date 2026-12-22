@@ -1,0 +1,38 @@
+import { expect, it } from 'vitest'
+import { changeFits, chartFit, legendFits } from '../lib/chartFit'
+
+// the chart panel's own size in each place it is shown
+it.each([
+  ['iPhone upright', 402, 560, { stats: true, intervals: 'row', tools: 'title' }],
+  ['closed Duo', 466, 420, { stats: true, intervals: 'row', tools: 'title' }],
+  ['iPhone on its side', 874, 240, { stats: false, intervals: 'title', tools: 'title' }],
+  ['half of a Duo folded like a laptop', 951, 270, { stats: false, intervals: 'title', tools: 'title' }],
+  ['a low, not very wide panel', 466, 250, { stats: false, intervals: 'button', tools: 'title' }],
+  ['the middle of the open Duo, sashes drawn in', 160, 600, { stats: true, intervals: 'row', tools: 'row' }],
+  ['open Duo', 360, 600, { stats: true, intervals: 'row', tools: 'title' }]
+])('%s: the plot comes first', (_where, width, height, fit) => {
+  expect(chartFit(width, height)).toEqual(fit)
+})
+
+it('leaves a readable plot in every panel an iPhone can have', () => {
+  for (let height = 240; height <= 900; height += 10)
+    for (const width of [160, 340, 402, 466, 640, 874]) {
+      const f = chartFit(width, height)
+      const plot = height - 38 - (f.intervals === 'row' ? 41 : 0) - (f.stats ? 84 : 0)
+      expect(plot).toBeGreaterThanOrEqual(f.intervals === 'row' && f.tools === 'title' ? 200 : 160)
+    }
+})
+
+it('shows the change whole, the percentage alone, or nothing', () => {
+  const fits = (room: number) => changeFits(room, 'AAPL', '282.11', '+7.45', '+2.71%')
+  expect(fits(240)).toBe('all')
+  expect(fits(170)).toBe('percent')
+  expect(fits(110)).toBe('none')
+  expect(changeFits(200, '/ESH7', '6850.25', '−125.50', '−1.80%')).toBe('percent')
+})
+
+it('keeps the legend off a small plot', () => {
+  expect(legendFits(816, 197)).toBe(false)
+  expect(legendFits(160, 500)).toBe(false)
+  expect(legendFits(400, 260)).toBe(true)
+})

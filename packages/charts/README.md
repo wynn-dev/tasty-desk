@@ -115,6 +115,7 @@ Hosts translate platform input into `GestureEvent`s: `pointer-down/move/up/leave
 | Drag on the time axis | Zooms. |
 | Double-tap on an axis | Resets that axis. |
 | Drag a pane separator | Resizes the panes. |
+| Drag an order or alert line | Moves it to a valid price, for the app to confirm. A finger can start within 22 pt of the line and move up or down; sideways still pans. A mouse has to be on the line. |
 | Long-press (touch) | Shows a crosshair that follows the finger. A tap hides it. |
 | Drawing tools | Create a drawing by drag, or by clicking each point in turn. Points snap to bars, and to OHLC when the magnet is on. |
 | A selected drawing | Shows handles: drag a handle to reshape it, or the body to move it. |

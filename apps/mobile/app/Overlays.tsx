@@ -3,7 +3,7 @@
 //
 // On iOS the cover lies beneath the lock window, which hides the sheets too
 // (lib/lock.ts): it is there from the first frame, before that window is up.
-import type { AgentApproval } from '@tasty-desk/core/types'
+import type { AgentApproval, OrderIntent } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { aside, setAside, toShow } from '../lib/approvals'
@@ -14,7 +14,7 @@ import { tradeKeyReason } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
-import { answerApproval } from '../lib/orders'
+import { answerApproval, approvalReview } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { describeApproval, type ShownEnv } from '../lib/ticket'
@@ -61,8 +61,15 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
-  // the request does not carry the review's warnings; the stored intent does
-  const intent = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
+  // The request does not carry the review's warnings; the stored intent does.
+  // Nothing is approved before they are on screen.
+  const known = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
+  const [loaded, setLoaded] = useState<OrderIntent>()
+  const intent = known ?? loaded
+  const missing = !!a.intentId && !intent
+  useEffect(() => {
+    if (missing) approvalReview(a.intentId!).then(setLoaded, (e: Error) => setError(`Its warnings could not be loaded, so it cannot be approved here: ${e.message}`))
+  }, [missing, a.intentId])
   const cannot = useStore(conn, tradeKeyReason)
   const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
   const respond = async (approved: boolean) => {
@@ -71,7 +78,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     setBusy(true)
     setError(null)
     try {
-      await answerApproval(a, approved)
+      await answerApproval(a, approved, intent)
       if (approved) haptic.success()
       approvals.set((l) => l.filter((x) => x.id !== a.id))
     } catch (e) {
@@ -107,14 +114,14 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
                 </span>
               ))}
             </div>
-            {intent ? <Warnings intent={intent} /> : null}
+            {intent ? <Warnings intent={intent} /> : missing && !error ? <span className="muted">Loading its warnings…</span> : null}
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{error}</span> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || missing || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

@@ -238,6 +238,7 @@ export function validateBracket(b: BracketRequest, today = easternDate()): strin
     errs.push(`A bracket entry must open a position (got ${leg.action})`)
   if (b.entry.orderType === 'Market') errs.push('Bracket entries must be limit or stop orders')
   if (b.exitTif === 'IOC') errs.push('Bracket exits cannot be IOC')
+  if (b.exitTif === 'GTD') errs.push('Bracket exits cannot be GTD: they have no date. Use GTC')
   if (b.takeProfit === undefined && b.stopLoss === undefined) errs.push('Bracket needs a take-profit or stop-loss')
   if (b.takeProfit !== undefined && !(finite(b.takeProfit) && b.takeProfit > 0)) errs.push('Take-profit must be a positive price')
   if (b.stopLoss !== undefined && !(finite(b.stopLoss) && b.stopLoss > 0)) errs.push('Stop-loss must be a positive price')

@@ -3,7 +3,7 @@ import { toApiBracket } from '@tasty-desk/core/orders'
 import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent } from '@tasty-desk/core/types'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { applyAccounts } from '../lib/data'
-import { answerApproval, cancelOrder, editTicket, review, reviewChange, send, sendChange, ticketPhase } from '../lib/orders'
+import { answerApproval, approvalReview, cancelOrder, editTicket, review, reviewChange, send, sendChange, ticketPhase } from '../lib/orders'
 import { intentOf } from './intents'
 
 const { prompts, call } = vi.hoisted(() => ({ prompts: [] as string[], call: vi.fn() }))
@@ -80,4 +80,20 @@ it("an agent's request: every line of it", async () => {
   const a: AgentApproval = { id: 'a1', title: 'An agent wants to place a bracket order', lines, env: 'SIMULATOR', expiresAt: 0 }
   await answerApproval(a, true)
   expect(prompts).toEqual([`APPROVE on SIMULATOR: ${a.title} · ${lines.join(' · ')}`])
+})
+
+it("an agent's request whose review this phone was never sent: not approved until that review is here, rejected any time", async () => {
+  const stored = intentOf({ id: 'i9', warnings: [{ code: 'margin', message: 'This order would exceed your buying power' }] })
+  call.mockReset().mockImplementation(async (method: string) => (method === 'intents.get' ? stored : null))
+  const a: AgentApproval = { id: 'a2', title: 'An agent wants to place an order', lines: ['Buy to Open 1 JPM (Equity)'], env: 'SIMULATOR', expiresAt: 0, intentId: 'i9' }
+  await expect(answerApproval(a, true)).rejects.toThrow(/not on screen yet/)
+  await expect(answerApproval(a, true, intentOf({ id: 'i8' }))).rejects.toThrow(/not on screen yet/)
+  expect(prompts).toEqual([])
+  const shown = await approvalReview('i9')
+  expect(call).toHaveBeenLastCalledWith('intents.get', { intentId: 'i9' })
+  expect(shown.warnings).toEqual(stored.warnings)
+  await answerApproval(a, true, shown)
+  expect(prompts).toHaveLength(1)
+  await answerApproval(a, false)
+  expect(call).toHaveBeenLastCalledWith('approvals.respond', { id: 'a2', approved: false })
 })

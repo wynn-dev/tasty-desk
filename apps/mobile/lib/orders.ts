@@ -187,11 +187,20 @@ export const recheck = async (i: OrderIntent) => putIntents(await call('intents.
 /** Seen: stop showing the warning on this phone. The server keeps checking. */
 export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: i.broker?.updatedAt ?? 0 }))
 
-/** Answer an agent's request. Approving signs exactly what was shown and the order behind it; rejecting needs no key. */
-export function answerApproval(a: AgentApproval, approved: boolean): Promise<null> {
-  return once(`approval:${a.id}`, async () =>
-    approved ? signingClient().approveConfirmed(a, confirmTrade, describeApproval(a)) : call('approvals.respond', { id: a.id, approved: false })
-  )
+/** The stored order behind an agent's request, with its review's warnings: the request leaves them out, and this phone may never have been sent the review. */
+export const approvalReview = (intentId: string) => call('intents.get', { intentId })
+
+/**
+ * Answer an agent's request. Approving signs exactly what was shown and the
+ * order behind it, so it takes the review that is on screen; rejecting needs
+ * neither that nor a key.
+ */
+export function answerApproval(a: AgentApproval, approved: boolean, shown?: OrderIntent): Promise<null> {
+  return once(`approval:${a.id}`, async () => {
+    if (!approved) return call('approvals.respond', { id: a.id, approved: false })
+    if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
+    return signingClient().approveConfirmed(a, confirmTrade, describeApproval(a))
+  })
 }
 
 const WORKING: readonly string[] = ['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent']

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { DevicePermission } from '@tasty-desk/core/types'
 import { TastyDeskClient, generateDeviceKey, softwareSigner, type DeviceSigner, type WebSocketLike } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
-import { defaultConfig, ensureDir, saveConfig, type ServerConfig } from '../src/config'
+import { defaultConfig, ensureDir, saveConfig, serverFor, type ServerConfig } from '../src/config'
 import { Store } from '../src/db'
 import { createMasterKey, loadMasterKey } from '../src/secrets'
 import { DeskServer } from '../src/server'
@@ -21,13 +21,14 @@ export interface Harness {
 }
 
 /** A simulator server on a random loopback port with a throwaway config dir. */
-export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; env?: 'mock'; surface?: import('../src/analytics/surface').SurfaceOptions } = {}): Promise<Harness> {
+export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; surface?: import('../src/analytics/surface').SurfaceOptions } = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'tdsrv-test-'))
   const configDir = join(root, 'cfg')
   ensureDir(configDir)
-  const config = defaultConfig(configDir, { env: 'simulator', listen: { host: '127.0.0.1', port: 0 }, dataDir: join(configDir, 'data'), ...patch })
+  const configured = defaultConfig(configDir, { env: 'simulator', listen: { host: '127.0.0.1', port: 0 }, dataDir: join(configDir, 'data'), ...patch })
   createMasterKey(configDir)
-  saveConfig(configDir, config)
+  saveConfig(configDir, configured)
+  const config = serverFor(configured)
   const run = async () => {
     const store = new Store(config.dataDir)
     const server = new DeskServer({
@@ -38,7 +39,6 @@ export async function startServer(patch: Partial<ServerConfig> = {}, opts: { for
       log: () => {},
       devicePollMs: opts.devicePollMs ?? 100,
       heartbeatMs: opts.heartbeatMs,
-      env: opts.env,
       surface: opts.surface
     })
     await server.start()

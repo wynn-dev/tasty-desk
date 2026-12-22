@@ -1,0 +1,289 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import type { TastyDeskClient } from '@tasty-desk/protocol'
+import { Store } from '../src/db'
+import { IntentStore } from '../src/orders/intents'
+import { DB_FILE, RUNTIME_FILE } from '../src/paths'
+import { makeSigner, newClient, waitFor } from './helpers'
+
+// Real server processes, as an owner starts them. The live ones have no
+// tastytrade login, so they never connect to it: everything here is loopback.
+// TDSRV_BIN=<path> runs the same tests against a compiled tdsrv.
+
+const CMD = process.env.TDSRV_BIN ? [resolve(process.env.TDSRV_BIN)] : [process.execPath, resolve(import.meta.dir, '../src/cli.ts')]
+const SIM = '--simulator'
+
+let root: string
+let running: Run[]
+let clients: TastyDeskClient[]
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'tdsrv-folders-'))
+  running = []
+  clients = []
+})
+afterEach(async () => {
+  for (const c of clients) c.close()
+  await Promise.all(running.map((r) => r.end('SIGKILL')))
+  rmSync(root, { recursive: true, force: true })
+})
+
+const cfg = () => join(root, 'cfg')
+const data = (...p: string[]) => join(root, 'data', ...p)
+const env = { ...process.env, TDSRV_HOME: '', TASTY_FORCE_READONLY: '', TDSRV_MASTER_KEY: '', TDSRV_MASTER_KEY_FILE: '' }
+
+async function tdsrv(...args: string[]) {
+  const p = Bun.spawn([...CMD, '--config', cfg(), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' })
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited])
+  return { code, out, err, all: out + err }
+}
+async function ok(...args: string[]) {
+  const r = await tdsrv(...args)
+  if (r.code) throw new Error(`tdsrv ${args.join(' ')}: ${r.all}`)
+  return r
+}
+const init = (e = 'production') => ok('init', '--env', e, '--port', '0', '--data', data(), '--yes')
+
+interface Run {
+  /** what it listens on; undefined when it exited instead */
+  url?: string
+  pid: number
+  code: number | null
+  log: string
+  end(sig?: NodeJS.Signals): Promise<unknown>
+}
+
+/** `tdsrv start`, until it listens or gives up. */
+async function start(...args: string[]): Promise<Run> {
+  const p = Bun.spawn([...CMD, 'start', '--config', cfg(), ...args], { env, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' })
+  const run: Run = { pid: p.pid, code: null, log: '', end: (sig = 'SIGTERM') => (p.kill(sig), p.exited) }
+  running.push(run)
+  const read = async (s: ReadableStream<Uint8Array>) => {
+    const d = new TextDecoder()
+    for await (const c of s) run.log += d.decode(c, { stream: true })
+  }
+  const drained = Promise.all([read(p.stdout), read(p.stderr)])
+  void p.exited.then(() => drained).then(() => (run.code = p.exitCode ?? 128))
+  await waitFor(() => run.code !== null || /Pair a device/.test(run.log), 15_000, 'the server to start or stop')
+  run.url = run.code === null ? /listening\s+(\S+)/.exec(run.log)?.[1] : undefined
+  return run
+}
+
+/** Pairs an owner's device in one step, with the link `tdsrv pair` gives. */
+async function owner(...which: string[]) {
+  const link = JSON.parse((await ok('pair', '--json', '--permissions', 'all', ...which)).out) as { url: string; code: string }
+  const signer = await makeSigner()
+  const client = newClient(link.url, signer)
+  clients.push(client)
+  const { id } = await client.pair(link.code, 'Owner')
+  return { client, id, signer, url: link.url }
+}
+type Owner = Awaited<ReturnType<typeof owner>>
+
+async function again(o: Owner, url: string) {
+  const client = newClient(url, o.signer, o.id)
+  clients.push(client)
+  client.connect()
+  await waitFor(() => ['ready', 'failed'].includes(client.state), 10_000, 'an answer')
+  if (client.state === 'failed') throw new Error(client.error)
+  return client
+}
+
+/** Everything a simulator run could loosen, as the server says and as it is stored. */
+const settings = async (c: TastyDeskClient) => {
+  const { settings: s } = await c.call('agent.status')
+  return { approval: s.requireApproval, accounts: s.accounts, place: s.permissions['orders:place'], token: (await c.call('agent.token')).token, devices: (await c.call('devices.list')).map((d) => d.id) }
+}
+const readOnly = async (c: TastyDeskClient) => (await c.call('status')).readOnly
+
+/** The live server as its owner left it: approval needed, one account, read-only. */
+async function liveSetUp() {
+  const o = await owner()
+  await o.client.call('agent.update', { patch: { enabled: true, requireApproval: true, accounts: ['LIVE1'] } })
+  await o.client.call('server.setReadOnly', { readOnly: true })
+  return { o, before: await settings(o.client) }
+}
+/** What someone trying the simulator does. */
+async function loosenSimulator() {
+  const o = await owner(SIM)
+  await o.client.call('agent.update', { patch: { enabled: true, requireApproval: false, accounts: ['5WT00001'], permissions: { 'orders:place': true } as never } })
+  await o.client.call('agent.regenerateToken')
+  await o.client.call('server.setReadOnly', { readOnly: true })
+  await o.client.call('server.setReadOnly', { readOnly: false })
+  return o
+}
+
+describe('simulator data and live data never share a store', () => {
+  it('simulator then live: nothing done in the simulator is there on the next live start', async () => {
+    await init()
+    let live = await start()
+    const { o, before } = await liveSetUp()
+    o.client.close()
+    await live.end()
+
+    const sim = await start(SIM)
+    expect(sim.log).toContain('SIMULATOR')
+    const s = await loosenSimulator()
+    await sim.end()
+
+    live = await start()
+    expect(live.log).toContain('LIVE (read-only)')
+    const c = await again(o, live.url!)
+    expect(await settings(c)).toEqual(before)
+    expect(await readOnly(c)).toBe(true)
+    await expect(again(s, live.url!)).rejects.toThrow(/Unknown device/)
+  }, 60_000)
+
+  it('live then simulator: the simulator starts with its own defaults and knows no live device', async () => {
+    await init()
+    const live = await start()
+    const { o, before } = await liveSetUp()
+    o.client.close()
+    await live.end()
+
+    const sim = await start(SIM)
+    await expect(again(o, sim.url!)).rejects.toThrow(/Unknown device/)
+    const s = await owner(SIM)
+    expect(await readOnly(s.client)).toBe(false)
+    expect((await s.client.call('agent.status')).settings).toMatchObject({ enabled: false, requireApproval: true, accounts: [] })
+    await s.client.call('agent.update', { patch: { enabled: true } })
+    const mine = await settings(s.client)
+    expect(mine.devices).toEqual([s.id])
+    expect(mine.token).not.toBe(before.token)
+  }, 60_000)
+
+  it('both at once on different ports: each keeps its own, and clients can tell the two apart', async () => {
+    await init()
+    const [live, sim] = await Promise.all([start(), start(SIM)])
+    expect([live.code, sim.code]).toEqual([null, null])
+    const { o, before } = await liveSetUp()
+    const s = await loosenSimulator()
+    expect([o.url, s.url]).toEqual([live.url!, sim.url!])
+    expect(await settings(o.client)).toEqual(before)
+    // what it reports is what its guard does
+    expect(await readOnly(o.client)).toBe(true)
+    await expect(o.client.call('orders.cancel', { accountNumber: 'LIVE1', orderId: '1', clientRequestId: 'x' })).rejects.toThrow(/read-only/i)
+    expect(await readOnly(s.client)).toBe(false)
+    // an app keeps what it shows and caches per server id
+    expect(s.client.server!.id).not.toBe(o.client.server!.id)
+  }, 60_000)
+
+  it('an existing live folder is used where it is; the simulator gets a new one beside it', async () => {
+    await init()
+    // As an older version left it: one store, no lock, a simulator used on it.
+    const old = new Store(data())
+    const d = old.addDevice({ name: 'Desk', publicKey: 'pk', permissions: ['read'] })
+    old.setKv('agent', { accounts: ['LIVE1'] })
+    old.close()
+    const sim = await start(SIM)
+    expect(sim.code).toBeNull()
+    expect(JSON.parse((await ok('devices', 'list', '--json', SIM)).out)).toEqual([])
+    await sim.end()
+    const live = await start()
+    expect(live.log).toMatch(/devices\s+1 paired/)
+    expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toMatchObject([{ id: d.id }])
+    const s = new Store(data())
+    expect(s.getKv<{ accounts: string[] }>('agent')?.accounts).toEqual(['LIVE1'])
+    s.close()
+    expect(existsSync(data('simulator', DB_FILE))).toBe(true)
+  }, 60_000)
+
+  it('a server configured as the simulator uses the same folder as --simulator, never the live one', async () => {
+    await init('simulator')
+    expect(readdirSync(data())).toEqual(['simulator'])
+    const sim = await start()
+    const o = await owner()
+    expect((await start(SIM)).log).toContain(`pid ${sim.pid}`)
+    o.client.close()
+    await sim.end()
+    // Set up again for live: the simulator's devices do not come along, and it keeps its own.
+    await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
+    expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toEqual([])
+    expect(JSON.parse((await ok('devices', 'list', '--json', SIM)).out)).toMatchObject([{ id: o.id }])
+    expect(readdirSync(data('simulator'))).not.toContain('simulator')
+  }, 60_000)
+
+  it('the CLI says which server it used, and points at the simulator when only that runs', async () => {
+    await init()
+    const sim = await start(SIM)
+    expect(sim.log).toContain('tdsrv pair --simulator')
+    for (const cmd of [['pair', '--no-qr'], ['devices', 'list'], ['status'], ['doctor', '--offline']]) {
+      const live = await tdsrv(...cmd)
+      expect(live.all).toContain(data())
+      expect(live.all).not.toContain(data('simulator'))
+      expect((await tdsrv(...cmd, SIM)).all).toContain(data('simulator'))
+    }
+    expect((await ok('pair', '--no-qr')).out).toContain('tdsrv pair --simulator')
+    expect(JSON.parse((await ok('status', '--json')).out)).toMatchObject({ server: 'not running', env: expect.stringContaining('production'), also: expect.stringContaining(sim.url!) })
+    expect(JSON.parse((await ok('status', '--json', SIM)).out)).toMatchObject({ server: `running (pid ${sim.pid})`, env: 'simulator (configured: production)', data: data('simulator') })
+    const plan = (await ok('service', 'install', '--dry-run', '--', SIM)).out
+    expect(plan).toContain('Mode    simulator')
+    expect(plan).toContain(`Data    ${data('simulator')}`)
+    expect((await ok('service', 'install', '--dry-run')).out).toContain(`Data    ${data()}\n`)
+  }, 60_000)
+})
+
+describe('one running server per data folder', () => {
+  /** A cancel the running server sent and has no answer to yet. */
+  const underWay = () => {
+    const s = new Store(data())
+    const now = Date.now()
+    new IntentStore(s.db).insert({
+      id: 'under-way', env: 'production', account: 'LIVE1', operation: 'cancel', principal: { kind: 'device', id: 'd' }, clientRequestId: 'one', targetOrderId: '5000',
+      view: { summary: [], warnings: [] }, context: { components: ['5000'], done: [] }, brokerageGen: 1, review: 'reviewed', dispatch: 'dispatching', createdAt: now, expiresAt: now + 120_000, updatedAt: now, checks: 0
+    })
+    s.close()
+  }
+  const dispatch = () => {
+    const s = new Store(data())
+    const r = new IntentStore(s.db).get('under-way')!.dispatch
+    s.close()
+    return r
+  }
+
+  it('a second start gives up, names the running server and leaves its cancel under way alone; kill -9 and start recovers it', async () => {
+    await init()
+    const first = await start()
+    underWay()
+    const second = await start('--port', '0')
+    expect(dispatch()).toBe('dispatching')
+    expect(second.code).toBe(1)
+    expect(second.log).toContain(`pid ${first.pid}`)
+    expect(second.log).toContain(first.url!)
+    // the one that gave up took nothing with it
+    expect(JSON.parse(readFileSync(data(RUNTIME_FILE), 'utf8')).pid).toBe(first.pid)
+    // the CLI reads and writes while it runs
+    const o = await owner()
+    await ok('devices', 'grant', o.id, 'read')
+    expect((await ok('status')).out).toContain(`running (pid ${first.pid})`)
+    o.client.close()
+
+    await first.end('SIGKILL')
+    expect((await ok('status')).out).toContain('not running')
+    expect(dispatch()).toBe('dispatching')
+    const next = await start()
+    expect(next.code).toBeNull()
+    expect(dispatch()).toBe('unknown')
+    await again(o, next.url!)
+  }, 60_000)
+
+  for (const which of [[], [SIM]])
+    it(`of several ${which.length ? 'simulators' : 'servers'} started at once, one runs; after it stops another can`, async () => {
+      await init()
+      const all = await Promise.all([1, 2, 3].map(() => start(...which)))
+      const up = all.filter((r) => r.url)
+      expect(up).toHaveLength(1)
+      for (const r of all) if (!r.url) expect([r.code, r.log]).toEqual([1, expect.stringContaining('already')])
+      await up[0].end()
+      expect((await start(...which)).url).toBeDefined()
+    }, 60_000)
+
+  it('a start that fails leaves the folder free', async () => {
+    await init()
+    const failed = await start('--host', '0.0.0.0')
+    expect(failed.code).toBe(1)
+    expect((await start()).url).toBeDefined()
+  }, 60_000)
+})

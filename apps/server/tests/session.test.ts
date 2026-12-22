@@ -26,12 +26,12 @@ describe('session lifecycle', () => {
   })
 
   it('the runtime file records the effective mode for `tdsrv status` (finding #25)', async () => {
-    const h = await startServer({ env: 'production', readOnly: false }, { forceReadOnly: true, env: 'mock' })
+    const h = await startServer({ readOnly: false }, { forceReadOnly: true })
     try {
       const rt = JSON.parse(readFileSync(join(h.config.dataDir, RUNTIME_FILE), 'utf8'))
-      // configured production, effectively the simulator and locked read-only
+      // configured writable, effectively locked read-only
       expect(rt).toMatchObject({ env: 'mock', readOnly: true, readOnlyLocked: true })
-      expect(h.config.env).toBe('production')
+      expect(h.config.readOnly).toBe(false)
     } finally {
       await h.close()
     }

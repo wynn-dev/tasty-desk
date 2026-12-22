@@ -1,11 +1,11 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
-import { DB_FILE } from '../src/paths'
+import { DB_FILE, SIMULATOR_DIR } from '../src/paths'
 import { pairClient, startServer, waitFor } from './helpers'
 
 // Databases as earlier versions left them. The tables are written out here on
@@ -46,10 +46,11 @@ ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0;
 `
 
 let dir: string
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => rmSync(dirname(dir), { recursive: true, force: true }))
 
 function old(...sql: string[]) {
-  dir = mkdtempSync(join(tmpdir(), 'td-migrate-'))
+  dir = join(mkdtempSync(join(tmpdir(), 'td-migrate-')), SIMULATOR_DIR)
+  mkdirSync(dir)
   const db = new Database(join(dir, DB_FILE), { create: true })
   for (const s of sql) db.exec(s)
   db.close()
@@ -99,10 +100,10 @@ describe('upgrading a database', () => {
   // Servers from before the count hand out #1000 and #50 in every run, and leave no count behind.
   for (const [name, setup] of [
     ['from before the simulator kept its order numbers', () => old(DEVICES, INTENTS, A0C39B2)],
-    ['made by this version, then run by such an older server', () => ((dir = mkdtempSync(join(tmpdir(), 'td-migrate-'))), open(() => {}))]
+    ['made by this version, then run by such an older server', () => ((dir = join(mkdtempSync(join(tmpdir(), 'td-migrate-')), SIMULATOR_DIR)), open(() => {}))]
   ] as const) it(`${name}: none it can have used comes back, and an old cancel is refused`, async () => {
     setup()
-    const h = await startServer({ dataDir: dir })
+    const h = await startServer({ dataDir: dirname(dir) })
     try {
       await waitFor(() => h.server.session.brokerage?.isReady, 10_000, 'the simulator')
       const accountNumber = '5WT00001'

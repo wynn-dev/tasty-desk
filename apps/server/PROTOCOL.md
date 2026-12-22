@@ -19,6 +19,8 @@ client → {"t":"auth", …}   or   {"t":"pair", …}
 server → {"t":"ready", …}  or   {"t":"error","code":"4401","message":"…"} and close
 ```
 
+The simulator and the live server of one installation are two servers: each has its own `server.id`, devices, settings and orders, and a device paired with one is unknown to the other (4401). Clients keep what they store per `server.id`. One server runs per data folder.
+
 A machine-readable example of every handshake message, built from the current types, is in `packages/protocol/tests/fixtures/interop-v2.json` (a test keeps it, and the examples here, in step with `PROTOCOL_VERSION`).
 
 The client must answer within 15 s. `protocol` in the client's message must be within `[minProtocol, protocol]` of the hello, else the server closes with 4400.

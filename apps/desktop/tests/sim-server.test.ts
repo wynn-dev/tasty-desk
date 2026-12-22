@@ -14,7 +14,7 @@ test('the simulator keeps its database and runtime files inside its throwaway di
     try {
       server.pair()
       expect(readdirSync(home)).toEqual([])
-      expect(readdirSync(join(server.configDir, 'data'))).toEqual(expect.arrayContaining(['tdsrv.db', 'server.json']))
+      expect(readdirSync(join(server.configDir, 'data', 'simulator'))).toEqual(expect.arrayContaining(['tdsrv.db', 'server.json']))
     } finally {
       await server.stop()
     }

@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { HOSTS, HttpTransport } from '@tasty-desk/core'
-import { configPath, loadConfig, toCoreEnv, type ServerConfig } from './config'
+import { configPath, loadConfig, serverFor, toCoreEnv, type ServerConfig } from './config'
 import { Store } from './db'
 import { checkListen } from './listen'
 import { DB_FILE, RUNTIME_FILE } from './paths'
@@ -26,11 +26,14 @@ function permCheck(name: string, p: string, want: 'file' | 'dir', systemMode?: n
 }
 
 /** Run every check. Network checks are skipped in simulator mode. */
-export async function runDoctor(configDir: string, opts: { network?: boolean } = {}): Promise<Check[]> {
+export async function runDoctor(configDir: string, opts: { network?: boolean; simulator?: boolean } = {}): Promise<Check[]> {
   const out: Check[] = []
   let cfg: ServerConfig
+  let dataDir: string
   try {
-    cfg = loadConfig(configDir)
+    const configured = loadConfig(configDir)
+    dataDir = configured.dataDir
+    cfg = serverFor(configured, opts.simulator)
     out.push({ level: 'ok', name: 'config', detail: `${configPath(configDir)} (env ${cfg.env}${cfg.readOnly ? ', read-only' : ''})` })
   } catch (e) {
     out.push({ level: 'fail', name: 'config', detail: (e as Error).message })
@@ -38,10 +41,13 @@ export async function runDoctor(configDir: string, opts: { network?: boolean } =
   }
   out.push(permCheck('config dir', configDir, 'dir', 0o710))
   out.push(permCheck('config file', configPath(configDir), 'file', 0o640))
-  out.push(permCheck('data dir', cfg.dataDir, 'dir'))
+  out.push(permCheck('data dir', dataDir, 'dir'))
+  const noData = cfg.dataDir !== dataDir && !existsSync(cfg.dataDir)
+  if (noData) out.push({ level: 'skip', name: 'simulator data', detail: `${cfg.dataDir} (its first start makes it)` })
+  else if (cfg.dataDir !== dataDir) out.push(permCheck('simulator data', cfg.dataDir, 'dir'))
   if (existsSync(join(cfg.dataDir, DB_FILE))) out.push(permCheck('database', join(cfg.dataDir, DB_FILE), 'file'))
   try {
-    accessSync(cfg.dataDir, constants.W_OK)
+    if (!noData) accessSync(cfg.dataDir, constants.W_OK)
   } catch {
     out.push({ level: 'fail', name: 'data dir', detail: `${cfg.dataDir} is not writable` })
   }

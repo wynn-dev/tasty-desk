@@ -68,7 +68,13 @@ tdsrv doctor                         # checks files, TLS, tastytrade reachabilit
 
 To get the tastytrade credentials: on my.tastytrade.com go to **Manage → My Profile → API → OAuth Applications**, create an app with scopes `read` and `trade`, and save the client secret. Then **Manage → Create Grant** gives you a refresh token. `tdsrv login` checks them by refreshing a token before it saves anything. Non-interactive: `tdsrv login --secret-file F --refresh-file F`.
 
-To try it without an account, use `--env simulator` instead of `--env production` and skip `login`. The simulator is a synthetic market that speaks the real tastytrade protocols. `tdsrv start --simulator` overrides an existing config for one run; it still needs `init` first.
+To try it without an account, use `--env simulator` instead of `--env production` and skip `login`. The simulator is a synthetic market that speaks the real tastytrade protocols. `tdsrv start --simulator` runs the simulator from an existing config; it still needs `init` first.
+
+The simulator never shares anything with your live server. It keeps its own devices, agent settings, token, read-only switch and orders in `simulator/` inside the data folder, so pair with it separately: `tdsrv pair --simulator`. `devices`, `status` and `doctor` take the same flag, and each says which server it used. To run both at once, give the simulator another port: `tdsrv start --simulator --port 7421`.
+
+One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
+
+*Upgrading:* a live server's data stays where it is. The simulator starts with an empty folder, so pair your devices with it again, also when the config says `simulator`. Earlier versions kept both in one place: if you ever ran `--simulator` on a live setup, check **Agents** and read-only on the live server once, as changes made in the simulator are still there.
 
 ### 2. Choose how clients reach it
 
@@ -134,7 +140,7 @@ sudo tdsrv init --env simulator
 sudo chgrp tdsrv /etc/tdsrv /etc/tdsrv/config.json
 sudo chmod 710 /etc/tdsrv
 sudo chmod 640 /etc/tdsrv/config.json
-sudo chown tdsrv:tdsrv /etc/tdsrv/master.key /var/lib/tdsrv /var/lib/tdsrv/tdsrv.db
+sudo chown -R tdsrv:tdsrv /etc/tdsrv/master.key /var/lib/tdsrv
 sudo -u tdsrv tdsrv doctor --config /etc/tdsrv
 sudo tdsrv service install --system --user-name tdsrv
 sudo chgrp tdsrv /etc/tdsrv/service.json
@@ -279,6 +285,8 @@ tdsrv doctor      config, file modes, TLS, tastytrade reachability, clock skew, 
 tdsrv update      prints where to download a new build (self-update is a stub for now)
 tdsrv version
 ```
+
+`pair`, `devices`, `status` and `doctor` act on the server in your config; with `--simulator`, on the simulator that `start --simulator` runs.
 
 ### Jobs
 

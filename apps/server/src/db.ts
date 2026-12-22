@@ -238,9 +238,13 @@ export class Store {
     // synchronous = FULL: an intent claimed for dispatch is on disk before
     // the order goes out. This file only holds low-volume bookkeeping; the
     // candle cache lives in its own files.
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA synchronous = FULL;')
-    this.db.exec(SCHEMA)
-    this.migrate()
+    // The simulator's store is made by whichever command comes first, `start`
+    // and `pair` at once too: wait for each other, and add columns one by one.
+    this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;')
+    this.exclusive(() => {
+      this.db.exec(SCHEMA)
+      this.migrate()
+    })
     // Before 0.3 the candle cache lived here with no record of which market
     // data source (simulator or real) produced it. Drop it: it cannot be trusted.
     this.db.exec('DROP TABLE IF EXISTS candles')
@@ -260,11 +264,10 @@ export class Store {
     const devices = cols('devices')
     if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')
     // Set for the phone app, and for any device that ever registered a trade key: it never trades without one.
-    if (!devices.has('needs_trade_key'))
-      this.exclusive(() => {
-        this.db.exec('ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0')
-        this.db.exec('UPDATE devices SET needs_trade_key = 1 WHERE trade_key IS NOT NULL')
-      })
+    if (!devices.has('needs_trade_key')) {
+      this.db.exec('ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0')
+      this.db.exec('UPDATE devices SET needs_trade_key = 1 WHERE trade_key IS NOT NULL')
+    }
     // Who has seen the current agent token was only in the audit log, which is pruned.
     if (this.getKv('agent_token_seen') === undefined)
       this.db.exec(`INSERT OR IGNORE INTO kv (key, value) SELECT 'agent_token_seen', json_group_array(DISTINCT a.device_id)

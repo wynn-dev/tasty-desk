@@ -46,7 +46,7 @@ async function start(): Promise<TestServer> {
     rmSync(root, { recursive: true, force: true })
   })
   const query = (sql: string) => {
-    const r = spawnSync('sqlite3', ['-json', join(config, 'data', 'tdsrv.db'), sql], { encoding: 'utf8' })
+    const r = spawnSync('sqlite3', ['-json', join(config, 'data', 'simulator', 'tdsrv.db'), sql], { encoding: 'utf8' })
     return r.stdout.trim() ? JSON.parse(r.stdout) : []
   }
   const url = `http://127.0.0.1:${port}`

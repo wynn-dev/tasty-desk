@@ -2222,7 +2222,7 @@ body:has(.app.locked) .modal-backdrop {
   font-size: 12px;
 }
 .inflight-row {
-  padding: 4px 0;
+  padding: 4px 8px;
 }
 .inline-confirm {
   display: inline-flex;

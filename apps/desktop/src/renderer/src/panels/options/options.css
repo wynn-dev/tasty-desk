@@ -245,6 +245,7 @@
 }
 .sb-price .seg {
   flex: none;
+  flex-wrap: nowrap; /* the column is as wide as the whole line */
   align-self: center;
   margin-right: 4px;
 }
@@ -435,11 +436,21 @@
     position: static;
   }
 }
-/* A short panel keeps its height for the strikes: one row, scrolled sideways like the expirations. */
-@container (max-width: 860px) and (max-height: 360px) {
+/* A short panel keeps its height for the strikes, and one under 300 px has no room for five columns:
+   one row, scrolled sideways like the expirations. */
+@container ((max-width: 860px) and (max-height: 360px)) or (max-width: 299px) {
   .opt-header:not(.future) {
     flex-wrap: nowrap;
     overflow-x: auto;
+    scrollbar-width: none;
+  }
+}
+/* The lowest panels have room for the strikes and nothing else; the date is in the toolbar. */
+@container (max-height: 190px) {
+  .chain-main > .opt-header {
+    display: none;
+  }
+  .chain-body .grid-scroll {
     scrollbar-width: none;
   }
 }

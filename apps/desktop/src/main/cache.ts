@@ -14,6 +14,7 @@ import { dataDir, store } from './settings'
  */
 export interface CacheFile {
   v: 1
+  /** Last refresh of the account shown, independent of when this file was written. */
   savedAt: number
   /** the server these values came from; a different server ignores the cache */
   serverId?: string
@@ -80,13 +81,12 @@ export class StartupCache {
 
   private collect(): string {
     const s = this.snapshot()
-    const now = Date.now()
     const candles = [...(s.candles ?? []), ...this.data.candles.filter((c) => !(s.candles ?? []).some((x) => x.key === c.key))]
       .sort((a, b) => b.at - a.at)
       .slice(0, MAX_KEYS)
       .map((c) => ({ ...c, bars: c.bars.slice(-MAX_BARS) }))
     const quotes = Object.fromEntries(Object.entries({ ...this.data.quotes, ...(s.quotes ?? {}) }).slice(-MAX_QUOTES))
-    this.data = { ...this.data, ...s, serverId: store.server?.serverId, v: 1, savedAt: now, candles, quotes }
+    this.data = { ...this.data, ...s, serverId: store.server?.serverId, v: 1, candles, quotes }
     return JSON.stringify(this.data)
   }
 

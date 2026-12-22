@@ -154,3 +154,39 @@
     display: none;
   }
 }
+/* narrower than one line of the readout: it wraps, whole */
+@container (max-width: 400px) {
+  .vs-read {
+    flex-wrap: wrap;
+    height: auto;
+  }
+  .vs-read > div {
+    height: 35px;
+  }
+}
+/* a short panel is for the graph: the readout is one line of bare values, the state and ATM last to go */
+@container (max-height: 150px) or ((max-width: 400px) and (max-height: 330px)) {
+  .vs-foot,
+  .vs-read span,
+  .vs-read > .wide,
+  .vs-read > .pair {
+    display: none;
+  }
+  .vs-read {
+    flex-wrap: nowrap;
+    height: 20px;
+  }
+  .vs-read > div {
+    height: auto;
+    min-width: 0;
+  }
+  .vs-read button {
+    margin-right: 2px;
+    padding: 0 6px;
+  }
+}
+@container (max-width: 220px) and (max-height: 330px) {
+  .vs-read > div:not(.last) {
+    display: none;
+  }
+}

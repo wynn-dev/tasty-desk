@@ -81,6 +81,31 @@ const dispatched = (page: Launched['page'], symbol: string) =>
     return { sent: mine.filter((i: any) => i.dispatch !== undefined).length, reviews: mine.length }
   }, symbol)
 
+test('moving a reviewed ticket opens an empty ticket and requires a fresh review', async () => {
+  a = await launch()
+  const { page, app } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.getByRole('button', { name: 'Sell', exact: true }).click()
+  await ticket.getByLabel('Quantity').fill('47')
+  await ticket.locator('.price-row input').fill('9.50')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review-frozen')).toBeVisible()
+
+  const popped = app.waitForEvent('window')
+  await page.locator('.dv-groupview').filter({ has: ticket }).getByRole('button', { name: 'Move to a new window' }).click()
+  const moved = panel(await popped, 'ticket')
+  await expect(ticket).toHaveCount(0)
+  await expect(moved).toContainText('Enter a symbol')
+  await expect(moved.locator('.link-none')).toBeVisible()
+  await expect(moved.locator('.ticket-body')).toHaveCount(0)
+  await pickSymbol(moved, 'AAPL')
+  await expect(moved.getByRole('button', { name: 'Review' })).toBeVisible()
+  await expect(moved.locator('.review-frozen')).toHaveCount(0)
+  expect(await dispatched(page, 'AAPL')).toEqual({ sent: 0, reviews: 1 })
+})
+
 test('C2: Enter on the focused "Edit order" button edits; it never sends', async () => {
   a = await launch()
   const { page } = a
@@ -1023,6 +1048,7 @@ async function unknownOrder() {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   a = await launch({ server })
   const { home } = a
+  await expectConnected(a.page)
   const { ticket } = await reviewedTicket(a.page)
   await ticket.getByRole('button', { name: /^Send/ }).click()
   await expect(ticket).toContainText(/outcome unknown/i)

@@ -8,11 +8,14 @@ import { fmtAsOf } from './ConnectionBanner'
 
 const ENV_LABEL: Record<Env | 'unknown', string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE', unknown: 'UNKNOWN' }
 
-function Dot({ state, label, title }: { state: ConnState; label: string; title?: string }) {
+function Dot({ state, label, detail, title }: { state: ConnState; label: string; detail?: string; title?: string }) {
   return (
     <span className={`conn conn-${state}`} title={title ?? `${label}: ${state}`}>
       <i />
-      {label}
+      <span className="conn-label">
+        {label}
+        {detail && <span className="conn-detail"> ({detail})</span>}
+      </span>
     </span>
   )
 }
@@ -75,13 +78,16 @@ export function StatusBar({
       <Dot state={status.api} label="API" title={status.apiError ?? `API: ${status.api}`} />
       <Dot
         state={status.marketData}
-        label={`Quotes${status.marketDataLevel ? ` (${status.marketDataLevel})` : ''}`}
-        title={status.marketDataError ?? `Market data: ${status.marketData}`}
+        label="Quotes"
+        detail={status.marketDataLevel}
+        title={status.marketDataError ?? `Market data: ${status.marketData}${status.marketDataLevel ? ` (${status.marketDataLevel})` : ''}`}
       />
       <Dot state={status.account} label="Account" title={status.accountError ?? `Account stream: ${status.account}`} />
       {account.accounts.length > 1 ? (
         <select
           className="acct-select"
+          aria-label="Account"
+          title={account.selected}
           value={account.selected}
           onChange={(e) => void tasty.selectAccount(e.target.value).catch((err) => alert(cleanError(err)))}
         >

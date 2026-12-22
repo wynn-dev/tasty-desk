@@ -9,7 +9,7 @@
   --text: #e4e4e4;
   --text-strong: #ffffff;
   --muted: #8a8a8a;
-  --faint: #5c5c5c;
+  --faint: #7f7f7f; /* smallest hints; still readable on every panel */
   /* single restrained accent: focus, active tab, selection edge */
   --accent: #e0a336;
   --accent-dim: rgba(224, 163, 54, 0.16);
@@ -83,7 +83,23 @@ textarea {
 .titlebar .acct {
   color: var(--muted);
 }
+.titlebar > :not(.kvs) {
+  flex: none;
+}
+/* wraps out of sight, so a number is shown whole or not at all */
+.titlebar .kvs {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-content: flex-start;
+  column-gap: 14px;
+  overflow: hidden;
+}
 .titlebar .kv {
+  margin: 7px 0;
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
@@ -129,6 +145,9 @@ textarea {
   flex: 1;
   min-height: 0;
   position: relative;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 .workspace > div {
   height: 100%;
@@ -177,10 +196,29 @@ textarea {
   gap: 2px;
   position: relative;
 }
+/* Menus open at their button but are bounded by the window, not by the panel
+   that would clip them; what does not fit scrolls. */
+.dv-actions,
+.symbol-input,
+.link-picker,
+.tool-group,
+.ind-anchor {
+  anchor-name: --menu;
+  anchor-scope: --menu;
+}
+.add-menu,
+.search-hits,
+.ind-menu {
+  position: fixed;
+  position-anchor: --menu;
+  top: anchor(bottom);
+  bottom: 8px;
+  align-self: start;
+  max-height: stretch;
+  overflow-y: auto;
+}
 .add-menu {
-  position: absolute;
-  right: 0;
-  top: 26px;
+  right: min(anchor(right), 100vw - 168px);
   z-index: 1000;
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -204,7 +242,7 @@ textarea {
   flex-direction: column;
   height: 100%;
   background: var(--panel);
-  container-type: inline-size;
+  container: panel / size;
 }
 /* Drop secondary columns instead of clipping when a panel is narrow. */
 @container (max-width: 640px) {
@@ -245,6 +283,11 @@ button.row-action {
   min-height: 30px;
   flex: none;
   flex-wrap: wrap;
+  /* A panel is for its content: a wrapped toolbar leaves it 110 px and scrolls the rest. */
+  max-height: max(31px, 100cqh - 110px);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 .spacer {
   flex: 1;
@@ -284,7 +327,7 @@ button.row-action {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--faint);
+  color: var(--muted);
   font-size: 11px;
   padding: 16px;
   text-align: center;
@@ -400,6 +443,7 @@ select.sell {
 
 .seg {
   display: inline-flex;
+  flex-wrap: wrap; /* a narrow panel keeps every choice */
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   overflow: hidden;
@@ -499,6 +543,36 @@ table.grid {
 .grid.kv td:first-child {
   color: var(--muted);
 }
+/* narrow: an amount that does not fit beside its name goes under it */
+@container (max-width: 260px) {
+  .grid.kv,
+  .grid.kv tbody {
+    display: block;
+  }
+  .grid.kv tr {
+    display: flex;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #181818;
+  }
+  .grid.kv td {
+    height: auto;
+    border: none;
+  }
+  .grid.kv td.num {
+    margin-left: auto;
+  }
+  /* what an order is comes before when it was sent */
+  .grid.orders th:first-child,
+  .grid.orders td:first-child:not([colspan]) {
+    display: none;
+  }
+}
+/* with room for one row only, an order is one line */
+@container (max-width: 260px) or (max-height: 190px) {
+  .grid.orders td.wrap {
+    white-space: nowrap;
+  }
+}
 .clickable {
   cursor: pointer;
 }
@@ -558,9 +632,6 @@ td.clickable:hover {
 /* Too narrow for the prices beside the marks: the grid keeps its width and scrolls. */
 .chain-body .grid-scroll {
   overflow-x: auto;
-}
-.chain-body .grid-sticky {
-  left: auto;
 }
 .exp-strip {
   display: flex;
@@ -638,6 +709,40 @@ td.clickable:hover {
   color: var(--text);
   text-align: right;
 }
+/* a panel too short for the strip has the date in its toolbar */
+.exp-pick {
+  display: none;
+  field-sizing: content;
+  flex: none;
+}
+@container panel (max-height: 250px) {
+  .exp-pick {
+    display: block;
+  }
+  .chain-main > .exp-strip {
+    display: none;
+  }
+}
+/* on the first line of it, however long: the symbol makes room */
+@container panel (max-height: 250px) and (max-width: 270px) {
+  .toolbar:has(.exp-pick) .symbol-input {
+    flex: 1 1 64px;
+    max-width: 110px;
+  }
+  .toolbar:has(.exp-pick) .symbol-input input {
+    width: 100%;
+  }
+}
+@container panel (max-height: 250px) and (max-width: 200px) {
+  .toolbar:has(.exp-pick) .symbol-input {
+    flex-basis: 40px;
+  }
+  .exp-pick {
+    padding: 3px 2px;
+    font-size: 11px;
+    appearance: none;
+  }
+}
 .col-menu {
   position: fixed;
   max-height: calc(100vh - 8px);
@@ -714,7 +819,7 @@ td.clickable:hover {
   background: #3f9a6c;
 }
 .link-blue {
-  background: #4f7fb8;
+  background: #cfcfcf; /* white, by name too: no blue in the palette */
 }
 .link-yellow {
   background: #c9a13b;
@@ -723,9 +828,10 @@ td.clickable:hover {
   background: #8a6bb8;
 }
 .link-menu {
-  position: absolute;
-  top: 20px;
-  left: 0;
+  position: fixed; /* not cut by a short panel's toolbar */
+  position-anchor: --menu;
+  top: anchor(bottom);
+  left: min(anchor(left), 100vw - 100px);
   z-index: 50;
   display: flex;
   gap: 4px;
@@ -735,7 +841,8 @@ td.clickable:hover {
   border-radius: var(--radius);
 }
 .link-dot.active {
-  border-color: white;
+  outline: 1px solid var(--text-strong);
+  outline-offset: 1px;
 }
 
 /* symbol input */
@@ -750,11 +857,10 @@ td.clickable:hover {
   font-weight: 600;
 }
 .search-hits {
-  position: absolute;
-  top: 26px;
-  left: 0;
+  left: min(anchor(left), 100vw - 268px);
+  margin-top: 4px;
   z-index: 60;
-  min-width: 260px;
+  width: 260px;
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -941,12 +1047,10 @@ select.series-type {
   width: 90px;
 }
 .ind-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
+  left: min(anchor(left), 100vw - 298px);
+  margin-top: 4px;
   z-index: 1000;
   width: 290px;
-  max-height: 420px;
   display: flex;
   flex-direction: column;
   background: var(--panel-2);
@@ -955,7 +1059,8 @@ select.series-type {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
 }
 .ind-active {
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
   border-bottom: 1px solid var(--line);
   max-height: 220px;
   overflow: auto;
@@ -990,12 +1095,14 @@ select.series-type {
   padding: 1px 4px;
 }
 .ind-filter {
+  flex: none;
   margin: 6px;
   padding: 4px 8px;
 }
 .ind-list {
-  flex: 1;
-  min-height: 0;
+  flex: 0 1 auto;
+  min-height: 60px;
+  max-height: 260px;
   overflow: auto;
   padding-bottom: 4px;
 }
@@ -1094,9 +1201,16 @@ select.series-type {
 }
 .tool-flyout {
   position: fixed;
+  position-anchor: --menu;
+  /* beside its button: left of it when the right has no room, and moved up or down to stay in the window */
+  left: calc(anchor(right) + 2px);
+  position-try-fallbacks: flip-inline;
+  inset-block: 8px;
+  align-self: anchor-center;
+  width: max-content;
+  max-height: stretch;
+  overflow-y: auto;
   z-index: 1000;
-  margin-left: 30px;
-  margin-top: -24px;
   min-width: 200px;
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -1240,11 +1354,17 @@ select.series-type {
   border-color: var(--down);
   color: #fff;
 }
+.ticket-body > .grid.legs {
+  width: calc(100% - 20px); /* its side margins */
+}
 .grid.legs td {
   border-bottom: 1px solid #181818;
 }
 .grid.legs select {
   padding: 1px 4px;
+}
+.grid.legs td.actions button.icon {
+  opacity: 1;
 }
 select.buy,
 .form-grid select.buy {
@@ -1469,11 +1589,13 @@ td.status-contingent {
 /* status bar */
 .statusbar {
   flex: none;
-  height: 22px;
+  min-height: 22px;
   display: flex;
+  flex-wrap: wrap; /* never push Agents or Lock out of the window */
   align-items: center;
-  gap: 12px;
+  gap: 1px 12px;
   padding: 0 8px;
+  white-space: nowrap;
   border-top: 1px solid var(--line);
   background: var(--bg);
   font-size: 11px;
@@ -1531,6 +1653,8 @@ td.status-contingent {
 .acct-select {
   padding: 0 4px;
   font-size: 11px;
+  min-width: 0;
+  max-width: 170px;
 }
 .clock {
   font-variant-numeric: tabular-nums;
@@ -1894,9 +2018,10 @@ body:has(.app.locked) .modal-backdrop {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 24px;
-  padding: 0 10px;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-height: 24px;
+  padding: 2px 10px;
   background: var(--panel-2);
   border-bottom: 1px solid var(--line);
   font-size: 11px;
@@ -1913,6 +2038,144 @@ body:has(.app.locked) .modal-backdrop {
 }
 .statusbar .lock-btn {
   padding: 0 4px;
+}
+
+/* small windows: the account, connection, Agents and Lock always stay */
+@media (max-width: 760px) {
+  .toolbar .seg button {
+    padding: 2px 5px;
+  }
+  .titlebar .brand,
+  .conn-detail {
+    display: none;
+  }
+}
+@media (max-width: 600px) {
+  .statusbar {
+    column-gap: 8px;
+  }
+  /* a dot says "connected"; anything else keeps its name */
+  .conn-connected .conn-label,
+  .statusbar .clock {
+    display: none;
+  }
+}
+/* the plot's own legend and axis have the price */
+@container (max-width: 190px) {
+  .quote-head {
+    display: none !important; /* over the canvas's own style */
+  }
+}
+@container (max-width: 430px) {
+  .quote-strip {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .quote-strip > .qs-name {
+    grid-column: 1 / -1;
+    border-bottom: 1px solid var(--line);
+  }
+  .quote-strip > .qs-name + div {
+    border-left: none;
+  }
+}
+/* a leg takes two lines before a price, its delta or Remove is cut off */
+@container (max-width: 465px) {
+  .grid.legs,
+  .grid.legs tbody {
+    display: block;
+  }
+  .grid.legs thead {
+    display: none;
+  }
+  .grid.legs tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid #181818;
+  }
+  .grid.legs td {
+    height: auto;
+    padding: 2px 0;
+    border: none;
+    width: auto;
+  }
+  .grid.legs td:nth-child(2) {
+    margin-left: auto;
+  }
+  .grid.legs td.actions,
+  .grid.legs tr::after {
+    order: 1;
+  }
+  .grid.legs tr::after {
+    content: '';
+    flex-basis: 100%;
+  }
+  .grid.legs td:nth-child(n + 3):not(.actions) {
+    order: 2;
+  }
+  .grid.legs td.sym {
+    flex: 1 0 auto;
+  }
+  .grid.legs .inline-num {
+    width: 44px;
+  }
+}
+@container (max-width: 330px) {
+  /* Bid, Mid and Ask stay one group, under the price */
+  .price-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .price-row input {
+    flex: 1 1 56px;
+    min-width: 0;
+  }
+  .price-row .chips {
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
+  .price-row .chips button {
+    flex: 1;
+    padding: 3px 0;
+  }
+  .quote-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .quote-strip > div:nth-child(even) {
+    border-left: none;
+  }
+}
+
+/* watchlist: naming a new list, and what an import did */
+.wl .symbol-input {
+  flex: 100 1 88px;
+  max-width: 110px;
+}
+.wl .symbol-input input {
+  width: 100%;
+}
+.wl-lists {
+  display: inline-flex;
+  gap: 6px;
+}
+.new-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.new-list input {
+  width: 120px;
+  max-width: 100%;
+}
+.panel-note {
+  flex: none;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
 }
 
 /* server dialog: app lock */

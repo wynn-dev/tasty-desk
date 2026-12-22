@@ -3,7 +3,7 @@ import type { TimeSale } from '@shared/types'
 import { tasty } from '../api'
 import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
-import { fmtPrice, fmtTime } from '../format'
+import { fmtPrice, fmtTimeET } from '../format'
 import { setLinked, useLinked, useStatus } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
@@ -21,7 +21,7 @@ function fmtTimeCached(ms: number): string {
   const sec = Math.floor(ms / 1000)
   if (sec !== lastSec) {
     lastSec = sec
-    lastSecStr = fmtTime(ms)
+    lastSecStr = fmtTimeET(ms)
   }
   return lastSecStr
 }
@@ -101,10 +101,12 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       ctx.fillRect(0, 0, w, h)
 
       // Column positions matching original 4-col table (Time, Price, Size, Ex)
-      const exW = 28
-      const sizeW = Math.max(48, Math.round((w - exW) * 0.22))
-      const priceW = Math.max(72, Math.round((w - exW) * 0.36))
-      const timeW = Math.max(70, w - exW - sizeW - priceW)
+      // Too narrow for all four: the exchange goes first, then the time.
+      const exW = w >= 218 ? 28 : 0
+      const showTime = w - exW >= 190
+      const sizeW = Math.max(48, Math.round((w - exW) * (showTime ? 0.22 : 0.4)))
+      const priceW = showTime ? Math.max(72, Math.round((w - exW) * 0.36)) : w - exW - sizeW
+      const timeW = showTime ? w - exW - sizeW - priceW : 0
       const xTime = PAD_X
       const xPrice = timeW + priceW - PAD_X
       const xSize = timeW + priceW + sizeW - PAD_X
@@ -131,7 +133,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         ctx.font = MONO_FONT
         ctx.fillStyle = theme.muted
         ctx.textAlign = 'left'
-        ctx.fillText(fmtTimeCached(r.time), xTime, midY)
+        if (showTime) ctx.fillText(fmtTimeCached(r.time), xTime, midY)
 
         const a = atlas ?? (atlas = tryGetNumericAtlas(dpr, theme))
         const priceTxt = fmtPrice(r.price)
@@ -154,7 +156,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
         ctx.font = theme.font
         ctx.fillStyle = theme.muted
         ctx.textAlign = 'left'
-        ctx.fillText(r.exchange ?? '', xEx, midY)
+        if (exW) ctx.fillText(r.exchange ?? '', xEx, midY)
 
         ctx.fillStyle = theme.rowBorder
         ctx.fillRect(0, y + ROW_H - 1, w, 1)
@@ -169,12 +171,12 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       ctx.textBaseline = 'middle'
       const hm = HEADER_H / 2
       ctx.textAlign = 'left'
-      ctx.fillText('TIME', xTime, hm)
+      if (showTime) ctx.fillText('TIME ET', xTime, hm)
       ctx.textAlign = 'right'
       ctx.fillText('PRICE', xPrice, hm)
       ctx.fillText('SIZE', xSize, hm)
       ctx.textAlign = 'left'
-      ctx.fillText('EX', xEx, hm)
+      if (exW) ctx.fillText('EX', xEx, hm)
 
       ctx.strokeStyle = theme.lineStrong
       ctx.lineWidth = 1
@@ -191,15 +193,21 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     scheduleRef.current = schedule
 
     const resize = () => {
-      dpr = window.devicePixelRatio || 1
+      const width = Math.max(1, scrollEl.clientWidth)
+      const height = Math.max(1, scrollEl.clientHeight)
+      const ratio = window.devicePixelRatio || 1
+      if (width === w && height === h && ratio === dpr) return
+      dpr = ratio
+      w = width
+      h = height
       atlas = tryGetNumericAtlas(dpr, theme)
-      w = Math.max(1, scrollEl.clientWidth)
-      h = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(w * dpr)
       canvas.height = Math.round(h * dpr)
       canvas.style.width = `${w}px`
       canvas.style.height = `${h}px`
-      schedule()
+      // Setting the size cleared the canvas: draw now, not a frame later, so resizing never blinks.
+      if (raf) cancelAnimationFrame(raf)
+      paint()
     }
 
     const onScroll = () => {
@@ -211,7 +219,6 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
     resize()
-    paint()
 
     return () => {
       destroyed = true

@@ -181,6 +181,18 @@ export function getNumericAtlas(dpr: number, theme: GridTheme): NumericAtlas {
   return atlas
 }
 
+/** How wide `drawNumericRight` draws a text, or undefined where it leaves it to fillText. */
+export function numericWidth(atlas: NumericAtlas, text: string): number | undefined {
+  let width = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    const gi = code < 128 ? ASCII_LUT[code] : code === 8212 ? EMDASH_IDX : -1
+    if (gi < 0) return undefined
+    width += atlas.adv[gi]
+  }
+  return width
+}
+
 /**
  * Draw a right-aligned numeric string from the pre-rendered Retina glyph atlas.
  * Returns false if the string contains any non-atlas character (caller falls back to fillText).

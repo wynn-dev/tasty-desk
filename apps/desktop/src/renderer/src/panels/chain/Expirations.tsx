@@ -23,13 +23,37 @@ function describe(v: ExpirationView): string {
   return out.join('\n')
 }
 
+/** The same choice on one line, for a panel too short for the strip. */
+export function ExpirationPick({ views, selected, onSelect }: { views: ExpirationView[]; selected?: string; onSelect: (key: string) => void }) {
+  const names = views.map((v) => label(v.date) + (v.settlement === 'AM' ? ' AM' : ''))
+  const on = views.find((v) => v.key === selected)
+  return (
+    <select className="exp-pick" aria-label="Expiration" title={on && describe(on)} value={selected} onChange={(e) => onSelect(e.target.value)}>
+      {views.map((v, i) => (
+        <option key={v.key} value={v.key}>
+          {names.filter((n) => n === names[i]).length > 1 ? [names[i], v.root].filter(Boolean).join(' ') : names[i]}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 export const Expirations = memo(function Expirations({ views, selected, onSelect }: { views: ExpirationView[]; selected?: string; onSelect: (key: string) => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  // The chosen date is in view when it changes, and when the strip appears or changes size.
   useLayoutEffect(() => {
-    const on = ref.current?.querySelector<HTMLElement>('button.on')
-    if (!ref.current || !on) return
-    const { scrollLeft, clientWidth } = ref.current
-    if (on.offsetLeft < scrollLeft || on.offsetLeft + on.offsetWidth > scrollLeft + clientWidth) ref.current.scrollLeft = on.offsetLeft - (clientWidth - on.offsetWidth) / 2
+    const strip = ref.current
+    if (!strip) return
+    const show = () => {
+      const on = strip.querySelector<HTMLElement>('button.on')
+      if (!on) return
+      const { scrollLeft, clientWidth } = strip
+      if (on.offsetLeft < scrollLeft || on.offsetLeft + on.offsetWidth > scrollLeft + clientWidth) strip.scrollLeft = on.offsetLeft - (clientWidth - on.offsetWidth) / 2
+    }
+    // It also calls back once when it starts, before the next paint.
+    const ro = new ResizeObserver(show)
+    ro.observe(strip)
+    return () => ro.disconnect()
   }, [selected])
   return (
     <div

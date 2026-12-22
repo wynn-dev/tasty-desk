@@ -218,9 +218,13 @@ class Store {
     }
   }
 
-  async saveDeviceKey(k: { privateKeyPkcs8: Uint8Array; publicKey: string }) {
+  async encryptDeviceKey(k: { privateKeyPkcs8: Uint8Array; publicKey: string }) {
     if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error('OS encryption is unavailable; refusing to store the device key')
-    atomicWrite(this.keyPath(), await safeStorage.encryptStringAsync(JSON.stringify({ pkcs8: Buffer.from(k.privateKeyPkcs8).toString('base64'), publicKey: k.publicKey })))
+    return safeStorage.encryptStringAsync(JSON.stringify({ pkcs8: Buffer.from(k.privateKeyPkcs8).toString('base64'), publicKey: k.publicKey }))
+  }
+
+  saveDeviceKey(encrypted: Buffer) {
+    atomicWrite(this.keyPath(), encrypted)
   }
 
   clearDeviceKey() {

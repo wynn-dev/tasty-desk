@@ -271,7 +271,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
         setTool(null)
         if (type === 'text') {
           const id = dom.engine.selectedDrawing
-          if (id) handlers.current.editText(id)
+          if (id) setEditText({ id, text: '' })
         }
       },
       onCrosshairMove: (info) => (crosshair.current = info ? { time: info.time, price: info.price, pane: info.pane } : null),
@@ -706,7 +706,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
                   </div>
                 ))}
                 <div className="muted">
-                  Reviewed by tastytrade{reviewedChange.dryRun?.buyingPowerChange !== undefined ? ` · BP effect ${fmtPrice(reviewedChange.dryRun.buyingPowerChange)}` : ''}
+                  Reviewed by {reviewedChange.env === 'mock' ? 'the simulator' : 'tastytrade'}
+                  {reviewedChange.dryRun?.buyingPowerChange !== undefined ? ` · BP effect ${fmtPrice(reviewedChange.dryRun.buyingPowerChange)}` : ''}
                 </div>
                 {reviewedChange.warnings.map((w, i) => (
                   <div key={`w${i}`} className="warn">

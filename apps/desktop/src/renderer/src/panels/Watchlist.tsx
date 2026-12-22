@@ -17,61 +17,30 @@ import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../co
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { setLinked, settingsBox, useLinked, useSettings } from '../store/app'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
+import { mergeImported, newListError, withUniqueNames } from '../watchlists'
 import type { BaseParams, PanelProps } from './types'
+import { layoutCols, PAD_X, type ColSpec, type TextWidths } from './watchlistLayout'
 
 const ROW_H = 22
 const HEADER_H = 24
-const PAD_X = 6
 
 export interface WatchlistParams extends BaseParams {
   list?: string
 }
 
-interface ColSpec {
-  id: 'sym' | 'last' | 'chg' | 'pct' | 'bid' | 'ask' | 'vol' | 'high' | 'low' | 'act'
-  label: string
-  align: 'left' | 'right'
-  x: number
-  w: number
-}
-
-function layoutCols(width: number): ColSpec[] {
-  const showHiLo = width > 640
-  const showVol = width > 520
-  const actW = 24
-  const weights: { id: ColSpec['id']; label: string; align: 'left' | 'right'; wt: number }[] = [
-    { id: 'sym', label: 'SYMBOL', align: 'left', wt: 1.25 },
-    { id: 'last', label: 'LAST', align: 'right', wt: 1.05 },
-    { id: 'chg', label: 'CHG', align: 'right', wt: 0.95 },
-    { id: 'pct', label: '%', align: 'right', wt: 0.95 },
-    { id: 'bid', label: 'BID', align: 'right', wt: 1.05 },
-    { id: 'ask', label: 'ASK', align: 'right', wt: 1.05 }
-  ]
-  if (showVol) weights.push({ id: 'vol', label: 'VOL', align: 'right', wt: 1.0 })
-  if (showHiLo) {
-    weights.push({ id: 'high', label: 'HIGH', align: 'right', wt: 1.0 })
-    weights.push({ id: 'low', label: 'LOW', align: 'right', wt: 1.0 })
-  }
-  const avail = Math.max(100, width - actW)
-  const totalWt = weights.reduce((a, b) => a + b.wt, 0)
-  const cols: ColSpec[] = []
-  let x = 0
-  for (const c of weights) {
-    const w = Math.round((c.wt / totalWt) * avail)
-    cols.push({ id: c.id, label: c.label, align: c.align, x, w })
-    x += w
-  }
-  cols.push({ id: 'act', label: '', align: 'right', x, w: Math.max(actW, width - x) })
-  return cols
-}
-
 export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistParams>) {
   const settings = useSettings()
   const linked = useLinked(params.link)
-  const lists = settings?.watchlists ?? []
+  const lists = useMemo(() => withUniqueNames(settings?.watchlists ?? []), [settings?.watchlists])
+  const listsRef = useRef(lists)
+  listsRef.current = lists
   const current = lists.find((l) => l.name === params.list) ?? lists[0]
   const items = current?.items ?? []
   const [err, setErr] = useState<string | null>(null)
+  const [note, setNote] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
+  /** name being typed for a new list; null = not adding one */
+  const [newName, setNewName] = useState<string | null>(null)
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -92,7 +61,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   const adding = useRef<Promise<unknown>>(Promise.resolve())
   const add = (inst: Instrument) => {
     const run = async () => {
-      const now = settingsBox.get()?.watchlists ?? []
+      const now = withUniqueNames(settingsBox.get()?.watchlists ?? [])
       const to = now.find((l) => l.name === params.list) ?? now[0]
       if (to?.items.some((i) => i.symbol === inst.symbol)) return
       const next = to ? now.map((l) => (l === to ? { ...l, items: [...l.items, toItem(inst)] } : l)) : [{ name: 'Main', items: [toItem(inst)] }]
@@ -108,23 +77,43 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     [params.link]
   )
 
+  useEffect(() => {
+    if (!note) return
+    const t = setTimeout(() => setNote(null), 5000)
+    return () => clearTimeout(t)
+  }, [note])
+
   const importRemote = async () => {
     setErr(null)
+    setNote(null)
+    setImporting(true)
     try {
       const remote = await tasty.remoteWatchlists()
-      const names = new Set(lists.map((l) => l.name))
-      const merged = [...lists, ...remote.map((r) => ({ ...r, name: names.has(r.name) ? `${r.name} (tt)` : r.name }))]
-      save(merged)
+      // The lists as they are now: they may have changed while tastytrade answered.
+      const before = listsRef.current
+      const merged = mergeImported(before, remote)
+      const added = merged.length - before.length
+      if (added) save(merged)
+      setNote(added ? `Imported ${added} ${added === 1 ? 'list' : 'lists'}.` : 'Nothing new to import.')
     } catch (e) {
       setErr(cleanError(e))
+    } finally {
+      setImporting(false)
     }
   }
 
-  const newList = () => {
-    const name = prompt('New watchlist name')?.trim()
-    if (!name || lists.some((l) => l.name === name)) return
+  const closeNewList = () => {
+    setNewName(null)
+    setErr(null)
+  }
+
+  const createList = () => {
+    const name = (newName ?? '').trim()
+    const bad = newListError(lists, name)
+    if (bad) return setErr(bad)
     save([...lists, { name, items: [] }])
     update({ list: name })
+    closeNewList()
   }
 
   const deleteList = () => {
@@ -173,6 +162,11 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     let dpr = window.devicePixelRatio || 1
     let atlas: NumericAtlas | null = tryGetNumericAtlas(dpr, theme)
     let cols: ColSpec[] = []
+    // Widest text per column, in characters; a longer number widens its column (or drops a lesser one).
+    const chars = [0, 6, 5, 6, 6, 6, 6, 6, 6]
+    let digitW = 7
+    let symW: number[] = []
+    let outgrown = false
     let scrollTop = scrollEl.scrollTop
     let hoverRow = -1
     let hoverRemove = false
@@ -241,6 +235,24 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       }
     }
 
+    const relayout = () => {
+      outgrown = false
+      const px = (slot: number) => chars[slot] * digitW
+      // "%" is wider than a digit
+      const text: TextWidths = { sym: Math.max(42, ...symW), last: px(1), chg: px(2), pct: px(3) + 5, bid: px(4), ask: px(5), vol: px(6), high: px(7), low: px(8) }
+      cols = layoutCols(width, text)
+      fullDirty = true
+    }
+
+    /** The symbol as it fits its column. */
+    const fitSymbol = (r: number, w: number) => {
+      const s = items[r].symbol
+      if (symW[r] <= w) return s
+      let n = s.length - 1
+      while (n > 0 && ctx.measureText(`${s.slice(0, n)}…`).width > w) n--
+      return n > 0 ? `${s.slice(0, n)}…` : ''
+    }
+
     const drawHeader = () => {
       ctx.fillStyle = theme.panel
       ctx.fillRect(0, 0, width, HEADER_H)
@@ -303,7 +315,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         const c = cols[i]
         if (c.id === 'act') {
           if (full && isHover) {
-            const cx = c.x + c.w - 11
+            const cx = c.x + c.w - Math.min(11, c.w / 2)
             const cy = midY
             ctx.strokeStyle = hoverRemove ? theme.text : theme.muted
             ctx.lineWidth = 1.2
@@ -378,6 +390,11 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
             break
         }
 
+        if (txt.length > chars[slot] && slot !== 0) {
+          chars[slot] = txt.length
+          outgrown = true
+        }
+
         const ci = cellBase + slot
         if (!full && drawnText[ci] === txt && drawnColor[ci] === color && drawnFlash[ci] === fDir) continue
         drawnText[ci] = txt
@@ -404,7 +421,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         if (f !== curFont) ctx.font = curFont = f
         ctx.fillStyle = color
         if (c.align !== curAlign) ctx.textAlign = curAlign = c.align
-        ctx.fillText(txt, tx, midY)
+        ctx.fillText(bold ? fitSymbol(r, c.w - PAD_X - 2) : txt, tx, midY)
       }
 
       if (full) {
@@ -415,6 +432,13 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
     const paint = () => {
       raf = 0
+      paintOnce()
+      if (!outgrown) return
+      relayout()
+      paintOnce()
+    }
+
+    const paintOnce = () => {
       if (destroyed || width <= 0 || height <= 0) return
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const bodyH = Math.max(0, height - HEADER_H)
@@ -453,17 +477,26 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
 
     const resize = () => {
-      dpr = window.devicePixelRatio || 1
+      const w = Math.max(1, scrollEl.clientWidth)
+      const h = Math.max(1, scrollEl.clientHeight)
+      const ratio = window.devicePixelRatio || 1
+      if (w === width && h === height && ratio === dpr) return
+      dpr = ratio
+      width = w
+      height = h
       atlas = tryGetNumericAtlas(dpr, theme)
-      width = Math.max(1, scrollEl.clientWidth)
-      height = Math.max(1, scrollEl.clientHeight)
       canvas.width = Math.round(width * dpr)
       canvas.height = Math.round(height * dpr)
       canvas.style.width = `${width}px`
       canvas.style.height = `${height}px`
-      cols = layoutCols(width)
-      fullDirty = true
-      schedule()
+      ctx.font = theme.font
+      digitW = ctx.measureText('0').width
+      ctx.font = theme.fontBold
+      symW = items.map((i) => ctx.measureText(i.symbol).width)
+      relayout()
+      // Setting the size cleared the canvas: draw now, not a frame later, so resizing never blinks.
+      if (raf) cancelAnimationFrame(raf)
+      paint()
     }
 
     redrawRef.current = () => {
@@ -554,6 +587,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     // Expose read-only inspection handle for tests/startup probe (mirrors Chart's __engine).
     ;(canvas as unknown as Record<string, unknown>).__grid = {
       rowCount: () => n,
+      columns: () => cols.map((c) => ({ ...c })),
       getRow: (symOrIdx: string | number) => {
         const idx = typeof symOrIdx === 'number' ? symOrIdx : items.findIndex((i) => i.symbol === symOrIdx)
         if (idx < 0 || idx >= n) return null
@@ -571,7 +605,6 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
     resize()
-    paint()
 
     return () => {
       destroyed = true
@@ -588,29 +621,75 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
   }, [items])
 
   return (
-    <div className="panel">
+    <div className="panel wl">
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
-        <select value={current?.name ?? ''} onChange={(e) => (e.target.value === '__new' ? newList() : update({ list: e.target.value }))}>
-          {lists.map((l) => (
-            <option key={l.name} value={l.name}>
-              {l.name}
-            </option>
-          ))}
-          <option value="__new">New list…</option>
-        </select>
+        {newName === null ? (
+          <select
+            aria-label="Watchlist"
+            value={current?.name ?? ''}
+            // By place, not by value: a list can have any name.
+            onChange={(e) => (e.target.selectedIndex === e.target.options.length - 1 ? (setErr(null), setNote(null), setNewName('')) : update({ list: e.target.value }))}
+          >
+            {!lists.length && <option value="">No lists</option>}
+            {lists.map((l) => (
+              <option key={l.name} value={l.name}>
+                {l.name}
+              </option>
+            ))}
+            <option value="__new">New list…</option>
+          </select>
+        ) : (
+          <form
+            className="new-list"
+            onSubmit={(e) => {
+              e.preventDefault()
+              createList()
+            }}
+          >
+            <input
+              autoFocus
+              aria-label="New list name"
+              placeholder="List name"
+              maxLength={60}
+              spellCheck={false}
+              className={err ? 'error' : ''}
+              value={newName}
+              onChange={(e) => {
+                setNewName(e.target.value)
+                setErr(null)
+              }}
+              onKeyDown={(e) => e.key === 'Escape' && closeNewList()}
+            />
+            <button type="submit">Create</button>
+            <button type="button" className="ghost" onClick={closeNewList}>
+              Cancel
+            </button>
+          </form>
+        )}
         <SymbolInput keepAll onResolve={add} placeholder="Add symbol" />
         <span className="spacer" />
-        <button onClick={() => void importRemote()} title="Import your tastytrade watchlists">
-          Import
-        </button>
-        {current && (
-          <button className="icon" onClick={deleteList} title="Delete this list">
-            <Icon name="trash" />
+        <span className="wl-lists">
+          <button disabled={importing} onClick={() => void importRemote()} title="Import your tastytrade watchlists">
+            Import
           </button>
-        )}
+          {current && (
+            <button className="icon" onClick={deleteList} title="Delete this list">
+              <Icon name="trash" />
+            </button>
+          )}
+        </span>
       </Toolbar>
-      {err && <div className="error-box">{err}</div>}
+      {err && (
+        <div className="error-box" role="alert">
+          {err}
+        </div>
+      )}
+      {note && (
+        <div className="panel-note" role="status">
+          {note}
+        </div>
+      )}
       {!current?.items.length ? (
         <Empty>Type a symbol above: AAPL, /ES, /CL, SPY…</Empty>
       ) : (

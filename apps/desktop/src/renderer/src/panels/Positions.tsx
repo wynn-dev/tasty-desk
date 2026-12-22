@@ -1,11 +1,10 @@
-import { memo, useLayoutEffect, useMemo, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isOption, optionLabel } from '@shared/symbols'
 import { quoteMid } from '@shared/orders'
 import type { Position, Quote } from '@shared/types'
-import { tasty } from '../api'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
-import { fmtMoney, fmtPrice, fmtQty, fmtSigned, signClass } from '../format'
-import { setLinked, startPick, useAccount, useFreshness } from '../store/app'
+import { fmtMoney, fmtPrice, fmtQty, fmtSigned, priceDecimals, signClass } from '../format'
+import { linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
 import { getQuote, subscribeQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
@@ -47,6 +46,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
     let prevDltTxt = ''
     let seeded = false
     const opt = isOption(p.instrumentType)
+    const decimals = priceDecimals(p.averageOpenPrice)
 
     const apply = (q: Quote | undefined) => {
       const { mark, open, day } = pnl(p, q)
@@ -60,7 +60,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
       const markEl = markRef.current
       if (markEl) {
-        const t = fmtPrice(mark)
+        const t = fmtPrice(mark, decimals)
         if (t !== prevMarkTxt) {
           prevMarkTxt = t
           setCellText(markEl, t)
@@ -118,7 +118,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
         {isOption(p.instrumentType) ? optionLabel(p.symbol) : p.symbol}
       </td>
       <td className={`num ${p.quantity < 0 ? 'down' : 'up'}`}>{fmtQty(p.quantity)}</td>
-      <td className="num">{p.averageOpenPrice.toFixed(2)}</td>
+      <td className="num">{fmtPrice(p.averageOpenPrice, priceDecimals(p.averageOpenPrice))}</td>
       <td ref={markRef} className="num">—</td>
       <td ref={dayRef} className="num">—</td>
       <td ref={openRef} className="num">—</td>
@@ -172,33 +172,42 @@ export function Positions({ params, update }: PanelProps) {
   }, [positions])
   useQuoteSubscriptions(positions.map((p) => p.streamerSymbol ?? ''))
 
-  const select = (p: Position) => {
-    const newest = startPick(params.link)
-    void tasty
-      .resolve(p.underlying)
-      .then((u) => newest() && setLinked(params.link, u))
-      .catch(() => {})
-  }
+  const select = (p: Position) => linkTo(params.link, p.underlying)
+
+  /** the last Close found no ticket to go to */
+  const [noTicket, setNoTicket] = useState(false)
+  useEffect(() => setNoTicket(false), [params.link])
 
   const close = (p: Position) => {
     if (!live) return
     const instrument = { symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol ?? p.symbol }
-    tasty.stage({
-      color: params.link,
-      replace: true,
-      legs: [{ instrument, side: p.quantity > 0 ? 'sell' : 'buy', ratio: Math.abs(p.quantity) }],
-      source: { kind: 'close', positionKey: p.key, quantity: p.quantity }
-    })
+    stageOrder(
+      {
+        color: params.link,
+        replace: true,
+        legs: [{ instrument, side: p.quantity > 0 ? 'sell' : 'buy', ratio: Math.abs(p.quantity) }],
+        source: { kind: 'close', positionKey: p.key, quantity: p.quantity }
+      },
+      (taken) => setNoTicket(!taken)
+    )
   }
 
   return (
     <div className="panel">
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
-        <span className="muted">{positions.length} positions</span>
+        <span className="muted">{positions.length} position{positions.length === 1 ? '' : 's'}</span>
         <span className="spacer" />
         <Totals positions={positions} />
       </Toolbar>
+      {noTicket && (
+        <div className="warn-box">
+          Nothing was staged. No open ticket shares this panel's link: show one with the same link, then click Close again.{' '}
+          <button className="small ghost" onClick={() => setNoTicket(false)}>
+            Dismiss
+          </button>
+        </div>
+      )}
       {!positions.length ? (
         <Empty>No open positions</Empty>
       ) : (

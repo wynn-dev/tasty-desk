@@ -152,6 +152,9 @@ function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BasePa
 
 const components = Object.fromEntries(Object.keys(PANELS).map((k) => [k, makeHost(k as PanelKind)]))
 
+/** No divider makes a group smaller than this: every panel still shows a symbol and a row in it. */
+const GROUP_MIN = { minimumWidth: 160, minimumHeight: 120 }
+
 let panelSeq = 0
 const newPanelId = (kind: string) => `${kind}-${Date.now().toString(36)}-${(panelSeq++).toString(36)}`
 
@@ -190,11 +193,18 @@ function seedDefault(api: DockviewApi, seed: PanelSeed[]) {
 
 function HeaderActions(props: IDockviewHeaderActionsProps) {
   const [open, setOpen] = useState(false)
+  const moveTitle = props.activePanel?.api.component === 'ticket'
+    ? 'Move to a new window (clears the draft and unlinks the ticket)'
+    : 'Move to a new window (drag it to any monitor)'
   const popout = (e: React.MouseEvent) => {
     const panel = props.group.activePanel
     if (!panel) return
-    const params = (panel.params ?? {}) as BaseParams
-    const seed: PanelSeed = { component: params.kind as PanelKind, title: panel.title, params: { ...params } }
+    const component = panel.api.component as PanelKind
+    // The draft and its review are local. Following the old link here would
+    // create a different order for the same symbol in the new window.
+    const seed: PanelSeed = component === 'ticket'
+      ? { component, params: { link: 'none' } }
+      : { component, title: panel.title, params: { ...panel.params } }
     void tasty.popout(seed, e.screenX, e.screenY).then(() => panel.api.close())
   }
   return (
@@ -202,7 +212,7 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
       <button className="icon" title="Add panel" aria-label="Add panel" onClick={() => setOpen((o) => !o)}>
         <Icon name="plus" />
       </button>
-      <button className="icon" title="Move to a new window (drag it to any monitor)" aria-label="Move to a new window" onClick={popout}>
+      <button className="icon" title={moveTitle} aria-label="Move to a new window" onClick={popout}>
         <Icon name="popout" />
       </button>
       {open && (
@@ -231,6 +241,7 @@ function markFirstContent() {
 
 export function App({ init }: { init: DesktopInit }) {
   const apiRef = useRef<DockviewApi | null>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
   const status = useStatus()
   const lock = useLock()
   const fresh = useFreshness()
@@ -257,6 +268,8 @@ export function App({ init }: { init: DesktopInit }) {
     (e: DockviewReadyEvent) => {
       const api = e.api
       apiRef.current = api
+      // Every group, also a restored or popped-out one, is announced here before it gets its size.
+      api.onDidAddGroup((g) => g.api.setConstraints(GROUP_MIN))
       let restored = false
       if (init.layout) {
         try {
@@ -268,8 +281,15 @@ export function App({ init }: { init: DesktopInit }) {
         }
       }
       if (!restored) seedDefault(api, init.seed ?? [{ component: 'watchlist' }])
+      // More groups side by side than the window has room for: the desk scrolls, none is out of reach.
+      const fit = () => {
+        dockRef.current!.style.minWidth = `${api.minimumWidth}px`
+        dockRef.current!.style.minHeight = `${api.minimumHeight}px`
+      }
+      fit()
       let t: number | null = null
       api.onDidLayoutChange(() => {
+        fit()
         if (t !== null) clearTimeout(t)
         t = window.setTimeout(() => tasty.saveLayout(api.toJSON()), 300)
       })
@@ -290,7 +310,9 @@ export function App({ init }: { init: DesktopInit }) {
         <CancelResults />
         <ConnectionBanner />
         <div className="workspace">
-          <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+          <div className="dock" ref={dockRef}>
+            <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+          </div>
         </div>
         <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
         {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (

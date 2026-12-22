@@ -1,3 +1,6 @@
+/** Plots narrower than this (px) have no room for the usual right margin and full legend. */
+export const NARROW_PLOT = 120
+
 /**
  * Horizontal scale. Bars sit at integer logical indexes; `rightIndex` is the (fractional)
  * logical index at the right edge of the plot. x(i) = width - (rightIndex - i + 0.5) * spacing.
@@ -14,6 +17,12 @@ export class TimeScale {
   followLatest = true
   private lastIndex = -1
 
+  /** `rightIndex`, but a plot too narrow for its right margin still shows the latest bars. */
+  private get right(): number {
+    if (this.width >= NARROW_PLOT || !this.followLatest) return this.rightIndex
+    return Math.min(this.rightIndex, this.lastIndex + (this.width * 0.2) / this.barSpacing)
+  }
+
   /** Keep the view consistent when the data length changes. */
   setLastIndex(last: number): void {
     const prev = this.lastIndex
@@ -23,11 +32,11 @@ export class TimeScale {
   }
 
   x(i: number): number {
-    return this.width - (this.rightIndex - i + 0.5) * this.barSpacing
+    return this.width - (this.right - i + 0.5) * this.barSpacing
   }
 
   indexAt(x: number): number {
-    return this.rightIndex + 0.5 - (this.width - x) / this.barSpacing
+    return this.right + 0.5 - (this.width - x) / this.barSpacing
   }
 
   /** First and last visible integer index, clamped to [0, last]; returns false if none. */
@@ -41,7 +50,7 @@ export class TimeScale {
 
   /** Pan by dx media px (positive = drag right = look into the past). */
   scrollBy(dx: number): void {
-    this.rightIndex -= dx / this.barSpacing
+    this.rightIndex = this.right - dx / this.barSpacing
     this.clamp()
   }
 

@@ -1,4 +1,4 @@
-import { acknowledgement, endedOtherwise } from '@tasty-desk/core/cancels'
+import { endedOtherwise } from '@tasty-desk/core/cancels'
 import type { OrderIntent } from './types'
 
 export { acknowledgement, endedOtherwise, shownVersion } from '@tasty-desk/core/cancels'
@@ -8,6 +8,29 @@ export interface CancelTarget {
   accountNumber: string
   orderId?: string
   complexOrderId?: string
+}
+
+/** One target of a cancel: the server's review of it, then what became of it. `error`: there is no such review, or it was definitely not sent. */
+export interface CancelItem {
+  target: CancelTarget
+  intent?: OrderIntent
+  error?: string
+}
+
+/** The orders a reviewed cancel ends, in the server's words, one line each. */
+export const cancelLines = (i: OrderIntent): string[] => i.summary.slice(i.targetComplexOrderId ? 0 : 1, -1)
+
+/** One cancel in the words its confirmation had. */
+export const cancelLabel = (r: CancelItem): string =>
+  r.intent ? cancelLines(r.intent).join(', ') : r.target.orderId ? `Order #${r.target.orderId}` : `Bracket #${r.target.complexOrderId}`
+
+/** What reviewed cancels end, per account: exactly the server's lists. For the dialog and for Touch ID. */
+export function cancelGroups(intents: OrderIntent[]): { title: string; lines: string[] }[] {
+  return [...new Set(intents.map((i) => i.accountNumber))].map((account) => {
+    const mine = intents.filter((i) => i.accountNumber === account)
+    const n = mine.reduce((sum, i) => sum + (i.broker?.orders.length ?? 0), 0)
+    return { title: `${n} order${n === 1 ? '' : 's'} on ${account}`, lines: mine.flatMap(cancelLines) }
+  })
 }
 
 /** Why an order action did not happen, if it definitely did not (unknown and still-being-cancelled are not failures, nor is a cancel whose order ended). */
@@ -22,34 +45,27 @@ export const unseenFailure = (i: OrderIntent) => !!i.wasUnknown && !i.acknowledg
 /** A cancel not known to be done yet: being sent, or requested and not confirmed. */
 export const cancelWaiting = (i: OrderIntent) => i.outcome === 'pending' || (i.outcome === 'accepted' && (i.broker?.cancelResult ?? 'requested') === 'requested')
 
-/** The intent an id stands for: the server's record once it has replaced this app's stand-in. */
-export function followed(intents: ReadonlyMap<string, OrderIntent>, id: string): OrderIntent | undefined {
-  const i = intents.get(id)
-  return (i?.replacedBy && intents.get(i.replacedBy)) || i
-}
+/** An action that never left the server: refused, expired or declined before it went out. */
+export const neverSent = (i: OrderIntent) => ['refused', 'expired', 'denied'].includes(i.outcome)
 
 /**
- * A cancel this device sent whose orders filled, partly filled or ended some
+ * A cancel this computer sent whose orders filled, partly filled or ended some
  * other way, and which the owner has not dismissed as shown now.
  */
-export function unseenCancelResult(i: OrderIntent, deviceId: string | undefined): boolean {
-  if (i.operation !== 'cancel' || !endedOtherwise(i)) return false
-  if (i.principal.kind !== 'device' || i.principal.id !== deviceId) return false
-  return !acknowledgement(i, deviceId)
-}
+export const unseenCancelResult = (i: OrderIntent) => i.operation === 'cancel' && endedOtherwise(i) && !!i.own && !i.acknowledgedAt
 
 /**
  * The results to show, newest first. A cancel and a later one of the same
- * order(s) this device sent report the same fill, so only the later one is
+ * order(s) this computer sent report the same fill, so only the later one is
  * shown, unless it no longer listed every order of the earlier one; `covers` are all the cancels a notice stands for. A retry from
  * another device hides nothing here: it is not reported on this one.
  */
-export function cancelResults(all: OrderIntent[], deviceId: string | undefined): { intent: OrderIntent; covers: OrderIntent[] }[] {
+export function cancelResults(all: OrderIntent[]): { intent: OrderIntent; covers: OrderIntent[] }[] {
   const target = (i: OrderIntent) => JSON.stringify([i.env, i.accountNumber, i.targetOrderId, i.targetComplexOrderId])
-  const mine = all.filter((i) => i.operation === 'cancel' && endedOtherwise(i) && i.principal.kind === 'device' && i.principal.id === deviceId)
+  const mine = all.filter((i) => i.operation === 'cancel' && endedOtherwise(i) && i.own)
   const lists = (j: OrderIntent, i: OrderIntent) => (i.broker?.orders ?? []).every((o) => j.broker?.orders.some((x) => x.id === o.id))
   const retry = (i: OrderIntent) => mine.find((j) => j.createdAt > i.createdAt && target(j) === target(i) && lists(j, i))
-  const unseen = all.filter((i) => unseenCancelResult(i, deviceId))
+  const unseen = all.filter(unseenCancelResult)
   const last = (i: OrderIntent): OrderIntent => {
     const next = retry(i)
     return next ? last(next) : i

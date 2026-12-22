@@ -27,8 +27,6 @@ export interface ServerRecord {
   /** SHA-256 of a pinned self-signed certificate (hex) */
   fingerprint?: string
   name?: string
-  /** order actions sent to this server, as this device, whose result is not known and seen yet; gone with the pairing */
-  sent?: SentAction[]
 }
 
 interface StateFile {
@@ -38,6 +36,8 @@ interface StateFile {
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
   server?: ServerRecord
+  /** order actions of this computer, to any server, whose result is not known and seen yet */
+  sent?: SentAction[]
   /** app lock (Touch ID) preferences for this Mac */
   lock?: LockSettings
 }
@@ -81,11 +81,14 @@ class Store {
       console.error('state.json unreadable, starting fresh', e)
     }
     const { watchlists, ...settings } = (parsed.settings ?? {}) as Partial<Settings> & { watchlists?: Watchlist[] }
+    // An older version kept the sends with the pairing they went out through.
+    const { sent: old, ...server } = (parsed.server ?? {}) as Partial<ServerRecord> & { sent?: unknown }
     this.state = {
       settings: { ...DEFAULT_SETTINGS, ...settings },
       ownLists: parsed.ownLists ?? watchlists,
       layouts: parsed.layouts ?? {},
-      server: parsed.server,
+      server: parsed.server && (server as ServerRecord),
+      sent: [...readSent(old).map((a) => ({ ...a, serverId: server.serverId })), ...readSent(parsed.sent)],
       lock: parsed.lock
     }
   }
@@ -121,14 +124,12 @@ class Store {
   }
 
   get sent(): SentAction[] {
-    return readSent(this.state.server?.sent)
+    return this.state.sent ?? []
   }
 
   /** Written to disk before the action goes out. If that fails the action still goes out (never hold back a cancel for it), and `unsaved` says so until a save works. */
   addSent(a: SentAction) {
-    const rec = this.state.server
-    if (!rec) return
-    rec.sent = [...this.sent.filter((x) => x.id !== a.id), a]
+    this.state.sent = [...this.sent.filter((x) => x.id !== a.id), a]
     this.flush(true)
   }
 
@@ -139,9 +140,8 @@ class Store {
   }
 
   dropSent(id: string) {
-    const rec = this.state.server
-    if (!rec?.sent?.some((x) => x.id === id)) return
-    rec.sent = this.sent.filter((x) => x.id !== id)
+    if (!this.sent.some((x) => x.id === id)) return
+    this.state.sent = this.sent.filter((x) => x.id !== id)
     this.scheduleSave()
   }
 

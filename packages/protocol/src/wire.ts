@@ -328,8 +328,6 @@ export interface Methods {
   'orders.preview': { params: PreviewParams; result: OrderIntent }
   /** send exactly the reviewed intent, at most once; repeats return the stored state */
   'orders.submit': { params: SubmitParams; result: OrderIntent }
-  /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId; not for a device that signs its trades, which reviews it first */
-  'orders.cancel': { params: CancelParams; result: OrderIntent }
   /** review a cancel: its summary lists every open order it ends (nothing is sent until orders.submit, and only while they are as listed) */
   'orders.prepareCancel': { params: CancelParams; result: OrderIntent }
   /** review another cancel after an unknown one (nothing is sent until orders.submit) */
@@ -414,7 +412,6 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'orders.preview': 'preview',
   // plus trade for place/bracket, modify for replace; a reviewed cancel needs only modify: checked per intent by the server
   'orders.submit': 'preview',
-  'orders.cancel': 'modify',
   'orders.prepareCancel': 'modify',
   'orders.cancelAgain': 'modify',
   'intents.get': 'read',
@@ -449,10 +446,10 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
 
 /**
  * Methods that may send orders. Their outcome can be unknown if the
- * connection drops; the SDK retries them with the same intent id / client
- * request id (the server never dispatches twice).
+ * connection drops; the SDK retries them with the same intent id (the server
+ * never dispatches twice).
  */
-export const ORDER_ACTIONS: readonly MethodName[] = ['orders.submit', 'orders.cancel']
+export const ORDER_ACTIONS: readonly MethodName[] = ['orders.submit']
 
 /**
  * Calls that need a trade-key signature (`confirm`) from a device that trades

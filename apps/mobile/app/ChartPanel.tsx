@@ -18,6 +18,7 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
+import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
@@ -111,6 +112,8 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
   const [note, setNote] = useState<Drawing | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   const [redraw, setRedraw] = useState(0)
+  /** orders drawn at one spot, one of which was dragged to `price`: which one is asked */
+  const [which, setWhich] = useState<{ ids: string[]; price: number } | null>(null)
   const [pendingDrag, setPendingDrag] = useState<{ order: Order; price: number } | null>(null)
   const iv = INTERVALS.find((i) => i.id === interval) ?? INTERVALS[1]
   const panel = useRef<HTMLDivElement | null>(null)
@@ -171,7 +174,7 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
       onSelectionChange: (id) => on.current.onSelectionChange?.(id),
       onDrawingDoubleClick: (id) => on.current.onDrawingDoubleClick?.(id),
       onToolDone: (type) => on.current.onToolDone?.(type),
-      onOrderDrag: (id, price) => on.current.onOrderDrag?.(id, price)
+      onOrderDrag: (id, price, at) => on.current.onOrderDrag?.(id, price, at)
     })
   }, [engine])
 
@@ -242,6 +245,12 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
     )
   }, [engine, acct, ordersHere, symbol, table, gate.canModify, redraw])
 
+  function dragged(id: string, price: number) {
+    const o = ordersHere.find((x) => x.id === id)
+    // the price the line is drawn at, as it is
+    if (o) setPendingDrag({ order: o, price })
+  }
+
   useEffect(() => {
     on.current = {
       onStateChange: () => keepLook(symbol.symbol, engine),
@@ -253,12 +262,10 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
         // a new note asks for its words
         if (type === 'text') editNote(engine.selectedDrawing)
       },
-      onOrderDrag: (id, price) => {
-        const o = ordersHere.find((x) => x.id === id)
-        if (!o) return
+      onOrderDrag: (id, price, at) => {
         haptic.tap('medium')
-        // the price the line is drawn at, as it is
-        setPendingDrag({ order: o, price })
+        if (at.length > 1) setWhich({ ids: at, price })
+        else dragged(id, price)
       }
     }
   })
@@ -403,6 +410,16 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
         <QuoteStats inst={symbol} />
       ) : null}
 
+      <PickSheet
+        open={!!which}
+        title="Which order?"
+        onClose={() => setWhich(null)}
+        options={ordersHere.filter((o) => which?.ids.includes(o.id)).map((o) => ({ id: o.id, label: describeOpenOrder(o), on: false }))}
+        onPick={(id) => {
+          setWhich(null)
+          if (which) dragged(id, which.price)
+        }}
+      />
       <PickSheet
         open={sheet === 'interval'}
         title="Interval"

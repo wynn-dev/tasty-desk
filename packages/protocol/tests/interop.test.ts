@@ -39,7 +39,7 @@ function build() {
     requests: [
       { t: 'req', id: 1, method: 'orders.preview', params: preview },
       { t: 'req', id: 2, method: 'orders.submit', params: submit },
-      { t: 'req', id: 3, method: 'orders.cancel', params: cancel },
+      { t: 'req', id: 3, method: 'orders.prepareCancel', params: cancel },
       { t: 'req', id: 4, method: 'intents.list', params: { unresolved: true } },
       { t: 'req', method: 'candles.sub', params: { symbol: 'AAPL', period: '1h', fromTime: 1766275200000, rth: false, extend: true } }
     ],

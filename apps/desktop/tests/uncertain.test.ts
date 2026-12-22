@@ -1,6 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterLostAnswer, forgotten, localId, notSent, readSent, resultSeen, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
+import { afterLostAnswer, noRecord, notSent, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
 import { unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
@@ -14,13 +14,13 @@ describe('an order action whose answer was lost (finding 13)', () => {
   })
 
   it('is unknown, unless the server already said what happened', () => {
-    expect(afterLostAnswer(undefined, action, 'lost')).toMatchObject({ id: 'i1', outcome: 'unknown', error: 'lost', updatedAt: 0 })
-    expect(afterLostAnswer(intent(), action, 'lost')).toMatchObject({ outcome: 'unknown', updatedAt: 5 })
-    expect(afterLostAnswer(intent({ outcome: 'accepted' }), action, 'lost').outcome).toBe('accepted')
+    expect(standIn(action, 'lost')).toMatchObject({ id: 'i1', outcome: 'unknown', error: 'lost', updatedAt: 0 })
+    expect(afterLostAnswer(intent(), 'lost')).toMatchObject({ outcome: 'unknown', updatedAt: 5 })
+    expect(afterLostAnswer(intent({ outcome: 'accepted' }), 'lost').outcome).toBe('accepted')
   })
 
   it('stays unknown while the server still shows the review, until that can no longer be sent', () => {
-    const unknown = afterLostAnswer(intent(), action, 'lost')
+    const unknown = afterLostAnswer(intent(), 'lost')
     expect(withLostAnswer(unknown, intent(), 900).outcome).toBe('unknown')
     expect(withLostAnswer(unknown, intent(), 1001)).toMatchObject({ outcome: 'expired', error: 'The server never sent it.' })
   })
@@ -38,57 +38,85 @@ describe('an order action whose answer was lost (finding 13)', () => {
   })
 
   it('what was stored comes back as unknown; what cannot be read is left out', () => {
-    const cancel = { ...action, id: localId('r1'), clientRequestId: 'r1', operation: 'cancel' as const }
+    const cancel = { ...action, id: 'i2', serverId: 's1', operation: 'cancel' as const, target: { accountNumber: 'A1', orderId: '7' } }
     const stored = JSON.parse(JSON.stringify([action, cancel]))
     expect(readSent(stored)).toEqual([action, cancel])
-    expect(readSent(stored).map((a) => standIn(a))).toMatchObject([{ id: 'i1', outcome: 'unknown', updatedAt: 0, createdAt: 5 }, { id: 'local-r1', clientRequestId: 'r1', outcome: 'unknown' }])
+    expect(readSent(stored).map((a) => standIn(a))).toMatchObject([{ id: 'i1', outcome: 'unknown', updatedAt: 0, createdAt: 5 }, { id: 'i2', operation: 'cancel', targetOrderId: '7', outcome: 'unknown' }])
     for (const bad of [undefined, null, 'x', {}]) expect(readSent(bad)).toEqual([])
-    expect(readSent([null, 1, {}, { ...action, summary: 'x' }, { ...cancel, clientRequestId: undefined }, action])).toEqual([action])
+    expect(readSent([null, 1, {}, { ...action, summary: 'x' }, action])).toEqual([action])
   })
 
   it('is replaced by what the server says later', () => {
-    const unknown = afterLostAnswer(intent(), action, 'lost')
+    const unknown = afterLostAnswer(intent(), 'lost')
     for (const outcome of ['accepted', 'rejected', 'pending', 'refused']) expect(withLostAnswer(unknown, intent({ outcome }), 900).outcome).toBe(outcome)
   })
 
   describe('hiding the unknown outcome hides that, and not what it turns out to be', () => {
     const ack = (outcome: string) => ({ acknowledgements: [{ by: 'me', at: 7, seen: 0, outcome }] })
     const hide = () => {
-      const lost = shownIntent(afterLostAnswer(intent(), action, 'lost'), intent(), 'me', 900)
+      const lost = shownIntent(afterLostAnswer(intent(), 'lost'), intent(), 'me', false, 900)
       expect(lost).toMatchObject({ outcome: 'unknown', wasUnknown: true, acknowledgedAt: undefined })
       // the server still has only the review
-      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', 900)
+      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', false, 900)
       expect(hidden).toMatchObject({ outcome: 'unknown', acknowledgedAt: 7 })
       return hidden
     }
 
     it.each(['refused', 'rejected', 'expired', 'denied'])('%s: shown, until that is hidden too', (outcome) => {
-      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', 900)
+      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', false, 900)
       expect(failed.acknowledgedAt).toBeUndefined()
       expect(unseenFailure(failed)).toBe(true)
       expect(resultSeen(failed)).toBe(false)
-      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', 900))).toBe(false)
+      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', false, 900))).toBe(false)
     })
 
     it('a review that can no longer be sent, which only this app calls expired so far', () => {
-      const failed = shownIntent(hide(), intent({ updatedAt: 8, ...ack('unknown') }), 'me', 1001)
+      const failed = shownIntent(hide(), intent({ updatedAt: 8, ...ack('unknown') }), 'me', false, 1001)
       expect(failed.outcome).toBe('expired')
       expect(unseenFailure(failed)).toBe(true)
-      expect(unseenFailure(shownIntent(failed, intent({ updatedAt: 9, ...ack('expired') }), 'me', 1002))).toBe(false)
+      expect(unseenFailure(shownIntent(failed, intent({ updatedAt: 9, ...ack('expired') }), 'me', false, 1002))).toBe(false)
     })
 
     it('still unknown: hidden', () => {
-      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', 900).acknowledgedAt).toBe(7)
+      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', false, 900).acknowledgedAt).toBe(7)
     })
   })
 
-  it('only a restarted simulator settles an intent the server does not know; on a live or sandbox account it stays unknown', () => {
-    const no = new RpcError(ERR.notFound, 'No such order intent')
-    const unknown = (env: string) => intent({ env, outcome: 'unknown' })
-    expect(forgotten(unknown('mock'), 'mock', no)).toMatchObject({ gone: true, error: 'The simulator was restarted; this order no longer exists.' })
-    for (const env of ['production', 'sandbox']) for (const server of ['mock', env]) expect(forgotten(unknown(env), server, no)).toBeUndefined()
-    // a server that is no longer on the simulator, or an answer that is not about the record
-    for (const server of ['production', 'sandbox', 'unknown', undefined]) expect(forgotten(unknown('mock'), server, no)).toBeUndefined()
-    for (const e of [new RpcError(ERR.connectionLost, ''), new RpcError(ERR.internal, ''), new Error('')]) expect(forgotten(unknown('mock'), 'mock', e)).toBeUndefined()
+  it('belongs to the server it went to, however often this computer is paired', () => {
+    const [here, there] = ['s1', 's2'].map((serverId) => ({ ...action, id: serverId, serverId }))
+    expect(sentTo([here, there, action], 's1')).toEqual([here, action])
+  })
+
+  it('stays this computer\'s own after pairing again, with its fill, until the new device has seen that', () => {
+    const cancel = { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'partial', updatedAt: 8, orders: [] }, updatedAt: 8 }
+    expect(shownIntent(undefined, intent(cancel), 'new device', false).own).toBeUndefined()
+    const mine = shownIntent(undefined, intent(cancel), 'new device', true)
+    expect(mine).toMatchObject({ own: true, acknowledgedAt: undefined })
+    expect(resultSeen(mine)).toBe(false)
+    // the device it was before had not hidden it, whatever it says; the one it is now has
+    expect(resultSeen(shownIntent(mine, intent({ ...cancel, acknowledgements: [{ by: 'new device', at: 9, seen: 8, outcome: 'settled' }] }), 'new device', true))).toBe(true)
+  })
+
+  it('a cancel that still waits is kept', () => {
+    expect(resultSeen(intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'requested' } }))).toBe(false)
+    expect(resultSeen(intent({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' } }))).toBe(true)
+  })
+
+  it('only a restarted simulator settles an intent the server does not know; anywhere else its absence proves nothing', () => {
+    const unknown = (env: string, extra = {}) => intent({ env, outcome: 'unknown', cancelAgain: [{}], ...extra })
+    expect(noRecord(unknown('mock'), 'mock')).toMatchObject({ gone: true, error: 'The simulator was restarted; this order no longer exists.' })
+    const elsewhere = [...['mock', 'production', 'sandbox'].flatMap((server) => ['production', 'sandbox'].map((env) => [env, server])), ...['production', 'sandbox', 'unknown', undefined].map((server) => ['mock', server])]
+    for (const [env, server] of elsewhere)
+      for (const operation of ['cancel', 'replace', 'place']) {
+        const said = noRecord(unknown(env!, { operation }), server)
+        expect(said).toMatchObject({ outcome: 'unknown', lastCheckComplete: false })
+        expect(said.gone).toBeUndefined()
+        // no blind resend, and no claim about the order
+        expect('cancelAgain' in said && said.cancelAgain).toBeUndefined()
+        expect(said.error).toMatch(/can't be checked from this pairing\. Look at the order's own status in Orders\.$/)
+        expect(said.error).not.toMatch(/no record|again/)
+      }
+    // what is known already stands
+    expect(noRecord(intent({ env: 'production', outcome: 'rejected' }), 'production')).toEqual({})
   })
 })

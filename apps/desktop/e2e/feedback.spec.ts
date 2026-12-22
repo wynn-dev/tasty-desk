@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
 import { dropProxy } from './dropProxy'
-import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
+import { confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
 
 // Positions, Orders and the ticket always say what happened (desktop sweep
 // D7-D11, D13, P3-P5), against a simulator server.
@@ -420,11 +420,13 @@ test('D13: a failed Dismiss of a late failure says so and keeps the notice', asy
     const page = await open({ server, permissions: false, env: proxy.env() })
     const id: string = (await placeOrder(page, order())).intent.broker.orderId
     const orders = await ordersPanel(page)
+    await orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+    const send = await confirmCancel(page)
     // another device's cancel is unknown, so this one is refused, and the refusal is lost on its way
     const phone = await pairPhone(server, 'read,preview,trade,modify')
-    await phone.cancelOrder({ accountNumber: ACCT, orderId: id, clientRequestId: crypto.randomUUID() })
+    await phoneCancels(phone, id)
     proxy.lose('answers')
-    await orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+    await send.click()
     await page.waitForTimeout(700)
     await cut(page)
     await expect(orders.locator('.inflight-row')).toHaveCount(2)

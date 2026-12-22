@@ -6,7 +6,7 @@ import { Brokerage, isTerminal, mapOrder } from '@tasty-desk/core'
 import type { IntentDispatch, Order } from '@tasty-desk/core/types'
 import { outcomeOf, type IntentRow } from '../src/orders/intents'
 import { device, fixture, limitBuy, rawOrder, type Fixture } from './fakeBroker'
-import { pairClient, startServer } from './helpers'
+import { cancelOrder, pairClient, startServer } from './helpers'
 
 // The rules behind what a cancel reports, over their combinations:
 // 1. a group cancel is settled only when the group is;
@@ -640,7 +640,7 @@ it('a new simulator run starts without the intents and fills of an earlier one; 
       const sent = await place(client, 1)
       number = (await client.submitIntent({ accountNumber: account, intentId: sent.id })).broker!.orderId!
       h.server.session.sim!.faults.push({ on: 'cancel', kind: 'fail-before' } as any)
-      const unknown = await client.cancelOrder({ accountNumber: account, orderId: number, clientRequestId: 'one' })
+      const unknown = await cancelOrder(client, { accountNumber: account, orderId: number, clientRequestId: 'one' })
       expect(unknown.outcome).toBe('unknown')
       const unsent = await place(client, 1)
       const { intents } = h.server.engine
@@ -669,7 +669,7 @@ it('a new simulator run starts without the intents and fills of an earlier one; 
       h.server.session.sim!.fillNow(Number(next), 0.5)
       await h.server.session.brokerage!.getOrder(account, next)
       expect(e.list({}).find((i) => i.broker?.orderId === next)!.broker!.orders[0].filledQuantity).toBeGreaterThan(0)
-      expect((await client.cancelOrder({ accountNumber: account, orderId: next, clientRequestId: 'one' })).outcome).toBe('accepted')
+      expect((await cancelOrder(client, { accountNumber: account, orderId: next, clientRequestId: 'one' })).outcome).toBe('accepted')
     })
   } finally {
     rmSync(dataDir, { recursive: true, force: true })

@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
 import { DB_FILE, SIMULATOR_DIR } from '../src/paths'
-import { pairClient, startServer, waitFor } from './helpers'
+import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
 
 // Databases as earlier versions left them. The tables are written out here on
 // purpose: they must not follow the current schema.
@@ -114,7 +114,7 @@ describe('upgrading a database', () => {
       const group = await send(await client.call('orders.preview', { accountNumber, operation: 'bracket', bracket: { entry: entry('AAPL'), takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' } }))
       expect(Number(one.orderId)).toBeGreaterThanOrEqual(1_000_000)
       expect(Number(group.complexOrderId)).toBeGreaterThanOrEqual(1_000_000)
-      for (const target of [{ orderId: '1000' }, { complexOrderId: '50' }]) await expect(client.cancelOrder({ accountNumber, ...target, clientRequestId: crypto.randomUUID() })).rejects.toThrow(/not found/i)
+      for (const target of [{ orderId: '1000' }, { complexOrderId: '50' }]) await expect(cancelOrder(client, { accountNumber, ...target, clientRequestId: crypto.randomUUID() })).rejects.toThrow(/not found/i)
       expect(h.server.session.sim!.mutations.filter((m) => m.method === 'DELETE')).toEqual([])
       client.close()
     } finally {

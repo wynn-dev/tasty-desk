@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
-import { cancelWaiting, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
-import { EVT, IPC, SEND, type CancelJobResult, type CancelPlan } from '@shared/ipc'
+import { cancelWaiting, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
+import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
 import type {
   AccountSnapshot,
   AgentApproval,
@@ -24,17 +24,17 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
-import { approvalTerms, cancelTerms, CHANGED, intentTerms } from '@shared/terms'
+import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
-import { cancelKey, cancelPrompt, cancelTargets, describeCancels, describeTarget } from './cancels'
+import { cancelPrompt, cancelTargets, fourAtATime } from './cancels'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant } from './lock'
 import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, forgotten, isLocal, localId, notSent, resultSeen, shownIntent, standIn, type SentAction } from './uncertain'
+import { afterLostAnswer, noRecord, notSent, resultSeen, sentTo, shownIntent, standIn } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -123,13 +123,16 @@ function noteAccount(s: AccountSnapshot, live = true) {
   }
 }
 
-const ownWorkingOrder = (i: OrderIntent) => workingOrder(i) && i.principal.kind === 'device' && i.principal.id === link?.client?.deviceId
+const ownWorkingOrder = (i: OrderIntent) => workingOrder(i) && !!i.own
+
+/** What this computer sent to the server it is paired with, and nobody has seen the result of. */
+const sentHere = () => sentTo(store.sent, store.server?.serverId)
 
 /** A review that can still be sent. */
 const sendable = (i: OrderIntent) => i.outcome === 'reviewed' && Date.now() < i.expiresAt
 
 /** Keep reviews that can be sent, working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
-const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
+const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i)
 
 /** Store an intent and show it; returns what is shown. */
 function noteIntent(raw: OrderIntent): OrderIntent {
@@ -138,12 +141,8 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const me = link?.client?.deviceId
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
-  // The server's record of a send whose answer was lost: its request id says which.
-  const mine = !!me && raw.principal.kind === 'device' && raw.principal.id === me
-  const lostSend = mine && raw.clientRequestId && !isLocal(raw.id) ? intents.get(localId(raw.clientRequestId)) : undefined
-  const before = prev ?? lostSend
-  const i = shownIntent(before, raw, me)
-  if (mine && resultSeen(i)) forgetSent(i)
+  const i = shownIntent(prev, raw, me, sentHere().some((a) => a.id === raw.id))
+  if (i.own && resultSeen(i)) store.dropSent(i.id)
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
@@ -153,18 +152,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
-  if (lostSend) {
-    // Whoever holds the stand-in's id follows it to the record; no late answer about the stand-in undoes that.
-    intents.delete(lostSend.id)
-    broadcast(EVT.intent, { ...lostSend, acknowledgedAt: Date.now(), replacedBy: i.id, updatedAt: Number.MAX_SAFE_INTEGER })
-  }
   return i
-}
-
-/** The result of a send is known and seen: nothing to look for after a restart. */
-function forgetSent(i: Pick<OrderIntent, 'id' | 'clientRequestId'>) {
-  store.dropSent(i.id)
-  if (i.clientRequestId) store.dropSent(localId(i.clientRequestId))
 }
 
 /** The next version of a stand-in, shown everywhere. */
@@ -180,28 +168,13 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
 store.onUnsaved = (unsaved) => broadcast(EVT.unsaved, unsaved)
 
 /** What the server says about an intent, by the id it gave it. */
-async function ask(c: TastyDeskClient, id: string, method: 'intents.get' | 'intents.recheck' | 'intents.acknowledge', shown?: { seen: number; outcome?: IntentOutcome }): Promise<OrderIntent> {
+async function ask(c: TastyDeskClient, id: string, method: 'intents.get' | 'intents.recheck'): Promise<OrderIntent> {
   try {
-    return noteFrom(c, await c.call(method, method === 'intents.acknowledge' ? { intentId: id, ...shown } : { intentId: id }))
+    return noteFrom(c, await c.call(method, { intentId: id }))
   } catch (e) {
     const i = intents.get(id)
-    const gone = i && sameServer(c) && forgotten(i, link.connectionStatus().env, e)
-    if (!gone) throw new Error((e as Error).message)
-    return noteStandIn(i, gone)
-  }
-}
-
-/** Ask the server for its record of a send whose answer was lost, by the request id it was sent with. */
-async function findRecord(c: TastyDeskClient, i: OrderIntent): Promise<OrderIntent> {
-  try {
-    return noteFrom(c, await c.call('intents.get', { accountNumber: i.accountNumber, clientRequestId: i.clientRequestId! }))
-  } catch (e) {
-    // It may have been replaced while we asked.
-    const cur = intents.get(i.id) ?? i
-    if ((e as RpcError).code !== ERR.notFound) return noteStandIn(cur, { lastCheckAt: Date.now(), lastCheckComplete: false })
-    const error = `The server has no record of this ${i.operation === 'cancel' ? 'cancel. If the order is still working, cancel it again.' : 'order. Check Orders before you send it again.'}`
-    // This is a result of its own: shown also when the unknown row was dismissed before.
-    return noteStandIn(cur, { lastCheckAt: Date.now(), lastCheckComplete: true, error, acknowledgedAt: undefined })
+    if (!i || !sameServer(c) || (e as RpcError).code !== ERR.notFound) throw new Error((e as Error).message)
+    return noteStandIn(i, noRecord(i, link.connectionStatus().env))
   }
 }
 
@@ -279,6 +252,7 @@ if (cached.account) noteAccount(cached.account, false)
 function resetDesk() {
   accounts.clear()
   intents.clear()
+  cancelPlans.clear()
   selected = undefined
   liveAccounts.clear()
   fromCache.clear()
@@ -350,65 +324,51 @@ async function authorize(scope: string, what: string): Promise<OrderGrant> {
   return grant
 }
 
-/**
- * Cancels in flight from this app, per target (M1): a second click (from any
- * window) while one is on its way is refused instead of sending another
- * DELETE. The server dedupes too.
- */
-const cancelsInFlight = new Set<string>()
-
-/** Is `c` still this app's connection to the same server, as the same device (it may have reconnected)? */
-const sameServer = (c: TastyDeskClient) => !!link.client && link.client.url === c.url && link.client.deviceId === c.deviceId
+/** Is `c` a connection to the server this app is paired with (it may have reconnected, or been paired again, since)? */
+const sameServer = (c: TastyDeskClient) => !!link.client && !!c.server && c.server.id === store.server?.serverId
 
 /** Store an intent `c` answered with, unless the app moved to another server meanwhile. */
 const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIntent(i) : i)
 
 /**
- * After an order action failed: a definite refusal is an error (nothing was
- * sent); anything else may have gone out, so its intent is shown as unknown.
+ * Send a reviewed intent through `c`, the connection it was authorized on. It
+ * is written down first, so its result is still looked for after a restart. A
+ * definite refusal is an error (nothing was sent); after anything else it may
+ * have gone out, so it is shown as unknown.
  */
-function lost(c: TastyDeskClient, e: unknown, known: OrderIntent | undefined, action: SentAction): OrderIntent {
-  const message = (e as Error).message
-  if (notSent(e)) {
-    forgetSent(action)
-    throw new Error(message)
-  }
-  return noteFrom(c, afterLostAnswer(known, action, message))
-}
-
-/** An order action about to go out through `c`: written down first, so its result is still looked for after a restart. */
-function sending(c: TastyDeskClient, a: Omit<SentAction, 'env' | 'deviceId' | 'sentAt'>): SentAction {
-  const env = link.connectionStatus().env
-  const action = { ...a, sentAt: Date.now(), env: env === 'unknown' ? 'production' : env, deviceId: c.deviceId ?? '' }
-  if (sameServer(c)) store.addSent(action)
-  return action
-}
-
-/** This device's intent sent with that request id, if the server has told us of it. */
-const byRequest = (c: TastyDeskClient, clientRequestId: string) => [...intents.values()].find((i) => i.clientRequestId === clientRequestId && i.principal.id === c.deviceId)
-
-/** Send one cancel through `c`, the server it was authorized for. */
-async function runCancel(c: TastyDeskClient, t: CancelTarget, grant: OrderGrant): Promise<OrderIntent> {
-  const k = cancelKey(t)
-  if (cancelsInFlight.has(k)) throw new Error('This order is already being cancelled.')
-  cancelsInFlight.add(k)
-  const clientRequestId = crypto.randomUUID()
+async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Promise<OrderIntent> {
+  grant.assertValid()
+  if (!sameServer(c)) throw new Error('This app was paired with another server meanwhile. Nothing was sent.')
+  store.addSent({
+    id: i.id,
+    sentAt: Date.now(),
+    serverId: c.server?.id,
+    deviceId: c.deviceId ?? '',
+    accountNumber: i.accountNumber,
+    operation: i.operation,
+    env: i.env,
+    summary: i.summary,
+    target: { accountNumber: i.accountNumber, orderId: i.targetOrderId, complexOrderId: i.targetComplexOrderId }
+  })
   try {
-    grant.assertValid()
-    if (!sameServer(c)) throw new Error('This app was paired with another server meanwhile. The cancel was not sent.')
-    const action = sending(c, { id: localId(clientRequestId), clientRequestId, accountNumber: t.accountNumber, operation: 'cancel', target: t, summary: [`Cancel ${describeTarget(t, accounts)}`, `Account ${t.accountNumber}`] })
-    try {
-      return noteFrom(c, await c.cancelOrder({ ...t, clientRequestId }, { beforeRetry: () => grant.assertValid() }))
-    } catch (e) {
-      return lost(c, e, byRequest(c, clientRequestId), action)
+    // The SDK retries with the same intent id across reconnects (never sends
+    // twice), and only while the grant holds (locking stops it).
+    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry: () => grant.assertValid() }))
+  } catch (e) {
+    const message = (e as Error).message
+    if (notSent(e)) {
+      store.dropSent(i.id)
+      throw new Error(message)
     }
-  } finally {
-    cancelsInFlight.delete(k)
+    const shown = noteFrom(c, afterLostAnswer(intents.get(i.id) ?? i, message))
+    // connected again already: the server may know
+    if (c.state === 'ready') void ask(c, i.id, 'intents.get').catch(() => {})
+    return shown
   }
 }
 
-/** The batch each window is confirming: exactly these targets are cancelled, once. */
-const cancelPlans = new Map<number, { id: string; client: TastyDeskClient; targets: CancelTarget[]; terms: string }>()
+/** The reviewed cancels each window is confirming: exactly these are sent, once. */
+const cancelPlans = new Map<number, CancelPlan>()
 
 function client() {
   const c = link.client
@@ -419,7 +379,7 @@ function client() {
 function setupLink() {
   link = new ServerLink(pushStatus, resetDesk)
   // Sends of an earlier run whose result nobody has seen: unknown again, and looked up on `ready`. Never sent again.
-  for (const a of store.sent) intents.set(a.id, standIn(a))
+  if (store.server) for (const a of sentHere()) intents.set(a.id, standIn(a))
   link.onClient((c) => {
     // Wake → live: the first quotes from a connection made after the wake.
     const born = Date.now()
@@ -481,13 +441,14 @@ function setupLink() {
         },
         () => {}
       )
+      // Sent to this server before the app was paired again, or paired with another one.
+      for (const a of sentHere()) if (!intents.has(a.id)) noteIntent(standIn(a))
       // What this app still shows as open, asked for one by one: it may have
       // ended while we were away, behind any number of newer intents.
       // Wake replaces the SDK client, so it may not know our working orders.
       const tracked = new Set(c.pendingIntents)
       for (const i of [...intents.values()])
-        if (isLocal(i.id)) void findRecord(c, i)
-        else if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || (ownWorkingOrder(i) && !tracked.has(i.id)))
+        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || (ownWorkingOrder(i) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
       pushStatus()
     })
@@ -669,62 +630,45 @@ function registerIpc() {
     // Same gate as every order action: refused while locked, Touch ID per
     // policy, and the grant is for THIS intent only.
     const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
-    grant.assertValid()
-    const action = sending(c, {
-      id: target.intentId,
-      accountNumber: target.accountNumber,
-      operation: known.operation,
-      summary: known.summary,
-      target: { accountNumber: target.accountNumber, orderId: known.targetOrderId, complexOrderId: known.targetComplexOrderId }
-    })
-    try {
-      // The SDK retries with the same intent id across reconnects (never sends
-      // twice), and only while the grant holds (locking stops it).
-      return noteFrom(c, await c.submitIntent(target, { beforeRetry: () => grant.assertValid() }))
-    } catch (e) {
-      return lost(c, e, intents.get(target.intentId) ?? known, action)
-    }
+    return send(c, known, grant)
   }
   handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => submitIntent(p, said))
-  handle(IPC.cancelOrder, async (_e, p: CancelTarget, said?: string) => {
+  // Every cancel, step 1: the server reviews each target. Its lists are what the dialog and Touch ID show, and all that is cancelled.
+  handle(IPC.planCancels, async (e, raw: unknown): Promise<CancelPlan> => {
+    const items: CancelItem[] = cancelTargets(raw).map((target) => ({ target }))
+    if (!items.length) throw new Error('Nothing to cancel.')
     const c = client()
-    const [t] = cancelTargets([p])
-    assertSaid(said, cancelTerms([t], allOrders()))
-    if (cancelsInFlight.has(cancelKey(t))) throw new Error('This order is already being cancelled.')
-    return runCancel(c, t, await authorize(`cancel:${cancelKey(t)}`, cancelPrompt([t], accounts)))
-  })
-  // Cancel All and brackets, step 1: what exactly will be cancelled, in main's words.
-  handle(IPC.planCancels, (e, raw: unknown): CancelPlan => {
-    const targets = cancelTargets(raw)
-    if (!targets.length) throw new Error('Nothing to cancel.')
-    const plan = { id: crypto.randomUUID(), client: client(), targets, terms: cancelTerms(targets, allOrders()) }
+    const plan = { id: crypto.randomUUID(), items }
     cancelPlans.set(e.sender.id, plan)
-    return { id: plan.id, terms: plan.terms, ...describeCancels(targets, accounts) }
+    await fourAtATime(items, async (item) => {
+      try {
+        const i = noteFrom(c, await c.prepareCancel({ ...item.target, clientRequestId: crypto.randomUUID() }))
+        if (i.outcome === 'reviewed') item.intent = i
+        else item.error = i.error ?? `Cancel ${i.outcome}`
+      } catch (err) {
+        item.error = (err as Error).message
+      }
+    })
+    return plan
   })
-  // Step 2: the confirmed plan, once. One prompt with the same list, one grant for exactly that batch.
-  handle(IPC.cancelOrders, async (e, planId: string): Promise<CancelJobResult[]> => {
+  // Step 2: the confirmed reviews, once. One prompt with the same lists, one grant for exactly that batch.
+  handle(IPC.cancelOrders, async (e, planId: string): Promise<CancelItem[]> => {
     const plan = cancelPlans.get(e.sender.id)
     if (!plan || plan.id !== planId) throw new Error('This list of cancels is out of date. Nothing was sent; try again.')
     cancelPlans.delete(e.sender.id)
-    const { client: c, targets } = plan
-    assertSaid(plan.terms, cancelTerms(targets, allOrders()))
-    const out: CancelJobResult[] = targets.map((t) => ({ label: describeTarget(t, accounts) }))
-    const grant = await authorize(`cancel-batch:${targets.map(cancelKey).sort().join(',')}`, cancelPrompt(targets, accounts))
-    let next = 0
-    const worker = async () => {
-      while (next < targets.length) {
-        const n = next++
-        try {
-          out[n].intent = await runCancel(c, targets[n], grant)
-        } catch (err) {
-          out[n].error = (err as Error).message
-        }
+    const c = client()
+    const reviewed = plan.items.flatMap((item) => (item.intent ? [{ item, intent: item.intent }] : []))
+    if (!reviewed.length) throw new Error('Nothing to cancel.')
+    const grant = await authorize(`cancel-batch:${reviewed.map((r) => r.intent.id).join(',')}`, cancelPrompt(reviewed.map((r) => r.intent)))
+    await fourAtATime(reviewed, async ({ item, intent }) => {
+      try {
+        item.intent = await send(c, intent, grant)
+      } catch (err) {
+        item.error = (err as Error).message
       }
-    }
-    await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker))
+    })
     // as they are now: the first may have changed while the last was sent
-    for (const r of out) if (r.intent) r.intent = intents.get(r.intent.id) ?? r.intent
-    return out
+    return plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
   })
   // Another cancel after an unknown one: the server reviews it (nothing is
   // sent), the owner confirms its summary, then it goes through submitIntent.
@@ -736,20 +680,20 @@ function registerIpc() {
     return noteFrom(c, await call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, orderId, clientRequestId: crypto.randomUUID() }))
   })
   handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
-  handle(IPC.recheckIntent, async (_e, id: string) => {
-    const local = isLocal(String(id)) ? intents.get(String(id)) : undefined
-    return local ? findRecord(client(), local) : ask(client(), String(id), 'intents.recheck')
-  })
+  handle(IPC.recheckIntent, (_e, id: string) => ask(client(), String(id), 'intents.recheck'))
   handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number, outcome?: IntentOutcome) => {
-    const i = intents.get(String(id))
-    if (!i || !(isLocal(i.id) || i.gone)) return ask(client(), String(id), 'intents.acknowledge', { seen: Number(seen), outcome })
-    // Unknown: only hidden, its record is still looked for. The server has no record of it: known, and now seen.
-    const hidden = noteStandIn(i, { acknowledgedAt: Date.now() })
-    if (i.gone || i.lastCheckComplete) {
+    const c = client()
+    try {
+      return noteFrom(c, await c.call('intents.acknowledge', { intentId: String(id), seen: Number(seen), outcome }))
+    } catch (e) {
+      const i = intents.get(String(id))
+      if (!i || !sameServer(c) || (e as RpcError).code !== ERR.notFound) throw new Error((e as Error).message)
+      // The server keeps no record of it, so it is only this app's to hide, and to stop looking for.
+      const hidden = noteStandIn(i, { acknowledgedAt: Date.now() })
       intents.delete(i.id)
-      forgetSent(i)
+      store.dropSent(i.id)
+      return hidden
     }
-    return hidden
   })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))

@@ -126,7 +126,7 @@ describe('order calls after a lost answer', () => {
 
   it('says unknown when the retry is refused: that says nothing about the first attempt', async () => {
     const s = fakeServer(['drop', { error: { code: ERR.forbidden, message: 'This device may not trade' } }])
-    const e = await failure((await connect(s)).cancelOrder({ accountNumber: 'A', orderId: '1', clientRequestId: 'r' }))
+    const e = await failure((await connect(s)).submitIntent(submit))
     expect(e.code).toBe(ERR.connectionLost)
     expect(e.message).toContain('unknown')
     expect(s.seen.map((x) => x.params)).toEqual([s.seen[0].params, s.seen[0].params])

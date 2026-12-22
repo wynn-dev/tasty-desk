@@ -204,7 +204,7 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   await dragDown(px)
   const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
   await expect(dialog).toBeVisible()
-  await expect(dialog).toContainText('BUY 3 AAPL LIMIT')
+  await expect(dialog).toContainText(/#\d+ Buy to Open 3 AAPL · Limit \$[\d.]+ debit, Day · Live/)
   // the reviewed change itself: its exact price, account and environment (H13)
   await expect(dialog.locator('.frozen-change')).toContainText('account 5WT00001')
   await expect(dialog.locator('.frozen-change')).toContainText('SIMULATOR')
@@ -258,7 +258,7 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
         const y = e.mainScale.toY(o.price)
         for (let x = e.plotWidth - 4; x > e.plotWidth - 60; x--) {
           const hit = e.hitTest(x, y)
-          if (hit.kind === 'order-cancel' && hit.id === o.id) return { x, y }
+          if (hit.kind === 'order-cancel' && (hit as { ids?: string[] }).ids?.join() === o.id) return { x, y }
         }
         return { x: -1, y }
       },
@@ -267,6 +267,6 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   await expect.poll(async () => (await cancelButton()).x).toBeGreaterThan(0)
   const cancelAt = await cancelButton()
   await page.mouse.click(b.x + cancelAt.x, b.y + cancelAt.y)
-  await page.getByRole('alertdialog', { name: 'Cancel order?' }).getByRole('button', { name: 'Cancel order' }).click()
+  await page.getByRole('alertdialog', { name: 'Cancel this order?' }).getByRole('button', { name: 'Cancel order' }).click()
   await expect.poll(async () => (await working()).length, { timeout: 10_000 }).toBe(0)
 })

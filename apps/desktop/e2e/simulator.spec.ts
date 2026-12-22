@@ -67,6 +67,7 @@ test('buys, fills, rests and cancels an order', async () => {
   const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
   await expect(row).toContainText('Live')
   await row.getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel order' }).click()
   await expect(orders.locator('tbody tr', { hasText: 'AAPL' })).toHaveCount(0)
 })
 
@@ -453,12 +454,14 @@ test('a read-only server blocks sending and cancelling', async () => {
   await showTab(page, 'Orders')
   await expect(panel(page, 'orders').getByRole('button', { name: 'Cancel all' })).toBeDisabled()
   // Even a direct IPC call from the page is refused by the server.
-  const res = await page.evaluate(() =>
-    (window as any).tasty.cancelOrder({ accountNumber: '5WT00001', orderId: '1' }).then(
-      () => 'sent',
-      (e: Error) => e.message
-    )
-  )
+  const res = await page.evaluate(async () => {
+    const t = (window as any).tasty
+    const plan = await t.planCancels([{ accountNumber: '5WT00001', orderId: '1' }])
+    const item = plan.items[0]
+    return item.intent
+      ? t.cancelOrders(plan.id).then((r: any) => r[0].error ?? 'sent', (e: Error) => e.message)
+      : item.error
+  })
   expect(res).toMatch(/read-only/i)
   const sub = await page.evaluate(async () => {
     const t = (window as any).tasty

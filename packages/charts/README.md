@@ -63,7 +63,7 @@ const { engine, destroy } = createDomChart(hostDiv, {
   tickSize: 0.01,
   // app decides; engine never sends orders. Several orders drawn at one spot all come, topmost first: ask which
   onOrderDrag: (id, price, at) => at.length > 1 ? app.askWhich(at, price) : app.replaceOrderPrice(id, price),
-  onOrderCancel: (ids) => ids.length > 1 ? app.askWhich(ids) : app.cancelOrder(ids[0]),
+  onOrderCancel: (ids) => ids.length > 1 ? app.askWhich(ids) : app.reviewCancel(ids[0]),
   onDrawingsChange: (drawings) => store.saveDrawings(symbol, drawings),
   onStateChange: () => store.saveChartState(engine.getState())
 })

@@ -184,6 +184,19 @@ export async function pairPhone(server: SimServer, permissions = 'read,preview')
   return client
 }
 
+/** Another device cancels an order: reviewed, then sent. */
+export async function phoneCancels(phone: Awaited<ReturnType<typeof pairPhone>>, orderId: string, accountNumber = '5WT00001') {
+  const i = await phone.prepareCancel({ accountNumber, orderId, clientRequestId: crypto.randomUUID() })
+  return phone.submitIntent({ intentId: i.id, accountNumber })
+}
+
+/** The dialog every cancel asks in, once the server has listed the orders; its button sends them. */
+export async function confirmCancel(page: Page) {
+  const send = page.getByRole('alertdialog').getByRole('button', { name: /^Cancel orders?$/ })
+  await expect(send).toBeEnabled()
+  return send
+}
+
 /**
  * Place an order the way the app does: review it on the server (a frozen,
  * dry-run intent) and then send exactly that intent. Returns `{ ok, outcome,

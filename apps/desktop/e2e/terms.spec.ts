@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, tryPlaceOrder, type Launched, type LaunchOptions } from './app'
+import { expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, tryPlaceOrder, type LaunchOptions, type Launched } from './app'
 import { startSimServer } from '../scripts/sim-server.mjs'
 
 // A button that sends takes its terms when it is pressed. If they are others at
@@ -41,7 +41,7 @@ async function open({ quick = false, prompts = false, ...opts }: LaunchOptions &
 const sent = (page: Page) =>
   page.evaluate(async () =>
     (await (window as any).tasty.intents())
-      .filter((i: any) => i.dispatch !== undefined && !/NVDA/.test(i.summary.join()))
+      .filter((i: any) => i.dispatch !== undefined && i.dispatch !== 'refused' && !/NVDA/.test(i.summary.join()))
       .map((i: any) => `${i.operation} ${i.request?.legs?.map((l: any) => `${l.action} ${l.quantity} ${l.symbol}`).join() ?? i.targetComplexOrderId ?? i.targetOrderId}`)
       .reverse()
   )
@@ -146,7 +146,7 @@ test('quick send: an automatic price that moves during the press is not sent', a
   await asksAgain(page, [])
 })
 
-test('Cancel all, Cancel bracket and Close ask again when what they stood for changed during the press', async () => {
+test('when what they stood for changed during the press, Cancel all and Cancel bracket list it as it is now, and Close asks again', async () => {
   const page = await open()
   const entry = order('MSFT')
   await page.evaluate(async (entry) => {
@@ -165,7 +165,8 @@ test('Cancel all, Cancel bracket and Close ask again when what they stood for ch
     await expect(rows).toHaveCount(count + 1)
   })
   const before = await sent(page)
-  await asksAgain(page, before)
+  await expect(dialog.locator('.cancel-list')).toContainText('1 AMD')
+  await dialog.getByRole('button', { name: 'Keep' }).click()
   await expect(dialog).toHaveCount(0)
   // the phone ends the exit below the one whose button is pressed, so the button stays where it is
   const row = rows.filter({ hasText: 'MSFT' }).first()
@@ -173,12 +174,15 @@ test('Cancel all, Cancel bracket and Close ask again when what they stood for ch
   const exit = await page.evaluate(async (type) => (await (window as any).tasty.accountSnapshot()).orders.find((o: any) => o.legs[0].symbol === 'MSFT' && o.legs[0].action === 'Sell to Close' && o.orderType === type), other)
   await pressed(page, row.getByRole('button', { name: 'Cancel bracket' }), async () => {
     const p = await pairPhone(a.server, 'all')
-    await p.cancelOrder({ accountNumber: ACCT, orderId: exit.id, clientRequestId: crypto.randomUUID() })
+    await phoneCancels(p, exit.id)
     p.close()
     await expect(rows.filter({ hasText: 'MSFT' })).toHaveCount(2)
   })
-  await expect(page.locator('.press-again')).toBeVisible()
-  await expect(dialog).toHaveCount(0)
+  await expect(dialog.locator('.cancel-list')).toContainText('1 MSFT')
+  await expect(dialog.locator('.cancel-list')).not.toContainText(`#${exit.id}`)
+  await dialog.getByRole('button', { name: 'Keep' }).click()
+  // the phone's cancel, and nothing from here
+  expect(await sent(page)).toEqual([...before, `cancel ${exit.id}`])
 
   await showTab(page, 'Positions')
   const aapl = panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first()
@@ -210,12 +214,13 @@ test('a list of cancels whose bracket changed is not sent: the dialog shows it a
   const dialog = page.getByRole('alertdialog')
   await expect(dialog.locator('.cancel-list')).toContainText(`#${stop}`)
   const p = await pairPhone(a.server, 'all')
-  await p.cancelOrder({ accountNumber: ACCT, orderId: stop, clientRequestId: crypto.randomUUID() })
+  await phoneCancels(p, stop)
   p.close()
   await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(2)
   const before = await sent(page)
   await dialog.getByRole('button', { name: 'Cancel orders' }).click()
-  await expect(dialog.locator('.error-box')).toHaveText('It changed while you pressed. Nothing was sent. Check it and press again.')
+  await expect(dialog.locator('.error-box')).toContainText('Changed since the review')
+  await expect(dialog.locator('.error-box')).toContainText('Nothing was sent')
   await expect(dialog.locator('.cancel-list')).not.toContainText(`#${stop}`)
   await expect(dialog.locator('.cancel-list')).toContainText(`#${entry}`)
   expect(await sent(page)).toEqual(before)
@@ -235,10 +240,11 @@ test('main sends an order, a change or a cancel only if it reads what the button
       const no = (p: Promise<unknown>) => p.then(() => 'sent', (e: Error) => e.message)
       const place = await t.preview({ accountNumber, order, clientRequestId: crypto.randomUUID() })
       const change = await t.preview({ accountNumber, operation: 'replace', orderId: id, changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.5, priceEffect: 'Debit' }, clientRequestId: crypto.randomUUID() })
+      const { items } = await t.planCancels([{ accountNumber, orderId: id }])
       return [
         await no(t.submitIntent({ intentId: place.id, accountNumber }, 'SELL TO CLOSE 1 MSFT')),
         await no(t.submitIntent({ intentId: change.id, accountNumber }, 'CHANGE')),
-        await no(t.cancelOrder({ accountNumber, orderId: id }, 'another order'))
+        await no(t.submitIntent({ intentId: items[0].intent.id, accountNumber }, 'another order'))
       ]
     },
     [order('MSFT'), intent.broker.orderId] as const

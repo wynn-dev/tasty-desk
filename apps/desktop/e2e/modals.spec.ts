@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions, type TestHooks } from './app'
+import { confirmCancel, expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched, type TestHooks } from './app'
 import { startSimServer } from '../scripts/sim-server.mjs'
 
 // Dialogs and the keyboard, against a simulator server. A key acts only on the
@@ -120,7 +120,7 @@ async function chartOrder(page: Page) {
         })
         .toBeGreaterThan(0)
       await page.mouse.click(x + dx, y)
-      const dialog = page.getByRole('alertdialog', { name: 'Cancel order?' })
+      const dialog = page.getByRole('alertdialog', { name: 'Cancel this order?' })
       await expect(dialog).toBeVisible()
       return dialog
     }
@@ -244,7 +244,7 @@ test('chart: Keep works until the change or cancel is sent, then nothing can be 
     if (!failed) await review.release()
   }
 
-  const inFlight = async (dialog: Locator, confirm: RegExp | string, method: string, reply: Reply) => {
+  const inFlight = async (dialog: Locator, confirm: RegExp | string, method: string, reply: Reply, asksAgain = false) => {
     const answer = await hold(method, reply)
     await dialog.getByRole('button', { name: confirm }).click()
     await answer.held()
@@ -254,12 +254,17 @@ test('chart: Keep works until the change or cancel is sent, then nothing can be 
     await page.mouse.click(5, 5)
     await expect(dialog).toBeVisible()
     await answer.release()
+    if (asksAgain) {
+      await expect(dialog.locator('.error-box')).toHaveText('No answer (test)')
+      await expect(dialog.getByRole('button', { name: confirm })).toBeEnabled()
+      await keep(dialog).click()
+    }
     await expect(dialog, reply).toHaveCount(0)
   }
   for (const reply of ['failed', 'refused', 'unknown'] as const) await inFlight(await line.drag(), /^Change to/, 'orders.submit', reply)
-  await inFlight(await line.cancel(), 'Cancel order', 'orders.cancel', 'failed')
+  await inFlight(await line.cancel(), 'Cancel order', 'orders.submit', 'failed', true)
   expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 0 })
-  await inFlight(await line.cancel(), 'Cancel order', 'orders.cancel', 'sent')
+  await inFlight(await line.cancel(), 'Cancel order', 'orders.submit', 'sent')
   expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 1 })
 })
 
@@ -295,6 +300,7 @@ test('orders: "Send another cancel?" cannot be kept once sent, even when another
     const unknown = (s: string) => orders.locator('.inflight-row', { hasText: 'Outcome unknown' }).filter({ hasText: `#${ids[s]}` })
     for (const s of ['AAPL', 'MSFT']) {
       await orders.locator('tbody tr', { hasText: s }).getByRole('button', { name: 'Cancel', exact: true }).click()
+      await (await confirmCancel(page)).click()
       await expect(unknown(s)).toBeVisible()
     }
     const again = unknown('AAPL').getByRole('button', { name: 'Cancel again…' })
@@ -371,16 +377,18 @@ test('ticket, order change, Cancel all and agent approval: while the reply is he
   await expect(change).toHaveCount(0)
 
   // Cancel all
-  answer = await hold('orders.cancel', 'failed')
+  answer = await hold('orders.submit', 'failed')
   await orders.getByRole('button', { name: 'Cancel all' }).click()
-  const all = page.getByRole('alertdialog', { name: 'Cancel these orders?' })
-  await all.getByRole('button', { name: 'Cancel orders' }).click()
+  const all = page.getByRole('alertdialog', { name: 'Cancel this order?' })
+  await all.getByRole('button', { name: 'Cancel order' }).click()
   await answer.held()
   await expectAllDisabled(all, 'Cancel all')
   await page.keyboard.press('Escape')
   await page.mouse.click(5, 5)
   await expect(all).toBeVisible()
   await answer.release()
+  await expect(all.locator('.error-box')).toHaveText('No answer (test)')
+  await all.getByRole('button', { name: 'Keep' }).click()
   await expect(all).toHaveCount(0)
   await expect(orders.getByRole('button', { name: 'Cancel all' })).toBeEnabled()
 

@@ -16,18 +16,21 @@ import {
   type SeriesType,
   type SymbolChartState
 } from '@tasty-desk/charts'
-import { nameOf } from '@shared/symbols'
 import { chartStateKey } from '@tasty-desk/core/symbols'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
-import { endedOtherwise } from '@shared/cancels'
+import { endedOtherwise, type CancelItem, type CancelTarget } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
-import { cancelTerms, intentTerms } from '@shared/terms'
+import { intentTerms } from '@shared/terms'
+import { isDone } from '@tasty-desk/core/orderStatus'
+import { describeOpenOrder } from '@tasty-desk/core/orders'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
+import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { getGridTheme } from '../components/canvasGrid'
+import { Modal } from '../components/Modal'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtExact, fmtPct, fmtPrice, fmtQty } from '../format'
+import { fmtExact, fmtPct, fmtPrice } from '../format'
 import { cancelResultText, ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
@@ -138,11 +141,30 @@ const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: st
   return <canvas ref={ref} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
 })
 
-type Pending = { kind: 'replace'; order: Order; price: number; from?: number } | { kind: 'cancel'; order: Order }
+/** a dragged order line, waiting for its review and confirmation */
+type Pending = { order: Order; price: number; from?: number }
 
-const orderTitle = (o: Order) => {
-  const l = o.legs[0]
-  return l ? `${/^Buy/.test(l.action) ? 'BUY' : 'SELL'} ${fmtQty(l.remainingQuantity ?? l.quantity)} ${nameOf(l.symbol, l.instrumentType)} ${o.orderType.toUpperCase()}` : o.id
+/** Several orders are drawn at one spot: the owner says which one is meant. */
+function WhichOrder({ orders, onPick, onKeep }: { orders: Order[]; onPick: (o: Order) => void; onKeep: () => void }) {
+  return (
+    <Modal className="confirm-dialog" label="Which order?" onEscape={onKeep} onBackdrop={onKeep}>
+      <h2>Which order?</h2>
+      <p className="muted">{orders.length ? 'These orders are at the same place on the chart.' : 'None of these orders is still working.'}</p>
+      <div className="order-choice">
+        {orders.map((o) => (
+          <button key={o.id} onClick={() => onPick(o)}>
+            {describeOpenOrder(o)}
+          </button>
+        ))}
+      </div>
+      <div className="modal-actions">
+        <span className="spacer" />
+        <button data-safe onClick={onKeep}>
+          Keep
+        </button>
+      </div>
+    </Modal>
+  )
 }
 
 export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
@@ -170,6 +192,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const [indMenu, setIndMenu] = useState(false)
   const [comparing, setComparing] = useState(false)
   const [pending, setPending] = useState<Pending | null>(null)
+  /** several orders at one spot: which one to move to `price`, or to cancel */
+  const [ask, setAsk] = useState<{ ids: string[]; price?: number } | null>(null)
+  const [cancelling, setCancelling] = useState<CancelTarget[] | null>(null)
   /** server review of a dragged order line: the exact change Confirm will send */
   const [review, setReview] = useState<{ for: Pending; intent?: OrderIntent; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -224,11 +249,25 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     [refreshUi]
   )
 
+  /** Move an order to `price`, or cancel it. */
+  const start = (o: Order, price?: number) => {
+    setAsk(null)
+    if (price === undefined) setCancelling([{ accountNumber: o.accountNumber, orderId: o.id }])
+    else setPending({ order: o, price, from: o.orderType === 'Stop' ? o.stopTrigger : o.price })
+  }
+  /** The orders drawn where the chart was pressed: with more than one, never guess which. */
+  const pick = (ids: string[], price?: number) => {
+    const at = ids.flatMap((id) => ordersRef.current.find((x) => x.id === id) ?? [])
+    if (at.length > 1) setAsk({ ids, price })
+    else if (at.length) start(at[0], price)
+    else domRef.current?.engine.setOrders(linesRef.current)
+  }
+
   // Engine callbacks read the latest closures through this ref.
   const handlers = useRef({
     stateChange: () => {},
-    orderDrag: (_id: string, _price: number) => {},
-    orderCancel: (_id: string) => {},
+    orderDrag: (_id: string, _price: number, _at: string[]) => {},
+    orderCancel: (_ids: string[]) => {},
     editText: (_id: string) => {}
   })
   handlers.current = {
@@ -238,15 +277,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       if (saveTimer.current !== null) clearTimeout(saveTimer.current)
       saveTimer.current = window.setTimeout(saveNow, 250)
     },
-    orderDrag: (id, price) => {
-      const o = ordersRef.current.find((x) => x.id === id)
-      if (!o) return domRef.current?.engine.setOrders(linesRef.current)
-      setPending({ kind: 'replace', order: o, price, from: o.orderType === 'Stop' ? o.stopTrigger : o.price })
-    },
-    orderCancel: (id) => {
-      const o = ordersRef.current.find((x) => x.id === id)
-      if (o) setPending({ kind: 'cancel', order: o })
-    },
+    orderDrag: (_id, price, at) => pick(at, price),
+    orderCancel: (ids) => pick(ids),
     editText: (id) => {
       const d = domRef.current?.engine.getDrawings().find((x) => x.id === id)
       if (d?.type === 'text') setEditText({ id, text: d.text ?? '' })
@@ -267,8 +299,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       tickSize: tick ?? 0.01,
       magnet,
       onStateChange: () => handlers.current.stateChange(),
-      onOrderDrag: (id, price) => handlers.current.orderDrag(id, price),
-      onOrderCancel: (id) => handlers.current.orderCancel(id),
+      onOrderDrag: (id, price, at) => handlers.current.orderDrag(id, price, at),
+      onOrderCancel: (ids) => handlers.current.orderCancel(ids),
       onSelectionChange: (id) => setSelected(id),
       onToolDone: (type) => {
         setTool(null)
@@ -443,7 +475,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   // A dragged order line is reviewed by the server first (a replace intent with
   // its dry-run); Confirm then sends exactly that reviewed change.
   useEffect(() => {
-    if (!pending || pending.kind !== 'replace') return setReview(null)
+    if (!pending) return setReview(null)
     const p = pending
     const o = p.order
     let live = true
@@ -472,31 +504,30 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     }
   }, [pending])
 
+  const cancelled = ([{ intent: r, error }]: CancelItem[]) =>
+    setNotice(
+      !r
+        ? { ok: false, text: error ?? 'The cancel was not sent' }
+        : endedOtherwise(r)
+          ? { ok: false, text: `Cancel: ${cancelResultText(r)}` }
+          : r.outcome === 'accepted' || r.outcome === 'pending'
+            ? { ok: true, text: 'Cancel requested' }
+            : { ok: false, text: r.outcome === 'unknown' ? 'Cancel outcome unknown: see Orders' : (r.error ?? `Cancel ${r.outcome}`) }
+    )
+
   const settle = async (terms: string) => {
     const p = pending
     if (!p || !engine || busy) return
     setBusy(true)
     try {
-      if (p.kind === 'replace') {
-        const it = review?.for === p ? review.intent : undefined
-        if (!it) return
-        const r = await tasty.submitIntent({ intentId: it.id, accountNumber: it.accountNumber }, terms)
-        putIntent(r)
-        if (r.outcome === 'accepted' || r.outcome === 'pending') setNotice({ ok: true, text: `Order change sent: ${engine.formatPrice(p.price)}` })
-        else {
-          setNotice({ ok: false, text: r.error ?? `The change was ${r.outcome}` })
-          engine.setOrders(linesRef.current)
-        }
-      } else {
-        const r = await tasty.cancelOrder({ accountNumber: p.order.accountNumber, orderId: p.order.id }, terms)
-        putIntent(r)
-        setNotice(
-          endedOtherwise(r)
-            ? { ok: false, text: `Cancel: ${cancelResultText(r)}` }
-            : r.outcome === 'accepted' || r.outcome === 'pending'
-              ? { ok: true, text: 'Cancel requested' }
-              : { ok: false, text: r.outcome === 'unknown' ? 'Cancel outcome unknown: see Orders' : (r.error ?? `Cancel ${r.outcome}`) }
-        )
+      const it = review?.for === p ? review.intent : undefined
+      if (!it) return
+      const r = await tasty.submitIntent({ intentId: it.id, accountNumber: it.accountNumber }, terms)
+      putIntent(r)
+      if (r.outcome === 'accepted' || r.outcome === 'pending') setNotice({ ok: true, text: `Order change sent: ${engine.formatPrice(p.price)}` })
+      else {
+        setNotice({ ok: false, text: r.error ?? `The change was ${r.outcome}` })
+        engine.setOrders(linesRef.current)
       }
     } catch (e) {
       setNotice({ ok: false, text: cleanError(e) })
@@ -508,7 +539,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     }
   }
 
-  // A pending change or cancel is about one order as it was: if that order
+  // A pending change is about one order as it was: if that order
   // changes, goes away, or the chart moves to another symbol, it is void (H13).
   const pendingSymbol = useRef<string | undefined>(undefined)
   useEffect(() => {
@@ -533,6 +564,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     // Put a dragged line back where the order really is.
     engine?.setOrders(linesRef.current)
     setPending(null)
+    setAsk(null)
   }
 
   // ---------------------------------------------------------------- toolbar actions
@@ -549,7 +581,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   }
   const live = status?.env === 'production'
   // The confirmation is about the reviewed intent: its own price, account and environment (H13).
-  const reviewedChange = pending?.kind === 'replace' && review?.for === pending ? review.intent : undefined
+  const reviewedChange = pending && review?.for === pending ? review.intent : undefined
   const pendingLive = reviewedChange ? reviewedChange.env === 'production' : live
 
   return (
@@ -679,29 +711,25 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           )}
         </div>
       </div>
+      {ask && <WhichOrder orders={orders.filter((o) => ask.ids.includes(o.id) && !isDone(o))} onPick={(o) => start(o, ask.price)} onKeep={keep} />}
+      {cancelling && <CancelDialog targets={cancelling} onDone={cancelled} onClose={() => setCancelling(null)} />}
       {pending && engine && (
         <Confirm
-          title={pending.kind === 'replace' ? 'Change order price?' : 'Cancel order?'}
-          confirmLabel={pending.kind === 'replace' ? `Change to ${reviewedChange ? fmtExact(frozenPrice(reviewedChange)) : engine.formatPrice(pending.price)}` : 'Cancel order'}
-          danger={pending.kind === 'cancel'}
-          busy={pending.kind === 'replace' && !(review?.for === pending && review.intent)}
+          title="Change order price?"
+          confirmLabel={`Change to ${reviewedChange ? fmtExact(frozenPrice(reviewedChange)) : engine.formatPrice(pending.price)}`}
+          busy={!reviewedChange}
           sending={busy}
-          terms={reviewedChange ? intentTerms(reviewedChange, orders) : cancelTerms([{ accountNumber: pending.order.accountNumber, orderId: pending.order.id }], orders)}
+          terms={reviewedChange ? intentTerms(reviewedChange, orders) : ''}
           onConfirm={(terms) => void settle(terms)}
           onCancel={keep}
         >
           <p className="confirm-order">
-            {orderTitle(pending.order)} · account {pending.order.accountNumber}
+            {describeOpenOrder(pending.order)} · account {pending.order.accountNumber}
           </p>
-          {pending.kind === 'replace' ? (
-            <p className="confirm-price">
-              <span className="muted">{pending.from !== undefined ? engine.formatPrice(pending.from) : '—'}</span> → <b>{engine.formatPrice(pending.price)}</b>
-            </p>
-          ) : (
-            <p className="muted">at {pending.order.orderType === 'Stop' ? engine.formatPrice(pending.order.stopTrigger ?? 0) : engine.formatPrice(pending.order.price ?? 0)}</p>
-          )}
-          {pending.kind === 'replace' &&
-            (review?.for === pending && review.error ? (
+          <p className="confirm-price">
+            <span className="muted">{pending.from !== undefined ? engine.formatPrice(pending.from) : '—'}</span> → <b>{engine.formatPrice(pending.price)}</b>
+          </p>
+          {review?.for === pending && review.error ? (
               <p className="error-box">{review.error}</p>
             ) : reviewedChange ? (
               <div className="frozen-change" data-intent={reviewedChange.id}>
@@ -725,7 +753,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
               </div>
             ) : (
               <p className="muted">Reviewing the change…</p>
-            ))}
+            )}
           {pendingLive && <p className="warn-box">Live account: this goes to the exchange.</p>}
         </Confirm>
       )}

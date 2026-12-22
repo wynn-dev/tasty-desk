@@ -204,7 +204,7 @@ describe('simulator data and live data never share a store', () => {
     expect(await settings(o.client)).toEqual(before)
     // what it reports is what its guard does
     expect(await readOnly(o.client)).toBe(true)
-    await expect(o.client.call('orders.cancel', { accountNumber: 'LIVE1', orderId: '1', clientRequestId: 'x' })).rejects.toThrow(/read-only/i)
+    await expect(o.client.call('orders.prepareCancel', { accountNumber: 'LIVE1', orderId: '1', clientRequestId: 'x' })).rejects.toThrow(/read-only/i)
     expect(await readOnly(s.client)).toBe(false)
     // an app keeps what it shows and caches per server id
     expect(s.client.server!.id).not.toBe(o.client.server!.id)

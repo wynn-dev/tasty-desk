@@ -4,7 +4,7 @@ import type { OrderRequest } from '@tasty-desk/core/types'
 import { mapOrder } from '@tasty-desk/core'
 import { acknowledgement, cancelResultText, shownVersion } from '@tasty-desk/core/cancels'
 import { device, fixture, rawOrder, until, type Fixture } from './fakeBroker'
-import { pairClient, startServer, waitFor, type Harness } from './helpers'
+import { cancelOrder, pairClient, startServer, waitFor, type Harness } from './helpers'
 
 // Getting out of an order never waits on someone else's unsent request: only
 // a cancel that was claimed for sending holds back another one, and the
@@ -1238,7 +1238,8 @@ describe('on the simulator, over two live connections', () => {
     const review = await a.client.call('orders.preview', { accountNumber, operation: 'place', order, clientRequestId: crypto.randomUUID() })
     const placed = await a.client.submitIntent({ intentId: review.id, accountNumber })
     const orderId = placed.broker!.orderId!
-    const out = await Promise.all([a, b].map((c) => c.client.cancelOrder({ accountNumber, orderId, clientRequestId: crypto.randomUUID() })))
+    const cancels = await Promise.all([a, b].map((c) => c.client.prepareCancel({ accountNumber, orderId, clientRequestId: crypto.randomUUID() })))
+    const out = await Promise.all([a, b].map((c, n) => c.client.submitIntent({ intentId: cancels[n].id, accountNumber })))
     expect(h.server.session.sim!.mutations.filter((m) => m.method === 'DELETE')).toHaveLength(1)
     expect(out.map((i) => i.outcome).sort()).toEqual(['accepted', 'refused'])
     expect(out.find((i) => i.outcome === 'refused')!.error).toMatch(/already being cancelled.*This request was not sent/)
@@ -1255,7 +1256,7 @@ describe('on the simulator, over two live connections', () => {
     const orderId = placed.broker!.orderId!
     const sim = h.server.session.sim!
     sim.faults.push({ on: 'cancel', kind: 'fail-before' })
-    const first = await client.cancelOrder({ accountNumber, orderId, clientRequestId: 'one' })
+    const first = await cancelOrder(client, { accountNumber, orderId, clientRequestId: 'one' })
     expect(first.outcome).toBe('unknown')
     expect((await client.call('intents.recheck', { intentId: first.id })).cancelAgain).toBeDefined()
     await expect(weak.client.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'x' })).rejects.toThrow(/"modify" permission/)
@@ -1299,7 +1300,7 @@ describe('on the simulator, over two live connections', () => {
     const sim = h.server.session.sim!
     const deletes = () => sim.mutations.filter((m) => m.method === 'DELETE').length
     sim.faults.push({ on: 'cancel', kind: 'fail-before' })
-    const first = await closer.cancelOrder({ accountNumber, orderId: placed.broker!.orderId!, clientRequestId: 'one' })
+    const first = await cancelOrder(closer, { accountNumber, orderId: placed.broker!.orderId!, clientRequestId: 'one' })
     expect((await closer.call('intents.recheck', { intentId: first.id })).cancelAgain).toBeDefined()
     const review = await closer.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'two' })
     // the trader lacks modify, and the review is not theirs
@@ -1320,7 +1321,7 @@ describe('on the simulator, over two live connections', () => {
     const order: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
     const placed = await client.submitIntent({ intentId: (await client.call('orders.preview', { accountNumber, operation: 'place', order })).id, accountNumber })
     h.server.session.sim!.faults.push({ on: 'cancel', kind: 'fail-before' }, { on: 'cancel', kind: 'fill-first' })
-    const first = await phone.cancelOrder({ accountNumber, orderId: placed.broker!.orderId!, clientRequestId: 'one' })
+    const first = await cancelOrder(phone, { accountNumber, orderId: placed.broker!.orderId!, clientRequestId: 'one' })
     await client.call('intents.recheck', { intentId: first.id })
     const review = await client.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'two' })
     expect(await client.submitIntent({ intentId: review.id, accountNumber })).toMatchObject({ outcome: 'rejected', error: 'Order is not cancellable' })

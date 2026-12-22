@@ -34,41 +34,49 @@ export interface LaunchOptions {
 /** Start a simulator server, then the built app against a throwaway profile, paired with it. */
 export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
   const server = opts.server ?? (await startSimServer({ readOnly: opts.readOnly }))
-  const dir = opts.home ?? mkdtempSync(join(tmpdir(), 'tasty-desk-e2e-'))
-  const childEnv: Record<string, string> = {}
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE') childEnv[k] = v
-  const pairEnv: Record<string, string> = {}
-  // A fresh profile pairs (also with a server the test started itself); a reused profile is already paired.
-  if (!opts.home && opts.permissions !== false) pairEnv.TASTY_DESK_PAIR = server.pair(opts.permissions ?? 'all').link
-  // Electron looks for a key store on the Linux session bus before the first pairing. On a machine
-  // without a desktop that waits 25 s for a portal that cannot start, so tests stay off the bus.
-  if (process.platform === 'linux') childEnv.DBUS_SESSION_BUS_ADDRESS = 'disabled:'
-  const app = await electron.launch({
-    args: [join(ROOT, 'out/main/index.js')],
-    cwd: ROOT,
-    env: { ...childEnv, TASTY_DESK_HOME: dir, TASTY_DESK_TEST_HOOKS: '1', TASTY_DESK_TEST_AUTH: opts.auth ?? 'allow', ...pairEnv, ...(opts.env ?? {}) }
-  })
-  const child = app.process()
-  const quitLog = join(dir, 'quit.log')
-  rmSync(quitLog, { force: true })
-  await recordQuit(app, quitLog)
-  const page = await app.firstWindow()
-  await page.waitForLoadState('domcontentloaded')
-  // App lock: with the scripted Touch ID allowing, it unlocks itself right after launch.
-  if ((opts.auth ?? 'allow') === 'allow') await expect(page.locator('.lock-screen')).toHaveCount(0, { timeout: 15_000 })
-  return {
-    app,
-    page,
-    home: dir,
-    server,
-    async close(o) {
+  let dir = opts.home
+  let quit: (() => Promise<void>) | undefined
+  const close: Launched['close'] = async (o) => {
+    try {
+      await quit?.()
+    } finally {
       try {
-        await closeApp(app, child, quitLog)
+        if (dir && !o?.keepHome) rmSync(dir, { recursive: true, force: true })
       } finally {
-        if (!o?.keepHome) rmSync(dir, { recursive: true, force: true })
         if (!o?.keepServer && !opts.server) await server.stop()
       }
     }
+  }
+
+  try {
+    dir ??= mkdtempSync(join(tmpdir(), 'tasty-desk-e2e-'))
+    const childEnv: Record<string, string> = {}
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined && k !== 'ELECTRON_RUN_AS_NODE') childEnv[k] = v
+    const pairEnv: Record<string, string> = {}
+    // A fresh profile pairs (also with a server the test started itself); a reused profile is already paired.
+    if (!opts.home && opts.permissions !== false) pairEnv.TASTY_DESK_PAIR = server.pair(opts.permissions ?? 'all').link
+    // Electron looks for a key store on the Linux session bus before the first pairing. On a machine
+    // without a desktop that waits 25 s for a portal that cannot start, so tests stay off the bus.
+    if (process.platform === 'linux') childEnv.DBUS_SESSION_BUS_ADDRESS = 'disabled:'
+    const app = await electron.launch({
+      args: [join(ROOT, 'out/main/index.js')],
+      cwd: ROOT,
+      env: { ...childEnv, TASTY_DESK_HOME: dir, TASTY_DESK_TEST_HOOKS: '1', TASTY_DESK_TEST_AUTH: opts.auth ?? 'allow', ...pairEnv, ...(opts.env ?? {}) }
+    })
+    const child = app.process()
+    const quitLog = join(dir, 'quit.log')
+    quit = () => closeApp(app, child, quitLog)
+    rmSync(quitLog, { force: true })
+    await recordQuit(app, quitLog)
+    const page = await app.firstWindow()
+    await page.waitForLoadState('domcontentloaded')
+    // App lock: with the scripted Touch ID allowing, it unlocks itself right after launch.
+    if ((opts.auth ?? 'allow') === 'allow') await expect(page.locator('.lock-screen')).toHaveCount(0, { timeout: 15_000 })
+    return { app, page, home: dir, server, close }
+  } catch (error) {
+    // No handle reached the caller. Leave any borrowed profile and server alone.
+    await close({ keepHome: !!opts.home }).catch(() => {})
+    throw error
   }
 }
 

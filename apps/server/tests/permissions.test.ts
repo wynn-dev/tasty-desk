@@ -163,6 +163,78 @@ describe('no waiting for the poll: the stored record decides at the moment of th
   })
 })
 
+describe('an admin change overtaken by a downgrade', () => {
+  /** Run `change` right after the server's next check of this device, before it acts. */
+  function afterCheck(id: string, change: () => void) {
+    const real = h.store.device.bind(h.store)
+    h.store.device = (x) => {
+      const d = real(x)
+      if (x === id) {
+        h.store.device = real
+        change()
+      }
+      return d
+    }
+  }
+  const actions: [string, (t: TestClient, other: string) => Promise<unknown>][] = [
+    ['granting itself trade', (t) => t.client.call('devices.grant', { deviceId: t.deviceId, permissions: [...ALL] })],
+    ['granting another device trade', (t, other) => t.client.call('devices.grant', { deviceId: other, permissions: [...ALL] })],
+    ['revoking another device', (t, other) => t.client.call('devices.revoke', { deviceId: other })],
+    ['turning agents on', (t) => t.client.call('agent.update', { patch: { enabled: true } })],
+    ['regenerating the agent token', (t) => t.client.call('agent.regenerateToken')],
+    ['turning read-only off', (t) => t.client.call('server.setReadOnly', { readOnly: false })]
+  ]
+  for (const [how, change] of [...lower, revoke[1]])
+    for (const [what, act] of actions)
+      it(`${what} is refused after losing admin ${how}`, async () => {
+        const a = await pairClient(h, [...ALL])
+        const b = await pairClient(h)
+        const agent = JSON.stringify([h.store.getKv('agent'), h.store.getSecret('mcp_token')])
+        h.store.setKv('readOnly', true)
+        try {
+          afterCheck(a.deviceId, () => change(a.deviceId))
+          expect(await refused(act(a, b.deviceId))).toBe('forbidden')
+          expect(h.server.session.readOnly).toBe(true)
+        } finally {
+          h.store.setKv('readOnly', false)
+        }
+        expect(h.store.device(a.deviceId)!.permissions.includes('admin') && !h.store.device(a.deviceId)!.revokedAt).toBe(false)
+        expect(h.store.device(b.deviceId)).toMatchObject({ permissions: ['read', 'preview'] })
+        expect(h.store.device(b.deviceId)!.revokedAt).toBeFalsy()
+        expect(JSON.stringify([h.store.getKv('agent'), h.store.getSecret('mcp_token')])).toBe(agent)
+        a.client.close()
+        b.client.close()
+      })
+})
+
+describe('hearing about a change', () => {
+  it('a device just granted trade can still answer what it was asked', async () => {
+    const a = await pairClient(h)
+    const asked: AgentApproval[] = []
+    a.client.on('approval', (x) => asked.push(x))
+    h.store.setPermissions(a.deviceId, ['read', 'preview', 'trade'])
+    const answer = h.server.approvals.request({ title: 'x', lines: [], permission: 'trade', intentId: 'i', accountNumber: A1, operation: 'place' }, 'SIMULATOR')
+    const req = await waitFor(() => asked[0], 2000, 'the approval')
+    poll()
+    await a.client.call('approvals.respond', { id: req.id, approved: true })
+    expect((await answer).approved).toBe(true)
+    expect(asked).toHaveLength(1)
+    a.client.close()
+  })
+
+  it('a device without read is not sent the agent settings', async () => {
+    const a = await pairClient(h, ['preview'])
+    const seen: string[] = []
+    a.client.on('agentStatus', () => seen.push('agentStatus'))
+    a.client.on('device', (d) => seen.push(`device ${d.permissions.join()}`))
+    h.store.setPermissions(a.deviceId, [])
+    poll()
+    expect(await refused(a.client.call('agent.status'))).toBe('forbidden')
+    expect(seen).toEqual(['device '])
+    a.client.close()
+  })
+})
+
 describe('a database that cannot be read', () => {
   it('allows no action, but alarms still reach the devices', async () => {
     const a = await pairClient(h, [...ALL])
@@ -182,6 +254,35 @@ describe('a database that cannot be read', () => {
       h.store.device = real
     }
     a.client.close()
+  })
+
+  it('sends no account or order data, and no alarm to a device already denied read', async () => {
+    const a = await pairClient(h, [...ALL])
+    const b = await pairClient(h, [...ALL])
+    const snapshot = await a.client.call('account.snapshot', { accountNumber: A1 })
+    const seen: string[] = []
+    for (const [who, t] of [['a', a], ['b', b]] as const) {
+      t.client.on('account', (x) => x.seq === 123456 && seen.push(`${who} account`))
+      t.client.on('alarm', (x) => seen.push(`${who} ${x.message}`))
+    }
+    h.store.setPermissions(a.deviceId, [])
+    expect(await refused(a.client.call('device.me'))).toBe('forbidden')
+    const real = h.store.device.bind(h.store)
+    h.store.device = () => {
+      throw new Error('disk I/O error')
+    }
+    try {
+      ;(h.server as unknown as { broadcast(n: 'account', d: unknown): void }).broadcast('account', { ...snapshot, seq: 123456 })
+      h.server.raiseAlarm({ level: 'critical', message: 'alarm' })
+      // everything sent before these answers has arrived
+      expect(await refused(a.client.call('device.me'))).toBe('internal')
+      expect(await refused(b.client.call('device.me'))).toBe('internal')
+      expect(seen).toEqual(['b alarm'])
+    } finally {
+      h.store.device = real
+    }
+    a.client.close()
+    b.client.close()
   })
 })
 

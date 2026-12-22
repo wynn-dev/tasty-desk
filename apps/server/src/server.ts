@@ -134,6 +134,8 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   /** while events are held: re-check congestion (Bun only calls drain after real backpressure) */
   private heldTimer: ReturnType<typeof setInterval> | null = null
   authTimer: ReturnType<typeof setTimeout> | null = null
+  /** did it hold `read` when the store last answered? Only for alarms, see hears() */
+  private lastRead: boolean | undefined
 
   constructor(
     readonly ws: ServerWebSocket<SockData>,
@@ -148,7 +150,9 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   /** Always the stored record, never a copy: a change by any process counts from the next check. */
   permissions(): readonly DevicePermission[] {
     const d = this.device && this.lookup(this.device.id)
-    return d && !d.revokedAt ? d.permissions : []
+    const held = d && !d.revokedAt ? d.permissions : []
+    this.lastRead = hasPermission(held, 'read')
+    return held
   }
 
   can(p: Parameters<typeof hasPermission>[1]) {
@@ -156,15 +160,15 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   }
 
   /**
-   * May this connection be told about accounts and orders? If the store cannot
-   * be read, the last known answer: that is when alarms must still go out.
-   * For events only, never to allow an action.
+   * May this connection get this event? If the store cannot be read, no:
+   * except alarms, which must go out just then, to whoever held `read` when it
+   * last answered. For events only, never to allow an action.
    */
-  hears() {
+  hears(name: EventName) {
     try {
       return this.can('read')
     } catch {
-      return hasPermission(this.device?.permissions ?? [], 'read')
+      return name === 'alarm' && (this.lastRead ?? hasPermission(this.device?.permissions ?? [], 'read'))
     }
   }
 
@@ -751,16 +755,15 @@ export class DeskServer {
       if (fresh.permissions.join() !== c.device.permissions.join() || fresh.name !== c.device.name) {
         c.device = fresh
         c.push('device', publicDevice(fresh, true))
-        this.approvals.detach(c)
-        this.approvals.attach(c)
-        c.push('agentStatus', this.agents.status(c.can('admin')))
+        this.approvals.update(c)
+        if (c.can('read')) c.push('agentStatus', this.agents.status(c.can('admin')))
       }
     }
     this.devicesRev = rev
   }
 
   private broadcast<E extends EventName>(name: E, data: EventMap[E], except?: Conn) {
-    for (const c of this.conns.values()) if (c !== except && c.hears()) c.push(name, data)
+    for (const c of this.conns.values()) if (c !== except && c.hears(name)) c.push(name, data)
   }
 
   private pushAgentStatus() {
@@ -809,6 +812,17 @@ export class DeskServer {
         this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
       reply(false, undefined, { code: code === 'read_only' ? ERR.readOnly : code, message })
     }
+  }
+
+  /**
+   * Make a change only an admin may make. The caller is checked again under the
+   * write lock, so it can never undo (or outrun) a change that took its admin away.
+   */
+  private asAdmin<T>(c: Conn, change: () => T): T {
+    return this.opts.store.exclusive(() => {
+      if (!c.can('admin')) throw new RpcError(ERR.forbidden, 'This device no longer has the "admin" permission; nothing was changed')
+      return change()
+    })
   }
 
   private safeAudit(row: Parameters<Store['audit']>[0]) {
@@ -1023,7 +1037,8 @@ export class DeskServer {
     'server.setReadOnly': (c, p) => {
       if (typeof p.readOnly !== 'boolean') throw new RpcError(ERR.badRequest, 'readOnly must be true or false')
       try {
-        this.session.setReadOnly(p.readOnly, c.can('admin'))
+        const on = p.readOnly
+        this.opts.store.exclusive(() => this.session.setReadOnly(on, c.can('admin')))
       } catch (e) {
         throw new RpcError(ERR.forbidden, (e as Error).message)
       }
@@ -1037,30 +1052,32 @@ export class DeskServer {
     'devices.grant': (c, p) => {
       const d = this.opts.store.resolveDevice(str(p.deviceId, 'deviceId', 64))
       const perms = Array.isArray(p.permissions) ? parsePermissionList(p.permissions as string[]) : []
-      const out = this.opts.store.setPermissions(d.id, perms)
+      const out = this.asAdmin(c, () => this.opts.store.setPermissions(d.id, perms))
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'devices.grant', args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
       this.syncDevices()
       return publicDevice(out)
     },
     'devices.revoke': (c, p) => {
       const d = this.opts.store.resolveDevice(str(p.deviceId, 'deviceId', 64))
-      const out = this.opts.store.revokeDevice(d.id)
+      const out = this.asAdmin(c, () => this.opts.store.revokeDevice(d.id))
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'devices.revoke', args: d.id, outcome: 'ok' })
       queueMicrotask(() => this.syncDevices())
       return publicDevice(out)
     },
     'agent.status': (c) => this.agents.status(c.can('admin')),
     'agent.update': (c, p) => {
-      try {
-        this.agents.update(obj(p.patch))
-      } catch (e) {
-        throw new RpcError(ERR.badRequest, (e as Error).message)
-      }
+      this.asAdmin(c, () => {
+        try {
+          this.agents.update(obj(p.patch))
+        } catch (e) {
+          throw new RpcError(ERR.badRequest, (e as Error).message)
+        }
+      })
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.update', args: summarize(p.patch), outcome: 'ok' })
       return this.agents.status(true)
     },
     'agent.regenerateToken': (c) => {
-      this.agents.regenerateToken()
+      this.asAdmin(c, () => this.agents.regenerateToken())
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.regenerateToken', outcome: 'ok' })
       return this.agents.status(true)
     },

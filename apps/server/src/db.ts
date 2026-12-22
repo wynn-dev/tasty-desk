@@ -237,6 +237,11 @@ export class Store {
     if (!cols.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
   }
 
+  /** Run a check and the change it allows under one write lock: no other process can write in between. */
+  exclusive<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate()
+  }
+
   close() {
     for (const c of this.candleCaches.values()) c.close()
     this.candleCaches.clear()

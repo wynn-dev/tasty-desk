@@ -101,10 +101,20 @@ export class ApprovalBroker {
     }
   }
 
-  /** A device disconnected or lost the permission. */
+  /** A connected device's permissions changed. Requests it may still answer stay open. */
+  update(t: ApprovalTarget) {
+    this.drop(t, (p) => !t.permissions().includes(p.permission))
+    this.attach(t)
+  }
+
+  /** A device disconnected. */
   detach(t: ApprovalTarget) {
+    this.drop(t, () => true)
+  }
+
+  private drop(t: ApprovalTarget, from: (p: Pending) => boolean) {
     for (const [id, p] of this.pending) {
-      if (!p.asked.delete(t.connId)) continue
+      if (!from(p) || !p.asked.delete(t.connId)) continue
       if (!p.asked.size) this.finish(id, false, 'rejected')
     }
   }

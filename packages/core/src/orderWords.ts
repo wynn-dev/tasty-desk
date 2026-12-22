@@ -21,8 +21,8 @@ export function envLabel(env: ShownEnv): string {
   return env === 'production' ? 'LIVE' : env === 'sandbox' ? 'SANDBOX' : env === 'mock' ? 'SIM' : env === 'unknown' ? 'UNKNOWN' : 'OFFLINE'
 }
 
-/** The exact contract. The year is always said: the same month and day exist in several years. */
-function nameOf(symbol: string, type: string): string {
+/** The exact contract: how an instrument is named wherever something can be done with it. The year is always said: the same month and day exist in several years. */
+export function nameOf(symbol: string, type: string): string {
   if (!isOption(type as InstrumentType)) return symbol
   const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
   return yy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yy}`) : symbol

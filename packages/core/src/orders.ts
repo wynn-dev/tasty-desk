@@ -115,10 +115,26 @@ export function isOpening(a: LegAction) {
   return a === 'Buy to Open' || a === 'Sell to Open'
 }
 
-export function validateOrder(o: OrderRequest, today = easternDate()): string[] {
-  const errs: string[] = []
-  if (!Array.isArray(o.legs) || !o.legs.length) errs.push('Order has no legs')
-  const legs = Array.isArray(o.legs) ? o.legs : []
+/** Values that would be sent as 0 because they are too small to send, one message each. */
+export function tooSmall(o: OrderRequest | BracketRequest): string[] {
+  const entry = 'entry' in o ? o.entry : o
+  const legs = Array.isArray(entry.legs) ? entry.legs : []
+  const values: [string, number | undefined][] = [
+    ...legs.map((l): [string, number] => [`Quantity for ${l.symbol}`, l.quantity]),
+    ['Limit price', /Limit$/.test(entry.orderType) ? entry.price : undefined],
+    ['Stop trigger', /^Stop/.test(entry.orderType) ? entry.stopTrigger : undefined],
+    ...('entry' in o ? ([['Take-profit', o.takeProfit], ['Stop-loss', o.stopLoss]] as [string, number | undefined][]) : [])
+  ]
+  return values.filter(([, v]) => finite(v) && v !== 0 && num8(v) === 0).map(([name]) => `${name} is too small: the smallest is 0.00000001`)
+}
+
+/** Checks the values that are sent, not the ones that were typed: rounding can make one 0, or two the same. */
+export function validateOrder(typed: OrderRequest, today = easternDate()): string[] {
+  const errs = tooSmall(typed)
+  if (errs.length) return errs
+  if (!Array.isArray(typed.legs) || !typed.legs.length) errs.push('Order has no legs')
+  const o = asSent({ ...typed, legs: Array.isArray(typed.legs) ? typed.legs : [] })
+  const legs = o.legs
   const symbols = new Set<string>()
   for (const l of legs) {
     if (!(finite(l.quantity) && l.quantity > 0)) errs.push(`Quantity for ${l.symbol} must be positive`)
@@ -153,7 +169,7 @@ export function validateOrder(o: OrderRequest, today = easternDate()): string[] 
 }
 
 /** A price or quantity as it is sent: at most 8 decimals. */
-const num8 = <T extends number | undefined>(n: T): T => (n === undefined ? n : Number(n.toFixed(8))) as T
+const num8 = <T extends number | undefined>(n: T): T => (typeof n === 'number' ? Number(n.toFixed(8)) : n) as T
 const num = (n: number) => String(num8(n))
 
 /**
@@ -295,9 +311,12 @@ export function toApiBracket(b: BracketRequest, externalIdentifier: string): Rec
  * a futures Buy/Sell that the server checks opens from flat), limit or stop
  * entry, and exits on the correct side of the entry price.
  */
-export function validateBracket(b: BracketRequest, today = easternDate()): string[] {
-  const errs = validateOrder(b.entry, today)
-  const legs = b.entry.legs ?? []
+export function validateBracket(typed: BracketRequest, today = easternDate()): string[] {
+  const small = tooSmall(typed)
+  if (small.length) return small
+  const errs = validateOrder(typed.entry, today)
+  const legs = typed.entry.legs ?? []
+  const b = bracketAsSent({ ...typed, entry: { ...typed.entry, legs } })
   if (legs.length !== 1) errs.push('Brackets support a single-leg entry only')
   const leg = legs[0]
   if (leg && !(isOpening(leg.action) || (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell'))))

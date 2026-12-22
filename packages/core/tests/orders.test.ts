@@ -79,6 +79,30 @@ describe('order JSON', () => {
   })
 })
 
+describe('the values that are sent are the ones checked', () => {
+  const tiny = 0.000000001
+  const qty = (quantity: number) => eq({ legs: [{ instrumentType: 'Cryptocurrency', symbol: 'BTC/USD', quantity, action: 'Buy to Open' }] })
+  const small = (what: string) => [`${what} is too small: the smallest is 0.00000001`]
+  it('refuses a quantity or price that would be sent as 0, and says why', () => {
+    expect(validateOrder(qty(tiny))).toEqual(small('Quantity for BTC/USD'))
+    expect(validateOrder(eq({ price: tiny }))).toEqual(small('Limit price'))
+    expect(validateOrder(eq({ orderType: 'Stop', stopTrigger: tiny }))).toEqual(small('Stop trigger'))
+    expect(validateOrder(eq({ orderType: 'Stop Limit', stopTrigger: tiny, price: tiny }))).toEqual([...small('Limit price'), ...small('Stop trigger')])
+    const b = { entry: eq(), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' as const }
+    expect(validateBracket({ ...b, stopLoss: tiny })).toEqual(small('Stop-loss'))
+    expect(validateBracket({ ...b, takeProfit: tiny })).toEqual(small('Take-profit'))
+    expect(validateBracket({ ...b, entry: qty(tiny) })).toEqual(small('Quantity for BTC/USD'))
+  })
+  it('takes the smallest value that can be sent, and ignores a price its type does not send', () => {
+    expect(validateOrder(qty(0.00000001))).toEqual([])
+    expect(validateOrder(eq({ orderType: 'Market', price: tiny }))).toEqual([])
+  })
+  it('compares exits with the entry after rounding: one that rounds to the entry price is refused', () => {
+    expect(validateBracket({ entry: eq(), takeProfit: 100.000000001, exitTif: 'GTC' })).toEqual(['Take-profit must be above entry (100)'])
+    expect(validateBracket({ entry: eq(), stopLoss: 99.999999999, exitTif: 'GTC' })).toEqual(['Stop-loss must be below entry (100)'])
+  })
+})
+
 describe('empty tickets', () => {
   it('does not throw with no legs', () => {
     expect(defaultPriceEffect([])).toBe('Debit')

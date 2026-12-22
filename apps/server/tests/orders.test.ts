@@ -403,6 +403,26 @@ describe('replace (findings #11, G)', () => {
   })
 })
 
+describe('a value too small to send', () => {
+  const tiny = 0.000000001
+  const refused = async (p: Parameters<Fixture['engine']['preview']>[1], why: RegExp) => {
+    await expect(f.engine.preview(device(), p)).rejects.toThrow(why)
+    expect(f.broker.dryRuns).toHaveLength(0)
+    expect(f.broker.transmits).toHaveLength(0)
+  }
+  it('is refused with the reason for an order, a change and a bracket: never sent as 0', async () => {
+    f = fixture()
+    await refused({ accountNumber: 'A1', operation: 'place', order: limitBuy('AAPL', tiny, 100) }, /Quantity for AAPL is too small/)
+    await refused({ accountNumber: 'A1', operation: 'place', order: limitBuy('AAPL', 1, tiny) }, /Limit price is too small/)
+    await refused({ accountNumber: 'A1', operation: 'bracket', bracket: { entry: limitBuy('AAPL', tiny, 100), takeProfit: 110, exitTif: 'GTC' } }, /Quantity for AAPL is too small/)
+    await refused({ accountNumber: 'A1', operation: 'bracket', bracket: { entry: limitBuy('AAPL', 1, 100), stopLoss: tiny, exitTif: 'GTC' } }, /Stop-loss is too small/)
+    const held = f.broker.hold('A1')
+    const change = (c: object) => ({ accountNumber: 'A1', operation: 'replace' as const, orderId: String(held.id), changes: { orderType: 'Limit' as const, timeInForce: 'Day' as const, priceEffect: 'Debit' as const, ...c } })
+    await refused(change({ price: tiny }), /Limit price is too small/)
+    await refused(change({ orderType: 'Stop', stopTrigger: tiny }), /Stop trigger is too small/)
+  })
+})
+
 describe('brackets (finding #12, L)', () => {
   const bracket = (action: 'Buy to Open' | 'Sell to Close' = 'Buy to Open') => ({
     accountNumber: 'A1',

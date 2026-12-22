@@ -196,6 +196,8 @@ export class ServerSession {
           }
         }
         await sim.start()
+        // Its order numbers start over: what an earlier run filled is not about its orders.
+        this.opts.store.db.query("DELETE FROM order_fills WHERE env = 'mock'").run()
         this.sim = sim
         return sim
       })().finally(() => (this.simStarting = null))

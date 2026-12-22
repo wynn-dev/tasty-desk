@@ -364,6 +364,50 @@ describe('one record of what executed, whoever was watching when it was seen', (
     await until(() => view(c.id).broker?.orders[0].filledQuantity === 4, 2000, 'the fill')
   })
 
+  it('a fill that cannot be recorded during a DELETE is in its result, in the earlier cancel, and still there after a restart', async () => {
+    f = fixture()
+    const store = realStore()
+    const two = (a: number, b: number) => [legs(10, a)[0], { ...legs(10, b)[0], symbol: 'MSFT' }]
+    const held = f.broker.hold('A1', { legs: two(10, 10) })
+    const at = (later: number, status: string, a: number, b: number) => mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs: two(a, b) })
+    const partial = (filledQuantity: number) => ({ cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity }] })
+    const [a, b] = await twoCancels(held)
+    // one share is recorded, and more of that leg and the other one can't be
+    store.observeOrder(at(1, 'Live', 9, 10))
+    const end = at(4, 'Cancelled', 0, 0)
+    f.broker.script = () => {
+      f.store.db.exec("CREATE TRIGGER full BEFORE INSERT ON order_fills BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+      store.observeOrder(at(2, 'Live', 6, 10))
+      store.observeOrder(at(3, 'Live', 10, 7))
+      store.observeOrder(end)
+      return { kind: 'acknowledged', orderId: String(held.id), orders: [end] }
+    }
+    expect((await submit(b)).broker).toMatchObject(partial(7))
+    for (const id of [a.id, b.id]) expect(f.published.filter((v) => v.id === id).at(-1)!.broker).toMatchObject(partial(7))
+    expect(f.engine.reconciler.isTracked(b.id)).toBe(true)
+    f.engine.stop()
+    f.store.db.exec('DROP TRIGGER full')
+    const next = f.restart()
+    next.onOrder('A1', end)
+    for (const id of [a.id, b.id]) expect(next.view(id)!.broker).toMatchObject(partial(7))
+    store.dispose()
+  })
+
+  it('a quantity only the intent still holds after a restart is not lowered by an end that shows less of it', async () => {
+    f = fixture()
+    noScans()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    const c = await cancel(held)
+    f.store.db.exec("CREATE TRIGGER full BEFORE INSERT ON order_fills BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    stream(held, { legs: legs(10, 6) })
+    expect(view(c.id).broker!.orders[0].filledQuantity).toBe(4)
+    f.engine.stop()
+    f.store.db.exec('DROP TRIGGER full')
+    const next = f.restart()
+    next.onOrder('A1', mapOrder({ ...held, status: 'Cancelled', 'updated-at': held['updated-at'] + 5, legs: legs(10, 0, 2) }))
+    expect(next.view(c.id)!.broker).toMatchObject({ cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 4 }] })
+  })
+
   // The same answers in any order, through any call, with cancels being
   // prepared, sent, refused and settled around them.
   for (let seed = 1; seed <= 60; seed++)

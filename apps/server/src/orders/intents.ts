@@ -338,9 +338,9 @@ export class IntentStore {
     )
   }
 
-  /** The most of an order ever seen executed, over its legs. */
-  filled(env: Env, account: string, orderId: string): number {
-    return (this.db.query('SELECT TOTAL(filled) AS n FROM order_fills WHERE env = ? AND account = ? AND order_id = ?').get(env, account, orderId) as { n: number }).n
+  /** The most of each leg of an order ever recorded as executed. */
+  fills(env: Env, account: string, orderId: string): { leg: string; filled: number }[] {
+    return this.db.query('SELECT leg, filled FROM order_fills WHERE env = ? AND account = ? AND order_id = ?').all(env, account, orderId) as { leg: string; filled: number }[]
   }
 
   /** Every intent that lists an order, finished ones too. */

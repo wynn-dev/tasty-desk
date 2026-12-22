@@ -16,9 +16,9 @@ import { tail } from '../lib/orderFlow'
 import { parsePrice, priceText } from '../lib/priceText'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
-import { intentPrice, nudgePrice, orderPrice, orderWords } from '../lib/ticket'
+import { intentPrice, orderPrice, orderWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
-import { tickAt } from '../lib/ticks'
+import { stepOf } from '../lib/ticks'
 import { EnvTag } from './bits'
 import { IntentOutcome, IntentReview } from './IntentView'
 
@@ -65,12 +65,8 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
   }
   // from the order's own price when the field holds none
   const from = next >= 0 ? next : (old ?? 0)
-  const tick = inst && tickAt(inst, from, table)
-  const step = tick ? `, ${exactPx(tick)}` : ''
-  const nudge = (dir: 1 | -1) => {
-    const to = nudgePrice(inst, from, dir, table)
-    if (to !== undefined) edit(String(to))
-  }
+  const down = inst && stepOf(inst, from, -1, table)
+  const up = inst && stepOf(inst, from, 1, table)
   const shown = canSend(phase) || sending ? phase.intent : undefined
 
   return (
@@ -100,8 +96,8 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
               <IntentOutcome intent={phase.intent} testID="change-outcome" />
             ) : (
               <div className="row" style={{ gap: 8 }}>
-                <button type="button" className="btn" disabled={!tick} aria-label={`Down one tick${step}`} data-testid="change-down" onClick={() => nudge(-1)}>
-                  −{tick ? exactPx(tick) : ''}
+                <button type="button" className="btn" disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>
+                  −{down ? exactPx(down.by) : ''}
                 </button>
                 <input
                   className="input"
@@ -112,8 +108,8 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
                   data-testid="change-input"
                   onChange={(e) => edit(priceText((e.target as HTMLInputElement).value))}
                 />
-                <button type="button" className="btn" disabled={!tick} aria-label={`Up one tick${step}`} data-testid="change-up" onClick={() => nudge(1)}>
-                  +{tick ? exactPx(tick) : ''}
+                <button type="button" className="btn" disabled={!up} aria-label={`Up one tick${up ? `, ${exactPx(up.by)}` : ''}`} data-testid="change-up" onClick={() => up && edit(String(up.to))}>
+                  +{up ? exactPx(up.by) : ''}
                 </button>
               </div>
             )}

@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { account, accountLive, applyAccount, applyAccounts, chooseAccount, clearAccounts, hasAccount, markAccountsStale, positionQty, seedAccount } from '../lib/data'
 import { cancelOf, clearIntents, intents, isOpen, outcomeOf, putIntents, putLost } from '../lib/intents'
 import { atPrice, effectOf, netPrices, pinEffect, withMid } from '../lib/pricing'
-import { emptyDraft, nudgePrice, type TicketDraft } from '../lib/ticket'
-import { clearTicks, learnTick, tickAt } from '../lib/ticks'
+import { emptyDraft, type TicketDraft } from '../lib/ticket'
+import { clearTicks, learnTick } from '../lib/ticks'
 import { intentOf } from './intents'
 
 const market = vi.hoisted(() => ({ quotes: new Map<string, Quote>(), fresh: new Set<string>() }))
@@ -171,36 +171,6 @@ describe('price steps', () => {
     clearTicks()
     market.quotes = new Map([['C', { bid: 4, ask: 4.15 }]])
     market.fresh = new Set(['C'])
-  })
-
-  it('steps a price by what the server says, and never by a guess', async () => {
-    expect(tickAt(call, 4)).toBeUndefined()
-    expect(nudgePrice(call, 4, 1)).toBeUndefined()
-    expect(nudgePrice(call, 4, -1)).toBeUndefined()
-    await learnTick(call, async () => ({ ...call, tickSizes }))
-    expect(nudgePrice(call, 4, 1)).toBe(4.05)
-    expect(nudgePrice(call, 4, -1)).toBe(3.95)
-    expect(nudgePrice(call, 3, -1)).toBe(2.99)
-    // a server this phone has left says nothing about the next one's
-    clearTicks()
-    expect(tickAt(call, 4)).toBeUndefined()
-  })
-
-  it('leaves it unknown when the server does not know, and asks again', async () => {
-    let asked = 0
-    const answer = (x: object) => async () => (asked++, { ...call, ...x })
-    await learnTick(call, answer({}))
-    await learnTick(call, answer({ tickSizes: [] }))
-    // the answer is for another contract
-    await learnTick(call, answer({ symbol: 'SPY', tickSize: 0.01 }))
-    expect(tickAt(call, 4)).toBeUndefined()
-    await learnTick(call, answer({ tickSizes }))
-    expect(tickAt(call, 4)).toBe(0.05)
-    expect(asked).toBe(4)
-    // known now, or from the start: nothing to ask
-    await learnTick(call, answer({}))
-    await learnTick({ symbol: '/ES', tickSize: 0.25 }, answer({}))
-    expect(asked).toBe(4)
   })
 
   it('fills in a mid only on a known tick, and shows quotes as they came until then', async () => {

@@ -1,9 +1,8 @@
 // Prices for the staged order from live quotes: net bid/mid/ask of the legs.
-import { roundToTick } from '@tasty-desk/core/orders'
 import type { PriceEffect } from '@tasty-desk/core/types'
 import { getQuote, isFresh } from './quotes'
 import { naturalEffect, type TicketDraft } from './ticket'
-import { tickAt } from './ticks'
+import { stepPrice } from './ticks'
 
 /** A net price per unit: how much, and whether it is paid or received. */
 export interface NetPrice {
@@ -35,10 +34,10 @@ export function netPrices(d: TicketDraft): NetPrices | null {
     hi += s * l.ratio * (s > 0 ? q.ask : q.bid)
   }
   const mid = (lo + hi) / 2
-  const tick = (v: number) => tickAt(d.legs[0].instrument, v)
+  const valid = (v: number) => stepPrice(d.legs[0].instrument, Math.abs(v), 0)
   // quoted prices are on the tick already: without one they stay as quoted (less the noise of adding them up)
-  const net = (v: number): NetPrice => ({ price: tick(v) ? roundToTick(Math.abs(v), tick(v)) : Number(Math.abs(v).toFixed(8)), effect: v >= 0 ? 'Debit' : 'Credit' })
-  const onTick = tick(mid) !== undefined
+  const net = (v: number): NetPrice => ({ price: valid(v) ?? Number(Math.abs(v).toFixed(8)), effect: v >= 0 ? 'Debit' : 'Credit' })
+  const onTick = valid(mid) !== undefined
   // "bid" is the price you'd pay least / receive most
   return mid >= 0 ? { bid: net(lo), mid: net(mid), ask: net(hi), onTick } : { bid: net(hi), mid: net(mid), ask: net(lo), onTick }
 }

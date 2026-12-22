@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { buildBracket, buildOrder, describeChange, describeIntent, describeOrder, dropLeg, emptyDraft, flipLeg, intentPrice, nudgePrice, stageLeg, strategyOf, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { buildBracket, buildOrder, describeChange, describeIntent, describeOrder, dropLeg, emptyDraft, flipLeg, intentPrice, stageLeg, strategyOf, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { intentOf } from './intents'
 
 const AAPL: Instrument = { symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' }
@@ -108,19 +108,6 @@ describe('ticket', () => {
     expect(withOrderType(market, 'Limit').bracket).toBeUndefined()
     // a stop entry can have them, and shows them
     expect(withOrderType(d, 'Stop').bracket).toEqual({ takeProfit: 110, stopLoss: 95 })
-  })
-
-  it('nudges a price by its tick', () => {
-    const zb: Instrument = { symbol: '/ZBH7', instrumentType: 'Future', streamerSymbol: '/ZBH27', tickSize: 0.03125 }
-    expect(nudgePrice(zb, 117.5, 1)).toBe(117.53125)
-    expect(nudgePrice(zb, 117.53125, -1)).toBe(117.5)
-    const cent: Instrument = { ...AAPL, tickSizes: [{ value: 0.0001, threshold: 1 }, { value: 0.01 }] }
-    expect(nudgePrice(cent, 277.95, 1)).toBe(277.96)
-    expect(nudgePrice(cent, 1, -1)).toBe(0.9999)
-    expect(nudgePrice(cent, 0, -1)).toBe(0)
-    const tiered: Instrument = { ...C600, tickSizes: [{ value: 0.05, threshold: 3 }, { value: 0.1 }] }
-    expect(nudgePrice(tiered, 3, 1)).toBe(3.1)
-    expect(nudgePrice(tiered, 3, -1)).toBe(2.95)
   })
 
   it('toggles and flips staged legs', () => {

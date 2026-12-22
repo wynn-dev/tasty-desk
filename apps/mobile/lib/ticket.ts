@@ -1,9 +1,8 @@
 // The order ticket model: what the user staged -> the exact OrderRequest the
 // server receives, and the words the send button shows. Pure; unit tested.
-import { isBuy, resolveAction, roundToTick, validateBracket, validateOrder } from '@tasty-desk/core/orders'
+import { isBuy, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import { isOption, optionLabel, parseOcc } from '@tasty-desk/core/symbols'
 import type { BracketRequest, Env, Instrument, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
-import { tickAt, type Ticked, type TickTable } from './ticks'
 
 export interface TicketLeg {
   instrument: Instrument
@@ -108,17 +107,6 @@ export function validateDraft(d: TicketDraft, position: PositionLookup): string[
   if (errs.length) return errs
   const bracket = buildBracket(d, position)
   return bracket ? validateBracket(bracket) : validateOrder(buildOrder(d, position))
-}
-
-/**
- * One tick up or down; undefined when the tick is not known. Tick tables are
- * tiered (0.05 below $3, 0.10 above): going down uses the tick below the price.
- */
-export function nudgePrice(inst: Ticked, price: number, dir: 1 | -1, table?: TickTable): number | undefined {
-  const at = tickAt(inst, price, table)
-  const tick = at && dir < 0 ? tickAt(inst, Math.max(0, price - at / 2), table) : at
-  if (!tick) return undefined
-  return Math.max(0, roundToTick(price + dir * tick, tick))
 }
 
 const nameOf = (symbol: string, type: string) => (isOption(type as InstrumentType) ? optionLabel(symbol) : symbol)

@@ -178,6 +178,7 @@ export class ChartEngine {
   showLastPrice: boolean
   showCountdown: boolean
   tickSize: number
+  private priceSnap: ((price: number) => number) | null = null
   private decimalsOverride: number | undefined
   private opts: ChartOptions
   private now: () => number
@@ -370,6 +371,15 @@ export class ChartEngine {
   setTickSize(tick: number): void {
     this.tickSize = tick
     this.invalidate(LAYER_ALL)
+  }
+
+  /**
+   * Where a dragged line may go when one tick size does not say it (tick tables
+   * change with the price): the valid price nearest to the pointer's. The line
+   * is drawn at that price and the drag callbacks get it. Null: `tickSize`.
+   */
+  setPriceSnap(snap: ((price: number) => number) | null): void {
+    this.priceSnap = snap
   }
 
   scrollToLatest(): void {
@@ -850,6 +860,12 @@ export class ChartEngine {
     return p.toFixed(this.priceDecimals())
   }
 
+  /** An order's or alert's price: every decimal it has, also when the axis shows fewer. */
+  private linePrice(p: number): string {
+    const n = Number(p.toFixed(8))
+    return n.toFixed(Math.max(this.priceDecimals(), (String(n).split('.')[1] ?? '').length))
+  }
+
   private formatAxis(pane: Pane, v: number): string {
     const sc = pane.scale
     if (pane.main && sc.mode === 'percent') return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
@@ -1218,8 +1234,8 @@ export class ChartEngine {
       this.cancelBoxes.set(o.id, [x - w, x, y])
       x -= w + 1
     }
-    labelBox(p, `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.formatPrice(price)}`, x, y, 'right', color, t.background, 10)
-    this.axisTag(p, y, this.formatPrice(price), color, t.background)
+    labelBox(p, `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.linePrice(price)}`, x, y, 'right', color, t.background, 10)
+    this.axisTag(p, y, this.linePrice(price), color, t.background)
   }
 
   private paintAlert(p: Painter, a: AlertLine, overridePrice?: number): void {
@@ -1227,8 +1243,8 @@ export class ChartEngine {
     const price = overridePrice ?? this.pending.get(a.id) ?? a.price
     const y = this.mainScale.toY(price)
     this.hLine(p, y, t.alert, DASHED)
-    labelBox(p, a.label ?? `ALERT ${this.formatPrice(price)}`, this.plotWidth * 0.5, y, 'center', t.labelBackground, t.alert, 10)
-    this.axisTag(p, y, this.formatPrice(price), t.alert, t.background)
+    labelBox(p, a.label ?? `ALERT ${this.linePrice(price)}`, this.plotWidth * 0.5, y, 'center', t.labelBackground, t.alert, 10)
+    this.axisTag(p, y, this.linePrice(price), t.alert, t.background)
   }
 
   private isDragging(id: string): boolean {
@@ -1490,6 +1506,7 @@ export class ChartEngine {
   }
 
   private snapTick(price: number): number {
+    if (this.priceSnap) return this.priceSnap(price)
     const t = this.tickSize
     return t > 0 ? Math.round(price / t) * t : price
   }

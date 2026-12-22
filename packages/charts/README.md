@@ -72,6 +72,7 @@ engine.updateBar(bar)                   // streaming: same time = update, later 
 engine.addIndicator('rsi', { length: 14 })
 engine.setPositions([{ id: 'p', price: 412.1, quantity: 100 }])
 engine.setOrders([{ id: 'o1', price: 415, quantity: 100, side: 'sell', label: 'LMT' }])
+engine.setPriceSnap((price) => nearestValid(price))   // when the tick changes with the price; else drags snap to tickSize
 engine.setDrawingTool('fib-retracement')
 ```
 

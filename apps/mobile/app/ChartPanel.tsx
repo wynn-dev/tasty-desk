@@ -17,7 +17,6 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
-import { roundToTick } from '@tasty-desk/core/orders'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
@@ -36,7 +35,7 @@ import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
 import { orderPrice } from '../lib/ticket'
-import { tickAt } from '../lib/ticks'
+import { snapLines } from '../lib/ticks'
 import { ChangePrice } from './ChangePrice'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
@@ -218,10 +217,9 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
     [acct, symbol.symbol]
   )
   const table = useTicks([symbol])
-  // at the price of the line that may be dragged; the coarsest one when there is none
-  const tick = tickAt(symbol, (ordersHere[0] && orderPrice(ordersHere[0])) ?? Infinity, table)
   useEffect(() => {
-    if (tick) engine.setTickSize(tick)
+    // a line goes to valid prices only, so it stays put until those are known
+    const snaps = snapLines(engine, symbol, table)
     const pos = (acct?.positions ?? []).filter((p) => p.symbol === symbol.symbol)
     engine.setPositions(pos.map((p) => ({ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier })))
     engine.setOrders(
@@ -231,21 +229,20 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
         quantity: o.legs[0].remainingQuantity ?? o.legs[0].quantity,
         side: o.legs[0].action.startsWith('Buy') ? 'buy' : 'sell',
         label: o.orderType === 'Limit' ? 'LMT' : o.orderType === 'Stop' ? 'STP' : o.orderType === 'Stop Limit' ? 'STP LMT' : 'MKT',
-        // a line snaps to the tick, so it stays put until that is known
-        draggable: gate.canModify && o.editable && !!tick,
+        draggable: gate.canModify && o.editable && snaps,
         cancellable: false
       }))
     )
     engine.on({
       onOrderDrag: (id, price) => {
         const o = ordersHere.find((x) => x.id === id)
-        const at = tickAt(symbol, price, table)
-        if (!o || !at) return
+        if (!o) return
         haptic.tap('medium')
-        setPendingDrag({ order: o, price: roundToTick(price, at) })
+        // the price the line is drawn at, as it is
+        setPendingDrag({ order: o, price })
       }
     })
-  }, [engine, acct, ordersHere, symbol, table, tick, gate.canModify, redraw])
+  }, [engine, acct, ordersHere, symbol, table, gate.canModify, redraw])
 
   useEffect(() => {
     engine.setDrawingTool(tool, false)

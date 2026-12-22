@@ -8,7 +8,7 @@ import { netPrices, type NetPrices } from './pricing'
 import { freshTick, quoteTick } from './quotes'
 import { useStore } from './store'
 import type { TicketDraft } from './ticket'
-import { learnTick, ticks, type Ticked, type TickTable } from './ticks'
+import { keepLearning, ticks, type Ticked, type TickTable } from './ticks'
 
 /** Hold quote subscriptions for these streamer symbols while mounted. */
 export function useQuoteSubs(symbols: readonly (string | undefined)[]) {
@@ -46,14 +46,15 @@ export function useCandles(
   }, [c, streamerSymbol, period])
 }
 
-/** Learn the ticks of these instruments while shown, and what is known so far (for `tickAt`). */
+/** Learn the ticks of these instruments while shown, and what is known so far (for `stepPrice`). */
 export function useTicks(insts: readonly (Ticked | undefined)[]): TickTable {
   // the server asks the brokerage, so not before that is connected
   const online = useStore(conn, (c) => c.state === 'ready' && c.status?.api === 'connected')
   const key = insts.map((i) => i?.symbol).join('|')
   useEffect(() => {
     if (!online) return
-    for (const i of insts) if (i) learnTick(i, (input) => call('symbols.resolve', { input })).catch((e) => console.warn('tick', i.symbol, e))
+    const stops = insts.map((i) => i && keepLearning(i, (input) => call('symbols.resolve', { input })))
+    return () => stops.forEach((stop) => stop?.())
     // the symbols say which
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [online, key])

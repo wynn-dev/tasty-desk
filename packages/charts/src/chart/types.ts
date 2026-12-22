@@ -57,7 +57,7 @@ export interface CrosshairInfo {
 export interface ChartCallbacks {
   /** The host should schedule a frame (rAF / One signal). */
   onRequestRender?(): void
-  /** Final price after dragging a working order line (snapped to tickSize). */
+  /** Final price after dragging a working order line (snapped to tickSize, or by setPriceSnap): the price the line is drawn at. */
   onOrderDrag?(id: string, price: number): void
   /** Live preview while dragging. */
   onOrderDragPreview?(id: string, price: number): void

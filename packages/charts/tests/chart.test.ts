@@ -184,6 +184,49 @@ describe('interaction', () => {
     expect(newPrice).toBeGreaterThan(price)
     expect(Math.abs(newPrice / 0.05 - Math.round(newPrice / 0.05))).toBeLessThan(1e-9)
   })
+  /** Drag a line and compare what is drawn on the way, and after the drop, with what is reported. */
+  function dragTo(chart: ChartEngine, p: ReturnType<typeof makeChart>['p'], from: number, to: number) {
+    const onOrderDrag = vi.fn()
+    chart.on({ onOrderDrag })
+    chart.setOrders([{ id: 'o1', price: from, quantity: 2, side: 'buy', label: 'LMT' }])
+    const room = 2 * Math.abs(to - from)
+    Object.assign(chart.mainScale, { autoScale: false, min: Math.min(from, to) - room, max: Math.max(from, to) + room })
+    const drawn = (layer: 'main' | 'overlay') => {
+      chart.render(p)
+      return p[layer].texts().find((t) => t.startsWith('BUY 2 LMT'))!.split('  ')[1]!
+    }
+    drawn('main')
+    chart.handleGesture(down(300, chart.mainScale.toY(from)))
+    chart.handleGesture(move(300, chart.mainScale.toY(to)))
+    const during = drawn('overlay')
+    chart.handleGesture(up(300, chart.mainScale.toY(to)))
+    expect(onOrderDrag).toHaveBeenCalledTimes(1)
+    return { during, after: drawn('main'), reported: Number(onOrderDrag.mock.calls[0]![1].toFixed(8)) }
+  }
+  // the desktop's charts have one tick, and review the reported price as it is
+  it.each([
+    [0.01, 412.5, 413.237, '413.24'],
+    [0.25, 6850, 6850.6, '6850.50'],
+    [1, 44000, 44000.7, '44001'],
+    [1 / 32, 117.5, 117.54, '117.53125'],
+    [1 / 64, 110.5, 110.52, '110.515625'],
+    [0.00005, 1.1, 1.10012, '1.10010']
+  ])('with a tick of %d a line is drawn at the price it reports', (tickSize, from, to, text) => {
+    const { chart, p } = makeChart({ tickSize })
+    expect(dragTo(chart, p, from, to)).toEqual({ during: text, after: text, reported: Number(text) })
+  })
+  it('a line goes where the app says, drawn with every decimal of that price', () => {
+    const { chart, p } = makeChart({ tickSize: 0.1 })
+    chart.setPriceSnap((x) => (x < 3 ? Math.round(x / 0.05) * 0.05 : Math.round(x / 0.1) * 0.1))
+    expect(dragTo(chart, p, 3.1, 2.94)).toEqual({ during: '2.95', after: '2.95', reported: 2.95 })
+    expect(dragTo(chart, p, 2.95, 3.16)).toEqual({ during: '3.2', after: '3.2', reported: 3.2 })
+    // an order's own price too, whatever the axis shows
+    chart.setOrders([{ id: 'o2', price: 117.53125, quantity: 2, side: 'buy', label: 'LMT' }])
+    chart.render(p)
+    expect(p.main.texts()).toContain('BUY 2 LMT  117.53125')
+    chart.setPriceSnap(null)
+    expect(dragTo(chart, p, 3.1, 2.94).reported).toBe(2.9)
+  })
   it('order cancel button calls back', () => {
     const onOrderCancel = vi.fn()
     const { chart, p } = makeChart({ onOrderCancel })

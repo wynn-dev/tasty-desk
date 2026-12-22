@@ -25,10 +25,16 @@ test(
     await until(app, exists(app, `price-${placed.orderId}`), 'working order')
     await app.getByTestId(`price-${placed.orderId}`).tap()
     await until(app, exists(app, 'change-input'), 'change price sheet')
+    // The order came without its tick: a step says how far it goes once the server
+    // has said it. The order is at $1, where the tick changes: finer below, a cent above.
+    const step = (id: string) => app.getByTestId(id).text()
+    await until(app, async () => (await step('change-up')).includes('0.01'), 'tick')
+    expect(await step('change-down')).toBe('Down one tick, 0.0001')
+    await app.getByTestId('change-down').tap()
+    await until(app, async () => (await step('change-up')) === 'Up one tick, 0.0001', '0.9999')
     // as many regions' number pads type it
     await type(app, 'change-input', '1,04')
-    // the order came without its tick: the step says it once the server has
-    await until(app, async () => (await app.getByTestId('change-up').text()).includes('0.01'), 'tick')
+    await until(app, async () => (await step('change-down')) === 'Down one tick, 0.01', '1.04')
     await app.getByTestId('change-up').tap()
     await app.getByTestId('change-review').tap()
     await until(app, exists(app, 'change-send'), 'reviewed change')

@@ -9,13 +9,15 @@ import { Confirm } from './Confirm'
 /**
  * Confirms a batch of cancels. The list comes from main, made from the exact
  * orders and accounts; confirming sends that list's id, so what is cancelled
- * is what was shown. It asks also when Touch ID will not (once per unlock).
+ * is what was shown, or nothing: then it shows them again. It asks also when Touch ID will not (once per unlock).
  */
 export function CancelDialog({ targets, onDone, onClose }: { targets: CancelTarget[]; onDone: (r: CancelJobResult[]) => void; onClose: () => void }) {
   const [plan, setPlan] = useState<CancelPlan | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const sent = useRef(false)
+  /** how often the list was made: a refused one is used up, and may be out of date */
+  const [made, setMade] = useState(0)
   useEffect(() => {
     let live = true
     tasty.planCancels(targets).then(
@@ -25,11 +27,12 @@ export function CancelDialog({ targets, onDone, onClose }: { targets: CancelTarg
     return () => {
       live = false
     }
-  }, [targets])
+  }, [targets, made])
 
   const confirm = async () => {
     if (!plan || sent.current) return
     sent.current = true
+    setErr(null)
     setBusy(true)
     try {
       const results = await tasty.cancelOrders(plan.id)
@@ -37,14 +40,17 @@ export function CancelDialog({ targets, onDone, onClose }: { targets: CancelTarg
       onDone(results)
       onClose()
     } catch (e) {
-      // Refused as a whole (locked, Touch ID declined): nothing was sent.
+      // Refused as a whole (locked, Touch ID declined, the orders changed): nothing was sent. Ask again, about the orders as they are now.
       setErr(cleanError(e))
+      setPlan(null)
+      setMade((n) => n + 1)
+      sent.current = false
       setBusy(false)
     }
   }
 
   return (
-    <Confirm title="Cancel these orders?" confirmLabel="Cancel orders" danger busy={!plan || !!err} sending={busy} onConfirm={() => void confirm()} onCancel={onClose}>
+    <Confirm title="Cancel these orders?" confirmLabel="Cancel orders" danger busy={!plan} sending={busy} terms={plan?.terms ?? ''} onConfirm={() => void confirm()} onCancel={onClose}>
       <div className="cancel-list">
         {plan?.groups.map((g) => (
           <div key={g.title}>

@@ -10,6 +10,7 @@ export function Confirm({
   danger,
   busy,
   sending,
+  terms,
   onConfirm,
   onCancel
 }: {
@@ -21,7 +22,9 @@ export function Confirm({
   busy?: boolean
   /** confirmed and on its way: too late to keep, so nothing here can be pressed until the answer is in */
   sending?: boolean
-  onConfirm: () => void
+  /** everything confirming sends (see ActButton) */
+  terms: string
+  onConfirm: (terms: string) => void
   onCancel: () => void
 }) {
   const keep = sending ? undefined : onCancel
@@ -34,7 +37,7 @@ export function Confirm({
         <button data-safe disabled={sending} onClick={keep}>
           Keep
         </button>
-        <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending} onAct={onConfirm}>
+        <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending} terms={terms} onAct={onConfirm}>
           {busy || sending ? 'Waiting…' : confirmLabel}
         </ActButton>
       </div>

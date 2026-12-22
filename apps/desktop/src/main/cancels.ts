@@ -36,7 +36,7 @@ export function describeTarget(t: CancelTarget, accounts: Accounts): string {
 const count = (n: number, one: string) => (n ? `${n} ${one}${n > 1 ? 's' : ''}` : '')
 
 /** The confirmation of a batch: every target, under the account it is on. */
-export function describeCancels(targets: CancelTarget[], accounts: Accounts): Omit<CancelPlan, 'id'> {
+export function describeCancels(targets: CancelTarget[], accounts: Accounts): Pick<CancelPlan, 'groups'> {
   const groups = [...new Set(targets.map((t) => t.accountNumber))].map((accountNumber) => {
     const mine = targets.filter((t) => t.accountNumber === accountNumber)
     const what = [count(mine.filter((t) => t.orderId).length, 'order'), count(mine.filter((t) => t.complexOrderId).length, 'bracket')].filter(Boolean).join(' and ')

@@ -1,5 +1,6 @@
 import { executedLeg, orderStatus } from './orderStatus'
 import { midNet, toSigned } from './pricing'
+import { nameOf } from './symbols'
 import type {
   BracketRequest,
   InstrumentType,
@@ -251,7 +252,7 @@ function groupRole(o: Order): string {
 export function describeOpenOrder(o: Order): string {
   const legs = o.legs.map((l) => {
     const left = Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
-    return `${l.action} ${left === l.quantity ? `${left} ${l.symbol}` : `${left} of ${l.quantity} ${l.symbol} remaining`}`
+    return `${l.action} ${left === l.quantity ? `${left} ${nameOf(l.symbol, l.instrumentType)}` : `${left} of ${l.quantity} ${nameOf(l.symbol, l.instrumentType)} remaining`}`
   })
   return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatus(o)].join(' · ')}`
 }

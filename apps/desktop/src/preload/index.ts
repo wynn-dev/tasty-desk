@@ -57,8 +57,8 @@ const api: TastyApi = {
   selectAccount: (a) => invoke(IPC.selectAccount, a),
 
   preview: (p, said) => invoke(IPC.preview, p, said),
-  submitIntent: (p) => invoke(IPC.submitIntent, p),
-  cancelOrder: (p) => invoke(IPC.cancelOrder, p),
+  submitIntent: (p, said) => invoke(IPC.submitIntent, p, said),
+  cancelOrder: (p, said) => invoke(IPC.cancelOrder, p, said),
   planCancels: (targets) => invoke(IPC.planCancels, targets),
   cancelOrders: (planId) => invoke(IPC.cancelOrders, planId),
   reviewCancelAgain: (id, orderId) => invoke(IPC.reviewCancelAgain, id, orderId),
@@ -85,7 +85,7 @@ const api: TastyApi = {
   updateAgent: (p) => invoke(IPC.agentUpdate, p),
   regenerateAgentToken: () => invoke(IPC.agentRegenerateToken),
   copyAgent: (kind) => invoke(IPC.agentCopy, kind),
-  respondApproval: (id, ok) => invoke(IPC.agentRespond, id, ok),
+  respondApproval: (id, ok, said) => invoke(IPC.agentRespond, id, ok, said),
 
   perf: () => invoke(IPC.perf),
   reportRendererPerf: (s) => ipcRenderer.send(SEND.rendererPerf, s),

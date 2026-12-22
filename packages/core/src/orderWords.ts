@@ -1,7 +1,7 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
 import { asSent, bracketAsSent, closingAction, isBuy } from './orders'
-import { isOption, optionLabel, parseOcc } from './symbols'
+import { nameOf, parseOcc } from './symbols'
 import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
 export const ORDER_TYPES: { id: OrderType; label: string }[] = [
@@ -19,13 +19,6 @@ export type ShownEnv = Env | 'unknown' | undefined
 
 export function envLabel(env: ShownEnv): string {
   return env === 'production' ? 'LIVE' : env === 'sandbox' ? 'SANDBOX' : env === 'mock' ? 'SIM' : env === 'unknown' ? 'UNKNOWN' : 'OFFLINE'
-}
-
-/** The exact contract: how an instrument is named wherever something can be done with it. The year is always said: the same month and day exist in several years. */
-export function nameOf(symbol: string, type: string): string {
-  if (!isOption(type as InstrumentType)) return symbol
-  const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
-  return yy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yy}`) : symbol
 }
 
 /**

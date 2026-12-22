@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
 import { orderStatusText } from '@tasty-desk/core/orderStatus'
-import { isOption, optionLabel } from '@shared/symbols'
+import { cancelTerms, intentTerms } from '@shared/terms'
+import { nameOf } from '@shared/symbols'
 import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { CancelJobResult } from '@shared/ipc'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
@@ -23,7 +24,7 @@ export interface OrdersParams extends BaseParams {
 
 function legText(o: Order) {
   return o.legs
-    .map((l) => `${l.action} ${fmtQty(l.quantity)} ${isOption(l.instrumentType) ? optionLabel(l.symbol) : l.symbol}`)
+    .map((l) => `${l.action} ${fmtQty(l.quantity)} ${nameOf(l.symbol, l.instrumentType)}`)
     .join(' / ')
 }
 
@@ -41,7 +42,7 @@ function useNoChanges(): string | undefined {
   return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : undefined
 }
 
-const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: LinkColor; onCancelBracket: (t: CancelTarget) => void }) {
+const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order; /** what Cancel bracket ends */ bracket: string; link: LinkColor; onCancelBracket: (t: CancelTarget) => void }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState('')
   /** the one price a change edits: the trigger of a stop, the limit of anything else */
@@ -120,12 +121,12 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
   }
 
   // Step 2: send exactly the reviewed change.
-  const sendChange = async () => {
+  const sendChange = async (terms: string) => {
     if (!change || busy || sending.current) return
     sending.current = true
     setBusy(true)
     try {
-      const r = await tasty.submitIntent({ intentId: change.id, accountNumber: change.accountNumber })
+      const r = await tasty.submitIntent({ intentId: change.id, accountNumber: change.accountNumber }, terms)
       putIntent(r)
       // an unknown one has its own row until the server says what happened
       if (['accepted', 'pending', 'unknown'].includes(r.outcome)) setEditing(false)
@@ -142,13 +143,13 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
   /** synchronous per-row latch: a double click sends one cancel (M1) */
   const cancelling = useRef(false)
   const [cancelBusy, setCancelBusy] = useState(false)
-  const cancel = async () => {
+  const cancel = async (terms: string) => {
     if (cancelling.current) return
     cancelling.current = true
     setCancelBusy(true)
     setErr(null)
     try {
-      const r = await tasty.cancelOrder({ accountNumber: o.accountNumber, orderId: o.id })
+      const r = await tasty.cancelOrder({ accountNumber: o.accountNumber, orderId: o.id }, terms)
       putIntent(r)
       // An unknown outcome, a fill or a late result shows from the intent itself, as it changes.
       const failed = cancelFailure(r)
@@ -211,7 +212,7 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
       <td className="num">{fmtFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <ActButton className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges} onAct={() => void cancel()}>
+          <ActButton className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges} terms={cancelTerms([{ accountNumber: o.accountNumber, orderId: o.id }], [o])} onAct={(terms) => void cancel(terms)}>
             Cancel
           </ActButton>
         )}
@@ -220,6 +221,7 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
             className="small"
             disabled={!!noChanges || cancelBusy}
             title={noChanges ?? 'Cancel the whole bracket'}
+            terms={bracket}
             onAct={() => onCancelBracket({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}
           >
             Cancel bracket
@@ -266,7 +268,7 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
               </div>
             ))}
             <span className="inline-confirm">
-              <ActButton className="small primary" disabled={busy} onAct={() => void sendChange()}>
+              <ActButton className="small primary" disabled={busy} terms={intentTerms(change, [o])} onAct={(terms) => void sendChange(terms)}>
                 Send change{change.env === 'production' ? ' · LIVE' : ''}
               </ActButton>
               <button className="small ghost" disabled={busy} onClick={discard}>
@@ -334,13 +336,13 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
     }
   }
   // Exactly the reviewed cancel, once, through the same gate as any reviewed order.
-  const sendAgain = async () => {
+  const sendAgain = async (terms: string) => {
     if (!again || sending.current) return
     sending.current = true
     setSubmitting(true)
     setBusy(again.first)
     try {
-      const r = await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber })
+      const r = await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber }, terms)
       putIntent(r)
       note(r.accountNumber, { sentId: r.id })
     } catch (e) {
@@ -363,36 +365,42 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
   return (
     <div className="inflight">
       {open.map((i) => (
+        // what to do comes first: it stays in view where the panel leaves this block one line
         <div key={i.id} className={`inflight-row ${i.outcome === 'unknown' ? 'warn-box' : ''}`} data-intent={i.id}>
-          <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b> {i.operation} · {i.summary[0]}
-          <span className="muted">
-            {' '}
-            · account {i.accountNumber} · ref {i.externalIdentifier ?? i.id}
-            {i.lastCheckAt ? ` · checked ${fmtTimeET(i.lastCheckAt)} ET${i.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
-          </span>
-          {i.outcome === 'unknown' && (
-            <>
-              {!i.gone && <span className="muted"> · never resent automatically{i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working` : ''}</span>}
-              {i.error && <div className="muted">{i.error}</div>}
-              {!i.gone && (
-                <button className="small" disabled={busy === i.id} onClick={() => act(i.id, 'Recheck', () => tasty.recheckIntent(i.id))}>
-                  Recheck
-                </button>
-              )}
-              {i.cancelAgain?.map(({ orderId }) => (
-                // stays enabled during its own review: a disabled button loses the focus the dialog gives back
-                <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} onAct={() => void reviewAgain(i, orderId)}>
-                  {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
-                </ActButton>
-              ))}
-              {!i.acknowledgedAt && (
-                <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
-                  Acknowledge
-                </button>
-              )}
-            </>
-          )}
+          <div className="inflight-head">
+            <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b>
+            {i.outcome === 'unknown' && (
+              <>
+                {!i.gone && (
+                  <button className="small" disabled={busy === i.id} onClick={() => act(i.id, 'Recheck', () => tasty.recheckIntent(i.id))}>
+                    Recheck
+                  </button>
+                )}
+                {!i.acknowledgedAt && (
+                  <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
+                    Acknowledge
+                  </button>
+                )}
+                {i.cancelAgain?.map(({ orderId }) => (
+                  // stays enabled during its own review: a disabled button loses the focus the dialog gives back
+                  <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} terms={intentTerms(i, [])} onAct={() => void reviewAgain(i, orderId)}>
+                    {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
+                  </ActButton>
+                ))}
+              </>
+            )}
+          </div>
           {actErrs[i.id] && <div className="down">{actErrs[i.id]}</div>}
+          <div>
+            {i.operation} · {i.summary[0]}
+            <span className="muted">
+              {' '}
+              · account {i.accountNumber} · ref {i.externalIdentifier ?? i.id}
+              {i.lastCheckAt ? ` · checked ${fmtTimeET(i.lastCheckAt)} ET${i.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
+              {i.outcome === 'unknown' && !i.gone && ` · never resent automatically${i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working` : ''}`}
+            </span>
+          </div>
+          {i.outcome === 'unknown' && i.error && <div className="muted">{i.error}</div>}
         </div>
       ))}
       {late.map((i) => (
@@ -413,7 +421,7 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
         </div>
       )}
       {again && (
-        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} onConfirm={() => void sendAgain()} onCancel={() => setAgain(null)}>
+        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} terms={intentTerms(again.review, [])} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
           {again.review.summary.map((l, n) => (
             <p key={n}>{l}</p>
           ))}
@@ -438,7 +446,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const noChanges = useNoChanges()
 
   // One request per bracket (its complex id), one per standalone order: never a sibling twice (main drops repeats).
-  const cancelAll = () => setAsking(working.map((o) => ({ accountNumber: o.accountNumber, ...(o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }) })))
+  const all: CancelTarget[] = working.map((o) => ({ accountNumber: o.accountNumber, ...(o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }) }))
   const intents = useIntents()
   const status = batchStatus(batch, intents)
   const reported = new Set(batch.map((r) => r.intent && followed(intents, r.intent.id)?.id))
@@ -461,13 +469,16 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           className="danger"
           disabled={!working.length || !!noChanges}
           title={noChanges}
-          onAct={cancelAll}
+          terms={cancelTerms(all, orders)}
+          onAct={() => setAsking(all)}
         >
           Cancel all
         </ActButton>
       </Toolbar>
-      <InFlight account={account} reported={reported} />
-      {status.length > 0 && <div className="error-box">{status.join(' · ')}</div>}
+      <div className="notices">
+        <InFlight account={account} reported={reported} />
+        {status.length > 0 && <div className="error-box">{status.join(' · ')}</div>}
+      </div>
       {asking && <CancelDialog targets={asking} onDone={(r) => setBatches((all) => ({ ...all, [asking[0].accountNumber]: r }))} onClose={() => setAsking(null)} />}
       {!shown.length ? (
         <Empty>No {filter === 'all' ? '' : filter} orders</Empty>
@@ -488,7 +499,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Row key={`${o.accountNumber}:${o.id}`} o={o} link={params.link} onCancelBracket={(t) => setAsking([t])} />
+                <Row key={`${o.accountNumber}:${o.id}`} o={o} bracket={o.complexOrderId ? cancelTerms([{ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId }], orders) : ''} link={params.link} onCancelBracket={(t) => setAsking([t])} />
               ))}
             </tbody>
           </table>

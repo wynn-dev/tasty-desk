@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { followed } from '@shared/cancels'
-import { isBuy, resolveAction, roundToTick, tickFor } from '@shared/orders'
-import { describeIntent, describeRequest } from '@tasty-desk/core/orderWords'
+import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
+import { nameOf } from '@shared/symbols'
+import { describeRequest } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
-import { isOption, optionLabel } from '@shared/symbols'
+import { intentTerms } from '@shared/terms'
 import type {
   BracketRequest,
   Instrument,
@@ -81,7 +82,7 @@ function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; 
         <input className="inline-num" type="number" min={1} value={leg.ratio} onChange={(e) => onChange({ ...leg, ratio: Math.max(1, Number(e.target.value) || 1) })} />
       </td>
       <td className="sym" title={leg.instrument.symbol}>
-        {isOption(leg.instrument.instrumentType) ? optionLabel(leg.instrument.symbol) : leg.instrument.symbol}
+        {nameOf(leg.instrument.symbol, leg.instrument.instrumentType)}
       </td>
       <td className="num">
         {fmtPrice(q?.bid)} × {fmtPrice(q?.ask)}
@@ -102,7 +103,7 @@ function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; 
 function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
   const q = useQuote(leg.instrument.streamerSymbol)
   const inst = leg.instrument
-  const name = isOption(inst.instrumentType) ? optionLabel(inst.symbol) : inst.symbol
+  const name = nameOf(inst.symbol, inst.instrumentType)
   const pct = q?.last !== undefined && q.change !== undefined && q.last - q.change !== 0 ? q.change / (q.last - q.change) : undefined
   const dir = (q?.change ?? 0) > 0 ? 'up' : (q?.change ?? 0) < 0 ? 'down' : ''
   return (
@@ -176,6 +177,22 @@ const OUTCOME_TEXT: Record<string, string> = {
   reviewed: 'Reviewed'
 }
 
+/** Whether a latched order went out. No intent: it failed before anything was sent. */
+function sentText(i: OrderIntent | undefined): string {
+  switch (i?.outcome) {
+    case 'accepted':
+    case 'settled':
+      return 'This order was sent.'
+    case 'rejected':
+      return 'This order was sent and rejected.'
+    case 'pending':
+      return 'This order is being sent.'
+    case 'unknown':
+      return 'It is not known whether this order was sent.'
+    default:
+      return 'This order was not sent.'
+  }
+}
 
 export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const linked = useLinked(params.link)
@@ -404,7 +421,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
   const missingPrice = priced && !(limitPrice !== undefined && Number.isFinite(limitPrice) && limitPrice >= 0)
-  const waitHint = lookup ? (lookup.error ? 'No symbol to order' : `Looking up ${lookup.standIn.symbol}…`) : !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : undefined
+  const waitHint = lookup ? (lookup.error ? 'No symbol to order' : `Looking up ${lookup.standIn.symbol}…`) : !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : tooSmall(useBracket ? bracketReq() : request())[0]
+  const notReady = noReview || busy || qty <= 0 || !!waitHint
 
   /** What is sent keeps its actions: its own fill changes the position, and "Sell to Close" must not turn into a new "Sell to Open" draft. */
   const freezeActions = () => setLegs(legs.map((l, i) => ({ ...l, action: apiLegs[i].action })))
@@ -412,9 +430,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
 
-  /** `send`: quick send, from its button only. Anything else reviews. */
-  const doReview = async (send = false) => {
-    if (!legs.length || lookup || !acct || busy || latched || noReview || !dataLive || reviewLock.current || sendLock.current) return
+  /** `said`: quick send, from its button only, with what it said when it was pressed. Anything else reviews. */
+  const doReview = async (said?: string) => {
+    const send = said !== undefined
+    if (!legs.length || !acct || notReady || latched || reviewLock.current || sendLock.current) return
     reviewLock.current = true
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
@@ -422,8 +441,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const frozenKey = draftKey({ acct, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
-    // what the button said: only an order that reads exactly the same goes out unseen
-    const said = send ? words() : undefined
     setPhase({ kind: 'reviewing', token, key: frozenKey, send })
     // Quick send has its own stable operation id per frozen draft: a retry returns the same intent.
     if (send && quickOp.current?.key !== frozenKey) quickOp.current = { key: frozenKey, id: crypto.randomUUID() }
@@ -459,7 +476,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     }
   }
 
-  const doSend = async () => {
+  const doSend = async (said: string) => {
     if (sendLock.current || !reviewed || reviewOnly) return
     sendLock.current = true
     const intent = reviewed
@@ -469,7 +486,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setPhase({ kind: 'sending', key: sentKey, intent })
     try {
       // Exactly the reviewed intent, on its own account. Never rebuilt here.
-      const res = await tasty.submitIntent({ intentId: intent.id, accountNumber: intent.accountNumber })
+      const res = await tasty.submitIntent({ intentId: intent.id, accountNumber: intent.accountNumber }, said)
       putIntent(res)
       setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
     } catch (e) {
@@ -529,7 +546,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     if (el.tagName === 'BUTTON' || el.tagName === 'SELECT' || el.closest('.symbol-input')) return
     e.preventDefault()
     if (e.repeat || !reviewed || reviewOnly) return
-    void doSend()
+    void doSend(describe())
   }
 
   const posQty = first ? positionQty(first.symbol) : 0
@@ -545,7 +562,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** Everything the button's order does, exits included: once reviewed, read from the request the server will send. */
   const describe = () => {
     const intent = reviewed ?? (phase.kind === 'sending' ? phase.intent : undefined)
-    return intent ? `${describeIntent(intent)} · ${intent.accountNumber}` : `${words()} · ${acct ?? 'no account'}`
+    return intent ? intentTerms(intent, []) : `${words()} · ${acct ?? 'no account'}`
   }
   const live = status?.env === 'production'
   const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'
@@ -816,18 +833,18 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <div className="ticket-actions">
             {latched ? (
-              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title="This order was sent. Start a new one (the fields stay as they are).">
+              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title={`${sentText(current)} Start a new one (the fields stay as they are).`}>
                 New order
                 <small>{describe()}</small>
               </button>
             ) : reviewOnly ? (
-              <button className="primary" disabled={noReview || busy || qty <= 0 || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
+              <button className="primary" disabled={notReady} onClick={() => void doReview()}>
                 {busy ? 'Checking…' : 'Review'}
                 <small>{waitHint ?? describe()}</small>
               </button>
             ) : reviewed || phase.kind === 'sending' ? (
               <>
-                <ActButton className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} onAct={() => void doSend()}>
+                <ActButton className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} terms={describe()} onAct={(said) => void doSend(said)}>
                   {phase.kind === 'sending' ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
                   <small>{describe()}</small>
                 </ActButton>
@@ -836,7 +853,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 </button>
               </>
             ) : (
-              <ActButton key={quickSend ? 'send' : 'review'} className="primary" disabled={noReview || busy || qty <= 0 || !acct || missingPrice || !dataLive || !!lookup} onAct={() => void doReview(quickSend)}>
+              <ActButton key={quickSend ? 'send' : 'review'} className="primary" disabled={notReady || !acct} terms={quickSend ? describe() : 'Review'} onAct={(said) => void doReview(quickSend ? said : undefined)}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{waitHint ?? describe()}</small>
               </ActButton>

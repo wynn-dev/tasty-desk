@@ -1,7 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { isOption, optionLabel } from '@shared/symbols'
+import { isOption, nameOf } from '@shared/symbols'
 import { quoteMid } from '@shared/orders'
 import type { Position, Quote } from '@shared/types'
+import { ActButton } from '../components/ActButton'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
 import { fmtMoney, fmtPrice, fmtQty, fmtSigned, priceDecimals, signClass } from '../format'
 import { linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
@@ -113,9 +114,9 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
   }, [p])
 
   return (
-    <tr onClick={() => onSelect(p)}>
+    <tr onClick={(e) => !(e.target as Element).closest('button') && onSelect(p)}>
       <td className="sym" title={p.symbol}>
-        {isOption(p.instrumentType) ? optionLabel(p.symbol) : p.symbol}
+        {nameOf(p.symbol, p.instrumentType)}
       </td>
       <td className={`num ${p.quantity < 0 ? 'down' : 'up'}`}>{fmtQty(p.quantity)}</td>
       <td className="num">{fmtPrice(p.averageOpenPrice, priceDecimals(p.averageOpenPrice))}</td>
@@ -124,17 +125,15 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
       <td ref={openRef} className="num">—</td>
       <td ref={dltRef} className="num muted">—</td>
       <td className="actions">
-        <button
+        <ActButton
           className="small row-action"
           disabled={!live}
           title={live ? 'Stage a closing order in the linked ticket' : 'Waiting for live account data: a cached position cannot be closed from here'}
-          onClick={(e) => {
-            e.stopPropagation()
-            onClose(p)
-          }}
+          terms={`${p.quantity} ${nameOf(p.symbol, p.instrumentType)} · ${p.accountNumber}`}
+          onAct={() => onClose(p)}
         >
           Close
-        </button>
+        </ActButton>
       </td>
     </tr>
   )
@@ -201,11 +200,13 @@ export function Positions({ params, update }: PanelProps) {
         <Totals positions={positions} />
       </Toolbar>
       {noTicket && (
-        <div className="warn-box">
-          Nothing was staged. No open ticket shares this panel's link: show one with the same link, then click Close again.{' '}
-          <button className="small ghost" onClick={() => setNoTicket(false)}>
-            Dismiss
-          </button>
+        <div className="notices">
+          <div className="warn-box">
+            Nothing was staged. No open ticket shares this panel's link: show one with the same link, then click Close again.{' '}
+            <button className="small ghost" onClick={() => setNoTicket(false)}>
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
       {!positions.length ? (

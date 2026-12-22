@@ -2,7 +2,7 @@
 // stop, stop-limit; DAY / GTC / EXT / GTC EXT / GTD; OTOCO brackets.
 // Always reviewed first: the server dry-runs and stores the exact order. The
 // send button spells out that stored order, and Face ID / Touch ID signs it.
-import { isOption, optionLabel } from '@tasty-desk/core/symbols'
+import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import { One } from 'one'
 import { useEffect, useRef, useState } from 'react'
@@ -279,7 +279,7 @@ function LegRow({
         />
         <span className="sym grow" style={{ fontSize: 13 }}>
           {l.ratio > 1 ? `${l.ratio}× ` : ''}
-          {isOption(l.instrument.instrumentType) ? optionLabel(l.instrument.symbol) : l.instrument.symbol}
+          {nameOf(l.instrument.symbol, l.instrument.instrumentType)}
         </span>
         {!single ? (
           <button type="button" className="iconBtn" aria-label="Remove leg" disabled={disabled} onClick={onRemove}>

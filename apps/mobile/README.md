@@ -70,7 +70,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - The app does not trade at all with a server too old to check the signature.
   - If the key is lost, an admin runs `tdsrv devices trade-key-reset <id>`.
 - **No password, ever.**
-  - Face ID / Touch ID unlocks on open and after the idle timeout.
+  - Face ID / Touch ID unlocks on open and after the idle timeout. Touches and typing anywhere, in a sheet too, count as use.
   - The lock screen is a window of its own above every sheet, dialog and keyboard (`native/DeskKeys/LockWindow.swift`). While it is up, nothing beneath it can be seen, tapped or read by VoiceOver. What was open stays open: the staged order and the sheet are there after unlocking.
   - While locked, nothing that acts runs either: `lib/deskClient.ts` and `lib/lock.ts` refuse every order, approval, pairing and settings change.
   - Too many failed attempts, or turning Face ID off for the app in iPhone Settings, do not open it.

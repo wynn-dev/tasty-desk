@@ -72,6 +72,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   }, [missing, a.intentId])
   const cannot = useStore(conn, tradeKeyReason)
   const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
+  const noApprove = missing || left === 0 || !!cannot
   const respond = async (approved: boolean) => {
     if (answering.current) return
     answering.current = true
@@ -121,7 +122,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
               <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || missing || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48, opacity: noApprove ? 0.35 : 1 }} disabled={busy || noApprove} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

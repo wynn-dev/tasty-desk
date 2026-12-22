@@ -160,6 +160,8 @@ export function drawLock(): Promise<unknown> {
 
 if (LockWindow) {
   LockWindow.onUnlock(() => void unlock())
+  // touches in a sheet never reach the page beneath it
+  LockWindow.onUse(noteActivity)
   lock.subscribe(() => void drawLock())
   settings.subscribe(() => void drawLock())
 }

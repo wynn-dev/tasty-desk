@@ -19,6 +19,8 @@ const wait = (pred: () => boolean, ms: number) =>
 
 export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (!TEST_HOOKS) return
+  // the field it was typed into has the keyboard up, over the tabs
+  One.Keyboard.dismiss()
   if (p.get('reset') === '1') {
     lock.set({ locked: false, prompting: false })
     await unpair()

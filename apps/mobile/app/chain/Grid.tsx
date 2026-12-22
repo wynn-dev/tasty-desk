@@ -130,7 +130,7 @@ function CanvasChain(p: ChainGridProps) {
     const tone = live ? pal.accent : pal.stale
     // scrolled past the money: say which way it is
     if (y < 0 || y > g.height) {
-      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, y < 0 ? 9 : g.height - 9, tone, pal.panel2, tone, 10.5)
+      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, y < 0 ? 7.5 : g.height - 7.5, tone, pal.panel2, tone, 10.5)
       return
     }
     box(c, 0, y - 1.25, g.width, 1.5, tone)

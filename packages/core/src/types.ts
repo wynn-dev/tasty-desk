@@ -605,7 +605,6 @@ export interface Settings {
   /** Show order confirmation dialog before sending (always true for production). */
   confirmOrders: boolean
   flushIntervalMs: number
-  watchlists: Watchlist[]
 }
 
 export interface CredentialsInput {

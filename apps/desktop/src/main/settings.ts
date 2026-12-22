@@ -2,7 +2,7 @@ import { app, safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { LockSettings } from '@shared/desktop'
-import type { Settings } from '@shared/types'
+import type { Settings, Watchlist } from '@shared/types'
 import { readSent, type SentAction } from './uncertain'
 
 export interface WindowRecord {
@@ -33,6 +33,8 @@ export interface ServerRecord {
 
 interface StateFile {
   settings: Settings
+  /** this computer's lists from before the server kept them (then in `settings.watchlists`), until a server has taken them */
+  ownLists?: Watchlist[]
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
   server?: ServerRecord
@@ -44,17 +46,7 @@ const DEFAULT_SETTINGS: Settings = {
   env: 'mock',
   readOnly: false,
   confirmOrders: true,
-  flushIntervalMs: 33,
-  watchlists: [
-    {
-      name: 'Main',
-      items: ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL'].map((s) => ({
-        symbol: s,
-        instrumentType: 'Equity' as const,
-        streamerSymbol: s
-      }))
-    }
-  ]
+  flushIntervalMs: 33
 }
 
 export function dataDir() {
@@ -88,8 +80,10 @@ class Store {
     } catch (e) {
       console.error('state.json unreadable, starting fresh', e)
     }
+    const { watchlists, ...settings } = (parsed.settings ?? {}) as Partial<Settings> & { watchlists?: Watchlist[] }
     this.state = {
-      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
+      settings: { ...DEFAULT_SETTINGS, ...settings },
+      ownLists: parsed.ownLists ?? watchlists,
       layouts: parsed.layouts ?? {},
       server: parsed.server,
       lock: parsed.lock
@@ -105,6 +99,16 @@ class Store {
     this.state.settings = { ...this.state.settings, ...patch }
     this.scheduleSave()
     return this.state.settings
+  }
+
+  get ownLists(): Watchlist[] | undefined {
+    return this.state.ownLists
+  }
+
+  /** Undefined once a server has them: never merged again, so what is removed there stays removed. */
+  keepOwnLists(own: Watchlist[] | undefined) {
+    this.state.ownLists = own
+    this.flush()
   }
 
   get server(): ServerRecord | undefined {

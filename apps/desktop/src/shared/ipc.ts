@@ -22,6 +22,7 @@ import type {
   VolSurface,
   Watchlist,
 } from './types'
+import type { WatchlistEdit, WatchlistsView } from './watchlists'
 import type { CancelTarget } from './cancels'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
@@ -55,6 +56,7 @@ export const IPC = {
   recheckIntent: 'intent:recheck',
   acknowledgeIntent: 'intent:acknowledge',
   remoteWatchlists: 'wl:remote',
+  editWatchlists: 'wl:edit',
   linkGet: 'link:get',
   perf: 'perf:get',
   agentStatus: 'agent:status',
@@ -101,11 +103,13 @@ export const EVT = {
   stageTaken: 'link:stagedTaken',
   settings: 'settings:update',
   addPanel: 'win:addPanel',
+  windowVisible: 'win:visible',
   agentStatus: 'agent:statusUpdate',
   agentApproval: 'agent:approval',
   agentApprovalDone: 'agent:approvalDone',
   lock: 'lock:update',
   userState: 'ustate:update',
+  watchlists: 'wl:update',
   freshness: 'fresh:update',
   unsaved: 'state:unsaved',
   intent: 'intent:update',
@@ -195,7 +199,10 @@ export interface TastyApi {
   /** `seen`: the `broker.updatedAt` that was on screen (0 without one); anything newer is shown again. */
   acknowledgeIntent(intentId: string, seen: number): Promise<OrderIntent>
 
+  /** The owner's lists at tastytrade, to import. */
   remoteWatchlists(): Promise<Watchlist[]>
+  /** Change the server's watchlists, on every device. Rejects, with the reason, when the change was not saved. */
+  editWatchlists(edit: WatchlistEdit): Promise<void>
 
   linkState(): Promise<LinkState>
   setLink(color: LinkColor, instrument: Instrument): void
@@ -244,11 +251,13 @@ export interface TastyApi {
   on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
+  on(evt: 'windowVisible', cb: (visible: boolean) => void): () => void
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
   on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void
   on(evt: 'agentApprovalDone', cb: (id: string) => void): () => void
   on(evt: 'lock', cb: (p: LockState) => void): () => void
   on(evt: 'userState', cb: (p: UserStateEntry) => void): () => void
+  on(evt: 'watchlists', cb: (p: WatchlistsView) => void): () => void
   on(evt: 'freshness', cb: (p: Freshness) => void): () => void
   on(evt: 'unsaved', cb: (unsaved: boolean) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void

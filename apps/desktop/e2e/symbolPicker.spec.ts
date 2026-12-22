@@ -241,7 +241,7 @@ test('a slow Enter never replaces a spread staged into the ticket meanwhile', as
 
 test('every symbol entered in the watchlist is added, whichever lookup answers first', async () => {
   const { page, watchlist, release } = await start({ resolve: ['AAP', 'F', 'NOPE'] })
-  const added = () => page.evaluate(async () => (await (window as any).tasty.settings()).watchlists[0].items.map((i: any) => i.symbol).slice(-3))
+  const added = () => page.evaluate(async () => (await (window as any).tasty.init()).boot.watchlists.lists[0].items.map((i: any) => i.symbol).slice(-3))
   for (const s of ['AAP', 'F', 'NOPE', 'FDX']) {
     await watchlist.input.fill(s)
     await watchlist.input.press('Enter')

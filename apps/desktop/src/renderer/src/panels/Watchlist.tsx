@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Instrument, Quote, WatchItem, Watchlist as WL } from '@shared/types'
+import type { Instrument, Quote, WatchItem } from '@shared/types'
+import { mergeImported, newListError, renamedTo, type WatchlistEdit } from '@shared/watchlists'
 import { tasty } from '../api'
 import {
   COLOR_DOWN,
@@ -15,9 +16,8 @@ import {
 } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { setLinked, settingsBox, useLinked, useSettings } from '../store/app'
+import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
-import { mergeImported, newListError, withUniqueNames } from '../watchlists'
 import type { BaseParams, PanelProps } from './types'
 import { layoutCols, PAD_X, type ColSpec, type TextWidths } from './watchlistLayout'
 
@@ -29,11 +29,8 @@ export interface WatchlistParams extends BaseParams {
 }
 
 export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistParams>) {
-  const settings = useSettings()
   const linked = useLinked(params.link)
-  const lists = useMemo(() => withUniqueNames(settings?.watchlists ?? []), [settings?.watchlists])
-  const listsRef = useRef(lists)
-  listsRef.current = lists
+  const { lists, locked, problem } = useWatchlists()
   const current = lists.find((l) => l.name === params.list) ?? lists[0]
   const items = current?.items ?? []
   const [err, setErr] = useState<string | null>(null)
@@ -50,27 +47,35 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
   useEffect(() => setTitle(current ? `Watchlist · ${current.name}` : 'Watchlist'), [current?.name, setTitle])
 
-  const save = useCallback((next: WL[]) => void tasty.updateSettings({ watchlists: next }), [])
-  const mutateRef = useRef<(fn: (items: WatchItem[]) => WatchItem[]) => void>(() => {})
-  mutateRef.current = (fn) => {
-    if (!current) return
-    save(lists.map((l) => (l.name === current.name ? { ...l, items: fn(l.items) } : l)))
-  }
+  // The panel follows its list when it is renamed, on any device. Deleted, it shows the first one.
+  const before = useRef(lists)
+  useEffect(() => {
+    const was = before.current
+    before.current = lists
+    const name = params.list
+    if (!name || lists.some((l) => l.name === name) || !was.some((l) => l.name === name)) return
+    const list = renamedTo(was, lists, name)
+    if (list) update({ list })
+    else setNote(`“${name}” was deleted.`)
+  }, [lists])
 
-  // One add at a time, on the lists as the one before left them: two lookups can finish together.
-  const adding = useRef<Promise<unknown>>(Promise.resolve())
-  const add = (inst: Instrument) => {
-    const run = async () => {
-      const now = withUniqueNames(settingsBox.get()?.watchlists ?? [])
-      const to = now.find((l) => l.name === params.list) ?? now[0]
-      if (to?.items.some((i) => i.symbol === inst.symbol)) return
-      const next = to ? now.map((l) => (l === to ? { ...l, items: [...l.items, toItem(inst)] } : l)) : [{ name: 'Main', items: [toItem(inst)] }]
-      // The answer can come before the settings event, so the next add reads it from here.
-      settingsBox.set(await tasty.updateSettings({ watchlists: next }))
-      if (!to) update({ list: 'Main' })
+  // The reason an edit failed is out of date once the server is back, or gone.
+  useEffect(() => setErr(null), [locked])
+
+  /** Change the lists on every device; false, with the reason shown, when that was not saved. */
+  const edit = async (e: WatchlistEdit) => {
+    setErr(null)
+    try {
+      await tasty.editWatchlists(e)
+      return true
+    } catch (x) {
+      setErr(cleanError(x))
+      return false
     }
-    adding.current = adding.current.then(run).catch((e) => setErr(cleanError(e)))
   }
+  const removeRef = useRef<(symbol: string) => void>(() => {})
+  removeRef.current = (symbol) => current && void edit({ op: 'remove', list: current.name, symbol })
+  const add = (inst: Instrument) => void edit({ op: 'add', list: current?.name ?? 'Main', item: toItem(inst) })
 
   const select = useCallback(
     (i: WatchItem) => setLinked(params.link, { symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol }),
@@ -90,10 +95,9 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     try {
       const remote = await tasty.remoteWatchlists()
       // The lists as they are now: they may have changed while tastytrade answered.
-      const before = listsRef.current
-      const merged = mergeImported(before, remote)
-      const added = merged.length - before.length
-      if (added) save(merged)
+      const now = watchlistsBox.get().lists
+      const added = mergeImported(now, remote).length - now.length
+      if (added && !(await edit({ op: 'import', lists: remote }))) return
       setNote(added ? `Imported ${added} ${added === 1 ? 'list' : 'lists'}.` : 'Nothing new to import.')
     } catch (e) {
       setErr(cleanError(e))
@@ -107,19 +111,18 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     setErr(null)
   }
 
-  const createList = () => {
+  const createList = async () => {
     const name = (newName ?? '').trim()
     const bad = newListError(lists, name)
     if (bad) return setErr(bad)
-    save([...lists, { name, items: [] }])
+    if (!(await edit({ op: 'create', list: name }))) return
     update({ list: name })
     closeNewList()
   }
 
-  const deleteList = () => {
-    if (!current || !confirm(`Delete watchlist "${current.name}"?`)) return
-    save(lists.filter((l) => l.name !== current.name))
-    update({ list: undefined })
+  const deleteList = async () => {
+    if (!current || !confirm(`Delete watchlist "${current.name}" on all your devices?`)) return
+    if (await edit({ op: 'delete', list: current.name })) update({ list: undefined })
   }
 
   // Keep latest props in refs so canvas loop never tears down on selection changes.
@@ -578,7 +581,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       const actCol = cols[cols.length - 1]
       const item = items[r]
       if (actCol && x >= actCol.x) {
-        mutateRef.current((list) => list.filter((y) => y.symbol !== item.symbol))
+        removeRef.current(item.symbol)
       } else {
         selectRef.current(item)
       }
@@ -637,14 +640,16 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
                 {l.name}
               </option>
             ))}
-            <option value="__new">New list…</option>
+            <option value="__new" disabled={!!locked}>
+              New list…
+            </option>
           </select>
         ) : (
           <form
             className="new-list"
             onSubmit={(e) => {
               e.preventDefault()
-              createList()
+              void createList()
             }}
           >
             <input
@@ -670,11 +675,11 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         <SymbolInput keepAll onResolve={add} placeholder="Add symbol" />
         <span className="spacer" />
         <span className="wl-lists">
-          <button disabled={importing} onClick={() => void importRemote()} title="Import your tastytrade watchlists">
+          <button disabled={importing || !!locked} onClick={() => void importRemote()} title={locked ?? 'Import your tastytrade watchlists'}>
             Import
           </button>
           {current && (
-            <button className="icon" onClick={deleteList} title="Delete this list">
+            <button className="icon" disabled={!!locked} onClick={() => void deleteList()} title={locked ?? 'Delete this list'}>
               <Icon name="trash" />
             </button>
           )}
@@ -683,6 +688,11 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       {err && (
         <div className="error-box" role="alert">
           {err}
+        </div>
+      )}
+      {problem && (
+        <div className="warn-box" role="status">
+          {problem}
         </div>
       )}
       {note && (

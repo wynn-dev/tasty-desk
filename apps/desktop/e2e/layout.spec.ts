@@ -10,6 +10,8 @@ test.afterEach(async () => a?.close())
 /** Give the window an outer size, as dragging its edge does, and wait until the page and the panels fill it. */
 async function resize(w: number, h: number, page = a.page) {
   const win = await a.app.browserWindow(page)
+  // macOS caps the window height at the space between the menu bar and the Dock.
+  if (process.platform === 'darwin') h = Math.min(h, await a.app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea.height))
   await win.evaluate((b, s) => b.setSize(s[0]!, s[1]!), [w, h])
   await expect
     .poll(async () => {
@@ -658,7 +660,7 @@ test('New list… asks for a name; importing twice adds nothing twice', async ()
   await expect(wl.getByRole('alert')).toHaveCount(0)
   // Naming a list needs no second try, and the new one takes symbols.
   await pickSymbol(wl, 'AAPL')
-  await expect.poll(() => page.evaluate(async () => (await window.tasty.settings()).watchlists.find((l) => l.name === 'Energy')?.items.map((i) => i.symbol))).toEqual(['AAPL'])
+  await expect.poll(() => page.evaluate(async () => (await window.tasty.init()).boot.watchlists.lists.find((l) => l.name === 'Energy')?.items.map((i) => i.symbol))).toEqual(['AAPL'])
 
   const imp = wl.getByRole('button', { name: 'Import' })
   await imp.click()
@@ -670,12 +672,6 @@ test('New list… asks for a name; importing twice adds nothing twice', async ()
     await expect(wl.getByRole('status')).toHaveText('Nothing new to import.')
   }
   expect(await names(page)).toEqual(once)
-
-  // Lists an older import saved under one name: a symbol goes into the one shown.
-  await page.evaluate(() => window.tasty.updateSettings({ watchlists: [1, 2].map(() => ({ name: 'Main', items: [] })) }))
-  await pick.selectOption('Main (2)')
-  await pickSymbol(wl, 'AAPL')
-  await expect.poll(() => page.evaluate(async () => (await window.tasty.settings()).watchlists.map((l) => l.items.map((i) => i.symbol)))).toEqual([[], ['AAPL']])
 })
 
 test('no blue in the link groups, and the hints can be read', async () => {
@@ -1148,8 +1144,20 @@ test('under a pointer that stays still, a chain highlights, names and stages one
   await box.evaluate((el: HTMLElement) => { el.style.width = '240px' })
   const canvas = chain.locator('canvas.grid-canvas')
   await canvas.evaluate((el) => (el.closest('.grid-scroll')!.scrollLeft = 0))
-  await expect.poll(() => canvas.evaluate((el: any) => { const g = el.__grid; const r = g.visibleRows()[0] + 1; return [Boolean(g.drawn(r, 'cBid')), g.cellPoint(r, 'cBid').x < 40] })).toEqual([true, true])
-  const at = { x: 55, y: 37 + 22 + 11 }
+  // The font and the prices determine the column widths and where the grid snaps.
+  await expect.poll(() => canvas.evaluate((el: any) => el.__grid.drawn(el.__grid.visibleRows()[0] + 1, 'cBid'))).toMatch(/\d/)
+  // Leave 20 px of the put bid offscreen. Scrolling it into view moves the call
+  // bid/ask boundary across the pointer. Widening by 20 px brings it back.
+  const { at, width } = await canvas.evaluate((el: any) => {
+    const g = el.__grid
+    const row = g.visibleRows()[0] + 1
+    const bid = g.cellPoint(row, 'cBid')
+    const ask = g.cellPoint(row, 'cAsk')
+    const width = (g.cellPoint(row, 'pBid').x + g.cellPoint(row, 'pAsk').x) / 2
+    return { at: { x: (bid.x + ask.x) / 2 - 10, y: bid.y }, width }
+  })
+  const size = (w: number) => box.evaluate((el: HTMLElement, w) => { el.style.width = `${w}px` }, w)
+  await size(width - 20)
   await canvas.hover({ position: at })
   const ticket = panel(page, 'ticket')
   /** The outlined quote as painted, the tooltip, and what a click without another move stages. */
@@ -1190,14 +1198,14 @@ test('under a pointer that stays still, a chain highlights, names and stages one
   }
   const bid = await quote('at rest')
   expect(bid).toMatch(/^Sell/)
-  await page.mouse.wheel(5, 0)
+  await page.mouse.wheel(20, 0)
   const ask = await quote('a column on')
   expect(ask).toBe(bid.replace('Sell', 'Buy'))
   await page.mouse.wheel(0, 22)
   const next = await quote('a row on')
   expect(next).toMatch(/^Buy/)
   expect(next).not.toBe(ask)
-  await box.evaluate((el: HTMLElement) => { el.style.width = '260px' })
+  await size(width)
   expect(await quote('after a resize')).toBe(next.replace('Buy', 'Sell'))
 })
 

@@ -10,6 +10,8 @@ import type {
   Watchlist
 } from '../types'
 import { parseTickSizes } from '../orders'
+import { mapMarketMetricsResponse } from '../options/metrics'
+import type { MarketMetrics } from '../types'
 import type { Transport } from './http'
 
 const n = (v: unknown): number => {
@@ -353,7 +355,7 @@ export class TastyApi {
         shares = n(it['shares-per-contract']) || 100
         tickSizes = parseTickSizes(it['tick-sizes']) ?? tickSizes
       }
-      expirations.push(...mapExpirations(it.expirations, () => ({ root: it['root-symbol'] })))
+      expirations.push(...mapExpirations(it.expirations, () => ({ root: it['root-symbol'], chainType: it['option-chain-type'] })))
     }
     expirations.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.root ?? '').localeCompare(b.root ?? '')))
     return { underlying: symbol, instrumentType: 'Equity Option', sharesPerContract: shares, tickSizes, expirations }
@@ -381,6 +383,13 @@ export class TastyApi {
     }
     expirations.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
     return { underlying: `/${code}`, instrumentType: 'Future Option', sharesPerContract: 1, expirations }
+  }
+
+  /** `GET /market-metrics` for up to 100 symbols (IV index/rank/percentile, HV, per-expiration IV, earnings, dividends). */
+  async marketMetrics(symbols: string[]): Promise<MarketMetrics[]> {
+    if (!symbols.length) return []
+    const r = await this.t.request('GET', '/market-metrics', { query: { symbols: symbols.join(',') } })
+    return mapMarketMetricsResponse(r)
   }
 
   async watchlists(): Promise<Watchlist[]> {

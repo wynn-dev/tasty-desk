@@ -30,6 +30,8 @@ describe('underlying of a symbol', () => {
     ['BRK.B 261224C00245000', 'BRK/B'],
     ['BRKB  261224C00245000', 'BRK/B'],
     ['BFB   261224C00245000', 'BF/B'],
+    ['BRKA  261224C00245000', 'BRK/A'],
+    ['BFA   261224C00245000', 'BF/A'],
     ['BRK.B', 'BRK/B'],
     ['SPX', 'SPX'],
     ['/ES', '/ES'],

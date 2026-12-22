@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { SymbolResolver, TastyApi } from '@tasty-desk/core'
 import { MockTransport } from '../src/sim/transport'
 
 // Finding #24: the simulator's Stop Limit honours the limit after the trigger,
@@ -61,5 +62,28 @@ describe('simulator order matching', () => {
     })
     // $1.00 per unit × gcd(4,2)=2 units × 100 = $200 (the old simulator used the first leg's 4 → $400)
     expect(Number(dry.data['buying-power-effect']['change-in-buying-power'])).toBeCloseTo(200)
+  })
+})
+
+describe('simulator option underlyings', () => {
+  it.each([
+    ['BRK/A', 'BRKA'],
+    ['BRK/B', 'BRKB'],
+    ['BF/A', 'BFA'],
+    ['BF/B', 'BFB'],
+    ['SPX', 'SPXW'],
+    ['AAPL', 'AAPL']
+  ])('orders and positions in %s options (%s) carry that underlying', async (underlying, root) => {
+    const api = new TastyApi(sim)
+    const chain = await api.equityChain(underlying)
+    const strikes = chain.expirations.find((e) => e.root === root)!.strikes
+    const symbol = strikes[Math.floor(strikes.length / 2)].call
+    const r = await sim.request('POST', `/accounts/${A}/orders`, {
+      body: { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: [{ 'instrument-type': 'Equity Option', symbol, quantity: '1', action: 'Buy to Open' }] }
+    })
+    expect(r.data.order['underlying-symbol']).toBe(underlying)
+    sim.fillNow(r.data.order.id)
+    expect((await api.positions(A)).find((p) => p.symbol === symbol)?.underlying).toBe(underlying)
+    expect((await new SymbolResolver(api).resolve(symbol)).underlying).toBe(underlying)
   })
 })

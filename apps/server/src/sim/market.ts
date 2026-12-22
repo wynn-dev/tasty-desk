@@ -67,16 +67,13 @@ const VOLS: Record<string, number> = {
   META: 0.36, GOOGL: 0.29, AMD: 0.52, NFLX: 0.37, JPM: 0.22, XOM: 0.25
 }
 
-/** Option roots of the share classes the shared root table does not list. */
-const SHARE_CLASS_ROOTS: Record<string, string> = { BRKA: 'BRK/A', BFA: 'BF/A' }
-
 /**
  * The one name the simulator knows an equity by: BRKB, BRK.B and BRK/B are the
  * same stock. Spot, metrics, chains and option quotes all look equities up by it.
  */
 export function canonicalEquity(symbol: string): string {
   const s = symbol.replace('.', '/')
-  return ROOT_UNDERLYING[s] ?? SHARE_CLASS_ROOTS[s] ?? s
+  return ROOT_UNDERLYING[s] ?? s
 }
 
 const MONTHS = 'FGHJKMNQUVXZ'

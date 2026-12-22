@@ -93,7 +93,7 @@ export function instrumentTypeOfSymbol(symbol: string): InstrumentType {
 }
 
 /** Option roots that are not the underlying's own symbol: index series (`SPXW` is on SPX) and share classes. */
-export const ROOT_UNDERLYING: Readonly<Record<string, string>> = { SPXW: 'SPX', SPXO: 'SPX', NDXP: 'NDX', RUTW: 'RUT', VIXW: 'VIX', BRKB: 'BRK/B', BFB: 'BF/B' }
+export const ROOT_UNDERLYING: Readonly<Record<string, string>> = { SPXW: 'SPX', SPXO: 'SPX', NDXP: 'NDX', RUTW: 'RUT', VIXW: 'VIX', BRKA: 'BRK/A', BRKB: 'BRK/B', BFA: 'BF/A', BFB: 'BF/B' }
 
 /** What a symbol's options are written on: an option's underlying, anything else itself. */
 export function underlyingSymbol(symbol: string): string {

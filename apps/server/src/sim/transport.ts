@@ -1,4 +1,4 @@
-import { ApiError, buildOcc, occToStreamer, parseOcc, type Query, type Transport } from '@tasty-desk/core'
+import { ApiError, buildOcc, occToStreamer, underlyingSymbol, type Query, type Transport } from '@tasty-desk/core'
 import { signedNet } from '@tasty-desk/core/pricing'
 import type { LegAction } from '@tasty-desk/core/types'
 import { daysBetween, easternDateOf, yearsToExpiry } from '@tasty-desk/core/options'
@@ -329,7 +329,7 @@ export class MockTransport implements Transport {
 
   private underlyingOf(l: any) {
     if (!l) return ''
-    if (l['instrument-type'] === 'Equity Option') return parseOcc(l.symbol)?.root ?? l.symbol
+    if (l['instrument-type'] === 'Equity Option') return underlyingSymbol(l.symbol)
     if (l['instrument-type'] === 'Future') return l.symbol.replace(/[FGHJKMNQUVXZ]\d$/, '')
     return l.symbol
   }

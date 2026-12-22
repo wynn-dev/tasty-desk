@@ -204,7 +204,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
   const reviewLock = useRef(false)
-  /** quick send (simulator/sandbox): one stable operation id per frozen draft, so a retry can never send twice */
+  /** quick send (simulator/sandbox): one stable operation id per frozen draft until it is answered, so a retry can never send twice */
   const quickOp = useRef<{ key: string; id: string } | null>(null)
 
   /** Prices belong to exactly these legs: other legs start without any. */
@@ -392,6 +392,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const noTrade = useLacks('trade')
   /** nothing can be sent from here: reviews only */
   const reviewOnly = readOnly || noTrade
+  /** the server refuses every review, and with it any new order */
+  const noReview = useLacks('preview')
   // Review + send in one action only where the server allows it (never production,
   // and never when the environment is not known).
   const quickSend = !!settings && !settings.confirmOrders && (status?.env === 'mock' || status?.env === 'sandbox') && !reviewOnly
@@ -409,7 +411,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
 
   const doReview = async () => {
-    if (!legs.length || lookup || !acct || busy || latched || !dataLive || reviewLock.current || sendLock.current) return
+    if (!legs.length || lookup || !acct || busy || latched || noReview || !dataLive || reviewLock.current || sendLock.current) return
     reviewLock.current = true
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
@@ -432,6 +434,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         clientRequestId: send ? quickOp.current!.id : crypto.randomUUID(),
         submit: send || undefined
       })
+      // Answered: this operation is over. Only a send with no answer keeps its id, so trying again cannot send it twice.
+      if (send) quickOp.current = null
       putIntent(intent)
       // An answer to an out-of-date review is ignored (a quick send still latches).
       if (token !== reviewSeq.current && !(send && intent.dispatch !== undefined)) return send ? setPhase({ kind: 'editing' }) : undefined
@@ -797,16 +801,16 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           {sendError && <div className="error-box">{sendError}</div>}
 
           <div className="ticket-actions">
-            {reviewOnly ? (
-              <>
-                <button className="primary" disabled={busy || qty <= 0 || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
-                  {busy ? 'Checking…' : 'Review'}
-                  <small>{waitHint ?? describe()}</small>
-                </button>
-                <div className="note warn">
-                  {readOnly ? 'Read-only: orders can be reviewed, not sent.' : 'This device has no trade permission: orders can be reviewed, not sent. Server shows how to allow it.'}
-                </div>
-              </>
+            {latched ? (
+              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title="This order was sent. Start a new one (the fields stay as they are).">
+                New order
+                <small>{describe()}</small>
+              </button>
+            ) : reviewOnly ? (
+              <button className="primary" disabled={noReview || busy || qty <= 0 || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
+                {busy ? 'Checking…' : 'Review'}
+                <small>{waitHint ?? describe()}</small>
+              </button>
             ) : reviewed || phase.kind === 'sending' ? (
               <>
                 <button className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} onClick={() => void doSend()}>
@@ -819,16 +823,20 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   Edit order
                 </button>
               </>
-            ) : latched ? (
-              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title="This order was sent. Start a new one (the fields stay as they are).">
-                New order
-                <small>{describe()}</small>
-              </button>
             ) : (
-              <button className="primary" disabled={busy || qty <= 0 || !acct || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
+              <button className="primary" disabled={noReview || busy || qty <= 0 || !acct || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{waitHint ?? describe()}</small>
               </button>
+            )}
+            {(reviewOnly || noReview) && (
+              <div className="note warn">
+                {noReview
+                  ? 'This device has no preview permission: orders can be neither reviewed nor sent. Server shows how to allow it.'
+                  : readOnly
+                    ? 'Read-only: orders can be reviewed, not sent.'
+                    : 'This device has no trade permission: orders can be reviewed, not sent. Server shows how to allow it.'}
+              </div>
             )}
           </div>
         </div>

@@ -33,14 +33,20 @@ const reachable = (l: Locator) =>
     return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && !!hit && (el.contains(hit) || hit.contains(el))
   })
 
+/** Grids get 15 px classic scrollbars, or ones that take no room; `scrollbar-width` would win over the pseudo-elements. */
+async function scrollbars(page: Page, kind: string) {
+  const w = kind === 'classic' ? 15 : 0
+  await page.addStyleTag({ content: `.grid-scroll{scrollbar-width:auto!important;scrollbar-color:auto!important}.grid-scroll::-webkit-scrollbar{width:${w}px;height:${w}px}.grid-scroll::-webkit-scrollbar-thumb{background:#555}` })
+  return w
+}
+
 // macOS usually has overlay scrollbars and Linux classic ones: force each.
 for (const kind of ['classic', 'overlay'])
   test(`Watchlist and tape keep their numbers with ${kind} scrollbars`, async () => {
     a = await launch()
     const { page } = a
     await expectConnected(page)
-    const w = kind === 'classic' ? 15 : 0
-    await page.addStyleTag({ content: `.grid-scroll::-webkit-scrollbar{width:${w}px;height:${w}px}.grid-scroll::-webkit-scrollbar-thumb{background:#555}` })
+    await scrollbars(page, kind)
     await page.locator('.dv-actions button[title="Add panel"]').nth(1).click()
     await page.locator('.add-menu').getByText('Time & Sales').click()
     await pickSymbol(panel(page, 'timesales'), 'MSFT')
@@ -68,7 +74,11 @@ test('small windows keep the account, connection, Agents and Lock, and never cut
     for (const l of [bar.locator('.env'), bar.locator('.acct-select'), page.locator('.agents-btn'), page.getByRole('button', { name: 'Lock Tasty Desk' }), page.locator('.titlebar .acct')])
       expect(await reachable(l), `${await l.getAttribute('class')} at ${w}x${h}`).toBe(true)
     for (const dot of await bar.locator('.conn i').all()) expect(await reachable(dot), `connection dot at ${w}`).toBe(true)
-    if (w >= 480) for (const b of await panel(page, 'chart').locator('.toolbar .seg').first().locator('button').all()) expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
+    if (w >= 480)
+      for (const b of await panel(page, 'chart').locator('.toolbar .seg').first().locator('button').all()) {
+        await b.scrollIntoViewIfNeeded()
+        expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
+      }
     // Each number in the top strip is whole or not there at all.
     const cut = await page.locator('.titlebar .kv').evaluateAll((all) =>
       all.filter((k) => {
@@ -80,6 +90,83 @@ test('small windows keep the account, connection, Agents and Lock, and never cut
     expect(cut, `cut numbers at ${w}`).toBe(0)
     if (w >= 480) await expect(page.locator('.titlebar .kv').first()).toBeInViewport({ ratio: 1 })
   }
+})
+
+test('the chart and a position can be read in the smallest windows, and every toolbar button reached', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = panel(page, 'chart')
+  const positions = panel(page, 'positions')
+  await pickSymbol(chart, 'AAPL')
+  await expect(positions.locator('tbody tr').first()).toBeAttached()
+  /** Height of `l` that can be seen inside its panel. */
+  const seen = (l: Locator) =>
+    l.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const box = (el.closest('.scroll') ?? el.closest('.panel')!)
+      const b = box.getBoundingClientRect()
+      return Math.min(r.bottom, b.top + box.clientHeight) - Math.max(r.top, b.top)
+    })
+  for (const [w, h] of [[480, 380], [320, 380]] as const) {
+    await resize(w, h)
+    await expect.poll(() => seen(chart.locator('.chart-host')), { message: `plot at ${w}` }).toBeGreaterThan(100)
+    // A row's text is 12 px in the middle of its 21.
+    await expect.poll(() => seen(positions.locator('tbody tr:not(.group-row)').first()), { message: `first position at ${w}` }).toBeGreaterThan(17)
+    for (const b of await chart.locator('.toolbar button').all()) {
+      await b.scrollIntoViewIfNeeded()
+      expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
+    }
+    // The short toolbar does not cut the link colors either.
+    await positions.locator('.link-picker > button').click()
+    for (const c of await positions.locator('.link-menu button').all()) expect(await reachable(c), `link color at ${w}`).toBe(true)
+    await positions.locator('.link-menu .link-red').click()
+  }
+})
+
+for (const kind of ['classic', 'overlay'])
+  test(`every Watchlist row says its symbol in a 320 px window with ${kind} scrollbars`, async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    const w = await scrollbars(page, kind)
+    // The texts of one repaint, as drawn.
+    await page.evaluate(() => {
+      const texts: string[] = ((window as any).__texts = [])
+      const real = CanvasRenderingContext2D.prototype.fillText
+      CanvasRenderingContext2D.prototype.fillText = function (t: string, ...at: [number, number]) {
+        if (this.canvas.getAttribute('aria-label') === 'Watchlist') texts.push(t)
+        return real.call(this, t, ...at)
+      }
+    })
+    await resize(320, 380)
+    const canvas = page.locator('canvas[aria-label="Watchlist"]')
+    await expect.poll(() => canvas.evaluate((c) => c.clientWidth)).toBe(100 - w)
+    await page.evaluate(() => ((window as any).__texts.length = 0))
+    await resize(320, 420)
+    await expect.poll(() => page.evaluate(() => (window as any).__texts as string[])).toEqual(expect.arrayContaining(['SYMBOL', 'SPY', 'QQQ', 'AAPL', 'GOOGL']))
+    expect(await page.evaluate(() => (window as any).__texts.filter((t: string) => t === '' || t.includes('…')))).toEqual([])
+  })
+
+test('a list may be called what the New list… entry is called inside', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const wl = panel(page, 'watchlist')
+  const pick = wl.locator('select')
+  await pick.selectOption({ label: 'New list…' })
+  await wl.getByLabel('New list name').fill('__new')
+  await wl.getByRole('button', { name: 'Create' }).click()
+  await pickSymbol(wl, 'TSLA')
+  await pick.selectOption('Main')
+  // the list opens as a list
+  await pick.selectOption({ index: 1 })
+  await expect(wl.getByLabel('New list name')).toHaveCount(0)
+  await expect(pick.locator('option:checked')).toHaveText('__new')
+  await expect.poll(() => page.locator('canvas[aria-label="Watchlist"]').evaluate((c: any) => c.__grid.rowCount())).toBe(1)
+  // and the entry still makes a new one
+  await pick.selectOption({ label: 'New list…' })
+  await expect(wl.getByLabel('New list name')).toBeFocused()
 })
 
 test('menus stay inside a small window', async () => {

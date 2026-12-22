@@ -74,6 +74,71 @@ test('D10: without trade permission the ticket reviews, and says why it cannot s
   await expect(ticket.locator('.note.warn')).toContainText('no trade permission')
 })
 
+test('without preview permission the ticket and Server say so, and how to allow it', async () => {
+  const page = await open({ permissions: 'read' })
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.locator('.price-row input').fill('1')
+  await expect(ticket.locator('.note.warn')).toContainText('no preview permission')
+  await expect(ticket.getByRole('button', { name: 'Review' })).toBeDisabled()
+  await ticket.locator('.price-row input').press('Enter')
+  await page.waitForTimeout(500)
+  await expect(ticket.locator('.review.bad')).toHaveCount(0)
+  await page.locator('.statusbar .env').click()
+  const deviceId = JSON.parse(a.server.cli(['devices', 'list', '--json']))[0].id
+  const dialog = page.locator('.server-dialog')
+  await expect(dialog).not.toContainText('can review orders')
+  await expect(dialog).toContainText(`tdsrv devices grant ${deviceId} preview trade modify`)
+  // one grant and the dialog follows, without pairing again
+  a.server.cli(['devices', 'grant', deviceId, 'preview'])
+  await expect(dialog).toContainText('can review orders but not send them')
+  await page.keyboard.press('Escape')
+})
+
+test('New order stays when the device loses its trade permission after a send', async () => {
+  const page = await open()
+  const { ticket, review, send, frozen } = await limitTicket(page)
+  await review.click()
+  await send.click()
+  const again = ticket.getByRole('button', { name: 'New order' })
+  await expect(again).toBeVisible()
+  const { id } = JSON.parse(a.server.cli(['devices', 'list', '--json']))[0]
+  a.server.cli(['devices', 'deny', id, 'trade'])
+  await expect(ticket.locator('.note.warn')).toContainText('no trade permission')
+  // no Review that does nothing: New order first, then it reviews
+  await expect(review).toHaveCount(0)
+  await again.click()
+  await review.click()
+  await expect(frozen).toBeVisible()
+  await expect(send).toHaveCount(0)
+})
+
+test('quick send: New order with the same terms is a second order; after a lost answer it is not', async () => {
+  const page = await open()
+  await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+  const { ticket, price, send } = await limitTicket(page)
+  const again = ticket.getByRole('button', { name: 'New order' })
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  await again.click()
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  await onlyOrders(page, [1, 1])
+  // this one arrives, but its answer is lost: trying again finds it instead of sending another
+  await price.fill('2')
+  const held = await holdReviews()
+  await send.click()
+  await held.answered(0)
+  await held.lose(0)
+  await expect(ticket.locator('.review.bad')).toContainText('Connection lost')
+  await again.click()
+  await send.click()
+  await held.answered(1)
+  await held.release(1)
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  await onlyOrders(page, [2, 1, 1])
+})
+
 test('D11: a stop has no dollar estimate, whatever price was typed before', async () => {
   const page = await open()
   const ticket = panel(page, 'ticket')

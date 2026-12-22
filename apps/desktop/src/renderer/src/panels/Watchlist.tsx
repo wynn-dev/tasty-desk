@@ -314,7 +314,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i]
         if (c.id === 'act') {
-          if (full && isHover) {
+          if (full && isHover && c.w > 0) {
             const cx = c.x + c.w - Math.min(11, c.w / 2)
             const cy = midY
             ctx.strokeStyle = hoverRemove ? theme.text : theme.muted
@@ -628,7 +628,8 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           <select
             aria-label="Watchlist"
             value={current?.name ?? ''}
-            onChange={(e) => (e.target.value === '__new' ? (setErr(null), setNote(null), setNewName('')) : update({ list: e.target.value }))}
+            // By place, not by value: a list can have any name.
+            onChange={(e) => (e.target.selectedIndex === e.target.options.length - 1 ? (setErr(null), setNote(null), setNewName('')) : update({ list: e.target.value }))}
           >
             {!lists.length && <option value="">No lists</option>}
             {lists.map((l) => (

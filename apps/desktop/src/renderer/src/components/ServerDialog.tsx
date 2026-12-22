@@ -116,6 +116,8 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
     )
 
   const canTrade = server.permissions.includes('trade')
+  const canReview = server.permissions.includes('preview')
+  const grant = `tdsrv devices grant ${server.deviceId}`
   return (
     <Modal className="server-dialog" label="Server" onEscape={onClose} onBackdrop={onClose}>
         <h2>Server</h2>
@@ -157,10 +159,20 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
           </dl>
         )}
         {paired && server.error && server.state !== 'connected' && server.error !== err && <p className="error-box">{server.error}</p>}
-        {connected && !canTrade && !pairing && (
+        {connected && !canReview && !pairing && (
           <p className="muted">
-            This device can review orders but not send them. To allow it, on the server run{' '}
-            <code>tdsrv devices grant {server.deviceId} trade modify</code>.
+            This device cannot review orders, and an order is sent only after a review. To allow reviews, on the server run <code>{grant} preview</code>.
+            {!canTrade && (
+              <>
+                {' '}
+                To allow sending as well, run <code>{grant} preview trade modify</code>.
+              </>
+            )}
+          </p>
+        )}
+        {connected && canReview && !canTrade && !pairing && (
+          <p className="muted">
+            This device can review orders but not send them. To allow it, on the server run <code>{grant} trade modify</code>.
           </p>
         )}
 

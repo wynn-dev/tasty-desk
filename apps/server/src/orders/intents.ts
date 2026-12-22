@@ -343,6 +343,16 @@ export class IntentStore {
     return this.db.query('SELECT leg, filled FROM order_fills WHERE env = ? AND account = ? AND order_id = ?').all(env, account, orderId) as { leg: string; filled: number }[]
   }
 
+  /** Fills that intents hold because they could not be recorded (yet). */
+  unsavedFills(env: Env): LegFill[] {
+    return this.db
+      .query(
+        `SELECT i.env, i.account, json_extract(o.value, '$.id') AS orderId, json_extract(f.value, '$.leg') AS leg, json_extract(f.value, '$.filled') AS filled
+         FROM intents i, json_each(i.broker, '$.orders') o, json_each(o.value, '$.unsavedFills') f WHERE i.env = ?`
+      )
+      .all(env) as LegFill[]
+  }
+
   /** Every intent that lists an order, finished ones too. */
   about(env: Env, account: string, orderId: string): IntentRow[] {
     const rows = this.db

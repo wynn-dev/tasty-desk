@@ -790,6 +790,8 @@ export interface IntentBrokerOrder {
   status: string
   role?: 'order' | 'trigger' | 'exit' | 'original' | 'replacement' | 'target'
   filledQuantity?: number
+  /** what each leg filled, only while the server's record of fills cannot be saved (kept here so a restart does not lose it) */
+  unsavedFills?: { leg: string; filled: number }[]
   quantity?: number
   rejectReason?: string
   updatedAt?: number

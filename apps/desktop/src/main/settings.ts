@@ -19,6 +19,8 @@ export interface LayoutProfile {
 
 /** The server this desktop is paired with. The device key is not here: it is encrypted in device-key.bin. */
 export interface ServerRecord {
+  /** Stable across address changes. Older pairings learn it on first authentication. */
+  serverId?: string
   url: string
   deviceId: string
   /** SHA-256 of a pinned self-signed certificate (hex) */

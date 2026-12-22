@@ -111,6 +111,30 @@ describe('DesktopMarket', () => {
     expect(w2.sent[0]).toEqual([EVT.candles, snap])
   })
 
+  it('a different server never replays old quotes, bars or subscriptions into a reloaded window', () => {
+    const m = new DesktopMarket()
+    const w = fakeWindow(1)
+    const a = fakeClient()
+    m.attach(a as never)
+    m.subscribeQuotes(w as never, ['QQQ'])
+    m.subscribeCandles(w as never, 'QQQ', '5m', 0, false)
+    a.emit('quotes', serverBatch([[7, 'QQQ']], [[7, { bid: 1 }]]))
+    a.emit('candles', { key: 'QQQ{=5m}', snapshot: true, candles: [{ time: 1 }] })
+    expect(m.cacheSnapshot().candles).toHaveLength(1)
+    expect(m.cacheSnapshot().quotes.QQQ.bid).toBe(1)
+
+    m.detach()
+    m.reset()
+    const b = fakeClient()
+    m.attach(b as never)
+    expect(m.subscriptionCount).toBe(0)
+    w.sent.length = 0
+    m.subscribeQuotes(w as never, ['QQQ'])
+    m.subscribeCandles(w as never, 'QQQ', '5m', 0, false)
+    expect(w.sent).toEqual([])
+    expect(m.cacheSnapshot()).toEqual({ quotes: {}, candles: [] })
+  })
+
   it('a window asking for longer history than the shared subscription extends it (M5)', () => {
     const m = new DesktopMarket(10)
     const c = fakeClient()

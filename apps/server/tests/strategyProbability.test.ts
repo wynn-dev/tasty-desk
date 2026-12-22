@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import { breakevens, impliedForward, midNet, MAX_IV_AGE_MS, normCdf, normInv, probAbove, probabilityOfProfit, probItm, roundToTick, strikesAround, yearsToExpiry, type PayoffLeg, type StrikeIv } from '@tasty-desk/core'
 import { MockMarket } from '../src/sim/market'
 
@@ -9,8 +9,8 @@ import { MockMarket } from '../src/sim/market'
 // greeks at this moment.
 
 let now = 0
-const clock = spyOn(Date, 'now')
-afterEach(() => clock.mockReset())
+// Restored, not reset: a reset spy returns undefined, and every test file run after this one shares the clock.
+afterEach(() => void mock.restore())
 
 interface Case {
   start: string
@@ -24,7 +24,7 @@ interface Case {
 
 function replay({ start, symbol, expiration, strikes, legs: spec, seconds }: Case) {
   now = Date.parse(start)
-  clock.mockImplementation(() => now)
+  spyOn(Date, 'now').mockImplementation(() => now)
   const m = new MockMarket()
   const u = m.equity(symbol)
   const from = u.price

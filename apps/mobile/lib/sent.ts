@@ -29,10 +29,14 @@ export const sent = createStore<SentAction[]>(readable(readJson(KEY)))
 /** Sent since the app started or last connected to another server: the screen it was sent from says what is going on. */
 const here = new Set<string>()
 
-/** Saved at once, not when the store tells its listeners. When there are too many, the oldest settled ones go first. */
+/** What this server can be asked about: it says of another environment's intents that it has none. */
+export const sentTo = (list: SentAction[], serverId: string | undefined, env: string | undefined) => list.filter((a) => a.serverId === serverId && a.env === env)
+
+/** Saved at once, not when the store tells its listeners. The newest settled ones are kept, and every one still waited for. */
 export function saveSent(list: SentAction[]) {
   if (list === sent.get()) return
-  const surplus = [...list].sort((a, b) => Number(!!b.settledAt) - Number(!!a.settledAt) || a.sentAt - b.sentAt).slice(0, Math.max(0, list.length - KEEP))
+  const settled = list.filter((a) => a.settledAt).sort((a, b) => a.sentAt - b.sentAt)
+  const surplus = settled.slice(0, -KEEP)
   sent.set(list.filter((a) => !surplus.includes(a)))
   writeJson(KEY, sent.get())
 }

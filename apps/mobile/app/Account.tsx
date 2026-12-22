@@ -190,7 +190,8 @@ function useUnanswered() {
   const sends = useStore(sent)
   const known = useStore(intents)
   const serverId = useStore(conn, (c) => c.pairing?.serverId)
-  return unanswered(sends, known, serverId)
+  const env = useStore(conn, (c) => c.status?.env)
+  return unanswered(sends, known, serverId, env)
 }
 
 /** Server alarms, and the order actions that need the owner. */

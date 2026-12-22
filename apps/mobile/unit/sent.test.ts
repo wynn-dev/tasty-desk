@@ -11,6 +11,7 @@ const DAY = 24 * 3600_000
 
 interface Server {
   id: string
+  env: string
   intents: Map<string, OrderIntent>
   /** intents.get does not answer */
   down?: boolean
@@ -46,7 +47,7 @@ vi.mock('../lib/conn', () => {
     return world.server.intents.get(i.id)
   }
   return {
-    conn: { get: () => ({ state: 'ready', device: { id: world.device }, pairing: { serverId: world.server.id } }) },
+    conn: { get: () => ({ state: 'ready', device: { id: world.device }, pairing: { serverId: world.server.id }, status: { env: world.server.env } }) },
     getClient: () => world.client,
     signingClient: () => world.client,
     onServer: (name: string, fn: () => void) => name === 'ready' && world.ready.push(fn),
@@ -55,7 +56,7 @@ vi.mock('../lib/conn', () => {
       if (server.down) throw world.error(ERR.timeout, 'No answer')
       if (method.startsWith('orders.')) return server.intents.get('i1')
       const i = server.intents.get(p.intentId)
-      if (!i) throw world.error(ERR.notFound, 'No such intent')
+      if (!i || i.env !== server.env) throw world.error(ERR.notFound, 'No such intent')
       if (method === 'intents.acknowledge') server.intents.set(i.id, { ...i, updatedAt: i.updatedAt + 1, acknowledgements: [{ by: world.device, at: Date.now(), seen: i.broker?.updatedAt ?? 0 }] })
       return server.intents.get(p.intentId)
     },
@@ -63,7 +64,7 @@ vi.mock('../lib/conn', () => {
   }
 })
 
-const serverOf = (id: string): Server => ({ id, intents: new Map() })
+const serverOf = (id: string): Server => ({ id, env: 'mock', intents: new Map() })
 const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/intents')), ...(await import('../lib/sent')) })
 let app: Awaited<ReturnType<typeof load>>
 
@@ -93,7 +94,7 @@ const disk = () => JSON.parse(world.disk.get('td.sent') ?? '[]') as SentAction[]
 const saved = () => disk().map((a) => a.id)
 /** What the owner is shown and has to look at: results in words, and sends nobody answered for. */
 const notices = () => app.intents.get().filter((i) => app.isOpen(i, world.device)).map((i) => app.outcomeOf(i).text)
-const waiting = () => app.unanswered(app.sent.get(), app.intents.get(), world.server.id).map((a) => a.id)
+const waiting = () => app.unanswered(app.sent.get(), app.intents.get(), world.server.id, world.server.env).map((a) => a.id)
 const settle = () => vi.advanceTimersByTimeAsync(0)
 /** The server reports the intent as this. */
 const now = (x: Partial<OrderIntent>, server = world.server) => server.intents.set('i1', { ...server.intents.get('i1')!, updatedAt: server.intents.get('i1')!.updatedAt + 10, ...x })
@@ -156,15 +157,14 @@ describe('what is saved', () => {
     expect(saved()).toEqual([])
   })
 
-  it('at most 100: the oldest settled ones go first, an unknown one last', () => {
+  it('at most the 100 newest settled ones, and every one that is still waited for', () => {
     const at = (n: number, settledAt?: number) => ({ id: `s${n}`, serverId: 'home', env: 'mock', deviceId: 'dev_1', sentAt: n, settledAt }) as SentAction
-    app.saveSent([at(0), ...Array.from({ length: 99 }, (_, n) => at(n + 1, n + 1))])
-    app.noteSent(at(100))
+    const waitedFor = Array.from({ length: 101 }, (_, n) => at(n))
+    app.saveSent(waitedFor)
     app.noteSent(at(101))
-    expect(saved()).toHaveLength(100)
-    expect(saved()).toEqual(expect.arrayContaining(['s0', 's3', 's100', 's101']))
-    expect(saved()).not.toContain('s1')
-    expect(saved()).not.toContain('s2')
+    expect(saved()).toHaveLength(102)
+    app.saveSent([...app.sent.get(), ...Array.from({ length: 102 }, (_, n) => at(200 + n, 1))])
+    expect(saved()).toEqual([...waitedFor.map((a) => a.id), 's101', ...Array.from({ length: 100 }, (_, n) => `s${202 + n}`)])
   })
 
   it('a damaged list is no reason not to start', async () => {
@@ -316,4 +316,75 @@ it('away at another server: that one is not asked and shows nothing, and back ho
   app.clearIntents()
   await connect(home, 'dev_3')
   expect(notices()).toEqual([expect.stringMatching(/^Rejected/)])
+})
+
+describe('an agent’s order whose approval got no answer, with the app left open', () => {
+  const approve = async () => {
+    const i = intentOf({ principal: { kind: 'agent', id: 'agent' }, createdAt: Date.now(), expiresAt: Date.now() + 120_000, updatedAt: Date.now() })
+    world.server.intents.set('i1', i)
+    world.onSend = () => {
+      throw world.error(ERR.connectionLost, 'The connection was lost')
+    }
+    await expect(app.answerApproval({ id: 'a1', intentId: 'i1', action: 'place', lines: [], accountNumber: 'SIM0001', env: 'mock' } as never, true, i)).rejects.toThrow(/lost/)
+    await settle()
+  }
+
+  it.each<[string, Partial<OrderIntent>, RegExp]>([
+    ['it was rejected', { outcome: 'rejected', error: 'No buying power' }, /^Rejected: No buying power/],
+    ['it filled', { outcome: 'accepted', broker: broker({ orders: [order('Filled', 10)] }) }, /^Filled/],
+    ['the approval never arrived', { outcome: 'denied' }, /^Never went out/]
+  ])('is unknown at once, and then tells, until dismissed: %s', async (_, x, words) => {
+    await approve()
+    expect(notices()).toEqual([expect.stringMatching(/^Outcome unknown/)])
+    now(x)
+    await connect()
+    expect(notices()).toEqual([expect.stringMatching(words)])
+    expect(saved()).toEqual(['i1'])
+    await app.acknowledge(app.intents.get()[0])
+    await settle()
+    expect([notices(), saved()]).toEqual([[], []])
+  })
+
+  it('is asked about again while the connection stays up', async () => {
+    await approve()
+    now({ outcome: 'rejected', error: 'No buying power' })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(notices()).toEqual([expect.stringMatching(/^Rejected/)])
+  })
+})
+
+it('last heard of as being sent, and its server has no record of it now: unknown, and it can be hidden', async () => {
+  await sendAndLose('replace')
+  await heard({ outcome: 'pending' })
+  expect(notices()).toEqual(['Sending…'])
+  world.server.intents.clear()
+  await connect()
+  expect(notices()).toEqual([expect.stringMatching(/^Outcome unknown/)])
+  await app.acknowledge(app.intents.get()[0])
+  await settle()
+  expect([notices(), saved()]).toEqual([[], []])
+})
+
+describe('the same server switched to another environment', () => {
+  const switchTo = async (env: string) => {
+    world.server.env = env
+    app.clearIntents()
+    await connect()
+  }
+
+  it('is not asked about what it was sent in the first one, and tells once it is back', async () => {
+    await sendAndLose()
+    now({ outcome: 'accepted', broker: broker({ cancelResult: 'filled', orders: [order('Filled', 10)] }) })
+    await switchTo('sandbox')
+    expect([waiting(), notices(), app.noRecord.get(), saved()]).toEqual([[], [], [], ['i1']])
+    await switchTo('mock')
+    expect(notices()).toEqual([expect.stringMatching(/FILLED/)])
+  })
+
+  it('does not end the following of a cancel that settled in the first one', async () => {
+    await sendAndLose()
+    await heard({ outcome: 'accepted', broker: broker({ cancelResult: 'cancelled', orders: [order('Cancelled')] }) })
+    await switchTo('sandbox')
+    expect(disk()).toMatchObject([{ id: 'i1', settledAt: expect.any(Number) }])
+  })
 })

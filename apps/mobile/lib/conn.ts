@@ -154,9 +154,9 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
   c.on('ready', (msg) => {
     mark('socketReady')
     const id = c.server?.id
-    const before = conn.get().pairing
-    // Another server: its accounts, orders and prices have nothing to do with the ones on screen.
-    if (before?.serverId && before.serverId !== id) forgetServerData()
+    const { pairing: before, status } = conn.get()
+    // Another server, or this one between simulator, sandbox and live: its accounts, orders and prices have nothing to do with the ones on screen.
+    if (before?.serverId && (before.serverId !== id || (status && status.env !== msg.status.env))) forgetServerData()
     conn.set((s) => ({
       ...s,
       device: msg.device,

@@ -18,7 +18,7 @@ import { confirmTrade } from './device'
 import { forgetIntent, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
 import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
-import { dropSent, isSent, noteSent, saveSent, sent } from './sent'
+import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { ticket } from './state'
 import { createStore } from './store'
 import { buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
@@ -90,7 +90,7 @@ async function askSent() {
   clearTimeout(asking)
   const c = getClient()
   let again = false
-  for (const a of sent.get().filter((x) => x.serverId === c?.server?.id)) {
+  for (const a of sentTo(sent.get(), c?.server?.id, conn.get().status?.env)) {
     try {
       const i = await call('intents.get', { intentId: a.id })
       if (c !== getClient()) return
@@ -100,7 +100,12 @@ async function askSent() {
       if (c !== getClient()) return
       if (!(e instanceof RpcError) || e.code !== ERR.notFound) again = true
       else if (!keptSend(a, 'not found', undefined)) dropSent(a.id)
-      else noRecord.set((l) => (l.includes(a.id) ? l : [...l, a.id]))
+      else {
+        noRecord.set((l) => (l.includes(a.id) ? l : [...l, a.id]))
+        // it is not "being sent" any more: unknown can be checked and hidden
+        const i = intents.get().find((x) => x.id === a.id)
+        if (i?.outcome === 'pending') putLost(i)
+      }
     }
   }
   // without a connection the next one asks
@@ -311,7 +316,14 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
     if (!approved) return call('approvals.respond', { id: a.id, approved: false })
     if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
     // approving sends the agent's order: this phone follows it like its own
-    if (shown) return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, describeApproval(a)))
+    if (shown)
+      return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, describeApproval(a))).catch((e) => {
+        if (isLostAnswer(e)) {
+          putLost(shown)
+          void askSent()
+        }
+        throw e
+      })
     return signingClient().approveConfirmed(a, confirmTrade, describeApproval(a))
   })
 }

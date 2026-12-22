@@ -4,7 +4,7 @@
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
 import { isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import type { Order, OrderIntent, ServerAlarm } from '@tasty-desk/core/types'
-import { isSent, leaveSent, sentEarlier, type SentAction } from './sent'
+import { isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
 
 /** Newest first. */
@@ -69,8 +69,8 @@ export function isOpen(i: OrderIntent, deviceId: string | undefined): boolean {
 const isMine = (i: OrderIntent, deviceId: string | undefined) => (i.principal.kind === 'device' && i.principal.id === deviceId) || isSent(i.id)
 
 /** The sends of this server it has not told this phone about yet, and that no open screen follows. */
-export const unanswered = (sends: SentAction[], known: OrderIntent[], serverId: string | undefined) =>
-  sends.filter((a) => a.serverId === serverId && !a.settledAt && sentEarlier(a.id) && !known.some((i) => i.id === a.id))
+export const unanswered = (sends: SentAction[], known: OrderIntent[], serverId: string | undefined, env: string | undefined) =>
+  sentTo(sends, serverId, env).filter((a) => !a.settledAt && sentEarlier(a.id) && !known.some((i) => i.id === a.id))
 
 /** Its result can still change by itself: not known yet, or a cancel tastytrade has only been asked for. */
 const waiting = (i: OrderIntent) => unresolved(i) || i.outcome === 'reviewed' || (i.operation === 'cancel' && i.outcome === 'accepted' && (i.broker?.cancelResult ?? 'requested') === 'requested')

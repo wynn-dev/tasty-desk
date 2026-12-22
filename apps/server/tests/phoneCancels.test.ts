@@ -91,7 +91,7 @@ interface Target {
   after?: string
 }
 interface Phone {
-  conn: { get(): { state: string; tradeKey: string; device: { id: string } | null } }
+  conn: { get(): { state: string; tradeKey: string; device: { id: string } | null }; set(f: (s: any) => object): void }
   getClient(): { ws: { close(): void; send(m: string): void }; call: unknown; close(): void }
   pair(p: { url: string; code: string; name: string }): Promise<void>
   unpair(): Promise<void>
@@ -101,6 +101,7 @@ interface Phone {
   lock: { get(): { locked: boolean } }
   lockNow(): void
   intents: { get(): OrderIntent[] }
+  putIntents(...i: OrderIntent[]): void
   isOpen(i: OrderIntent, deviceId?: string): boolean
   outcomeOf(i: OrderIntent): { text: string; tone: string }
   cancelPhase: { get(): Phase }
@@ -544,3 +545,17 @@ describe('what the iPhone sent is still told after it was paired again', () => {
     await toldOnce(id, sent)
   }, 20_000)
 })
+
+it('a server that comes back in another environment: what was shown of the last one goes', async () => {
+  const w = await single()
+  const i = await shown(w)
+  app.editCancel()
+  app.putIntents({ ...i, id: 'live', env: 'production', outcome: 'pending' })
+  expect(notices().map((n) => n.id)).toContain('live')
+  // as this phone knew it before the server was set up anew
+  app.conn.set((c) => ({ ...c, status: { ...c.status, env: 'production' } }))
+  app.getClient().ws.close()
+  await waitFor(() => app.conn.get().state !== 'ready', 5000, 'disconnect')
+  await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+  expect(notices().map((n) => n.id)).not.toContain('live')
+}, 15_000)

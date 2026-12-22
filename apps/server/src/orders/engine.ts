@@ -224,6 +224,8 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
 interface Facts {
   /** replace, cancel of a group, another cancel: the targets exactly as tastytrade just answered, before any merge */
   answered?: Order[]
+  /** cancel of one exit of a bracket: its whole group as tastytrade just answered, for the entry in it */
+  group?: Order[]
   /** a bracket's entry, a plain futures order, and one that takes from a position: every position tastytrade just answered */
   held?: Position[]
   /** the account's REST snapshot when they were asked for: a later one makes them outdated */
@@ -701,12 +703,12 @@ export class OrderEngine {
     const { readMark } = port.store(acct.accountNumber)
     if (params.orderId) {
       let o: Order | undefined
-      let siblings: Order[] = []
+      let group: Order[] = []
       try {
         o = await port.getOrder(acct.accountNumber, String(params.orderId))
         read = [o]
         // What tastytrade then does to the rest of its group is not known: an agent must be allowed every type in it.
-        if (p.ref.kind === 'agent' && o.complexOrderId) siblings = (await port.getComplexOrder(acct.accountNumber, o.complexOrderId)).orders.filter((x) => !isDone(x))
+        if (p.ref.kind === 'agent' || !isEntry(o)) group = await this.groupOf(port, o, readMark)
         port.store(acct.accountNumber).observeOrder(o, readMark)
         o = this.effective(port, o) // the stream may be ahead of the answer
       } catch (e) {
@@ -714,8 +716,8 @@ export class OrderEngine {
       }
       cancelGroup = o.complexOrderId
       if (isDone(o)) throw new OrderError('bad_request', `Order ${o.id} is already ${orderStatus(o)}`)
-      review = cancelReview([o], this.entriesOf(port, acct.accountNumber, cancelGroup))
-      targetTypes = legTypes([o, ...siblings])
+      review = cancelReview([o], this.entriesOf(port, group))
+      targetTypes = legTypes([o, ...group.filter((x) => !isDone(x))])
       summary = [`Cancel order #${o.id}`, ...review.lines]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
     } else {
@@ -1003,13 +1005,15 @@ export class OrderEngine {
     }
     if (r.context.resendOf || r.targetComplexId || r.context.listed) {
       let targets: Order[]
+      let group: Order[] | undefined
       try {
         targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
+        if (r.context.listed && !r.targetComplexId && !isEntry(targets[0])) group = await this.groupOf(port, targets[0], readMark)
       } catch (e) {
         throw new Error(`Could not check ${r.targetComplexId ? `complex order ${r.targetComplexId}` : `order ${r.targetOrderId}`} right before cancelling it: ${(e as Error).message}. Nothing was sent; review it again.`)
       }
       for (const o of targets) store.observeOrder(o, readMark)
-      return { answered: targets, generation }
+      return { answered: targets, group, generation }
     }
     if (r.operation === 'bracket') return { held }
     return held ? { held, generation } : {}
@@ -1197,7 +1201,7 @@ export class OrderEngine {
     }
     if (r.operation === 'cancel' && facts.answered) {
       const orders = facts.answered.map((o) => this.effective(port, o))
-      if (r.context.listed) this.stillAsReviewed(r, r.context.listed, orders, facts.answered, port)
+      if (r.context.listed) this.stillAsReviewed(r, r.context.listed, orders, facts.answered, facts.group, port)
       else if (!sameOpen(r.context.components, orders))
         throw new Error(`${r.targetComplexId ? `The orders of complex order ${r.targetComplexId}` : `Order ${r.targetOrderId}`} changed since the review (${orders.map((o) => `#${o.id} ${orderStatus(o)}`).join(', ')}). Nothing was sent; review it again.`)
     }
@@ -1210,9 +1214,17 @@ export class OrderEngine {
     }
   }
 
-  /** The entry of a group as the account knows it, done or not: for an exit that is cancelled alone. */
-  private entriesOf(port: BrokerPort, account: string, group: string | undefined): Order[] {
-    return group ? port.store(account).snapshot().orders.filter((o) => o.complexOrderId === group && isEntry(o)) : []
+  /** All orders of the group this one belongs to, asked for now: the stream may be behind, and an entry that filled long ago is not in the account's list. */
+  private async groupOf(port: BrokerPort, o: Order, readMark: number | undefined): Promise<Order[]> {
+    if (!o.complexOrderId) return []
+    const { orders } = await port.getComplexOrder(o.accountNumber, o.complexOrderId)
+    for (const x of orders) port.store(o.accountNumber).observeOrder(x, readMark)
+    return orders
+  }
+
+  /** The entry among a group's orders, done or not, as it is known now: for an exit that is cancelled alone. */
+  private entriesOf(port: BrokerPort, group: Order[] = []): Order[] {
+    return group.filter(isEntry).map((o) => this.effective(port, o))
   }
 
   /**
@@ -1223,13 +1235,12 @@ export class OrderEngine {
    * did not list, and an entry's first fill makes a position the review did not
    * speak of, which would then be without its exits.
    */
-  private stillAsReviewed(r: IntentRow, was: NonNullable<IntentContext['listed']>, orders: Order[], answered: Order[], port: BrokerPort) {
+  private stillAsReviewed(r: IntentRow, was: NonNullable<IntentContext['listed']>, orders: Order[], answered: Order[], group: Order[] | undefined, port: BrokerPort) {
     const store = port.store(r.account)
     // `orders` are the group as it was just read; the stream may have told of one more since.
     const joined = r.targetComplexId ? store.workingOrders().filter((o) => o.complexOrderId === r.targetComplexId && !orders.some((x) => x.id === o.id)) : []
     const known = [...orders, ...joined.map((o) => this.effective(port, o))]
-    // The entry of an exit cancelled alone is not in the answer: as the account knows it.
-    const now = cancelReview(known, r.targetComplexId ? undefined : this.entriesOf(port, r.account, r.context.group))
+    const now = cancelReview(known, r.targetComplexId ? undefined : this.entriesOf(port, group))
     const listed = (id: string) => was.orders.find((x) => x.id === id)
     const sameOrLess = (o: Order) => {
       const before = listed(o.id)

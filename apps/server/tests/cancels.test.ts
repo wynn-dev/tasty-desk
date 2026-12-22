@@ -746,20 +746,39 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     ['fills', 10, { status: 'Filled', legs: [leg(10, 0)] }],
     ['fills in part', 4, { status: 'Live', legs: [leg(10, 6)] }]
   ] as const)
-    it(`one exit of a bracket, whose entry ${what} while the cancel is being allowed: not sent, and the next review says so`, async () => {
-      f = fixture()
-      const { moved, of } = targets['one exit of a bracket']()
-      const entry = f.broker.held.get('A1')![0]
-      const review = await prepare(of(moved))
-      expect(review.summary.join()).not.toMatch(/The entry/)
-      change(entry, entryIs)
-      expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(`The entry #${entry.id} filled ${n} of 10`) })
-      expect(cancels()).toBe(0)
-      const fresh = await prepare(of(moved))
-      expect(fresh.summary).toContain(`The entry #${entry.id} filled ${n} of 10: after this cancel that position is without this exit`)
-      expect((await send(fresh)).outcome).toBe('accepted')
-      expect(cancels()).toBe(1)
-    })
+    for (const streamed of [true, false])
+      it(`one exit of a bracket, whose entry ${what} while the cancel is being allowed, ${streamed ? 'told by the stream' : 'seen only by the last look'}: not sent, and the next review says so`, async () => {
+        f = fixture()
+        const { moved, of } = targets['one exit of a bracket']()
+        const entry = f.broker.held.get('A1')![0]
+        const review = await prepare(of(moved))
+        expect(review.summary.join()).not.toMatch(/The entry/)
+        change(entry, entryIs, streamed)
+        expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(`The entry #${entry.id} filled ${n} of 10`) })
+        expect(cancels()).toBe(0)
+        const fresh = await prepare(of(moved))
+        expect(fresh.summary).toContain(`The entry #${entry.id} filled ${n} of 10: after this cancel that position is without this exit`)
+        expect((await send(fresh)).outcome).toBe('accepted')
+        expect(cancels()).toBe(1)
+      })
+
+  it('one exit of a bracket, whose entry the account does not list: the review says that it filled', async () => {
+    f = fixture()
+    const { moved, of } = targets['one exit of a bracket']()
+    const entry = f.broker.held.get('A1')![0]
+    change(entry, { status: 'Filled', legs: [leg(10, 0)] }, false)
+    f.broker.store('A1').orders.delete(String(entry.id))
+    expect((await prepare(of(moved))).summary).toContain(`The entry #${entry.id} filled 10 of 10: after this cancel that position is without this exit`)
+  })
+
+  it('one exit of a bracket, whose group cannot be read right before sending: not sent', async () => {
+    f = fixture()
+    const { moved, of } = targets['one exit of a bracket']()
+    const review = await prepare(of(moved))
+    f.broker.getComplexOrder = async () => Promise.reject(new Error('HTTP 503'))
+    expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/HTTP 503\. Nothing was sent; review it again/) })
+    expect(cancels()).toBe(0)
+  })
 
   it('one exit of a bracket, whose entry fills further than the review said: not sent', async () => {
     f = fixture()

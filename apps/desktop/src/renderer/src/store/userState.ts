@@ -8,13 +8,10 @@ import { tasty } from '../api'
 const values = new Map<string, unknown>()
 const listeners = new Map<string, Set<(v: unknown) => void>>()
 
-export function initUserState(entries: UserStateEntry[]) {
-  for (const e of entries) if (!e.deleted) values.set(e.key, e.value)
-  tasty.on('userState', (e) => {
-    if (e.deleted) values.delete(e.key)
-    else values.set(e.key, e.value)
-    for (const cb of listeners.get(e.key) ?? []) cb(e.deleted ? undefined : e.value)
-  })
+export function applyUserState(e: UserStateEntry) {
+  if (e.deleted) values.delete(e.key)
+  else values.set(e.key, e.value)
+  for (const cb of listeners.get(e.key) ?? []) cb(e.deleted ? undefined : e.value)
 }
 
 export function getUserState<T>(key: string): T | undefined {

@@ -63,7 +63,7 @@ function AppLockSettings() {
 }
 
 /** Server settings: pairing, connection and device status, read-only, app lock. */
-export function ServerDialog({ onClose }: { onClose: () => void }) {
+export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose: () => void }) {
   const status = useStatus()
   const settings = useSettings()
   const server: ServerLinkStatus = status?.server ?? { state: 'unpaired', permissions: [] }
@@ -97,6 +97,7 @@ export function ServerDialog({ onClose }: { onClose: () => void }) {
   const pair = () =>
     run(
       async () => {
+        onPair() // Keep the result and permissions visible for a user-initiated pairing.
         await tasty.pairServer(isLink ? { link: linkOrCode, name } : { url, code: linkOrCode, name })
         setPairing(false)
         setLinkOrCode('')

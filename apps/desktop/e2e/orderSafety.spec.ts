@@ -1048,6 +1048,7 @@ async function unknownOrder() {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   a = await launch({ server })
   const { home } = a
+  await expectConnected(a.page)
   const { ticket } = await reviewedTicket(a.page)
   await ticket.getByRole('button', { name: /^Send/ }).click()
   await expect(ticket).toContainText(/outcome unknown/i)

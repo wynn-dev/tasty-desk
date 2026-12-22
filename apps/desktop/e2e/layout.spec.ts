@@ -1103,6 +1103,8 @@ test('a chain in the lowest groups shows a row to trade, before and after a shor
   const trade = async (where: string) => {
     const rows = () => canvas.evaluate((el: any) => { const g = el.__grid; const r = g.visibleRows()[0]; const id = ['cAsk', 'cBid'].find((i) => g.drawn(r, i)); return { roomy: g.roomy(), id, strike: g.getRow(r).strike, at: id && g.cellPoint(r, id) } })
     await expect.poll(async () => { const { roomy, id } = await rows(); return [roomy, id] }, where).toEqual([true, 'cAsk'])
+    // The grid follows the money until the pointer is over it.
+    await canvas.hover({ position: { x: 50, y: 45 } })
     const { at, strike } = await rows()
     await canvas.click({ position: at })
     await expect(legs, where).toContainText(`${strike}C`)

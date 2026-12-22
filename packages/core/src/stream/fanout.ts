@@ -1,4 +1,4 @@
-import { QF_MAX_FLOATS_PER_QUOTE, encodeQuote, quoteFieldMask } from '../quoteCodec'
+import { QF_ASK, QF_ASK_SIZE, QF_BID, QF_BID_SIZE, QF_MAX_FLOATS_PER_QUOTE, encodeQuote, quoteFieldMask } from '../quoteCodec'
 import type { Quote, QuoteBatch } from '../types'
 
 /** Where packed quote batches go: a renderer window, a network connection, ... */
@@ -61,6 +61,14 @@ export class QuoteFanout {
   touch(sym: string, mask: number) {
     if (!mask) return
     this.dirty.set(sym, (this.dirty.get(sym) ?? 0) | mask)
+  }
+
+  /** Forget the bid and ask of `sym`: nothing streams them any more, so they must not look current. */
+  clearSides(sym: string) {
+    const q = this.quotes.get(sym)
+    if (!q || (q.bid === undefined && q.ask === undefined && q.bidSize === undefined && q.askSize === undefined)) return
+    q.bid = q.ask = q.bidSize = q.askSize = undefined
+    this.touch(sym, QF_BID | QF_ASK | QF_BID_SIZE | QF_ASK_SIZE)
   }
 
   get hasDirty() {

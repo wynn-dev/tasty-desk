@@ -99,11 +99,13 @@ export class DesktopMarket {
     for (const off of this.offs) off()
     this.client = client
     this.serverIds.clear()
+    this.clearSides()
     this.offs = [
       client.on('quotes', (b) => this.onServerQuotes(b)),
       client.on('candles', (u) => this.onServerCandles(u)),
       client.on('timesales', (u) => this.onServerTimeSales(u)),
-      client.on('ready', () => this.serverIds.clear())
+      client.on('ready', () => this.serverIds.clear()),
+      client.on('state', (s) => s.state !== 'ready' && this.clearSides())
     ]
     const syms = this.fan.watched()
     if (syms.length) client.subscribeQuotes(syms)
@@ -115,6 +117,13 @@ export class DesktopMarket {
     for (const off of this.offs) off()
     this.offs = []
     this.client = null
+    this.clearSides()
+  }
+
+  /** Without the server's stream no bid or ask is current: clear them in every window now. */
+  private clearSides() {
+    for (const sym of this.fan.quotes.keys()) this.fan.clearSides(sym)
+    this.fan.flush()
   }
 
   /** A different server starts with fresh subscriptions from the reloaded windows. */
@@ -189,6 +198,8 @@ export class DesktopMarket {
     const fresh = [...new Set(symbols)].filter((s) => s && !w.quotes.has(s))
     for (const s of fresh) w.quotes.add(s)
     if (!fresh.length) return
+    // Nobody watched it, so its last bid and ask are old: this window waits for the server's.
+    for (const s of fresh) if (!this.fan.isWatched(s)) this.fan.clearSides(s)
     const { added } = this.fan.subscribe(wc.id, this.sink(wc), fresh)
     if (added.length) this.client?.subscribeQuotes(added)
   }

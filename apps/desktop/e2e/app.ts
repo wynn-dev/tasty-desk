@@ -1,6 +1,6 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
-import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -40,11 +40,18 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
   const pairEnv: Record<string, string> = {}
   // A fresh profile pairs (also with a server the test started itself); a reused profile is already paired.
   if (!opts.home && opts.permissions !== false) pairEnv.TASTY_DESK_PAIR = server.pair(opts.permissions ?? 'all').link
+  // Electron looks for a key store on the Linux session bus before the first pairing. On a machine
+  // without a desktop that waits 25 s for a portal that cannot start, so tests stay off the bus.
+  if (process.platform === 'linux') childEnv.DBUS_SESSION_BUS_ADDRESS = 'disabled:'
   const app = await electron.launch({
     args: [join(ROOT, 'out/main/index.js')],
     cwd: ROOT,
     env: { ...childEnv, TASTY_DESK_HOME: dir, TASTY_DESK_TEST_HOOKS: '1', TASTY_DESK_TEST_AUTH: opts.auth ?? 'allow', ...pairEnv, ...(opts.env ?? {}) }
   })
+  const child = app.process()
+  const quitLog = join(dir, 'quit.log')
+  rmSync(quitLog, { force: true })
+  await recordQuit(app, quitLog)
   const page = await app.firstWindow()
   await page.waitForLoadState('domcontentloaded')
   // App lock: with the scripted Touch ID allowing, it unlocks itself right after launch.
@@ -55,11 +62,78 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
     home: dir,
     server,
     async close(o) {
-      await app.close().catch(() => {})
-      if (!o?.keepHome) rmSync(dir, { recursive: true, force: true })
-      if (!o?.keepServer && !opts.server) await server.stop()
+      try {
+        await closeApp(app, child, quitLog)
+      } finally {
+        if (!o?.keepHome) rmSync(dir, { recursive: true, force: true })
+        if (!o?.keepServer && !opts.server) await server.stop()
+      }
     }
   }
+}
+
+/** Have the main process note each step of its quit, and every 5 s that it is still running. */
+async function recordQuit(app: ElectronApplication, file: string) {
+  await app.evaluate(({ app, BrowserWindow }, file) => {
+    const { appendFileSync } = process.getBuiltinModule('node:fs')
+    const note = (step: string) => {
+      try {
+        appendFileSync(file, `${new Date().toISOString()} ${step}\n`)
+      } catch {
+        /* the profile is gone; never add an error to the quit */
+      }
+    }
+    // Electron answers an uncaught error with a box that blocks the app until someone clicks it.
+    process.on('uncaughtExceptionMonitor', (e) => note(`uncaught ${e?.stack ?? e}`))
+    const watch = (w: Electron.BrowserWindow) => {
+      const id = w.id
+      w.on('close', () => note(`window ${id} close`))
+      w.on('closed', () => note(`window ${id} closed`))
+      w.on('unresponsive', () => note(`window ${id} unresponsive`))
+    }
+    BrowserWindow.getAllWindows().forEach(watch)
+    app.on('browser-window-created', (_e, w) => watch(w))
+    app.on('before-quit', () => {
+      note('before-quit')
+      setInterval(() => note(`main still running, ${BrowserWindow.getAllWindows().length} window(s) open`), 5000).unref()
+    })
+    app.on('will-quit', () => note('will-quit'))
+    app.on('quit', () => note('quit'))
+    process.on('exit', () => note('exit'))
+  }, file)
+}
+
+/** Close the app. If it does not exit, fail with the step its quit is stuck in, and end it. */
+async function closeApp(app: ElectronApplication, child: ChildProcess, quitLog: string) {
+  const closing = app.close().catch(() => {})
+  let timer: NodeJS.Timeout | undefined
+  const stuck = await Promise.race([
+    closing.then(() => false),
+    new Promise<boolean>((r) => (timer = setTimeout(() => r(true), 20_000)))
+  ])
+  clearTimeout(timer)
+  if (!stuck) return
+  const run = (cmd: string, args: string[]) => spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000 }).stdout ?? ''
+  let steps = 'none: the main process never started to quit'
+  try {
+    steps = readFileSync(quitLog, 'utf8')
+  } catch {
+    /* nothing recorded */
+  }
+  // Playwright starts the app as its own process group.
+  const group = run('ps', ['-A', '-o', 'pgid=,pid=,stat=,etime=,command='])
+    .split('\n')
+    .filter((l) => Number(l.trim().split(/\s+/)[0]) === child.pid)
+    .map((l) => l.trim().slice(0, 300))
+  const stack = process.platform === 'darwin' ? run('sample', [String(child.pid), '1']).slice(0, 20_000) : ''
+  const exit = `exit code ${child.exitCode}, signal ${child.signalCode}`
+  try {
+    process.kill(-child.pid!, 'SIGKILL')
+  } catch {
+    /* already gone */
+  }
+  await closing
+  throw new Error(`The app did not close within 20 s (${exit}).\nQuit steps:\n${steps}\nProcesses:\n${group.join('\n') || 'none'}\n${stack}`)
 }
 
 /** A panel by kind: watchlist, positions, orders, account, ticket, chain, chart, timesales. */

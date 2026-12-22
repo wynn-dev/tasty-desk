@@ -6,6 +6,7 @@ import { haptic } from '../../lib/haptics'
 import { settings } from '../../lib/state'
 import { useStore } from '../../lib/store'
 import { pt } from '../../lib/textScale'
+import { SheetBody } from '../SheetBody'
 
 const GROUPS: { id: ChainColumn['group']; label: string }[] = [
   { id: 'market', label: 'Prices and volatility' },
@@ -23,7 +24,7 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
     <UI.Sheet.Root open={open} onOpenChange={onOpenChange} snapPoints={[0.62]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ height: 420 }} data-testid="column-picker">
+          <SheetBody testID="column-picker" style={{ height: '62vh' }}>
             <div className="row" style={{ padding: '8px 8px 4px 14px', gap: 8 }}>
               <span className="strong" style={{ fontSize: pt(15) }}>
                 Chain columns
@@ -39,6 +40,7 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
             <span className="muted" style={{ fontSize: pt(12), padding: '0 14px 6px' }}>
               Bid and ask always show. The rest show when there is room; a dash marks one that does not fit now.
             </span>
+            <div className="col scroll" style={{ flex: 1 }}>
             {GROUPS.map((g) => (
               <div key={g.id} className="col" style={{ padding: '8px 14px', gap: 8 }}>
                 <span className="lbl">{g.label}</span>
@@ -50,7 +52,7 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
                         key={c.id}
                         type="button"
                         className={on ? 'chip chipOn' : 'chip'}
-                        style={{ height: 36 }}
+                        style={{ minHeight: 36, height: 'auto' }}
                         data-testid={`column-${c.id}`}
                         aria-pressed={on}
                         onClick={() => set(on ? chosen.filter((x) => x !== c.id) : [...chosen, c.id])}
@@ -63,7 +65,8 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
                 </div>
               </div>
             ))}
-          </div>
+            </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>

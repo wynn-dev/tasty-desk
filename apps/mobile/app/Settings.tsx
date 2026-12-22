@@ -13,15 +13,15 @@ import { settings, type Appearance, type GridRenderer } from '../lib/state'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
-import { AUTO_GRID, useDark } from './theme'
+import { AUTO_GRID } from './theme'
+import { SheetBody } from './SheetBody'
 
 export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const dark = useDark()
   return (
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.95]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ height: 'min(760px, 95vh)' }}>
+          <SheetBody style={{ height: 'min(760px, 95vh)' }}>
             <div className="paneHead">
               <UI.Sheet.Close style={{ background: 'none', border: 0, padding: 0 }}>
                 <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
@@ -31,7 +31,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
               </UI.Sheet.Title>
             </div>
             <Settings />
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>
@@ -40,11 +40,11 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
-    <div className="row" style={{ gap: 10, minHeight: 30 }}>
-      <span className="muted" style={{ width: 130, fontSize: pt(12.5) }}>
+    <div className="row" style={{ columnGap: 10, minHeight: 30, flexWrap: 'wrap' }}>
+      <span className="muted" style={{ width: pt(118), fontSize: pt(12.5) }}>
         {k}
       </span>
-      <div className="row grow" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <div className="row" style={{ flex: `1 1 ${pt(150)}`, gap: 8, flexWrap: 'wrap' }}>
         {children}
       </div>
     </div>

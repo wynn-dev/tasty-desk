@@ -7,6 +7,7 @@ import { haptic } from '../lib/haptics'
 import { createList, deleteList, listNameError, renameList } from '../lib/lists'
 import { ui } from '../lib/state'
 import { pt } from '../lib/textScale'
+import { SheetBody } from './SheetBody'
 
 const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 
@@ -78,7 +79,7 @@ function NameSheet({ lists, from, onClose }: { lists: Watchlist[]; from?: string
     <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && onClose()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="list-name-sheet">
+          <SheetBody testID="list-name-sheet" style={{ padding: 16, gap: 12 }}>
             <UI.Sheet.Title>
               <span className="lbl">{from === undefined ? 'New list' : `Rename ${from}`}</span>
             </UI.Sheet.Title>
@@ -108,7 +109,7 @@ function NameSheet({ lists, from, onClose }: { lists: Watchlist[]; from?: string
                 {busy ? 'Saving…' : from === undefined ? 'Create' : 'Rename'}
               </button>
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>
@@ -122,7 +123,7 @@ function DeleteSheet({ list, onClose }: { list: Watchlist; onClose: () => void }
     <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && onClose()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="list-delete-sheet">
+          <SheetBody testID="list-delete-sheet" style={{ padding: 16, gap: 12 }}>
             <UI.Sheet.Title>
               <span className="lbl">Delete list</span>
             </UI.Sheet.Title>
@@ -149,7 +150,7 @@ function DeleteSheet({ list, onClose }: { list: Watchlist; onClose: () => void }
                 {busy ? 'Deleting…' : 'Delete'}
               </button>
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>

@@ -20,7 +20,7 @@ import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } fr
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
 import { draftOf, stageLeg, type TicketDraft } from '../lib/ticket'
-import { pt } from '../lib/textScale'
+import { barText, pt, useTextScale } from '../lib/textScale'
 import { Empty, Seg } from './bits'
 import { ColumnPicker } from './chain/Columns'
 import { ChainGrid } from './chain/Grid'
@@ -29,9 +29,11 @@ import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
 import type { ScrollHandle } from './grid/openAt'
 import { VOL_VIEWS, VolView } from './vol/VolView'
+import { SheetBody } from './SheetBody'
 
-/** Room of the CHAIN | VOL switch. */
+/** Room of the CHAIN | VOL switch, at the standard text size. */
 const SEG_W = 120
+const TOOLS_H = 38
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -101,6 +103,10 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
   const picked = useStore(selection, (s) => s[und.symbol]?.expiry)
   const volView = useStore(ui, (s) => s.volView)
   const metrics = useMetrics(und.symbol)
+  const text = useTextScale()
+  const bar = barText(text)
+  const segW = SEG_W * bar
+  const toolsH = Math.round(TOOLS_H * bar)
   // on a narrow panel the last views are off to the right: bring the shown one in
   const tools = useRef<ScrollHandle | null>(null)
   const chips = useRef<HTMLDivElement | null>(null)
@@ -108,10 +114,10 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
     const r = requestAnimationFrame(() => {
       const last = mode === 'vol' && VOL_VIEWS.findIndex((v) => v.id === volView) > 2
       const content = chips.current?.getBoundingClientRect().width ?? 0
-      tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - SEG_W)) : 0, y: 0, animated: false })
+      tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - segW)) : 0, y: 0, animated: false })
     })
     return () => cancelAnimationFrame(r)
-  }, [mode, volView, width])
+  }, [mode, volView, width, segW])
 
   // the picked expiration, or the first at least a week out
   const byDate = useMemo(() => [...chain.expirations].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), [chain])
@@ -139,7 +145,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
   useQuoteSubs(draft.legs.map((l) => l.instrument.streamerSymbol))
 
   const top = rows.length ? rows[rows.length - 1].strike : 0
-  const fit = useMemo(() => fitColumns(normalizeChainColumns(chosen), width, Math.min(top, spot ?? top)), [chosen, width, top, spot === undefined])
+  const fit = useMemo(() => fitColumns(normalizeChainColumns(chosen), width, Math.min(top, spot ?? top), text), [chosen, width, top, spot === undefined, text])
 
   const onStage = useCallback(
     (inst: Instrument, side: 'buy' | 'sell') => {
@@ -154,8 +160,8 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
     <>
       <OptionStats underlying={und} exp={exp} width={width} />
       <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} />
-      <div className="row" style={{ flex: 'none', height: 39, borderBottom: '1px solid var(--line)' }}>
-        <div className="row" style={{ paddingLeft: 8, width: SEG_W, boxSizing: 'border-box', flex: 'none' }}>
+      <div className="row bar" style={{ flex: 'none', height: toolsH + 1, borderBottom: '1px solid var(--line)' }}>
+        <div className="row" style={{ paddingLeft: 8, width: segW, boxSizing: 'border-box', flex: 'none' }}>
           <Seg<ChainMode>
             value={mode}
             options={[
@@ -166,8 +172,8 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
             testID="chain-mode"
           />
         </div>
-        <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: 38 }}>
-          <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: 38, width: 'max-content' }}>
+        <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: toolsH }}>
+          <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: toolsH, width: 'max-content' }}>
             {mode === 'vol' ? (
               VOL_VIEWS.map((v) => (
                 <button
@@ -208,7 +214,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
           </div>
         </UI.Scroll>
         {mode === 'chain' ? (
-          <button type="button" className="iconBtn" style={{ borderLeft: '1px solid var(--line)', height: 38, padding: '0 10px' }} onClick={() => setPicker(true)} data-testid="chain-columns">
+          <button type="button" className="iconBtn" style={{ borderLeft: '1px solid var(--line)', height: toolsH, padding: '0 10px' }} onClick={() => setPicker(true)} data-testid="chain-columns">
             COLS
           </button>
         ) : null}
@@ -217,17 +223,17 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
         <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} />
       ) : (
         <>
-          <div className="thead" style={{ padding: 0 }}>
+          <div className="thead" style={{ padding: 0, '--fs': String(Math.min(bar, fit.zoom)) }}>
             {fit.side.map((c) => (
-              <span key={c.id} className="th" style={{ width: c.width, boxSizing: 'border-box', paddingRight: 6 }}>
+              <span key={c.id} className="th" style={{ width: c.width * fit.zoom, boxSizing: 'border-box', paddingRight: 6 * fit.zoom }}>
                 {c.label}
               </span>
             ))}
-            <span className="th" style={{ width: fit.strikeWidth, textAlign: 'center' }}>
+            <span className="th" style={{ width: fit.strikeWidth * fit.zoom, textAlign: 'center' }}>
               STRIKE
             </span>
             {[...fit.side].reverse().map((c) => (
-              <span key={c.id} className="th" style={{ width: c.width, boxSizing: 'border-box', paddingRight: 6 }}>
+              <span key={c.id} className="th" style={{ width: c.width * fit.zoom, boxSizing: 'border-box', paddingRight: 6 * fit.zoom }}>
                 {c.label}
               </span>
             ))}
@@ -246,17 +252,17 @@ function Staged({ draft, spotSym, multiplier, onTrade }: { draft: TicketDraft; s
   return (
     <>
       <StagedBar draft={draft} onRisk={() => setRisk(true)} onTrade={onTrade} />
-      <UI.Sheet.Root open={risk} onOpenChange={setRisk} snapPoints={[0.62, 0.95]}>
+      <UI.Sheet.Root open={risk} onOpenChange={setRisk} snapPoints={[0.7]}>
         <UI.Sheet.Viewport>
           <UI.Sheet.Popup>
-            <div className="td sheetBody" style={{ height: 500 }}>
+            <SheetBody style={{ height: '70vh' }}>
               <div className="row" style={{ justifyContent: 'flex-end', padding: '4px 8px 0' }}>
                 <button type="button" className="iconBtn accent" onClick={() => setRisk(false)} data-testid="risk-close">
                   DONE
                 </button>
               </div>
               <LiveRisk draft={draft} spotSym={spotSym} multiplier={multiplier} />
-            </div>
+            </SheetBody>
           </UI.Sheet.Popup>
         </UI.Sheet.Viewport>
       </UI.Sheet.Root>

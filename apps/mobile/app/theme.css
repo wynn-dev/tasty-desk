@@ -74,6 +74,10 @@
 .tabbar,
 .thead,
 .stats,
+.volRead,
+.volNote,
+.volKey,
+.volHint,
 .bar {
   --fs: var(--tb, 1);
 }
@@ -432,7 +436,7 @@
 
 /* ------------------------------------------------------------ tables */
 .thead {
-  height: 24px;
+  min-height: calc(24px * var(--fs));
   flex: none;
   display: flex;
   flex-direction: row;
@@ -587,7 +591,6 @@
 .exp {
   flex: none;
   box-sizing: border-box;
-  height: 50px;
   padding: 0 7px;
   display: flex;
   flex-direction: column;
@@ -621,8 +624,8 @@
 .expMark {
   font-size: calc(9px * var(--fs));
   font-weight: 700;
-  line-height: 12px;
-  width: 13px;
+  line-height: calc(12px * var(--fs));
+  width: calc(13px * var(--fs));
   text-align: center;
   border-radius: 2px;
   background-color: var(--text);
@@ -811,7 +814,7 @@
 /* ------------------------------------------------------------ vol views */
 .volRead {
   flex: none;
-  height: 30px;
+  min-height: calc(30px * var(--fs));
   gap: 10px;
   padding: 0 10px;
   font-size: calc(12px * var(--fs));
@@ -821,7 +824,7 @@
 }
 .volNote {
   flex: none;
-  height: 24px;
+  min-height: calc(24px * var(--fs));
   padding: 0 10px;
   font-size: calc(11px * var(--fs));
   color: var(--accent);
@@ -839,7 +842,7 @@
 }
 .volKey {
   flex: none;
-  height: 24px;
+  min-height: calc(24px * var(--fs));
   gap: 14px;
   padding: 0 10px;
   font-size: calc(10px * var(--fs));

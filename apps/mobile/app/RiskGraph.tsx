@@ -7,6 +7,7 @@ import { pnl, px } from '../lib/format'
 import { riskCurve, riskLegsOf, type RiskCurve } from '../lib/options'
 import { netPrices } from '../lib/pricing'
 import { getQuote } from '../lib/quotes'
+import { barText, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
 import { Empty, Stat } from './bits'
 import { usePalette } from './theme'
@@ -15,6 +16,7 @@ import { textCache, type GridPalette } from './grid/textCache'
 
 export function RiskGraph({ draft, spot, multiplier }: { draft: TicketDraft; spot?: number; multiplier: number }) {
   const pal = usePalette()
+  const k = barText(useTextScale())
   const host = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   useEffect(() => {
@@ -57,7 +59,7 @@ export function RiskGraph({ draft, spot, multiplier }: { draft: TicketDraft; spo
         <Stat k="Spot" v={px(spot)} />
       </div>
       <div ref={host} style={{ flex: 1, minHeight: 160 }}>
-        {size.w > 0 && size.h > 0 ? <UI.Canvas width={size.w} height={size.h} draw={(c) => paintRisk(c, curve, spot, size.w, size.h, pal)} /> : null}
+        {size.w > 0 && size.h > 0 ? <UI.Canvas width={size.w} height={size.h} draw={(c) => (c.save(), c.scale(k, k), paintRisk(c, curve, spot, size.w / k, size.h / k, pal), c.restore())} /> : null}
       </div>
     </div>
   )

@@ -13,6 +13,7 @@ import { haptic } from '../../lib/haptics'
 import { TEST_HOOKS } from '../../lib/hooks'
 import type { VolViewId } from '../../lib/state'
 import { useStore } from '../../lib/store'
+import { barText, useTextScale } from '../../lib/textScale'
 import { noCanvas } from '../../lib/testing'
 import { cellSelection, heatReadout, missingSlice } from '../../lib/vol'
 import { Empty } from '../bits'
@@ -33,7 +34,10 @@ export const VOL_VIEWS: { id: VolViewId; label: string }[] = [
 const pc = (v: number | undefined, d = 1) => (v === undefined ? '—' : `${(v * 100).toFixed(d)}%`)
 const pts = (v: number | undefined) => (v === undefined ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}`)
 
-export function VolView({ und, view, width, exp, metrics }: { und: Instrument; view: VolViewId; width: number; exp: ChainExpiration; metrics?: MarketMetrics }) {
+export function VolView({ und, view, width: points, exp, metrics }: { und: Instrument; view: VolViewId; width: number; exp: ChainExpiration; metrics?: MarketMetrics }) {
+  // laid out at the standard text size in a panel that much narrower, then enlarged as a whole
+  const zoom = barText(useTextScale())
+  const width = points / zoom
   const surface = useSurface(und.symbol)
   const strike = useStore(selection, (s) => s[und.symbol]?.strike)
   const delta = useStore(selection, (s) => s[und.symbol]?.delta)
@@ -80,7 +84,7 @@ export function VolView({ und, view, width, exp, metrics }: { und: Instrument; v
           {missing}
         </div>
       ) : null}
-      <VolCanvas symbol={und.symbol} view={view} slices={slices} slice={slice} chosen={expKey} strike={point?.strike} cell={cell.cell ? cell.delta : undefined} width={width} metrics={metrics} today={today} />
+      <VolCanvas symbol={und.symbol} view={view} slices={slices} slice={slice} chosen={expKey} strike={point?.strike} cell={cell.cell ? cell.delta : undefined} width={width} zoom={zoom} metrics={metrics} today={today} />
     </div>
   )
 }
@@ -138,8 +142,8 @@ function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePo
   ]
 }
 
-function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice: Slice; chosen: string; strike?: number; cell?: number; width: number; metrics?: MarketMetrics; today: string }) {
-  const { view, slices, slice, width: w } = p
+function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice: Slice; chosen: string; strike?: number; cell?: number; width: number; zoom: number; metrics?: MarketMetrics; today: string }) {
+  const { view, slices, slice, width: w, zoom } = p
   const pal = usePalette()
   const dark = useDark()
   const still = useStore(noCanvas)
@@ -148,12 +152,12 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
   useEffect(() => {
     const el = host.current
     if (!el) return
-    const m = () => setH(Math.round(el.getBoundingClientRect().height))
+    const m = () => setH(Math.round(el.getBoundingClientRect().height) / zoom)
     m()
     const ro = new ResizeObserver(m)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [zoom])
 
   // a scale is kept while it still fits, so live updates do not rescale the axis
   const scales = useRef<Record<string, Scale | undefined>>({})
@@ -216,12 +220,14 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
   }
   const touchRef = useRef(touch)
   touchRef.current = touch
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
   const gestures = useGesture(
     useMemo(
       () =>
         Gestures.race(
-          Gestures.pan({ minDist: 4, onChange: (e) => touchRef.current(e.x, e.y) }),
-          Gestures.tap({ onEnd: (e, ok) => ok && touchRef.current(e.x, e.y) })
+          Gestures.pan({ minDist: 4, onChange: (e) => touchRef.current(e.x / zoomRef.current, e.y / zoomRef.current) }),
+          Gestures.tap({ onEnd: (e, ok) => ok && touchRef.current(e.x / zoomRef.current, e.y / zoomRef.current) })
         ),
       []
     )
@@ -230,9 +236,12 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
   const draw = (c: SkContext) => {
     const s = state.current
     const m = s.model
+    c.save()
+    c.scale(zoom, zoom)
     if (m.view === 'smile' && m.m) paintSmile(c, m.m, s.point, s.w, s.h, pal)
     else if ((m.view === 'term' || m.view === 'skew') && m.m) paintTime(c, m.m, s.slice.key, s.w, s.h, pal)
     else if (m.view === 'heatmap' && m.m) paintHeat(c, m.m, s.slice.key, s.cell ?? s.point?.delta, s.w, s.h, pal, dark)
+    c.restore()
   }
   return (
     <>
@@ -242,13 +251,13 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
         ) : h > 40 && !(TEST_HOOKS && still) ? (
           model.view === 'surface' ? (
             <>
-              <Surface3D model={model.m} selected={slice.key} sel={point} w={w} h={h} pal={pal} dark={dark} />
+              <Surface3D model={model.m} selected={slice.key} sel={point} w={w} h={h} zoom={zoom} pal={pal} dark={dark} />
               <span className="volHint">Drag to turn, double-tap to reset</span>
             </>
           ) : (
             <>
-              <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h }}>
-                <UI.Canvas key={`${view}${dark}`} width={w} height={h} signals={signals} draw={draw} />
+              <div style={{ position: 'absolute', left: 0, top: 0, width: w * zoom, height: h * zoom }}>
+                <UI.Canvas key={`${view}${dark}`} width={w * zoom} height={h * zoom} signals={signals} draw={draw} />
               </div>
               <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }} />
             </>

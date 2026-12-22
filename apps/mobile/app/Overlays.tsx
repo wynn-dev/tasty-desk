@@ -22,6 +22,7 @@ import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
+import { SheetBody } from './SheetBody'
 
 export function LockCover() {
   const s = useStore(lock)
@@ -92,7 +93,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void respond(false))}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="approval-sheet">
+          <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>
               <UI.Sheet.Title>
                 <span className="lbl accent">Agent request</span>
@@ -126,7 +127,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
                 Approve · {biometry().name}
               </button>
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>

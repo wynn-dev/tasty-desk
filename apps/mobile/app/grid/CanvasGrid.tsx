@@ -52,6 +52,8 @@ export interface GridGeometry {
 }
 
 export interface CanvasGridProps {
+  /** how much larger the table is on screen than the sizes given here (lib/gridFit.ts) */
+  zoom?: number
   rows: number
   rowHeight: number
   columns: GridColumn[]
@@ -82,6 +84,7 @@ export function CanvasGrid(p: CanvasGridProps) {
   // test builds: where a finger scrolled to (native writes to scrollY call no subscribers)
   const heard = useValue(0)
   const flashClock = useValue(0)
+  const zoom = p.zoom ?? 1
   const propsRef = useRef(p)
   propsRef.current = p
   const redraw = useValue(0)
@@ -123,28 +126,33 @@ export function CanvasGrid(p: CanvasGridProps) {
   const widths = useMemo(() => {
     const fixed = p.columns.reduce((n, c) => n + (c.flex ? 0 : c.width), 0)
     const flexCount = p.columns.filter((c) => c.flex).length || 1
-    const share = Math.max(0, size.w - fixed) / flexCount
+    const share = Math.max(0, size.w / zoom - fixed) / flexCount
     return p.columns.map((c) => (c.flex ? Math.max(c.width, share) : c.width))
-  }, [p.columns, size.w])
+  }, [p.columns, size.w, zoom])
 
   const signals = useMemo(() => [...p.signals, scrollY, flashClock, redraw], [p.signals, scrollY, flashClock, redraw])
 
   const draw = (canvas: SkContext) => {
     const q = propsRef.current
     const pal = q.palette
-    const top = scrollY.get()
+    // everything below is at the standard text size; the canvas enlarges it
+    const width = size.w / zoom
+    const height = size.h / zoom
+    const top = scrollY.get() / zoom
     const first = Math.max(0, Math.floor(top / q.rowHeight))
-    const last = Math.min(q.rows, Math.ceil((top + size.h) / q.rowHeight))
+    const last = Math.min(q.rows, Math.ceil((top + height) / q.rowHeight))
+    canvas.save()
+    canvas.scale(zoom, zoom)
     const D = UI.Drawing
     const paint = textCache.fillPaint()
     paint.setColor(color(pal.panel))
-    canvas.drawRect(D.XYWHRect(0, 0, size.w, size.h), paint)
+    canvas.drawRect(D.XYWHRect(0, 0, width, height), paint)
     for (let r = first; r < last; r++) {
       const y = r * q.rowHeight - top
       const bg = q.rowBackground?.(r)
       if (bg) {
         paint.setColor(color(bg))
-        canvas.drawRect(D.XYWHRect(0, y, size.w, q.rowHeight), paint)
+        canvas.drawRect(D.XYWHRect(0, y, width, q.rowHeight), paint)
       }
       let x = 0
       for (let c = 0; c < q.columns.length; c++) {
@@ -159,25 +167,26 @@ export function CanvasGrid(p: CanvasGridProps) {
         }
         x += w
       }
-      q.paintRow?.(canvas, r, y, size.w)
+      q.paintRow?.(canvas, r, y, width)
       paint.setColor(color(pal.line))
-      canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1, size.w, 1), paint)
+      canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1 / zoom, width, 1 / zoom), paint)
     }
     if (q.overlay) {
       const xs = [0]
       for (const w of widths) xs.push(xs[xs.length - 1] + w)
-      q.overlay(canvas, { top, width: size.w, height: size.h, rowHeight: q.rowHeight, xs, first, last })
+      q.overlay(canvas, { top, width, height, rowHeight: q.rowHeight, xs, first, last })
     }
+    canvas.restore()
   }
 
   const hit = (x: number, y: number) => {
     const q = propsRef.current
-    const row = Math.floor(y / q.rowHeight)
+    const row = Math.floor(y / zoom / q.rowHeight)
     if (row < 0 || row >= q.rows) return null
     let acc = 0
     for (let c = 0; c < widths.length; c++) {
       acc += widths[c]
-      if (x < acc) return { row, col: c }
+      if (x / zoom < acc) return { row, col: c }
     }
     return { row, col: widths.length - 1 }
   }
@@ -202,11 +211,12 @@ export function CanvasGrid(p: CanvasGridProps) {
           })
         ),
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [widths]
+      [widths, zoom]
     )
   )
 
-  const scroll = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: p.rowHeight, viewport: size.h, offset: scrollY, rowId: p.rowId })
+  const rowH = p.rowHeight * zoom
+  const scroll = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: rowH, viewport: size.h, offset: scrollY, rowId: p.rowId })
 
   return (
     <div ref={host} data-testid={p.testID} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -221,9 +231,9 @@ export function CanvasGrid(p: CanvasGridProps) {
         {...(p.openAt ? scroll : null)}
         {...(TEST_HOOKS && still ? { onScroll: (e: ScrollEvent) => (scroll.onScroll(e), heard.set(e.offset.y)) } : null)}
       >
-        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * p.rowHeight), width: '100%' }}>{p.rowLayer}</div>
+        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * rowH), width: '100%' }}>{p.rowLayer}</div>
       </UI.Scroll>
-      {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={p.rowHeight} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
+      {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={rowH} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
       {p.children}
     </div>
   )

@@ -39,6 +39,7 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
 
   return (
     <UI.ReservedRegions.Provider style={{ flex: 1 }}>
+    <TextProbe />
     <div className={dark ? 'td' : 'td td-light'} onPointerDown={noteActivity} style={{ position: 'relative' }}>
       {paired ? <Shell /> : <Pairing initialLink={link} />}
       {paired && tradeKey === 'setup' && !keyLater && !locked ? (

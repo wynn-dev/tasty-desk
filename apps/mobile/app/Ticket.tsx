@@ -175,7 +175,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               <input
                 className="input"
                 aria-label="Good till date"
-                style={{ width: 130 }}
+                style={{ width: pt(118) }}
                 value={d.gtdDate ?? ''}
                 placeholder="YYYY-MM-DD"
                 onChange={(e) => set((x) => ({ ...x, gtdDate: (e.target as HTMLInputElement).value }))}
@@ -288,7 +288,7 @@ function LegRow({
           </button>
         ) : null}
       </div>
-      <div className="row" style={{ gap: 14 }}>
+      <div className="row" style={{ columnGap: 14, flexWrap: 'wrap' }}>
         <span className={fresh ? '' : 'stale'} style={{ fontSize: pt(12) }}>
           <span className="lbl">bid </span>
           {px(q?.bid)}
@@ -317,12 +317,12 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
   const needsLimit = draft.orderType === 'Limit' || draft.orderType === 'Stop Limit'
   const needsStop = draft.orderType === 'Stop' || draft.orderType === 'Stop Limit'
   return (
-    <div className="row" style={{ gap: 10, alignItems: 'flex-end' }}>
+    <div className="row" style={{ gap: 10, alignItems: 'flex-start', flexWrap: 'wrap' }}>
       {needsStop ? (
         <PriceInput label="Stop" value={draft.stop} disabled={disabled} testID="ticket-stop" onChange={(v) => onChange((x) => ({ ...x, stop: v }))} />
       ) : null}
       {needsLimit ? (
-        <div className="col" style={{ flex: 2, gap: 6 }}>
+        <div className="col" style={{ flex: `2 1 ${pt(200)}`, gap: 6 }}>
           <PriceInput
             label={draft.legs.length > 1 ? 'Net limit' : 'Limit'}
             value={draft.limit}
@@ -331,13 +331,13 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
             onChange={(v) => onChange((x) => ({ ...x, limit: v }))}
           />
           {n ? (
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               {(['bid', 'mid', 'ask'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
                   className="chip"
-                  style={{ flex: 1, justifyContent: 'center' }}
+                  style={{ flex: '1 0 auto', justifyContent: 'center' }}
                   data-testid={`ticket-${k}`}
                   disabled={disabled || (k === 'mid' && !n.onTick)}
                   onClick={() => {
@@ -364,7 +364,7 @@ function PriceInput({ label, value, disabled, onChange, testID }: { label: strin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
   return (
-    <div className="field" style={{ flex: 1 }}>
+    <div className="field" style={{ flex: `1 1 ${pt(100)}` }}>
       <span className="lbl">{label}</span>
       <input
         className="input"
@@ -399,7 +399,7 @@ function Bracket({ draft, disabled, onChange }: { draft: TicketDraft; disabled: 
         BRACKET (OTOCO) {on ? 'ON' : 'OFF'}
       </button>
       {on ? (
-        <div className="row" style={{ gap: 10 }}>
+        <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
           <PriceInput label="Take profit" value={draft.bracket?.takeProfit} disabled={disabled} testID="ticket-tp" onChange={(v) => onChange((x) => ({ ...x, bracket: { ...x.bracket, takeProfit: v } }))} />
           <PriceInput label="Stop loss" value={draft.bracket?.stopLoss} disabled={disabled} testID="ticket-sl" onChange={(v) => onChange((x) => ({ ...x, bracket: { ...x.bracket, stopLoss: v } }))} />
         </div>

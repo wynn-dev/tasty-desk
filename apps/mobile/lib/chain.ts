@@ -12,6 +12,7 @@ import {
   visibleChainColumns,
   type ChainColumnId
 } from '@tasty-desk/core/options'
+import { gridZoom } from './gridFit'
 import type { ChainStrike, MarketMetrics, OptionChain, Quote, TickSize } from '@tasty-desk/core/types'
 
 // ------------------------------------------------------------------ rows
@@ -84,6 +85,8 @@ export interface SideColumn {
 }
 
 export interface ChainColumnsFit {
+  /** how much larger than these widths the chain is on screen */
+  zoom: number
   /** call side, outermost first; puts mirror it */
   side: SideColumn[]
   strikeWidth: number
@@ -91,17 +94,27 @@ export interface ChainColumnsFit {
 
 /** Core widths are for 12 px type with desktop padding; the phone's cells are tighter. */
 const TIGHT = 0.88
+/** Four figures and up need wider price cells. */
+const priceWidth = (maxPrice: number) => {
+  const digits = Math.floor(Math.max(1, maxPrice)).toString().length
+  return digits > 3 ? 40 + digits * 6 : 0
+}
 
-/** The chosen columns that fit a chain this wide, stretched to fill it. */
-export function fitColumns(chosen: readonly ChainColumnId[], width: number, maxPrice = 0): ChainColumnsFit {
+/** Height of a strike at the standard text size. */
+export const CHAIN_ROW = 36
+
+/** The chosen columns that fit a chain `points` wide at this text size, stretched to fill it. */
+export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1): ChainColumnsFit {
+  // bid and ask always show, so they bound how far the chain can grow
+  const least = visibleChainColumns([], 0, priceWidth(maxPrice)).reduce((s, c) => s + c.width, 0) * TIGHT
+  const zoom = gridZoom(text, points, 58 + 2 * least, CHAIN_ROW)
+  const width = points / zoom
   const strikeWidth = width >= 600 ? 76 : width >= 440 ? 64 : 58
   const room = Math.max(0, (width - strikeWidth) / 2)
-  // four figures and up need wider price cells
-  const digits = Math.floor(Math.max(1, maxPrice)).toString().length
-  const cols = visibleChainColumns(chosen, room / TIGHT, digits > 3 ? 40 + digits * 6 : 0)
+  const cols = visibleChainColumns(chosen, room / TIGHT, priceWidth(maxPrice))
   const total = cols.reduce((s, c) => s + c.width, 0)
   const k = total ? room / total : 1
-  return { strikeWidth, side: cols.map((c) => ({ id: c.id, label: c.label, width: c.width * k })) }
+  return { zoom, strikeWidth, side: cols.map((c) => ({ id: c.id, label: c.label, width: c.width * k })) }
 }
 
 // ------------------------------------------------------------------ cell text

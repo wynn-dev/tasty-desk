@@ -49,6 +49,7 @@ import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
 import { barText, pt, useTextScale } from '../lib/textScale'
+import { SheetBody } from './SheetBody'
 
 const INTERVALS = [
   { id: '1m', period: '1m', days: 2 },
@@ -498,7 +499,7 @@ function NoteSheet({ note, onText, onRemove, onClose }: { note: Drawing; onText:
     <UI.Sheet.Root open onOpenChange={(o) => !o && onClose()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="note-sheet">
+          <SheetBody testID="note-sheet" style={{ padding: 16, gap: 12 }}>
             <UI.Sheet.Title>
               <span className="lbl">Note</span>
             </UI.Sheet.Title>
@@ -527,7 +528,7 @@ function NoteSheet({ note, onText, onRemove, onClose }: { note: Drawing; onText:
                 Done
               </button>
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>
@@ -541,14 +542,14 @@ function TallSheet({ open, title, onClose, children }: { open: boolean; title: s
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[height]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ height: 'auto', overflow: 'visible' }}>
+          <SheetBody style={{ height: 'auto', overflow: 'visible' }}>
             <div className="paneHead">
               <UI.Sheet.Title>
                 <span className="lbl">{title}</span>
               </UI.Sheet.Title>
             </div>
             <div className="col" style={{ paddingBottom: 24 }}>{children}</div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>

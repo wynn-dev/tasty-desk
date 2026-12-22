@@ -21,6 +21,7 @@ import { stepOf } from '../lib/ticks'
 import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
+import { SheetBody } from './SheetBody'
 
 /** `price`: where the line was dragged to; reviewed at once. */
 export function ChangePrice({ order, price, onDone }: { order: Order | null; price?: number; onDone: () => void }) {
@@ -73,7 +74,7 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
     <UI.Sheet.Root open onOpenChange={(v) => !v && !sending && onDone()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="change-price">
+          <SheetBody testID="change-price" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>
               <UI.Sheet.Title>
                 <span className="lbl">Change price</span>
@@ -138,7 +139,7 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
                 </button>
               ) : null}
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>

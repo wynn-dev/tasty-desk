@@ -20,11 +20,13 @@ import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
 import type { GridPalette } from './grid/textCache'
 import { useDark, usePalette, useGridMode } from './theme'
 import { ListSheet, ManageLists, type ListSheetOf } from './ManageLists'
+import { useSize } from './size'
 import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
-import { pt } from '../lib/textScale'
+import { WATCH, watchFit, type WatchFit } from '../lib/gridFit'
+import { barText, pt, useTextScale } from '../lib/textScale'
 
 const FLASH_MS = 350
 
@@ -76,9 +78,13 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     [openTab]
   )
 
-  const rowH = dense ? 34 : 46
+  const box = useRef<HTMLDivElement | null>(null)
+  const { w } = useSize(box)
+  const text = useTextScale()
+  const fit = useMemo(() => watchFit(w, text, !!dense), [w, text, dense])
+  const rowH = fit.row * fit.zoom
   return (
-    <div className="panel grow" data-testid={testID}>
+    <div ref={box} className="panel grow" data-testid={testID}>
       <div className="paneHead">
         <UI.Scroll axis="x" style={{ flex: 1 }}>
           <div className="row" style={{ gap: 6 }}>
@@ -112,15 +118,14 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
           ) : null}
         </div>
       ) : null}
-      <div className="thead">
+      <div className="thead" style={{ padding: `0 ${6 * fit.zoom}px`, '--fs': String(Math.min(barText(text), fit.zoom)) }}>
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>
           {editing ? 'Drag to reorder' : 'Symbol'} {lists.rev < 0 ? '· cached' : ''}
         </span>
         {!editing ? (
           <>
-            {!dense ? <span className="th" style={{ width: 64 }} /> : null}
-            <span className="th" style={{ width: 82 }}>Last</span>
-            <span className="th" style={{ width: 74 }}>Chg %</span>
+            <span className="th" style={{ width: WATCH.last * fit.zoom }}>Last</span>
+            <span className="th" style={{ width: WATCH.pct * fit.zoom }}>Chg %</span>
           </>
         ) : null}
       </div>
@@ -136,22 +141,23 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       ) : mode === 'canvas' ? (
         <WatchCanvas
           items={items}
-          rowH={rowH}
-          dense={!!dense}
+          fit={fit}
           selected={selected}
           onSelect={select}
           onEdit={locked ? undefined : () => setEditing(true)}
           onRemove={locked || dense ? undefined : remove}
         />
       ) : (
+        <div className="col" style={{ flex: 1, minHeight: 0, '--fs': String(fit.zoom) }}>
         <FixedList
           items={items}
           rowHeight={rowH}
           keyOf={(i) => i.symbol}
           render={(it) => (
-            <WatchRow item={it} rowH={rowH} dense={!!dense} selected={it.symbol === selected} onSelect={select} onRemove={locked || dense ? undefined : remove} />
+            <WatchRow item={it} fit={fit} dense={!!dense} selected={it.symbol === selected} onSelect={select} onRemove={locked || dense ? undefined : remove} />
           )}
         />
+        </div>
       )}
       <ListSheet sheet={sheet} lists={lists.lists} onClose={() => setSheet(null)} />
       <SymbolSearch open={search} onClose={() => setSearch(false)} list={list?.name ?? 'Main'} />
@@ -225,14 +231,14 @@ function useFlash(value: number | undefined, base: string) {
 
 const WatchRow = memo(function WatchRow({
   item,
-  rowH,
+  fit,
   dense,
   selected,
   onSelect,
   onRemove
 }: {
   item: WatchItem
-  rowH: number
+  fit: WatchFit
   dense: boolean
   selected: boolean
   onSelect: (it: WatchItem) => void
@@ -243,6 +249,8 @@ const WatchRow = memo(function WatchRow({
   const chg = dayChange(q)
   const cls = fresh ? dir(chg) : 'stale'
   const last = useFlash(q?.last, 'cell')
+  const { zoom } = fit
+  const rowH = fit.row * zoom
   const row = (
     <div className={selected ? 'tr trOn' : 'tr'} style={{ height: rowH }} onClick={() => onSelect(item)} data-testid={`watch-row-${item.symbol}`}>
       <div className="col" style={{ flex: 1 }}>
@@ -253,13 +261,13 @@ const WatchRow = memo(function WatchRow({
           </span>
         ) : null}
       </div>
-      {!dense ? <Spark sym={item.streamerSymbol} last={q?.last} prevClose={q?.prevClose} /> : null}
-      <span ref={last} className="cell" style={{ width: 82, height: rowH - 10 }}>
+      {fit.spark ? <Spark zoom={zoom} sym={item.streamerSymbol} last={q?.last} prevClose={q?.prevClose} /> : null}
+      <span ref={last} className="cell" style={{ width: WATCH.last * zoom, height: rowH - 10 }}>
         <span className={fresh ? 'strong' : 'stale'} data-testid={`watch-last-${item.symbol}`}>
           {px(q?.last)}
         </span>
       </span>
-      <span className={`c ${cls}`} style={{ width: 74, fontWeight: 600 }}>
+      <span className={`c ${cls}`} style={{ width: WATCH.pct * zoom, fontWeight: 600 }}>
         {dense ? pct(dayChangePct(q)) : <PctOrChg q={q} />}
       </span>
     </div>
@@ -290,7 +298,7 @@ function PctOrChg({ q }: { q: ReturnType<typeof getQuote> }) {
   )
 }
 
-function Spark({ sym, last, prevClose }: { sym: string; last?: number; prevClose?: number }) {
+function Spark({ zoom, sym, last, prevClose }: { zoom: number; sym: string; last?: number; prevClose?: number }) {
   const pal = usePalette()
   const still = useStore(noCanvas)
   const bump = useValue(0)
@@ -298,10 +306,10 @@ function Spark({ sym, last, prevClose }: { sym: string; last?: number; prevClose
     bump.set(bump.get() + 1)
   }, [last, bump])
   const signals = useMemo(() => [sparkTick, bump], [bump])
-  if (TEST_HOOKS && still) return <div style={{ width: 64, height: 24 }} />
+  if (TEST_HOOKS && still) return <div style={{ width: WATCH.spark * zoom, height: 24 * zoom }} />
   return (
-    <div style={{ width: 64, height: 24 }}>
-      <UI.Canvas width={64} height={24} signals={signals} draw={(c) => drawSpark(c, sym, 2, 2, 60, 20, prevClose, pal)} />
+    <div style={{ width: WATCH.spark * zoom, height: 24 * zoom }}>
+      <UI.Canvas width={WATCH.spark * zoom} height={24 * zoom} signals={signals} draw={(c) => drawSpark(c, sym, 2 * zoom, 2 * zoom, 60 * zoom, 20 * zoom, prevClose, pal)} />
     </div>
   )
 }
@@ -348,16 +356,14 @@ function drawSpark(c: SkContext, sym: string, x: number, y: number, w: number, h
 
 function WatchCanvas({
   items,
-  rowH,
-  dense,
+  fit,
   selected,
   onSelect,
   onEdit,
   onRemove
 }: {
   items: WatchItem[]
-  rowH: number
-  dense: boolean
+  fit: WatchFit
   selected: string
   onSelect: (it: WatchItem) => void
   onEdit?: () => void
@@ -366,19 +372,13 @@ function WatchCanvas({
   const pal = usePalette()
   const columns = useMemo<GridColumn[]>(
     () =>
-      dense
-        ? [
-            { id: 'sym', width: 70, flex: true, align: 'left' },
-            { id: 'last', width: 82, align: 'right' },
-            { id: 'pct', width: 74, align: 'right' }
-          ]
-        : [
-            { id: 'sym', width: 80, flex: true, align: 'left' },
-            { id: 'spark', width: 64, align: 'left' },
-            { id: 'last', width: 82, align: 'right' },
-            { id: 'pct', width: 74, align: 'right' }
-          ],
-    [dense]
+      [
+        { id: 'sym', width: WATCH.symbol, flex: true, align: 'left' },
+        ...(fit.spark ? [{ id: 'spark', width: WATCH.spark, align: 'left' } as const] : []),
+        { id: 'last', width: WATCH.last, align: 'right' },
+        { id: 'pct', width: WATCH.pct, align: 'right' }
+      ],
+    [fit.spark]
   )
   const signals = useMemo(() => [quoteTick, sparkTick, freshTick], [])
   const now = () => performance.now()
@@ -398,24 +398,24 @@ function WatchCanvas({
     const ch = dayChange(q)
     return { text: pct(dayChangePct(q)), color: !fresh ? pal.stale : ch === undefined || ch === 0 ? pal.muted : ch > 0 ? pal.up : pal.down, bold: true }
   }
-  const sparkX = dense ? -1 : null
   return (
     <CanvasGrid
       rows={items.length}
-      rowHeight={rowH}
+      zoom={fit.zoom}
+      rowHeight={fit.row}
       columns={columns}
       cell={cell}
       palette={pal}
       signals={signals}
       rowBackground={(r) => (items[r]?.symbol === selected ? pal.accentDim : undefined)}
       paintRow={
-        sparkX === null
+        fit.spark
           ? (canvas, r, y, width) => {
               const it = items[r]
               if (!it) return
               const q = getQuote(it.streamerSymbol)
-              const x = width - 82 - 74 - 64
-              drawSpark(canvas, it.streamerSymbol, x + 2, y + (rowH - 22) / 2, 60, 22, q?.prevClose, pal)
+              const x = width - WATCH.last - WATCH.pct - WATCH.spark
+              drawSpark(canvas, it.streamerSymbol, x + 2, y + (fit.row - 22) / 2, 60, 22, q?.prevClose, pal)
             }
           : undefined
       }
@@ -429,7 +429,7 @@ function WatchCanvas({
         haptic.tap('medium')
         onEdit()
       }}
-      rowLayer={onRemove ? <SwipeRows items={items} rowH={rowH} onRemove={onRemove} /> : null}
+      rowLayer={onRemove ? <SwipeRows items={items} rowH={fit.row * fit.zoom} onRemove={onRemove} /> : null}
       testID="watch-canvas"
     />
   )

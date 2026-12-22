@@ -10,7 +10,7 @@ import type {
   OrderRequest,
   Watchlist
 } from './types'
-import { AccountStore, type OrderSource } from './account'
+import { AccountStore, type LegFilled, type OrderSource } from './account'
 import { ApiError, type Transport } from './api/http'
 import { TastyApi, mapOrder, type ScanResult } from './api/tasty'
 import { easternDate } from './orders'
@@ -29,8 +29,11 @@ export interface BrokerageOptions {
   onOrders?(account: string, orders: Order[]): void
   /** every accepted order version, per account (the reconciler listens) */
   onOrder?(account: string, o: Order, source: OrderSource): void
-  /** what each leg ("<action> <symbol>") of an order was seen to fill before this process started */
-  knownFills?(account: string, orderId: string): { leg: string; filled: number }[]
+  /**
+   * The record of what each leg of an order executed, kept from `onOrders`: every
+   * order is read with it. When it grows, tell the store (fillsGrew).
+   */
+  knownFills?(account: string, orderId: string): LegFilled[]
   /** an account finished a REST resync after a (re)subscription */
   onResynced?(account: string): void
   streamer?: AccountStreamerOptions
@@ -316,12 +319,9 @@ export class Brokerage {
     this.resolver = new SymbolResolver(this.api)
   }
 
-  private seen = (acct: string, d: unknown, answer = true) => {
+  private seen = (acct: string, d: unknown) => {
     const orders = ordersIn(d, acct)
-    if (!orders.length) return
-    this.opts.onOrders?.(acct, orders)
-    // The stream's go through apply(); an answer may never get there (its reader failed, or only looks).
-    if (answer) this.stores.get(acct)?.learnFills(orders)
+    if (orders.length) this.opts.onOrders?.(acct, orders)
   }
 
   get transport() {
@@ -347,7 +347,8 @@ export class Brokerage {
         const store = new AccountStore(a.accountNumber, this.api, this.resolver, () => this.accounts, (s) => !this.disposed && this.opts.onAccount(s))
         store.epoch = this.epoch
         store.onOrder = (o, source) => !this.disposed && this.opts.onOrder?.(a.accountNumber, o, source)
-        store.knownFills = (id) => this.opts.knownFills?.(a.accountNumber, id) ?? []
+        const { knownFills } = this.opts
+        if (knownFills) store.fills = { of: (id) => knownFills(a.accountNumber, id) }
         store.onConflict = (id) => void this.refetchOrder(a.accountNumber, id)
         this.stores.set(a.accountNumber, store)
       }
@@ -368,7 +369,7 @@ export class Brokerage {
       (m) => {
         const acct = m.data?.['account-number']
         if (typeof acct !== 'string') return
-        if (m.type === 'Order') this.seen(acct, m.data, false)
+        if (m.type === 'Order') this.seen(acct, m.data)
         this.stores.get(acct)?.apply(m)
       },
       (s, err) => {

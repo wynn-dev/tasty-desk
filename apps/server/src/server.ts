@@ -437,7 +437,7 @@ export class DeskServer {
         if (this.server && (s.readOnly !== this.runtimeMode?.readOnly || s.readOnlyLocked !== this.runtimeMode?.readOnlyLocked || s.env !== this.runtimeMode?.env)) this.writeRuntime()
       },
       account: (s) => this.broadcast('account', s),
-      orders: (acct, orders) => this.engine.onOrders(acct, orders),
+      orders: (acct, orders, current) => this.engine.onOrders(acct, orders, current),
       // Every order in an answer already came in by `orders`; this adds only how a conflict was settled.
       order: (acct, o) => o.settled && this.engine.onOrder(acct, o),
       knownFills: (acct, id) => this.engine.knownFills(acct, id),

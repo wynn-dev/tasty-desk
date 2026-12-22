@@ -1,6 +1,6 @@
-import type { Account, AccountSnapshot, Balances, Order, OrderStatus, Position } from './types'
+import type { Account, AccountSnapshot, Balances, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, filledOf, isTerminal, orderStatus, QTY_EPS, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, isTerminal, orderStatus, QTY_EPS, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 
@@ -36,43 +36,70 @@ const ts = (v: unknown): number | undefined => {
 
 export type OrderSource = 'stream' | 'rest' | 'ack'
 
-/** An order version with the most ever seen filled of each leg (named "action symbol"), where the version itself shows less. */
-export function withFills(o: Order, seen: readonly { leg: string; filled: number }[]): Order {
+/** How much of an order's leg (named "action symbol") executed. */
+export interface LegFilled {
+  leg: string
+  filled: number
+}
+
+const legName = (l: OrderLeg) => `${l.action} ${l.symbol}`
+
+/** What an order version shows as executed, per leg. */
+export function executedLegs(o: Order): LegFilled[] {
+  const legs = new Map<string, number>()
+  for (const l of o.legs) legs.set(legName(l), (legs.get(legName(l)) ?? 0) + executedLeg(o.status, l))
+  return [...legs].map(([leg, filled]) => ({ leg, filled }))
+}
+
+/** An order version with the executions on record, where the version itself shows less. */
+export function withFills(o: Order, record: readonly LegFilled[]): Order {
+  const shows = executedLegs(o)
+  const missing = new Map(record.map((r) => [r.leg, r.filled - (shows.find((x) => x.leg === r.leg)?.filled ?? 0)]))
   let changed = false
-  const legs = o.legs.map((l) => {
-    const filled = seen.find((f) => f.leg === `${l.action} ${l.symbol}`)?.filled ?? 0
-    if (filled <= executedLeg(o.status, l) + QTY_EPS) return l
+  const legs = o.legs.map((l, i) => {
+    const name = legName(l)
+    const executed = executedLeg(o.status, l)
+    // Two legs of the same name share what is on record.
+    const shared = o.legs.some((x, n) => n > i && legName(x) === name)
+    const more = Math.min(missing.get(name) ?? 0, shared ? l.quantity - executed : Infinity)
+    if (more <= QTY_EPS) return l
     changed = true
-    return { ...l, remainingQuantity: Math.max(0, l.quantity - filled), filled }
+    missing.set(name, missing.get(name)! - more)
+    return { ...l, remainingQuantity: Math.max(0, l.quantity - executed - more), filled: executed + more }
   })
   return changed ? { ...o, legs } : o
 }
 
+/** Does a version show at least the executions of the other? */
+const showsAll = (a: Order, b: Order) => {
+  const shows = executedLegs(a)
+  return executedLegs(b).every((x) => x.filled <= (shows.find((y) => y.leg === x.leg)?.filled ?? 0) + QTY_EPS)
+}
+
+/** A newer version that leaves out a leg: the legs of an order never change. */
+function withLegs(o: Order, prev: Order): Order {
+  const left = prev.legs.filter((l) => !o.legs.some((x) => legName(x) === legName(l)))
+  return left.length ? { ...o, legs: [...o.legs, ...left] } : o
+}
+
 /**
- * Executions only add up: whichever version wins, it keeps every fill and
- * the lowest remaining quantity the other one showed. Returns `win` itself
- * when it already has them.
+ * The one record of what each order leg executed; it only goes up. The
+ * server's is its database, which hears every answer itself. This one is for
+ * a store without a server.
  */
-function keepExecutions(win: Order, other: Order): Order {
-  let changed = false
-  const legs = [...win.legs]
-  for (const l of other.legs) {
-    const i = legs.findIndex((x) => x.symbol === l.symbol && x.action === l.action)
-    const executed = executedLeg(other.status, l)
-    if (i < 0) {
-      if (executed <= QTY_EPS) continue
-      legs.push(l)
-      changed = true
-      continue
-    }
-    const w = legs[i]
-    const moreFills = filledOf(l) > filledOf(w) + QTY_EPS
-    const moreExecuted = executed > executedLeg(win.status, w) + QTY_EPS
-    if (!moreFills && !moreExecuted) continue
-    legs[i] = { ...w, fills: moreFills ? l.fills : w.fills, ...(moreExecuted && { remainingQuantity: Math.max(0, w.quantity - executed), filled: executed }) }
-    changed = true
+class FillMemory {
+  private orders = new Map<string, Map<string, number>>()
+  of(orderId: string): LegFilled[] {
+    return [...(this.orders.get(orderId) ?? [])].map(([leg, filled]) => ({ leg, filled }))
   }
-  return changed ? { ...win, legs } : win
+  /** true when it grew */
+  raise(o: Order): boolean {
+    const known = this.orders.get(o.id) ?? new Map<string, number>()
+    const more = executedLegs(o).filter((l) => l.filled > (known.get(l.leg) ?? 0))
+    for (const { leg, filled } of more) known.set(leg, filled)
+    this.orders.set(o.id, known)
+    return more.length > 0
+  }
 }
 
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
@@ -82,7 +109,7 @@ function shown({ localAt: _l, settled: _s, ...o }: Order): Order {
 }
 
 /** Do two versions of an order show the same status and the same fills? */
-const sameState = (a: Order, b: Order) => a.status === b.status && keepExecutions(a, b) === a && keepExecutions(b, a) === b
+const sameState = (a: Order, b: Order) => a.status === b.status && showsAll(a, b) && showsAll(b, a)
 
 /**
  * THE order-version merge policy, shared by the account store and intent
@@ -149,6 +176,7 @@ export class AccountStore {
   private tombstones = new Map<string, Tomb>()
   /** positions whose stream history is ambiguous (closed, then reopened without timestamps): key -> when */
   private conflicts = new Map<string, number>()
+  /** Tastytrade's own last report of each order. What executed is `fills`: read an order with `known`. */
   private orders = new Map<string, Order>()
   /**
    * Orders not listed: id -> the last version, so a late or stale answer cannot
@@ -177,8 +205,8 @@ export class AccountStore {
   private disposed = false
   /** called once when an order's versions start to conflict (equal timestamps, different status) */
   onConflict?: (orderId: string) => void
-  /** What each leg of an order was seen to fill before this process started. */
-  knownFills?: (orderId: string) => { leg: string; filled: number }[]
+  /** the record of what executed; whoever replaces it calls fillsGrew */
+  fills: { of(orderId: string): LegFilled[]; raise?(o: Order): boolean } = new FillMemory()
   /** every accepted order change (used by the reconciler) */
   onOrder?: (o: Order, source: OrderSource) => void
 
@@ -398,7 +426,7 @@ export class AccountStore {
     const listed = this.orders.get(o.id)
     const gone = listed ? undefined : this.dropped.get(o.id)
     const prev = listed ?? gone?.order
-    if (!prev) o = withFills(o, this.knownFills?.(o.id) ?? [])
+    const grew = this.fills.raise?.(o) ?? false
     const before = this.newest.get(o.id) ?? 0
     const newest = Math.max(before, o.updatedAt ?? 0)
     if (newest) this.newest.set(o.id, newest)
@@ -412,13 +440,13 @@ export class AccountStore {
     const compared = prev && older(o) ? 'keep' : compareOrder(prev, o)
     // Two reads that agree are tastytrade's answer, also for the version we did not keep.
     const verdict = compared === 'conflict' && agreed ? 'take' : compared
-    let merged = !prev ? o : verdict === 'take' ? keepExecutions(o, prev) : keepExecutions(prev, o)
+    let merged = !prev ? o : verdict === 'take' ? withLegs(o, prev) : prev
     let settled = false
     if (prev && conflict) {
       // Settled by a version that moved on, by two reads that agree, or by a
       // first read confirming the version we kept (all its fills included).
       const movedOn = verdict === 'take' && (o.status !== prev.status || (o.updatedAt ?? 0) > (prev.updatedAt ?? Infinity))
-      const confirmed = read && o.status === prev.status && (agreed || (!conflict.read && keepExecutions(o, prev) === o))
+      const confirmed = read && o.status === prev.status && (agreed || (!conflict.read && showsAll(o, this.known(prev))))
       settled = movedOn || confirmed
       if (settled) this.orderConflicts.delete(o.id)
       else if (read) conflict.read = o
@@ -439,7 +467,7 @@ export class AccountStore {
     // lists it, unless it is known to be finished.
     const news = source === 'stream' || asOf >= Math.max(this.listedSeq, gone?.left ?? 0)
     const list = !!listed || (source === 'ack' ? !(gone && isTerminal(merged.status)) : news && !(gone?.left && older(o)))
-    if (merged === prev && (listed || !list)) return false
+    if (merged === prev && (listed || !list)) return grew && !!listed
     merged.localAt = Date.now()
     if (source !== 'rest') this.heard.set(o.id, merged.localAt)
     if (list) {
@@ -454,7 +482,7 @@ export class AccountStore {
   /** An order returned by an HTTP call (submit/replace/cancel ack). Never overrides newer stream state. */
   upsertOrder(o: Order): Order | undefined {
     if (this.mergeOrder(o, 'ack')) this.emit()
-    return this.orders.get(o.id)
+    return this.order(o.id)
   }
 
   /** An order fetched on purpose (reconciliation): same merge rules. `asOf`: readMark when it was requested. */
@@ -462,23 +490,14 @@ export class AccountStore {
     if (this.mergeOrder(o, 'rest', asOf)) this.emit()
   }
 
-  /**
-   * Orders in any answer, also one whose reader fails or only looks: what they
-   * show as filled counts, their status does not. An order not seen before
-   * gets it from `knownFills`.
-   */
-  learnFills(orders: Order[]) {
-    let changed = false
-    for (const o of orders) {
-      const x = this.dropped.get(o.id)
-      const prev = this.orders.get(o.id) ?? x?.order
-      const next = prev && keepExecutions(prev, o)
-      if (!next || next === prev) continue
-      if (x) x.order = next
-      else this.orders.set(o.id, next)
-      changed = true
-    }
-    if (changed) this.emit()
+  /** The record of what an order executed grew, whoever heard it. */
+  fillsGrew(orderId: string) {
+    if (this.orders.has(orderId)) this.emit()
+  }
+
+  /** A report of an order with everything on record as executed. */
+  private known(o: Order): Order {
+    return withFills(o, this.fills.of(o.id))
   }
 
   private prune(now = Date.now()) {
@@ -508,7 +527,7 @@ export class AccountStore {
       accounts: this.accountsList(),
       balances: this.balances,
       positions: [...this.positions.values()],
-      orders: orders.map(shown),
+      orders: orders.map((o) => shown(this.known(o))),
       epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,
@@ -516,22 +535,23 @@ export class AccountStore {
     }
   }
 
-  /** An order just observed, as everyone sees it: the newest version known, listed or not, with every fill ever seen. */
+  /** An order just observed, as everyone sees it: the newest version known, listed or not, with everything on record as executed. */
   shown(o: Order): Order {
-    return shown(this.orders.get(o.id) ?? this.dropped.get(o.id)?.order ?? withFills(o, this.knownFills?.(o.id) ?? []))
+    return shown(this.known(this.orders.get(o.id) ?? this.dropped.get(o.id)?.order ?? o))
   }
 
   order(id: string): Order | undefined {
-    return this.orders.get(id)
+    const o = this.orders.get(id)
+    return o && this.known(o)
   }
 
   workingOrders(): Order[] {
-    return [...this.orders.values()].filter((o) => !isTerminal(o.status))
+    return [...this.orders.values()].filter((o) => !isTerminal(o.status)).map((o) => this.known(o))
   }
 
   findOrderByExternalId(ext: string): Order[] {
     const out: Order[] = []
-    for (const o of this.orders.values()) if (o.externalIdentifier === ext) out.push(o)
+    for (const o of this.orders.values()) if (o.externalIdentifier === ext) out.push(this.known(o))
     return out
   }
 

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Brokerage, mapOrder, orderStatusText, type Transport } from '@tasty-desk/core'
-import type { Order } from '@tasty-desk/core/types'
+import type { AccountSnapshot, Order } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
 import { OrderEngine } from '../src/orders/engine'
 import { IntentStore, toView } from '../src/orders/intents'
@@ -47,22 +47,22 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
   const heard: Order[] = []
   /** what GET .../orders/live waits for before it answers */
   const gate: { live: Promise<void> } = { live: Promise.resolve() }
-  const broker = { orders, liveError: '' }
+  const broker = { orders, liveError: '', accounts: ['A1'] }
   const legOf = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open', fills: [] }
   const bpe = { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' }
   const transport: Transport = {
     async request(method: string, path: string, opts: { body?: any } = {}) {
-      const p = path.replace('/accounts/A1/', '')
+      const [, account, p = path] = /^\/accounts\/(\w+)\/(.*)/.exec(path) ?? []
       calls.push(`${method} ${p}`)
       if (method === 'GET') {
-        if (path === '/customers/me/accounts') return { data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }
+        if (path === '/customers/me/accounts') return { data: { items: broker.accounts.map((a) => ({ account: { 'account-number': a }, 'authority-level': 'owner' })) } }
         if (path === '/instruments/equities') return { data: { items: [{ symbol: 'AAPL', 'instrument-type': 'Equity', 'streamer-symbol': 'AAPL' }] } }
         if (p === 'balances') return { data: {} }
         if (p === 'positions') return { data: { items: [] } }
         if (p === 'orders/live') {
           await gate.live
           if (broker.liveError) throw new Error(broker.liveError)
-          return { data: { items: structuredClone(broker.orders) } }
+          return { data: { items: structuredClone(broker.orders.filter((o) => o['account-number'] === account)) } }
         }
         const o = broker.orders.find((x) => p === `orders/${x.id}`)
         await new Promise((r) => setTimeout(r, 1))
@@ -86,28 +86,36 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
     close() {}
   } as Transport
   const sockets: Socket[] = []
-  const brokerage = new Brokerage({
-    env: 'mock',
-    transport,
-    streamerUrl: 'ws://fake',
-    onStatus: () => {},
-    onAccount: () => {},
-    onOrders: (acct, os) => {
-      heard.push(...os)
-      engine.onOrders(acct, os)
-    },
-    onOrder: (acct, o) => engine.onOrder(acct, o),
-    knownFills: (acct, id) => engine.knownFills(acct, id),
-    onResynced: (acct) => engine.onResynced(acct),
-    resyncRetryMs: 5,
-    streamer: {
-      createSocket: () => {
-        const s = new Socket()
-        sockets.push(s)
-        return s as unknown as WebSocket
+  /** what the devices were sent of an account */
+  const published: AccountSnapshot[] = []
+  // As ServerSession wires them: only the current one's news counts, except what an order executed.
+  const connect = (): Brokerage => {
+    const b: Brokerage = new Brokerage({
+      env: 'mock',
+      transport,
+      streamerUrl: 'ws://fake',
+      onStatus: () => {},
+      onAccount: (s) => b === brokerage && published.push(s),
+      onOrders: (acct, os) => {
+        heard.push(...os)
+        engine.onOrders(acct, os, b === brokerage)
+      },
+      onOrder: (acct, o) => b === brokerage && engine.onOrder(acct, o),
+      knownFills: (acct, id) => engine.knownFills(acct, id),
+      onResynced: (acct) => b === brokerage && engine.onResynced(acct),
+      resyncRetryMs: 5,
+      streamer: {
+        createSocket: () => {
+          const s = new Socket()
+          sockets.push(s)
+          return s as unknown as WebSocket
+        }
       }
-    }
-  })
+    })
+    return b
+  }
+  let brokerage = connect()
+  const synced = (acct = broker.accounts[0]) => until(() => !brokerage.accountUnavailable(acct) && !brokerage.store(acct).resyncInFlight, 4000, 'the first sync')
   const engine = new OrderEngine({
     intents: new IntentStore(db.db),
     env: 'mock',
@@ -120,11 +128,21 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
   })
   engine.start()
   await brokerage.start()
-  await until(() => !brokerage.accountUnavailable('A1') && !brokerage.store('A1').resyncInFlight, 4000, 'the first sync')
+  await synced()
   return {
     dir,
     heard,
-    brokerage,
+    published,
+    get brokerage() {
+      return brokerage
+    },
+    /** new credentials: another brokerage takes over, and requests of the one before may still be out */
+    async newSession() {
+      brokerage.stop()
+      brokerage = connect()
+      await brokerage.start()
+      await synced()
+    },
     transport,
     engine,
     broker,
@@ -835,6 +853,90 @@ describe('S5: a change is never sent over a known fill', () => {
             d = undefined
           }
     }, 60_000)
+
+  /** Every request an earlier session can still have out, and its answer when that shows `raw`. */
+  const lateReads: Record<string, { path: (id: unknown) => string; ask: (b: Brokerage, id: string) => Promise<unknown>; data: (raw: any) => unknown }> = {
+    'today’s orders': { path: () => 'orders', ask: (b) => b.todayOrders('A1'), data: (raw) => ({ items: [raw] }) },
+    'live list': { path: () => 'orders/live', ask: (b) => b.store('A1').resync(), data: (raw) => ({ items: [raw] }) },
+    recheck: { path: () => 'orders', ask: (b) => b.scanOrders('A1', '2026-01-01'), data: (raw) => ({ items: [raw] }) },
+    'single read': { path: (id) => `orders/${id}`, ask: (b, id) => b.getOrder('A1', id), data: (raw) => raw },
+    'group read': { path: () => 'complex-orders/88', ask: (b) => b.getComplexOrder('A1', '88'), data: (raw) => ({ id: 88, orders: [raw] }) },
+    acknowledgement: {
+      path: (id) => `orders/${id}`,
+      ask: (b, id) => b.transmit({ kind: 'cancel', account: 'A1', orderId: id }),
+      data: (raw) => raw
+    }
+  }
+  /** Ask on this session, start the next one, and answer the old question with `raw` only then. */
+  const answeredLate = async (kind: string, id: unknown, raw: any, next: () => void) => {
+    const { path, ask, data } = lateReads[kind]
+    const request = d!.transport.request
+    const asked = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    d!.transport.request = async (m: any, p: string, ...rest: any[]) => {
+      if (p !== `/accounts/A1/${path(id)}`) return (request as any)(m, p, ...rest)
+      asked.resolve()
+      await held.promise
+      return { data: structuredClone(data(raw)) }
+    }
+    const old = ask(d!.brokerage, String(id)).catch(() => {})
+    await asked.promise
+    d!.transport.request = request
+    next()
+    await d!.newSession()
+    await new Promise((r) => setTimeout(r, 80))
+    d!.published.length = 0
+    held.resolve()
+    await old
+    await new Promise((r) => setTimeout(r, 80))
+  }
+
+  for (const kind of Object.keys(lateReads))
+    it(`M18: a full fill in an answer (${kind}) to the session before shows everywhere at once, published once`, async () => {
+      for (const later of [-1, 0, 1]) {
+        d = await desk()
+        const i = await placeTwo()
+        const o = rawOrder({ 'external-identifier': i.externalIdentifier })
+        const at = o['updated-at'] + 2
+        d.socket().push('Order', two(o, 1))
+        const rejected = done(two(o, 1), 'Rejected', { 'reject-reason': 'Exchange closed', 'updated-at': at })
+        d.socket().push('Order', rejected)
+        await answeredLate(kind, o.id, two(o, 2, { status: 'Filled', editable: false, cancellable: false, 'updated-at': at + later }), () => (d!.broker.orders = [rejected]))
+        const where = `${kind}, ${later} later`
+        expect({ where, published: d.published.map((s) => s.orders.map(orderStatusText)) }).toEqual({ where, published: [['Filled']] })
+        const seen = { intent: view(i.id), saved: d.engine.knownFills('A1', String(o.id)).map((f) => f.filled), listed: d.brokerage.snapshot('A1').orders.map(orderStatusText) }
+        expect({ where, ...seen }).toEqual({ where, intent: allFilled, saved: [2], listed: ['Filled'] })
+        await sources['today’s orders'](rejected) // also Filled
+        d.close()
+        d = undefined
+      }
+    }, 30_000)
+
+  it('M18: such an answer adds what filled, never its status, and a change checks the fill', async () => {
+    for (const kind of Object.keys(lateReads)) {
+      const o = two(rawOrder(), 0)
+      d = await desk([o])
+      await answeredLate(kind, o.id, done(two(o, 1), 'Cancelled', { 'updated-at': o['updated-at'] + 5 }), () => {})
+      const [x] = d.brokerage.snapshot('A1').orders
+      expect({ kind, status: x.status, left: x.legs[0].remainingQuantity }).toEqual({ kind, status: 'Live', left: 1 })
+      expect(d.brokerage.store('A1').order(x.id)?.legs[0].remainingQuantity).toBe(1)
+      await expect(d.engine.preview(device(), change(o.id))).rejects.toThrow(/partially filled/)
+      expect(d.sent.filter((s) => s.startsWith('PUT'))).toEqual([])
+      d.close()
+      d = undefined
+    }
+  })
+
+  it('M18: another login or account never gets them, also for an order with the same id', async () => {
+    const o = two(rawOrder(), 0)
+    const theirs = { ...o, 'account-number': 'B2' }
+    d = await desk([o, theirs])
+    await answeredLate('today’s orders', o.id, two(o, 2, { status: 'Filled' }), () => (d!.broker.accounts = ['B2']))
+    expect(d.published).toEqual([])
+    expect(d.brokerage.snapshots().map((s) => [s.accountNumber, s.orders.map(orderStatusText)])).toEqual([['B2', ['Live']]])
+    expect(d.engine.knownFills('B2', String(o.id))).toEqual([])
+    expect(d.engine.knownFills('A1', String(o.id))).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
+  })
 
   it('M17: today’s orders and the order list show the same newest status, whichever read had it', async () => {
     d = await desk()

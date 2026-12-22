@@ -55,6 +55,8 @@ export interface BrokerPort {
     readonly generation?: number
     findOrderByExternalId(ext: string): Order[]
     order(id: string): Order | undefined
+    /** the record of what an order executed (knownFills) grew: show it again */
+    fillsGrew(orderId: string): void
   }
   dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string, legs?: OrderRequest['legs']): Promise<DryRunResult>
   /** make sure the next mutation can go out at once (fresh OAuth token); runs BEFORE the claim */
@@ -1332,12 +1334,12 @@ export class OrderEngine {
     return this.intents.get(id)
   }
 
-  /** Every order in anything the broker sent, before any check. */
-  onOrders(acct: string, orders: Order[]) {
-    this.reconciler.onOrders(acct, orders)
+  /** Every order in anything the broker sent, before any check. `current`: to the session in use now. */
+  onOrders(acct: string, orders: Order[], current = true) {
+    this.reconciler.onOrders(acct, orders, current)
   }
 
-  /** What each leg of an order was seen to fill, for an account store that has not seen the order yet. */
+  /** What each leg of an order was ever seen to fill: account stores read every order with it. */
   knownFills(acct: string, orderId: string): { leg: string; filled: number }[] {
     try {
       return [...this.reconciler.legFills(acct, orderId).legs].map(([leg, filled]) => ({ leg, filled }))

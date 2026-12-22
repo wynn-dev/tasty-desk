@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { AccountStore, compareVersions } from '../src/account'
-import { orderStatus, orderStatusText } from '../src/orderStatus'
+import { AccountStore, compareVersions, withFills } from '../src/account'
+import { executedOf, orderStatus, orderStatusText } from '../src/orderStatus'
 import type { Transport } from '../src/api/http'
 import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
@@ -198,7 +198,7 @@ describe('S4: tradable only after the resync of the current connection', () => {
 describe('S5: execution evidence never goes backwards', () => {
   const store = () => {
     const s = new AccountStore('A1', new TastyApi({} as Transport), {} as never, () => [], () => {})
-    return { s, put: (o: unknown) => s.apply({ type: 'Order', data: o }), leg: () => s.order('7')!.legs[0], sum: () => s.order('7')!.legs[0].fills!.reduce((a, f) => a + f.quantity, 0) }
+    return { s, put: (o: unknown) => s.apply({ type: 'Order', data: o }), leg: () => s.order('7')!.legs[0], sum: () => executedOf(s.order('7')!) }
   }
 
   for (const [name, a, b] of [
@@ -246,6 +246,17 @@ describe('S5: execution evidence never goes backwards', () => {
     s.dispose()
   })
 
+  it('two legs of the same name share what is on record, and none gets the other’s', () => {
+    const o = mapOrder({ ...raw('Live'), legs: [1, 1].map((q) => ({ 'instrument-type': 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: q, 'remaining-quantity': q, fills: [] })) })
+    const read = (filled: number) => {
+      const x = withFills(o, [{ leg: 'Buy to Open AAPL', filled }])
+      return [orderStatus(x), ...x.legs.map((l) => l.remainingQuantity)]
+    }
+    expect(read(0)).toEqual(['Live', 1, 1])
+    expect(read(1)).toEqual(['Live', 0, 1])
+    expect(read(2)).toEqual(['Filled', 0, 0])
+  })
+
   it('compareVersions: same status and time, more execution wins (orders and intent rows)', () => {
     const row = (filledQuantity?: number) => ({ status: 'Live', updatedAt: 1, filledQuantity })
     expect(compareVersions(row(4), row(3))).toBe('keep')
@@ -278,7 +289,7 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     await until(() => !b.accountUnavailable('A1'))
     expect(ctl.singles).toBe(2)
     expect(order().status).toBe('Filled')
-    expect(order().legs[0].fills).toHaveLength(1)
+    expect(executedOf(order())).toBe(1)
   })
 
   it('two reads that agree on the kept Cancelled settle it, and the fill once seen stays', async () => {
@@ -286,7 +297,7 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     await until(() => !b.accountUnavailable('A1'))
     expect(ctl.singles).toBe(2)
     expect(order().status).toBe('Cancelled')
-    expect(order().legs[0].fills).toHaveLength(1)
+    expect(executedOf(order())).toBe(1)
   })
 
   it('reads that disagree slow down to a capped pace, and the account stays blocked', async () => {
@@ -302,7 +313,7 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     expect(ctl.singles).toBeGreaterThan(reads)
     expect(ctl.singles).toBeLessThanOrEqual(reads + 3)
     expect(b.accountUnavailable('A1')).toMatch(/both Cancelled and Filled/)
-    expect(order().legs[0].fills).toHaveLength(1)
+    expect(executedOf(order())).toBe(1)
   })
 
   it('a disagreeing read starts the count again, also when it repeats the kept state', async () => {

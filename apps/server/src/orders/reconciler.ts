@@ -1,4 +1,4 @@
-import { compareVersions, easternDate, executedLeg, isTerminal, orderStatus } from '@tasty-desk/core'
+import { compareVersions, easternDate, executedLeg, executedLegs, isTerminal, orderStatus } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
 import { cancelResultOf, hasFill, isOther, isUnresolved, isWorking, needsWatching, outcomeOf, primaryOrder, type IntentRow, type IntentStore, type LegFill } from './intents'
@@ -171,25 +171,36 @@ export class Reconciler {
   private unsaved = new Map<string, LegFill>()
   private unsavedWarned = false
 
-  private keep(f: LegFill) {
+  /** Take in what a leg executed; true when that is more than was known. */
+  private keep(f: LegFill): boolean {
     const key = JSON.stringify([f.account, f.orderId, f.leg])
-    if (f.filled > (this.unsaved.get(key)?.filled ?? 0)) this.unsaved.set(key, f)
+    let known = this.unsaved.get(key)?.filled ?? 0
+    try {
+      known = Math.max(known, this.d.intents.fills(f.env, f.account, f.orderId).find((x) => x.leg === f.leg)?.filled ?? 0)
+    } catch {
+      /* cannot tell: saving it compares again */
+    }
+    if (f.filled <= known) return false
+    this.unsaved.set(key, f)
+    return true
   }
 
   /**
    * Every order in anything the broker sent, before any version comparison.
    * The one way in: records what executed, and brings every sent intent the
    * orders say something about up to date, finished ones too. Orders of one
-   * answer are taken together.
+   * answer are taken together. From an earlier session (`current` false) only
+   * what executed counts, and the current one shows it.
    */
-  onOrders(acct: string, orders: Order[]) {
-    for (const o of orders) {
-      const legs = new Map<string, number>()
-      for (const l of o.legs) legs.set(`${l.action} ${l.symbol}`, (legs.get(`${l.action} ${l.symbol}`) ?? 0) + executedLeg(o.status, l))
-      for (const [leg, filled] of legs) this.keep({ env: this.d.env, account: acct, orderId: o.id, leg, filled })
-    }
+  onOrders(acct: string, orders: Order[], current = true) {
+    const grew = new Set<string>()
+    for (const o of orders)
+      for (const l of executedLegs(o)) if (this.keep({ env: this.d.env, account: acct, orderId: o.id, ...l })) grew.add(o.id)
     this.saveFills()
     try {
+      const port = this.d.broker()
+      if (port?.account(acct)) for (const id of grew) port.store(acct).fillsGrew(id)
+      if (!current) return
       const shown = orders.filter((o) => o.status)
       for (const r of this.d.intents.touching(this.d.env, acct, shown)) this.apply(r.id, related(r, shown), false).catch((e) => this.d.log?.(`could not update ${r.id}: ${(e as Error).message}`))
     } catch (e) {

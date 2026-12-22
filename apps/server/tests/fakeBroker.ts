@@ -51,6 +51,7 @@ class FakeStore {
   shown(o: Order) {
     return o
   }
+  fillsGrew() {}
   findOrderByExternalId(ext: string) {
     return [...this.orders.values()].filter((o) => o.externalIdentifier === ext)
   }

@@ -182,3 +182,9 @@ export function describeChange(i: OrderIntent, o: Order): string {
 
 /** A cancel in words: every line the server stored of it, one for each open order it ends. */
 export const describeSummary = (i: OrderIntent) => [...i.summary, envLabel(i.env)].join(' · ')
+
+/** What the button under that list says: the server's headline, "Cancel complex order 88: 3 open orders · SIM". The orders themselves stand right above it. */
+export function cancelHeadline(i: OrderIntent): string {
+  const headline = i.summary.find((l) => l.startsWith('Cancel '))
+  return headline ? `${headline} · ${envLabel(i.env)}` : describeSummary(i)
+}

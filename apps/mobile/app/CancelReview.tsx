@@ -13,6 +13,7 @@ import { cancelPhase, editCancel, reviewCancel, sendCancel, type CancelTarget } 
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
+import { cancelHeadline } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { EnvTag } from './bits'
 import { IntentNotice } from './IntentNotice'
@@ -37,7 +38,9 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
   const sending = phase.kind === 'sending'
   const sent = phase.kind === 'sent' && phase.intent.id !== before ? (list.find((i) => i.id === phase.intent.id) ?? phase.intent) : undefined
   const mine = (orders ?? []).filter((o) => o.accountNumber === target.accountNumber && (o.id === target.orderId || (!!target.complexOrderId && o.complexOrderId === target.complexOrderId)))
-  const unknown = unknownCancels(list, mine, [target.after, sent?.id])
+  // the review of another cancel says itself that the first one is unknown
+  const reviewed = phase.kind === 'reviewing' || canSend(phase) || sending
+  const unknown = unknownCancels(list, mine, [target.after, sent?.id]).filter((i) => !(reviewed && i.id === target.after))
   // over, with nothing cancelled: what is open now can be reviewed anew
   const over = phase.kind === 'failed' || (!!sent && ['refused', 'expired', 'rejected'].includes(sent.outcome) && !sent.broker?.cancelResult)
 
@@ -78,7 +81,7 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
               <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} onCancel={setTarget} />
             ))}
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
-            {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" /> : null}
+            {canSend(phase) || sending ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendCancel()} testID="cancel-send" text={cancelHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={onDone} data-testid="cancel-close">
                 {canSend(phase) || sending ? 'Do not cancel' : 'Close'}

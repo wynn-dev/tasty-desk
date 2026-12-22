@@ -11,7 +11,7 @@ import { tail } from '../lib/orderFlow'
 import { acknowledge, recheck, type CancelTarget } from '../lib/orders'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
-import { IntentOutcome } from './IntentView'
+import { IntentOutcome, Summary } from './IntentView'
 
 export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderIntent; testID: string; onCancel: (t: CancelTarget) => void }) {
   const c = useStore(conn)
@@ -37,9 +37,7 @@ export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderInt
         {i.operation === 'cancel' ? 'Cancel' : i.operation === 'replace' ? 'Price change' : 'Order'}
         {i.accountNumber !== accountNumber ? ` · account ${tail(i.accountNumber)}` : ''}
       </span>
-      <span className="mono" style={{ fontSize: pt(12) }}>
-        {i.summary.join(' · ')}
-      </span>
+      <Summary intent={i} />
       <IntentOutcome intent={i} />
       {unknown && i.operation === 'cancel' && !again.length ? (
         <span className="faint" style={{ fontSize: pt(11) }}>

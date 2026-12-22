@@ -60,7 +60,8 @@ test(
     await app.getByText('Cancel').tap()
     // the server lists what it ends, and nothing is sent before that is on screen
     await until(app, exists(app, 'cancel-send'), 'reviewed cancel')
-    await until(app, shows(app, `#${changed.orderId} Buy to Open 1 SPY`), 'the order it ends')
+    await until(app, shows(app, `#${changed.orderId} Buy to Close 1 SPY · Limit $1.05 debit, Day · Live`), 'the order it ends')
+    expect((await app.getByTestId('cancel-send').text()).startsWith(`Cancel order #${changed.orderId} · SIM`)).toBe(true)
     expect(s.audit(50).filter((a) => a.action === 'trade.confirmed').length).toBe(2)
     await app.getByTestId('cancel-send').tap()
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')

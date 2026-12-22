@@ -281,7 +281,8 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       </span>
       {!done.length ? <Empty>Nothing yet.</Empty> : null}
       {done.map((o) => (
-        <div key={o.id} className="tr" style={{ minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
+        // flex none: with a minHeight of its own, a row would shrink to it under its text once the list is longer than the screen
+        <div key={o.id} className="tr" style={{ flex: 'none', minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
           <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
             <span style={{ fontSize: pt(12.5) }}>{doneWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>

@@ -454,10 +454,7 @@ function setupLink() {
       // Sent to this server before the app was paired again, or paired with another one.
       for (const a of sentHere())
         if (!intents.has(a.id)) {
-          if (a.settledAt)
-            void ask(c, a.id, 'intents.get')
-              .catch(() => {})
-              .then(() => store.updateSent(a.id, (x) => keptSend(x, undefined)))
+          if (a.settledAt) void ask(c, a.id, 'intents.get').catch(() => {})
           else noteIntent(standIn(a))
         }
       // What this app still shows as open, asked for one by one: it may have

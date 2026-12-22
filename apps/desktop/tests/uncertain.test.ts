@@ -117,14 +117,15 @@ describe('an order action whose answer was lost (finding 13)', () => {
         const a = settled(hours)
         const inTime = hours > 30 * 24 ? undefined : a
         const open = { ...a, settledAt: undefined }
-        expect(keptSend(a, undefined, 's1', now)).toBe(inTime)
         // said again, any number of times
-        expect(keptSend(keptSend(a, heard(said('cancelled')), 's1', now), heard(said('cancelled')), 's1', now)).toBe(inTime)
+        const again = keptSend(a, heard(said('cancelled')), 's1', now)
+        expect(again).toBe(inTime)
+        if (again) expect(keptSend(again, heard(said('cancelled')), 's1', now)).toBe(a)
         expect(keptSend(a, 'not found', 's1', now)).toBeUndefined()
         expect(keptSend(a, heard(said('cancelled', dismissed('accepted'))), 's1', now)).toBeUndefined()
         // a fill nobody dismissed: kept, whatever its age and whatever is heard next
         expect(keptSend(a, heard(said('partial')), 's1', now)).toEqual(open)
-        for (const next of [undefined, 'not found', heard(said('partial'))] as const) expect(keptSend(open, next, 's1', now + 1000 * hour)).toBe(open)
+        for (const next of ['not found', heard(said('partial'))] as const) expect(keptSend(open, next, 's1', now + 1000 * hour)).toBe(open)
         expect(keptSend(open, heard(said('partial', dismissed('settled'))), 's1', now)).toBeUndefined()
       })
     }
@@ -137,9 +138,9 @@ describe('an order action whose answer was lost (finding 13)', () => {
       expect(keptSend(undefined, shownIntent(undefined, said('cancelled'), 'me', false), 's1', now)).toBeUndefined()
       expect(keptSend(undefined, shownIntent(undefined, said('partial'), 'another device', false), 's1', now)).toBeUndefined()
     })
-    it('what is not settled is never dropped by its age or by "not found"; nor is one whose server is not known', () => {
+    it('what is not settled is never dropped by "not found"; nor is one whose server is not known', () => {
       const { settledAt: _, ...open } = settled(1000)
-      for (const heard of [undefined, 'not found'] as const) expect(keptSend(open, heard, 's1', now)).toBe(open)
+      expect(keptSend(open, 'not found', 's1', now)).toBe(open)
       const nowhere = { ...settled(1), serverId: undefined }
       expect(keptSend(nowhere, 'not found', 's1', now)).toBe(nowhere)
     })

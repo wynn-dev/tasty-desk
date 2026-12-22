@@ -130,22 +130,20 @@ const FORGET_MS = 30 * 24 * 3600_000
 
 /**
  * The one rule for what stays stored of this computer's send `a` (undefined:
- * nothing is). `heard`: the intent as its server now has it, that the server
- * does not know it, or nothing.
+ * nothing is). `heard`: the intent as its server now has it, or that the
+ * server does not know it. Without an answer nothing changes.
  *
  * The server can learn of a fill long after it said "cancelled", however often
  * it said so. So a cancel whose fill nobody dismissed is always stored, and
  * one that ended without a fill goes only when it is dismissed, when the server
- * it went to no longer knows it, or after 30 days.
+ * it went to no longer knows it, or when it still says so after 30 days.
  */
-export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found' | undefined, serverId?: string, now = Date.now()): SentAction | undefined {
+export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
-  if (heard) {
-    if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
-    if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
-    if (heard.operation !== 'cancel' || neverSent(heard) || heard.acknowledgedAt) return undefined
-    if (a && !a.settledAt) return { ...a, settledAt: now }
-  }
+  if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
+  if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
+  if (heard.operation !== 'cancel' || neverSent(heard) || heard.acknowledgedAt) return undefined
+  if (a && !a.settledAt) return { ...a, settledAt: now }
   return a?.settledAt && now - a.settledAt > FORGET_MS ? undefined : a
 }
 

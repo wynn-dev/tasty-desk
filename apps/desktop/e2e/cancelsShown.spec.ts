@@ -345,6 +345,33 @@ test('a fill the server learns of after it said "cancelled" again a day later sh
   await dismiss()
 })
 
+test('a fill the server learned of while the app was closed for 31 days shows after a lookup that got no answer and pairing again', async () => {
+  const { server, proxy, home, saved, pairAgain, shown, dismiss } = await unheardFill()
+  const state = saved()
+  for (const k of ['sentAt', 'settledAt']) state.sent[0][k] -= 30 * 24 * 3600_000
+  writeFileSync(join(home, 'state.json'), JSON.stringify(state))
+  proxy.cut()
+  a = await launch({ server, home })
+  // the connection goes with every lookup still unanswered
+  await a.app.evaluate(() => {
+    const c = (globalThis as any).__tastyTest.client()
+    c.lost = new Promise((resolve) =>
+      c.on('ready', () => {
+        const pending = Array.from(c.pending.values(), (x: any) => x.method)
+        c.close()
+        resolve(pending)
+      })
+    )
+  })
+  proxy.restore()
+  expect(await a.app.evaluate(() => (globalThis as any).__tastyTest.client().lost)).toEqual(expect.arrayContaining(['intents.list', 'intents.get']))
+  await a.close({ keepHome: true, keepServer: true })
+  expect(saved().sent).toHaveLength(1)
+  await pairAgain()
+  await shown()
+  await dismiss()
+})
+
 test('cancels an older version sent and got no answer to: found by request id, and one that never arrived is not called gone', async () => {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
   a = await launch({ server })

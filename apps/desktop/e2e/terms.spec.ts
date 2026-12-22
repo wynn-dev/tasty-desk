@@ -352,7 +352,10 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
   // two that differ only by their price, and a price as long as they get
   await placeOrder(page, order('AAPL', { price: 123.45 }))
   await placeOrder(page, order('AAPL', { price: 129.99 }))
-  await placeOrder(page, order('AAPL', { orderType: 'Stop Limit', stopTrigger: 12345.67, price: 12340.25 }))
+  for (const stopTrigger of [12345.67, 12345.69]) await placeOrder(page, order('AAPL', { orderType: 'Stop Limit', stopTrigger, price: 12340.25 }))
+  // and a quantity and a price with all their decimals
+  await placeOrder(page, order('GOOGL', { legs: [{ instrumentType: 'Equity', symbol: 'GOOGL', quantity: 10.12345678, action: 'Buy to Open' }], price: 1 }))
+  await placeOrder(page, order('AAPL', { price: 123.45678912 }))
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
   await expect(orders.getByRole('button', { name: 'Cancel bracket' })).toHaveCount(3)
@@ -365,7 +368,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
     await page.evaluate(async () => {
       for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r))
     })
-    for (const width of window === 1500 ? [560, 500, 460, 442] : window === 1024 ? [438, 340, 303, 262, 240, 207, 160] : [200, 160]) {
+    for (const width of window === 1500 ? [640, 600, 560, 520, 500, 460, 442, 441] : window === 1024 ? [438, 340, 303, 262, 240, 207, 160] : [200, 160]) {
       // by the divider at its left
       const g = (await group.boundingBox())!
       await page.mouse.move(g.x, g.y + g.height / 2)
@@ -377,11 +380,6 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
         const out: string[] = []
         const b = box.getBoundingClientRect()
         const right = b.left + box.clientWidth
-        const text = (el: Element) => {
-          const r = document.createRange()
-          r.selectNodeContents(el)
-          return r.getBoundingClientRect()
-        }
         for (const row of box.querySelectorAll('tbody tr')) {
           const name = row.querySelector('.sym')!.textContent
           box.scrollLeft = 0
@@ -398,26 +396,24 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
               if (!el.contains(document.elementFromPoint(x!, y!))) out.push(`${name}: ${el.textContent} is covered`)
             if (r.width < 40 || r.height < 16) out.push(`${name}: ${el.textContent} is ${r.width}x${r.height}`)
           }
-          // side and quantity come first; the rest shows beside the buttons, or after a scroll
-          const edge = () => row.querySelector('.actions')!.getBoundingClientRect().left
-          const what = row.querySelector('.sym .what')
-          if (!what) out.push(`${name}: no quantity of its own`)
-          else if (text(what).left + 30 > edge()) out.push(`${name}: the quantity is under the buttons`)
-          // the whole price shows beside them, without a scroll: two orders can differ by its last digit
-          const price = row.children[3]!
-          box.scrollLeft = 0
-          price.scrollIntoView({ block: 'end', inline: 'nearest' })
-          if (box.scrollLeft) out.push(`${name}: scrolled sideways for ${price.textContent}`)
-          box.scrollLeft = 0
-          for (const part of price.querySelectorAll('.whole')) {
-            for (const r of part.getClientRects())
-              for (const x of [r.left + 1, r.right - 1]) if (!price.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2))) out.push(`${name}: ${part.textContent} is covered`)
+          // the whole name and price show beside them, without a scroll: two orders can differ by a price's last digit
+          for (const cell of [row.children[1]!, row.children[3]!]) {
+            cell.scrollIntoView({ block: 'end', inline: 'nearest' })
+            box.scrollLeft = 0
+            const words = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+            let shown = ''
+            while (words.nextNode()) {
+              const node = words.currentNode as Text
+              for (let i = 0; i < node.length; i++) {
+                const c = document.createRange()
+                c.setStart(node, i)
+                c.setEnd(node, i + 1)
+                const r = c.getBoundingClientRect()
+                if (node.data[i] === ' ' || [r.left + 1, r.right - 1].every((x) => cell.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)))) shown += node.data[i]
+              }
+            }
+            if (!shown || shown !== cell.textContent) out.push(`${cell.textContent} shows as ${shown}`)
           }
-          if (!price.querySelector('.whole')) out.push(`${name}: no price`)
-          // and so can the name be read, if need be after a scroll
-          box.scrollLeft = Math.max(0, text(row.children[1]!).left - b.left - 4)
-          const r = text(row.children[1]!)
-          if (r.left < b.left || (r.right > edge() + 0.5 && r.width < edge() - b.left - 8)) out.push(`${name}: cannot be read`)
         }
         box.scrollLeft = 0
         box.scrollTop = 0

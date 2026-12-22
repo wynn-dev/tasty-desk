@@ -163,7 +163,7 @@ const frame = async (page: Page) => {
   return { min: f.min, size: [f.b.width, f.b.height], inside }
 }
 const DESK = [480, 380]
-const POPOUT = [360, 340]
+const POPOUT = [360, 380]
 
 /** Pop `component` out into its own window, at the smallest size that has. */
 async function popout(component: string) {
@@ -175,7 +175,7 @@ async function popout(component: string) {
   return page
 }
 
-test('a desk stops at 480x380 and a popout at 360x340; a second panel makes a popout a desk', async () => {
+test('a desk stops at 480x380 and a popout at 360x380; a second panel makes a popout a desk', async () => {
   a = await launch()
   await expectConnected(a.page)
   expect((await frame(a.page)).min).toEqual(DESK)

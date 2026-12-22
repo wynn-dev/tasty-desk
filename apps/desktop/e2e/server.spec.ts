@@ -205,7 +205,8 @@ test('Pair again on the same server uses only the new code’s grants and surviv
   await input.fill('AAAAA-AAAAA')
   await pair.click()
   await expect(modal.locator('.error-box')).toContainText(/Wrong or expired/)
-  await expectConnected(page)
+  // Not expectConnected: it would put the open dialog away.
+  await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).toHaveClass(/conn-connected/)
   expect(await page.evaluate(() => window.tasty.server())).toMatchObject({ deviceId: original.deviceId, permissions: original.permissions })
 
   expect(key().equals(originalKey)).toBe(true)

@@ -367,7 +367,9 @@ const reads = (p: Locator, kind: string) =>
       const row = kind === 'ticket' ? root.querySelector('.qs-name') : root.querySelector('.scroll tbody tr:not(.group-row)')
       const label = row?.querySelector(kind === 'ticket' ? 'b' : kind === 'account' ? 'td' : '.sym')
       if (!row || !label) return 'no row'
-      if (!whole(text(label))) return `${label.textContent} is cut`
+      // an order's buttons lie over the rest of its row
+      const buttons = kind === 'orders' ? row.querySelector('.actions')!.getBoundingClientRect().left : Infinity
+      if (!whole(text(label)) || text(label).right > buttons) return `${label.textContent} is cut`
       const r = row.getBoundingClientRect()
       return whole({ ...text(label), left: edge.left, right: edge.right, top: r.top, bottom: r.bottom }) ? 'reads' : 'the first row is cut'
     }

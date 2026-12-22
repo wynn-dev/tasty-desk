@@ -248,7 +248,7 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   // in a narrow window the date goes under its GTD, so that it takes no room from the rest
   await win.evaluate((w) => w.setSize(1024, 920))
   const under = () =>
-    rows.nth(1).locator('.whole').evaluate((el) => {
+    rows.nth(1).locator('td:nth-child(5) .whole').evaluate((el) => {
       const gtd = document.createRange()
       gtd.selectNode(el.parentElement!.firstChild!)
       return el.getBoundingClientRect().top - gtd.getBoundingClientRect().bottom

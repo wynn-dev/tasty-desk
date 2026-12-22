@@ -1448,3 +1448,162 @@ describe('S4 and S5 together: any interleaving', () => {
     expect(refused).toBeGreaterThan(200)
   }, 60_000)
 })
+
+/**
+ * A position used to review or send a bracket includes every execution the
+ * server knows of in that symbol and account, or the bracket is refused.
+ */
+describe('a bracket never goes out on a position without a known fill', () => {
+  const channels = ['history', 'stream', 'recheck', "the order's own answer"] as const
+  const moments = ['before the review', 'during the review', 'after the review', 'during the send'] as const
+  const agent = { ...device('agent'), ref: { kind: 'agent' as const, id: 'agent', name: 'Agent' }, owns: (r: { principal: { id: string } }) => r.principal.id === 'agent' }
+  const leg = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '0', action: 'Buy to Open', fills: [{ quantity: '1', 'fill-price': '1' }] }
+  const position = { 'account-number': 'A1', symbol: 'AAPL', 'instrument-type': 'Equity', quantity: '1', 'quantity-direction': 'Long' }
+
+  /** `tell` lets the server know of a fill one way; the position on tastytrade has it from then on, the stream has not said so. */
+  async function scene(channel: (typeof channels)[number]) {
+    const other = rawOrder({ 'underlying-symbol': 'MSFT', legs: [{ ...leg, symbol: 'MSFT', 'remaining-quantity': '1', fills: [] }] })
+    d = await desk([other])
+    d.engine.reconciler.stop()
+    const filled = rawOrder({ status: 'Filled', legs: [leg] })
+    let history: any[] = [other]
+    let positions: any[] = []
+    /** the next GET positions waits: `asked` once it is out */
+    let gate: { asked: ReturnType<typeof Promise.withResolvers<void>>; answer: ReturnType<typeof Promise.withResolvers<void>>; late: boolean } | undefined
+    const request = d.transport.request.bind(d.transport)
+    d.transport.request = async (m: any, path: string, ...rest: any[]) => {
+      if (m === 'DELETE') throw new Error('timeout')
+      if (m === 'GET' && path === '/accounts/A1/orders') return { data: { items: structuredClone(history) } }
+      if (m === 'POST' && path === '/accounts/A1/orders') return { data: { order: { ...filled, 'external-identifier': rest[0].body['external-identifier'] } } }
+      if (m === 'GET' && path === '/accounts/A1/positions') {
+        const early = structuredClone(positions)
+        const g = gate
+        gate = undefined
+        g?.asked.resolve()
+        await g?.answer.promise
+        return { data: { items: g && !g.late ? early : structuredClone(positions) } }
+      }
+      return (request as any)(m, path, ...rest)
+    }
+    const me = device()
+    const unknown = await d.engine.cancel(me, { accountNumber: 'A1', orderId: String(other.id) })
+    expect(unknown.outcome).toBe('unknown')
+    const order = channel === "the order's own answer" ? await d.engine.preview(me, { accountNumber: 'A1', order: limitBuy() }) : undefined
+    return {
+      async tell() {
+        positions = [position]
+        if (channel === 'stream') d!.socket().push('Order', filled)
+        else if (order) expect((await d!.engine.submit(me, { intentId: order.id, accountNumber: 'A1' })).outcome).toBe('accepted')
+        else {
+          history = [other, filled]
+          if (channel === 'history') await d!.brokerage.todayOrders('A1')
+          else await d!.engine.recheck(unknown.id)
+        }
+        expect(d!.engine.knownFills('A1', String(filled.id))).toEqual([{ leg: 'Buy to Open AAPL', filled: 1 }])
+      },
+      /** Run `op`, and `during` while it waits for the positions; `late`: they are read after that. */
+      async whileReading<T>(op: () => Promise<T>, during: () => Promise<void>, late: boolean): Promise<T> {
+        const g = (gate = { asked: Promise.withResolvers<void>(), answer: Promise.withResolvers<void>(), late })
+        const run = op()
+        run.catch(() => {})
+        await Promise.race([g.asked.promise, run.catch(() => {})])
+        await during()
+        g.answer.resolve()
+        return run
+      },
+      catchUp: () => d!.socket().push('CurrentPosition', position)
+    }
+  }
+  const review = (who: typeof agent | ReturnType<typeof device>) => d!.engine.preview(who, bracket)
+  const send = (who: typeof agent | ReturnType<typeof device>, i: { id: string }) => d!.engine.submit(who, { intentId: i.id, accountNumber: 'A1' })
+  const brackets = () => d!.sent.filter((s) => s === 'POST complex-orders').length
+
+  for (const channel of channels)
+    for (const moment of moments)
+      for (const late of moment.startsWith('during') ? [false, true] : [false])
+        for (const who of [device(), agent])
+          it(`${who.ref.kind}: told by ${channel} ${moment}${late ? ', and the read has it' : ''}`, async () => {
+            const x = await scene(channel)
+            if (moment === 'before the review') {
+              await x.tell()
+              await expect(review(who)).rejects.toThrow(/AAPL position .* catching up/)
+            } else if (moment === 'during the review') {
+              await expect(x.whileReading(() => review(who), x.tell, late)).rejects.toThrow(/AAPL filled while/)
+            } else {
+              const i = await review(who)
+              expect(i.review).toBe('reviewed')
+              if (moment === 'after the review') await x.tell()
+              const r = await (moment === 'after the review' ? send(who, i) : x.whileReading(() => send(who, i), x.tell, late))
+              expect(r.outcome).toBe('refused')
+              expect(r.error).toMatch(/AAPL filled since the review/)
+            }
+            expect(brackets()).toBe(0)
+            // once the position shows the fill, a new review goes out
+            x.catchUp()
+            expect((await send(who, await review(who))).outcome).toBe('accepted')
+            expect(brackets()).toBe(1)
+          })
+
+  it('a fill heard of while the send waits for the write lock refuses it', async () => {
+    const x = await scene('stream')
+    const i = await review(device())
+    const claim = d!.engine.intents.claim.bind(d!.engine.intents)
+    d!.engine.intents.claim = (id, ok) => {
+      void x.tell()
+      return claim(id, ok)
+    }
+    const r = await send(device(), i)
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/AAPL filled since the review/)
+    expect(brackets()).toBe(0)
+  })
+
+  it('a fill that could not be saved counts too', async () => {
+    const x = await scene('stream')
+    const i = await review(device())
+    d!.engine.intents.raiseFill = () => {
+      throw new Error('disk full')
+    }
+    await x.tell()
+    const r = await send(device(), i)
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/AAPL filled since the review/)
+  })
+
+  it('a position that changed with no order heard of, at the send', async () => {
+    const x = await scene('stream')
+    const i = await review(device())
+    // tastytrade shows the position, the stream has said nothing at all
+    const request = d!.transport.request.bind(d!.transport)
+    d!.transport.request = async (m: any, path: string, ...rest: any[]) => (path === '/accounts/A1/positions' ? { data: { items: [position] } } : (request as any)(m, path, ...rest))
+    const r = await send(device(), i)
+    expect(r.outcome).toBe('refused')
+    expect(r.error).toMatch(/AAPL position changed since review \(0 → 1\)/)
+    x.catchUp()
+    expect((await send(device(), await review(device()))).outcome).toBe('accepted')
+  })
+
+  it('positions that cannot be read, or are of another account, refuse the review and the send', async () => {
+    await scene('stream')
+    const i = await review(device())
+    const j = await review(device())
+    const request = d!.transport.request.bind(d!.transport)
+    let answer: () => unknown = () => {
+      throw new Error('HTTP 503')
+    }
+    d!.transport.request = async (m: any, path: string, ...rest: any[]) => (path === '/accounts/A1/positions' ? (answer() as any) : (request as any)(m, path, ...rest))
+    await expect(review(device())).rejects.toThrow(/Could not read the positions of account A1.*HTTP 503/)
+    expect(await send(device(), i)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/Could not read the positions of account A1.*HTTP 503/) })
+    answer = () => ({ data: { items: [{ ...position, 'account-number': 'B2' }] } })
+    await expect(review(device())).rejects.toThrow(/another account/)
+    expect((await send(device(), j)).outcome).toBe('refused')
+    expect(brackets()).toBe(0)
+  })
+
+  it('a fill in another symbol or of an earlier review holds back nothing', async () => {
+    await scene('stream')
+    const i = await review(device())
+    d!.socket().push('Order', rawOrder({ status: 'Filled', legs: [{ ...leg, symbol: 'AAPL  300118C00100000', 'instrument-type': 'Equity Option' }] }))
+    expect((await send(device(), i)).outcome).toBe('accepted')
+  })
+})

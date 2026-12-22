@@ -16,6 +16,8 @@ export interface ApprovalDecision {
   approvalId: string
   /** the device that approved (only when approved) */
   deviceId?: string
+  /** the trade key that signed the approval, if it was signed */
+  tradeKey?: string
 }
 
 interface Pending {
@@ -89,8 +91,8 @@ export class ApprovalBroker {
     })
   }
 
-  /** A device answers. Only devices that were asked and still hold the permission count. */
-  respond(t: ApprovalTarget, id: string, approved: boolean): void {
+  /** A device answers, signed with `tradeKey` if it needs one. Only devices that were asked and still hold the permission count. */
+  respond(t: ApprovalTarget, id: string, approved: boolean, tradeKey?: string): void {
     const p = this.pending.get(id)
     if (!p) throw new Error('This approval is no longer pending')
     if (!p.asked.has(t.connId) || !mayAnswer(t, p.permission))
@@ -100,7 +102,7 @@ export class ApprovalBroker {
       this.finish(id, false, 'expired')
       throw new Error('This approval has expired; nothing was sent')
     }
-    if (!this.finish(id, approved, approved ? 'approved' : 'rejected', t.deviceId) && approved)
+    if (!this.finish(id, approved, approved ? 'approved' : 'rejected', t.deviceId, tradeKey) && approved)
       throw new Error('This approval could not be recorded, so it counts as rejected; nothing was sent')
   }
 
@@ -156,14 +158,14 @@ export class ApprovalBroker {
   }
 
   /** Settles the waiting call, always. An approval that cannot be recorded counts as rejected. Was it recorded? */
-  private finish(id: string, ok: boolean, outcome: 'approved' | 'rejected' | 'expired', deviceId?: string): boolean {
+  private finish(id: string, ok: boolean, outcome: 'approved' | 'rejected' | 'expired', deviceId?: string, tradeKey?: string): boolean {
     const p = this.pending.get(id)
     if (!p) return false
     this.pending.delete(id)
     p.cleanup()
     const recorded = this.record(p.req, outcome, deviceId)
     const approved = ok && recorded
-    p.resolve({ approved, approvalId: id, deviceId: approved ? deviceId : undefined })
+    p.resolve({ approved, approvalId: id, deviceId: approved ? deviceId : undefined, tradeKey: approved ? tradeKey : undefined })
     for (const t of p.asked.values()) t.push('approvalDone', { id })
     return recorded
   }

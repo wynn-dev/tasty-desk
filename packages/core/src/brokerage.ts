@@ -8,6 +8,7 @@ import type {
   OptionChain,
   Order,
   OrderRequest,
+  Position,
   Watchlist
 } from './types'
 import { AccountStore, type LegFilled, type OrderSource } from './account'
@@ -605,6 +606,14 @@ export class Brokerage {
   getOrder(acct: string, id: string): Promise<Order> {
     this.store(acct)
     return this.need(this.api).order(acct, id)
+  }
+
+  /** The account's positions as tastytrade has them now. */
+  async positions(acct: string): Promise<Position[]> {
+    this.store(acct)
+    const positions = await this.need(this.api).positions(acct)
+    if (positions.some((p) => p.accountNumber !== acct)) throw new Error('tastytrade answered with positions of another account')
+    return positions
   }
 
   getComplexOrder(acct: string, id: string) {

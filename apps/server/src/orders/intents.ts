@@ -31,6 +31,8 @@ export interface IntentContext {
   original?: { status: string; updatedAt?: number; filled: number[]; remaining: (number | undefined)[]; legs: { symbol: string; quantity: number; action: string }[]; material?: unknown }
   /** bracket: position quantity in the entry symbol at review */
   positionAtReview?: number
+  /** bracket: everything known to have executed in that symbol when that position was asked for */
+  executedAtReview?: number
   /** cancel: the components being cancelled */
   components?: string[]
   /** cancel of a group: its orders that were already done at review */
@@ -48,6 +50,8 @@ export interface IntentContext {
 export interface IntentApproval {
   approvalId: string
   deviceId: string
+  /** the trade key that signed it, if the device has one */
+  tradeKey?: string
   at: number
 }
 
@@ -440,6 +444,13 @@ export class IntentStore {
     return this.db.query('SELECT leg, filled FROM order_fills WHERE env = ? AND account = ? AND order_id = ?').all(env, account, orderId) as { leg: string; filled: number }[]
   }
 
+  /** The most ever recorded as executed on any order of the account, for these legs. */
+  fillsOf(env: Env, account: string, legs: string[]): LegFill[] {
+    return this.db
+      .query('SELECT env, account, order_id AS orderId, leg, filled FROM order_fills WHERE env = ? AND account = ? AND leg IN (SELECT value FROM json_each(?))')
+      .all(env, account, JSON.stringify(legs)) as LegFill[]
+  }
+
   /** Fills that intents hold because they could not be recorded (yet). */
   unsavedFills(env: Env): LegFill[] {
     return this.db
@@ -570,6 +581,15 @@ export class IntentStore {
 
   setWorking(id: string, ids: string[]) {
     this.db.query('UPDATE intents SET working_ids = ?, updated_at = ? WHERE id = ?').run(ids.length ? JSON.stringify(ids) : null, Date.now(), id)
+  }
+
+  /** These orders ended or are being cancelled: no recheck so far counts for them any more. The intents that changed. */
+  notWorking(env: Env, account: string, orderIds: string[]): string[] {
+    const rows = this.db
+      .query('SELECT id, working_ids FROM intents WHERE env = ? AND account = ? AND EXISTS (SELECT 1 FROM json_each(working_ids) WHERE value IN (SELECT value FROM json_each(?)))')
+      .all(env, account, JSON.stringify(orderIds)) as { id: string; working_ids: string }[]
+    for (const r of rows) this.setWorking(r.id, (JSON.parse(r.working_ids) as string[]).filter((id) => !orderIds.includes(id)))
+    return rows.map((r) => r.id)
   }
 
   /**

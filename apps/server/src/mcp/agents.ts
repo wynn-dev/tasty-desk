@@ -218,6 +218,8 @@ export class AgentService {
           if (row.review !== 'approved' || !row.approval) throw new OrderError('forbidden', 'This action was not approved by the owner; nothing was sent')
           const d = store.device(row.approval.deviceId)
           if (!d || d.revokedAt || lacks(d.permissions, powerToSend(row.operation) === 'place' ? 'approve:trade' : 'approve:modify')) throw new OrderError('forbidden', 'The device that approved this was revoked or lost the permission; nothing was sent')
+          if (d.tradeKeyPublic !== row.approval.tradeKey || (d.needsTradeKey && !row.approval.tradeKey))
+            throw new OrderError('forbidden', 'The trade key of the device that approved this changed since; nothing was sent. Review it again and ask for a new approval.')
         }
         // The limiter only counts attempts in this process; the sends on record decide.
         if (this.engine!.intents.agentSends(row.env, Date.now() - 60_000) >= st.maxActionsPerMinute)

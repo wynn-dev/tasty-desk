@@ -1,5 +1,5 @@
 import { compareVersions, easternDate, executedLeg, executedLegs, isTerminal, orderStatus } from '@tasty-desk/core'
-import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, Order, ServerAlarm } from '@tasty-desk/core/types'
+import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, LegAction, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
 import { cancelResultOf, hasFill, isOther, isUnresolved, isWorking, needsWatching, outcomeOf, primaryOrder, type IntentRow, type IntentStore, type LegFill } from './intents'
 
@@ -40,6 +40,7 @@ interface Tracked {
 }
 
 const MAX_TRACKED = 1000
+const ACTIONS: LegAction[] = ['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close', 'Buy', 'Sell']
 
 export class Reconciler {
   private tracked = new Map<string, Tracked>()
@@ -200,8 +201,12 @@ export class Reconciler {
     try {
       const port = this.d.broker()
       if (port?.account(acct)) for (const id of grew) port.store(acct).fillsGrew(id)
-      if (!current) return
       const shown = orders.filter((o) => o.status)
+      // Also from a version that loses to a newer one, or from an earlier session: no recheck so far has seen what came after it.
+      const stopped = shown.filter((o) => !isWorking(o)).map((o) => o.id)
+      this.cancelling(acct, stopped)
+      if (stopped.length) for (const id of this.d.intents.notWorking(this.d.env, acct, stopped)) this.d.publish(id)
+      if (!current) return
       for (const r of this.d.intents.touching(this.d.env, acct, shown)) this.apply(r.id, related(r, shown), false).catch((e) => this.d.log?.(`could not update ${r.id}: ${(e as Error).message}`))
     } catch (e) {
       this.d.log?.(`could not take in orders of account ${acct}: ${(e as Error).message}`)
@@ -253,6 +258,17 @@ export class Reconciler {
     const unsaved = [...this.unsaved.values()].filter((f) => f.account === account && f.orderId === orderId && f.filled > (legs.get(f.leg) ?? 0))
     for (const f of unsaved) legs.set(f.leg, f.filled)
     return { legs, unsaved }
+  }
+
+  /** Everything ever seen to have executed in a symbol of an account, bought and sold, recorded or not saved yet. It only goes up. */
+  executed(account: string, symbol: string): number {
+    const legs = ACTIONS.map((a) => `${a} ${symbol}`)
+    const most = new Map<string, number>()
+    for (const f of [...this.d.intents.fillsOf(this.d.env, account, legs), ...[...this.unsaved.values()].filter((x) => x.account === account && legs.includes(x.leg))]) {
+      const key = `${f.orderId} ${f.leg}`
+      most.set(key, Math.max(most.get(key) ?? 0, f.filled))
+    }
+    return [...most.values()].reduce((a, n) => a + n, 0)
   }
 
   /** An order with everything ever seen to have executed of it. */
@@ -356,7 +372,7 @@ export class Reconciler {
     for (const id of checked) this.d.publish(id)
   }
 
-  /** A cancel of these orders is being sent: a scan that began before says nothing about them any more. */
+  /** These orders ended, or a cancel of them is being sent or has started: a scan that began before says nothing about them any more. */
   cancelling(acct: string, orderIds: string[]) {
     for (const id of orderIds) this.scanning.get(acct)?.cancelling.add(id)
   }
@@ -413,9 +429,7 @@ export class Reconciler {
     }
     this.d.publish(r.id)
     const after = this.d.intents.get(r.id)
-    const before = new Map(r.broker?.orders.map((o) => [o.id, o.status]))
     if (after && outcomeOf(after) !== 'unknown') this.scanning.get(r.account)?.unknown.delete(r.id)
-    this.cancelling(r.account, (after?.broker?.orders ?? []).filter((o) => o.status === 'Cancel Requested' && before.get(o.id) !== o.status).map((o) => o.id))
     if (after) this.track(after)
   }
 }

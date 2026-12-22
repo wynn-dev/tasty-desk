@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
-import type { AgentApproval, AgentSettings, BracketRequest, DevicePermission, OrderRequest } from '@tasty-desk/core/types'
+import { mapOrder } from '@tasty-desk/core'
+import type { AgentApproval, AgentSettings, BracketRequest, DevicePermission, OrderRequest, Position } from '@tasty-desk/core/types'
 import { ApprovalBroker, type ApprovalTarget } from '../src/approvals'
 import { AgentService } from '../src/mcp/agents'
 import { SecretBox } from '../src/secrets'
 import type { ServerSession } from '../src/session'
-import { device, fixture, limitBuy, until, type Fixture } from './fakeBroker'
+import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
 
 // Round 3 of the order-safety review, findings A1 to A5: every limit the owner
 // sets for agents holds. The real AgentService, engine, intent store and
@@ -35,7 +36,8 @@ function setup(patch: Partial<AgentSettings> = {}) {
       queueMicrotask(() => onAsk(data as AgentApproval))
     }
   }
-  onAsk = (r) => approvals.respond(owner, r.id, true)
+  // as the server does: with the trade key that signed the answer, here always the device's current one
+  onAsk = (r) => approvals.respond(owner, r.id, true, f.store.device(owner.id)?.tradeKeyPublic)
   approvals = new ApprovalBroker(
     () => [owner],
     (req, outcome, deviceId) => f.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
@@ -524,7 +526,7 @@ describe('everything that can change is decided again under the write lock', () 
   const other = (patch: Partial<AgentSettings>) => () => service().update(patch, commit)
   let spare: string
 
-  const rows: { what: string; change(id: string): void; error: RegExp; only?: 'place'; order?: OrderRequest }[] = [
+  const rows: { what: string; change(id: string): void; error: RegExp; only?: 'place'; order?: OrderRequest; key?: string }[] = [
     { what: 'the cap is lowered', change: other({ maxNotional: 100 }), error: /Net premium \$900\.00 is above the \$100\.00 cap/, only: 'place' },
     { what: 'the ask ages past five seconds', change: () => setSystemTime(Date.now() + 200), error: /No fresh ask for AAPL \(stale/, only: 'place', order: market },
     { what: 'the review expires', change: (id) => setSystemTime(f.engine.intents.get(id)!.expiresAt), error: /^expired: / },
@@ -534,13 +536,18 @@ describe('everything that can change is decided again under the write lock', () 
     { what: 'the account is unticked', change: other({ accounts: ['B2'] }), error: /Account A1 is not enabled for agents/ },
     { what: 'the instrument type is unticked', change: other({ allowedInstrumentTypes: ['Future'] }), error: /may not trade Equity/ },
     { what: 'the approving device is revoked', change: () => f.store.revokeDevice(owner.id), error: /device that approved this was revoked/ },
+    { what: 'the trade key that approved is reset', key: 'k1', change: () => f.store.setTradeKey(owner.id, null), error: /trade key .* changed/ },
+    { what: 'the trade key that approved is replaced', key: 'k1', change: () => f.store.setTradeKey(owner.id, 'k2'), error: /trade key .* changed/ },
+    { what: 'the approving device gets its first trade key', change: () => f.store.setTradeKey(owner.id, 'k1'), error: /trade key .* changed/ },
+    { what: 'the approving device must sign from now on', change: () => f.store.requireTradeKey(owner.id), error: /trade key .* changed/ },
     { what: 'another process uses the last action', change: () => sentByAnother(spare), error: /Rate limit/ },
     { what: 'read-only is turned on', change: () => void (f.readOnly.on = true), error: /Read-only/ }
   ]
 
   /** Ready to send, as the owner allows it: `send` asks, is approved and goes out unless something changes. */
-  async function ready(op: 'place' | 'cancel', order: OrderRequest = limitBuy('AAPL', 10, 90)) {
+  async function ready(op: 'place' | 'cancel', order: OrderRequest = limitBuy('AAPL', 10, 90), key?: string) {
     setup({ requireApproval: true, maxActionsPerMinute: 1 })
+    if (key) f.store.setTradeKey(owner.id, key)
     const now = Date.now()
     setSystemTime(now)
     f.quotes.get = () => {
@@ -560,14 +567,14 @@ describe('everything that can change is decided again under the write lock', () 
   for (const row of rows)
     for (const op of row.only ? [row.only] : (['place', 'cancel'] as const))
       it(`${op}: ${row.what}`, async () => {
-        const early = await ready(op, row.order)
+        const early = await ready(op, row.order, row.key)
         beforeEarlyCheck(row.change, early.id)
         const expected = await early.send()
         expect(expected.text).toMatch(row.error)
         f.close()
         setSystemTime()
 
-        const late = await ready(op, row.order)
+        const late = await ready(op, row.order, row.key)
         atLock(row.change)
         const r = await late.send()
         expect(r.isError).toBe(true)
@@ -576,8 +583,8 @@ describe('everything that can change is decided again under the write lock', () 
         expect(f.engine.intents.get(late.id())?.dispatchedAt).toBeUndefined()
       })
 
-  it.each(['place', 'cancel', 'market'])('%s: nothing changes, one send', async (what) => {
-    const { send } = await ready(what === 'cancel' ? 'cancel' : 'place', what === 'market' ? market : undefined)
+  it.each(['place', 'cancel', 'market', 'signed'])('%s: nothing changes, one send', async (what) => {
+    const { send } = await ready(what === 'cancel' ? 'cancel' : 'place', what === 'market' ? market : undefined, what === 'signed' ? 'k1' : undefined)
     let claims = 0
     atLock(() => claims++)
     expect((await send()).json.outcome).toBe('accepted')
@@ -618,6 +625,34 @@ describe('everything that can change is decided again under the write lock', () 
       return setReview(...args)
     }
     expect(f.engine.get(me, id).outcome).toBe('pending')
+  })
+})
+
+describe('an agent bracket goes out only on a position with every known fill', () => {
+  const args = { accountNumber: 'A1', bracket: { entry: limitBuy('AAPL', 5, 100), takeProfit: 110, exitTif: 'GTC' } }
+  /** the server hears of a fill; the position it holds does not show it yet */
+  const fill = () => f.engine.onOrders('A1', [mapOrder(rawOrder({ status: 'Filled', legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '0', action: 'Buy to Open', fills: [{ quantity: '1', 'fill-price': '1' }] }] }))])
+
+  it('refuses the preview while the position is behind', async () => {
+    setup()
+    fill()
+    f.broker.positions = async () => [{ accountNumber: 'A1', symbol: 'AAPL', quantity: 1 } as Position]
+    const p = await call('preview_order', args)
+    expect(p.isError).toBe(true)
+    expect(p.text).toMatch(/AAPL position .* catching up/)
+  })
+
+  it('refuses the send after a fill, also one heard of while the owner approves', async () => {
+    setup({ requireApproval: true })
+    const answer = onAsk
+    onAsk = (r) => {
+      fill()
+      answer(r)
+    }
+    const p = await call('preview_order', args)
+    const r = await call('place_order', { intentId: p.json.intentId, accountNumber: 'A1' })
+    expect(r.text).toMatch(/^refused: .*AAPL filled since the review/)
+    expect(f.broker.transmits).toHaveLength(0)
   })
 })
 

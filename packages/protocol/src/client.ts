@@ -592,7 +592,8 @@ export class TastyDeskClient {
               ERR.connectionLost,
               `The server's answer was lost, so the outcome of this order action is unknown. It is never sent twice; check Orders before trying again.${retryable ? '' : ` (${(e as Error).message})`}`
             )
-          if (retryable) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
+          // The server's own `not_connected` says why nothing was sent: that is shown as it is.
+          if (lost || (retryable && this.state !== 'ready')) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
           throw e
         }
         this.opts.log?.(`${method}: ${code}; retrying with the same id`)

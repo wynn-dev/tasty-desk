@@ -14,6 +14,7 @@ import { AccountStore, type OrderSource } from './account'
 import { ApiError, type Transport } from './api/http'
 import { TastyApi, mapOrder, type ScanResult } from './api/tasty'
 import { easternDate } from './orders'
+import { orderStatus } from './orderStatus'
 import { AccountStreamer, type AccountStreamerOptions } from './stream/accountStreamer'
 import { SymbolResolver } from './symbolResolver'
 
@@ -29,15 +30,19 @@ export interface BrokerageOptions {
   onOrders?(account: string, orders: Order[]): void
   /** every accepted order version, per account (the reconciler listens) */
   onOrder?(account: string, o: Order, source: OrderSource): void
+  /** what each leg ("<action> <symbol>") of an order was seen to fill before this process started */
+  knownFills?(account: string, orderId: string): { leg: string; filled: number }[]
   /** an account finished a REST resync after a (re)subscription */
   onResynced?(account: string): void
   streamer?: AccountStreamerOptions
-  /** first retry delay after a failed post-subscription resync (doubles; default 2 s) */
+  /** first retry delay after a failed post-subscription resync or conflict read (doubles; default 2 s) */
   resyncRetryMs?: number
 }
 
 /** Retries of a failed post-subscription resync before the account stays unavailable (M6). */
 const RESYNC_RETRIES = 4
+/** The wait between two reads of an order in conflict doubles up to this many times the first one (2 s to 1 min). */
+const CONFLICT_MAX_WAIT = 30
 
 /**
  * The orders of account `acct` in a broker payload: a list, one order, or a
@@ -299,6 +304,10 @@ export class Brokerage {
   readonly epoch = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   private stores = new Map<string, AccountStore>()
   private acctStream: AccountStreamer | null = null
+  /** accounts whose resync landed on the current stream connection; a disconnect starts a new set */
+  private synced = new Set<string>()
+  /** the running refetch of each order in conflict; a new conflict starts a new one */
+  private refetches = new Map<string, symbol>()
   private disposed = false
   private ready = false
 
@@ -336,6 +345,7 @@ export class Brokerage {
         const store = new AccountStore(a.accountNumber, this.api, this.resolver, () => this.accounts, (s) => !this.disposed && this.opts.onAccount(s))
         store.epoch = this.epoch
         store.onOrder = (o, source) => !this.disposed && this.opts.onOrder?.(a.accountNumber, o, source)
+        store.knownFills = (id) => this.opts.knownFills?.(a.accountNumber, id) ?? []
         store.onConflict = (id) => void this.refetchOrder(a.accountNumber, id)
         this.stores.set(a.accountNumber, store)
       }
@@ -359,7 +369,10 @@ export class Brokerage {
         if (m.type === 'Order') this.seen(acct, m.data)
         this.stores.get(acct)?.apply(m)
       },
-      (s, err) => !this.disposed && this.opts.onStatus({ account: s, accountError: err }),
+      (s, err) => {
+        if (s !== 'connected') this.synced = new Set()
+        if (!this.disposed) this.opts.onStatus({ account: s, accountError: err })
+      },
       (accts) => {
         // Resync after every acknowledged (re)subscription: anything could
         // have happened while the stream was down.
@@ -373,13 +386,17 @@ export class Brokerage {
   /**
    * A resync after a (re)subscription. A failure is never swallowed: it is
    * reported, the account stays unavailable for trading (lastError), and it
-   * is retried with backoff a bounded number of times (M6).
+   * is retried with backoff a bounded number of times (M6). Success counts
+   * only for the connection it was asked for (`synced`): a coalesced call
+   * resolves after the run that started after it.
    */
-  private resyncAfterSubscribe(acct: string, attempt: number) {
+  private resyncAfterSubscribe(acct: string, attempt: number, synced = this.synced) {
     const store = this.stores.get(acct)
-    if (!store || this.disposed) return
+    // A dropped connection's retries end with it: the next one resyncs itself.
+    if (!store || this.disposed || synced !== this.synced) return
     store.resync().then(
       () => {
+        synced.add(acct)
         if (this.disposed) return
         if (attempt > 0) this.opts.onStatus({ accountError: undefined })
         this.opts.onResynced?.(acct)
@@ -388,7 +405,7 @@ export class Brokerage {
         if (this.disposed) return
         const last = attempt >= RESYNC_RETRIES
         this.opts.onStatus({ accountError: `Account ${acct} failed to resync${last ? '' : `, retrying (${attempt + 1}/${RESYNC_RETRIES})`}: ${(e as Error).message}` })
-        if (!last) setTimeout(() => this.resyncAfterSubscribe(acct, attempt + 1), (this.opts.resyncRetryMs ?? 2000) * 2 ** attempt)
+        if (!last) setTimeout(() => this.resyncAfterSubscribe(acct, attempt + 1, synced), (this.opts.resyncRetryMs ?? 2000) * 2 ** attempt)
       }
     )
   }
@@ -412,8 +429,9 @@ export class Brokerage {
 
   /**
    * Why an account is not synchronized enough to trade (H7): its state never
-   * loaded (or the last resync failed), or its account stream is not
-   * acknowledged, so fills and new orders could be missing. undefined = ok.
+   * loaded (or the last resync failed), its account stream is not
+   * acknowledged, or the resync after that acknowledgement has not landed
+   * yet, so fills and new orders could be missing. undefined = ok.
    */
   accountUnavailable(acct: string): string | undefined {
     const s = this.stores.get(acct)
@@ -423,6 +441,7 @@ export class Brokerage {
     if (s.lastError) return `Account ${acct} did not load its latest state (${s.lastError})`
     if (s.unavailable) return s.unavailable
     if (!this.acctStream?.subscribed.includes(acct)) return `The account stream for ${acct} is not connected`
+    if (!this.synced.has(acct)) return `Account ${acct} is still loading its orders and positions after its stream (re)connected`
     return undefined
   }
 
@@ -452,12 +471,26 @@ export class Brokerage {
     return [...this.stores.values()].map((s) => s.snapshot())
   }
 
+  /**
+   * Ask tastytrade which version of an order in conflict is right, ever more
+   * slowly, until it is settled. The account is unavailable meanwhile.
+   */
   private async refetchOrder(acct: string, id: string) {
-    try {
-      this.stores.get(acct)?.observeOrder(await this.api.order(acct, id))
-    } catch {
-      /* the next resync settles it */
+    const store = this.store(acct)
+    const key = `${acct}|${id}`
+    const mine = Symbol()
+    this.refetches.set(key, mine)
+    const wanted = () => !this.disposed && this.refetches.get(key) === mine && store.inConflict(id)
+    for (let i = 0; wanted(); i++) {
+      const asOf = store.readMark
+      try {
+        store.observeOrder(await this.api.order(acct, id), asOf)
+      } catch {
+        /* read again */
+      }
+      if (wanted()) await new Promise((r) => setTimeout(r, (this.opts.resyncRetryMs ?? 2000) * Math.min(2 ** i, CONFLICT_MAX_WAIT)))
     }
+    if (this.refetches.get(key) === mine) this.refetches.delete(key)
   }
 
   // ------------------------------------------------------------ lookups
@@ -499,10 +532,10 @@ export class Brokerage {
 
   /** Every order in an account since midnight ET, all pages (fetched, not cached). */
   async todayOrders(acct: string): Promise<Order[]> {
-    this.store(acct)
+    const store = this.store(acct)
     const r = await this.need(this.api).ordersSince(acct, easternDate())
     if (!r.complete) throw new Error(`Could not load every order for today: ${r.error ?? 'incomplete'}`)
-    return r.orders
+    return r.orders.map((o) => store.withFills(o)).map((o) => ({ ...o, status: orderStatus(o) as Order['status'] }))
   }
 
   // ------------------------------------------------------------ orders
@@ -560,7 +593,7 @@ export class Brokerage {
       return { kind: 'unknown', reason: (e as Error).message || 'unknown transport error' }
     }
     const out = classifyAck(op, res)
-    if (out.kind === 'acknowledged') for (const o of out.orders) store.observeOrder(o)
+    if (out.kind === 'acknowledged') for (const o of out.orders) store.upsertOrder(o)
     return out
   }
 

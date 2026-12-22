@@ -438,6 +438,9 @@ export class DeskServer {
       },
       account: (s) => this.broadcast('account', s),
       orders: (acct, orders) => this.engine.onOrders(acct, orders),
+      // Every order in an answer already came in by `orders`; this adds only how a conflict was settled.
+      order: (acct, o) => o.settled && this.engine.onOrder(acct, o),
+      knownFills: (acct, id) => this.engine.knownFills(acct, id),
       resynced: (acct) => this.engine.onResynced(acct)
     })
   }

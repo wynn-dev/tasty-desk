@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
+import { orderStatusText } from '@tasty-desk/core/orderStatus'
 import { isOption, optionLabel } from '@shared/symbols'
 import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { CancelJobResult } from '@shared/ipc'
@@ -178,7 +179,7 @@ const Row = memo(function Row({ o, onCancelBracket }: { o: Order; onCancelBracke
       </td>
       <td>{o.timeInForce}</td>
       <td className={`status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
-        {o.status}
+        {orderStatusText(o)}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err ? <span className="down"> · {err}</span> : null}
       </td>

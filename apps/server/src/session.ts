@@ -33,6 +33,8 @@ export interface SessionEvents {
   order?(account: string, o: Order): void
   /** every order of an account in any broker answer, as it arrives (see BrokerageOptions.onOrders) */
   orders?(account: string, orders: Order[]): void
+  /** what each leg of an order was seen to fill before (see BrokerageOptions.knownFills) */
+  knownFills?(account: string, orderId: string): { leg: string; filled: number }[]
   /** an account finished its REST resync after a stream (re)subscription */
   resynced?(account: string): void
 }
@@ -245,6 +247,7 @@ export class ServerSession {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.order?.(acct, o)
       },
+      knownFills: (acct, id) => [...this.listeners].flatMap((l) => l.knownFills?.(acct, id) ?? []),
       onResynced: (acct) => {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.resynced?.(acct)

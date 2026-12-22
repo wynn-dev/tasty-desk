@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, shows, type, until } from './support/app'
+import { exists, fixture, scrollTicket, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // Place, change and cancel on the device: each is its own server intent, signed once and sent once.
@@ -11,6 +11,7 @@ test(
     await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
     await app.getByTestId('ticket-buy-symbol').tap()
     await until(app, exists(app, 'ticket-limit'), 'limit field')
+    await scrollTicket(app, 'down')
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
@@ -40,7 +41,7 @@ test(
     await until(app, exists(app, 'change-send'), 'reviewed change')
     const words = await app.getByTestId('change-send').text()
     console.log('change button:', JSON.stringify(words))
-    expect(words.includes('Change to 1.05')).toBe(true)
+    expect(words.includes('SPY · LMT 1 → 1.05 · DAY · SIM')).toBe(true)
     await app.getByTestId('change-send').tap()
     await until(app, async () => s.intents()[0].operation === 'replace' && s.intents()[0].dispatch === 'acknowledged', 'change sent')
     const changed = s.intents()[0]

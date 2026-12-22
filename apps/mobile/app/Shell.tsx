@@ -64,8 +64,10 @@ export function Shell({ force: forced }: { force?: LayoutInput }) {
   else body = <Split first={layout.first} second={layout.second} axis={layout.axis} occlusion={layout.occlusion} onSettings={openSettings} />
 
   const mode = fullscreen ? 'fullscreen' : layout.mode === 'split' ? `split-${layout.axis}` : layout.mode === 'desk' ? `desk-${layout.columns}` : 'compact'
+  // a forced pose is as tall as the real one, at the bottom of the window, where the keyboard comes up
+  const above = force ? Math.max(0, win.height - force.height) : 0
   return (
-    <div className="col grow" data-testid={`layout-${mode}`}>
+    <div className="col grow" style={{ marginTop: above }} data-testid={`layout-${mode}`}>
       {body}
       {TEST_HOOKS ? (
         <button type="button" data-testid="layout-mode" style={{ position: 'absolute', left: 0, bottom: 0, width: 2, height: 2, opacity: 0.02, fontSize: 1 }}>

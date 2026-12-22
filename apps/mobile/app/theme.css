@@ -573,6 +573,10 @@
 .sendSell {
   background-color: var(--down);
 }
+.sendChange {
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
 .sendOff {
   background-color: var(--panel-3);
   color: var(--muted);

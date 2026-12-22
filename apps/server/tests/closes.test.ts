@@ -252,6 +252,77 @@ describe('the server holds a close to the position it closes', () => {
     expect((await send(await change(id))).outcome).toBe('accepted')
   })
 
+  for (const purpose of ['close', 'exit', 'entry'] as const)
+    it(`a bracket's or a close's order keeps what it is for (${purpose}) over a restart and a change of a change, also when tastytrade drops the bracket's tag`, async () => {
+      let engine = f.engine
+      const submit = (i: OrderIntent) => engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
+      const action: LegAction = purpose === 'entry' ? 'Buy' : 'Sell'
+      f.broker.script = (op, b) => {
+        const res = b.accept(op)
+        if (res.kind !== 'acknowledged') return res
+        for (const raw of b.held.get('A1')!.filter((o) => res.orders.some((x) => x.id === String(o.id)))) {
+          raw.legs = [{ 'instrument-type': 'Future', symbol: ES, quantity: '1', 'remaining-quantity': '1', action: raw['complex-order-tag']?.endsWith('::order') ? 'Sell' : action, fills: [] }]
+          raw.status = 'Live'
+          b.store('A1').orders.set(String(raw.id), mapOrder(raw))
+        }
+        return { ...res, orders: res.orders.map((o) => b.store('A1').orders.get(o.id)!) }
+      }
+      let id: string
+      if (purpose === 'close') {
+        hold(1)
+        id = (await submit(await close())).broker!.orderId!
+      } else {
+        const placed = await submit(await engine.preview(me, { accountNumber: 'A1', bracket: { entry: order('Buy'), takeProfit: 6100, stopLoss: 5900, exitTif: 'GTC' } }))
+        id = placed.broker!.orderId!
+        if (purpose === 'exit') {
+          const entry = f.broker.held.get('A1')!.at(-1)
+          Object.assign(entry, { status: 'Filled', 'updated-at': Date.now() + 5 })
+          entry.legs[0]['remaining-quantity'] = '0'
+          hold(1)
+          const exit = working({ 'complex-order-id': 77, 'complex-order-tag': 'OTOCO::order' })
+          engine.onOrders('A1', [mapOrder(entry), mapOrder(exit)])
+          f.broker.store('A1').orders.set(id, mapOrder(entry))
+          id = String(exit.id)
+        }
+      }
+      const reprice = () => engine.preview(me, { accountNumber: 'A1', orderId: id, changes: { orderType: 'Limit', timeInForce: 'Day', price: 6050, priceEffect: purpose === 'entry' ? 'Debit' : 'Credit' } })
+      for (let n = 0; n < 2; n++) {
+        const r = await submit(await reprice())
+        expect(r.error).toBeUndefined()
+        id = r.broker!.orderId!
+        engine.stop()
+        engine = f.restart()
+      }
+      expect(f.broker.store('A1').order(id)!.complexOrderTag).toBeUndefined()
+      const sent = f.broker.transmits.length
+      hold(purpose === 'entry' ? -1 : 0)
+      const why = purpose === 'entry' ? /must not close a position.*can be cancelled instead/ : /You hold 0 \/ESZ6, so this would open a short. Order #\d+ .*can be cancelled instead/
+      await expect(reprice()).rejects.toThrow(why)
+      expect(f.broker.transmits).toHaveLength(sent)
+    })
+
+  it('a plain futures order that opens is not sent once it would close, or while a fill does not show in the position', async () => {
+    const sell = () => f.engine.preview(me, { accountNumber: 'A1', order: order('Sell') })
+    let i = await sell()
+    expect(i.effects?.[0].effect).toBe('opens')
+    hold(1)
+    expect((await send(i)).error).toMatch(/You now hold 1 \/ESZ6, so this would close/)
+    hold(0)
+    i = await sell()
+    f.broker.positions = async () => [{ accountNumber: 'A1', symbol: ES, quantity: 1 }] as Position[]
+    expect((await send(i)).error).toMatch(/You now hold 1 \/ESZ6, so this would close/)
+    f.broker.positions = async () => []
+    i = await sell()
+    f.engine.onOrders('A1', [mapOrder(working({ status: 'Filled' }, 'Buy', 1, 0))])
+    expect((await send(i)).error).toMatch(/filled since the review, and the position does not show it/)
+    expect(f.broker.transmits).toHaveLength(0)
+    // more of the same side is no reason to stop
+    f.broker.positions = async () => [{ accountNumber: 'A1', symbol: ES, quantity: -1 }] as Position[]
+    i = await sell()
+    hold(-1)
+    expect((await send(i)).outcome).toBe('accepted')
+  })
+
   it('the change of an exit that waits for its entry can be reviewed, but is not sent once the entry filled', async () => {
     const exit = working({ status: 'Contingent', 'complex-order-id': 9 })
     const i = await change(exit.id)
@@ -348,6 +419,7 @@ describe('against the simulator', () => {
   const flat = '5WT00002'
   const start = async () => {
     h = await startServer()
+    h.config.limits.orderActionsPerMinute = 1e6
     const { session } = h.server
     await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === flat && r() } as never))
     const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
@@ -443,4 +515,130 @@ describe('against the simulator', () => {
         h = undefined
       }
     }, 60_000)
+
+  // Order kind × how it goes out × position at review × position at send. Every order is for 2.
+  const TABLE = [2, 0, -1, 1, 3]
+  const wait = globalThis.setTimeout
+  afterEach(() => void (globalThis.setTimeout = wait))
+  /** the simulator answers at once: its 15 to 45 ms a request add up over the table */
+  const quick = () => (globalThis.setTimeout = ((fn: () => void, ms = 0, ...a: []) => wait(fn, ms >= 15 && ms < 45 ? 0 : ms, ...a)) as typeof setTimeout)
+  const kinds = {
+    plain: { action: 'Sell', from: 0 },
+    closes: { action: 'Sell', from: 2 },
+    'take profit': { action: 'Sell', from: 2 },
+    stop: { action: 'Sell', from: 2 },
+    'bracket entry': { action: 'Buy', from: 0 }
+  } as const
+  type Kind = keyof typeof kinds
+  const isExit = (kind: Kind) => kind === 'take profit' || kind === 'stop'
+  for (const kind of Object.keys(kinds) as Kind[])
+    for (const [how, changes] of [['placed', 0], ['changed', 1], ['a change changed', 2]] as const) {
+      // an exit is placed by its bracket
+      if (isExit(kind) && !changes) continue
+      it(`${kind}, ${how}: goes out only while it does what its review said`, async () => {
+        const s = await start()
+        quick()
+        const sim = s.sim as unknown as { placeOrder(acct: string, body: unknown): { order: { id: number } }; setStatus(o: unknown, status: string): void }
+        const symbol = (await s.client.preview({ accountNumber: flat, order: market('Sell', 1) })).effects![0].symbol
+        const held = () => s.held(flat, symbol)
+        /** someone else's orders bring the position there */
+        const move = async (to: number) => {
+          const by = to - (await held())
+          if (by) await s.fill(flat, sim.placeOrder(flat, { 'order-type': 'Market', 'time-in-force': 'Day', legs: [{ symbol, 'instrument-type': 'Future', quantity: String(Math.abs(by)), action: by > 0 ? 'Buy' : 'Sell' }] }).order.id)
+        }
+        const { action, from } = kinds[kind]
+        const place = () =>
+          kind === 'bracket entry' || isExit(kind)
+            ? s.client.preview({ accountNumber: flat, bracket: { entry: order('Buy', 2), takeProfit: 7000, stopLoss: 5000, exitTif: 'GTC' } })
+            : s.client.preview({ accountNumber: flat, order: order(action, 2), closes: kind === 'closes' })
+        const reprice = (id: number, price: number) =>
+          s.client.preview({
+            accountNumber: flat,
+            orderId: String(id),
+            changes: kind === 'stop' ? { orderType: 'Stop', timeInForce: 'GTC', stopTrigger: price } : { orderType: 'Limit', timeInForce: 'GTC', price, priceEffect: action === 'Buy' ? 'Debit' : 'Credit' }
+          })
+        const idOf = (i: OrderIntent) => Number(i.broker!.orderId)
+        const isType = (o: { 'order-type': string }) => o['order-type'].startsWith('Stop') === (kind === 'stop')
+
+        for (const atReview of TABLE)
+          for (const atSend of TABLE) {
+            for (const o of s.sim.allOrders()) if (['Live', 'Contingent'].includes(o.status)) sim.setStatus(o, 'Cancelled')
+            await s.broker.store(flat).resync()
+            await move(isExit(kind) ? 0 : from)
+            let review = place
+            if (changes) {
+              let id = idOf(await s.submit(await place()))
+              if (isExit(kind)) {
+                await s.fill(flat, id)
+                id = s.sim.allOrders().find((o) => o['account-number'] === flat && o.status === 'Live' && isType(o))!.id
+              }
+              for (let n = 1; n < changes; n++) id = idOf(await s.submit(await reprice(id, 5500 + n)))
+              await s.broker.store(flat).resync()
+              review = () => reprice(id, 5600)
+            }
+            await move(atReview)
+            const at = `${atReview} at review, ${atSend} at send`
+            const sent = s.sim.mutations.length
+            const i = await review().catch((e: Error) => e)
+            const closes = kind !== 'plain' && kind !== 'bracket entry'
+            const allowed = closes ? atReview >= 2 : kind === 'plain' || atReview === 0
+            if (i instanceof Error) {
+              expect(allowed, `${at}: ${i.message}`).toBe(false)
+              if (changes) expect(i.message, at).toMatch(/can be cancelled instead/)
+              continue
+            }
+            expect(allowed, `${at}: ${i.summary.join(' / ')}`).toBe(true)
+            await move(atSend)
+            const r = await s.submit(i)
+            const opens = ['opens', 'adds'].includes(i.effects![0].effect)
+            expect(opens, at).toBe(kind === 'bracket entry' || atReview <= 0)
+            const goes = opens && kind === 'plain' ? atSend <= 0 : atSend === atReview
+            expect(r.outcome, `${at}: ${r.error}`).toBe(goes ? 'accepted' : 'refused')
+            if (!goes) {
+              expect(s.sim.mutations, at).toHaveLength(sent)
+              continue
+            }
+            await s.fill(flat, idOf(r))
+            const after = await held()
+            expect(after, at).toBe(atSend + (action === 'Buy' ? 2 : -2))
+            // what was marked as a close never opens; the summary is what happened
+            if (closes) expect(after, at).toBeGreaterThanOrEqual(0)
+            const words = opens ? (action === 'Buy' ? /Opens long 2|Exits/ : /Opens short 2|Adds 2 to short/) : after === 0 ? /Closes long 2 / : after > 0 ? /Closes 2 of long 3/ : /Closes long 1 .* and opens short 1/
+            expect(i.summary.join('\n'), at).toMatch(words)
+            // an entry's exits work only with the position they are for
+            const exits = s.sim.allOrders().filter((o) => o['account-number'] === flat && o.status === 'Live')
+            expect(exits, at).toHaveLength(kind === 'bracket entry' ? 2 : 0)
+          }
+      }, 120_000)
+    }
+
+  for (const kind of ['a futures close', 'a bracket exit'] as const)
+    it(`${kind} cannot be changed once the position is gone`, async () => {
+      const s = await start()
+      let id: number
+      if (kind === 'a bracket exit') id = (await s.bracket('/ES', 'Buy', 6000, 7000, 5000)).tp.id
+      else {
+        await s.fill(flat, Number((await s.submit(await s.client.preview({ accountNumber: flat, order: market('Buy', 1) }))).broker!.orderId))
+        id = Number((await s.submit(await s.client.preview({ accountNumber: flat, order: order('Sell', 1, '/ES', 7000), closes: true }))).broker!.orderId)
+      }
+      await s.fill(flat, Number((await s.submit(await s.client.preview({ accountNumber: flat, order: market('Sell', 1) }))).broker!.orderId))
+      await expect(s.reprice(id, 1)).rejects.toThrow(/You hold 0 \/ES\w+, so this would open a short. Order #\d+ was there to close that position; it can be cancelled instead/)
+    }, 30_000)
+
+  it('the entry of a futures bracket cannot be changed over a position, so its exits never work without theirs', async () => {
+    const s = await start()
+    const placed = await s.submit(await s.client.preview({ accountNumber: flat, bracket: { entry: order('Buy', 1, '/ES', 5000), takeProfit: 7000, stopLoss: 4000, exitTif: 'GTC' } }))
+    await s.fill(flat, Number((await s.submit(await s.client.preview({ accountNumber: flat, order: market('Sell', 1) }))).broker!.orderId))
+    const reprice = s.client.preview({ accountNumber: flat, orderId: placed.broker!.orderId!, changes: { orderType: 'Limit', timeInForce: 'Day', price: 6900, priceEffect: 'Debit' } })
+    await expect(reprice).rejects.toThrow(/must not close a position: the account is short 1 \/ES\w+.*can be cancelled instead/)
+  }, 30_000)
+
+  it('a futures sell reviewed as opening a short never sells a long that came since', async () => {
+    const s = await start()
+    const i = await s.client.preview({ accountNumber: flat, order: market('Sell', 1) })
+    await s.fill(flat, Number((await s.submit(await s.client.preview({ accountNumber: flat, order: market('Buy', 1) }))).broker!.orderId))
+    const r = await s.submit(i)
+    expect(r.error).toMatch(/You now hold 1 \/ES\w+, so this would close from that position instead of opening one/)
+    expect(await s.held(flat, i.effects![0].symbol)).toBe(1)
+  }, 30_000)
 })

@@ -19,6 +19,15 @@ export function effectOf(leg: Pick<Leg, 'action' | 'quantity'>, held: number): L
 /** It takes nothing from the position. */
 export const isOpeningEffect = (effect: LegEffect['effect']) => effect === 'opens' || effect === 'adds'
 
+/** A future's plain Buy or Sell: the action does not tell tastytrade whether it opens or closes, so only the position does. */
+export const isPlain = (l: Pick<Leg, 'action'>) => l.action === 'Buy' || l.action === 'Sell'
+
+/** Which part of a bracket an order is, by its tag: one order triggers the others. The two of a plain OCO say nothing about a position. */
+export function bracketRole(o: Order): 'entry' | 'exit' | undefined {
+  const [type, part] = o.complexOrderTag?.split('::') ?? []
+  return !type?.startsWith('OTO') ? undefined : part === 'trigger-order' ? 'entry' : 'exit'
+}
+
 /** "Closes 1 of long 2 /ESZ6" */
 export function effectWords(e: LegEffect): string {
   const held = `${e.position < 0 ? 'short' : 'long'} ${Math.abs(e.position)} ${e.symbol}`

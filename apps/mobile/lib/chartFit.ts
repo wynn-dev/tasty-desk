@@ -4,7 +4,7 @@
 
 const HEAD = 38
 const STRIP = 41
-const STATS = 84
+const STATS = 100
 /** below these the plot stops being readable: with the stats, and at all */
 const PLOT_WITH_STATS = 220
 const PLOT = 200

@@ -100,10 +100,10 @@ function NameSheet({ lists, from, onClose }: { lists: Watchlist[]; from?: string
             />
             {error ? <span className="down" data-testid="list-error">{error}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn" style={{ flex: 1, height: 48 }} disabled={busy} onClick={onClose}>
+              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={onClose}>
                 Cancel
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} disabled={busy || !name.trim()} data-testid="list-save" onClick={save}>
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || !name.trim()} data-testid="list-save" onClick={save}>
                 {busy ? 'Saving…' : from === undefined ? 'Create' : 'Rename'}
               </button>
             </div>
@@ -134,13 +134,13 @@ function DeleteSheet({ list, onClose }: { list: Watchlist; onClose: () => void }
             </span>
             {error ? <span className="down" data-testid="list-error">{error}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn" style={{ flex: 1, height: 48 }} disabled={busy} onClick={onClose}>
+              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={onClose}>
                 Keep it
               </button>
               <button
                 type="button"
                 className="btn btnDanger"
-                style={{ flex: 1, height: 48 }}
+                style={{ flex: 1, minHeight: 48 }}
                 disabled={busy}
                 data-testid="list-delete-confirm"
                 onClick={() => void run(() => deleteList(list.name))}

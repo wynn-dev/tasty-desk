@@ -20,6 +20,7 @@ import {
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
+import { useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
@@ -307,7 +308,7 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
         <button
           type="button"
           className="row"
-          style={{ gap: 8, background: 'transparent', border: 0, padding: 0, height: 38, overflow: 'hidden', flex: '0 1 auto' }}
+          style={{ gap: 8, background: 'transparent', border: 0, padding: 0, minHeight: 38, overflow: 'hidden', flex: '0 1 auto' }}
           onClick={() => setSheet('symbol')}
           aria-label="Change symbol"
         >
@@ -318,7 +319,7 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
         </button>
         {fit.intervals === 'title' ? (
           <UI.Scroll axis="x" style={{ flex: 1, minWidth: 0 }}>
-            <div className="row" style={{ gap: 4, padding: '0 6px', height: 38 }}>{intervals}</div>
+            <div className="row" style={{ gap: 4, padding: '0 6px', minHeight: 38 }}>{intervals}</div>
           </UI.Scroll>
         ) : (
           <span className="grow" />
@@ -514,13 +515,34 @@ function NoteSheet({ note, onText, onRemove, onClose }: { note: Drawing; onText:
               }}
             />
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} data-testid="note-remove" onClick={onRemove}>
+              <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} data-testid="note-remove" onClick={onRemove}>
                 Remove
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} data-testid="note-done" onClick={onClose}>
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} data-testid="note-done" onClick={onClose}>
                 Done
               </button>
             </div>
+          </div>
+        </UI.Sheet.Popup>
+      </UI.Sheet.Viewport>
+    </UI.Sheet.Root>
+  )
+}
+
+/** A sheet with a list longer than it: as tall as leaves the camera and clock clear, and it scrolls to its end. */
+function TallSheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void; children: ReactNode }) {
+  const height = Math.round(Math.max(300, useWindowSize().height * 0.68))
+  return (
+    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[height]}>
+      <UI.Sheet.Viewport>
+        <UI.Sheet.Popup>
+          <div className="td sheetBody" style={{ height: 'auto', overflow: 'visible' }}>
+            <div className="paneHead">
+              <UI.Sheet.Title>
+                <span className="lbl">{title}</span>
+              </UI.Sheet.Title>
+            </div>
+            <div className="col" style={{ paddingBottom: 24 }}>{children}</div>
           </div>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
@@ -542,38 +564,25 @@ export function PickSheet({
   onClose: () => void
 }) {
   return (
-    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.6, 0.92]}>
-      <UI.Sheet.Viewport>
-        <UI.Sheet.Popup>
-          <div className="td sheetBody">
-            <div className="paneHead">
-              <UI.Sheet.Title>
-                <span className="lbl">{title}</span>
-              </UI.Sheet.Title>
-            </div>
-            <div className="col scroll">
-              {options.map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  className="tr"
-                  style={{ height: 46, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
-                  onClick={() => {
-                    haptic.select()
-                    onPick(o.id)
-                  }}
-                >
-                  <span className={o.danger ? 'down' : o.on ? 'accent' : ''} style={{ flex: 1, textAlign: 'left', fontSize: 14 }}>
-                    {o.label}
-                  </span>
-                  {o.on ? <span className="accent">✓</span> : null}
-                </button>
-              ))}
-            </div>
-          </div>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+    <TallSheet open={open} title={title} onClose={onClose}>
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          className="tr"
+          style={{ minHeight: 46, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
+          onClick={() => {
+            haptic.select()
+            onPick(o.id)
+          }}
+        >
+          <span className={o.danger ? 'down' : o.on ? 'accent' : ''} style={{ flex: 1, textAlign: 'left', fontSize: 14 }}>
+            {o.label}
+          </span>
+          {o.on ? <span className="accent">✓</span> : null}
+        </button>
+      ))}
+    </TallSheet>
   )
 }
 
@@ -582,62 +591,49 @@ function IndicatorSheet({ open, engine, onClose }: { open: boolean; engine: Char
   const active = useMemo(() => engine.getIndicators(), [engine, rev, open])
   const defs = listIndicators()
   return (
-    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.7, 0.95]}>
-      <UI.Sheet.Viewport>
-        <UI.Sheet.Popup>
-          <div className="td sheetBody">
-            <div className="paneHead">
-              <UI.Sheet.Title>
-                <span className="lbl">Indicators</span>
-              </UI.Sheet.Title>
-            </div>
-            <div className="col scroll">
-              {active.length ? <span className="lbl" style={{ padding: '10px 12px 4px' }}>On this chart</span> : null}
-              {active.map((a) => {
-                const d = defs.find((x) => x.type === a.type)
-                return (
-                  <div key={a.id} className="tr" style={{ height: 46 }}>
-                    <span className="strong" style={{ flex: 1 }}>
-                      {d ? d.label({ ...d.defaults, ...a.params }) : a.type}
-                    </span>
-                    <button
-                      type="button"
-                      className="iconBtn down"
-                      aria-label={`Remove ${a.type}`}
-                      onClick={() => {
-                        engine.removeIndicator(a.id)
-                        haptic.tap()
-                        setRev((r) => r + 1)
-                      }}
-                    >
-                      REMOVE
-                    </button>
-                  </div>
-                )
-              })}
-              <span className="lbl" style={{ padding: '12px 12px 4px' }}>
-                Add
-              </span>
-              {defs.map((d) => (
-                <button
-                  key={d.type}
-                  type="button"
-                  className="tr"
-                  style={{ height: 44, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
-                  onClick={() => {
-                    engine.addIndicator(d.type)
-                    haptic.select()
-                    setRev((r) => r + 1)
-                  }}
-                >
-                  <span style={{ flex: 1, textAlign: 'left' }}>{d.name}</span>
-                  <span className="faint">{d.placement === 'pane' ? 'pane' : 'overlay'}</span>
-                </button>
-              ))}
-            </div>
+    <TallSheet open={open} title="Indicators" onClose={onClose}>
+      {active.length ? <span className="lbl" style={{ padding: '10px 12px 4px' }}>On this chart</span> : null}
+      {active.map((a) => {
+        const d = defs.find((x) => x.type === a.type)
+        return (
+          <div key={a.id} className="tr" style={{ minHeight: 46 }}>
+            <span className="strong" style={{ flex: 1 }}>
+              {d ? d.label({ ...d.defaults, ...a.params }) : a.type}
+            </span>
+            <button
+              type="button"
+              className="iconBtn down"
+              aria-label={`Remove ${a.type}`}
+              onClick={() => {
+                engine.removeIndicator(a.id)
+                haptic.tap()
+                setRev((r) => r + 1)
+              }}
+            >
+              REMOVE
+            </button>
           </div>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+        )
+      })}
+      <span className="lbl" style={{ padding: '12px 12px 4px' }}>
+        Add
+      </span>
+      {defs.map((d) => (
+        <button
+          key={d.type}
+          type="button"
+          className="tr"
+          style={{ minHeight: 44, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
+          onClick={() => {
+            engine.addIndicator(d.type)
+            haptic.select()
+            setRev((r) => r + 1)
+          }}
+        >
+          <span style={{ flex: 1, textAlign: 'left' }}>{d.name}</span>
+          <span className="faint">{d.placement === 'pane' ? 'pane' : 'overlay'}</span>
+        </button>
+      ))}
+    </TallSheet>
   )
 }

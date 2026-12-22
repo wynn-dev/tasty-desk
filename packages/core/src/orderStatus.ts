@@ -1,3 +1,4 @@
+import { signedNet } from './pricing'
 import type { OrderLeg } from './types'
 
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
@@ -28,16 +29,18 @@ export function executedLeg(status: string, l: OrderLeg): number {
 /** Do a leg's listed fills add up to what it executed? tastytrade's last report can list fewer than are on record. */
 export const fillsCover = (status: string, l: OrderLeg) => filledOf(l) >= executedLeg(status, l) - QTY_EPS
 
-/** The average fill price of an order, or undefined when it is not known: nothing filled, or the listed fills do not cover all that did. */
+/**
+ * The price an order filled at: the average of its fills, and for several legs
+ * the net of one spread, as in the order's own limit price. Undefined when it is
+ * not known: a leg without fills, or with fills that do not cover all it executed.
+ */
 export function fillPrice(o: { status: string; legs: OrderLeg[] }): number | undefined {
-  let quantity = 0
-  let notional = 0
-  for (const l of o.legs) {
-    if (!fillsCover(o.status, l)) return undefined
-    quantity += filledOf(l)
-    for (const f of l.fills ?? []) notional += f.price * f.quantity
-  }
-  return quantity > QTY_EPS ? notional / quantity : undefined
+  const averages = o.legs.map((l) => {
+    const quantity = filledOf(l)
+    if (quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
+    return l.fills!.reduce((a, f) => a + f.price * f.quantity, 0) / quantity
+  })
+  return o.legs.length > 1 ? signedNet(o.legs, averages)?.magnitude : averages[0]
 }
 
 export function executedOf(v: OrderVersion): number {

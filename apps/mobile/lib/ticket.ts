@@ -255,7 +255,7 @@ export function orderWords(o: Order): string {
 /** The price a change moves: the trigger of a stop, else the limit. */
 export const orderPrice = (o: Pick<Order, 'orderType' | 'price' | 'stopTrigger'>) => (o.orderType === 'Stop' ? o.stopTrigger : o.price)
 
-/** The price of a finished order: its average fill (undefined when its listed fills do not cover all that filled), or its limit if nothing did. */
+/** The price of a finished order: its fill price (undefined when its listed fills do not cover all that filled), or its limit if nothing did. */
 export const donePrice = (o: Order) => (executedOf(o) > 0 ? fillPrice(o) : o.price)
 
 /** The price a reviewed change will send, exactly as stored. */

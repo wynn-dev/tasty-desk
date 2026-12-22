@@ -37,7 +37,7 @@ export function fmtExact(v: number | undefined): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8, useGrouping: false })
 }
 
-/** An order's average fill price: empty while nothing filled, a dash when its listed fills do not cover all that did. */
+/** An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did. */
 export function fmtFill(o: Order): string {
   return executedOf(o) > 0 ? (fillPrice(o)?.toFixed(2) ?? '—') : ''
 }

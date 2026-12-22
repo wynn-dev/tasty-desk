@@ -239,3 +239,39 @@ test('the tape runs on Eastern time, like the clock below it, wherever the compu
   const hours = [et(Date.now()), et(Date.now() - 60_000)]
   for (const t of texts.filter((x) => /^\d\d:\d\d:\d\d$/.test(x))) expect(hours).toContain(t.slice(0, 2))
 })
+
+test('a spread shows every leg whole, with its price and Remove, in any window', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(async () => {
+    const t = (window as any).tasty
+    const chain = await t.chain(await t.resolve('SPY'))
+    const exp = chain.expirations[3]
+    const mid = Math.floor(exp.strikes.length / 2)
+    const legs = ['buy', 'sell'].map((side, i) => {
+      const s = exp.strikes[mid + i]
+      return { side, ratio: 1, instrument: { symbol: s.call, streamerSymbol: s.callStreamer, instrumentType: chain.instrumentType, underlying: 'SPY', tickSizes: chain.tickSizes, multiplier: 100 } }
+    })
+    t.stage({ color: 'red', replace: true, legs })
+  })
+  const rows = panel(page, 'ticket').locator('table.legs tbody tr')
+  await expect(rows).toHaveCount(2)
+  for (const [w, h] of [[1680, 1000], [1024, 680], [720, 520], [480, 380]] as const) {
+    await resize(w, h)
+    await expect
+      .poll(() =>
+        panel(page, 'ticket').locator('.ticket-body').evaluate((body) => {
+          const b = body.getBoundingClientRect()
+          const cells = [...body.querySelectorAll('table.legs tbody td')].map((c) => {
+            const range = document.createRange()
+            range.selectNodeContents(c)
+            return { text: c.textContent, r: range.getBoundingClientRect() }
+          })
+          const cut = cells.filter(({ r }) => r.left < b.left || r.right > b.left + body.clientWidth).map((c) => c.text)
+          const over = cells.filter((c, i) => cells.some((d, j) => j > i && c.r.right > d.r.left + 1 && d.r.right > c.r.left + 1 && c.r.bottom > d.r.top + 1 && d.r.bottom > c.r.top + 1)).map((c) => c.text)
+          return { cells: cells.length, cut, over }
+        }), { message: `${w}x${h}` })
+      .toEqual({ cells: 12, cut: [], over: [] })
+  }
+})

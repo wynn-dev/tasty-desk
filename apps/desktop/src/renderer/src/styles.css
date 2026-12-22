@@ -1275,11 +1275,17 @@ select.series-type {
   border-color: var(--down);
   color: #fff;
 }
+.ticket-body > .grid.legs {
+  width: calc(100% - 20px); /* its side margins */
+}
 .grid.legs td {
   border-bottom: 1px solid #181818;
 }
 .grid.legs select {
   padding: 1px 4px;
+}
+.grid.legs td.actions button.icon {
+  opacity: 1;
 }
 select.buy,
 .form-grid select.buy {
@@ -1996,7 +2002,68 @@ body:has(.app.locked) .modal-backdrop {
     border-left: none;
   }
 }
+/* a leg takes two lines before a price, its delta or Remove is cut off */
+@container (max-width: 465px) {
+  .grid.legs,
+  .grid.legs tbody {
+    display: block;
+  }
+  .grid.legs thead {
+    display: none;
+  }
+  .grid.legs tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    padding: 4px 0;
+    border-bottom: 1px solid #181818;
+  }
+  .grid.legs td {
+    height: auto;
+    padding: 2px 0;
+    border: none;
+    width: auto;
+  }
+  .grid.legs td:nth-child(2) {
+    margin-left: auto;
+  }
+  .grid.legs td.actions,
+  .grid.legs tr::after {
+    order: 1;
+  }
+  .grid.legs tr::after {
+    content: '';
+    flex-basis: 100%;
+  }
+  .grid.legs td:nth-child(n + 3):not(.actions) {
+    order: 2;
+  }
+  .grid.legs td.sym {
+    flex: 1 0 auto;
+  }
+  .grid.legs .inline-num {
+    width: 44px;
+  }
+}
 @container (max-width: 330px) {
+  /* Bid, Mid and Ask stay one group, under the price */
+  .price-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .price-row input {
+    flex: 1 1 56px;
+    min-width: 0;
+  }
+  .price-row .chips {
+    flex: 1 0 100%;
+    margin-left: 0;
+  }
+  .price-row .chips button {
+    flex: 1;
+    padding: 3px 0;
+  }
   .quote-strip {
     grid-template-columns: repeat(2, 1fr);
   }

@@ -36,7 +36,7 @@ export type FlowEvent =
   | { type: 'expired'; id: string }
   | { type: 'send' }
   /** nothing went out this time (prompt cancelled, not connected, refused before sending) */
-  | { type: 'notSent'; note: string }
+  | { type: 'notSent'; note: string; expired?: boolean }
   /** the server answered the send */
   | { type: 'answered'; intent: OrderIntent }
   /** the send went out and its answer never came */
@@ -54,6 +54,8 @@ const reasons = (i: OrderIntent): string[] => {
   return errs.length ? errs : [i.error ?? 'The review did not pass']
 }
 
+const expired = (): Phase => ({ kind: 'failed', messages: ['The review expired. Review again.'] })
+
 export function step(p: Phase, e: FlowEvent): Phase {
   switch (e.type) {
     case 'edit':
@@ -68,11 +70,15 @@ export function step(p: Phase, e: FlowEvent): Phase {
     case 'reviewFailed':
       return p.kind === 'reviewing' && p.seq === e.seq ? { kind: 'failed', messages: e.messages } : p
     case 'expired':
-      return p.kind === 'reviewed' && p.intent.id === e.id ? { kind: 'failed', messages: ['The review expired. Review again.'] } : p
+      return p.kind === 'reviewed' && p.intent.id === e.id ? expired() : p
     case 'send':
       return canSend(p) ? { kind: 'sending', intent: p.intent, label: p.label } : p
     case 'notSent':
-      return p.kind === 'sending' ? { kind: 'reviewed', intent: p.intent, label: p.label, note: e.note } : p
+      if (p.kind !== 'sending') return p
+      if (p.intent.outcome === 'expired') return expired()
+      if (p.intent.outcome !== 'reviewed') return { kind: 'sent', intent: p.intent, label: p.label }
+      if (e.expired) return expired()
+      return { kind: 'reviewed', intent: p.intent, label: p.label, note: e.note }
     case 'answered':
       return p.kind === 'sending' && p.intent.id === e.intent.id ? { kind: 'sent', intent: newer(p.intent, e.intent), label: p.label } : p
     case 'lost':
@@ -81,7 +87,7 @@ export function step(p: Phase, e: FlowEvent): Phase {
       if (!('intent' in p) || p.intent?.id !== e.intent.id || p.kind === 'failed') return p
       const intent = newer(p.intent, e.intent)
       if (intent === p.intent) return p
-      if (p.kind === 'reviewed' && intent.outcome === 'expired') return { kind: 'failed', messages: ['The review expired. Review again.'] }
+      if (p.kind === 'reviewed' && intent.outcome === 'expired') return expired()
       if (p.kind === 'reviewed' && intent.outcome !== 'reviewed') return { kind: 'sent', intent, label: p.label }
       return { ...p, intent, ...(p.kind === 'sent' && intent.outcome !== 'reviewed' ? { note: undefined } : {}) }
     }

@@ -42,7 +42,17 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
   const dispatch = (e: FlowEvent) => phase.set((p) => step(p, e))
   let seq = 0
   let sending = false
-  let expiry: ReturnType<typeof setInterval> | undefined
+  let until = 0
+  let expiry: ReturnType<typeof setTimeout> | undefined
+
+  // Recheck the clock at least once a second since iOS can suspend timers.
+  function checkExpiry(id: string) {
+    const p = phase.get()
+    if (!canSend(p) || p.intent.id !== id) return
+    const left = until - Date.now()
+    if (left <= 0) dispatch({ type: 'expired', id })
+    else expiry = setTimeout(() => checkExpiry(id), Math.min(left, 1000))
+  }
 
   /**
    * Ask what became of a send whose answer was lost, until the server knows.
@@ -61,7 +71,7 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
   }
 
   const start = () => {
-    clearInterval(expiry)
+    clearTimeout(expiry)
     const n = ++seq
     dispatch({ type: 'review', seq: n })
     return n
@@ -75,19 +85,16 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
     async review(params, label) {
       if (sending) return
       const n = start()
+      const started = Date.now()
       try {
         const i = await api.preview(params)
         if (i.accountNumber !== params.accountNumber) throw new Error('The server reviewed this order for another account. Nothing was sent.')
+        if (n !== seq) return
+        // The server starts the lifetime before the dry run. Measure from the
+        // request, so clock skew and time spent in preview never add time.
+        until = started + (i.expiresAt - i.createdAt)
         dispatch({ type: 'reviewed', seq: n, intent: i, label: label(i) })
-        // The server's lifetime for a review, on this phone's clock. Checked every
-        // second: a single long timer stands still while iOS suspends the app.
-        const until = Date.now() + i.expiresAt - i.createdAt
-        if (n === seq)
-          expiry = setInterval(() => {
-            if (Date.now() < until) return
-            clearInterval(expiry)
-            dispatch({ type: 'expired', id: i.id })
-          }, 1000)
+        checkExpiry(i.id)
       } catch (e) {
         dispatch({ type: 'reviewFailed', seq: n, messages: [(e as Error).message] })
       }
@@ -95,6 +102,8 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
     async send() {
       const p = phase.get()
       if (sending || !canSend(p)) return
+      clearTimeout(expiry)
+      if (Date.now() >= until) return dispatch({ type: 'expired', id: p.intent.id })
       sending = true
       dispatch({ type: 'send' })
       try {
@@ -107,7 +116,10 @@ export function createOrderFlow(api: OrderApi, sink: IntentSink): OrderFlow {
           sink.lost(p.intent)
           dispatch({ type: 'lost', note: message })
           void ask(p.intent.id)
-        } else dispatch({ type: 'notSent', note: message })
+        } else {
+          dispatch({ type: 'notSent', note: message, expired: Date.now() >= until })
+          checkExpiry(p.intent.id)
+        }
       } finally {
         sending = false
       }

@@ -1,3 +1,4 @@
+import type { OrderIntent } from '@tasty-desk/core/types'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ERR, PROTOCOL_VERSION, RpcError, TastyDeskClient, type WebSocketLike } from '../src/index'
 
@@ -9,6 +10,8 @@ type Reply = 'drop' | { error: { code: string; message: string } } | { result: u
 /** A server that answers each order request with the next scripted reply. */
 function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) {
   const seen: { method: string; params: unknown }[] = []
+  const reads: string[] = []
+  let stored: OrderIntent | undefined
   let sockets = 0
   const createSocket = (): WebSocketLike => {
     const n = ++sockets
@@ -23,7 +26,12 @@ function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) 
       send(raw) {
         const m = JSON.parse(String(raw))
         if (m.t === 'auth') return emit({ t: 'ready', device: { id: 'dev', name: 'd', permissions: [] }, status: {}, heartbeatMs: 60_000 })
-        if (m.t !== 'req' || !String(m.method).startsWith('orders.')) return
+        if (m.t !== 'req') return
+        if (m.method === 'intents.get' && stored) {
+          reads.push(m.params.intentId)
+          return emit({ t: 'res', id: m.id, ok: true, result: stored })
+        }
+        if (!String(m.method).startsWith('orders.')) return
         seen.push({ method: m.method, params: m.params })
         const r = replies.shift() ?? 'drop'
         if (r === 'drop') return drop()
@@ -43,7 +51,7 @@ function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) 
     }, 0)
     return ws
   }
-  return { createSocket, seen }
+  return { createSocket, seen, reads, store: (i: OrderIntent) => (stored = i) }
 }
 
 let c: TastyDeskClient | undefined
@@ -72,6 +80,34 @@ const failure = (p: Promise<unknown>) =>
     (e) => e as RpcError
   )
 const submit = { intentId: 'i1', accountNumber: 'A' }
+
+it.each(['iPhone', 'desktop'])('%s reads an accepted order by id on reconnect and emits a late rejection', async (platform) => {
+  const intent: OrderIntent = {
+    id: 'i1', accountNumber: 'A', operation: 'place', env: 'mock', request: {}, principal: { kind: 'device', id: 'dev' },
+    createdAt: 0, expiresAt: 120_000, updatedAt: 0, review: 'reviewed', outcome: 'reviewed', summary: ['Buy JPM'], warnings: []
+  }
+  const accepted: OrderIntent = { ...intent, outcome: 'accepted', broker: { orderId: '7', status: 'Live', orders: [{ id: '7', status: 'Live' }] } }
+  const s = fakeServer([{ result: accepted }])
+  const client = await connect(s)
+  if (platform === 'iPhone') await client.submitConfirmed(intent, async () => new Uint8Array(64), 'Buy JPM')
+  else await client.submitIntent(submit)
+
+  // Neither unresolved nor in a recent page. Only the id lookup can return it.
+  async function reconnect(result: OrderIntent) {
+    client.close()
+    s.store(result)
+    const event = new Promise<OrderIntent>((resolve) => client.on('intent', resolve))
+    const ready = new Promise<void>((resolve) => client.on('ready', () => resolve()))
+    client.connect()
+    await ready
+    expect(s.reads.splice(0)).toEqual(['i1'])
+    expect(await event).toEqual(result)
+  }
+  await reconnect(accepted)
+  await reconnect({ ...intent, outcome: 'rejected', error: 'Rejected by broker' })
+  expect(client.pendingIntents).toEqual([])
+  expect(s.seen).toHaveLength(1)
+})
 
 describe('order calls after a lost answer', () => {
   it('says unknown when the app locks before the retry', async () => {

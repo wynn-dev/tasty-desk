@@ -21,7 +21,7 @@ import type {
   Settings,
   StagedOrder
 } from '@shared/types'
-import { ERR, ORDER_ACTIONS, parsePairingLink, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
+import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -110,8 +110,10 @@ function noteAccount(s: AccountSnapshot, live = true) {
   }
 }
 
-/** Unresolved intents (unknown or in flight), and cancel results and late failures nobody has seen, are never evicted from the desk's list (H10). */
-const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
+const ownWorkingOrder = (i: OrderIntent) => workingOrder(i) && i.principal.kind === 'device' && i.principal.id === link?.client?.deviceId
+
+/** Keep working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
+const unresolved = (i: OrderIntent) => ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
 
 /** Store an intent and show it; returns what is shown. */
 function noteIntent(raw: OrderIntent): OrderIntent {
@@ -449,9 +451,11 @@ function setupLink() {
       )
       // What this app still shows as open, asked for one by one: it may have
       // ended while we were away, behind any number of newer intents.
+      // Wake replaces the SDK client, so it may not know our working orders.
+      const tracked = new Set(c.pendingIntents)
       for (const i of [...intents.values()])
         if (isLocal(i.id)) void findRecord(c, i)
-        else if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)))
+        else if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || (ownWorkingOrder(i) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
       void call('agent.status').then(
         (a) => broadcast(EVT.agentStatus, a),

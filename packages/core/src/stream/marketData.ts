@@ -124,6 +124,8 @@ export class MarketDataHub {
   private candles = new Map<string, CandleSeries>()
   private tsBuf = new Map<string, TimeSale[]>()
   private sides = new Map<string, SideState>()
+  /** last Greeks event per option symbol */
+  private greeksAt = new Map<string, number>()
   /** bumps on every DXLink disconnect; quotes from older generations are not executable */
   private gen = 1
   private connected = false
@@ -319,6 +321,41 @@ export class MarketDataHub {
     this.gcQuotes()
   }
 
+  /**
+   * Headless interest for server analytics (vol surfaces): DXLink Quote (+
+   * Greeks for options) without a sink, reference-counted together with every
+   * client's subscriptions, so an option a client already streams costs
+   * nothing extra. Read the merged snapshot with `peek()`.
+   */
+  retainHeadless(symbols: string[]) {
+    if (symbols.length) this.retain(symbols.flatMap((s) => this.headlessSubs(s)))
+  }
+
+  releaseHeadless(symbols: string[]) {
+    if (!symbols.length) return
+    this.release(symbols.flatMap((s) => this.headlessSubs(s)))
+    this.gcQuotes()
+  }
+
+  private headlessSubs(symbol: string): DxSub[] {
+    return isOptionStreamer(symbol) ? [{ type: 'Quote', symbol }, { type: 'Greeks', symbol }] : [{ type: 'Quote', symbol }, { type: 'Trade', symbol }]
+  }
+
+  /** ms epoch of the last Greeks event for an option (IV freshness). */
+  greeksTime(sym: string): number | undefined {
+    return this.greeksAt.get(sym)
+  }
+
+  /** The merged snapshot of a symbol someone (a sink or headless interest) subscribes. Do not mutate. */
+  peek(sym: string): Readonly<Quote> | undefined {
+    return this.fan.quotes.get(sym)
+  }
+
+  /** DXLink is connected right now. */
+  get isConnected() {
+    return this.connected
+  }
+
   /** A sink's ids were lost (its transport reconnected); the next batch resets them. */
   resetSink(sink: MarketSink) {
     this.fan.resetSink(sink)
@@ -428,6 +465,7 @@ export class MarketDataHub {
 
   private gcQuotes() {
     this.fan.gc((sym) => this.refs.has(`Quote\u0001${sym}`))
+    for (const sym of this.greeksAt.keys()) if (!this.refs.has(`Greeks\u0001${sym}`)) this.greeksAt.delete(sym)
   }
 
   // ------------------------------------------------------------ events
@@ -595,6 +633,7 @@ export class MarketDataHub {
           setField(q, 'rho', QF_RHO, row[o + col.rho]) |
           setField(q, 'vega', QF_VEGA, row[o + col.vega]) |
           setField(q, 'theo', QF_THEO, row[o + col.price])
+        this.greeksAt.set(sym, Date.now())
         if (m) this.markDirty(sym, m)
         return
       }

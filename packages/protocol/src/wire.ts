@@ -10,6 +10,7 @@ import type {
   DevicePermission,
   Instrument,
   JobUpdate,
+  MarketMetrics,
   OptionChain,
   Order,
   OrderIntent,
@@ -19,6 +20,7 @@ import type {
   ServerAlarm,
   TimeInForce,
   TimeSaleUpdate,
+  VolSurface,
   Watchlist
 } from '@tasty-desk/core/types'
 
@@ -32,6 +34,17 @@ import type {
  */
 export const PROTOCOL_VERSION = 2
 export const MIN_PROTOCOL_VERSION = 2
+
+/**
+ * Additive capabilities within a protocol version (`ready.features`). A
+ * client checks for a feature before calling its methods; servers without it
+ * answer `unknown_method`. Protocol 2.1 added the options analytics:
+ * - `chain.enriched`: `chain.get` expirations carry kind, t, iv, expected moves, event flags; the chain carries `metrics` and `roots`
+ * - `market.metrics`: `market.metrics`, `market.metrics.sub` / `.unsub`, `metrics` events
+ * - `analytics.surface`: `analytics.surface.subscribe` / `.unsubscribe`, `surface` events
+ */
+export const PROTOCOL_FEATURES = ['chain.enriched', 'market.metrics', 'analytics.surface'] as const
+export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
 export const WS_PATH = '/v1/ws'
@@ -123,6 +136,8 @@ export interface ReadyMsg {
   status: ConnectionStatus
   /** server sends `ping` this often; reconnect if nothing arrives for 2.5x */
   heartbeatMs: number
+  /** additive capabilities (protocol 2.1+); absent on older servers */
+  features?: string[]
 }
 
 export interface ErrorMsg {
@@ -174,6 +189,10 @@ export interface EventMap {
   job: JobUpdate
   /** a user-state key changed on another connection (see `state.*`) */
   userState: UserStateEntry
+  /** market metrics of one symbol this connection subscribed changed (about once a minute) */
+  metrics: MarketMetrics
+  /** a volatility surface this connection subscribed was recomputed (every few seconds while it changes) */
+  surface: VolSurface
 }
 
 export type EventName = keyof EventMap
@@ -314,6 +333,19 @@ export interface Methods {
   'state.get': { params: { prefix?: string; keys?: string[] }; result: { entries: UserStateEntry[]; rev: number } }
   'state.set': { params: { key: string; value: unknown }; result: UserStateEntry }
   'state.delete': { params: { key: string }; result: UserStateEntry }
+  /** tastytrade market metrics (IV index/rank/percentile, HV, per-expiration IV, earnings, dividends); cached ~60 s */
+  'market.metrics': { params: { symbols: string[] }; result: MarketMetrics[] }
+  /** like `market.metrics`, and push `metrics` events when they change */
+  'market.metrics.sub': { params: { symbols: string[] }; result: MarketMetrics[] }
+  'market.metrics.unsub': { params: { symbols: string[] }; result: null }
+  /** start (or join) the volatility surface of an underlying; returns the current state */
+  'analytics.surface.subscribe': { params: SurfaceSubscribeParams; result: VolSurface }
+  'analytics.surface.unsubscribe': { params: { symbol: string }; result: null }
+}
+
+export interface SurfaceSubscribeParams {
+  /** underlying, as `symbols.resolve` takes it (SPY, SPX, /ES) */
+  symbol: string
 }
 
 export type MethodName = keyof Methods
@@ -364,7 +396,12 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'jobs.cancel': 'read',
   'state.get': 'read',
   'state.set': 'read',
-  'state.delete': 'read'
+  'state.delete': 'read',
+  'market.metrics': 'read',
+  'market.metrics.sub': 'read',
+  'market.metrics.unsub': 'read',
+  'analytics.surface.subscribe': 'read',
+  'analytics.surface.unsubscribe': 'read'
 }
 
 /**

@@ -1,7 +1,8 @@
 import { ApiError, buildOcc, occToStreamer, parseOcc, type Query, type Transport } from '@tasty-desk/core'
 import { signedNet } from '@tasty-desk/core/pricing'
 import type { LegAction } from '@tasty-desk/core/types'
-import { FUTURE_PRODUCTS, MockMarket, nextFridays, strikeStep } from './market'
+import { daysBetween, easternDateOf, yearsToExpiry } from '@tasty-desk/core/options'
+import { canonicalEquity, FUTURE_PRODUCTS, MockMarket, nextFridays, simExpirations, strikeStep, thirdFriday, type SimExpiration } from './market'
 import { MockStreamServer } from './streamServer'
 
 /** The simulator has two accounts so account routing is exercised end to end. */
@@ -45,6 +46,12 @@ interface MockPos {
 const iso = () => new Date().toISOString()
 const gcdInt = (a: number, b: number): number => (b ? gcdInt(b, a % b) : Math.abs(a))
 const fx = (n: number) => String(Number(n.toFixed(6)))
+/** stable pseudo-random 0..1 per key */
+function hash01(s: string) {
+  let h = 2166136261
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619)
+  return (h >>> 0) / 4294967296
+}
 
 /**
  * In-process emulation of the tastytrade REST API for the simulator.
@@ -431,30 +438,111 @@ export class MockTransport implements Transport {
 
   // ------------------------------------------------------------ chains
 
-  private equityChain(symbol: string) {
-    const u = this.market.equity(symbol)
-    const step = strikeStep(u.price)
-    const center = Math.round(u.price / step) * step
-    const root = symbol === 'SPX' ? 'SPXW' : symbol
-    const exps = nextFridays(10)
-    return {
+  /** Strikes around the money, wider (and coarser) for longer expirations: about ±3σ, 15-60 per side. */
+  private strikesFor(price: number, iv: number, T: number) {
+    let step = strikeStep(price)
+    const span = 3 * iv * Math.sqrt(Math.max(T, 1 / 365)) * price
+    let half = Math.ceil(span / step)
+    while (half > 60) {
+      step *= 2
+      half = Math.ceil(span / step)
+    }
+    half = Math.max(15, half)
+    const center = Math.round(price / step) * step
+    const out: number[] = []
+    for (let i = -half; i <= half; i++) {
+      const k = Number((center + i * step).toFixed(2))
+      if (k > 0) out.push(k)
+    }
+    return out
+  }
+
+  private equityChain(name: string) {
+    const u = this.market.equity(name)
+    const symbol = u.symbol
+    const now = Date.now()
+    const today = easternDateOf(now)
+    const byRoot = new Map<string, SimExpiration[]>()
+    for (const e of simExpirations(symbol, now)) {
+      // OCC roots have no slash: BRK/B is BRKB
+      const root = e.root.replace('/', '')
+      // no options rather than ones that would be priced on another equity
+      if (!/^[A-Z0-9]{1,6}$/.test(root) || canonicalEquity(root) !== symbol) continue
+      const list = byRoot.get(root) ?? []
+      list.push(e)
+      byRoot.set(root, list)
+    }
+    return [...byRoot].map(([root, exps]) => ({
       'underlying-symbol': symbol,
       'root-symbol': root,
       'option-chain-type': 'Standard',
       'shares-per-contract': 100,
-      expirations: exps.map((d) => ({
-        'expiration-type': 'Weekly',
-        'expiration-date': d,
-        'days-to-expiration': Math.max(0, Math.round((Date.parse(d) - Date.now()) / 86400_000)),
-        'settlement-type': 'PM',
-        strikes: Array.from({ length: 61 }, (_, i) => {
-          const k = Number((center + (i - 30) * step).toFixed(2))
-          const call = buildOcc({ root, expiration: d, type: 'C', strike: k })
-          const put = buildOcc({ root, expiration: d, type: 'P', strike: k })
-          return { 'strike-price': fx(k), call, 'call-streamer-symbol': occToStreamer(call), put, 'put-streamer-symbol': occToStreamer(put) }
-        }).filter((s) => Number(s['strike-price']) > 0)
-      }))
-    }
+      'tick-sizes': [{ threshold: '3.0', value: '0.01' }, { value: '0.05' }],
+      deliverables: [{ 'root-symbol': root, 'deliverable-type': symbol === 'SPX' ? 'Index' : 'Shares', amount: '100', percent: '100', symbol }],
+      expirations: exps.map((e) => {
+        const T = yearsToExpiry(e.date, e.settlement, now)
+        return {
+          'expiration-type': e.type,
+          'expiration-date': e.date,
+          'days-to-expiration': daysBetween(today, e.date),
+          'settlement-type': e.settlement,
+          strikes: this.strikesFor(u.price, this.market.atmVol(u, T, e.date), T).map((k) => {
+            const call = buildOcc({ root, expiration: e.date, type: 'C', strike: k })
+            const put = buildOcc({ root, expiration: e.date, type: 'P', strike: k })
+            return { 'strike-price': fx(k), call, 'call-streamer-symbol': occToStreamer(call), put, 'put-streamer-symbol': occToStreamer(put) }
+          })
+        }
+      })
+    }))
+  }
+
+  /** `/market-metrics`, shaped like tastytrade's (numbers as strings, 30-day IV/HV in percent). */
+  private marketMetrics(symbols: string[]) {
+    const now = Date.now()
+    return symbols
+      .filter((s) => /^[A-Z][A-Z0-9./]{0,6}$/.test(s))
+      .map((name) => {
+        const u = this.market.equity(name)
+        const symbol = u.symbol
+        const iv30 = this.market.atmVol(u, 30 / 365, easternDateOf(now + 30 * 86_400_000))
+        const hv30 = u.vol * (0.78 + hash01(symbol + 'hv') * 0.3)
+        const rank = hash01(symbol + 'rank')
+        const earn = this.market.earningsDate(symbol, now)
+        const div = this.market.dividend(symbol, now)
+        const exps = simExpirations(symbol, now).filter((e, i, all) => all.findIndex((x) => x.date === e.date && x.settlement === e.settlement) === i)
+        return {
+          symbol: name,
+          'implied-volatility-index': fx(iv30),
+          'implied-volatility-index-15-day': fx(this.market.atmVol(u, 15 / 365)),
+          'implied-volatility-index-5-day-change': fx((hash01(symbol + '5d') - 0.5) * 0.03),
+          'implied-volatility-index-rank': fx(rank),
+          'tos-implied-volatility-index-rank': fx(Math.min(1, rank * 0.93)),
+          'tw-implied-volatility-index-rank': fx(rank),
+          'implied-volatility-index-rank-source': 'tos',
+          'implied-volatility-percentile': fx(Math.min(1, rank * 1.25)),
+          'implied-volatility-30-day': fx(iv30 * 100),
+          'historical-volatility-30-day': fx(hv30 * 100),
+          'historical-volatility-60-day': fx(hv30 * 104),
+          'historical-volatility-90-day': fx(hv30 * 109),
+          'iv-hv-30-day-difference': fx((iv30 - hv30) * 100),
+          'liquidity-rating': ['SPY', 'QQQ', 'IWM', 'SPX', 'AAPL', 'TSLA', 'NVDA', 'AMZN'].includes(symbol) ? 4 : 1 + Math.floor(hash01(symbol + 'liq') * 3),
+          'liquidity-rank': fx(hash01(symbol + 'lr')),
+          beta: fx(['SPY', 'SPX'].includes(symbol) ? 1 : 0.6 + hash01(symbol + 'beta') * 1.2),
+          'corr-spy-3month': fx(['SPY', 'SPX'].includes(symbol) ? 1 : 0.3 + hash01(symbol + 'corr') * 0.6),
+          'dividend-yield': fx(div.yield),
+          ...(div.exDate ? { 'dividend-ex-date': div.exDate, 'dividend-pay-date': div.payDate } : {}),
+          earnings: earn ? { visible: true, estimated: true, 'late-flag': 0, 'expected-report-date': earn, 'time-of-day': hash01(symbol + 'tod') > 0.5 ? 'AMC' : 'BTO' } : { visible: false },
+          lendability: 'Easy To Borrow',
+          'borrow-rate': '0.0',
+          'option-expiration-implied-volatilities': exps.map((e) => ({
+            'expiration-date': e.date,
+            'option-chain-type': 'Standard',
+            'settlement-type': e.settlement,
+            // tastytrade's number is its own fit: a touch off our ATM so the cross-check has something to show
+            'implied-volatility': fx(this.market.atmVol(u, yearsToExpiry(e.date, e.settlement, now), e.date) * (1 + (hash01(symbol + e.date) - 0.5) * 0.02))
+          }))
+        }
+      })
   }
 
   private futuresChain(code: string) {
@@ -462,27 +550,28 @@ export class MockTransport implements Transport {
     if (!futs.length) throw new ApiError('Not found', 404)
     const optionChains = futs.slice(0, 2).map((f) => {
       const u = this.market.future(f.symbol)!
-      const step = strikeStep(u.price)
-      const center = Math.round(u.price / step) * step
       const exps = nextFridays(6).filter((d) => d <= f.exp)
       return {
         'underlying-symbol': f.symbol,
         'root-symbol': `/${code}`,
         'exercise-style': 'American',
         expirations: exps.map((d) => {
-          const ymd = d.slice(2).replaceAll('-', '')
+          const ymd6 = d.slice(2).replaceAll('-', '')
+          const T = yearsToExpiry(d, 'PM')
+          const [y, m] = d.split('-').map(Number)
+          const monthly = thirdFriday(y, m - 1) === d
+          const root = monthly ? code : `${code}W`
           return {
             'underlying-symbol': f.symbol,
             'root-symbol': `/${code}`,
-            'option-root-symbol': `${code}W`,
+            'option-root-symbol': root,
             'expiration-date': d,
-            'days-to-expiration': Math.max(0, Math.round((Date.parse(d) - Date.now()) / 86400_000)),
-            'expiration-type': 'Weekly',
+            'days-to-expiration': daysBetween(easternDateOf(Date.now()), d),
+            'expiration-type': monthly ? 'Regular' : 'Weekly',
             'settlement-type': 'PM',
-            strikes: Array.from({ length: 41 }, (_, i) => {
-              const k = Number((center + (i - 20) * step).toFixed(2))
-              const call = `.${f.symbol} ${code}W ${ymd}C${k}`
-              const put = `.${f.symbol} ${code}W ${ymd}P${k}`
+            strikes: this.strikesFor(u.price, this.market.atmVol(u, T, d), T).map((k) => {
+              const call = `.${f.symbol} ${root} ${ymd6}C${k}`
+              const put = `.${f.symbol} ${root} ${ymd6}P${k}`
               return {
                 'strike-price': fx(k),
                 call,
@@ -667,7 +756,9 @@ export class MockTransport implements Transport {
       return r({ symbol: sym, 'streamer-symbol': s, 'underlying-symbol': `/${sym.slice(2).split(' ')[0]}`, 'notional-value': '50' })
     }
     if (method === 'GET' && path === '/instruments/cryptocurrencies') return r({ items: [] })
-    if (method === 'GET' && seg[1] === 'option-chains') return r({ items: [this.equityChain(seg[2].toUpperCase())] })
+    if (method === 'GET' && seg[1] === 'option-chains') return r({ items: this.equityChain(seg[2].toUpperCase()) })
+    if (method === 'GET' && path === '/market-metrics')
+      return r({ items: this.marketMetrics(arr('symbols').flatMap((s) => s.split(',')).map((s) => s.trim().toUpperCase()).filter(Boolean)) })
     if (method === 'GET' && seg[1] === 'futures-option-chains') return r(this.futuresChain(seg[2].toUpperCase()))
     if (method === 'GET' && seg[1] === 'symbols' && seg[2] === 'search') {
       const needle = seg.slice(3).join('/').toUpperCase()

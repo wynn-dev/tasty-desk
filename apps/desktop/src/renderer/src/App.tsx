@@ -27,6 +27,7 @@ import { OrderTicket } from './panels/OrderTicket'
 import { Positions } from './panels/Positions'
 import { TimeSales } from './panels/TimeSales'
 import type { BaseParams, PanelProps } from './panels/types'
+import { VolSurface } from './panels/VolSurface'
 import { Watchlist } from './panels/Watchlist'
 
 /** Server alarms (e.g. an order result that could not be saved): shown until dismissed. */
@@ -55,7 +56,8 @@ const PANELS: Record<PanelKind, { title: string; component: FunctionComponent<Pa
   ticket: { title: 'Order Ticket', component: OrderTicket },
   chain: { title: 'Option Chain', component: OptionChain },
   chart: { title: 'Chart', component: Chart },
-  timesales: { title: 'Time & Sales', component: TimeSales }
+  timesales: { title: 'Time & Sales', component: TimeSales },
+  surface: { title: 'Vol Surface', component: VolSurface }
 }
 
 /** Keeps one broken panel from blanking the whole window. */

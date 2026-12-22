@@ -18,7 +18,9 @@ const events: Record<string, string> = {
   userState: EVT.userState,
   freshness: EVT.freshness,
   intent: EVT.intent,
-  alarm: EVT.alarm
+  alarm: EVT.alarm,
+  metrics: EVT.metrics,
+  surface: EVT.surface
 }
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
@@ -42,6 +44,11 @@ const api: TastyApi = {
   resolve: (input) => invoke(IPC.resolve, input),
   search: (q) => invoke(IPC.search, q),
   chain: (u) => invoke(IPC.chain, u),
+  metrics: (s) => invoke(IPC.metrics, s),
+  subscribeMetrics: (s) => ipcRenderer.send(SEND.metricsSub, s),
+  unsubscribeMetrics: (s) => ipcRenderer.send(SEND.metricsUnsub, s),
+  subscribeSurface: (s) => ipcRenderer.send(SEND.surfaceSub, s),
+  unsubscribeSurface: (s) => ipcRenderer.send(SEND.surfaceUnsub, s),
 
   accountSnapshot: () => invoke(IPC.accountSnapshot),
   selectAccount: (a) => invoke(IPC.selectAccount, a),

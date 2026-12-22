@@ -233,6 +233,9 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   a = await launch()
   const { page } = a
   await expectConnected(page)
+  // set here: the app opens no wider than its screen, and CI's is 1024 wide
+  await (await a.app.browserWindow(page)).evaluate((w) => w.setSize(1280, 920))
+  await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(1200)
   const year = new Date().getFullYear() + 1
   const dates = [`${year}-03-15`, `${year}-04-16`]
   for (const gtcDate of dates) await placeOrder(page, { ...order(1), timeInForce: 'GTD', gtcDate })
@@ -243,10 +246,10 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   await expect(rows.nth(0)).toContainText('Buy to Open 0.00001 AAPL')
   await expect(rows.nth(1)).toContainText(`GTD 04/16/${year % 100}`)
   await expect(rows.nth(2)).toContainText(`GTD 03/15/${year % 100}`)
-  // in the default window the date wraps under GTD, and Cancel stays whole
-  const right = await rows.nth(1).evaluate((el) => el.closest('.dv-groupview')!.getBoundingClientRect().right)
-  const cancel = (await rows.nth(1).getByRole('button', { name: 'Cancel' }).boundingBox())!
-  expect(cancel.x + cancel.width).toBeLessThanOrEqual(right)
+  // in a 1280 wide window the date wraps under GTD, and Cancel stays whole
+  const past = () =>
+    rows.nth(1).evaluate((el) => el.querySelector('.actions button')!.getBoundingClientRect().right - el.closest('.dv-groupview')!.getBoundingClientRect().right)
+  await expect.poll(past).toBeLessThanOrEqual(0)
 })
 
 const cancelsOf = (page: Launched['page'], orderId: string) =>

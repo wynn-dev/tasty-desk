@@ -3,13 +3,19 @@ import { One } from 'one'
 import { useEffect, useState } from 'react'
 import { watchCache } from '../lib/cache'
 import { conn, start, watchAppState } from '../lib/conn'
-import { lock, noteActivity, watchLock } from '../lib/lock'
+import { noteActivity, watchLock } from '../lib/lock'
 import { mark } from '../lib/perf'
 import { readJson, writeJson } from '../lib/persist'
+import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
+import { auditing } from '../lib/testing'
+import { forcedText, measuredText } from '../lib/textScale'
+import { auditScreen } from './audit'
 import { ApprovalSheet, LockCover } from './Overlays'
 import { Pairing, TradeKeySetup } from './Pairing'
+import { useWindowShape } from './reserve'
 import { Shell } from './Shell'
+import { TextProbe } from './TextProbe'
 import { TEST_HOOKS } from '../lib/hooks'
 import { applyFixture } from '../lib/fixtures'
 import * as UI from 'one/ui'
@@ -18,7 +24,6 @@ import { useDark } from './theme'
 export function App({ pairLink }: { pairLink?: string } = {}) {
   const paired = useStore(conn, (c) => !!c.pairing)
   const tradeKey = useStore(conn, (c) => c.tradeKey)
-  const locked = useStore(lock, (s) => s.locked)
   const dark = useDark()
   const [link, setLink] = useState<string | undefined>(pairLink)
   const [keyLater, setKeyLater] = useState(() => !!readJson<number>('td.tradekey.later'))
@@ -38,16 +43,21 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
 
   return (
     <UI.ReservedRegions.Provider style={{ flex: 1 }}>
+    <TextProbe />
     <div className={dark ? 'td' : 'td td-light'} onPointerDown={noteActivity} style={{ position: 'relative' }}>
-      {paired ? <Shell /> : <Pairing initialLink={link} />}
-      {paired && tradeKey === 'setup' && !keyLater && !locked ? (
+      {!paired ? (
+        <Pairing initialLink={link} />
+      ) : tradeKey === 'setup' && !keyLater ? (
+        // instead of the desk, not over it: VoiceOver reads what lies behind a cover
         <TradeKeySetup
           onSkip={() => {
             writeJson('td.tradekey.later', Date.now())
             setKeyLater(true)
           }}
         />
-      ) : null}
+      ) : (
+        <Shell />
+      )}
       {paired ? <ApprovalSheet /> : null}
       <LockCover />
       {TEST_HOOKS ? <FixtureControl /> : null}
@@ -60,27 +70,46 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
 function FixtureControl() {
   const [cmd, setCmd] = useState('')
   const [result, setResult] = useState('idle')
+  const shape = useWindowShape()
+  const watching = useStore(auditing)
+  useEffect(() => {
+    if (!watching) return
+    let last = ''
+    const t = setInterval(() => {
+      let found: string[]
+      try {
+        found = auditScreen(shape)
+      } catch (e) {
+        found = [`failed: ${(e as Error).message}`]
+      }
+      const now = `AUDIT ${shape.width}x${shape.height} text ${forcedText.get() ?? measuredText.get()} ${ui.get().tab}/${ui.get().side}: ${found.length ? `\n  ${found.join('\n  ')}` : 'readable'}`
+      if (now !== last) console.log((last = now))
+    }, 1500)
+    return () => clearInterval(t)
+  }, [watching, shape])
   // mid-left edge: away from the status bar (system touches) and the tab bar
   const tiny = { position: 'absolute', width: 14, height: 14, opacity: 0.02, fontSize: 1, zIndex: 100, padding: 0, border: 0 } as const
   return (
-    <>
-      <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => setCmd((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 300 }} />
+    <div data-audit="skip" style={{ position: 'absolute', left: 0, top: 300 }}>
+      <input data-testid="fixture-cmd" aria-label="fixture" value={cmd} onChange={(e) => setCmd((e.target as HTMLInputElement).value)} style={{ ...tiny, left: 0, top: 0 }} />
       <button
         type="button"
         data-testid="fixture-apply"
-        style={{ ...tiny, left: 0, top: 320 }}
+        style={{ ...tiny, left: 0, top: 20 }}
         onClick={() => {
           setResult('running')
-          applyFixture(new URLSearchParams(cmd))
-            .then(() => setResult(`done ${cmd}`))
+          // `audit` answers with what cannot be read on the screen now (lib/audit.ts)
+          const run = cmd === 'audit' ? Promise.resolve(auditScreen(shape).join(' | ') || 'readable') : applyFixture(new URLSearchParams(cmd)).then(() => `done ${cmd}`)
+          run
+            .then(setResult)
             .catch((e) => setResult(`error ${(e as Error).message}`))
         }}
       >
         apply
       </button>
-      <button type="button" data-testid="fixture-result" style={{ ...tiny, left: 0, top: 340 }}>
+      <button type="button" data-testid="fixture-result" style={{ ...tiny, left: 0, top: 40 }}>
         {result}
       </button>
-    </>
+    </div>
   )
 }

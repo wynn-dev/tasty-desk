@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, shows, until } from './support/app'
+import { exists, fixture, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // Pair once with a link, register the biometric trade key, land on live data.
@@ -11,11 +11,11 @@ test(
     await until(app, shows(app, 'Pair with your server'), 'pairing screen')
 
     // a wrong code is refused and nothing is stored
-    await app.getByTestId('pair-link').fill(s.pairLink().replace(/code=[^&]+/, 'code=AAAAA-AAAAA'))
+    await type(app, 'pair-link', s.pairLink().replace(/code=[^&]+/, 'code=AAAAA-AAAAA'))
     await app.getByTestId('pair-submit').tap()
     await until(app, exists(app, 'pair-error'), 'pairing error')
 
-    await app.getByTestId('pair-link').fill(s.pairLink(['read', 'preview', 'trade', 'modify']))
+    await type(app, 'pair-link', s.pairLink(['read', 'preview', 'trade', 'modify']))
     await app.getByTestId('pair-submit').tap()
     await until(app, exists(app, 'tradekey-enable'), 'trade key prompt')
     await app.getByTestId('tradekey-enable').tap()

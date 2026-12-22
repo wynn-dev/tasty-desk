@@ -8,6 +8,7 @@ import { haptic } from '../lib/haptics'
 import { outcomeOf } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
 import type { Phase } from '../lib/ticketMachine'
+import { pt } from '../lib/textScale'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
 
@@ -18,7 +19,7 @@ export function IntentReview({ intent: i }: { intent: OrderIntent }) {
     <>
       <div className="col" style={{ gap: 3 }} data-testid="review-summary">
         {i.summary.map((l, n) => (
-          <span key={n} className="mono" style={{ fontSize: 12 }}>
+          <span key={n} className="mono" style={{ fontSize: pt(12) }}>
             {l}
           </span>
         ))}
@@ -38,7 +39,7 @@ export function Warnings({ intent }: { intent: OrderIntent }) {
   return (
     <>
       {intent.warnings.map((w, n) => (
-        <span key={n} className="accent" style={{ fontSize: 12 }}>
+        <span key={n} className="accent" style={{ fontSize: pt(12) }}>
           {w.message}
         </span>
       ))}
@@ -75,7 +76,7 @@ export function SendButton({ phase, canSend, onSend, testID }: { phase: Extract<
 export function IntentOutcome({ intent, testID }: { intent: OrderIntent; testID?: string }) {
   const o = outcomeOf(intent)
   return (
-    <span className={TONE[o.tone]} style={{ fontSize: 12.5, fontWeight: 600 }} data-testid={testID}>
+    <span className={TONE[o.tone]} style={{ fontSize: pt(12.5), fontWeight: 600 }} data-testid={testID}>
       {o.text}
     </span>
   )

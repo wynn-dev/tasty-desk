@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react'
 import { haptic } from '../lib/haptics'
 import { envLabel, type ShownEnv } from '../lib/ticket'
+import { pt } from '../lib/textScale'
 
 export function Seg<T extends string>({
   value,
@@ -15,11 +16,13 @@ export function Seg<T extends string>({
   testID?: string
 }) {
   return (
-    <div className="seg" data-testid={testID}>
+    <div className="seg" role="radiogroup" data-testid={testID}>
       {options.map((o) => (
         <button
           key={o.id}
           type="button"
+          role="radio"
+          aria-checked={o.id === value}
           className={o.id === value ? 'segB segOn' : 'segB'}
           onClick={() => {
             if (o.id === value) return
@@ -67,7 +70,7 @@ export function EnvTag({ env, testID }: { env: ShownEnv; testID?: string }) {
 export function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="col" style={{ padding: 24, alignItems: 'center', gap: 6 }}>
-      <span className="muted" style={{ textAlign: 'center', fontSize: 12.5 }}>
+      <span className="muted" style={{ textAlign: 'center', fontSize: pt(12.5) }}>
         {children}
       </span>
     </div>

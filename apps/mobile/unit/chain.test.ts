@@ -1,7 +1,7 @@
 import { DEFAULT_CHAIN_COLUMNS } from '@tasty-desk/core/options'
 import type { ChainStrike, Quote } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { cellText, centredOffset, chainWindow, count, expiryDate, fitColumns, headerStats, moveText, opensAgain, optionPx, rowAtCentre, sumActivity, windowIsOff } from '../lib/chain'
+import { cellText, centredOffset, chainStatsFit, chainWindow, count, expiryDate, fitColumns, headerStats, moveText, opensAgain, optionPx, rowAtCentre, sumActivity, windowIsOff } from '../lib/chain'
 
 const strikes = (from: number, to: number, step: number): ChainStrike[] => {
   const out: ChainStrike[] = []
@@ -139,5 +139,17 @@ describe('header', () => {
     const rows = strikes(100, 102, 1)
     const quotes: Record<string, Partial<Quote>> = { '.C100': { volume: 10, openInterest: 100 }, '.P100': { volume: 5 }, '.P101': { volume: 7, openInterest: 50 } }
     expect(sumActivity(rows, (s) => quotes[s] as Quote | undefined)).toEqual({ callVolume: 10, callOi: 100, putVolume: 12, putOi: 50, counted: 2 })
+  })
+})
+
+describe('the stats over the chain', () => {
+  it('give way in a low panel, and to large text, so four strikes show', () => {
+    // the panel closed, on its side, in tabletop, in the book and on an iPhone
+    const shown = (height: number) => [1, 1.35, 2].map((t) => chainStatsFit(height, t))
+    expect(shown(298)).toEqual([false, false, false])
+    expect(shown(376)).toEqual([true, false, false])
+    expect(shown(419)).toEqual([true, false, false])
+    expect(shown(511)).toEqual([true, true, false])
+    expect(shown(607)).toEqual([true, true, true])
   })
 })

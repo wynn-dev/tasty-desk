@@ -1,7 +1,8 @@
 // The chart: @tasty-desk/charts on One's Skia canvas. Pinch/pan/long-press
 // crosshair, intervals 1m..1M, series types, indicators, drawing tools
 // (synced per symbol on the server), position and working-order lines, and
-// dragging an order line to change its price (confirmed with Face ID).
+// dragging an order line to change its price (confirmed with Face ID). In a
+// small panel the plot keeps its room: lib/chartFit.ts says what gives way.
 import {
   CME_SESSION,
   ChartEngine,
@@ -11,7 +12,7 @@ import {
   darkTheme,
   lightTheme,
   listIndicators,
-  type ChartState,
+  type ChartCallbacks,
   type Drawing,
   type DrawingType,
   type SeriesType
@@ -21,15 +22,18 @@ import { candleKey } from '@tasty-desk/core/quoteCodec'
 import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cachedBars, rememberBars } from '../lib/cache'
-import { call, clientRef, conn, onServer } from '../lib/conn'
+import { HEAD, STRIP, changeFits, chartFit, legendFits, titleRoom } from '../lib/chartFit'
+import { applyLook, chartPrefs, keepInterval, keepLook } from '../lib/chartPrefs'
+import { conn } from '../lib/conn'
 import { account } from '../lib/data'
+import { bindDrawings } from '../lib/drawings'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
+import { cornerHeight, type Size, type Space } from '../lib/layout'
 import { isWorking } from '../lib/orders'
-import { readJson, writeJson } from '../lib/persist'
 import { useFresh, useQuote } from '../lib/quotes'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -39,9 +43,12 @@ import { snapLines } from '../lib/ticks'
 import { ChangePrice } from './ChangePrice'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
+import { useSize } from './size'
 import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
+import { barText, pt, useTextScale } from '../lib/textScale'
+import { SheetBody, SheetTitle, TallSheet } from './SheetBody'
 
 const INTERVALS = [
   { id: '1m', period: '1m', days: 2 },
@@ -86,29 +93,41 @@ const TOOL_LABEL: Record<DrawingType, string> = {
   arrow: 'Arrow'
 }
 
-interface Prefs {
-  interval: IntervalId
-  state?: Partial<ChartState>
-}
+/** what the engine writes on a note until it has words */
+const NEW_NOTE = 'Note'
 
-export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; testID?: string }) {
+const savedInterval = (symbol: string) => (chartPrefs(symbol).interval as IntervalId | undefined) ?? '5m'
+
+/** `space`: full screen, where the panel itself goes round the housing. */
+export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boolean; space?: Space; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const still = useStore(noCanvas)
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
   const dark = useDark()
-  const prefsKey = `td.chart.${symbol.symbol}`
-  const [interval, setIv] = useState<IntervalId>(() => readJson<Prefs>(prefsKey)?.interval ?? '5m')
-  const [sheet, setSheet] = useState<null | 'type' | 'ind' | 'draw' | 'symbol'>(null)
+  const [interval, setIv] = useState<IntervalId>(() => savedInterval(symbol.symbol))
+  const [sheet, setSheet] = useState<null | 'type' | 'ind' | 'draw' | 'symbol' | 'interval'>(null)
   const [tool, setTool] = useState<DrawingType | null>(null)
+  const [selected, setSelected] = useState<Drawing | null>(null)
+  const [note, setNote] = useState<Drawing | null>(null)
+  const [refused, setRefused] = useState<string | null>(null)
   const [redraw, setRedraw] = useState(0)
   const [pendingDrag, setPendingDrag] = useState<{ order: Order; price: number } | null>(null)
   const iv = INTERVALS.find((i) => i.id === interval) ?? INTERVALS[1]
+  const panel = useRef<HTMLDivElement | null>(null)
   const host = useRef<HTMLDivElement | null>(null)
-  const [size, setSize] = useState({ w: 0, h: 0 })
+  const room = useSize(panel)
+  const size = useSize(host)
+  const text = barText(useTextScale())
+  const beside = (a?: Size | null, b?: Size | null) => ({ paddingLeft: a?.width ?? 0, paddingRight: b?.width ?? 0 })
+  const up = space ? cornerHeight(space) : 0
+  const down = space ? Math.max(space.bl?.height ?? 0, space.br?.height ?? 0) : 0
+  // points at 100% text, beside the housing
+  const width = ((room.w || 402) - (space?.tl?.width ?? 0) - (space?.tr?.width ?? 0)) / text
+  const fit = chartFit(width, room.h || 560)
+  // a housing deeper than the title and the intervals leaves the quote room beside it
+  const statsUp = up > HEAD + STRIP + 20
 
-  useEffect(() => {
-    setIv(readJson<Prefs>(prefsKey)?.interval ?? '5m')
-  }, [prefsKey])
+  useEffect(() => setIv(savedInterval(symbol.symbol)), [symbol.symbol])
 
   const surface = useMemo(() => {
     const engine = new ChartEngine({
@@ -120,9 +139,7 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
       showLastPrice: true,
       showCountdown: true
     })
-    const saved = readJson<Prefs>(prefsKey)?.state
-    if (saved) engine.setState({ ...saved, interval: engineInterval(interval) })
-    else {
+    if (!applyLook(symbol.symbol, engine, engineInterval(interval))) {
       engine.addIndicator('ema', { length: 21 })
       engine.addIndicator('vwap')
     }
@@ -140,25 +157,45 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
       surface.dispose()
     }
   }, [surface])
-
-  // persist look and indicators per symbol (drawings live on the server when it supports them)
   useEffect(() => {
-    let t: ReturnType<typeof setTimeout> | null = null
+    if (size.h) engine.setLegend(legendFits(size.w, size.h) ? 'always' : 'crosshair')
+  }, [engine, size])
+
+  // what the engine reports. It adds up every callback it is given, so it gets
+  // these once and they go to this render's handlers
+  const on = useRef<ChartCallbacks>({})
+  useEffect(() => {
     engine.on({
-      onStateChange: () => {
-        if (t) clearTimeout(t)
-        t = setTimeout(() => {
-          const { drawings, ...rest } = engine.getState()
-          const serverDrawings = conn.get().features.includes('drawings')
-          writeJson(prefsKey, { interval, state: serverDrawings ? rest : { ...rest, drawings } } satisfies Prefs)
-        }, 500)
-      },
-      onToolDone: () => setTool(null)
+      onStateChange: () => on.current.onStateChange?.(),
+      onDrawingsChange: (list) => on.current.onDrawingsChange?.(list),
+      onSelectionChange: (id) => on.current.onSelectionChange?.(id),
+      onDrawingDoubleClick: (id) => on.current.onDrawingDoubleClick?.(id),
+      onToolDone: (type) => on.current.onToolDone?.(type),
+      onOrderDrag: (id, price) => on.current.onOrderDrag?.(id, price)
     })
+  }, [engine])
+
+  // drawings: kept per symbol, saved as they are made
+  const drawings = useRef<ReturnType<typeof bindDrawings> | null>(null)
+  useEffect(() => {
+    const bound = bindDrawings(engine, symbol.symbol, (why) => {
+      haptic.error()
+      setRefused(why)
+    })
+    drawings.current = bound
+    setSelected(null)
+    setRefused(null)
     return () => {
-      if (t) clearTimeout(t)
+      bound.stop()
+      drawings.current = null
     }
-  }, [engine, prefsKey, interval])
+  }, [engine, symbol.symbol])
+
+  const drawing = (id: string | null) => engine.getDrawings().find((d) => d.id === id) ?? null
+  const editNote = (id: string | null) => {
+    const d = drawing(id)
+    if (d?.type === 'text') setNote(d)
+  }
 
   // bars: cache first, then the server's snapshot and stream
   const key = candleKey(symbol.streamerSymbol, iv.period, false)
@@ -177,36 +214,6 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
       rememberBars(key, bars)
     } else for (const b of bars) engine.updateBar(b)
   })
-
-  // drawings synced per symbol
-  const client = useStore(clientRef)
-  const features = useStore(conn, (c) => c.features)
-  useEffect(() => {
-    if (!client || !features.includes('drawings')) return
-    let alive = true
-    const load = () =>
-      call('drawings.get', { symbol: symbol.symbol })
-        .then((d) => alive && engine.setDrawings(d.drawings as Drawing[]))
-        .catch(() => {})
-    void load()
-    const offReady = onServer('ready', () => void load())
-    const off = onServer('drawings', (d) => {
-      if (d.symbol === symbol.symbol) engine.setDrawings(d.drawings as Drawing[])
-    })
-    let t: ReturnType<typeof setTimeout> | null = null
-    engine.on({
-      onDrawingsChange: (list) => {
-        if (t) clearTimeout(t)
-        t = setTimeout(() => void call('drawings.set', { symbol: symbol.symbol, drawings: list }).catch(() => {}), 600)
-      }
-    })
-    return () => {
-      alive = false
-      off()
-      offReady()
-      if (t) clearTimeout(t)
-    }
-  }, [client, features, engine, symbol.symbol])
 
   // position and working-order lines
   const acct = useStore(account)
@@ -233,7 +240,19 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
         cancellable: false
       }))
     )
-    engine.on({
+  }, [engine, acct, ordersHere, symbol, table, gate.canModify, redraw])
+
+  useEffect(() => {
+    on.current = {
+      onStateChange: () => keepLook(symbol.symbol, engine),
+      onDrawingsChange: () => drawings.current?.save(),
+      onSelectionChange: (id) => setSelected(drawing(id)),
+      onDrawingDoubleClick: editNote,
+      onToolDone: (type) => {
+        setTool(null)
+        // a new note asks for its words
+        if (type === 'text') editNote(engine.selectedDrawing)
+      },
       onOrderDrag: (id, price) => {
         const o = ordersHere.find((x) => x.id === id)
         if (!o) return
@@ -241,97 +260,154 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
         // the price the line is drawn at, as it is
         setPendingDrag({ order: o, price })
       }
-    })
-  }, [engine, acct, ordersHere, symbol, table, gate.canModify, redraw])
+    }
+  })
 
   useEffect(() => {
     engine.setDrawingTool(tool, false)
   }, [engine, tool])
 
-  useEffect(() => {
-    const el = host.current
-    if (!el) return
-    const measure = () => {
-      const r = el.getBoundingClientRect()
-      setSize((s) => (Math.round(r.width) === s.w && Math.round(r.height) === s.h ? s : { w: Math.round(r.width), h: Math.round(r.height) }))
-    }
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
   const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures), [engine]))
   useQuoteSubs([symbol.streamerSymbol])
 
   function setInterval(id: IntervalId) {
-    const prefs = readJson<Prefs>(prefsKey)
-    writeJson(prefsKey, { ...prefs, interval: id })
+    haptic.select()
+    keepInterval(symbol.symbol, id)
     setIv(id)
   }
 
+  const tools = (
+    <>
+      <button type="button" className="iconBtn" onClick={() => setSheet('type')} aria-label="Series type">
+        TYPE
+      </button>
+      <button type="button" className="iconBtn" onClick={() => setSheet('ind')} aria-label="Indicators">
+        IND
+      </button>
+      <button type="button" className={tool ? 'iconBtn accent' : 'iconBtn'} onClick={() => (tool ? setTool(null) : setSheet('draw'))} aria-label="Drawing tools">
+        {tool ? 'DONE' : 'DRAW'}
+      </button>
+    </>
+  )
+  const intervals = INTERVALS.map((i) => (
+    <button key={i.id} type="button" className={i.id === interval ? 'chip chipOn' : 'chip'} onClick={() => setInterval(i.id)} data-testid={`interval-${i.id}`}>
+      {i.id}
+    </button>
+  ))
+
   return (
-    <div className="panel grow" data-testid={testID}>
-      <div className="paneHead" style={{ gap: 10 }}>
-        <button type="button" className="row" style={{ gap: 8, background: 'transparent', border: 0, padding: 0 }} onClick={() => setSheet('symbol')} aria-label="Change symbol">
-          <span className="sym" style={{ fontSize: 15 }} data-testid="chart-symbol">
-            {symbol.symbol}
-          </span>
-          <Last inst={symbol} />
-        </button>
-        <span className="grow" />
-        <button type="button" className="iconBtn" onClick={() => setSheet('type')} aria-label="Series type">
-          TYPE
-        </button>
-        <button type="button" className="iconBtn" onClick={() => setSheet('ind')} aria-label="Indicators">
-          IND
-        </button>
-        <button type="button" className={tool ? 'iconBtn accent' : 'iconBtn'} onClick={() => (tool ? setTool(null) : setSheet('draw'))} aria-label="Drawing tools">
-          {tool ? 'DONE' : 'DRAW'}
-        </button>
-        <button
-          type="button"
-          className="iconBtn"
-          aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
-          data-testid="chart-fullscreen"
-          onClick={() => ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))}
-        >
-          {fullscreen ? '✕' : '⤢'}
-        </button>
-      </div>
-      <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
-        <div className="row" style={{ gap: 4, padding: '6px 8px' }}>
-          {INTERVALS.map((i) => (
+    <div ref={panel} className="panel grow" data-testid={testID}>
+      <div className="col" style={{ flex: 'none', minHeight: up, backgroundColor: 'var(--panel)', ...beside(space?.tl, space?.tr) }}>
+        <div className="paneHead" style={{ gap: 6 }}>
+          <button
+            type="button"
+            className="row"
+            style={{ gap: 8, background: 'transparent', border: 0, padding: 0, minHeight: 38, overflow: 'hidden', flex: '0 1 auto' }}
+            onClick={() => setSheet('symbol')}
+            aria-label="Change symbol"
+          >
+            <span className="sym" style={{ fontSize: pt(15) }} data-testid="chart-symbol">
+              {symbol.symbol}
+            </span>
+            <Last inst={symbol} room={titleRoom(width, text, fit)} />
+          </button>
+          {fit.intervals === 'title' ? (
+            <UI.Scroll axis="x" style={{ flex: 1, minWidth: 0 }}>
+              <div className="row" style={{ gap: 4, padding: '0 6px', minHeight: 38 }}>{intervals}</div>
+            </UI.Scroll>
+          ) : (
+            <span className="grow" />
+          )}
+          <div className="row" style={{ flex: 'none' }}>
+            {fit.intervals === 'button' ? (
+              <button type="button" className="iconBtn accent" onClick={() => setSheet('interval')} aria-label={`Interval ${interval}`} data-testid="chart-interval">
+                {interval}
+              </button>
+            ) : null}
+            {fit.tools === 'title' ? tools : null}
             <button
-              key={i.id}
               type="button"
-              className={i.id === interval ? 'chip chipOn' : 'chip'}
-              onClick={() => {
-                haptic.select()
-                setInterval(i.id)
-              }}
-              data-testid={`interval-${i.id}`}
+              className="iconBtn"
+              aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
+              data-testid="chart-fullscreen"
+              onClick={() => ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))}
             >
-              {i.id}
+              <svg width={15} height={15} viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
+                <path d={fullscreen ? 'M2 2l11 11M13 2L2 13' : 'M9 2h4v4M13 2L8.7 6.3M6 13H2V9M2 13l4.3-4.3'} />
+              </svg>
             </button>
-          ))}
+          </div>
         </div>
-      </UI.Scroll>
+        {fit.intervals === 'row' ? (
+          <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
+            <div className="row bar" style={{ gap: 4, padding: fit.tools === 'row' ? '3px 4px' : '6px 8px' }}>
+              {fit.tools === 'row' ? tools : null}
+              {intervals}
+            </div>
+          </UI.Scroll>
+        ) : null}
+        {statsUp ? <QuoteStats inst={symbol} /> : null}
+      </div>
       <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
           {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
             <UI.Canvas width={size.w} height={size.h} signals={[surface.signal]} draw={(ctx) => surface.draw(ctx as never, size.w, size.h)} />
           ) : null}
         </div>
-        {tool ? (
-          <div className="banner" style={{ position: 'absolute', left: 8, top: 8, borderRadius: 3, border: '1px solid var(--line)' }}>
+        {refused ? (
+          <OnChart testID="drawing-refused">
+            <span className="bannerErr" style={{ flex: 1 }}>{refused}</span>
+            <button type="button" className="iconBtn" onClick={() => setRefused(null)} aria-label="Dismiss">
+              ✕
+            </button>
+          </OnChart>
+        ) : tool ? (
+          <OnChart>
             <span className="accent">{TOOL_LABEL[tool]}</span>
             <span>Tap the points on the chart</span>
-          </div>
+          </OnChart>
+        ) : selected ? (
+          <OnChart testID="drawing-selected">
+            <span className="accent">{TOOL_LABEL[selected.type]}</span>
+            {selected.type === 'text' ? (
+              <button type="button" className="iconBtn" onClick={() => editNote(selected.id)} data-testid="note-edit">
+                EDIT
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="iconBtn down"
+              data-testid="drawing-remove"
+              onClick={() => {
+                haptic.tap()
+                engine.removeDrawing(selected.id)
+                setSelected(null)
+              }}
+            >
+              REMOVE
+            </button>
+          </OnChart>
         ) : null}
       </div>
-      {!compact || fullscreen ? null : <QuoteStats inst={symbol} />}
+      {space ? (
+        // the axes stay clear of a housing at the bottom, and of the home indicator
+        <div className="col" style={{ flex: 'none', minHeight: Math.max(down, space.bottom), paddingBottom: down && !statsUp ? space.bottom : 0, boxSizing: 'border-box', backgroundColor: 'var(--panel)', ...beside(space.bl, space.br) }}>
+          {down && !statsUp ? <QuoteStats inst={symbol} /> : null}
+        </div>
+      ) : compact && fit.stats ? (
+        <QuoteStats inst={symbol} />
+      ) : null}
 
+      <PickSheet
+        open={sheet === 'interval'}
+        title="Interval"
+        onClose={() => setSheet(null)}
+        options={INTERVALS.map((i) => ({ id: i.id, label: i.id, on: i.id === interval }))}
+        onPick={(id) => {
+          setInterval(id as IntervalId)
+          setSheet(null)
+        }}
+      />
       <PickSheet
         open={sheet === 'type'}
         title="Series type"
@@ -353,10 +429,23 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
         ]}
         onPick={(t) => {
           setSheet(null)
-          if (t === '__clear') engine.setDrawings([])
-          else setTool(t as DrawingType)
+          if (t !== '__clear') return setTool(t as DrawingType)
+          engine.setDrawings([])
+          setSelected(null)
+          drawings.current?.save()
         }}
       />
+      {note ? (
+        <NoteSheet
+          note={note}
+          onText={(text) => engine.updateDrawing(note.id, { text })}
+          onRemove={() => {
+            engine.removeDrawing(note.id)
+            setNote(null)
+          }}
+          onClose={() => setNote(null)}
+        />
+      ) : null}
       <SymbolSearch open={sheet === 'symbol'} mode="select" onClose={() => setSheet(null)} />
       <ChangePrice
         order={pendingDrag?.order ?? null}
@@ -371,20 +460,75 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
   )
 }
 
-function Last({ inst }: { inst: Instrument }) {
+/** A line of words and actions in the plot's top corner. */
+function OnChart({ children, testID }: { children: ReactNode; testID?: string }) {
+  return (
+    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 72px)', minHeight: 36, boxSizing: 'border-box', padding: '0 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
+      {children}
+    </div>
+  )
+}
+
+function Last({ inst, room }: { inst: Instrument; room: number }) {
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   const ch = dayChange(q)
+  const [last, change, percent] = [px(q?.last), signed(ch), pct(dayChangePct(q))]
+  const show = changeFits(room - (fresh ? 0 : 42), inst.symbol, last, change, percent)
   return (
-    <span className="row" style={{ gap: 6 }}>
-      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: 14 }}>
-        {px(q?.last)}
+    <span className="row" style={{ gap: 6, whiteSpace: 'nowrap', flex: 'none' }}>
+      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: pt(14) }}>
+        {last}
       </span>
-      <span className={fresh ? dir(ch) : 'stale'} style={{ fontSize: 12, fontWeight: 600 }}>
-        {signed(ch)} {pct(dayChangePct(q))}
-      </span>
+      {show === 'none' ? null : (
+        <span className={fresh ? dir(ch) : 'stale'} style={{ fontSize: pt(12), fontWeight: 600 }}>
+          {show === 'all' ? `${change} ${percent}` : percent}
+        </span>
+      )}
       {!fresh ? <span className="lbl stale">stale</span> : null}
     </span>
+  )
+}
+
+/** Write or change a note. Every letter is on the chart, and saved, as it is typed. */
+function NoteSheet({ note, onText, onRemove, onClose }: { note: Drawing; onText: (text: string) => void; onRemove: () => void; onClose: () => void }) {
+  // the placeholder a new note is drawn with is not text to edit
+  const [text, setText] = useState(note.text === NEW_NOTE ? '' : (note.text ?? ''))
+  return (
+    <UI.Sheet.Root open onOpenChange={(o) => !o && onClose()}>
+      <UI.Sheet.Viewport>
+        <UI.Sheet.Popup>
+          <SheetBody testID="note-sheet" style={{ padding: 16, gap: 12 }}>
+            <SheetTitle>Note</SheetTitle>
+            <input
+              className="input"
+              data-testid="note-text"
+              aria-label="Note"
+              placeholder="What to remember here"
+              autoFocus
+              maxLength={200}
+              value={text}
+              onChange={(e) => {
+                const t = (e.target as HTMLInputElement).value
+                setText(t)
+                onText(t.trim() || NEW_NOTE)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') onClose()
+              }}
+            />
+            <div className="row" style={{ gap: 10 }}>
+              <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} data-testid="note-remove" onClick={onRemove}>
+                Remove
+              </button>
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} data-testid="note-done" onClick={onClose}>
+                Done
+              </button>
+            </div>
+          </SheetBody>
+        </UI.Sheet.Popup>
+      </UI.Sheet.Viewport>
+    </UI.Sheet.Root>
   )
 }
 
@@ -402,38 +546,25 @@ export function PickSheet({
   onClose: () => void
 }) {
   return (
-    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.6, 0.92]}>
-      <UI.Sheet.Viewport>
-        <UI.Sheet.Popup>
-          <div className="td sheetBody">
-            <div className="paneHead">
-              <UI.Sheet.Title>
-                <span className="lbl">{title}</span>
-              </UI.Sheet.Title>
-            </div>
-            <div className="col scroll">
-              {options.map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  className="tr"
-                  style={{ height: 46, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
-                  onClick={() => {
-                    haptic.select()
-                    onPick(o.id)
-                  }}
-                >
-                  <span className={o.danger ? 'down' : o.on ? 'accent' : ''} style={{ flex: 1, textAlign: 'left', fontSize: 14 }}>
-                    {o.label}
-                  </span>
-                  {o.on ? <span className="accent">✓</span> : null}
-                </button>
-              ))}
-            </div>
-          </div>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+    <TallSheet open={open} share={0.68} title={title} onClose={onClose}>
+      {options.map((o) => (
+        <button
+          key={o.id}
+          type="button"
+          className="tr"
+          style={{ minHeight: 46, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
+          onClick={() => {
+            haptic.select()
+            onPick(o.id)
+          }}
+        >
+          <span className={o.danger ? 'down' : o.on ? 'accent' : ''} style={{ flex: 1, textAlign: 'left', fontSize: pt(14) }}>
+            {o.label}
+          </span>
+          {o.on ? <span className="accent">✓</span> : null}
+        </button>
+      ))}
+    </TallSheet>
   )
 }
 
@@ -442,62 +573,49 @@ function IndicatorSheet({ open, engine, onClose }: { open: boolean; engine: Char
   const active = useMemo(() => engine.getIndicators(), [engine, rev, open])
   const defs = listIndicators()
   return (
-    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.7, 0.95]}>
-      <UI.Sheet.Viewport>
-        <UI.Sheet.Popup>
-          <div className="td sheetBody">
-            <div className="paneHead">
-              <UI.Sheet.Title>
-                <span className="lbl">Indicators</span>
-              </UI.Sheet.Title>
-            </div>
-            <div className="col scroll">
-              {active.length ? <span className="lbl" style={{ padding: '10px 12px 4px' }}>On this chart</span> : null}
-              {active.map((a) => {
-                const d = defs.find((x) => x.type === a.type)
-                return (
-                  <div key={a.id} className="tr" style={{ height: 46 }}>
-                    <span className="strong" style={{ flex: 1 }}>
-                      {d ? d.label({ ...d.defaults, ...a.params }) : a.type}
-                    </span>
-                    <button
-                      type="button"
-                      className="iconBtn down"
-                      aria-label={`Remove ${a.type}`}
-                      onClick={() => {
-                        engine.removeIndicator(a.id)
-                        haptic.tap()
-                        setRev((r) => r + 1)
-                      }}
-                    >
-                      REMOVE
-                    </button>
-                  </div>
-                )
-              })}
-              <span className="lbl" style={{ padding: '12px 12px 4px' }}>
-                Add
-              </span>
-              {defs.map((d) => (
-                <button
-                  key={d.type}
-                  type="button"
-                  className="tr"
-                  style={{ height: 44, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
-                  onClick={() => {
-                    engine.addIndicator(d.type)
-                    haptic.select()
-                    setRev((r) => r + 1)
-                  }}
-                >
-                  <span style={{ flex: 1, textAlign: 'left' }}>{d.name}</span>
-                  <span className="faint">{d.placement === 'pane' ? 'pane' : 'overlay'}</span>
-                </button>
-              ))}
-            </div>
+    <TallSheet open={open} share={0.68} title="Indicators" onClose={onClose}>
+      {active.length ? <span className="lbl" style={{ padding: '10px 12px 4px' }}>On this chart</span> : null}
+      {active.map((a) => {
+        const d = defs.find((x) => x.type === a.type)
+        return (
+          <div key={a.id} className="tr" style={{ minHeight: 46 }}>
+            <span className="strong" style={{ flex: 1 }}>
+              {d ? d.label({ ...d.defaults, ...a.params }) : a.type}
+            </span>
+            <button
+              type="button"
+              className="iconBtn down"
+              aria-label={`Remove ${a.type}`}
+              onClick={() => {
+                engine.removeIndicator(a.id)
+                haptic.tap()
+                setRev((r) => r + 1)
+              }}
+            >
+              REMOVE
+            </button>
           </div>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+        )
+      })}
+      <span className="lbl" style={{ padding: '12px 12px 4px' }}>
+        Add
+      </span>
+      {defs.map((d) => (
+        <button
+          key={d.type}
+          type="button"
+          className="tr"
+          style={{ minHeight: 44, border: 0, borderBottom: '1px solid var(--line)', width: '100%' }}
+          onClick={() => {
+            engine.addIndicator(d.type)
+            haptic.select()
+            setRev((r) => r + 1)
+          }}
+        >
+          <span style={{ flex: 1, textAlign: 'left' }}>{d.name}</span>
+          <span className="faint">{d.placement === 'pane' ? 'pane' : 'overlay'}</span>
+        </button>
+      ))}
+    </TallSheet>
   )
 }

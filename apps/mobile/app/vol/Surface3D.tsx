@@ -193,7 +193,8 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
 }
 
 /** `spin` and `onDrawn` are for the benchmark. */
-export function Surface3D(p: { model: SurfaceModel; selected: string; sel?: SlicePoint; w: number; h: number; pal: GridPalette; dark: boolean; spin?: Value<number>; onDrawn?: (ms: number) => void }) {
+export function Surface3D(p: { model: SurfaceModel; selected: string; sel?: SlicePoint; w: number; h: number; zoom?: number; pal: GridPalette; dark: boolean; spin?: Value<number>; onDrawn?: (ms: number) => void }) {
+  const zoom = p.zoom ?? 1
   const view = useRef<View>(START_VIEW)
   const start = useRef<View>(START_VIEW)
   const turned = useValue(0)
@@ -225,13 +226,16 @@ export function Surface3D(p: { model: SurfaceModel; selected: string; sel?: Slic
     const t0 = p.onDrawn ? performance.now() : 0
     const q = props.current
     const v = q.spin ? { yaw: q.spin.get(), pitch: view.current.pitch } : view.current
+    c.save()
+    c.scale(zoom, zoom)
     paintSurface(c, q.model, v, q.selected, q.sel, q.w, q.h, q.pal, q.dark)
+    c.restore()
     p.onDrawn?.(performance.now() - t0)
   }
   return (
-    <div style={{ position: 'relative', width: p.w, height: p.h }} data-testid="vol-surface-3d">
-      <UI.Canvas width={p.w} height={p.h} signals={signals} draw={draw} />
-      <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, width: p.w, height: p.h }} />
+    <div style={{ position: 'relative', width: p.w * zoom, height: p.h * zoom }} data-testid="vol-surface-3d">
+      <UI.Canvas width={p.w * zoom} height={p.h * zoom} signals={signals} draw={draw} />
+      <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, width: p.w * zoom, height: p.h * zoom }} />
     </div>
   )
 }

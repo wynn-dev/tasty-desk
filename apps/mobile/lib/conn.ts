@@ -6,7 +6,6 @@ import {
   CLOSE,
   ERR,
   RpcError,
-  TastyDeskClient,
   normalizePairingCode,
   normalizeServerUrl,
   parsePairingLink,
@@ -16,14 +15,17 @@ import {
   type ClientState,
   type MethodName,
   type Params,
-  type Result
+  type Result,
+  type TastyDeskClient
 } from '@tasty-desk/protocol'
 import { One } from 'one'
 import { dropCache } from './cache'
 import { applyAccount, applyAccounts, approvals, clearAccounts, hasAccount, markAccountsStale, watchlists } from './data'
 import { confirmTrade, deviceKey, dropTradeKey, forgetDeviceKeys, hasTradeHardware, localTradeKey, tradePublicKey } from './device'
+import { DeskClient } from './deskClient'
 import { tradeKeyReason } from './gate'
 import { alarms, clearIntents, putIntents } from './intents'
+import { assertUnlocked, drawLock } from './lock'
 import { clearOptionsData, markSurfacesStale, setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
 import { mark, markResumeLive, markResumeStart } from './perf'
@@ -130,7 +132,7 @@ export function getClient(): TastyDeskClient | null {
 }
 
 function makeClient(url: string, deviceId: string | undefined, key: Awaited<ReturnType<typeof deviceKey>>): TastyDeskClient {
-  const c = new TastyDeskClient({
+  const c = new DeskClient({
     url,
     deviceId,
     signer: key,
@@ -260,6 +262,7 @@ async function checkTradeKey(c: TastyDeskClient) {
 
 /** Register the biometric trade key (one Face ID / Touch ID prompt). */
 export async function setUpTradeKey(): Promise<void> {
+  assertUnlocked()
   const c = client
   if (!c || c.state !== 'ready' || !c.server || !c.deviceId) throw new Error('Connect to the server first')
   try {
@@ -325,6 +328,7 @@ export interface PairInput {
 
 /** Pair with a link (QR / paste) or URL + code. Then registers the trade key (one prompt). */
 export async function pair(input: PairInput): Promise<void> {
+  assertUnlocked()
   let url: string
   let code: string
   let fingerprint: string | undefined
@@ -366,10 +370,12 @@ export async function pair(input: PairInput): Promise<void> {
     secureEnclave: key.secureEnclave
   }))
   persistPairing()
+  void drawLock()
 }
 
 /** Forget the server and both keys on this phone. The device stays listed on the server until revoked there. */
 export async function unpair() {
+  assertUnlocked()
   client?.close()
   setClient(null)
   await forgetDeviceKeys()
@@ -379,6 +385,7 @@ export async function unpair() {
   forgetServerData()
   approvals.set([])
   conn.set({ pairing: null, state: 'idle', device: null, status: null, features: [], tradeKey: 'unknown' })
+  void drawLock()
 }
 
 // ------------------------------------------------------------------ calls
@@ -394,6 +401,7 @@ export function call<M extends MethodName>(method: M, ...args: Params<M> extends
  * else from this phone (PROTOCOL.md §2a).
  */
 export function signingClient(): TastyDeskClient {
+  assertUnlocked()
   const c = client
   if (!c || c.state !== 'ready') throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server. Nothing was sent.')
   const why = tradeKeyReason(conn.get())

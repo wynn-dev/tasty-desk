@@ -4,70 +4,68 @@
 //   compact (outer screen, normal iPhone)  tab bar: Watch · Chart · Chain · Trade · Account
 //   desk (inner screen flat, iPad)         watchlist | chart | ticket/chain/positions/orders, draggable splits
 //   split (half open)                      chart on one side of the fold, trading on the other
-import { useHinge, useReservedRegions, useSizeClass, useWindowSegments, useWindowSize } from 'one'
+// Every pane asks lib/layout.ts what the housing, the clock and the safe areas
+// leave of it; a pane's first rows stand beside them, the rest under them. A
+// line with too little room drops its last items whole (see .drop).
+import { useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
-import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { useFresh, useQuote } from '../lib/quotes'
 import { useQuoteSubs } from '../lib/subs'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
-import { chooseLayout, clampSplit, type Layout, type LayoutInput, type Rect } from '../lib/layout'
+import { BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
 import { TEST_HOOKS } from '../lib/hooks'
 import { ui, type CompactTab, type SideTab } from '../lib/state'
 import { useStore } from '../lib/store'
-import { layoutOverride } from '../lib/testing'
-import { AccountLine, AccountScreen, Orders, Positions } from './Account'
+import { auditing } from '../lib/testing'
+import { barText, useTextScale } from '../lib/textScale'
+import { AccountLine, AccountPicker, AccountScreen, Orders, Positions } from './Account'
 import { EnvTag } from './bits'
 import { Chain } from './Chain'
 import { ChartPanel } from './ChartPanel'
+import { useWindowShape, windowShape } from './reserve'
 import { SettingsSheet } from './Settings'
 import { Ticket } from './Ticket'
 import { Watchlist } from './Watchlist'
 
-/** Needs a UI.ReservedRegions.Provider around the window (App does that). */
-export function Shell({ force: forced }: { force?: LayoutInput }) {
-  const override = useStore(layoutOverride)
-  const force = forced ?? (TEST_HOOKS ? (override ?? undefined) : undefined)
+export function Shell({ force }: { force?: LayoutInput }) {
+  const shape = useWindowShape(force)
+  useLayoutEffect(() => windowShape.set(shape), [shape])
   const win = useWindowSize()
-  const sc = useSizeClass()
-  const hinge = useHinge()
-  const segments = useWindowSegments()
-  const occlusions = useReservedRegions({ kind: 'occlusion' })
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
   const [settingsOpen, setSettings] = useState(false)
-  const layout: Layout = useMemo(
-    () =>
-      chooseLayout(
-        force ?? {
-          width: win.width,
-          height: win.height,
-          horizontal: sc.horizontal,
-          hinge: hinge ? { status: hinge.status } : null,
-          segments,
-          occlusions: occlusions.filter((o) => o.isActive).map((o) => o.frame)
-        }
-      ),
-    [force, win.width, win.height, sc.horizontal, hinge?.status, segments, occlusions]
-  )
+  const layout = useMemo(() => chooseLayout(shape), [shape])
+  const space = useMemo(() => spaceIn(shape), [shape])
   const openSettings = () => setSettings(true)
 
   let body: ReactNode
-  if (fullscreen)
+  // half open, the fold between the parts can be neither seen nor touched: full screen fills the chart's part
+  if (layout.mode === 'split') body = <Split first={layout.first} second={layout.second} axis={layout.axis} shape={shape} fullscreen={fullscreen} onSettings={openSettings} />
+  else if (fullscreen)
     body = (
-      <div className="col grow" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}>
-        <ChartPanel testID="chart-full" />
-      </div>
+      <>
+        <ChartPanel testID="chart-full" space={space} />
+        <FailedBanner />
+      </>
     )
-  else if (layout.mode === 'compact') body = <Compact onSettings={openSettings} occlusion={layout.occlusion} />
-  else if (layout.mode === 'desk') body = <Desk columns={layout.columns} occlusion={layout.occlusion} width={force?.width ?? win.width} onSettings={openSettings} />
-  else body = <Split first={layout.first} second={layout.second} axis={layout.axis} occlusion={layout.occlusion} onSettings={openSettings} />
+  else if (layout.mode === 'compact') body = <Compact shape={shape} space={space} onSettings={openSettings} />
+  else body = <Desk columns={layout.columns} shape={shape} space={space} onSettings={openSettings} />
 
   const mode = fullscreen ? 'fullscreen' : layout.mode === 'split' ? `split-${layout.axis}` : layout.mode === 'desk' ? `desk-${layout.columns}` : 'compact'
+  // a split's panes stand where the fold leaves them and pad themselves
+  const own = layout.mode === 'split'
   // a forced pose is as tall as the real one, at the bottom of the window, where the keyboard comes up
-  const above = force ? Math.max(0, win.height - force.height) : 0
+  const above = Math.max(0, win.height - shape.height)
+  // the screen check wants it as wide too; other tests tap what the window shows
+  const across = useStore(auditing) && shape.width > win.width ? shape.width : undefined
   return (
-    <div className="col grow" style={{ marginTop: above }} data-testid={`layout-${mode}`}>
+    <div
+      className="col grow"
+      style={{ width: across, boxSizing: 'border-box', marginTop: above, paddingLeft: own ? 0 : space.left, paddingRight: own ? 0 : space.right, paddingTop: own ? 0 : space.top, backgroundColor: 'var(--panel)' }}
+      data-testid={`layout-${mode}`}
+    >
       {body}
       {TEST_HOOKS ? (
         <button type="button" data-testid="layout-mode" style={{ position: 'absolute', left: 0, bottom: 0, width: 2, height: 2, opacity: 0.02, fontSize: 1 }}>
@@ -79,17 +77,56 @@ export function Shell({ force: forced }: { force?: LayoutInput }) {
   )
 }
 
+/** A pane's first rows: beside the housing or clock, and at least as deep. */
+function PaneTop({ space, height = 0, className = 'col', testID, children }: { space: Space; height?: number; className?: string; testID?: string; children: ReactNode }) {
+  return (
+    <div
+      className={`${className} bar`}
+      style={{
+        flex: 'none',
+        // the hairline is the last of it
+        minHeight: Math.max(height, cornerHeight(space)) - 1,
+        paddingLeft: space.tl?.width ?? 0,
+        paddingRight: space.tr?.width ?? 0,
+        justifyContent: 'space-evenly',
+        borderBottom: '1px solid var(--line)',
+        backgroundColor: 'var(--panel)'
+      }}
+      data-testid={testID}
+    >
+      {children}
+    </div>
+  )
+}
+
+/** Three sliders, drawn: a gear glyph comes out as a coloured emoji. */
+function Gear({ onPress }: { onPress: () => void }) {
+  return (
+    <button type="button" className="iconBtn" style={{ width: 44, flex: 'none' }} onClick={onPress} aria-label="Settings" data-testid="open-settings">
+      <svg width={18} height={18} viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round">
+        <path d="M1.5 4H8M13 4h3.5M1.5 9H3M8 9h8.5M1.5 14H10M15 14h1.5" />
+        <circle cx={10.5} cy={4} r={2.1} />
+        <circle cx={5.5} cy={9} r={2.1} />
+        <circle cx={12.5} cy={14} r={2.1} />
+      </svg>
+    </button>
+  )
+}
+
 // ------------------------------------------------------------------ status
 
+/** The dot and the server stay; the words go first. */
 export function ConnBadge() {
   const c = useStore(conn)
-  const label =
-    c.state === 'ready' ? (c.status?.marketData === 'connected' ? 'LIVE' : 'NO QUOTES') : c.state === 'failed' ? 'REFUSED' : c.state === 'connecting' || c.state === 'authenticating' ? 'CONNECTING' : 'OFFLINE · CACHED'
-  const dot = c.state === 'ready' ? (c.status?.marketData === 'connected' ? 'dot dotUp' : 'dot dotWarn') : c.state === 'failed' ? 'dot dotDown' : 'dot dotWarn'
+  const live = c.status?.marketData === 'connected'
+  const label = c.state === 'ready' ? (live ? 'LIVE' : 'NO QUOTES') : c.state === 'failed' ? 'REFUSED' : c.state === 'connecting' || c.state === 'authenticating' ? 'CONNECTING' : 'OFFLINE · CACHED'
+  const dot = c.state === 'ready' ? (live ? 'dot dotUp' : 'dot dotWarn') : c.state === 'failed' ? 'dot dotDown' : 'dot dotWarn'
   return (
-    <span className="row" style={{ gap: 6 }} data-testid="conn-badge">
-      <span className={dot} />
-      <EnvTag env={c.status?.env} />
+    <span className="drop" style={{ flex: '0 1 auto', columnGap: 8 }} data-testid="conn-badge">
+      <span className="row" style={{ gap: 6 }}>
+        <span className={dot} />
+        <EnvTag env={c.status?.env} />
+      </span>
       <span className="lbl" data-testid="conn-label">
         {label}
       </span>
@@ -117,48 +154,63 @@ const TABS: { id: CompactTab; label: string }[] = [
   { id: 'trade', label: 'Trade' },
   { id: 'account', label: 'Account' }
 ]
+const TABBAR = 50
 
-function Compact({ onSettings, occlusion }: { onSettings: () => void; occlusion: Rect | null }) {
+function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Space; onSettings: () => void }) {
   const tab = useStore(ui, (s) => s.tab)
-  // Keep the header's content clear of the status/camera island (outer Duo screen: 84x174 at
-  // the top right); the header is at least as tall as the island and padded on the right.
-  const reserve = occlusion ? occlusion.width + 8 : 0
-  const minHeader = occlusion ? occlusion.y + occlusion.height : 0
+  const lines = headerLines(shape.width, shape.height, space, barText(useTextScale()))
+  // the chart's own title has the symbol
+  const symbol = tab !== 'chart' ? <SymbolStrip onPress={() => ui.set((s) => ({ ...s, tab: 'chart' }))} /> : null
+  const line = (children: ReactNode) => <div className="row headLine">{children}</div>
   return (
     <div className="col grow">
-      <div
-        className="col"
-        style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingRight: reserve, minHeight: minHeader, justifyContent: 'flex-end', borderBottom: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}
-        data-testid="compact-header"
-      >
-        <div className="row" style={{ height: 44, gap: 10, paddingLeft: 12 }}>
-          <ConnBadge />
-          <span className="grow" />
-          <button type="button" className="iconBtn" onClick={onSettings} aria-label="Settings" data-testid="open-settings">
-            ⚙
-          </button>
-        </div>
-        {tab !== 'chart' ? <SymbolStrip /> : null}
-        {tab !== 'account' ? (
-          <div style={{ padding: '6px 12px 10px' }}>
-            <AccountLine compactLine />
-          </div>
-        ) : null}
-      </div>
+      <PaneTop space={space} testID="compact-header">
+        {lines === 1 ? (
+          line(
+            <>
+              <ConnBadge />
+              {symbol}
+              <AccountLine />
+              <Gear onPress={onSettings} />
+            </>
+          )
+        ) : (
+          <>
+            {line(
+              <>
+                <ConnBadge />
+                <span className="grow" />
+                <Gear onPress={onSettings} />
+              </>
+            )}
+            {lines === 3 && symbol ? line(symbol) : null}
+            {line(
+              <>
+                {lines === 2 ? symbol : null}
+                <AccountLine />
+              </>
+            )}
+          </>
+        )}
+      </PaneTop>
       <FailedBanner />
-      <div className="col grow overTabs">
+      <div className="col grow" style={{ '--below': `${TABBAR + 1 + space.bottom}px` }}>
         {tab === 'watch' ? <Watchlist openTab="chart" /> : null}
         {tab === 'chart' ? <ChartPanel compact /> : null}
         {tab === 'chain' ? <Chain /> : null}
         {tab === 'trade' ? <Ticket /> : null}
         {tab === 'account' ? <AccountScreen /> : null}
       </div>
-      <nav className="tabbar" data-testid="tabbar">
+      {/* no role="tablist": app tests see nothing inside one */}
+      <nav className="tabbar" data-testid="tabbar" style={{ paddingBottom: space.bottom, paddingLeft: space.bl?.width ?? 0, paddingRight: space.br?.width ?? 0 }}>
         {TABS.map((t) => (
           <button
             key={t.id}
             type="button"
+            role="tab"
+            aria-selected={t.id === tab}
             className={t.id === tab ? 'tab tabOn' : 'tab'}
+            style={{ height: TABBAR }}
             data-testid={`tab-${t.id}`}
             onClick={() => {
               if (t.id !== tab) haptic.select()
@@ -174,103 +226,134 @@ function Compact({ onSettings, occlusion }: { onSettings: () => void; occlusion:
   )
 }
 
-/** The followed symbol with its live price; tap for the chart. */
-function SymbolStrip() {
+/** The followed symbol with its live price. Where the chart is a tab of its own, a tap opens it. The change in points goes first, then the percentage. */
+function SymbolStrip({ onPress }: { onPress?: () => void }) {
   const inst = useStore(ui, (s) => s.symbol)
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   useQuoteSubs([inst.streamerSymbol])
   const ch = dayChange(q)
-  return (
-    <button
-      type="button"
-      className="row"
-      style={{ height: 40, gap: 10, paddingLeft: 12, background: 'transparent', border: 0 }}
-      onClick={() => ui.set((s) => ({ ...s, tab: 'chart' }))}
-      data-testid="symbol-strip"
-    >
-      <span className="sym" style={{ fontSize: 17 }}>
-        {inst.symbol}
-      </span>
-      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: 17 }}>
-        {px(q?.last)}
-      </span>
-      <span className={fresh ? dir(ch) : 'stale'} style={{ fontWeight: 600 }}>
-        {signed(ch)} {pct(dayChangePct(q))}
-      </span>
+  const tone = fresh ? dir(ch) : 'stale'
+  const line = (
+    <>
+      <span className="sym">{inst.symbol}</span>
+      <span className={fresh ? 'strong' : 'stale'}>{px(q?.last)}</span>
+      <span className={`stripChg ${tone}`}>{pct(dayChangePct(q))}</span>
+      <span className={`stripChg ${tone}`}>{signed(ch)}</span>
+    </>
+  )
+  return onPress ? (
+    <button type="button" className="drop strip" onClick={onPress} data-testid="symbol-strip">
+      {line}
     </button>
+  ) : (
+    <div className="drop strip" data-testid="symbol-strip">
+      {line}
+    </div>
   )
 }
 
 // ------------------------------------------------------------------ side panel (desk and split)
 
-function SidePanel({
-  withWatch,
-  reserveRight = 0,
-  headMinHeight = 0,
-  withAccount,
-  onSettings
-}: {
-  withWatch?: boolean
-  /** points to keep clear on the right of the head (camera housing) */
-  reserveRight?: number
-  /** the head is at least this tall, so nothing below it sits under the housing */
-  headMinHeight?: number
-  withAccount?: boolean
-  onSettings?: () => void
-}) {
+const SIDE_TABS: { id: SideTab | 'watch'; label: string; name: string }[] = [
+  { id: 'watch', label: 'WATCH', name: 'Watchlist' },
+  { id: 'ticket', label: 'TICKET', name: 'Ticket' },
+  { id: 'chain', label: 'CHAIN', name: 'Option chain' },
+  { id: 'positions', label: 'POS', name: 'Positions' },
+  { id: 'orders', label: 'ORD', name: 'Orders' }
+]
+
+/** Trading in one pane. Where the housing makes its head deeper than the tabs, the symbol and the account stand under them. */
+function SidePanel({ width, space, withWatch, withAccount }: { width: number; space: Space; withWatch?: boolean; withAccount?: boolean }) {
   const side = useStore(ui, (s) => s.side)
-  const tabs: { id: SideTab | 'watch'; label: string }[] = [
-    ...(withWatch ? [{ id: 'watch' as const, label: 'WATCH' }] : []),
-    { id: 'ticket', label: 'TICKET' },
-    { id: 'chain', label: 'CHAIN' },
-    { id: 'positions', label: 'POS' },
-    { id: 'orders', label: 'ORD' }
-  ]
+  const tabs = SIDE_TABS.filter((t) => withWatch || t.id !== 'watch')
   const [watch, setWatch] = useState(false)
   const current = watch && withWatch ? 'watch' : side
+  const text = tabText(
+    besideCorners(width, space),
+    tabs.map((t) => t.label),
+    barText(useTextScale())
+  )
+  const deep = cornerHeight(space)
   return (
     <div className="panel grow" data-testid="side-panel">
-      <div className="col" style={{ minHeight: headMinHeight, paddingRight: reserveRight, justifyContent: 'space-between', borderBottom: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}>
-      <div className="row" style={{ height: 40, gap: 4, paddingLeft: 10, paddingRight: 6 }}>
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            className={t.id === current ? 'chip chipOn' : 'chip'}
-            style={{ paddingLeft: 8, paddingRight: 8 }}
-            data-testid={`side-${t.id}`}
-            onClick={() => {
-              haptic.select()
-              if (t.id === 'watch') setWatch(true)
-              else {
-                setWatch(false)
-                ui.set((s) => ({ ...s, side: t.id as SideTab }))
-              }
-            }}
-          >
-            {t.label}
-          </button>
-        ))}
-        <span className="grow" />
-        {onSettings ? (
-          <button type="button" className="iconBtn" onClick={onSettings} aria-label="Settings" data-testid="open-settings">
-            ⚙
-          </button>
+      <PaneTop space={space} testID="side-head">
+        <div className="sideTabs" style={{ '--fs': text }}>
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={t.id === current}
+              aria-label={t.name}
+              className={t.id === current ? 'sideTab sideTabOn' : 'sideTab'}
+              data-testid={`side-${t.id}`}
+              onClick={() => {
+                haptic.select()
+                if (t.id === 'watch') setWatch(true)
+                else {
+                  setWatch(false)
+                  ui.set((s) => ({ ...s, side: t.id as SideTab }))
+                }
+              }}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {deep >= 2 * BAR - 4 ? (
+          <div className="row headLine">
+            <SymbolStrip />
+          </div>
         ) : null}
-      </div>
-      {headMinHeight > 60 ? (
-        <div style={{ padding: '4px 10px 8px' }}>{withAccount ? <AccountLine compactLine /> : <SymbolStrip />}</div>
-      ) : null}
-      </div>
+        {withAccount ? (
+          <div className="row headLine">
+            <AccountLine />
+          </div>
+        ) : null}
+      </PaneTop>
       <div className="col grow">
         {current === 'watch' ? <Watchlist dense /> : null}
         {current === 'ticket' ? <Ticket /> : null}
         {current === 'chain' ? <Chain wide onTrade={() => ui.set((s) => ({ ...s, side: 'ticket' }))} /> : null}
-        {current === 'positions' ? <Positions /> : null}
-        {current === 'orders' ? <Orders /> : null}
+        {current === 'positions' ? (
+          <>
+            <AccountPicker />
+            <Positions />
+          </>
+        ) : null}
+        {current === 'orders' ? (
+          <>
+            <AccountPicker />
+            <Orders />
+          </>
+        ) : null}
       </div>
     </div>
+  )
+}
+
+/** The first bar of the desk and of a split: the connection, the account and Settings, beside the housing or clock. */
+function DeskBar({ width, space, onSettings, withAccount }: { width: number; space: Space; onSettings: () => void; withAccount: boolean }) {
+  const { height, rows } = deskBar(space)
+  const brand =
+    besideCorners(width, space) >= 760 ? (
+      <span className="brandMark" style={{ flex: 'none', paddingLeft: 12 }}>
+        Tasty Desk
+      </span>
+    ) : null
+  const line = withAccount ? <AccountLine /> : null
+  return (
+    // only the corners this bar goes round itself: a deeper one is the pane's below too
+    <PaneTop space={{ ...space, tl: space.tl && { ...space.tl, height: 0 }, tr: space.tr && { ...space.tr, height: 0 } }} height={height} testID="desk-bar">
+      <div className="row headLine" style={rows === 1 ? { height: BAR - 1 } : undefined}>
+        {brand}
+        <ConnBadge />
+        {rows === 1 && line ? line : <span className="grow" />}
+        <Gear onPress={onSettings} />
+      </div>
+      {rows === 2 && line ? <div className="row headLine">{line}</div> : null}
+    </PaneTop>
   )
 }
 
@@ -303,63 +386,44 @@ function Sash({ onDrag, testID }: { onDrag: (dx: number, phase: 'start' | 'move'
   )
 }
 
-function Desk({ columns, occlusion, width, onSettings }: { columns: 2 | 3; occlusion: Rect | null; width: number; onSettings: () => void }) {
-  const split = useStore(ui, (s) => s.deskSplit)
+function Desk({ columns, shape, space, onSettings }: { columns: 2 | 3; shape: LayoutInput; space: Space; onSettings: () => void }) {
+  const split = useStore(ui, (s) => s.desk)
   const start = useRef(split)
-  const W = Math.max(1, width)
-  const MIN = 220
-  // [watchlist end, chart end] as fractions of the width
-  const [a, b] = columns === 3 ? split : [0, split[1]]
-  const setSplit = (next: [number, number]) => ui.set((s) => ({ ...s, deskSplit: next }))
-  const dragA = useMemo(
-    () => (dx: number, phase: 'start' | 'move' | 'end') => {
-      if (phase === 'start') start.current = ui.get().deskSplit
-      const s0 = start.current
-      const na = clampSplit(s0[0] + dx / W, s0[1] * W, MIN)
-      setSplit([Math.min(na, s0[1] - MIN / W), s0[1]])
-    },
-    [W]
-  )
-  const dragB = useMemo(
-    () => (dx: number, phase: 'start' | 'move' | 'end') => {
-      if (phase === 'start') start.current = ui.get().deskSplit
-      const s0 = start.current
-      const lo = (columns === 3 ? s0[0] : 0) + MIN / W
-      setSplit([s0[0], Math.min(1 - 260 / W, Math.max(lo + 0.1, s0[1] + dx / W))])
-    },
-    [W, columns]
-  )
-  const topbarH = 42
-  // the camera housing: keep the top bar's right end and the side panel's head clear of it
-  const reserveTop = occlusion ? occlusion.width + 8 : 0
-  const reserveSide = occlusion && occlusion.y + occlusion.height > topbarH ? occlusion.width : 0
+  const room = shape.width - space.left - space.right
+  const w = deskWidths(room, columns, split)
+  const drags = useMemo(() => {
+    const drag = (sash: 'watch' | 'side') => (dx: number, phase: 'start' | 'move' | 'end') => {
+      if (phase === 'start') start.current = ui.get().desk
+      const desk: DeskSplit = dragSash(room, columns, start.current, sash, dx)
+      ui.set((s) => ({ ...s, desk }))
+    }
+    return { watch: drag('watch'), side: drag('side') }
+  }, [room, columns])
+  const bar = deskBar(space).height
+  const top = space.top + bar
+  const side = useMemo(() => {
+    const s = spaceIn(shape, { x: shape.width - space.right - w.side, y: top, width: w.side, height: shape.height - top })
+    return { ...s, right: 0 }
+  }, [shape, space.right, w.side, top])
   return (
-    <div className="col grow">
-      <div className="topbar" style={{ paddingRight: 12 + reserveTop }}>
-        <span className="brandMark" style={{ fontSize: 10 }}>
-          Tasty Desk
-        </span>
-        <ConnBadge />
-        <span style={{ width: 1, height: 22, backgroundColor: 'var(--line)' }} />
-        <AccountLine />
-        <span className="grow" />
-      </div>
+    <div className="col grow" style={{ paddingBottom: space.bottom, '--below': `${space.bottom}px` }}>
+      <DeskBar width={room} space={space} onSettings={onSettings} withAccount />
       <FailedBanner />
       <div className="row grow" style={{ alignItems: 'stretch' }}>
         {columns === 3 ? (
           <>
-            <div className="col" style={{ width: a * W - 5 }}>
+            <div className="col" style={{ width: w.watch }}>
               <Watchlist dense />
             </div>
-            <Sash onDrag={dragA} testID="sash-watch" />
+            <Sash onDrag={drags.watch} testID="sash-watch" />
           </>
         ) : null}
-        <div className="col" style={{ width: (b - a) * W - 11 }}>
+        <div className="col" style={{ width: w.chart }}>
           <ChartPanel testID="chart" />
         </div>
-        <Sash onDrag={dragB} testID="sash-side" />
-        <div className="col grow">
-          <SidePanel withWatch={columns === 2} reserveRight={reserveSide} headMinHeight={reserveSide && occlusion ? occlusion.y + occlusion.height - topbarH : 0} onSettings={onSettings} />
+        <Sash onDrag={drags.side} testID="sash-side" />
+        <div className="col" style={{ width: w.side }}>
+          <SidePanel width={w.side} space={side} withWatch={columns === 2} />
         </div>
       </div>
     </div>
@@ -368,23 +432,35 @@ function Desk({ columns, occlusion, width, onSettings }: { columns: 2 | 3; occlu
 
 // ------------------------------------------------------------------ split across the fold
 
-function Split({ first, second, axis, occlusion, onSettings }: { first: Rect; second: Rect; axis: 'row' | 'column'; occlusion: Rect | null; onSettings: () => void }) {
-  const place = (r: Rect) => ({ position: 'absolute' as const, left: r.x, top: r.y, width: r.width, height: r.height, display: 'flex', flexDirection: 'column' as const })
-  const hit = !!occlusion && occlusion.x >= second.x && occlusion.y < second.y + 60
-  const inSecond = hit ? occlusion!.width + 6 : 0
-  const headMin = hit ? occlusion!.y + occlusion!.height - second.y : 0
+function Split({ first, second, axis, shape, fullscreen, onSettings }: { first: Rect; second: Rect; axis: 'row' | 'column'; shape: LayoutInput; fullscreen: boolean; onSettings: () => void }) {
+  const a = useMemo(() => spaceIn(shape, first), [shape, first])
+  const b = useMemo(() => spaceIn(shape, second), [shape, second])
+  const place = (r: Rect, s: Space) => ({
+    position: 'absolute' as const,
+    left: r.x,
+    top: r.y,
+    width: r.width,
+    height: r.height,
+    boxSizing: 'border-box' as const,
+    paddingLeft: s.left,
+    paddingRight: s.right,
+    paddingTop: s.top,
+    paddingBottom: s.bottom,
+    backgroundColor: 'var(--panel)',
+    '--below': `${shape.height - r.y - r.height + s.bottom}px`
+  })
+  // a deep housing leaves the second pane's head room for the account
+  const roomy = cornerHeight(b) >= 2.5 * BAR
   return (
-    <div className="grow" style={{ position: 'relative' }} data-testid={`split-${axis}`}>
-      <div style={place(first)} data-testid="segment-first">
-        <div className="topbar">
-          <ConnBadge />
-          <span className="grow" />
-          {!hit ? <AccountLine compactLine /> : null}
-        </div>
-        <ChartPanel compact={axis === 'column'} />
+    <div className="grow" style={{ position: 'relative', backgroundColor: 'var(--bg)' }} data-testid={`split-${axis}`}>
+      <div className="col" style={place(first, a)} data-testid="segment-first">
+        {fullscreen ? null : <DeskBar width={first.width - a.left - a.right} space={a} onSettings={onSettings} withAccount={!roomy} />}
+        {fullscreen ? null : <FailedBanner />}
+        {fullscreen ? <ChartPanel key="full" testID="chart-full" space={{ ...a, bottom: 0 }} /> : <ChartPanel compact={axis === 'column'} />}
+        {fullscreen ? <FailedBanner /> : null}
       </div>
-      <div style={place(second)} data-testid="segment-second">
-        <SidePanel withWatch reserveRight={inSecond} headMinHeight={headMin} withAccount onSettings={onSettings} />
+      <div className="col" style={place(second, b)} data-testid="segment-second">
+        <SidePanel width={second.width - b.left - b.right} space={{ ...b, left: 0, right: 0 }} withWatch withAccount={roomy} />
       </div>
     </div>
   )

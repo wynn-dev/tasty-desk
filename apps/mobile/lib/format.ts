@@ -27,26 +27,31 @@ export function fixed(v: number | undefined, d = 2): string {
 
 export function signed(v: number | undefined, d = 2): string {
   if (!finite(v)) return '—'
-  const s = v.toFixed(d)
-  return v > 0 ? `+${s}` : s === `-${(0).toFixed(d)}` ? (0).toFixed(d) : s
+  const s = sign(v, d)
+  return s === 0 ? (0).toFixed(d) : `${s > 0 ? '+' : ''}${v.toFixed(d)}`
 }
 
 export function pct(v: number | undefined, d = 2): string {
   return finite(v) ? `${signed(v, d)}%` : '—'
 }
 
-export const dir = (v: number | undefined): '' | 'up' | 'down' => (!finite(v) || v === 0 ? '' : v > 0 ? 'up' : 'down')
+/** The sign of a value as it is shown with `d` decimals: what rounds to zero has none. */
+const sign = (v: number, d: number) => Math.sign(Number(v.toFixed(d)))
+
+/** The class of a gain or a loss. Pass the decimals it is shown with, so "$0" is neither. */
+export const dir = (v: number | undefined, d = 8): '' | 'up' | 'down' => (!finite(v) || sign(v, d) === 0 ? '' : v > 0 ? 'up' : 'down')
 
 /** $1,234.56 / -$1,234.56 */
 export function money(v: number | undefined, d = 2): string {
   if (!finite(v)) return '—'
-  return `${v < 0 ? '-' : ''}$${group(Math.abs(v).toFixed(d))}`
+  return `${sign(v, d) < 0 ? '-' : ''}$${group(Math.abs(v).toFixed(d))}`
 }
 
 /** +$1,234 / -$56 (signed money for P/L) */
 export function pnl(v: number | undefined, d = 2): string {
   if (!finite(v)) return '—'
-  return `${v > 0 ? '+' : v < 0 ? '-' : ''}$${group(Math.abs(v).toFixed(d))}`
+  const s = sign(v, d)
+  return `${s > 0 ? '+' : s < 0 ? '-' : ''}$${group(Math.abs(v).toFixed(d))}`
 }
 
 /** 12.3K, 4.56M, 1.2B */

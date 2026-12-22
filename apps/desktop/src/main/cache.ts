@@ -3,7 +3,7 @@ import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UserStateEntry } from '@shared/desktop'
 import type { AccountSnapshot, Candle, Env, LinkState, Quote } from '@shared/types'
-import { dataDir } from './settings'
+import { dataDir, store } from './settings'
 
 /**
  * What the last session showed, so the next launch can paint it on the first
@@ -16,7 +16,7 @@ export interface CacheFile {
   v: 1
   savedAt: number
   /** the server these values came from; a different server ignores the cache */
-  serverUrl?: string
+  serverId?: string
   env?: Env
   account?: AccountSnapshot
   quotes: Record<string, Quote>
@@ -50,17 +50,17 @@ export class StartupCache {
     try {
       if (existsSync(path)) {
         const d = JSON.parse(readFileSync(path, 'utf8')) as CacheFile
-        if (d?.v === 1) this.data = { ...empty(), ...d }
+        // URL-only caches from older versions may already contain another server's data.
+        if (d?.v === 1 && d.serverId && d.serverId === store.server?.serverId) this.data = { ...empty(), ...d }
       }
     } catch (e) {
       console.error('[cache] unreadable, ignoring', (e as Error).message)
     }
   }
 
-  /** Cached values only count for the server they came from. */
-  forServer(url: string | undefined): CacheFile {
-    if (!url || (this.data.serverUrl && this.data.serverUrl !== url)) return empty()
-    return this.data
+  reset() {
+    this.data = empty()
+    this.touch()
   }
 
   candles(key: string): Candle[] | undefined {
@@ -86,7 +86,7 @@ export class StartupCache {
       .slice(0, MAX_KEYS)
       .map((c) => ({ ...c, bars: c.bars.slice(-MAX_BARS) }))
     const quotes = Object.fromEntries(Object.entries({ ...this.data.quotes, ...(s.quotes ?? {}) }).slice(-MAX_QUOTES))
-    this.data = { ...this.data, ...s, v: 1, savedAt: now, candles, quotes }
+    this.data = { ...this.data, ...s, serverId: store.server?.serverId, v: 1, savedAt: now, candles, quotes }
     return JSON.stringify(this.data)
   }
 
@@ -96,7 +96,8 @@ export class StartupCache {
     if (!this.dirty && !sync) return
     this.dirty = false
     const path = join(dataDir(), FILE)
-    const tmp = `${path}.tmp`
+    // Quitting may interrupt an async write from the previous server.
+    const tmp = sync ? `${path}.quit.tmp` : `${path}.tmp`
     try {
       const json = this.collect()
       if (sync) {
@@ -104,9 +105,10 @@ export class StartupCache {
         renameSync(tmp, path)
       } else if (!this.writing) {
         this.writing = true
+        const snapshot = this.data
         try {
           await writeFile(tmp, json, { mode: 0o600 })
-          await rename(tmp, path)
+          if (this.data === snapshot) await rename(tmp, path)
         } finally {
           this.writing = false
         }

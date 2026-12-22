@@ -49,6 +49,12 @@ export class UserStateSync {
     this.client = null
   }
 
+  reset() {
+    this.entries.clear()
+    this.pending.clear()
+    this.inflight.clear()
+  }
+
   /** A window changed a value. */
   set(key: string, value: unknown, fromWebContents?: number) {
     const prev = this.entries.get(key)
@@ -78,6 +84,7 @@ export class UserStateSync {
     if (!c || c.state !== 'ready') return
     try {
       const { entries } = await c.call('state.get', {})
+      if (this.client !== c) return
       const seen = new Set<string>()
       for (const e of entries) {
         seen.add(e.key)
@@ -101,7 +108,7 @@ export class UserStateSync {
     req.then(
       (res) => {
         // A newer local write for this key is on its way; keep it pending.
-        if (this.inflight.get(key) !== seq) return
+        if (this.client !== c || this.inflight.get(key) !== seq) return
         this.inflight.delete(key)
         this.pending.delete(key)
         const now = this.entries.get(key)
@@ -109,7 +116,7 @@ export class UserStateSync {
         this.onDirty()
       },
       (err: Error) => {
-        if (this.inflight.get(key) === seq) this.inflight.delete(key)
+        if (this.client === c && this.inflight.get(key) === seq) this.inflight.delete(key)
         console.warn(`[state] could not save ${key}: ${err.message}`)
       }
     )

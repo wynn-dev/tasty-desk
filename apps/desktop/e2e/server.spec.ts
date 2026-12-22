@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
 
 // Pairing through the Server dialog, live permission changes and revocation,
@@ -94,4 +97,90 @@ test('pairs with a link, trades only after a grant, and drops at once when revok
   await expect(page.locator('.statusbar .env')).toHaveText('OFFLINE', { timeout: 5000 })
   await page.locator('.statusbar .env').click()
   await expect(modal.locator('.error-box')).toContainText(/revoked/)
+})
+
+async function launchSelected() {
+  a = await launch({ permissions: false })
+  const { page, server } = a
+  const modal = page.locator('.server-dialog')
+  await modal.locator('input[name="pair-input"]').fill(server.pair('read,preview').link)
+  await modal.getByRole('button', { name: 'Pair', exact: true }).click()
+  await modal.getByRole('button', { name: 'Close' }).click()
+  await expectConnected(page)
+  await page.locator('.acct-select').selectOption('5WT00002')
+  await expect(panel(page, 'positions')).toContainText('MSFT')
+  return a
+}
+
+test('Pair again drops the previous desk, including late replies and the offline cache', async () => {
+  const { page, home, app } = await launchSelected()
+  const account = page.locator('.acct-select')
+  await page.evaluate(async () => {
+    const t = window.tasty
+    t.setUserState('only-on-a', 1)
+    await t.preview({
+      accountNumber: '5WT00002',
+      order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 1, action: 'Buy to Open' }] }
+    })
+  })
+
+  // Hold a real response at the SDK boundary, past the lifetime of A's socket.
+  await app.evaluate(() => {
+    const hooks = (globalThis as any).__tastyTest
+    const c = hooks.client()
+    const call = c.call.bind(c)
+    c.call = async (method: string, ...args: unknown[]) => {
+      const result = await call(method, ...args)
+      if (method === 'account.select') await new Promise((resolve) => (hooks.release = resolve))
+      return result
+    }
+  })
+  await page.evaluate(() => {
+    void window.tasty.selectAccount('5WT00001').catch(() => {})
+  })
+  await expect.poll(() => app.evaluate(() => !!(globalThis as any).__tastyTest.release)).toBe(true)
+
+  const b = await startSimServer({
+    initArgs: ['--data', join(home, 'server-b')],
+    env: { TDSRV_SIM_ACCOUNT_PREFIX: '2ND' }
+  })
+  try {
+    await page.locator('.statusbar .env').click()
+    const modal = page.locator('.server-dialog')
+    await modal.getByRole('button', { name: /Pair again/ }).click()
+    await modal.locator('input[name="pair-input"]').fill(b.pair('read,preview').link)
+    await modal.getByRole('button', { name: 'Pair', exact: true }).click()
+    await expect(page.locator('.statusbar .env')).toHaveAttribute('title', `Server: ${b.url}`)
+    await expect(account).toHaveValue('2ND00001', { timeout: 5000 })
+    await app.evaluate(() => (globalThis as any).__tastyTest.release())
+    await expectConnected(page)
+    expect(await page.evaluate(() => window.tasty.intents())).toEqual([])
+    expect(await page.evaluate(async () => (await window.tasty.accountSnapshot()).accountNumber)).toBe('2ND00001')
+    await expect(account).not.toContainText('5WT')
+    await expect(panel(page, 'positions')).toContainText('AAPL')
+    await a.close({ keepHome: true })
+  } finally {
+    await b.stop()
+  }
+
+  const cache = readFileSync(join(home, 'cache.json'), 'utf8')
+  expect(cache).not.toMatch(/5WT|only-on-a/)
+  a = await launch({ home, server: b })
+  await expect(a.page.locator('.acct-select')).toHaveValue('2ND00001')
+  await expect(a.page.locator('.statusbar .badge.stale')).toContainText('CACHED')
+})
+
+test('the same server at a new address keeps the cached desk before connecting', async () => {
+  const { home, server, page } = await launchSelected()
+  await page.evaluate(() => window.tasty.reconnectServer())
+  await expectConnected(page)
+  await expect(page.locator('.acct-select')).toHaveValue('5WT00002')
+  await a.close({ keepHome: true })
+  const file = join(home, 'state.json')
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  state.server.url = 'http://127.0.0.1:1'
+  writeFileSync(file, JSON.stringify(state))
+  a = await launch({ home, server })
+  await expect(a.page.locator('.acct-select')).toHaveValue('5WT00002', { timeout: 5000 })
+  await expect(a.page.locator('.statusbar .badge.stale')).toContainText('CACHED')
 })

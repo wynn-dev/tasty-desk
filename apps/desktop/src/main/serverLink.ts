@@ -2,7 +2,7 @@ import { app } from 'electron'
 import { hostname } from 'node:os'
 import type { TLSSocket } from 'node:tls'
 import WebSocket from 'ws'
-import type { ConnectionStatus, DevicePermission, Env, ServerLinkStatus } from '@shared/types'
+import type { ConnectionStatus, DevicePermission, ServerLinkStatus } from '@shared/types'
 import {
   TastyDeskClient,
   generateDeviceKey,
@@ -73,13 +73,8 @@ export class ServerLink {
   private signer: DeviceSigner | null = null
   private listeners = new Set<(c: TastyDeskClient) => void>()
   private lastStatus: ConnectionStatus | null = null
-  private onChange: () => void
-  /** the market the cached data came from, shown until the server says (so a cached LIVE desk never reads SIMULATOR) */
-  cachedEnv: Env | undefined
 
-  constructor(onChange: () => void) {
-    this.onChange = onChange
-  }
+  constructor(private onChange: () => void, private resetDesk: () => void) {}
 
   /** Called for every new client (pairing or startup); wire events here. */
   onClient(cb: (c: TastyDeskClient) => void) {
@@ -106,8 +101,22 @@ export class ServerLink {
       createSocket: (u) => pinnedSocket(u, fingerprint),
       log: (m) => console.log(`[server] ${m}`)
     })
-    c.on('state', () => this.onChange())
+    c.on('state', ({ state }) => {
+      if (c !== this.client) return
+      // The SDK announces ready before replaying subscriptions, firing ready
+      // listeners or returning from pair(). Switch owners before any of those.
+      if (state === 'ready') {
+        const previous = store.server
+        const { id: serverId, name } = c.server!
+        // A legacy pairing can prove continuity by authenticating its stored device.
+        if (previous && (previous.serverId ? previous.serverId !== serverId : !deviceId)) this.resetDesk()
+        store.setServer({ url, serverId, deviceId: c.device!.id, fingerprint, name })
+        this.lastStatus = c.status
+      }
+      this.onChange()
+    })
     c.on('status', (s) => {
+      if (c !== this.client) return
       this.lastStatus = s
       this.onChange()
     })
@@ -121,6 +130,7 @@ export class ServerLink {
     const rec = store.server
     if (!rec) return this.onChange()
     await this.getSigner()
+    if (store.server !== rec) return
     this.client?.close()
     this.client = this.makeClient(rec.url, rec.fingerprint, rec.deviceId)
     this.client.connect()
@@ -152,9 +162,9 @@ export class ServerLink {
     const c = this.makeClient(url, fingerprint)
     this.client = c
     try {
-      const device = await c.pair(code, input.name?.trim() || deviceName())
-      store.setServer({ url, deviceId: device.id, fingerprint, name: c.server?.name })
+      await c.pair(code, input.name?.trim() || deviceName())
     } catch (e) {
+      if (this.client !== c) throw e
       c.close()
       this.client = null
       // Back to the previous server, if there was one.
@@ -171,6 +181,7 @@ export class ServerLink {
     this.client?.close()
     this.client = null
     this.lastStatus = null
+    this.resetDesk()
     store.setServer(undefined)
     store.clearDeviceKey()
     this.signer = null

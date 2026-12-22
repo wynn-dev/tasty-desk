@@ -349,7 +349,10 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
     const i = await t.preview({ accountNumber, operation: 'bracket', bracket: { entry, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' }, clientRequestId: crypto.randomUUID() })
     await t.submitIntent({ intentId: i.id, accountNumber })
   }, order('MSFT'))
+  // two that differ only by their price, and a price as long as they get
   await placeOrder(page, order('AAPL', { price: 123.45 }))
+  await placeOrder(page, order('AAPL', { price: 129.99 }))
+  await placeOrder(page, order('AAPL', { orderType: 'Stop Limit', stopTrigger: 12345.67, price: 12340.25 }))
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
   await expect(orders.getByRole('button', { name: 'Cancel bracket' })).toHaveCount(3)
@@ -362,7 +365,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
     await page.evaluate(async () => {
       for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r))
     })
-    for (const width of window === 1500 ? [500] : window === 1024 ? [340, 300, 262, 240, 220, 160] : [200, 160]) {
+    for (const width of window === 1500 ? [560, 500, 460, 442] : window === 1024 ? [438, 340, 303, 262, 240, 207, 160] : [200, 160]) {
       // by the divider at its left
       const g = (await group.boundingBox())!
       await page.mouse.move(g.x, g.y + g.height / 2)
@@ -370,7 +373,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
       await page.mouse.move(g.x + g.width - width, g.y + g.height / 2, { steps: 5 })
       await page.mouse.up()
       await expect.poll(() => group.evaluate((el, w) => Math.abs(el.clientWidth - w) <= 1, width), { message: `${width} wide` }).toBe(true)
-      const wrong = await orders.locator('.scroll').evaluate((box, width) => {
+      const wrong = await orders.locator('.scroll').evaluate((box) => {
         const out: string[] = []
         const b = box.getBoundingClientRect()
         const right = b.left + box.clientWidth
@@ -400,18 +403,26 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
           const what = row.querySelector('.sym .what')
           if (!what) out.push(`${name}: no quantity of its own`)
           else if (text(what).left + 30 > edge()) out.push(`${name}: the quantity is under the buttons`)
-          // no price half under the buttons where there is room for all of it: "2.0" is not "2.00 cr"
-          if (width > 260 && text(row.children[3]!).right > edge() + 0.5) out.push(`${name}: ${row.children[3]!.textContent} is half covered`)
-          for (const td of [row.children[1]!, row.children[3]!]) {
-            box.scrollLeft = Math.max(0, box.scrollLeft + text(td).left - b.left - 4)
-            const r = text(td)
-            if (r.left < b.left || (r.right > edge() + 0.5 && r.width < edge() - b.left - 8)) out.push(`${name}: ${td.textContent} cannot be read`)
+          // the whole price shows beside them, without a scroll: two orders can differ by its last digit
+          const price = row.children[3]!
+          box.scrollLeft = 0
+          price.scrollIntoView({ block: 'end', inline: 'nearest' })
+          if (box.scrollLeft) out.push(`${name}: scrolled sideways for ${price.textContent}`)
+          box.scrollLeft = 0
+          for (const part of price.querySelectorAll('.whole')) {
+            for (const r of part.getClientRects())
+              for (const x of [r.left + 1, r.right - 1]) if (!price.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2))) out.push(`${name}: ${part.textContent} is covered`)
           }
+          if (!price.querySelector('.whole')) out.push(`${name}: no price`)
+          // and so can the name be read, if need be after a scroll
+          box.scrollLeft = Math.max(0, text(row.children[1]!).left - b.left - 4)
+          const r = text(row.children[1]!)
+          if (r.left < b.left || (r.right > edge() + 0.5 && r.width < edge() - b.left - 8)) out.push(`${name}: cannot be read`)
         }
         box.scrollLeft = 0
         box.scrollTop = 0
         return out
-      }, width)
+      })
       await page.screenshot({ path: test.info().outputPath(`${window}-${width}.png`) })
       expect.soft(wrong, `window ${window}, panel ${width}`).toEqual([])
     }

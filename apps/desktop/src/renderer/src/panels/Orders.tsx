@@ -186,7 +186,7 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
         )}
       </td>
       <td>{o.orderType}</td>
-      <td className="num">
+      <td className="num wrap">
         {editing ? (
           change ? (
             <b className="frozen-price">{fmtExact(frozenPrice(change))}</b>
@@ -207,7 +207,12 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
           )
         ) : (
           <span className={editable ? 'clickable' : ''} onClick={() => editable && startEdit()} title={editable ? `Click to change the ${priceName}` : o.editable && working ? noChanges : undefined}>
-            {priceText(o)}
+            {priceText(o).split(' / ').map((p, i) => (
+              <Fragment key={i}>
+                {i > 0 && ' / '}
+                <span className="whole">{p}</span>
+              </Fragment>
+            ))}
           </span>
         )}
       </td>
@@ -227,13 +232,12 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
         {working && o.complexOrderId && (
           <ActButton
             className="small"
-            aria-label="Cancel bracket"
             disabled={!!noChanges || cancelBusy}
             title={noChanges ?? 'Cancel the whole bracket'}
             terms={bracket}
             onAct={() => onCancelBracket({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}
           >
-            <span className="if-room">Cancel </span>bracket
+            Cancel bracket
           </ActButton>
         )}
       </td>

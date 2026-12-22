@@ -595,39 +595,92 @@ table.grid {
     margin-left: 0;
   }
 }
-/* what an order is comes before when it was sent, which the row's tooltip says */
-@container (max-width: 360px) {
-  .grid.orders th:first-child,
-  .grid.orders td:first-child:not([colspan]) {
-    display: none;
-  }
-  .grid.orders td.actions .if-room {
-    display: none;
-  }
-  .grid.orders td.actions button {
-    text-transform: capitalize;
-  }
-}
-/* the whole price shows beside the buttons: it says "stop" or MKT itself */
-@container (min-width: 221px) and (max-width: 300px) {
-  .grid.orders th:nth-child(3),
-  .grid.orders td:nth-child(3) {
-    display: none;
-  }
-}
-/* with room for one row only, an order is one line */
-@container (max-width: 260px) or (max-height: 190px) {
-  .grid.orders td.wrap {
-    white-space: nowrap;
-  }
-}
-/* as narrow as it gets: the quantity and symbol under the side, beside the buttons */
-@container (max-width: 220px) {
-  .grid.orders .what {
+/* where the columns would put a price under the buttons, an order is a block beside them: its name, then the rest */
+@container (max-width: 440px) or ((max-height: 190px) and (max-width: 640px)) {
+  .grid.orders,
+  .grid.orders tbody {
     display: block;
   }
-  .grid.orders td.sym {
+  .grid.orders thead {
+    display: none;
+  }
+  .grid.orders tr {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 8px;
+    padding: 3px 6px;
+    border-bottom: 1px solid #181818;
+  }
+  .grid.orders tr:has(td.actions button) {
+    padding-right: 76px;
+    min-height: 27px;
+  }
+  .grid.orders tr:has(td.actions button + button) {
+    min-height: 62px;
+  }
+  .grid.orders td {
+    height: auto;
+    padding: 0;
+    border: none;
+    line-height: 1.35;
+    text-align: left;
+    white-space: normal;
+  }
+  .grid.orders td:empty {
+    display: none;
+  }
+  .grid.orders td.sym,
+  .grid.orders td[colspan] {
+    flex: 0 0 100%;
+  }
+  .grid.orders .link-symbol {
+    display: block;
+  }
+  .grid.orders td.muted:first-child:not([colspan]) {
+    order: 1;
+  }
+  .grid.orders td.actions:not(:empty) {
+    position: absolute;
+    top: 0;
+    right: 6px;
+    bottom: 0;
+    width: 64px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    background: none;
+    box-shadow: none;
+  }
+  .grid.orders td.actions button {
+    white-space: normal;
+  }
+}
+/* as narrow as it gets, a whole order still fits the lowest panel: its price says "stop" or MKT, the row's tooltip the time */
+@container (max-width: 220px) {
+  .grid.orders tr {
+    padding-top: 1px;
+    padding-bottom: 1px;
+  }
+  .grid.orders td {
     line-height: 1.2;
+  }
+  .grid.orders td:nth-child(3),
+  .grid.orders td.muted:first-child:not([colspan]) {
+    display: none;
+  }
+  .grid.orders td.num .whole {
+    white-space: normal; /* "stop" over a long price, never a cut one */
+  }
+}
+/* and with room for one row only, one line where it fits */
+@container (max-height: 190px) and (max-width: 640px) {
+  .grid.orders td.sym {
+    flex: 0 1 auto;
+  }
+  .grid.orders td.actions:not(:empty) {
+    justify-content: flex-start;
   }
 }
 .clickable {

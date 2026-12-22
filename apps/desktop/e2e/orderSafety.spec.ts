@@ -245,20 +245,25 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   await expect(rows.nth(2)).toContainText(`GTD 03/15/${year % 100}`)
   // Set here: the app opens no wider than its screen, and fonts differ in width.
   const win = await a.app.browserWindow(page)
-  // in a narrow window the date goes under its GTD, so that it takes no room from the rest
+  const date = rows.nth(1).locator('td:nth-child(5) .whole')
+  // in a narrow window nothing cuts or covers the date
   await win.evaluate((w) => w.setSize(1024, 920))
-  const under = () =>
-    rows.nth(1).locator('td:nth-child(5) .whole').evaluate((el) => {
-      const gtd = document.createRange()
-      gtd.selectNode(el.parentElement!.firstChild!)
-      return el.getBoundingClientRect().top - gtd.getBoundingClientRect().bottom
-    })
-  await expect.poll(under).toBeGreaterThan(-3)
+  await expect.poll(() => rows.nth(1).evaluate((el) => getComputedStyle(el).display)).toBe('flex')
+  await expect(date).toBeInViewport({ ratio: 1 })
+  await date.click({ trial: true })
   // at the app's own width Cancel is whole
   await win.evaluate((w) => w.setSize(1500, 920))
   const past = () =>
     rows.nth(1).evaluate((el) => el.querySelector('.actions button')!.getBoundingClientRect().right - el.closest('.dv-groupview')!.getBoundingClientRect().right)
   await expect.poll(past).toBeLessThanOrEqual(0)
+  // and there the date goes under its GTD, so that it takes no room from the rest
+  const under = () =>
+    date.evaluate((el) => {
+      const gtd = document.createRange()
+      gtd.selectNode(el.parentElement!.firstChild!)
+      return el.getBoundingClientRect().top - gtd.getBoundingClientRect().bottom
+    })
+  await expect.poll(under).toBeGreaterThan(-3)
 })
 
 const cancelsOf = (page: Launched['page'], orderId: string) =>

@@ -97,6 +97,19 @@ export function mapOrder(d: any): Order {
   }
 }
 
+/**
+ * An order read back for `acct` (and, for a single read, exactly order `id`).
+ * tastytrade names the account and id on every order; one that names others,
+ * or none, is not the order asked for. It throws, so it never reaches a
+ * review or counts as evidence (S7).
+ */
+function ownOrder(d: any, acct: string, id?: string): Order {
+  if (!d || typeof d !== 'object' || d.id === undefined || d.id === null || d.id === '') throw new Error('Malformed order response (no order id)')
+  if (id !== undefined && String(d.id) !== id) throw new Error(`tastytrade answered with order ${d.id}, not ${id}`)
+  if (d['account-number'] !== acct) throw new Error(`tastytrade answered with order ${d.id} of account ${d['account-number'] ?? '(none)'}, not ${acct}`)
+  return mapOrder(d)
+}
+
 function mapExpirations(raw: any[], extra?: (e: any) => Partial<ChainExpiration>): ChainExpiration[] {
   return (raw ?? [])
     .map((e: any) => ({
@@ -199,8 +212,11 @@ export class TastyApi {
    * `page-offset` and `per-page` (max 200) and reports `pagination` at the
    * top level. A list is `complete` only when we saw every page; a missing
    * page or a full page with no pagination info is NOT evidence of absence.
+   * An order of another account, or with no account or id, is never returned
+   * and makes the list incomplete.
    */
-  async orderPages(path: string, query: Record<string, string | number>): Promise<ScanResult> {
+  async orderPages(acct: string, list: 'orders' | 'orders/live', query: Record<string, string | number> = {}): Promise<ScanResult> {
+    const path = `/accounts/${enc(acct)}/${list}`
     const orders: Order[] = []
     const seen = new Set<string>()
     let total: number | undefined
@@ -236,9 +252,9 @@ export class TastyApi {
       for (const raw of items) {
         let o: Order
         try {
-          o = mapOrder(raw)
-        } catch {
-          return incomplete('Malformed order in list')
+          o = ownOrder(raw, acct)
+        } catch (e) {
+          return incomplete(`Bad order in list: ${(e as Error).message}`)
         }
         if (seen.has(o.id)) return incomplete(`Order ${o.id} appeared on two pages`)
         seen.add(o.id)
@@ -258,31 +274,41 @@ export class TastyApi {
 
   /** Live orders (all pages). Throws when the list is incomplete. */
   async liveOrders(acct: string): Promise<ScanResult> {
-    const r = await this.orderPages(`/accounts/${enc(acct)}/orders/live`, {})
+    const r = await this.orderPages(acct, 'orders/live')
     if (!r.complete) throw new Error(`Live orders incomplete: ${r.error ?? 'unknown'}`)
     return r
   }
 
   /** Orders since a date (US/Eastern yyyy-mm-dd), all pages. */
   ordersSince(acct: string, startDate: string): Promise<ScanResult> {
-    return this.orderPages(`/accounts/${enc(acct)}/orders`, { 'start-date': startDate, sort: 'Desc' })
+    return this.orderPages(acct, 'orders', { 'start-date': startDate, sort: 'Desc' })
   }
 
+  /** One order. Throws unless the answer is this order of this account. */
   async order(acct: string, id: string): Promise<Order> {
     const r = await this.t.request('GET', `/accounts/${enc(acct)}/orders/${enc(id)}`)
-    if (!r?.data || typeof r.data !== 'object') throw new Error('Malformed order response')
-    return mapOrder(r.data)
+    return ownOrder(r?.data, acct, id)
   }
 
-  /** A complex order (OTO/OTOCO/OCO) with its trigger and child orders. */
+  /**
+   * A complex order (OTO/OTOCO/OCO) with its trigger and child orders. Throws
+   * unless the group and every member are the ones asked for.
+   */
   async complexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }> {
     const r = await this.t.request('GET', `/accounts/${enc(acct)}/complex-orders/${enc(id)}`)
     const d = r?.data
-    if (!d || typeof d !== 'object') throw new Error('Malformed complex order response')
-    const orders: Order[] = []
-    if (d['trigger-order']) orders.push(mapOrder(d['trigger-order']))
-    for (const o of Array.isArray(d.orders) ? d.orders : []) orders.push(mapOrder(o))
-    return { id: String(d.id ?? id), type: d.type, orders }
+    if (!d || typeof d !== 'object' || !Array.isArray(d.orders)) throw new Error('Malformed complex order response')
+    if (String(d.id) !== id) throw new Error(`tastytrade answered with complex order ${d.id ?? '(none)'}, not ${id}`)
+    // The group's own account and the members' group id may be left out: the
+    // members name their account, and are nested in the group.
+    const other = d['account-number'] ?? acct
+    if (other !== acct) throw new Error(`tastytrade answered with a complex order of account ${other}, not ${acct}`)
+    const orders = [...(d['trigger-order'] ? [d['trigger-order']] : []), ...d.orders].map((raw) => {
+      const o = ownOrder(raw, acct)
+      if (o.complexOrderId !== undefined && o.complexOrderId !== id) throw new Error(`tastytrade answered with order ${o.id} of complex order ${o.complexOrderId}, not ${id}`)
+      return o
+    })
+    return { id, type: d.type, orders }
   }
 
   dryRun(acct: string, body: unknown) {

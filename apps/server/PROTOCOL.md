@@ -107,9 +107,9 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `orders.cancel` | `{accountNumber, orderId? \| complexOrderId?, clientRequestId}` → `OrderIntent` | modify |
 | `orders.cancelAgain` | `{accountNumber, intentId, clientRequestId}` → `OrderIntent` (`reviewed`; sent by `orders.submit`): another cancel after the one `intentId` names, whose outcome is unknown | modify |
 | `intents.get` | `{intentId}` | read |
-| `intents.list` | `{accountNumber?, limit?, since?, unresolved?}`; `unresolved: true` lists **every** unknown or in-flight intent regardless of age or how many newer ones exist (clients load it separately at startup) | read |
+| `intents.list` | `{accountNumber?, limit?, since?, unresolved?}`; `unresolved: true` lists **every** unknown or in-flight intent, and the calling device's own cancels whose orders filled, partly filled or ended some other way and which it has not acknowledged since that became known, regardless of age or how many newer ones exist (clients load it separately at startup) | read |
 | `intents.recheck` | `{intentId}`: look for evidence of an unknown outcome now | read |
-| `intents.acknowledge` | `{intentId}`: this device saw the unknown-outcome warning. Recorded **per device** in `acknowledgements`; it never hides the warning for anyone else and never changes the outcome | read |
+| `intents.acknowledge` | `{intentId}`: this device saw the unknown-outcome warning, or the result of its cancel. Recorded **per device** in `acknowledgements`; it never hides the warning for anyone else and never changes the outcome | read |
 | `server.setReadOnly` | `{readOnly}` | read to turn on; admin to turn off; never when locked |
 | `devices.list` / `devices.grant` / `devices.revoke` | `{deviceId, permissions?}` (`grant` sets the exact list) | admin |
 | `agent.status` | – | read |

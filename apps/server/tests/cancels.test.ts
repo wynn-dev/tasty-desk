@@ -399,6 +399,36 @@ describe('a cancel the broker is still working on', () => {
   })
 })
 
+describe('a cancel that ended with a fill', () => {
+  it('stays in the unresolved list of the device that sent it, behind any number of newer reviews, until that device has seen it', async () => {
+    f = fixture()
+    const o = f.broker.hold('A1')
+    const p = f.broker.hold('A1')
+    const q = f.broker.hold('A1')
+    const c = await f.engine.cancel(device('owner'), cancelOf(o, 'one'))
+    const clean = await f.engine.cancel(device('owner'), cancelOf(p, 'two'))
+    const list = (id: string) => f.engine.list({ unresolved: true, device: id }).map((i) => i.id)
+    f.engine.onOrder('A1', mapOrder({ ...p, status: 'Cancelled', 'updated-at': Date.now() + 50 }))
+    expect(f.engine.view(clean.id)?.broker?.cancelResult).toBe('cancelled')
+    // acknowledged before the fill is known: that hides nothing
+    f.engine.acknowledge(c.id, 'owner')
+    const { updatedAt } = f.engine.view(c.id)!
+    await until(() => Date.now() > updatedAt)
+    f.engine.onOrder('A1', mapOrder({ ...o, status: 'Filled', 'updated-at': Date.now() + 50 }))
+    expect(f.engine.view(c.id)?.broker?.cancelResult).toBe('filled')
+    for (let n = 0; n < 101; n++) await f.engine.prepareCancel(device('owner'), cancelOf(q, `r${n}`))
+    expect(f.engine.list({ limit: 100 }).some((i) => i.id === c.id)).toBe(false)
+    expect(list('owner')).toEqual([c.id])
+    // another device neither gets it nor clears it
+    expect(list('phone')).toEqual([])
+    f.engine.acknowledge(c.id, 'phone')
+    expect(list('owner')).toEqual([c.id])
+    await until(() => Date.now() > (f.engine.view(c.id)!.broker!.updatedAt ?? 0))
+    f.engine.acknowledge(c.id, 'owner')
+    expect(list('owner')).toEqual([])
+  })
+})
+
 describe('on the simulator, over two live connections', () => {
   let h: Harness
   afterEach(async () => h?.close())

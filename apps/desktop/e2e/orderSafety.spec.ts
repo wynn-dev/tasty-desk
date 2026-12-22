@@ -454,3 +454,55 @@ test('shares that fill before the other cancel takes effect are reported once, w
   await a.close()
   await server.stop()
 })
+
+test('the desktop that sent the lost cancel keeps its fill notice when another device sends the retry', async () => {
+  const { server, page, id, unknown, again } = await lostCancel(undefined, { quantity: 2, next: [{ on: 'cancel', kind: 'fill-first' }] })
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  await expect(again).toBeVisible()
+  const phone = await pairPhone(server, 'read,preview,trade,modify')
+  const first = (await phone.call('intents.list', { unresolved: true })).find((i) => i.canCancelAgain)!
+  const review = await phone.call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
+  await phone.submitIntent({ intentId: review.id, accountNumber: review.accountNumber })
+  const result = page.locator('.cancel-results .alarm')
+  await expect(result).toHaveCount(1)
+  await expect(result).toHaveAttribute('data-intent', first.id)
+  await expect(result).toContainText(`#${id} filled 1 of 2`)
+  // the phone dismissing its own result takes nothing away here
+  await phone.call('intents.acknowledge', { intentId: review.id })
+  await phone.call('intents.acknowledge', { intentId: first.id })
+  await page.reload()
+  await expect(result).toContainText('filled 1 of 2')
+  phone.close()
+  await a.close()
+  await server.stop()
+})
+
+test('a fill notice behind 101 newer reviews is back after a restart, and stays away once dismissed', async () => {
+  const { server, page, id, unknown, again, dialog } = await lostCancel(undefined, { quantity: 2, next: [{ on: 'cancel', kind: 'fill-first' }] })
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  await again.click()
+  await dialog.getByRole('button', { name: 'Send another cancel' }).click()
+  await expect(page.locator('.cancel-results .alarm')).toHaveCount(1)
+  await page.evaluate(async (o) => {
+    for (let n = 0; n < 101; n++) await (window as any).tasty.preview({ accountNumber: '5WT00001', order: o, clientRequestId: crypto.randomUUID() })
+  }, order(1))
+  const { home } = a
+  const restart = async () => {
+    await a.close({ keepHome: true, keepServer: true })
+    a = await launch({ server, home })
+    await expectConnected(a.page)
+    await expect.poll(() => a.page.evaluate(async () => (await (window as any).tasty.intents()).length)).toBeGreaterThanOrEqual(100)
+    return a.page.locator('.cancel-results .alarm')
+  }
+  let result = await restart()
+  await expect(result).toHaveCount(1)
+  await expect(result).toContainText(`#${id} filled 1 of 2`)
+  await result.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(result).toHaveCount(0)
+  // the first cancel knows of the same fill: it was dismissed with it
+  result = await restart()
+  await a.page.waitForTimeout(500)
+  await expect(result).toHaveCount(0)
+  await a.close()
+  await server.stop()
+})

@@ -1029,12 +1029,13 @@ export class DeskServer {
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),
-    'intents.list': (_c, p) =>
+    'intents.list': (c, p) =>
       this.engine.list({
         account: p.accountNumber === undefined ? undefined : str(p.accountNumber, 'accountNumber', 32),
         limit: Number.isInteger(p.limit) ? (p.limit as number) : undefined,
         since: Number.isFinite(p.since) ? (p.since as number) : undefined,
-        unresolved: p.unresolved === true
+        unresolved: p.unresolved === true,
+        device: c.deviceId
       }),
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {

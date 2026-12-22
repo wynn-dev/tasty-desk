@@ -157,6 +157,15 @@ function fromRaw(r: Raw): IntentRow {
   }
 }
 
+/**
+ * A cancel one device sent whose orders filled, partly filled or ended some
+ * other way, which that device has not acknowledged since that became known.
+ */
+const UNSEEN_RESULT = `(operation = 'cancel' AND principal_kind = 'device' AND principal_id = ?
+  AND json_extract(broker, '$.cancelResult') NOT IN ('requested', 'cancelled')
+  AND NOT EXISTS (SELECT 1 FROM json_each(acks) a WHERE json_extract(a.value, '$.by') = ?
+    AND json_extract(a.value, '$.at') >= COALESCE(json_extract(broker, '$.updatedAt'), 0)))`
+
 const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 
 /** Public outcome from the three state dimensions. */
@@ -415,14 +424,14 @@ export class IntentStore {
     return [...unresolved, ...acked].map(fromRaw).filter(needsWatching)
   }
 
-  list(env: Env, opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean } = {}): IntentRow[] {
+  list(env: Env, opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean; device?: string } = {}): IntentRow[] {
     const where = ['env = ?']
     const args: (string | number)[] = [env]
     if (opts.account) where.push('account = ?'), args.push(opts.account)
     if (opts.principal) where.push('principal_kind = ? AND principal_id = ?'), args.push(opts.principal.kind, opts.principal.id)
     if (opts.since) where.push('updated_at >= ?'), args.push(opts.since)
     // Unresolved: every unknown or in-flight intent, however old or buried under newer ones.
-    if (opts.unresolved) where.push("dispatch IN ('dispatching', 'unknown')")
+    if (opts.unresolved) where.push(`(dispatch IN ('dispatching', 'unknown') OR ${UNSEEN_RESULT})`), args.push(opts.device ?? '', opts.device ?? '')
     args.push(opts.unresolved ? 5000 : Math.min(500, opts.limit ?? 100))
     const rows = this.db.query(`SELECT * FROM intents WHERE ${where.join(' AND ')} ORDER BY created_at DESC LIMIT ?`).all(...args) as Raw[]
     return rows.map(fromRaw)

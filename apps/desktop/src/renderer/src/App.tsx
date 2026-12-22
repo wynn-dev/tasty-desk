@@ -7,7 +7,7 @@ import {
   type IDockviewHeaderActionsProps,
   type IDockviewPanelProps
 } from 'dockview-react'
-import { endedOtherwise, unseenCancelResult } from '@shared/cancels'
+import { cancelResults } from '@shared/cancels'
 import type { DesktopInit } from '@shared/desktop'
 import type { PanelKind, PanelSeed } from '@shared/types'
 import { tasty } from './api'
@@ -53,21 +53,19 @@ function AlarmBar() {
 /** Cancels whose orders filled, partly filled or ended some other way: shown on every panel layout until dismissed. */
 function CancelResults() {
   const deviceId = useStatus()?.server?.deviceId
-  const all = [...useIntents().values()]
-  // A cancel and the other one sent after it report the same fill: show it once.
-  const found = all
-    .filter((i) => unseenCancelResult(i, deviceId) && !all.some((j) => j.resendOf === i.id && endedOtherwise(j)))
-    .sort((a, b) => b.createdAt - a.createdAt)
+  const found = cancelResults([...useIntents().values()], deviceId)
+  // Every cancel the notice stands for, or an earlier one would bring it back after a restart.
+  const dismiss = (ids: string[]) => void Promise.all(ids.map((id) => tasty.acknowledgeIntent(id))).catch(() => {})
   if (!found.length) return null
   return (
     <div className="alarm-bar cancel-results">
-      {found.map((i) => (
+      {found.map(({ intent: i, ids }) => (
         <div key={i.id} className="alarm alarm-warning" data-intent={i.id}>
           <span>
             <b>Cancel result</b> {i.accountNumber}: {cancelResultText(i)} · {i.summary.slice(1, -1).join(', ') || i.summary[0]}
             {i.error ? ` · ${i.error}` : ''}
           </span>
-          <button className="small ghost" onClick={() => void tasty.acknowledgeIntent(i.id).catch(() => {})}>
+          <button className="small ghost" onClick={() => dismiss(ids)}>
             Dismiss
           </button>
         </div>

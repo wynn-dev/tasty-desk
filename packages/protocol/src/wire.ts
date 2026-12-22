@@ -318,7 +318,7 @@ export interface Methods {
   /** review another cancel after an unknown one (nothing is sent until orders.submit) */
   'orders.cancelAgain': { params: CancelAgainParams; result: OrderIntent }
   'intents.get': { params: { intentId: string }; result: OrderIntent }
-  /** recent intents; `unresolved: true` lists every unknown/pending one regardless of age (no recency limit) */
+  /** recent intents; `unresolved: true` lists every unknown/pending one, and this device's cancels that ended with a fill (or otherwise) it has not acknowledged since, regardless of age (no recency limit) */
   'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
   /** look for evidence of an unknown outcome now */
   'intents.recheck': { params: { intentId: string }; result: OrderIntent }

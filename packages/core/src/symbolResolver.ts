@@ -1,4 +1,4 @@
-import { classifyInput, occToStreamer, underlyingSymbol } from './symbols'
+import { classifyInput, isOption, occToStreamer, underlyingSymbol } from './symbols'
 import type { Instrument, InstrumentType } from './types'
 import { parseTickSizes } from './orders'
 import type { TickSize } from './types'
@@ -55,10 +55,17 @@ export class SymbolResolver {
     if (alias && this.now() - (this.aliasAt.get(key) ?? 0) > ALIAS_TTL_MS) this.cache.delete(key)
     let p = this.cache.get(key)
     if (!p) {
-      p = this.lookup(input).catch((e) => {
-        this.cache.delete(key)
-        throw e
-      })
+      p = this.lookup(input).then(
+        (i) => {
+          // an option whose tick could not be read is asked again next time
+          if (isOption(i.instrumentType) && !i.tickSizes) this.cache.delete(key)
+          return i
+        },
+        (e) => {
+          this.cache.delete(key)
+          throw e
+        }
+      )
       this.cache.set(key, p)
       if (alias) {
         this.aliasAt.set(key, this.now())
@@ -78,12 +85,13 @@ export class SymbolResolver {
     return this.resolve(symbol)
   }
 
+  /** The underlying's option tick table, else its chain's; undefined when neither says. */
   private equityOptionTicks(root: string): Promise<TickSize[] | undefined> {
     let p = this.optionTicks.get(root)
     if (!p) {
       p = this.api
         .equities([root])
-        .then((items) => parseTickSizes((items.find((i) => i.symbol === root) ?? items[0])?.['option-tick-sizes']))
+        .then(async (items) => parseTickSizes((items.find((i) => i.symbol === root) ?? items[0])?.['option-tick-sizes']) ?? (await this.api.equityChain(root)).tickSizes)
         .catch(() => {
           this.optionTicks.delete(root)
           return undefined
@@ -91,6 +99,13 @@ export class SymbolResolver {
       this.optionTicks.set(root, p)
     }
     return p
+  }
+
+  /** The tick table of the expiration that lists this contract. */
+  private async futureOptionTicks(symbol: string, product: string | undefined): Promise<TickSize[] | undefined> {
+    if (!product) return undefined
+    const chain = await this.api.futuresChain(product).catch(() => undefined)
+    return chain?.expirations.find((e) => e.strikes.some((s) => s.call === symbol || s.put === symbol))?.tickSizes
   }
 
   private future(symbol: string): Promise<any> {
@@ -166,14 +181,21 @@ export class SymbolResolver {
           streamerSymbol: fo['streamer-symbol'] ?? fo.symbol,
           underlying: fo['underlying-symbol'],
           multiplier: futureOptionMultiplier(fo, fut),
-          tickSizes: parseTickSizes(fut?.['option-tick-sizes'])
+          tickSizes: parseTickSizes(fut?.['option-tick-sizes']) ?? (await this.futureOptionTicks(fo.symbol, fut?.['product-code']))
         }
       }
       case 'crypto': {
         const items = await this.api.cryptos([c.symbol])
         const x = items[0]
         if (!x) throw new Error(`Unknown crypto ${c.symbol}`)
-        return { symbol: x.symbol, instrumentType: 'Cryptocurrency', streamerSymbol: x['streamer-symbol'] ?? x.symbol, description: x.description, multiplier: 1 }
+        return {
+          symbol: x.symbol,
+          instrumentType: 'Cryptocurrency',
+          streamerSymbol: x['streamer-symbol'] ?? x.symbol,
+          description: x.description,
+          multiplier: 1,
+          tickSize: n(x['tick-size'])
+        }
       }
     }
   }

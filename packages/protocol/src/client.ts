@@ -1,6 +1,7 @@
-import type { ConnectionStatus, DeviceInfo, OrderIntent, QuoteBatch } from '@tasty-desk/core/types'
+import type { AgentApproval, ConnectionStatus, DeviceInfo, OrderIntent, QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
-import { challengePayload, toBase64Url, type DeviceSigner } from './crypto'
+import { approvalContent, cancelContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
+import { challengePayload, randomBase64Url, toBase64Url, type DeviceSigner } from './crypto'
 import { normalizePairingCode, wsUrl } from './pairing'
 import {
   CLOSE,
@@ -130,6 +131,9 @@ export class TastyDeskClient {
   private _server: ServerInfo | null = null
   private _device: DeviceInfo | null = null
   private _status: ConnectionStatus | null = null
+  private _features: string[] = []
+  /** this connection's hello nonce and the TLS fingerprint we reported: trade confirmations bind to them */
+  private session: { nonce: string; tlsFingerprint?: string } | null = null
   private pairing: { code: string; name: string; resolve(d: DeviceInfo): void; reject(e: Error): void } | null = null
 
   /** intents this client sent and has not seen settle; re-fetched after every reconnect */
@@ -140,8 +144,6 @@ export class TastyDeskClient {
   private candleSubs = new Map<string, { symbol: string; period: string; fromTime: number; rth: boolean; count: number }>()
   private tsSubs = new Map<string, number>()
   private metricsSubs = new Map<string, number>()
-  /** additive features the server announced in `ready` */
-  features: string[] | undefined
   private surfaceSubs = new Map<string, number>()
 
   constructor(private opts: ClientOptions) {}
@@ -166,6 +168,10 @@ export class TastyDeskClient {
   }
   get url() {
     return this.opts.url
+  }
+  /** additive features the server announced in `ready` (PROTOCOL_FEATURES) */
+  get features(): readonly string[] {
+    return this._features
   }
 
   on<E extends keyof Events>(event: E, cb: Listener<Events[E]>): () => void {
@@ -368,8 +374,8 @@ export class TastyDeskClient {
         return this.onHello(ws, msg)
       case 'ready': {
         this._device = msg.device
+        this._features = Array.isArray(msg.features) ? msg.features : []
         this._status = msg.status
-        this.features = Array.isArray(msg.features) ? msg.features : []
         this.heartbeatMs = Math.max(1000, msg.heartbeatMs || 15_000)
         this.attempt = 0
         this.startHeartbeat()
@@ -417,11 +423,13 @@ export class TastyDeskClient {
 
   private async onHello(ws: WebSocketLike, hello: HelloMsg) {
     this._server = hello.server
+    this.session = null
     if (PROTOCOL_VERSION < hello.minProtocol || PROTOCOL_VERSION > hello.protocol) {
       ws.close(CLOSE.badRequest, 'protocol version mismatch')
       return
     }
     const tlsFingerprint = ws.tlsFingerprint?.()
+    this.session = { nonce: hello.nonce, tlsFingerprint }
     const client = this.opts.client
     try {
       if (this.pairing) {
@@ -477,6 +485,47 @@ export class TastyDeskClient {
       this.pending.set(id, { method, resolve: resolve as (v: unknown) => void, reject, timer })
       this.send({ t: 'req', id, method, params: args[0] })
     })
+  }
+
+  /**
+   * An order action (or an approval) confirmed with the device's trade key.
+   * `confirm` signs the request and `content`, what it acts on (see
+   * confirm.ts); on iOS that shows the biometric prompt. The signature is good
+   * for this connection only, so there is one attempt and no retry:
+   * `not_connected` means nothing was sent, `connection_lost` and `timeout`
+   * mean the outcome is unknown until the server reports the intent.
+   */
+  async confirmedCall<M extends MethodName>(
+    method: M,
+    params: Params<M>,
+    content: ConfirmedContent,
+    confirm: TradeConfirmer,
+    summary: string,
+    /** called once the request is signed, right before it goes out */
+    onSend?: () => void
+  ): Promise<Result<M>> {
+    const session = this.session
+    const server = this._server
+    const deviceId = this.opts.deviceId
+    if (this._state !== 'ready' || !session || !server || !deviceId)
+      throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server. Nothing was sent.')
+    const requestNonce = randomBase64Url(18)
+    const payload = tradeConfirmPayload({
+      serverId: server.id,
+      connectionNonce: session.nonce,
+      deviceId,
+      method,
+      requestNonce,
+      params: (params ?? {}) as Record<string, unknown>,
+      content,
+      tlsFingerprint: session.tlsFingerprint
+    })
+    const sig = await confirm(payload, summary)
+    if (this.session !== session || this.state !== 'ready')
+      throw new RpcError(ERR.notConnected, 'The connection changed while confirming. Nothing was sent; try again.')
+    const withConfirm = { ...(params as Record<string, unknown>), confirm: { nonce: requestNonce, signature: toBase64Url(sig) } }
+    onSend?.()
+    return (this.call as (m: M, p: unknown) => Promise<Result<M>>)(method, withConfirm)
   }
 
   /** Fire-and-forget request (no response). */
@@ -577,6 +626,31 @@ export class TastyDeskClient {
     return i
   }
 
+  /**
+   * submitIntent for a device with a trade key: the key signs exactly this
+   * intent (account and order). One attempt; after a dropped connection the
+   * intent's state is fetched on reconnect and emitted as an `intent` event.
+   */
+  async submitConfirmed(intent: OrderIntent, confirm: TradeConfirmer, summary: string): Promise<OrderIntent> {
+    const params = { intentId: intent.id, accountNumber: intent.accountNumber }
+    const i = await this.confirmedCall('orders.submit', params, intentContent(intent), confirm, summary, () => this.inflight.set(intent.id, intent.accountNumber))
+    this.noteIntent(i)
+    return i
+  }
+
+  /** cancelOrder for a device with a trade key. One attempt. */
+  async cancelConfirmed(params: CancelParams, confirm: TradeConfirmer, summary: string): Promise<OrderIntent> {
+    const i = await this.confirmedCall('orders.cancel', params, cancelContent(this._status?.env ?? '', params), confirm, summary)
+    this.inflight.set(i.id, i.accountNumber)
+    this.noteIntent(i)
+    return i
+  }
+
+  /** Approve an agent's order with the trade key: it signs what was shown and the exact order behind it. */
+  approveConfirmed(a: AgentApproval, confirm: TradeConfirmer, summary: string): Promise<null> {
+    return this.confirmedCall('approvals.respond', { id: a.id, approved: true }, approvalContent(a), confirm, summary)
+  }
+
   /** Cancel an order (or complex order). `clientRequestId` makes retries safe. */
   async cancelOrder(params: CancelParams, opts?: OrderCallOptions): Promise<OrderIntent> {
     const i = await this.orderCall('orders.cancel', params, opts)
@@ -669,7 +743,7 @@ export class TastyDeskClient {
 
   /** The server supports an additive feature (protocol 2.1+, see PROTOCOL_FEATURES). */
   hasFeature(f: ProtocolFeature | string) {
-    return !!this.features?.includes(f)
+    return this._features.includes(f)
   }
 
   /**

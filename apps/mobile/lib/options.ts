@@ -1,0 +1,249 @@
+// Option math for the chain and the risk graph: Black-Scholes, strategy
+// builders and P/L curves at expiry and today. Pure; unit tested.
+import { parseOcc } from '@tasty-desk/core/symbols'
+import type { ChainExpiration, ChainStrike, Instrument, OptionChain } from '@tasty-desk/core/types'
+import type { TicketLeg } from './ticket'
+
+// ------------------------------------------------------------------ Black-Scholes
+
+/** Standard normal CDF (Abramowitz-Stegun 7.1.26 via erf; |error| < 1.5e-7). */
+export function normCdf(x: number): number {
+  const t = 1 / (1 + 0.3275911 * (Math.abs(x) / Math.SQRT2))
+  const y = 1 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-(x * x) / 2)
+  return x >= 0 ? (1 + y) / 2 : (1 - y) / 2
+}
+
+const normPdf = (x: number) => Math.exp(-(x * x) / 2) / Math.sqrt(2 * Math.PI)
+
+export interface Greeks {
+  price: number
+  delta: number
+  gamma: number
+  theta: number // per calendar day
+  vega: number // per 1 vol point
+}
+
+/** European option value. t in years, sigma annualized (0.25 = 25%), r continuous. */
+export function blackScholes(type: 'C' | 'P', s: number, k: number, t: number, sigma: number, r = 0.04): Greeks {
+  if (!(s > 0) || !(k > 0)) return { price: 0, delta: 0, gamma: 0, theta: 0, vega: 0 }
+  if (t <= 0 || !(sigma > 0)) {
+    const intrinsic = type === 'C' ? Math.max(0, s - k) : Math.max(0, k - s)
+    const delta = type === 'C' ? (s > k ? 1 : 0) : s < k ? -1 : 0
+    return { price: intrinsic, delta, gamma: 0, theta: 0, vega: 0 }
+  }
+  const sq = sigma * Math.sqrt(t)
+  const d1 = (Math.log(s / k) + (r + (sigma * sigma) / 2) * t) / sq
+  const d2 = d1 - sq
+  const disc = Math.exp(-r * t)
+  const pdf = normPdf(d1)
+  const gamma = pdf / (s * sq)
+  const vega = (s * pdf * Math.sqrt(t)) / 100
+  if (type === 'C') {
+    const price = s * normCdf(d1) - k * disc * normCdf(d2)
+    const theta = (-(s * pdf * sigma) / (2 * Math.sqrt(t)) - r * k * disc * normCdf(d2)) / 365
+    return { price, delta: normCdf(d1), gamma, theta, vega }
+  }
+  const price = k * disc * normCdf(-d2) - s * normCdf(-d1)
+  const theta = (-(s * pdf * sigma) / (2 * Math.sqrt(t)) + r * k * disc * normCdf(-d2)) / 365
+  return { price, delta: normCdf(d1) - 1, gamma, theta, vega }
+}
+
+/** Years until 16:00 New York on an expiration date (yyyy-mm-dd). */
+export function yearsToExpiry(date: string, now = Date.now()): number {
+  // 21:00 UTC is 16:00 EST / 17:00 EDT; close enough for a risk graph.
+  const close = Date.parse(`${date}T21:00:00Z`)
+  return Math.max(0, (close - now) / (365 * 86400_000))
+}
+
+// ------------------------------------------------------------------ chain helpers
+
+/** Index of the strike closest to `spot`. */
+export function atmIndex(strikes: ChainStrike[], spot: number | undefined): number {
+  if (!strikes.length || spot === undefined || !Number.isFinite(spot)) return Math.floor(strikes.length / 2)
+  let best = 0
+  for (let i = 1; i < strikes.length; i++) if (Math.abs(strikes[i].strike - spot) < Math.abs(strikes[best].strike - spot)) best = i
+  return best
+}
+
+/** Strikes within `n` of the money on each side. */
+export function strikesAround(strikes: ChainStrike[], spot: number | undefined, n: number): ChainStrike[] {
+  const i = atmIndex(strikes, spot)
+  return strikes.slice(Math.max(0, i - n), i + n + 1)
+}
+
+export function optionInstrument(chain: OptionChain, exp: ChainExpiration, s: ChainStrike, type: 'C' | 'P'): Instrument {
+  const multiplier = exp.multiplier ?? chain.sharesPerContract
+  return {
+    symbol: type === 'C' ? s.call : s.put,
+    streamerSymbol: type === 'C' ? s.callStreamer : s.putStreamer,
+    instrumentType: chain.instrumentType,
+    underlying: chain.underlying,
+    multiplier,
+    tickSizes: exp.tickSizes ?? chain.tickSizes
+  }
+}
+
+export type StrategyKind =
+  | 'long-call'
+  | 'long-put'
+  | 'call-vertical'
+  | 'put-vertical'
+  | 'call-credit'
+  | 'put-credit'
+  | 'straddle'
+  | 'strangle'
+  | 'iron-condor'
+
+export const STRATEGIES: { id: StrategyKind; label: string }[] = [
+  { id: 'long-call', label: 'Call' },
+  { id: 'long-put', label: 'Put' },
+  { id: 'call-vertical', label: 'Call debit' },
+  { id: 'put-vertical', label: 'Put debit' },
+  { id: 'put-credit', label: 'Put credit' },
+  { id: 'call-credit', label: 'Call credit' },
+  { id: 'straddle', label: 'Straddle' },
+  { id: 'strangle', label: 'Strangle' },
+  { id: 'iron-condor', label: 'Iron condor' }
+]
+
+/**
+ * Legs for a strategy around the money. `width` is in strikes (1 = adjacent).
+ * Verticals and condors place their short strikes one `width` out of the money.
+ */
+export function buildStrategy(kind: StrategyKind, chain: OptionChain, exp: ChainExpiration, spot: number | undefined, width = 1): TicketLeg[] {
+  const ks = exp.strikes
+  if (!ks.length) return []
+  const a = atmIndex(ks, spot)
+  const at = (i: number) => ks[Math.min(ks.length - 1, Math.max(0, i))]
+  const leg = (i: number, type: 'C' | 'P', side: 'buy' | 'sell'): TicketLeg => ({ instrument: optionInstrument(chain, exp, at(i), type), side, ratio: 1 })
+  const w = Math.max(1, Math.round(width))
+  switch (kind) {
+    case 'long-call':
+      return [leg(a, 'C', 'buy')]
+    case 'long-put':
+      return [leg(a, 'P', 'buy')]
+    case 'call-vertical':
+      return [leg(a, 'C', 'buy'), leg(a + w, 'C', 'sell')]
+    case 'put-vertical':
+      return [leg(a, 'P', 'buy'), leg(a - w, 'P', 'sell')]
+    case 'put-credit':
+      return [leg(a - w, 'P', 'sell'), leg(a - 2 * w, 'P', 'buy')]
+    case 'call-credit':
+      return [leg(a + w, 'C', 'sell'), leg(a + 2 * w, 'C', 'buy')]
+    case 'straddle':
+      return [leg(a, 'C', 'buy'), leg(a, 'P', 'buy')]
+    case 'strangle':
+      return [leg(a + w, 'C', 'buy'), leg(a - w, 'P', 'buy')]
+    case 'iron-condor':
+      return [leg(a - w, 'P', 'sell'), leg(a - 2 * w, 'P', 'buy'), leg(a + w, 'C', 'sell'), leg(a + 2 * w, 'C', 'buy')]
+  }
+}
+
+// ------------------------------------------------------------------ risk graph
+
+export interface RiskLeg {
+  side: 'buy' | 'sell'
+  /** contracts (or shares) per unit */
+  ratio: number
+  /** option: strike/type/expiry; stock or future: undefined */
+  option?: { type: 'C' | 'P'; strike: number; expiration: string }
+  /** implied vol for "today" (annualized); falls back to 30% */
+  iv?: number
+}
+
+export interface RiskInput {
+  legs: RiskLeg[]
+  quantity: number
+  /** $ per point per contract (100 for equity options, 1 per share) */
+  multiplier: number
+  /** net price per unit; positive = paid (debit), negative = received (credit) */
+  netPrice: number
+  spot: number
+  now?: number
+  rate?: number
+}
+
+export interface RiskCurve {
+  xs: number[]
+  expiry: number[]
+  today: number[]
+  breakevens: number[]
+  /** null = unlimited within the model */
+  maxProfit: number | null
+  maxLoss: number | null
+}
+
+export function riskLegsOf(legs: TicketLeg[], iv: (streamer: string) => number | undefined): RiskLeg[] {
+  return legs.map((l) => {
+    const p = parseOcc(l.instrument.symbol)
+    return {
+      side: l.side,
+      ratio: l.ratio,
+      option: p ? { type: p.type, strike: p.strike, expiration: p.expiration } : undefined,
+      iv: iv(l.instrument.streamerSymbol)
+    }
+  })
+}
+
+function legValue(l: RiskLeg, s: number, now: number | 'expiry', r: number): number {
+  if (!l.option) return s
+  if (now === 'expiry') return l.option.type === 'C' ? Math.max(0, s - l.option.strike) : Math.max(0, l.option.strike - s)
+  return blackScholes(l.option.type, s, l.option.strike, yearsToExpiry(l.option.expiration, now), l.iv && l.iv > 0 ? l.iv : 0.3, r).price
+}
+
+/** P/L of the position at underlying price `s`, at the nearest expiry or today. */
+export function pnlAt(input: RiskInput, s: number, when: 'expiry' | 'today'): number {
+  const r = input.rate ?? 0.04
+  const now = input.now ?? Date.now()
+  // "At expiry" means at the first expiration; later legs keep their time value.
+  const first = input.legs.reduce<string | undefined>((m, l) => (l.option && (!m || l.option.expiration < m) ? l.option.expiration : m), undefined)
+  const atFirst = first ? Date.parse(`${first}T21:00:00Z`) : now
+  let value = 0
+  for (const l of input.legs) {
+    const sign = l.side === 'buy' ? 1 : -1
+    const v =
+      when === 'today'
+        ? legValue(l, s, now, r)
+        : l.option && l.option.expiration !== first
+          ? legValue(l, s, atFirst, r)
+          : legValue(l, s, 'expiry', r)
+    value += sign * l.ratio * v
+  }
+  return (value - input.netPrice) * input.quantity * input.multiplier
+}
+
+/** Sample both curves across `range` (fraction of spot each side). */
+export function riskCurve(input: RiskInput, range = 0.15, samples = 121): RiskCurve {
+  const lo = input.spot * (1 - range)
+  const hi = input.spot * (1 + range)
+  const xs: number[] = []
+  const expiry: number[] = []
+  const today: number[] = []
+  for (let i = 0; i < samples; i++) {
+    const s = lo + ((hi - lo) * i) / (samples - 1)
+    xs.push(s)
+    expiry.push(pnlAt(input, s, 'expiry'))
+    today.push(pnlAt(input, s, 'today'))
+  }
+  const breakevens: number[] = []
+  for (let i = 1; i < samples; i++) {
+    const a = expiry[i - 1]
+    const b = expiry[i]
+    if ((a < 0 && b >= 0) || (a >= 0 && b < 0)) breakevens.push(xs[i - 1] + ((xs[i] - xs[i - 1]) * -a) / (b - a || 1))
+  }
+  // Unbounded when the far ends are still moving (net long or short calls / stock).
+  const far = (s: number) => pnlAt(input, s, 'expiry')
+  const slopeHi = far(input.spot * 10) - far(input.spot * 9)
+  const slopeLo = far(input.spot * 0.001)
+  const top = Math.max(...expiry, slopeLo)
+  const bottom = Math.min(...expiry, slopeLo)
+  const eps = 1e-6 * Math.max(1, Math.abs(top), Math.abs(bottom))
+  return {
+    xs,
+    expiry,
+    today,
+    breakevens,
+    maxProfit: slopeHi > eps ? null : Math.max(top, far(input.spot * 10)),
+    maxLoss: slopeHi < -eps ? null : Math.min(bottom, far(input.spot * 10))
+  }
+}

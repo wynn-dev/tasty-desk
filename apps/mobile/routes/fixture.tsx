@@ -1,0 +1,34 @@
+// Test fixtures, reached by deep link (tastydesk:///fixture?...). Only in test
+// builds (TD_TEST_HOOKS=1); a release build renders nothing here. Once applied,
+// the route renders the app itself (the iOS test runner expects to stay on the
+// route it opened). Parameters: see lib/fixtures.ts.
+//   reset=1  biometry=pass|fail  lock=0|1  grid=text|canvas
+//   pose=closed|flat|book|tabletop|iphone|auto  pair=<link>  tradekey=1  later=1  tab=<tab>
+import '../app/boot'
+import { useSearchParams } from 'one'
+import { useEffect, useState } from 'react'
+import { App } from '../app/App'
+import { applyFixture } from '../lib/fixtures'
+import { TEST_HOOKS } from '../lib/hooks'
+import '../app/theme.css'
+
+export default function Fixture() {
+  const p = useSearchParams()
+  const [status, setStatus] = useState('running')
+  useEffect(() => {
+    if (!TEST_HOOKS) return
+    applyFixture(new URLSearchParams(p.toString()))
+      .then(() => setStatus('done'))
+      .catch((e) => setStatus(`error: ${(e as Error).message}`))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  if (!TEST_HOOKS) return null
+  if (status === 'done' && p.get('bare') !== '1') return <App />
+  return (
+    <div className="td" style={{ padding: 40 }}>
+      <button type="button" data-testid="fixture-status" className="btn">
+        fixture {status}
+      </button>
+    </div>
+  )
+}

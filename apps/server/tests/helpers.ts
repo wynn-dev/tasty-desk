@@ -15,6 +15,8 @@ export interface Harness {
   config: ServerConfig
   configDir: string
   url: string
+  /** Stop the server and start a new one on the same database, as after a reboot. */
+  restart(): Promise<void>
   close(): Promise<void>
 }
 
@@ -26,31 +28,40 @@ export async function startServer(patch: Partial<ServerConfig> = {}, opts: { for
   const config = defaultConfig(configDir, { env: 'simulator', listen: { host: '127.0.0.1', port: 0 }, dataDir: join(configDir, 'data'), ...patch })
   createMasterKey(configDir)
   saveConfig(configDir, config)
-  const store = new Store(config.dataDir)
-  const server = new DeskServer({
-    config,
-    store,
-    box: loadMasterKey(configDir).box,
-    forceReadOnly: !!opts.forceReadOnly,
-    log: () => {},
-    devicePollMs: opts.devicePollMs ?? 100,
-    heartbeatMs: opts.heartbeatMs,
-    env: opts.env,
-    surface: opts.surface
-  })
-  await server.start()
-  return {
-    server,
-    store,
+  const run = async () => {
+    const store = new Store(config.dataDir)
+    const server = new DeskServer({
+      config,
+      store,
+      box: loadMasterKey(configDir).box,
+      forceReadOnly: !!opts.forceReadOnly,
+      log: () => {},
+      devicePollMs: opts.devicePollMs ?? 100,
+      heartbeatMs: opts.heartbeatMs,
+      env: opts.env,
+      surface: opts.surface
+    })
+    await server.start()
+    return { server, store, url: server.url }
+  }
+  const stop = async () => {
+    await h.server.stop()
+    h.store.close()
+  }
+  const h: Harness = {
+    ...(await run()),
     config,
     configDir,
-    url: server.url,
+    async restart() {
+      await stop()
+      Object.assign(h, await run())
+    },
     async close() {
-      await server.stop()
-      store.close()
+      await stop()
       rmSync(root, { recursive: true, force: true })
     }
   }
+  return h
 }
 
 export interface TestClient {
@@ -101,15 +112,15 @@ function testSocket(url: string): WebSocketLike {
   return out
 }
 
-export function newClient(url: string, signer: DeviceSigner, deviceId?: string) {
-  return new TastyDeskClient({ url, signer, deviceId, createSocket: testSocket, client: { name: 'test', version: '1', platform: 'test' }, timeoutMs: 15_000 })
+export function newClient(url: string, signer: DeviceSigner, deviceId?: string, platform = 'test') {
+  return new TastyDeskClient({ url, signer, deviceId, createSocket: testSocket, client: { name: 'test', version: '1', platform }, timeoutMs: 15_000 })
 }
 
-/** Pair a fresh device with the given permissions. */
-export async function pairClient(h: Harness, permissions: DevicePermission[] = ['read', 'preview']): Promise<TestClient> {
+/** Pair a fresh device with the given permissions; platform 'ios' is the phone app. */
+export async function pairClient(h: Harness, permissions: DevicePermission[] = ['read', 'preview'], platform?: string): Promise<TestClient> {
   const code = createPairingCode(h.store, { ttlMs: 60_000, permissions })
   const signer = await makeSigner()
-  const client = newClient(h.url, signer)
+  const client = newClient(h.url, signer, undefined, platform)
   const device = await client.pair(code, 'Test device')
   return { client, deviceId: device.id, signer }
 }

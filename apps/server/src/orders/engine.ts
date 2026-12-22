@@ -1103,6 +1103,9 @@ export class OrderEngine {
   get(p: EnginePrincipal | null, id: string): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env || (p && !p.owns(r))) throw new OrderError('not_found', 'No such order intent')
+    // Past its expiry an unsent review can never go out (the claim refuses it).
+    // Say so, so a client that lost the answer to a submit learns nothing was sent.
+    if (r.dispatch === undefined && Date.now() >= r.expiresAt && this.intents.setReview(id, ['reviewed', 'approved'], 'expired')) return this.publishById(id)!
     return toView(r)
   }
 

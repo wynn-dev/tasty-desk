@@ -86,3 +86,64 @@ describe('share classes and option roots', () => {
     }
   })
 })
+
+// A tick that is not known stays unknown: a cent would be off the tick of most contracts.
+describe('price steps', () => {
+  const TABLE = [{ threshold: '3.0', value: '0.05' }, { value: '0.10' }]
+  const ticks = [{ threshold: 3, value: 0.05 }, { value: 0.1 }]
+  const SPY = 'SPY   261224C00600000'
+  const ES = './ESZ6 EW4Z6 261224C6000'
+  /** Answers with what is given, and counts the chains it had to load. */
+  const setup = (x: { equity?: object; chain?: unknown; future?: object; futureChain?: unknown; crypto?: object } = {}) => {
+    const loaded = { chain: 0, futureChain: 0 }
+    const answer = async (kind: keyof typeof loaded, v: unknown) => {
+      loaded[kind]++
+      if (v instanceof Error) throw v
+      return v
+    }
+    const api = {
+      equities: async ([symbol]: string[]) => [{ symbol, 'streamer-symbol': symbol, ...x.equity }],
+      equityChain: () => answer('chain', x.chain ?? { expirations: [] }),
+      futures: async () => [{ ...fut('/ESZ6', '2099-12-18'), ...x.future }],
+      futureOption: async (symbol: string) => ({ symbol, 'streamer-symbol': symbol, 'underlying-symbol': '/ESZ6' }),
+      futuresChain: () => answer('futureChain', x.futureChain ?? { expirations: [] }),
+      cryptos: async ([symbol]: string[]) => [{ symbol, ...x.crypto }]
+    } as unknown as TastyApi
+    return { r: new SymbolResolver(api), loaded, x }
+  }
+
+  it("takes an option's from its underlying, without loading the chain", async () => {
+    const { r, loaded } = setup({ equity: { 'option-tick-sizes': TABLE }, future: { 'option-tick-sizes': TABLE } })
+    expect((await r.resolve(SPY)).tickSizes).toEqual(ticks)
+    expect((await r.resolve(ES)).tickSizes).toEqual(ticks)
+    expect(loaded).toEqual({ chain: 0, futureChain: 0 })
+  })
+
+  it("else from its chain: once per underlying, and a futures option's own expiration", async () => {
+    const { r, loaded } = setup({
+      chain: { tickSizes: ticks, expirations: [] },
+      futureChain: { expirations: [{ tickSizes: [{ value: 0.25 }], strikes: [{ call: 'other', put: 'other' }] }, { tickSizes: ticks, strikes: [{ call: ES, put: 'other' }] }] }
+    })
+    expect((await r.resolve(SPY)).tickSizes).toEqual(ticks)
+    expect((await r.resolve('SPY   261224P00600000')).tickSizes).toEqual(ticks)
+    expect((await r.resolve(ES)).tickSizes).toEqual(ticks)
+    expect(loaded).toEqual({ chain: 1, futureChain: 1 })
+  })
+
+  it.each([
+    [SPY, 'chain', { tickSizes: ticks, expirations: [] }],
+    [ES, 'futureChain', { expirations: [{ tickSizes: ticks, strikes: [{ call: ES }] }] }]
+  ] as const)('leaves that of %s unknown when neither says, and asks again after a failed request', async (symbol, which, good) => {
+    expect((await setup().r.resolve(symbol)).tickSizes).toBeUndefined()
+
+    const failing = setup({ [which]: new Error('offline') })
+    expect(await failing.r.resolve(symbol)).toMatchObject({ symbol, tickSizes: undefined })
+    Object.assign(failing.x, { [which]: good })
+    expect((await failing.r.resolve(symbol)).tickSizes).toEqual(ticks)
+  })
+
+  it("knows a coin's step", async () => {
+    expect((await setup({ crypto: { 'tick-size': '0.01' } }).r.resolve('BTC/USD')).tickSize).toBe(0.01)
+    expect((await setup().r.resolve('BTC/USD')).tickSize).toBeUndefined()
+  })
+})

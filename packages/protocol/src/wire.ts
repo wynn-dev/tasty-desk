@@ -20,9 +20,12 @@ import type {
   ServerAlarm,
   TimeInForce,
   TimeSaleUpdate,
+  SyncedDrawings,
+  SyncedWatchlists,
   VolSurface,
   Watchlist
 } from '@tasty-desk/core/types'
+import type { TradeConfirmation } from './confirm'
 
 /**
  * Wire protocol version spoken by this package. See apps/server/PROTOCOL.md.
@@ -38,12 +41,14 @@ export const MIN_PROTOCOL_VERSION = 2
 /**
  * Additive capabilities within a protocol version (`ready.features`). A
  * client checks for a feature before calling its methods; servers without it
- * answer `unknown_method`. Protocol 2.1 added the options analytics:
+ * answer `unknown_method`. Protocol 2.1 added:
  * - `chain.enriched`: `chain.get` expirations carry kind, t, iv, expected moves, event flags; the chain carries `metrics` and `roots`
  * - `market.metrics`: `market.metrics`, `market.metrics.sub` / `.unsub`, `metrics` events
+ * - `tradeConfirm`: biometric trade keys (`device.setTradeKey`, `devices.clearTradeKey`, `confirm` on order actions; PROTOCOL.md §2a)
+ * - `watchlists`, `drawings`: synced lists and chart drawings
  * - `analytics.surface`: `analytics.surface.subscribe` / `.unsubscribe`, `surface` events
  */
-export const PROTOCOL_FEATURES = ['chain.enriched', 'market.metrics', 'analytics.surface'] as const
+export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'drawings', 'chain.enriched', 'market.metrics', 'analytics.surface'] as const
 export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
@@ -189,6 +194,10 @@ export interface EventMap {
   job: JobUpdate
   /** a user-state key changed on another connection (see `state.*`) */
   userState: UserStateEntry
+  /** server-side watchlists changed (any device) */
+  watchlists: SyncedWatchlists
+  /** drawings for a symbol changed on another device */
+  drawings: SyncedDrawings
   /** market metrics of one symbol this connection subscribed changed (about once a minute) */
   metrics: MarketMetrics
   /** a volatility surface this connection subscribed was recomputed (every few seconds while it changes) */
@@ -342,6 +351,15 @@ export interface Methods {
   'state.get': { params: { prefix?: string; keys?: string[] }; result: { entries: UserStateEntry[]; rev: number } }
   'state.set': { params: { key: string; value: unknown }; result: UserStateEntry }
   'state.delete': { params: { key: string }; result: UserStateEntry }
+  /** register this device's biometric trade key; replacing one needs `previous`, signed by the old key */
+  'device.setTradeKey': { params: { publicKey: string; proof: string; previous?: string }; result: DeviceInfo }
+  /** admin: forget a device's trade key (e.g. after Face ID was re-enrolled and the key is gone) */
+  'devices.clearTradeKey': { params: { deviceId: string }; result: DeviceInfo }
+  'watchlists.get': { params: void; result: SyncedWatchlists }
+  /** replace every list; fails with `conflict` unless `baseRev` is the current rev */
+  'watchlists.set': { params: { lists: Watchlist[]; baseRev: number }; result: SyncedWatchlists }
+  'drawings.get': { params: { symbol: string }; result: SyncedDrawings }
+  'drawings.set': { params: { symbol: string; drawings: unknown[] }; result: SyncedDrawings }
   /** tastytrade market metrics (IV index/rank/percentile, HV, per-expiration IV, earnings, dividends); cached ~60 s */
   'market.metrics': { params: { symbols: string[] }; result: MarketMetrics[] }
   /** like `market.metrics`, and push `metrics` events when they change */
@@ -356,6 +374,9 @@ export interface SurfaceSubscribeParams {
   /** underlying, as `symbols.resolve` takes it (SPY, SPX, /ES) */
   symbol: string
 }
+
+/** Params of an order action may carry a trade-key confirmation. */
+export type Confirmed<P> = P & { confirm?: TradeConfirmation }
 
 export type MethodName = keyof Methods
 export type Params<M extends MethodName> = Methods[M]['params']
@@ -407,6 +428,12 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'state.get': 'read',
   'state.set': 'read',
   'state.delete': 'read',
+  'device.setTradeKey': 'read',
+  'devices.clearTradeKey': 'admin',
+  'watchlists.get': 'read',
+  'watchlists.set': 'read',
+  'drawings.get': 'read',
+  'drawings.set': 'read',
   'market.metrics': 'read',
   'market.metrics.sub': 'read',
   'market.metrics.unsub': 'read',
@@ -421,6 +448,16 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
  */
 export const ORDER_ACTIONS: readonly MethodName[] = ['orders.submit', 'orders.cancel']
 
+/**
+ * Calls that need a trade-key signature (`confirm`) from a device that trades
+ * with a trade key. `approvals.respond` needs one only to approve; the last
+ * four only when they hand trading power to an agent or a device.
+ */
+export const CONFIRMED_ACTIONS: readonly MethodName[] = [...ORDER_ACTIONS, 'approvals.respond', 'agent.update', 'agent.token', 'devices.grant', 'server.setReadOnly']
+
+/** Size limits for synced data. */
+export const SYNC_LIMITS = { lists: 50, itemsPerList: 500, drawingsBytes: 256 * 1024, drawingsPerSymbol: 500 } as const
+
 /** RPC error codes. */
 export const ERR = {
   forbidden: 'forbidden',
@@ -433,7 +470,11 @@ export const ERR = {
   connectionLost: 'connection_lost',
   notFound: 'not_found',
   timeout: 'timeout',
-  internal: 'internal'
+  internal: 'internal',
+  /** a trade-key signature is required, or the one given is invalid */
+  confirmRequired: 'confirm_required',
+  /** a write was based on an old revision; re-read and retry */
+  conflict: 'conflict'
 } as const
 
 export class RpcError extends Error {

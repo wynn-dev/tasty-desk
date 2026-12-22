@@ -9,7 +9,7 @@ A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You
 Tasty Desk has two parts:
 
 - **`tdsrv`, the server.** You run it yourself, on a home server, a VPS or your Mac. It holds the tastytrade login and does all the work: one shared market-data stream, the account stream, orders, the agent (MCP) endpoint, and heavier analysis ("jobs").
-- **Clients.** The desktop app (macOS) today, an iOS app later. They pair with your server and hold no brokerage secrets.
+- **Clients.** The desktop app (macOS) and the iPhone app (laid out for the iPhone Duo; see [apps/mobile](apps/mobile/README.md)). They pair with your server and hold no brokerage secrets.
 
 ## Architecture
 
@@ -27,7 +27,7 @@ Tasty Desk has two parts:
                │ wss:// (or http on loopback / LAN    │ https:// POST /mcp
                │ / tailnet when you allow it)         │
       ┌────────┴─────────┐                   ┌────────┴────────┐
-      │ Desktop (Electron)│  iOS (planned)   │ AI agent         │
+      │ Desktop (Electron)│  iPhone (One)    │ AI agent         │
       │ main: TastyDesk-  │                  │ (Claude Code, …) │
       │ Client, per-window│                  └─────────────────┘
       │ fan-out           │
@@ -43,6 +43,7 @@ The repository is a pnpm workspace:
 | `packages/protocol` | The client ↔ server wire protocol: types, codecs, device crypto, pairing links, and `TastyDeskClient`, the SDK both apps use. Spec: [`apps/server/PROTOCOL.md`](apps/server/PROTOCOL.md). |
 | `apps/server` | `tdsrv` (Bun). Builds to single-file binaries for linux-x64, linux-arm64 and darwin-arm64. |
 | `apps/desktop` | The Electron app, now a thin client. |
+| `apps/mobile` | The iPhone / iPad app (One 3.18): Secure Enclave keys, Face ID / Touch ID order confirmation, iPhone Duo layouts. Built with the One CLI; see its README. |
 
 ## Install the server
 
@@ -156,11 +157,14 @@ It prints a QR code, a one-time code like `7KQ2M-9XD4P` (10 minutes, single use)
 
 The app makes a P-256 key pair, keeps the private key encrypted with the macOS keychain, and registers the public key with the code. After that it authenticates every connection by signing a fresh challenge from the server.
 
+On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…` and pairs at once) or paste the link. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power.
+
 ```bash
 tdsrv devices list
 tdsrv devices grant dev_8f3a… trade modify     # add permissions (applies to live connections at once)
 tdsrv devices deny dev_8f3a… trade
 tdsrv devices revoke dev_8f3a…                  # its connections drop within half a second
+tdsrv devices trade-key-reset dev_8f3a…         # forget an iPhone's Face ID / Touch ID trade key; it cannot trade until it sets up a new one
 ```
 
 Permissions:

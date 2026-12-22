@@ -1,0 +1,15 @@
+# iPhone Duo simulator (iOS 27.2), outer screen, release-mode simulator build (no test hooks), paired with a local simulator tdsrv over loopback
+# ms from the process start time (kernel p_starttime, via DeskKeys.processStartMs); launches by agent-device (XCTest); lock on open off
+# 2026-12-21T19:56Z
+cold   {"base":"process","jsStart":1381,"firstContent":1572,"socketReady":1602,"firstLive":1620}
+cold   {"base":"process","jsStart":1407,"firstContent":1595,"socketReady":1620,"firstLive":1713}
+cold   {"base":"process","jsStart":1700,"firstContent":1895,"socketReady":2036,"firstLive":2076}
+cold   {"base":"process","jsStart":1684,"firstContent":1958,"socketReady":2029,"firstLive":2066}
+cold   {"base":"process","jsStart":1360,"firstContent":1557,"socketReady":1569,"firstLive":1581}
+cold   {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581}
+resume {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581,"resume":18}
+resume {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581,"resume":26}
+resume {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581,"resume":18}
+resume {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581,"resume":16}
+resume {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581,"resume":12}
+resume {"base":"process","jsStart":1344,"firstContent":1542,"socketReady":1554,"firstLive":1581,"resume":19}

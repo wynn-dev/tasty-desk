@@ -72,6 +72,24 @@ describe('at-most-once dispatch', () => {
     expect(f.broker.transmits).toHaveLength(0)
   })
 
+  it('reports an unsent review as expired once it can no longer go out, and never a sent one', async () => {
+    f = fixture({ ttlMs: 60 })
+    const me = device()
+    const lost = await f.engine.preview(me, place())
+    const sent = await f.engine.preview(me, place())
+    await f.engine.submit(me, { intentId: sent.id, accountNumber: 'A1' })
+    expect(f.engine.get(me, lost.id).outcome).toBe('reviewed')
+    await new Promise((r) => setTimeout(r, 80))
+    // A client whose submit never arrived asks, and learns that nothing was sent.
+    const now = f.engine.get(me, lost.id)
+    expect(now.outcome).toBe('expired')
+    expect(now.updatedAt).toBeGreaterThan(lost.updatedAt)
+    expect(f.published.at(-1)).toMatchObject({ id: lost.id, outcome: 'expired' })
+    expect((await f.engine.submit(me, { intentId: lost.id, accountNumber: 'A1' })).outcome).toBe('expired')
+    expect(f.engine.get(me, sent.id).outcome).toBe('accepted')
+    expect(f.broker.transmits).toHaveLength(1)
+  })
+
   it('a failed dry-run cannot be submitted', async () => {
     f = fixture()
     f.broker.dryRunResult = { ok: false, errors: [{ code: 'x', message: 'insufficient buying power' }], warnings: [] }

@@ -1,0 +1,586 @@
+/* Tasty Desk visual language: neutral graphite, one amber accent, green/red for
+   direction only, square-ish corners, dense tabular numbers, uppercase micro-labels.
+   Tokens match the desktop (apps/desktop styles.css) and the chart theme. */
+.td {
+  --bg: #0b0b0b;
+  --panel: #121212;
+  --panel-2: #1a1a1a;
+  --panel-3: #232323;
+  --line: #262626;
+  --line-strong: #383838;
+  --text: #e6e6e6;
+  --text-strong: #ffffff;
+  --muted: #8c8c8c;
+  --faint: #5a5a5a;
+  --accent: #e0a336;
+  --accent-ink: #111111;
+  --accent-dim: rgba(224, 163, 54, 0.14);
+  --up: #26b67c;
+  --down: #f0444f;
+  --up-flash: rgba(38, 182, 124, 0.2);
+  --down-flash: rgba(240, 68, 79, 0.2);
+  --itm: rgba(255, 255, 255, 0.035);
+  --press: rgba(255, 255, 255, 0.06);
+  --stale: #6f6f6f;
+  color-scheme: dark;
+}
+.td-light {
+  --bg: #f2f2f0;
+  --panel: #ffffff;
+  --panel-2: #f6f6f4;
+  --panel-3: #ebebe8;
+  --line: #e2e2df;
+  --line-strong: #cfcfcb;
+  --text: #1c1c1c;
+  --text-strong: #000000;
+  --muted: #6b6b6b;
+  --faint: #a0a0a0;
+  --accent: #b97c12;
+  --accent-ink: #ffffff;
+  --accent-dim: rgba(185, 124, 18, 0.12);
+  --up: #12865a;
+  --down: #d02c38;
+  --up-flash: rgba(18, 134, 90, 0.16);
+  --down-flash: rgba(208, 44, 56, 0.16);
+  --itm: rgba(0, 0, 0, 0.035);
+  --press: rgba(0, 0, 0, 0.05);
+  --stale: #9a9a9a;
+  color-scheme: light;
+}
+
+.td {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  font-size: 13px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* ------------------------------------------------------------ type */
+.lbl {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+.muted {
+  color: var(--muted);
+}
+.faint {
+  color: var(--faint);
+}
+.up {
+  color: var(--up);
+}
+.down {
+  color: var(--down);
+}
+.accent {
+  color: var(--accent);
+}
+.stale {
+  color: var(--stale);
+}
+.mono {
+  font-family: 'SF Mono', Menlo, monospace;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------ layout */
+.col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+}
+.grow {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.scroll {
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.panel {
+  background-color: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* What lies under a tab's panel: the tab bar (see .tabbar). */
+.overTabs {
+  --below: calc(51px + env(safe-area-inset-bottom, 0px));
+}
+
+/* ------------------------------------------------------------ bars */
+.topbar {
+  height: 42px;
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.paneHead {
+  height: 38px;
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel);
+}
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.kv-v {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.envTag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  color: var(--muted);
+}
+.envLive {
+  border-color: var(--down);
+  color: var(--down);
+}
+.envSim {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  background-color: var(--faint);
+}
+.dotUp {
+  background-color: var(--up);
+}
+.dotWarn {
+  background-color: var(--accent);
+}
+.dotDown {
+  background-color: var(--down);
+}
+
+/* ------------------------------------------------------------ tab bar */
+.tabbar {
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  border-top: 1px solid var(--line);
+  background-color: var(--panel);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+.tab {
+  flex: 1;
+  height: 50px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background-color: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.tabOn {
+  color: var(--accent);
+}
+.tabMark {
+  width: 18px;
+  height: 2px;
+  background-color: transparent;
+}
+.tabMarkOn {
+  background-color: var(--accent);
+}
+
+/* ------------------------------------------------------------ segmented */
+.seg {
+  display: flex;
+  flex-direction: row;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  overflow: hidden;
+  flex: none;
+}
+.segB {
+  padding: 0 9px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: transparent;
+  border: 0;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.segOn {
+  background-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+/* ------------------------------------------------------------ buttons */
+.btn {
+  height: 36px;
+  padding: 0 14px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.btnSm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+.btnGhost {
+  background-color: transparent;
+  border-color: transparent;
+}
+.btnPrimary {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.btnDanger {
+  border-color: var(--down);
+  color: var(--down);
+}
+.iconBtn {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: transparent;
+  border: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.chip {
+  height: 28px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background-color: var(--panel-2);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.chipOn {
+  border-color: var(--accent);
+  color: var(--accent);
+  background-color: var(--accent-dim);
+}
+
+/* ------------------------------------------------------------ inputs */
+.input {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background-color: var(--panel-2);
+  color: var(--text-strong);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.input:focus {
+  border-color: var(--accent);
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* ------------------------------------------------------------ tables */
+.thead {
+  height: 24px;
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel);
+}
+.th {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+  text-align: right;
+}
+.tr {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel);
+}
+.trOn {
+  background-color: var(--accent-dim);
+}
+.c {
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: right;
+}
+.sym {
+  font-weight: 700;
+  color: var(--text-strong);
+  font-size: 13.5px;
+  text-align: left;
+}
+.cell {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 4px;
+  border-radius: 2px;
+}
+.flashUp {
+  background-color: var(--up-flash);
+}
+.flashDown {
+  background-color: var(--down-flash);
+}
+
+/* ------------------------------------------------------------ chain */
+.chainRow {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+}
+.chainCell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 5px;
+  font-size: 12.5px;
+  background-color: transparent;
+  border: 0;
+  color: var(--text);
+}
+.chainStrike {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--panel-2);
+  font-weight: 700;
+  color: var(--text-strong);
+  font-size: 12.5px;
+}
+.itm {
+  background-color: var(--itm);
+}
+.atmLine {
+  height: 2px;
+  background-color: var(--accent);
+}
+.staged {
+  background-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+/* ------------------------------------------------------------ banners, sections */
+.banner {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel-2);
+  font-size: 12px;
+  color: var(--muted);
+}
+.bannerWarn {
+  color: var(--accent);
+}
+.bannerErr {
+  color: var(--down);
+}
+.section {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sheetBody {
+  /* padding stays inside the sheet's width */
+  box-sizing: border-box;
+  background-color: var(--panel);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  font-variant-numeric: tabular-nums;
+}
+.stats {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+.stat {
+  width: 25%;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-top: 1px solid var(--line);
+}
+.stat-v {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ sash, fold */
+.sash {
+  width: 11px;
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  align-items: center;
+  background-color: var(--bg);
+  touch-action: none;
+}
+.sashGrip {
+  width: 3px;
+  height: 32px;
+  border-radius: 2px;
+  background-color: var(--line-strong);
+}
+.sashActive {
+  background-color: var(--accent);
+}
+.fold {
+  flex: none;
+  background-color: var(--bg);
+}
+
+/* ------------------------------------------------------------ lock, pairing */
+.cover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background-color: var(--bg);
+}
+.brandMark {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.sendBtn {
+  min-height: 54px;
+  padding: 8px 14px;
+  border-radius: 3px;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+.sendBuy {
+  background-color: var(--up);
+}
+.sendSell {
+  background-color: var(--down);
+}
+.sendOff {
+  background-color: var(--panel-3);
+  color: var(--muted);
+}
+.sendSub {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  opacity: 0.85;
+  text-transform: uppercase;
+}

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="230 250 560 520">
+  <!-- launch-screen mark: the icon's candles on the app background, no tile -->
+  <g stroke-linecap="square">
+    <line x1="296" y1="548" x2="296" y2="742" stroke="#8a8a8a" stroke-width="14"/>
+    <rect x="250" y="586" width="92" height="118" fill="#9a9a9a"/>
+    <line x1="440" y1="460" x2="440" y2="676" stroke="#6a6a6a" stroke-width="14"/>
+    <rect x="400" y="500" width="80" height="128" fill="#121212" stroke="#6a6a6a" stroke-width="14"/>
+    <line x1="584" y1="398" x2="584" y2="626" stroke="#8a8a8a" stroke-width="14"/>
+    <rect x="538" y="440" width="92" height="140" fill="#9a9a9a"/>
+    <line x1="728" y1="268" x2="728" y2="560" stroke="#e0a336" stroke-width="14"/>
+    <rect x="682" y="312" width="92" height="196" fill="#e0a336"/>
+  </g>
+</svg>

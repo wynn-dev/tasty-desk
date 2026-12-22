@@ -181,6 +181,23 @@ describe('enriched chain', () => {
   })
 })
 
+describe('price steps', () => {
+  // a client that has only an order or a position asks for its contract by symbol
+  it.each(['SPY', '/ES'])('an option on %s asked by symbol has the steps of its chain', async (input) => {
+    const underlying = await t.client.call('symbols.resolve', { input })
+    const chain = await t.client.call('chain.get', { underlying })
+    const e = chain.expirations.find((x) => x.dte >= 7)!
+    const tickSizes = e.tickSizes ?? chain.tickSizes
+    expect(tickSizes).toEqual([{ threshold: 3, value: 0.01 }, { value: 0.05 }])
+    expect(await t.client.call('symbols.resolve', { input: e.strikes[10].call })).toMatchObject({ symbol: e.strikes[10].call, tickSizes })
+  })
+
+  it('a stock and a future have their own', async () => {
+    expect((await t.client.call('symbols.resolve', { input: 'SPY' })).tickSizes).toEqual([{ threshold: 1, value: 0.0001 }, { value: 0.01 }])
+    expect((await t.client.call('symbols.resolve', { input: '/ES' })).tickSize).toBe(0.25)
+  })
+})
+
 describe('surface planning', () => {
   it('picks log-spaced expirations, one per date', () => {
     const now = Date.parse('2026-12-21T15:00:00Z')
@@ -292,7 +309,7 @@ describe('volatility surface', () => {
 
   it('says so when the server is older than surfaces, instead of loading forever', async () => {
     const old = await pairClient(h)
-    old.client.features = [] // what a protocol 2.0 `ready` leaves
+    ;(old.client as unknown as { _features: string[] })._features = [] // what a protocol 2.0 `ready` leaves
     const got: VolSurface[] = []
     old.client.on('surface', (s) => got.push(s))
     old.client.subscribeSurface('SPY')

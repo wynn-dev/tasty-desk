@@ -58,8 +58,9 @@ describe('watchlist columns', () => {
       }
       expect(cols[0]!.id).toBe('sym')
       expect(cols.at(-1)!.id).toBe('act')
-      // The price stays as long as a whole symbol fits next to it.
-      expect(cols.some((c) => c.id === 'last'), `price at ${width}`).toBe(width >= text.sym + 8 + text.last + 12)
+      // The price stays as long as a whole symbol and the remove button fit next to it.
+      expect(cols.some((c) => c.id === 'last'), `price at ${width}`).toBe(width >= text.sym + 8 + text.last + 12 + 14)
+      expect(cols.at(-1)!.w, `remove button at ${width}`).toBeGreaterThanOrEqual(14)
       if (width >= 68) expect(x, `total at ${width}`).toBeLessThanOrEqual(width)
     }
   })

@@ -314,7 +314,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       for (let i = 0; i < cols.length; i++) {
         const c = cols[i]
         if (c.id === 'act') {
-          if (full && isHover && c.w > 0) {
+          if (full && isHover) {
             const cx = c.x + c.w - Math.min(11, c.w / 2)
             const cy = midY
             ctx.strokeStyle = hoverRemove ? theme.text : theme.muted

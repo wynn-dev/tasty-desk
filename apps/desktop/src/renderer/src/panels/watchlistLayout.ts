@@ -48,13 +48,12 @@ export function layoutCols(width: number, text: TextWidths): ColSpec[] {
   const chg = shown.length === 3 && need() + min('chg') <= avail
   if (chg) shown = COLS.filter((c) => c.id === 'chg' || shown.includes(c))
   const extra = avail - need()
-  let act = Math.max(ACT_MIN_W, Math.min(ACT_W, ACT_W + extra)) // the remove button slims down first
+  const act = Math.max(ACT_MIN_W, Math.min(ACT_W, ACT_W + extra)) // the remove button slims down first
   const tight = extra < 0
   if (tight) {
-    // Not even symbol + last fit: a long symbol is cut, then the remove button goes, then the price. A row always says what it is.
-    const room = width - min('last') - (Math.min(Math.ceil(text.sym), MIN_SYM_W) + PAD_X + 2)
-    if (room < 0) shown = shown.filter((c) => c.id === 'sym')
-    else if (room < ACT_MIN_W) act = 0
+    // Not even symbol + last fit: a long symbol is cut, then the price goes. A row always says what it is and can be removed.
+    const sym = width - ACT_MIN_W - min('last')
+    if (sym < Math.min(Math.ceil(text.sym), MIN_SYM_W) + PAD_X + 2) shown = shown.filter((c) => c.id === 'sym')
   }
   const totalWt = shown.reduce((a, c) => a + c.wt, 0)
   const out: ColSpec[] = []

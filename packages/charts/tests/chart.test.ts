@@ -49,6 +49,25 @@ describe('ChartEngine rendering', () => {
       expect(legend.map((o) => o.text)).toEqual(expect.arrayContaining(['SPY', 'O ', 'H ', 'L ', 'C ', 'Vol ']))
     }
   })
+  it('the narrowest chart keeps its bars in view: a short legend, the whole bar under the crosshair', () => {
+    const { chart, p } = makeChart()
+    const legend = (width: number) => {
+      chart.resize(width, 300)
+      chart.render(p)
+      const texts = p.overlay.ops.flatMap((o) => (o.op === 'text' ? [o] : []))
+      const own = texts.slice(texts.findIndex((o) => o.text === 'SPY'))
+      for (const o of own) if (o.x < chart.plotWidth) expect(o.x + o.text.length * o.size * p.overlay.advance, `${o.text} at ${width}`).toBeLessThanOrEqual(chart.plotWidth)
+      return own.map((o) => o.text)
+    }
+    const small = legend(160)
+    expect(small).toContain('C ')
+    for (const k of ['O ', 'H ', 'L ', 'Vol ']) expect(small).not.toContain(k)
+    legend(107) // and nothing over the axis in an even narrower one
+    chart.resize(160, 300)
+    chart.handleGesture(move(50, 100))
+    chart.render(p)
+    expect(p.overlay.texts()).toEqual(expect.arrayContaining(['O ', 'H ', 'L ', 'C ', 'Vol ']))
+  })
   it('batches candles into one fill per color', () => {
     const { p } = makeChart()
     const fills = p.main.ops.filter((o) => o.op === 'fill')

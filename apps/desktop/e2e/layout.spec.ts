@@ -108,20 +108,47 @@ test('the chart and a position can be read in the smallest windows, and every to
       const b = box.getBoundingClientRect()
       return Math.min(r.bottom, b.top + box.clientHeight) - Math.max(r.top, b.top)
     })
-  for (const [w, h] of [[480, 380], [320, 380]] as const) {
+  await expect.poll(() => chart.locator('.chart-canvas').evaluate((c: any) => c.__engine.series.length)).toBeGreaterThan(50)
+  /** The latest bars as the chart places them: how many are in the plot, and whether the last one is. */
+  const bars = () =>
+    chart.locator('.chart-canvas').evaluate((c: any) => {
+      const e = c.__engine
+      const last = e.series.length - 1
+      const range = new Int32Array(2)
+      const any = e.timeScale.visibleRange(range)
+      const x = e.timeScale.x(last)
+      return { fits: Math.abs(e.width - c.clientWidth) <= 1, last: x > 0 && x < e.plotWidth, some: any && range[1]! - range[0]! >= 5 }
+    })
+  for (const [w, h] of [[480, 380], [480, 460], [480, 480], [320, 380], [320, 470], [320, 480], [320, 600], [400, 500], [640, 480]] as const) {
     await resize(w, h)
-    await expect.poll(() => seen(chart.locator('.chart-host')), { message: `plot at ${w}` }).toBeGreaterThan(100)
+    await expect.poll(() => seen(chart.locator('.chart-host')), { message: `plot at ${w}x${h}` }).toBeGreaterThan(100)
+    await expect.poll(bars, { message: `bars at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true })
+    // The quote beside the buttons is whole or not there.
+    const quote = await chart.locator('.quote-head').evaluate((q) => {
+      const bar = q.closest('.toolbar')!
+      const r = q.getBoundingClientRect()
+      const b = bar.getBoundingClientRect()
+      return r.width === 0 || (r.left >= b.left && r.right <= b.left + bar.clientWidth)
+    })
+    expect(quote, `quote at ${w}x${h}`).toBe(true)
     // A row's text is 12 px in the middle of its 21.
     await expect.poll(() => seen(positions.locator('tbody tr:not(.group-row)').first()), { message: `first position at ${w}` }).toBeGreaterThan(17)
-    for (const b of await chart.locator('.toolbar button').all()) {
+    for (const b of await chart.locator('.toolbar button, .draw-rail button.tool').all()) {
       await b.scrollIntoViewIfNeeded()
-      expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
+      expect(await reachable(b), `${(await b.textContent()) || (await b.getAttribute('aria-label'))} at ${w}`).toBe(true)
     }
+    await chart.getByRole('button', { name: 'More tools' }).last().click()
+    for (const t of await page.locator('.tool-flyout button').all()) expect(await reachable(t), `${await t.textContent()} at ${w}`).toBe(true)
+    await page.locator('.tool-flyout button').first().click()
+    await chart.getByRole('button', { name: 'Pointer' }).click()
     // The short toolbar does not cut the link colors either.
     await positions.locator('.link-picker > button').click()
     for (const c of await positions.locator('.link-menu button').all()) expect(await reachable(c), `link color at ${w}`).toBe(true)
     await positions.locator('.link-menu .link-red').click()
   }
+  // With room for all of it, the toolbar does not scroll.
+  await resize(720, 520)
+  await expect.poll(() => chart.locator('.toolbar').evaluate((t) => t.scrollHeight - t.clientHeight)).toBeLessThanOrEqual(1)
 })
 
 for (const kind of ['classic', 'overlay'])
@@ -147,6 +174,22 @@ for (const kind of ['classic', 'overlay'])
     await expect.poll(() => page.evaluate(() => (window as any).__texts as string[])).toEqual(expect.arrayContaining(['SYMBOL', 'SPY', 'QQQ', 'AAPL', 'GOOGL']))
     expect(await page.evaluate(() => (window as any).__texts.filter((t: string) => t === '' || t.includes('…')))).toEqual([])
   })
+
+test('a symbol can be removed from the Watchlist at any window width', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const canvas = page.locator('canvas[aria-label="Watchlist"]')
+  const rows = () => canvas.evaluate((c: any) => c.__grid.rowCount())
+  let left = await rows()
+  for (const w of [480, 460, 440, 420, 320]) {
+    await resize(w, 380)
+    // settled: the canvas is as wide as its panel now gives it
+    await expect.poll(async () => { const g = await sample(canvas); return g.fits && g.sizes.length === 1 }).toBe(true)
+    await canvas.click({ position: { x: (await canvas.evaluate((c) => c.clientWidth)) - 6, y: 36 } })
+    await expect.poll(rows, { message: `rows after a remove at ${w}` }).toBe(--left)
+  }
+})
 
 test('a list may be called what the New list… entry is called inside', async () => {
   a = await launch()

@@ -168,6 +168,28 @@ describe('scales', () => {
     ts.setLastIndex(101)
     expect(ts.rightIndex).toBe(r2)
   })
+  it('a plot too narrow for the right margin still shows the latest bars, and the margin comes back', () => {
+    const ts = new TimeScale()
+    ts.width = 700
+    ts.setLastIndex(999)
+    const wide = ts.x(999)
+    const range = new Int32Array(2)
+    for (const width of [102, 49]) {
+      ts.width = width
+      expect(ts.x(999)).toBeGreaterThan(width / 2)
+      expect(ts.x(999)).toBeLessThan(width)
+      expect(ts.visibleRange(range)).toBe(true)
+      expect(range[1]! - range[0]!).toBeGreaterThanOrEqual(5)
+    }
+    // a drag moves at once, from what is shown, also after one that had nowhere to go
+    const x = ts.x(999)
+    ts.scrollBy(-50)
+    ts.scrollBy(6)
+    expect(ts.x(999)).toBeCloseTo(x + 6, 6)
+    ts.scrollToLatest()
+    ts.width = 700
+    expect(ts.x(999)).toBeCloseTo(wide, 6)
+  })
   it('kinetic scrolling decays', () => {
     const k = new Kinetic()
     for (let t = 0; t <= 50; t += 10) k.sample(t * 2, t)

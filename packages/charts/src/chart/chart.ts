@@ -28,7 +28,7 @@ import {
   TimeZone,
   W_DAY
 } from '../core/time.ts'
-import { Kinetic, TimeScale } from '../core/timeScale.ts'
+import { Kinetic, NARROW_PLOT, TimeScale } from '../core/timeScale.ts'
 import { applyHandle, type DrawingCoords, HIT_BODY, HIT_NONE, hitTestDrawing, labelBox, renderDrawing } from '../drawings/tools.ts'
 import { type Drawing, type DrawingPoint, type DrawingType, isDrawing, POINT_COUNT } from '../drawings/types.ts'
 import type { Cursor, GestureEvent } from '../input/gestures.ts'
@@ -1387,26 +1387,30 @@ export class ChartEngine {
     p.setFont(t.fontSize + 1, 600)
     if (this.symbol) x = this.legendSeg(p, x, y, this.symbol, t.textStrong) + 6
     p.setFont(t.fontSize, 500)
-    x = this.legendSeg(p, x, y, this.intervalText, t.text) + 12
+    // A narrow chart wraps its legend: a number never runs over the axis or is cut.
+    const part = (key: string, value: string, color: string, gap: number) => {
+      const w = p.measureText(key) + p.measureText(value)
+      if (8 + w > this.plotWidth) return
+      if (x > 8 && x + w > this.plotWidth) {
+        x = 8
+        y += LEGEND_ROW
+      }
+      if (key) x = this.legendSeg(p, x, y, key, t.text)
+      x = this.legendSeg(p, x, y, value, color) + gap
+    }
+    part('', this.intervalText, t.text, 12)
     if (n > 0 && idx >= 0) {
       const d = this.display
       const o = d.open[idx]!, h = d.high[idx]!, l = d.low[idx]!, c = d.close[idx]!
       const prev = idx > 0 ? this.series.close[idx - 1]! : this.series.open[idx]!
       const col = c >= o ? t.up : t.down
-      // A narrow chart wraps its legend: a number never runs over the axis or is cut.
-      const part = (key: string, value: string, color: string, gap: number) => {
-        if (x > 8 && x + p.measureText(key) + p.measureText(value) > this.plotWidth) {
-          x = 8
-          y += LEGEND_ROW
-        }
-        if (key) x = this.legendSeg(p, x, y, key, t.text)
-        x = this.legendSeg(p, x, y, value, color) + gap
-      }
-      for (let k = 0; k < 4; k++) part(OHLC_KEYS[k]!, this.formatPrice(k === 0 ? o : k === 1 ? h : k === 2 ? l : c), col, 8)
+      // The narrowest ones keep the bars in view: the whole bar only under the crosshair.
+      const all = this.plotWidth >= NARROW_PLOT || this.crosshair.visible
+      for (let k = all ? 0 : 3; k < 4; k++) part(OHLC_KEYS[k]!, this.formatPrice(k === 0 ? o : k === 1 ? h : k === 2 ? l : c), col, 8)
       const rc = this.series.close[idx]!
       const ch = rc - prev
       part('', `${ch >= 0 ? '+' : '−'}${this.formatPrice(Math.abs(ch))} (${ch >= 0 ? '+' : '−'}${prev ? Math.abs((ch / prev) * 100).toFixed(2) : '0.00'}%)`, ch >= 0 ? t.up : t.down, 12)
-      if (this.showVolume) part('Vol ', formatVolume(this.series.volume[idx]!), t.textStrong, 0)
+      if (this.showVolume && all) part('Vol ', formatVolume(this.series.volume[idx]!), t.textStrong, 0)
     }
     if (this.compare) {
       y += LEGEND_ROW

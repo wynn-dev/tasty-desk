@@ -198,6 +198,7 @@ textarea {
 .dv-actions,
 .symbol-input,
 .link-picker,
+.tool-group,
 .ind-anchor {
   anchor-name: --menu;
   anchor-scope: --menu;
@@ -240,22 +241,6 @@ textarea {
   background: var(--panel);
   container-type: size;
 }
-/* A short panel is for its content: two lines of toolbar at most, one when
-   there is no room for a row under them. The rest of the toolbar scrolls. */
-@container (max-height: 240px) {
-  .toolbar {
-    max-height: max(31px, min(62px, 100cqh - 52px));
-    overflow: hidden auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
-  }
-}
-/* the chart's own legend has the last price and change, whole */
-@container (max-width: 190px) {
-  .quote-head {
-    display: none;
-  }
-}
 /* Drop secondary columns instead of clipping when a panel is narrow. */
 @container (max-width: 640px) {
   .grid.wl th:nth-child(8), .grid.wl td:nth-child(8),
@@ -295,6 +280,13 @@ button.row-action {
   min-height: 30px;
   flex: none;
   flex-wrap: wrap;
+  /* A panel is for its content: a wrapped toolbar leaves it --room, or as much
+     as two lines of toolbar leave; one line when no row fits under two. The rest scrolls. */
+  --room: 110px;
+  max-height: max(31px, min(100cqh - 52px, max(60px, 100cqh - var(--room))));
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 .spacer {
   flex: 1;
@@ -2006,6 +1998,41 @@ body:has(.app.locked) .modal-backdrop {
   }
   .acct-select {
     max-width: 84px;
+  }
+}
+/* a narrow chart: the tools go above the plot, and its legend has the last price */
+@container (max-width: 190px) {
+  .quote-head {
+    display: none !important; /* over the canvas's own style */
+  }
+  .chart-panel .toolbar {
+    --room: 140px;
+  }
+  .chart-body {
+    flex-direction: column;
+  }
+  .draw-rail {
+    flex-direction: row;
+    width: auto;
+    padding: 0 2px;
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    overflow: auto hidden;
+  }
+  .rail-sep {
+    width: 1px;
+    height: 18px;
+    margin: 0 3px;
+  }
+  .tool-flyout {
+    position-anchor: --menu;
+    top: anchor(bottom);
+    bottom: 8px;
+    left: min(anchor(left), 100vw - 210px);
+    align-self: start;
+    max-height: stretch;
+    overflow-y: auto;
+    margin: 0;
   }
 }
 @container (max-height: 100px) {

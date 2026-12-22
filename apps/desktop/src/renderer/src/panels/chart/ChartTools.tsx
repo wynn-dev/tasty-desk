@@ -119,7 +119,16 @@ export function DrawingRail({
   drawingCount: number
 }) {
   return (
-    <div className="draw-rail" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+    <div
+      className="draw-rail"
+      role="toolbar"
+      aria-label="Drawing tools"
+      aria-orientation="vertical"
+      // In a narrow chart it is a row, which a plain wheel would not scroll.
+      onWheel={(e) => {
+        e.currentTarget.scrollLeft += e.deltaY
+      }}
+    >
       <button className={`tool${tool === null ? ' on' : ''}`} title="Pointer: select, move and edit drawings (Esc)" aria-label="Pointer" onClick={() => onTool(null)}>
         <Icon name="cursor" size={14} />
       </button>

@@ -123,7 +123,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
               <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || missing || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || missing || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

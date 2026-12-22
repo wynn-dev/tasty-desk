@@ -14,19 +14,20 @@ export function auditScreen(covers: readonly Rect[]): string[] {
     const s = getComputedStyle(e)
     if (s.display === 'none' || s.visibility === 'hidden' || Number(s.opacity) === 0) return
     const at = rectOf(e)
-    // a text field has no list of children at all
-    const kids = Array.from((e.children as Iterable<Element> | undefined) ?? [])
-    // text of its own, not only its children's
-    const words = (e.textContent ?? '').trim()
-    if (words && words.length > kids.reduce((n, c) => n + (c.textContent ?? '').length, 0)) boxes.push({ ...at, name: `"${words.slice(0, 40)}"`, clip, scrollsX, scrollsY, spills: e.scrollWidth > e.clientWidth + 1, root })
+    // a text field has no list of children at all; words are children of their own here
+    const all = Array.from((e.children as Iterable<Element> | undefined) ?? [])
+    const kids = all.filter((c) => c.tagName !== '#TEXT')
+    const words = all.filter((c) => c.tagName === '#TEXT').map((c) => c.textContent).join('').trim()
+    if (words) boxes.push({ ...at, name: `"${words.slice(0, 40)}"`, clip, scrollsX, scrollsY, spills: e.scrollWidth > e.clientWidth + 1, root })
     const x = s.overflowX !== 'visible'
     const y = s.overflowY !== 'visible'
-    const inner = x || y ? meet(clip, at) : clip
-    for (const c of kids) walk(c, inner, scrollsX || s.overflowX === 'auto' || s.overflowX === 'scroll', scrollsY || s.overflowY === 'auto' || s.overflowY === 'scroll', root)
+    const inner = x || y || e.tagName === '' ? meet(clip, at) : clip
+    // a UI.Scroll has no tag and says nothing of its overflow
+    const native = e.tagName === ''
+    const byX = s.overflowX === 'auto' || s.overflowX === 'scroll' || (native && e.scrollWidth > e.clientWidth + 1)
+    const byY = s.overflowY === 'auto' || s.overflowY === 'scroll' || (native && e.scrollHeight > e.clientHeight + 1)
+    for (const c of kids) walk(c, inner, scrollsX || byX, scrollsY || byY, root)
   }
-  const t = document.querySelectorAll('.td')
-  const w = document.querySelectorAll('[data-testid="open-settings"]')
-  console.log('DUMP', t.length, w.length, document.querySelectorAll('div').length, document.body?.children?.length, w[0]?.closest('.td')?.className, w[0]?.parentElement?.className)
   // the desk and each open sheet
   Array.from(document.querySelectorAll('.td')).forEach((e, i) => walk(e, { x: 0, y: 0, width: innerWidth, height: innerHeight }, false, false, i))
   if (!boxes.length) return ['nothing on the screen']

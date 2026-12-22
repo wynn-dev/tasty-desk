@@ -15,14 +15,14 @@ import '../app/theme.css'
 
 export default function Fixture() {
   const p = useSearchParams()
+  const query = p.toString()
   const [status, setStatus] = useState('running')
   useEffect(() => {
     if (!TEST_HOOKS) return
-    applyFixture(new URLSearchParams(p.toString()))
+    applyFixture(new URLSearchParams(query))
       .then(() => setStatus('done'))
       .catch((e) => setStatus(`error: ${(e as Error).message}`))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [query])
   if (!TEST_HOOKS) return null
   if (status === 'done' && p.get('bare') !== '1') return <App />
   return (

@@ -15,7 +15,7 @@ import { tail } from '../lib/orderFlow'
 import { acknowledge, bracketMates, cancelOrder, isWorking, recheck, selectAccount } from '../lib/orders'
 import { doneStatus, donePrice, doneWords, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, viewOf } from '../lib/pnl'
-import { getQuote, useQuoteClock } from '../lib/quotes'
+import { useQuoteBook } from '../lib/quotes'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -34,8 +34,8 @@ export function AccountLine() {
   const a = useStore(account)
   const positions = usePositions()
   useQuoteSubs(positions.map((p) => p.streamerSymbol))
-  useQuoteClock(500)
-  const day = positions.reduce((n, p) => n + (viewOf(p, getQuote(p.streamerSymbol)).day ?? 0), 0)
+  const book = useQuoteBook(500)
+  const day = positions.reduce((n, p) => n + (viewOf(p, book.quote(p.streamerSymbol)).day ?? 0), 0)
   const b = a?.balances
   return (
     <div className="drop" style={{ flex: '1 1 0', columnGap: 18 }} data-testid="account-line">
@@ -58,8 +58,8 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
   const { w } = useSize(box)
   const text = useTextScale()
   useQuoteSubs(positions.map((p) => p.streamerSymbol))
-  useQuoteClock()
-  const groups = groupPositions(positions.map((p) => viewOf(p, getQuote(p.streamerSymbol))))
+  const book = useQuoteBook()
+  const groups = groupPositions(positions.map((p) => viewOf(p, book.quote(p.streamerSymbol))))
   const table = w >= COLUMNS * text
   const Row = table ? TableRow : TwoLines
   return (

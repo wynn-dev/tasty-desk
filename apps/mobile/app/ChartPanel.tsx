@@ -335,7 +335,9 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
               data-testid="chart-fullscreen"
               onClick={() => ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))}
             >
-              {fullscreen ? '✕' : '⤢'}
+              <svg width={15} height={15} viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round">
+                <path d={fullscreen ? 'M2 2l11 11M13 2L2 13' : 'M9 2h4v4M13 2L8.7 6.3M6 13H2V9M2 13l4.3-4.3'} />
+              </svg>
             </button>
           </div>
         </div>

@@ -9,7 +9,7 @@ import { instrumentOf, watchlists } from '../lib/data'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
-import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteClock, freshTick } from '../lib/quotes'
+import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteBook, freshTick } from '../lib/quotes'
 import { selectSymbol, ui, type CompactTab } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -100,10 +100,10 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
             ))}
           </div>
         </UI.Scroll>
-        <button type="button" className="iconBtn" style={locked ? { opacity: 0.35 } : undefined} disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
+        <button type="button" className="iconBtn" disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
           {editing ? 'DONE' : 'EDIT'}
         </button>
-        <button type="button" className="iconBtn" disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: pt(20), opacity: locked ? 0.35 : 1 }}>
+        <button type="button" className="iconBtn" disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: pt(20) }}>
           +
         </button>
       </div>
@@ -190,10 +190,10 @@ function Editor({
   onRemove: (symbol: string) => void
 }) {
   const dark = useDark()
-  useQuoteClock()
+  const book = useQuoteBook()
   const rows = items.map(({ symbol, streamerSymbol }) => {
-    const quote = getQuote(streamerSymbol)
-    return { symbol, price: px(quote?.last), change: pct(dayChangePct(quote)), fresh: isFresh(streamerSymbol) }
+    const quote = book.quote(streamerSymbol)
+    return { symbol, price: px(quote?.last), change: pct(dayChangePct(quote)), fresh: book.fresh(streamerSymbol) }
   })
   return (
     <WatchEditor

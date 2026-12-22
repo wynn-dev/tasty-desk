@@ -219,6 +219,17 @@
   font-weight: 600;
   color: var(--text-strong);
 }
+.kv-v.up,
+.stat-v.up {
+  color: var(--up);
+}
+.kv-v.down,
+.stat-v.down {
+  color: var(--down);
+}
+.stat-v.stale {
+  color: var(--stale);
+}
 .envTag {
   font-size: calc(9.5px * var(--fs));
   font-weight: 700;
@@ -379,6 +390,10 @@
 .btnDanger {
   border-color: var(--down);
   color: var(--down);
+}
+.btn:disabled,
+.iconBtn:disabled {
+  opacity: 0.38;
 }
 .iconBtn {
   min-width: 34px;
@@ -700,13 +715,11 @@
   font-variant-numeric: tabular-nums;
 }
 .stats {
-  display: flex;
-  flex-direction: row;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
   border-bottom: 1px solid var(--line);
 }
 .stat {
-  width: 25%;
   box-sizing: border-box;
   padding: 5px 10px;
   display: flex;
@@ -715,11 +728,7 @@
   border-top: 1px solid var(--line);
 }
 .statsRow {
-  flex-wrap: nowrap;
-}
-.statsRow .stat {
-  width: auto;
-  flex: 1 1 auto;
+  grid-template-columns: repeat(8, auto);
 }
 .stat-v {
   white-space: nowrap;

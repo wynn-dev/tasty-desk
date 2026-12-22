@@ -43,23 +43,49 @@ export function watchFit(width: number, text: number, dense: boolean): WatchFit 
   return { zoom, row, pct, spark, name: wide - WATCH.last - (pct ? WATCH.pct : 0) - (spark ? WATCH.spark : 0) - WATCH.pad }
 }
 
-/** An option's name on two lines, "SPY 660C" over "12/24/26"; every other symbol is its own. */
-export function watchName(symbol: string): { name: string; sub?: string } {
+/** What names an option; undefined for every other symbol. */
+function optionName(symbol: string) {
   const t = optionTerms(symbol)
-  if (!t) return { name: symbol }
+  if (!t) return undefined
   const [root, series] = symbol.startsWith('./') ? symbol.slice(1).split(/\s+/) : [parseOcc(symbol)!.root]
   const [yy, mm, dd] = t.expiration.slice(2).split('-')
-  return { name: `${root} ${formatStrike(t.strike)}${t.type}`, sub: `${mm}/${dd}/${yy}${series ? ` ${series}` : ''}` }
+  return { root, series, day: `${mm}/${dd}`, yy, strike: `${formatStrike(t.strike)}${t.type}` }
 }
 
-/** One name per row for the list's editor. Two contracts that would read the same keep their symbols. */
-export function editNames(symbols: string[]): string[] {
-  const names = symbols.map((s) => Object.values(watchName(s)).join(' '))
-  return names.map((n, i) => (names.indexOf(n) === names.lastIndexOf(n) ? n : symbols[i]))
+/** An option's name on two lines, "SPY 660C" over "12/24/26"; every other symbol is its own. */
+export function watchName(symbol: string): { name: string; sub?: string } {
+  const o = optionName(symbol)
+  return o ? { name: `${o.root} ${o.strike}`, sub: `${o.day}/${o.yy}${o.series ? ` ${o.series}` : ''}` } : { name: symbol }
+}
+
+/**
+ * The list's editor is iOS's own list: one line of 14 points at every text
+ * size, between the red button and the handle. An option's row shows no price,
+ * so its name has all of `room`.
+ */
+export const EDIT = { size: 14, room: (pane: number) => pane - 116 }
+
+/**
+ * One name per row of the editor, whole in `room` and no two alike: with the
+ * year where that fits, else without. `fits` is false where neither does: the
+ * names then need a wider list.
+ */
+export function editNames(symbols: string[], room: number): { names: string[]; fits: boolean } {
+  const options = symbols.map(optionName)
+  const named = (year: boolean) =>
+    symbols.map((s, i) => {
+      const o = options[i]
+      return o ? [o.root, o.series, year ? `${o.day}/${o.yy}` : o.day, o.strike].filter(Boolean).join(' ') : s
+    })
+  const differ = (names: string[]) => new Set(names).size === new Set(symbols).size
+  const full = named(true)
+  for (const names of [full, named(false)]) if (differ(names) && names.every((n, i) => !options[i] || ems(n) * EDIT.size <= room)) return { names, fits: true }
+  return { names: differ(full) ? full : symbols, fits: false }
 }
 
 /** The widest a bold character is drawn, as a share of its size: capitals, figures, the rest. */
 const em = (c: string) => (/[A-Z@&]/.test(c) ? (/[MW]/.test(c) ? 0.92 : 0.74) : /[\d×]/.test(c) ? 0.65 : 0.33)
+const ems = (text: string) => [...text].reduce((n, c) => n + em(c), 0)
 
 /** The size at which `text` stands whole in `room` points, `most` at the largest. */
-export const nameSize = (text: string, room: number, most: number) => Math.min(most, Math.floor((10 * room) / [...text].reduce((n, c) => n + em(c), 0)) / 10)
+export const nameSize = (text: string, room: number, most: number) => Math.min(most, Math.floor((10 * room) / ems(text)) / 10)

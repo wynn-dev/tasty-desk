@@ -9,6 +9,7 @@ import { instrumentOf, watchlists } from '../lib/data'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
+import { optionTerms } from '../lib/options'
 import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteBook, freshTick } from '../lib/quotes'
 import { selectSymbol, ui, type CompactTab } from '../lib/state'
 import { useStore } from '../lib/store'
@@ -20,12 +21,13 @@ import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
 import type { GridPalette } from './grid/textCache'
 import { useDark, usePalette, useGridMode } from './theme'
 import { ListSheet, ManageLists, type ListSheetOf } from './ManageLists'
+import { TallSheet } from './SheetBody'
 import { useSize } from './size'
 import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
-import { editNames, nameSize, WATCH, watchFit, watchName, type WatchFit } from '../lib/gridFit'
+import { EDIT, editNames, nameSize, WATCH, watchFit, watchName, type WatchFit } from '../lib/gridFit'
 import { barText, pt, useTextScale } from '../lib/textScale'
 
 const FLASH_MS = 350
@@ -83,6 +85,11 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const text = useTextScale()
   const fit = useMemo(() => watchFit(w, text, !!dense), [w, text, dense])
   const rowH = fit.row * fit.zoom
+  const edit = useMemo(() => editNames(items.map((i) => i.symbol), EDIT.room(w)), [items, w])
+  // too narrow to tell two contracts apart: the editor takes a sheet, as wide as the window
+  const inSheet = editing && w > 0 && !edit.fits
+  const inPane = editing && !inSheet
+  const editor = editing && list ? <Editor key={list.name} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
   return (
     <div ref={box} className="panel grow" data-testid={testID}>
       <div className="paneHead">
@@ -107,7 +114,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
           +
         </button>
       </div>
-      {editing ? <ManageLists current={list} onOpen={setSheet} /> : null}
+      {inPane ? <ManageLists current={list} onOpen={setSheet} /> : null}
       {failed ?? lockedFor ? (
         <div className="banner" data-testid="watch-notice">
           <span className={failed ? 'down grow' : 'grow'}>{failed ?? lockedFor}</span>
@@ -120,9 +127,9 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       ) : null}
       <div className="thead" style={{ padding: `0 ${6 * fit.zoom}px`, '--fs': String(Math.min(barText(text), fit.zoom)) }}>
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>
-          {editing ? 'Drag to reorder' : 'Symbol'} {lists.rev < 0 ? '· cached' : ''}
+          {inPane ? 'Drag to reorder' : 'Symbol'} {lists.rev < 0 ? '· cached' : ''}
         </span>
-        {!editing ? (
+        {!inPane ? (
           <>
             <span className="th" style={{ width: WATCH.last * fit.zoom }}>Last</span>
             {fit.pct ? <span className="th" style={{ width: WATCH.pct * fit.zoom }}>Chg %</span> : null}
@@ -136,8 +143,8 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
             Add a symbol
           </button>
         </div>
-      ) : editing ? (
-        <Editor key={list!.name} list={list!.name} items={items} selected={selected} run={run} onRemove={remove} />
+      ) : inPane ? (
+        editor
       ) : mode === 'canvas' ? (
         <WatchCanvas
           items={items}
@@ -159,6 +166,9 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
         />
         </div>
       )}
+      <TallSheet open={inSheet} title={`Edit ${list?.name ?? ''}`} share={0.95} onClose={() => setEditing(false)} top={<ManageLists current={list} onOpen={setSheet} />} testID="watch-edit-sheet" closeID="watch-edit-done">
+        {inSheet ? editor : null}
+      </TallSheet>
       <ListSheet sheet={sheet} lists={lists.lists} onClose={() => setSheet(null)} />
       <SymbolSearch open={search} onClose={() => setSearch(false)} list={list?.name ?? 'Main'} />
     </div>
@@ -179,22 +189,25 @@ function useSettled(why: string | null): string | null {
 function Editor({
   list,
   items,
+  names,
   selected,
   run,
   onRemove
 }: {
   list: string
   items: WatchItem[]
+  /** the native rows know a symbol by the name they show */
+  names: string[]
   selected: string
   run: (edit: Promise<void>) => void
   onRemove: (symbol: string) => void
 }) {
   const dark = useDark()
   const book = useQuoteBook()
-  // the native rows know a symbol by the name they show
-  const names = useMemo(() => editNames(items.map((i) => i.symbol)), [items])
-  const symbolOf = (name: string) => items[names.indexOf(name)].symbol
-  const rows = items.map(({ streamerSymbol }, i) => {
+  // undefined once another device has removed it
+  const symbolOf = (name: string) => items[names.indexOf(name)]?.symbol
+  const rows = items.map(({ symbol, streamerSymbol }, i) => {
+    if (optionTerms(symbol)) return { symbol: names[i], price: '', change: '', fresh: true }
     const quote = book.quote(streamerSymbol)
     return { symbol: names[i], price: px(quote?.last), change: pct(dayChangePct(quote)), fresh: book.fresh(streamerSymbol) }
   })
@@ -205,10 +218,15 @@ function Editor({
       selected={names[items.findIndex((i) => i.symbol === selected)] ?? ''}
       dark={dark}
       onReorder={(name, anchor, after) => {
+        const [symbol, to] = [symbolOf(name), symbolOf(anchor)]
+        if (!symbol || !to) return
         haptic.select()
-        run(moveSymbol(list, symbolOf(name), symbolOf(anchor), after))
+        run(moveSymbol(list, symbol, to, after))
       }}
-      onRemove={(name) => onRemove(symbolOf(name))}
+      onRemove={(name) => {
+        const symbol = symbolOf(name)
+        if (symbol) onRemove(symbol)
+      }}
     />
   )
 }

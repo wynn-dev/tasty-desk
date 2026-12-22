@@ -75,6 +75,10 @@ test('an invalid indicator length reverts to the applied value on blur', async (
   await length.blur()
   await expect(menu.locator('.ind-head')).toContainText('EMA 21 hlc3')
   await expect(length).toHaveValue('21')
+  await length.fill('34')
+  await length.blur()
+  await expect(menu.locator('.ind-head')).toContainText('EMA 34 hlc3')
+  await expect(length).toHaveValue('34')
 })
 
 test('draws with tools and shortcuts, and syncs drawings with another device', async () => {

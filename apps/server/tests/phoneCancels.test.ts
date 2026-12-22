@@ -92,7 +92,7 @@ interface Target {
 }
 interface Phone {
   conn: { get(): { state: string; tradeKey: string; device: { id: string } | null } }
-  getClient(): { ws: { close(): void; send(m: string): void } }
+  getClient(): { ws: { close(): void; send(m: string): void }; call: unknown; close(): void }
   pair(p: { url: string; code: string; name: string }): Promise<void>
   setUpTradeKey(): Promise<void>
   watchAppState(): () => void
@@ -127,6 +127,11 @@ beforeAll(async () => {
   await waitFor(() => app.conn.get().tradeKey === 'ready', 3000, 'trade key')
 })
 afterAll(async () => {
+  // The app asks about a lost answer every 5 s until the server knows. With the server gone that would go on into
+  // the next test files, where Bun blames each refusal, though the app catches it, on an `expect().rejects` running then.
+  const phone = app?.getClient()
+  if (phone) phone.call = () => new Promise(() => {})
+  phone?.close()
   desk?.client.close()
   await h?.close()
   mock.restore()

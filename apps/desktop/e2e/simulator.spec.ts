@@ -360,6 +360,7 @@ test('the options header and the builder price are readable at every panel width
     chain.locator('.panel').evaluate(
       async (p, [text, box]) => {
         const out: string[] = []
+        // Columns share edges, so text inside its own column is clear of the next one.
         for (let w = 300; w <= 1000; w += 5) {
           p.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:560px`
           await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
@@ -387,6 +388,16 @@ test('the options header and the builder price are readable at every panel width
   await expect(chain.locator('.sb-total')).toContainText(/\$\d,\d{3},\d{3}/, { timeout: 20_000 })
   expect(await cutOff('.sb-price button', '.seg')).toEqual([])
   expect(await cutOff('.sb-price', '.sb-risk')).toEqual([])
+
+  // The longest legs beside the longest price: two dates, index strikes and quotes, four-figure sizes.
+  await pickSymbol(chain, 'SPX')
+  await expect(chain.locator('.opt-header')).toHaveAttribute('aria-label', /SPX/)
+  await chain.getByRole('tab', { name: 'Calendar' }).click()
+  await chain.getByLabel('Quantity').fill('9999')
+  await expect(chain.locator('.sb-legs tbody tr')).toHaveCount(2, { timeout: 20_000 })
+  await expect(chain.locator('.sb-total')).toContainText(/\$\d+,\d{3},\d{3}/, { timeout: 20_000 })
+  expect(await cutOff('.sb-legs h3, .sb-legs td', '.sb-legs')).toEqual([])
+  expect(await cutOff('.sb-price, .sb-figs dt, .sb-figs dd', '.sb-risk')).toEqual([])
 })
 
 test('a read-only server blocks sending and cancelling', async () => {

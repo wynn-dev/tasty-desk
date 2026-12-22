@@ -179,7 +179,8 @@
 }
 .sb-body {
   display: grid;
-  grid-template-columns: minmax(250px, 1.2fr) minmax(200px, 1fr) minmax(180px, 1.1fr);
+  /* the middle one is never narrower than its price line, however long the total */
+  grid-template-columns: minmax(250px, 1.2fr) minmax(min-content, 1fr) minmax(180px, 1.1fr);
 }
 .sb-body > div {
   padding: 7px 8px;
@@ -228,6 +229,7 @@
   color: var(--muted);
 }
 .sb-price .seg {
+  flex: none;
   align-self: center;
   margin-right: 4px;
 }
@@ -359,9 +361,15 @@
   }
 }
 
+@container (max-width: 340px) {
+  .oh-cell {
+    padding: 4px 4px 5px;
+  }
+}
+
 @container (max-width: 760px) {
   .sb-body {
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(min-content, 1fr);
   }
   .sb-body > .sb-plot {
     display: none;

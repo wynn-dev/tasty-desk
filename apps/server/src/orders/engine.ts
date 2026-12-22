@@ -1233,7 +1233,8 @@ export class OrderEngine {
     const listed = (id: string) => was.orders.find((x) => x.id === id)
     const sameOrLess = (o: Order) => {
       const before = listed(o.id)
-      const same = [o, ...answered.filter((x) => x.id === o.id)].every((x) => canonical(meaningOf(x)) === canonical(before?.meaning))
+      // The review says the status as it is known here: an answer that is as old as that, but says another one, would refuse every time.
+      const same = [o, ...answered.filter((x) => x.id === o.id)].every((x) => canonical(meaningOf({ ...x, status: o.status })) === canonical(before?.meaning))
       return same && o.legs.every((l, i) => executedLeg(o.status, l) >= before!.filled[i] - QTY_EPS)
     }
     const sameEntry = (x: { id: string; line?: string }) => x.line === was.entries.find((y) => y.id === x.id)?.line || (!!listed(x.id) && was.entries.some((y) => y.id === x.id && y.line))

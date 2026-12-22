@@ -435,13 +435,12 @@ export function cancelResultOf(targets: IntentBrokerOrder[]): CancelResult | und
   return targets.every((t) => isTerminal(t.status) || t.status === 'Cancel Requested') ? 'requested' : undefined
 }
 
-/** Exactly these orders are open, and none of them is being cancelled. */
+/** Every one of these orders is open, and none of them is being cancelled. Others in `orders` do not count. */
 export function allWorking(ids: string[] | undefined, orders: { id: string; status: string }[]): boolean {
-  const open = orders.filter((o) => !isTerminal(o.status))
-  return !!ids?.length && open.length === ids.length && ids.every((id) => open.some((o) => o.id === id && o.status !== 'Cancel Requested'))
+  return !!ids?.length && ids.every((id) => orders.some((o) => o.id === id && !isTerminal(o.status) && o.status !== 'Cancel Requested'))
 }
 
-/** A scan shows the exact target of a cancel (account, id, every group member) working, and nothing newer says otherwise. */
+/** A scan shows every order a cancel's review listed working, and nothing newer says otherwise. */
 function targetWorking(r: IntentRow, scanned: Order[]): boolean {
   const target = scanned.filter((o) => o.accountNumber === r.account && (r.targetComplexId ? o.complexOrderId === r.targetComplexId : o.id === r.targetOrderId))
   const known = r.broker?.orders.filter((o) => o.role === 'target') ?? []
@@ -491,7 +490,8 @@ export function putOrder(orders: IntentBrokerOrder[], next: IntentBrokerOrder) {
  *   the exposure but not the attempt: dispatch stays unknown, outcome
  *   `settled`, with `cancelResult` saying what happened. An acknowledged
  *   cancel without a `cancelResult` has no evidence yet: outcome `unknown`.
- *   Targets are the orders that were open when the cancel was prepared.
+ *   Targets are exactly the orders its review listed (those open then).
+ *   Nothing read later adds one: other members of the group do not count.
  * - When an unknown outcome is resolved or settled, the stale "checking"
  *   message is replaced.
  */
@@ -503,9 +503,10 @@ export function fold(r: IntentRow, orders: Order[], known: (o: IntentBrokerOrder
   const unknown = r.dispatch === 'unknown' || r.dispatch === 'dispatching'
   let dispatch = r.dispatch
   if (r.operation === 'cancel') {
-    const components = r.context.components
-    for (const o of orders) if (o.id === r.targetOrderId || (components ? components.includes(o.id) : r.targetComplexId && o.complexOrderId === r.targetComplexId)) put(o, 'target')
-    const targets = broker.orders.filter((x) => x.role === 'target')
+    const listed = (o: { id: string }) => !!r.context.components?.includes(o.id)
+    broker.orders = broker.orders.filter(listed)
+    for (const o of orders) if (listed(o)) put(o, 'target')
+    const targets = broker.orders
     broker.cancelResult = cancelResultOf(targets)
     if (unknown && targets.length) {
       const affirmative = r.targetComplexId ? targets.every((t) => CANCEL_EVIDENCE.has(t.status)) : targets.some((t) => t.id === r.targetOrderId && CANCEL_EVIDENCE.has(t.status))

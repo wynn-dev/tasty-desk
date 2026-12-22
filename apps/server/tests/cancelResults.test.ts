@@ -30,6 +30,7 @@ const duplicates = () => f.alarms.filter((a) => /carry the external identifier/.
 const place = async (order = limitBuy()) => f.engine.preview(me, { accountNumber: 'A1', operation: 'place', order })
 const bracket = () =>
   f.engine.preview(me, { accountNumber: 'A1', operation: 'bracket', bracket: { entry: limitBuy('AAPL', 10, 100), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' } })
+const lost = () => ({ kind: 'unknown' as const, reason: 'timeout' })
 const submit = (i: { id: string }) => f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
 
 describe('S6: a cancel succeeded only when the broker shows it', () => {
@@ -284,7 +285,6 @@ describe('one record of what executed, whoever was watching when it was seen', (
     f.engine.reconciler.stop()
     return store
   }
-  const lost = () => ({ kind: 'unknown' as const, reason: 'timeout' })
   const both = { cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 4 }] }
   /** An unknown cancel, rechecked, and a second one prepared after it. */
   const twoCancels = async (held: any) => {
@@ -527,6 +527,108 @@ describe('one record of what executed, whoever was watching when it was seen', (
       }
       store.dispose()
     })
+})
+
+describe("a cancel's targets are the orders its review listed", () => {
+  const refused = () => ({ kind: 'rejected' as const, status: 422, errors: [], message: 'Not cancellable' })
+  const answers = { rejected: refused, accepted: () => ({ kind: 'acknowledged' as const, complexOrderId: '88', orders: [] }), unknown: lost }
+  const entries = { filled: { status: 'Filled' }, 'partly filled': { status: 'Cancelled', legs: legs(10, 0, 4) } }
+
+  for (const [entry, over] of Object.entries(entries))
+    for (const [answer, script] of Object.entries(answers))
+      for (const how of ['a read of the group', 'a scan', 'the stream', 'a restart'])
+        it(`both exits expired, the entry had ${entry} before: a cancel answered ${answer} learns it from ${how}`, async () => {
+          f = fixture()
+          f.engine.reconciler.stop()
+          const trigger = member('trigger-order', 'Filled')
+          Object.assign(trigger, over)
+          const exits = [member('order', 'Live'), member('order', 'Live')]
+          const read = f.broker.getComplexOrder.bind(f.broker)
+          const expire = () => exits.forEach((e) => Object.assign(e, { status: 'Expired', 'updated-at': e['updated-at'] + 5 }))
+          f.broker.script = () => {
+            f.broker.getComplexOrder = async () => Promise.reject(new Error('timeout'))
+            return script()
+          }
+          const c = await cancelGroup()
+          expect(c.summary[0]).not.toContain(String(trigger.id))
+          let engine = f.engine
+          if (how === 'a restart') {
+            engine.stop()
+            engine = f.restart()
+            engine.reconciler.stop()
+          }
+          expire()
+          if (how === 'the stream') for (const o of [trigger, ...exits]) engine.onOrder('A1', mapOrder({ ...o, 'updated-at': o['updated-at'] + 1 }))
+          else if (how === 'a read of the group') {
+            f.broker.getComplexOrder = read
+            await engine.reconciler.readTargets(engine.intents.get(c.id)!)
+          } else await engine.recheck(c.id)
+          // and whatever is heard of the entry later
+          engine.onOrder('A1', mapOrder({ ...trigger, 'updated-at': trigger['updated-at'] + 100 }))
+          const now = engine.view(c.id)!
+          expect(now.broker).toMatchObject({ cancelResult: 'other', orders: exits.map((e) => ({ id: String(e.id), status: 'Expired' })) })
+          expect(now.broker!.orders.some((o) => o.filledQuantity)).toBe(false)
+          expect(now.outcome).toBe(answer === 'unknown' ? 'settled' : (answer as 'rejected' | 'accepted'))
+        })
+
+  it('an entry an earlier version had added to the result is taken out again', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const trigger = member('trigger-order', 'Filled')
+    const exits = [member('order', 'Live'), member('order', 'Live')]
+    f.broker.script = lost
+    const c = await cancelGroup()
+    f.engine.stop()
+    f.store.db.query("UPDATE intents SET broker = json_insert(broker, '$.orders[#]', json(?)) WHERE id = ?").run(JSON.stringify({ id: String(trigger.id), status: 'Filled', role: 'target' }), c.id)
+    for (const e of exits) Object.assign(e, { status: 'Expired', 'updated-at': e['updated-at'] + 5 })
+    const next = f.restart()
+    next.reconciler.stop()
+    expect((await next.recheck(c.id)).broker).toMatchObject({ cancelResult: 'other', orders: [{ status: 'Expired' }, { status: 'Expired' }] })
+  })
+
+  it('an entry partly filled and still open at the review is a target, with its fill', async () => {
+    f = fixture()
+    noScans()
+    const trigger = member('trigger-order', 'Live')
+    Object.assign(trigger, { legs: legs(10, 6, 4) })
+    const all = [trigger, member('order', 'Contingent'), member('order', 'Contingent')]
+    f.broker.script = () => ({ kind: 'acknowledged', complexOrderId: '88', orders: [] })
+    const c = await cancelGroup()
+    for (const o of all) stream(o, { status: 'Cancelled' })
+    expect(view(c.id).broker).toMatchObject({ cancelResult: 'mixed', orders: [{ id: String(trigger.id), filledQuantity: 4 }, {}, {}] })
+  })
+
+  it('an order the group got later does not end the offer of another cancel, whose review lists it; one more after that and nothing is sent', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    member('trigger-order', 'Filled')
+    const exits = [member('order', 'Live'), member('order', 'Live')]
+    f.broker.script = lost
+    const c = await cancelGroup()
+    const added = member('order', 'Live')
+    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    expect(view(c.id).broker!.orders).toHaveLength(2)
+    const again = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: c.id, clientRequestId: 'again' })
+    for (const o of [...exits, added]) expect(again.summary.join()).toContain(`#${o.id}`)
+    member('order', 'Live')
+    expect((await submit(again)).outcome).toBe('refused')
+    expect(f.broker.transmits).toHaveLength(1)
+  })
+
+  it('an exit changed after the review counts as it ended itself; the order that replaced it is no target', async () => {
+    f = fixture()
+    noScans()
+    const exits = [member('order', 'Live'), member('order', 'Live')]
+    f.broker.script = lost
+    const c = await cancelGroup()
+    stream(exits[0], { status: 'Cancelled' })
+    const replacement = member('order', 'Live')
+    stream(replacement, {})
+    expect(view(c.id)).toMatchObject({ outcome: 'unknown' })
+    stream(exits[1], { status: 'Cancelled' })
+    expect(view(c.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
+    expect(view(c.id).broker!.orders.map((o) => o.id)).toEqual(exits.map((e) => String(e.id)))
+  })
 })
 
 describe('S8: a late write never undoes newer evidence', () => {

@@ -53,7 +53,7 @@ export interface BrokerPort {
     findOrderByExternalId(ext: string): Order[]
     order(id: string): Order | undefined
   }
-  dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string): Promise<DryRunResult>
+  dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string, legs?: OrderRequest['legs']): Promise<DryRunResult>
   /** make sure the next mutation can go out at once (fresh OAuth token); runs BEFORE the claim */
   prepareMutation?(): Promise<void>
   /** why this account's state is not synchronized with tastytrade (failed load, stream down), if it is not */
@@ -401,6 +401,7 @@ export class OrderEngine {
     let context: IntentContext = {}
     let effectivePrice: IntentRow['view']['effectivePrice']
     let targetOrderId: string | undefined
+    let originalLegs: OrderRequest['legs'] | undefined
     if (operation === 'place') {
       if (!params.order) throw new OrderError('bad_request', 'order is required')
       const errs = validateOrder(params.order)
@@ -462,6 +463,7 @@ export class OrderEngine {
         // Legs only for validation and valuation; the PUT body carries none.
         legs: original.legs.map((l) => ({ instrumentType: l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
       }
+      originalLegs = req.legs
       const errs = validateOrder(req)
       if (errs.length) throw new OrderError('bad_request', errs.join('; '))
       const f = await this.freezeOrder(port, req)
@@ -487,7 +489,7 @@ export class OrderEngine {
     let review: IntentRow['review'] = 'reviewed'
     let error: string | undefined
     try {
-      dryRun = stripRaw(await port.dryRun(acct.accountNumber, operation, request, targetOrderId))
+      dryRun = stripRaw(await port.dryRun(acct.accountNumber, operation, request, targetOrderId, originalLegs))
     } catch (e) {
       dryRun = { ok: false, errors: [{ code: (e as { code?: string }).code ?? 'dry_run_failed', message: (e as Error).message }], warnings: [] }
     }

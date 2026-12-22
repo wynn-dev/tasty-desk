@@ -138,6 +138,20 @@ describe('uninstall when stopping fails (finding #23)', () => {
     }
   })
 
+  it('can uninstall from the manifest even if the config is broken', async () => {
+    const { main } = await import('../src/cli')
+    const { root, configDir, plan } = setup()
+    try {
+      writeFileSync(join(configDir, 'config.json'), '{')
+      writeFileSync(join(configDir, 'service.json'), JSON.stringify({ ...readManifest(configDir), uninstall: [] }))
+      await main(['service', 'uninstall', '--config', configDir])
+      expect(existsSync(plan.unitPath)).toBe(false)
+      expect(readManifest(configDir)).toBeNull()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('removes everything when the service was simply not loaded', () => {
     const { root, configDir, plan } = setup()
     try {

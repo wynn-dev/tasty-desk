@@ -87,6 +87,8 @@ type FetchLike = (input: string, init: RequestInit) => Promise<Response>
  *   instead of retrying after a 401;
  * - redirects are not followed (`redirect: 'manual'`), so a 307/308 can never
  *   re-send the body to another URL; a 3xx is reported as an uncertain outcome;
+ * - they never use a pooled socket (`keepalive: false`), because Bun's fetch
+ *   silently repeats a PUT or DELETE when one closes before an answer;
  * - a network error, a timeout, a 5xx, a 3xx or an unreadable/malformed 2xx
  *   body is flagged `uncertain` so callers reconcile instead of resending.
  */
@@ -202,6 +204,9 @@ export class HttpTransport implements Transport {
           },
           body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
           redirect: 'manual',
+          // Bun repeats a PUT or DELETE by itself when the pooled socket it used
+          // closes before an answer. A mutation gets a connection of its own.
+          ...(idempotent ? {} : { keepalive: false }),
           signal: AbortSignal.timeout(idempotent ? 15_000 : 20_000)
         })
         // Reading the body can fail too (connection reset mid-response).

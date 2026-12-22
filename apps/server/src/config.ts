@@ -98,10 +98,10 @@ export function validateConfig(c: ServerConfig): string[] {
   if (c.version !== 1) errs.push(`unsupported config version ${c.version}`)
   if (!c.serverId) errs.push('serverId is missing')
   if (!['production', 'sandbox', 'simulator'].includes(c.env)) errs.push(`env must be production, sandbox or simulator (got ${c.env})`)
-  if (!c.listen?.host) errs.push('listen.host is missing')
+  if (typeof c.listen?.host !== 'string' || !c.listen.host) errs.push('listen.host must be a non-empty string')
   if (!Number.isInteger(c.listen?.port) || c.listen.port < 0 || c.listen.port > 65535) errs.push('listen.port must be 0-65535')
-  if (c.tls && (!c.tls.cert || !c.tls.key)) errs.push('tls needs both cert and key')
-  if (!c.dataDir) errs.push('dataDir is missing')
+  if (c.tls && (typeof c.tls.cert !== 'string' || !c.tls.cert || typeof c.tls.key !== 'string' || !c.tls.key)) errs.push('tls needs both cert and key paths')
+  if (typeof c.dataDir !== 'string' || !c.dataDir) errs.push('dataDir must be a non-empty path')
   if (c.publicUrl && !/^https?:\/\//.test(c.publicUrl)) errs.push('publicUrl must start with http:// or https://')
   if (!(c.limits?.authPerMinute > 0)) errs.push('limits.authPerMinute must be positive')
   if (!(c.limits?.orderActionsPerMinute > 0)) errs.push('limits.orderActionsPerMinute must be positive')
@@ -121,6 +121,7 @@ export function loadConfig(configDir: string): ServerConfig {
   } catch (e) {
     throw new Error(`${p} is not valid JSON: ${(e as Error).message}`)
   }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`Config ${p} must be a JSON object`)
   const base = defaultConfig(configDir)
   const c: ServerConfig = {
     ...base,
@@ -130,10 +131,10 @@ export function loadConfig(configDir: string): ServerConfig {
     limits: { ...base.limits, ...(raw.limits ?? {}) },
     serverId: raw.serverId ?? ''
   }
-  c.dataDir = resolve(configDir, c.dataDir)
-  if (c.tls) c.tls = { ...c.tls, cert: resolve(configDir, c.tls.cert), key: resolve(configDir, c.tls.key) }
   const errs = validateConfig(c)
   if (errs.length) throw new Error(`Config ${p} has problems:\n  - ${errs.join('\n  - ')}`)
+  c.dataDir = resolve(configDir, c.dataDir)
+  if (c.tls) c.tls = { ...c.tls, cert: resolve(configDir, c.tls.cert), key: resolve(configDir, c.tls.key) }
   return c
 }
 

@@ -49,13 +49,15 @@ The repository is a pnpm workspace:
 Download `tdsrv` for your platform from the rolling [edge release](../../releases/tag/edge) (check it against `SHA256SUMS`), put it on your `PATH`, and make it executable:
 
 ```bash
-install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
+sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
 tdsrv version
 ```
 
 Every command takes `--config <dir>`. The default is `~/.config/tdsrv` on Linux (`/etc/tdsrv` as root) and `~/Library/Application Support/tdsrv` on macOS. `TDSRV_HOME` also sets it.
 
 ### 1. Set up and log in
+
+Run `init` once. For another device to connect, use one of the `init` commands in step 2 **instead** of the loopback example below. For a system-wide Linux service, use the separate setup in step 3.
 
 ```bash
 tdsrv init --env production          # or sandbox, or simulator (no account needed)
@@ -65,7 +67,7 @@ tdsrv doctor                         # checks files, TLS, tastytrade reachabilit
 
 To get the tastytrade credentials: on my.tastytrade.com go to **Manage → My Profile → API → OAuth Applications**, create an app with scopes `read` and `trade`, and save the client secret. Then **Manage → Create Grant** gives you a refresh token. `tdsrv login` checks them by refreshing a token before it saves anything. Non-interactive: `tdsrv login --secret-file F --refresh-file F`.
 
-To try everything without an account: `tdsrv init --env simulator` (or `tdsrv start --simulator`). The simulator is a synthetic market that speaks the real tastytrade protocols.
+To try it without an account, use `--env simulator` instead of `--env production` and skip `login`. The simulator is a synthetic market that speaks the real tastytrade protocols. `tdsrv start --simulator` overrides an existing config for one run; it still needs `init` first.
 
 ### 2. Choose how clients reach it
 
@@ -110,17 +112,36 @@ Anything else (0.0.0.0 or a public address without TLS) needs `--insecure`, and 
 
 ### 3. Run it
 
+Run `tdsrv start` in the foreground (Ctrl-C to stop), or install a background service, not both. On Linux, use systemd 240 or newer. To start a user service at boot and keep it running after logout, run `sudo loginctl enable-linger "$USER"`.
+
 ```bash
-tdsrv start                          # foreground; Ctrl-C to stop
-tdsrv service install                # systemd user unit (Linux) or launchd agent (macOS); prints what it writes
-sudo tdsrv service install --system --user-name tdsrv     # system-wide unit, hardened
-tdsrv service status | logs | restart | stop | start
-tdsrv service uninstall              # removes exactly what install created
+tdsrv service install                # systemd user unit (Linux) or launchd agent (macOS)
+tdsrv service status
+tdsrv status                         # effective mode, URL and device count
+tdsrv service logs                   # follow logs; Ctrl-C to exit
 ```
 
-On Linux, a user service stops when you log out unless you run `sudo loginctl enable-linger $USER`.
+Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. To upgrade, verify the new download, repeat the `sudo install` command above and run `tdsrv service restart`. Don't run `init` again.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
+
+**Optional: system-wide Linux service.** On a fresh host, use a dedicated account instead of the user setup. Root manages the unit and config; the service account owns the key and data. This example starts a loopback simulator; add your network options to `init` if needed.
+
+```bash
+sudo useradd --system --user-group --home-dir /var/lib/tdsrv --shell /usr/sbin/nologin tdsrv
+sudo tdsrv init --env simulator
+sudo chgrp tdsrv /etc/tdsrv /etc/tdsrv/config.json
+sudo chmod 710 /etc/tdsrv
+sudo chmod 640 /etc/tdsrv/config.json
+sudo chown tdsrv:tdsrv /etc/tdsrv/master.key /var/lib/tdsrv /var/lib/tdsrv/tdsrv.db
+sudo -u tdsrv tdsrv doctor --config /etc/tdsrv
+sudo tdsrv service install --system --user-name tdsrv
+sudo chgrp tdsrv /etc/tdsrv/service.json
+sudo chmod 640 /etc/tdsrv/service.json
+sudo tdsrv service status
+```
+
+For this setup, use `sudo tdsrv service …` for service commands and run other commands as the service account, e.g. `sudo -u tdsrv tdsrv pair --config /etc/tdsrv`.
 
 ## Pair a device
 
@@ -159,7 +180,7 @@ New devices get `read` and `preview`. `admin` does not imply `trade`.
 - **Notarized releases** (recommended): download the `.dmg` for your Mac from the latest versioned [release](../../releases) (`arm64` = Apple Silicon, `x64` = Intel). They are signed with a Developer ID and notarized by Apple, so they open without warnings.
 - **Edge builds** are rebuilt on every push to `main` ([edge](../../releases/tag/edge)). They only have an ad-hoc signature, so macOS quarantines them after download: right-click → **Open** the first time, or run `xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"`.
 
-Maintainers build a notarized release with `apps/desktop/scripts/release-mac.sh` (Developer ID certificate in the keychain plus an App Store Connect API key; see the script header).
+On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of the latest green `origin/main`. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them.
 
 On first start it opens the **Server** dialog. It needs a server; there is no direct-to-tastytrade mode any more.
 

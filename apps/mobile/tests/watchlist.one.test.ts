@@ -91,6 +91,13 @@ test(
     await app.getByTestId('watch-edit-done').tap()
     await until(app, async () => (await app.getByTestId('watch-edit-done').count()) === 0, 'the sheet closed')
     await app.clock.advance(800)
+    // the pane keeps a way back to the rows, however often the sheet is closed
+    await app.getByTestId('watch-edit-rows').tap()
+    await until(app, exists(app, 'watch-edit-done'), 'the sheet again')
+    await app.clock.advance(800)
+    await app.getByTestId('watch-edit-done').tap()
+    await until(app, async () => (await app.getByTestId('watch-edit-done').count()) === 0, 'the sheet closed again')
+    await app.clock.advance(800)
     await app.getByTestId('list-rename').tap()
     await until(app, shows(app, 'Rename Main'), 'Rename, from the pane')
   },

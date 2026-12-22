@@ -4,7 +4,7 @@
 import type { WatchItem } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useValue } from 'one/values'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { instrumentOf, watchlists } from '../lib/data'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { haptic } from '../lib/haptics'
@@ -27,6 +27,7 @@ import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
+import { editNext, editView, followEdits } from '../lib/editMode'
 import { EDIT, editNames, nameSize, WATCH, watchFit, watchName, type WatchFit } from '../lib/gridFit'
 import { barText, pt, useTextScale } from '../lib/textScale'
 
@@ -38,29 +39,27 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const selected = useStore(ui, (s) => s.symbol.symbol)
   const list = lists.lists.find((l) => l.name === current) ?? lists.lists[0]
   const items = list?.items ?? []
-  const [editing, setEditing] = useState(false)
-  // DONE in the editor's sheet closes that alone: the pane still has the lists' own buttons
-  const [sheetDone, setSheetDone] = useState(false)
+  const [mode, act] = useReducer(editNext, 'off')
   const [search, setSearch] = useState(false)
   const [sheet, setSheet] = useState<ListSheetOf | null>(null)
-  const mode = useGridMode()
+  const grid = useGridMode()
   const client = useStore(clientRef)
   const locked = listsLocked(useStore(conn), lists.rev)
   const lockedFor = useSettled(locked)
-  // why an edit did not stick: until it is dismissed or an edit is saved
+  // why an edit did not stick: until it is dismissed or a later edit is saved
   const [failed, setFailed] = useState<string | null>(null)
   // iOS's list keeps a drop that was refused before it had settled, and removes by position: it starts afresh
   const [refused, setRefused] = useState(0)
-  const run = useCallback((edit: Promise<void>) => {
-    edit.then(
-      () => setFailed(null),
-      (e: Error) => {
+  const [run] = useState(() =>
+    followEdits(
+      (why) => {
         haptic.error()
-        setFailed(e.message)
+        setFailed(why)
         setRefused((n) => n + 1)
-      }
+      },
+      () => setFailed(null)
     )
-  }, [])
+  )
   const remove = useCallback(
     (symbol: string) => {
       haptic.tap('medium')
@@ -69,11 +68,8 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
     [list?.name, run]
   )
   useEffect(() => {
-    if (locked) setEditing(false)
+    if (locked) act('locked')
   }, [locked])
-  useEffect(() => {
-    if (!editing) setSheetDone(false)
-  }, [editing])
   const streamers = useMemo(() => items.map((i) => i.streamerSymbol), [items])
   useQuoteSubs(streamers)
   useEffect(() => {
@@ -96,10 +92,11 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const fit = useMemo(() => watchFit(w, text, !!dense), [w, text, dense])
   const rowH = fit.row * fit.zoom
   const edit = useMemo(() => editNames(items.map((i) => i.symbol), EDIT.room(w)), [items, w])
-  // too narrow to tell two contracts apart: the editor takes a sheet, never over another
-  const inPane = editing && (!w || edit.fits)
-  const inSheet = editing && !inPane && !sheetDone && !sheet && !search
-  const editor = editing && list ? <Editor key={`${refused} ${list.name}`} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
+  // too narrow to tell two contracts apart: the rows are edited in a sheet, never over another
+  const view = editView(mode, !w || edit.fits, !!sheet || search)
+  const inPane = view.editor === 'pane'
+  const inSheet = view.editor === 'sheet'
+  const editor = view.editor && list ? <Editor key={`${refused} ${list.name}`} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
   // drawn once, where the editor is
   const notice = failed ?? lockedFor ? (
     <div className="banner" data-testid="watch-notice">
@@ -121,21 +118,31 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
                 key={l.name}
                 type="button"
                 className={l.name === list?.name ? 'chip chipOn' : 'chip'}
-                onClick={() => ui.set((s) => ({ ...s, watchlist: l.name }))}
+                onClick={() => {
+                  if (l.name !== list?.name) act('list')
+                  ui.set((s) => ({ ...s, watchlist: l.name }))
+                }}
               >
                 {l.name.toUpperCase()}
               </button>
             ))}
           </div>
         </UI.Scroll>
-        <button type="button" className="iconBtn" disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
-          {editing ? 'DONE' : 'EDIT'}
+        <button type="button" className="iconBtn" disabled={!!locked} aria-label={view.head === 'done' ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => act(view.head)}>
+          {view.head === 'done' ? 'DONE' : 'EDIT'}
         </button>
         <button type="button" className="iconBtn" disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: pt(20) }}>
           +
         </button>
       </div>
-      {editing ? <ManageLists current={list} onOpen={setSheet} /> : null}
+      {view.lists ? <ManageLists current={list} onOpen={setSheet} /> : null}
+      {view.again ? (
+        <div className="row bar" style={{ flex: 'none', padding: '6px 10px', borderBottom: '1px solid var(--line)' }}>
+          <button type="button" className="btn btnSm" data-testid="watch-edit-rows" onClick={() => act('edit')}>
+            Edit rows
+          </button>
+        </div>
+      ) : null}
       {inSheet ? null : notice}
       <div className="thead" style={{ padding: `0 ${6 * fit.zoom}px`, '--fs': String(Math.min(barText(text), fit.zoom)) }}>
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>
@@ -157,13 +164,21 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
         </div>
       ) : inPane ? (
         editor
-      ) : mode === 'canvas' ? (
+      ) : grid === 'canvas' ? (
         <WatchCanvas
           items={items}
           fit={fit}
           selected={selected}
           onSelect={select}
-          onEdit={locked ? undefined : () => setEditing(true)}
+          onEdit={
+            locked
+              ? undefined
+              : () => {
+                  // long-press edits the rows, like the system lists
+                  if (mode !== 'rows') haptic.tap('medium')
+                  act('edit')
+                }
+          }
           onRemove={locked || dense ? undefined : remove}
         />
       ) : (
@@ -178,7 +193,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
         />
         </div>
       )}
-      <TallSheet open={inSheet} title={`Edit ${list?.name ?? ''}`} share={0.95} onClose={() => setSheetDone(true)} top={notice} testID="watch-edit-sheet" closeID="watch-edit-done">
+      <TallSheet open={inSheet} title={`Edit ${list?.name ?? ''}`} share={0.95} onClose={() => inSheet && act('sheetDone')} top={notice} testID="watch-edit-sheet" closeID="watch-edit-done">
         {inSheet ? editor : null}
       </TallSheet>
       <ListSheet sheet={sheet} lists={lists.lists} onClose={() => setSheet(null)} />
@@ -470,12 +485,7 @@ function WatchCanvas({
               if (it) onSelect(it)
             }
       }
-      onLongPress={() => {
-        // long-press opens edit mode (reorder, remove) like the system lists
-        if (!onEdit) return
-        haptic.tap('medium')
-        onEdit()
-      }}
+      onLongPress={onEdit}
       rowLayer={onRemove ? <SwipeRows items={items} rowH={fit.row * fit.zoom} onSelect={onSelect} onRemove={onRemove} /> : null}
       testID="watch-canvas"
     />

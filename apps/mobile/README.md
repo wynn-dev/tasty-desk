@@ -18,10 +18,15 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - 17 drawing tools with touch handles, synced per symbol through the server;
   - position and working-order lines; drag an order line to change its price, confirmed with Face ID or Touch ID;
   - quote stats underneath.
-- **Option chain.** An expirations strip and strikes around the money, with delta and IV when there is room.
+- **Option chain.** It opens at the money: for every symbol and expiration, and again when a cached price turns live. Once your finger has moved it, it stays where you left it.
+  - The header scrolls sideways: IV rank and percentile, HV 30, IV − HV, earnings, ex-dividend, liquidity, and the put/call volume and open interest ratios of the chosen expiration.
+  - Each expiration shows its kind (W, M, Q, EOM), AM or PM settlement, days left, IV, the expected move in $ and %, the root when a symbol has several, and E and D marks for earnings and dividends.
+  - Among the strikes: the price line in amber, 1σ and 2σ expected-move lines, positions as filled tags and working orders as outlined ones.
+  - COLS picks the columns, from the desktop's list. The chain shows as many of them as the width takes, bid and ask first.
   - Tap a bid to sell or an ask to buy. MULTI-LEG appends legs.
   - One-tap builders: calls, puts, debit and credit verticals, straddles, strangles, iron condors.
   - A **risk graph** for the staged trade: P/L at the first expiration and today (Black-Scholes with each leg's live IV), with breakevens and max profit/loss.
+- **Volatility views.** VOL, beside CHAIN: smile, term structure, 25-delta skew, a heatmap by delta, and a 3D surface you turn with a finger (double-tap to reset). They are live from the server's surface, and touching one selects a strike or an expiration for the chain too.
 - **Ticket.** Stocks, options (up to 4 legs) and futures:
   - order types LMT, MKT, STP and STP LMT;
   - time in force DAY, GTC, EXT, GTC EXT and GTD;
@@ -118,6 +123,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
 | `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe: three server intents, each signed once with the trade key and sent once. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
+| `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |
 | `layout` | Closed → tabs; flat → 3-pane desk; book → split row; tabletop → split column; iPhone → tabs. The staged order survives every change. |
 
 **Run them with a test build.** A release-mode build cannot be driven: the runner needs One's diagnostics, and `TD_TEST_HOOKS=1` also compiles in the fixtures and the biometric stub.
@@ -189,5 +195,4 @@ It needs a Mac with Xcode 27, Node, pnpm and One CLI 3.18. Each upload needs a h
 - **Price alerts on the chart.** The engine draws them, but the server has no alerts API yet.
 - **Live QR scanning on a device is untested.** The simulator has no camera; VisionKit's scanner is guarded off there. The deep-link path (scan with the Camera app, which opens `tastydesk://pair`) was tested.
 - **Hardware numbers.** Startup and CPU were measured on a 60 Hz simulator. Testing 120 Hz gesture pacing still needs a phone (docs/PERFORMANCE.md).
-- **Initial scroll of the canvas chain.** It should start at the money; the canvas grid's `scrollTo` does not take effect yet, so the chain opens at the lowest strike shown.
 - **Second open() in a test.** The iOS runner allows one `open()` per test, so later fixture changes go through a hidden control in test builds (`FixtureControl` in `app/App.tsx`).

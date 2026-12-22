@@ -103,6 +103,21 @@ Raw data: [bench/grid-duo-sim.txt](bench/grid-duo-sim.txt).
   - redraw only tables whose visible rows changed;
   - record one picture per row band.
 
+## The 3D volatility surface
+
+The surface is one `UI.Canvas` with no React render while it turns. It is drawn with a flat painter's algorithm (far strips first), because `UI.Drawing` has no vertex or point batches.
+
+**Bench** (`/bench?mode=surface` in test builds): the iPhone Duo simulator on the shared Mac, 12 s per run, the camera turning on every frame, while the feed sends 900 quotes/s. "Draw" is the time inside the draw callback.
+
+| Version | fps | Frames > 25 ms | Draw p50 | Draw p95 |
+|---|---:|---:|---:|---:|
+| One path per cell (1 run, Mac busy) | 48.4 | – | – | – |
+| Neighbouring cells of one shade share a path (2 runs) | 57.2, 59.5 | – | 12.0, 10.3 ms | 15.6, 11.0 ms |
+| **Each path sent as one SVG string (2 runs)** | **60, 60** | **0, 0** | **4.7, 6.3 ms** | **5.4, 10.1 ms** |
+
+- **Every `moveTo` and `lineTo` is its own call from JavaScript to native.** Those calls cost more than the drawing. `Path.MakeFromSVGString` passes a whole path in one call and halved the time.
+- **Decision:** the surface stays. It holds the simulator's 60 Hz with room to spare. At 120 Hz a frame has 8.3 ms, which the p50 fits and the slower run's p95 does not: measure on a device.
+
 ## Other measures in place
 
 - **Quote updates:** coalesced per frame (one `requestAnimationFrame` flush). Rows subscribe per symbol; canvases redraw from one value with no React render.

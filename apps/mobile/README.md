@@ -11,7 +11,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 ## What it does
 
-- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe to remove, or tap EDIT and drag a row by its handle. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
+- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe to remove, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;

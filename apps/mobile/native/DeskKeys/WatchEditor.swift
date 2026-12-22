@@ -53,6 +53,7 @@ public struct WatchEditor: View {
     }
     .listStyle(.plain)
     .ignoresSafeArea(.container, edges: .horizontal)
+    .contentMargins(.trailing, 12, for: .scrollContent)
     .scrollContentBackground(.hidden)
     .environment(\.editMode, .constant(.active))
     .environment(\.colorScheme, dark ? .dark : .light)

@@ -442,6 +442,8 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const [batches, setBatches] = useState<Record<string, CancelJobResult[]>>({})
   const batch = batches[account ?? ''] ?? []
   const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? WORKING.has(o.status) : o.status === 'Filled'))
+  // The server lists the last changed first. Rows with buttons keep their place: none may move under a press.
+  if (filter === 'working') shown.sort((a, b) => Number(b.id) - Number(a.id))
   const working = orders.filter((o) => WORKING.has(o.status) && o.cancellable && o.status !== 'Cancel Requested')
   const noChanges = useNoChanges()
 

@@ -338,6 +338,23 @@ describe('orders, permissions and read-only (protocol v2)', () => {
     }
   })
 
+  it('a submit held back until the client gives up says why, not that the outcome is unknown', async () => {
+    const c = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const i = await c.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1) })
+    const port = h.server.session.brokerage!
+    const real = port.accountUnavailable
+    port.accountUnavailable = () => 'Account A1 is still loading its orders and positions'
+    ;(c.client as unknown as { opts: { orderRetryMs: number } }).opts.orderRetryMs = 300
+    try {
+      const e = (await c.client.submitIntent({ intentId: i.id, accountNumber: A1 }).catch((x: RpcError) => x)) as RpcError
+      expect(e.message).toMatch(/still loading its orders and positions; nothing was sent/)
+      expect(e.code).toBe('not_connected')
+    } finally {
+      port.accountUnavailable = real
+      c.client.close()
+    }
+  })
+
   it('quick send (preview + submit in one action) works in the simulator', async () => {
     const i = await t.client.call('orders.preview', { accountNumber: A1, order: limitBuy('AAPL', 1, 1), submit: true })
     expect(i.outcome).toBe('accepted')

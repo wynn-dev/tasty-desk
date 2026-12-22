@@ -1,6 +1,7 @@
 // The order ticket model: what the user staged -> the exact OrderRequest the
 // server receives, and the words the send button shows. Pure; unit tested.
 import { closingAction, isBuy, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
+import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
 import { isOption, optionLabel, parseOcc } from '@tasty-desk/core/symbols'
 import type { AgentApproval, BracketRequest, Env, Instrument, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 
@@ -253,6 +254,9 @@ export function orderWords(o: Order): string {
 
 /** The price a change moves: the trigger of a stop, else the limit. */
 export const orderPrice = (o: Pick<Order, 'orderType' | 'price' | 'stopTrigger'>) => (o.orderType === 'Stop' ? o.stopTrigger : o.price)
+
+/** The price of a finished order: its fill price (undefined when its listed fills do not cover all that filled), or its limit if nothing did. */
+export const donePrice = (o: Order) => (executedOf(o) > 0 ? fillPrice(o) : o.price)
 
 /** The price a reviewed change will send, exactly as stored. */
 export const intentPrice = (i: OrderIntent) => (i.request ? orderPrice(requestOf(i.request)) : undefined)

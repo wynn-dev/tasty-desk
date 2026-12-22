@@ -9,7 +9,7 @@
 // reports the intent (lib/orderFlow.ts, lib/intents.ts).
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { randomBase64Url, type PreviewParams } from '@tasty-desk/protocol'
-import { call, conn, loadIntents, onServer, signingClient } from './conn'
+import { call, conn, getClient, loadIntents, onServer, signingClient } from './conn'
 import { account, accountLive, chooseAccount, positionQty } from './data'
 import { confirmTrade } from './device'
 import { putIntents, putLost } from './intents'
@@ -32,6 +32,18 @@ const changeFlow = createOrderFlow(api, sink)
 onServer('intent', (i) => {
   ticketFlow.note(i)
   changeFlow.note(i)
+})
+
+// A replacement client has no history. Even a finished order can get a
+// corrected fill. Read the displayed results the SDK isn't already refreshing.
+onServer('ready', () => {
+  const c = getClient()
+  if (!c) return
+  const tracked = new Set(c.pendingIntents)
+  for (const flow of [ticketFlow, changeFlow]) {
+    const p = flow.phase.get()
+    if (p.kind === 'sent' && !tracked.has(p.intent.id)) void c.refreshIntent(p.intent.id).catch((e) => console.warn('intents.get', e))
+  }
 })
 
 /** A review is on screen or on its way: what it was made from must not change under it. */

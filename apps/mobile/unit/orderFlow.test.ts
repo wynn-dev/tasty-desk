@@ -1,6 +1,7 @@
 import { ERR, RpcError, type PreviewParams } from '@tasty-desk/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OrderIntent } from '@tasty-desk/core/types'
+import { outcomeOf } from '../lib/intents'
 import { createOrderFlow, isLostAnswer } from '../lib/orderFlow'
 import { intentOf } from './intents'
 
@@ -97,6 +98,88 @@ describe('order flow', () => {
     expect(flow.phase.get()).toEqual({ kind: 'editing' })
     expect(sink.put).toHaveBeenLastCalledWith(expect.objectContaining({ outcome: 'expired' }))
     expect(api.get).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['accepted', 'Rejected', 0, 'Rejected', 'bad'],
+    ['accepted', 'Filled', 10, 'Filled', 'ok'],
+    ['accepted', 'Live', 5, '5 of 10 filled', 'wait'],
+    ['accepted', 'Cancelled', 0, 'Cancelled', 'bad'],
+    ['accepted', 'Cancelled', 5, 'Cancelled, 5 of 10 filled', 'bad'],
+    ['unknown', 'Live', 0, 'Sent · order 7', 'ok']
+  ] as const)('shows a later result for %s → %s (%i filled)', async (before, status, filledQuantity, text, tone) => {
+    const { flow } = setup(async () => intentOf({ outcome: before, updatedAt: 2000 }))
+    await flow.review(params, label)
+    await flow.send()
+    const broker = { orderId: '7', status, orders: [{ id: '7', status, quantity: 10, filledQuantity }] }
+    const result = intentOf({ outcome: status === 'Rejected' ? 'rejected' : 'accepted', broker, updatedAt: 3000 })
+    flow.note(result)
+    const p = flow.phase.get()
+    expect(p).toMatchObject({ kind: 'sent', intent: result })
+    if (p.kind === 'sent') expect(outcomeOf(p.intent)).toEqual({ text: expect.stringContaining(text), tone })
+  })
+
+  it('counts the 15-second dry run against the server’s 120-second review', async () => {
+    const { api, flow } = setup(async (i) => i)
+    api.preview.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve(intentOf()), 15_000)))
+    const review = flow.review(params, label)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await review
+    await vi.advanceTimersByTimeAsync(104_999)
+    expect(flow.phase.get().kind).toBe('reviewed')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(flow.phase.get().kind).toBe('failed')
+  })
+
+  it('does not offer Send if the review is already expired on arrival', async () => {
+    const { api, flow } = setup(async (i) => i)
+    const review = flow.review(params, label)
+    vi.setSystemTime(Date.now() + 120_000)
+    await review
+    expect(flow.phase.get().kind).toBe('failed')
+    expect(api.submit).not.toHaveBeenCalled()
+  })
+
+  it('never restores Send when Face ID is cancelled after expiry', async () => {
+    let cancel!: (e: Error) => void
+    const { api, flow } = setup(() => new Promise((_, reject) => (cancel = reject)))
+    await flow.review(params, label)
+    const send = flow.send()
+    await vi.advanceTimersByTimeAsync(121_000)
+    expect(flow.phase.get().kind).toBe('sending')
+    cancel(new Error('Cancelled. Nothing was sent.'))
+    await send
+    expect(flow.phase.get()).toMatchObject({ kind: 'failed', messages: [expect.stringMatching(/expired/)] })
+    await flow.send()
+    expect(api.submit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the original deadline when the prompt is cancelled before expiry', async () => {
+    const { flow } = setup(() => Promise.reject(new Error('Cancelled')))
+    await flow.review(params, label)
+    await vi.advanceTimersByTimeAsync(119_750)
+    await flow.send()
+    expect(flow.phase.get().kind).toBe('reviewed')
+    await vi.advanceTimersByTimeAsync(250)
+    expect(flow.phase.get().kind).toBe('failed')
+  })
+
+  it('respects a server expiry that arrived during the biometric prompt', async () => {
+    const { flow } = setup(() => Promise.reject(new Error('Cancelled')))
+    await flow.review(params, label)
+    const send = flow.send()
+    flow.note(intentOf({ outcome: 'expired', updatedAt: 121_000 }))
+    await send
+    expect(flow.phase.get().kind).toBe('failed')
+  })
+
+  it('checks expiry before prompting even if iOS suspended the timer', async () => {
+    const { api, flow } = setup(async (i) => i)
+    await flow.review(params, label)
+    vi.setSystemTime(Date.now() + 120_000)
+    await flow.send()
+    expect(api.submit).not.toHaveBeenCalled()
+    expect(flow.phase.get().kind).toBe('failed')
   })
 
   it('expires a review on the phone when it expires on the server', async () => {

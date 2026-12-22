@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { executedLeg, filledOf, fillsCover, isTerminal, orderStatusText } from '@tasty-desk/core'
 import type {
   Account,
   AccountSnapshot,
@@ -174,7 +175,6 @@ const submitInput = z.object({
 // ------------------------------------------------------------------ helpers
 
 const OPTION_TYPES = new Set(['Equity Option', 'Future Option'])
-const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 
 const money = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
@@ -521,17 +521,26 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
       const s = ctx.session()
-      const orders = a.status === 'today' ? await s.todayOrders(a.accountNumber) : s.snapshot(a.accountNumber).orders.filter((o) => !TERMINAL.has(o.status))
+      const orders = a.status === 'today' ? await s.todayOrders(a.accountNumber) : s.snapshot(a.accountNumber).orders.filter((o) => !isTerminal(o.status))
       return orders.map((o) => ({
         id: o.id,
-        status: o.status,
+        status: orderStatusText(o),
         orderType: o.orderType,
         timeInForce: o.timeInForce,
         price: o.price,
         priceEffect: o.priceEffect,
         stopTrigger: o.stopTrigger,
         underlying: o.underlying,
-        legs: o.legs.map((l) => ({ symbol: l.symbol, instrumentType: l.instrumentType, action: l.action, quantity: l.quantity, remainingQuantity: l.remainingQuantity, fills: l.fills })),
+        legs: o.legs.map((l) => ({
+          symbol: l.symbol,
+          instrumentType: l.instrumentType,
+          action: l.action,
+          quantity: l.quantity,
+          remainingQuantity: l.remainingQuantity,
+          fills: l.fills,
+          // absent when the list is whole
+          fillsNote: fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
+        })),
         cancellable: o.cancellable,
         editable: o.editable,
         complexOrderId: o.complexOrderId,

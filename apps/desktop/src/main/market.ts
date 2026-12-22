@@ -224,12 +224,12 @@ export class DesktopMarket {
       sub.fromTime = fromTime
       this.client?.extendCandles(symbol, period, fromTime, rth)
     }
-    if (c > 0) return
     if (!sub) {
       sub = { symbol, period, rth, fromTime, windows: 0, bars: null }
       this.candles.set(key, sub)
       this.client?.subscribeCandles(symbol, period, fromTime, rth)
     } else if (sub.bars && !wc.isDestroyed()) {
+      // Also for a second chart in the same window: it has no bars yet.
       wc.send(EVT.candles, { key, snapshot: true, candles: [...sub.bars.values()].sort((a, b) => a.time - b.time) })
     }
     if (!sub.bars && !wc.isDestroyed()) {
@@ -237,7 +237,7 @@ export class DesktopMarket {
       const cached = this.hooks.cachedCandles?.(key)
       if (cached?.length) wc.send(EVT.candles, { key, snapshot: true, candles: cached, stale: true })
     }
-    sub.windows++
+    if (c === 0) sub.windows++
   }
 
   unsubscribeCandles(wc: WebContents, symbol: string, period: string, rth: boolean) {

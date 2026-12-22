@@ -6,7 +6,12 @@ import { applyAccounts } from '../lib/data'
 import { answerApproval, approvalReview, cancelOrder, editTicket, review, reviewChange, send, sendChange, ticketPhase } from '../lib/orders'
 import { intentOf } from './intents'
 
-const { prompts, call } = vi.hoisted(() => ({ prompts: [] as string[], call: vi.fn() }))
+const { prompts, call, listeners, client } = vi.hoisted(() => ({
+  prompts: [] as string[],
+  call: vi.fn(),
+  listeners: new Map<string, () => void>(),
+  client: { pendingIntents: [] as string[], refreshIntent: vi.fn(async () => {}) }
+}))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
 vi.mock('../lib/device', () => ({ confirmTrade: () => {} }))
 vi.mock('../lib/quotes', () => ({ getQuote: () => undefined, isFresh: () => false }))
@@ -19,7 +24,8 @@ vi.mock('../lib/conn', () => {
     call,
     conn: { get: () => ({ status: { env: 'mock' } }) },
     loadIntents: async () => {},
-    onServer: () => {},
+    onServer: (name: string, fn: () => void) => listeners.set(name, fn),
+    getClient: () => client,
     signingClient: () => ({ submitConfirmed: sign, cancelConfirmed: sign, approveConfirmed: sign })
   }
 })
@@ -48,8 +54,21 @@ beforeEach(() => {
   applyAccounts([{ accountNumber: 'SIM0001', accounts: [], positions: [], orders: [entry, profit, loss, ...others] } as unknown as AccountSnapshot], undefined)
 })
 
+it('refreshes the displayed result by id even when a new client has no history', () => {
+  const intent = intentOf({ outcome: 'accepted' })
+  ticketPhase.set({ kind: 'sent', intent, label: 'Buy JPM' })
+  listeners.get('ready')!()
+  expect(client.refreshIntent).toHaveBeenCalledWith(intent.id)
+  // The SDK already reads the orders it is tracking.
+  client.pendingIntents = [intent.id]
+  listeners.get('ready')!()
+  expect(client.refreshIntent).toHaveBeenCalledTimes(1)
+  client.pendingIntents = []
+  ticketPhase.set({ kind: 'editing' })
+})
+
 it('a bracket: the entry and both exits, each with its own price and time in force', async () => {
-  call.mockImplementation(async (_: string, p: { bracket: BracketRequest }) => intentOf({ operation: 'bracket', request: toApiBracket(p.bracket, 'td-1'), expiresAt: 1001 }))
+  call.mockImplementation(async (_: string, p: { bracket: BracketRequest }) => intentOf({ operation: 'bracket', request: toApiBracket(p.bracket, 'td-1') }))
   editTicket((d) => ({ ...d, legs: [{ instrument: { symbol: 'JPM', instrumentType: 'Equity', streamerSymbol: 'JPM' }, side: 'buy', ratio: 1 }], limit: 315.83, bracket: { takeProfit: 340, stopLoss: 290 } }))
   await review()
   const words = 'BUY 1 JPM · LMT 315.83 · DAY · TP 340 GTC / SL 290 GTC · SIM'

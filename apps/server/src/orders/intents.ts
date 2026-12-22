@@ -1,8 +1,10 @@
 import type { Database } from 'bun:sqlite'
+import { isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core'
 import type {
   CancelChoice,
   DryRunResult,
   Env,
+  CancelResult,
   IntentBroker,
   IntentBrokerOrder,
   IntentDispatch,
@@ -184,10 +186,56 @@ const UNSEEN_RESULT = `(operation = 'cancel' AND principal_kind = 'device' AND p
   AND NOT EXISTS (SELECT 1 FROM json_each(acks) a WHERE json_extract(a.value, '$.by') = ?
     AND COALESCE(json_extract(a.value, '$.seen'), json_extract(a.value, '$.at')) >= COALESCE(json_extract(broker, '$.updatedAt'), 0)))`
 
-const TERMINAL = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
+/** Is any of this order known to have filled? That beats a rejection. */
+export const hasFill = (o: IntentBrokerOrder) => orderStatus(o) === 'Filled' || !!o.filledQuantity
+
+/** Of a cancel: an order its review did not list, but which is in the group or took the place of one of its orders since. */
+export const isOther = (o: IntentBrokerOrder): boolean => o.role === 'member' || o.role === 'replacement'
+
+/**
+ * What a cancel achieved, from its targets. Undefined while any of them still
+ * works and is not cancelling, or while any other order (`others`: in the
+ * group, or in the place of one of them) is not done; one of those that
+ * filled is never a plain success.
+ */
+export function cancelResultOf(targets: IntentBrokerOrder[], others: IntentBrokerOrder[] = []): CancelResult | undefined {
+  const done = (o: IntentBrokerOrder) => isTerminal(orderStatus(o))
+  const whole = (o: IntentBrokerOrder) => orderStatus(o) === 'Filled'
+  if (!targets.length || !others.every(done)) return undefined
+  if (others.some(hasFill)) return !targets.every(done) ? undefined : [...targets, ...others].every(whole) ? 'filled' : 'mixed'
+  if (targets.every(done)) {
+    if (targets.every((t) => t.status === 'Cancelled' && !hasFill(t))) return 'cancelled'
+    if (targets.every(whole)) return 'filled'
+    if (targets.length === 1) return hasFill(targets[0]) ? 'partial' : 'other'
+    return targets.some((t) => hasFill(t) || t.status === 'Cancelled') ? 'mixed' : 'other'
+  }
+  return targets.every((t) => done(t) || t.status === 'Cancel Requested') ? 'requested' : undefined
+}
+
+/** The order an intent is about: the one it placed, its replacement, its bracket's trigger or its cancel's target. */
+export const primaryOrder = (b: IntentBroker): IntentBrokerOrder | undefined => b.orders.find((o) => o.id === b.orderId) ?? b.orders[0]
+
+/**
+ * The broker's side as everyone sees it. A row holds only what tastytrade
+ * reported and the most that was seen filled; the statuses, the reject reason
+ * and the cancel's result are worked out from those on every read.
+ */
+function brokerView(b: IntentBroker): IntentBroker {
+  const primary = primaryOrder(b)
+  return {
+    ...b,
+    status: primary ? orderStatusText(primary) : b.status,
+    rejectReason: primary && hasFill(primary) ? undefined : b.rejectReason,
+    // never less than the row says, so this and UNRESOLVED (in SQL) agree
+    cancelResult: b.cancelResult && (cancelResultOf(b.orders.filter((o) => !isOther(o)), b.orders.filter(isOther)) ?? b.cancelResult),
+    orders: b.orders.map((o) => ({ ...o, status: orderStatus(o), rejectReason: hasFill(o) ? undefined : o.rejectReason }))
+  }
+}
 
 /** Public outcome from the three state dimensions. */
 export function outcomeOf(r: Pick<IntentRow, 'operation' | 'review' | 'dispatch' | 'broker'>): IntentOutcome {
+  const primary = r.broker && primaryOrder(r.broker)
+  const result = r.broker && brokerView(r.broker).cancelResult
   if (r.review === 'expired') return 'expired'
   if (r.review === 'denied') return 'denied'
   switch (r.dispatch) {
@@ -198,16 +246,17 @@ export function outcomeOf(r: Pick<IntentRow, 'operation' | 'review' | 'dispatch'
     case 'refused':
       return 'refused'
     case 'rejected':
-      return 'rejected'
+      // of our own order, a fill says more than any rejection
+      return r.operation !== 'cancel' && primary && primary.id === r.broker?.orderId && hasFill(primary) ? 'accepted' : 'rejected'
     case 'unknown':
       // a cancel whose targets are all done: the exposure is known, the attempt is not
-      return r.broker?.cancelResult && r.broker.cancelResult !== 'requested' ? 'settled' : 'unknown'
+      return result && result !== 'requested' ? 'settled' : 'unknown'
     case 'acknowledged':
       // a cancel is only accepted once its targets show it
-      if (r.operation === 'cancel' && !r.broker?.cancelResult) return 'unknown'
+      if (r.operation === 'cancel' && !result) return 'unknown'
       // something its review did not list filled meanwhile: not a plain success
-      if (r.operation === 'cancel' && r.broker!.orders.some((o) => isOther(o) && ((o.filledQuantity ?? 0) > 0 || o.status === 'Filled'))) return 'settled'
-      return r.broker?.status === 'Rejected' ? 'rejected' : 'accepted'
+      if (r.operation === 'cancel' && r.broker!.orders.some((o) => isOther(o) && hasFill(o))) return 'settled'
+      return r.broker?.status === 'Rejected' && !(primary && hasFill(primary)) ? 'rejected' : 'accepted'
   }
 }
 
@@ -217,14 +266,8 @@ const UNRESOLVED = `(dispatch = 'dispatching'
   OR (dispatch = 'unknown' AND (operation != 'cancel' OR COALESCE(json_extract(broker, '$.cancelResult'), 'requested') = 'requested'))
   OR (dispatch = 'acknowledged' AND operation = 'cancel' AND json_extract(broker, '$.cancelResult') IS NULL))`
 
-/** Of a cancel: an order its review did not list, but which is in the group or took the place of one of its orders since. */
-export const isOther = (o: IntentBrokerOrder): boolean => o.role === 'member' || o.role === 'replacement'
-
-/** All of it filled. */
-export const isWhole = (o: IntentBrokerOrder): boolean => o.status === 'Filled' || (!!o.quantity && (o.filledQuantity ?? 0) >= o.quantity)
-
-/** Open, and not being cancelled. */
-export const isWorking = (o: { status: string }): boolean => !TERMINAL.has(o.status) && o.status !== 'Cancel Requested'
+/** Open, not being cancelled, and tastytrade would take a cancel of it. */
+export const isWorking = (o: OrderVersion & { cancellable?: boolean }): boolean => !isTerminal(orderStatus(o)) && o.status !== 'Cancel Requested' && o.cancellable !== false
 
 /** Can this cancel reach the order? A group's reaches whatever is in the group (`group`: the one the order is in). */
 export const reaches = (c: IntentRow, orderId: string, group: string | undefined): boolean =>
@@ -232,11 +275,12 @@ export const reaches = (c: IntentRow, orderId: string, group: string | undefined
 
 /** What the last recheck still counts for: nothing once the outcome is known, and no order that ended or is being cancelled since. Only a new recheck puts one back. */
 const stillWorking = (from: IntentRow, to: Pick<IntentRow, 'dispatch' | 'broker'>): string | null => {
-  const ids = outcomeOf({ ...from, ...to }) === 'unknown' ? from.workingIds?.filter((id) => to.broker?.orders.some((o) => o.id === id && isWorking(o) && !isWhole(o))) : undefined
+  const ids = outcomeOf({ ...from, ...to }) === 'unknown' ? from.workingIds?.filter((id) => to.broker?.orders.some((o) => o.id === id && isWorking(o))) : undefined
   return ids?.length ? JSON.stringify(ids) : null
 }
 
 export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderIntent {
+  const outcome = outcomeOf(r)
   return {
     id: r.id,
     accountNumber: r.account,
@@ -256,9 +300,9 @@ export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderInt
     warnings: r.view.warnings,
     review: r.review,
     dispatch: r.dispatch,
-    outcome: outcomeOf(r),
-    broker: r.broker,
-    error: r.error,
+    outcome,
+    broker: r.broker && brokerView(r.broker),
+    error: r.dispatch === 'rejected' && outcome === 'accepted' ? undefined : r.error,
     dispatchedAt: r.dispatchedAt,
     lastCheckAt: r.lastCheckAt,
     lastCheckComplete: r.lastCheckComplete,
@@ -278,14 +322,14 @@ export function needsWatching(r: IntentRow): boolean {
   // A rejected cancel is followed like an accepted one: its order may have just filled, or be ending some other way.
   if (r.dispatch !== 'acknowledged' && !(r.operation === 'cancel' && r.dispatch === 'rejected')) return false
   if (!b) return true
-  if (r.operation === 'cancel') return b.orders.some((o) => !TERMINAL.has(o.status))
+  if (r.operation === 'cancel') return b.orders.some((o) => !isTerminal(o.status))
   // A bracket is open until its whole group is known (H9), then until every component is done.
   if (r.operation === 'bracket') {
     const expected = Array.isArray(r.request?.orders) ? (r.request!.orders as unknown[]).length : 0
     if (!b.complexOrderId || b.orders.filter((o) => o.role === 'exit').length < expected) return true
   }
-  if (!b.orders.length) return !TERMINAL.has(b.status ?? '')
-  return b.orders.some((o) => !TERMINAL.has(o.status))
+  if (!b.orders.length) return !isTerminal(b.status ?? '')
+  return b.orders.some((o) => !isTerminal(o.status))
 }
 
 export class IntentStore {
@@ -362,7 +406,7 @@ export class IntentStore {
     const counts = (c: IntentRow | undefined, id: string) => !!c && outcomeOf(c) === 'unknown' && !!c.workingIds?.includes(id)
     if (r.operation !== 'cancel' || outcomeOf(r) !== 'unknown' || !r.workingIds?.length) return []
     // A replacement outside the group is out of this cancel's reach.
-    const open = (r.broker?.orders ?? []).filter((o) => o.role !== 'replacement' && !TERMINAL.has(o.status)).map((o) => o.id)
+    const open = (r.broker?.orders ?? []).filter((o) => o.role !== 'replacement' && !isTerminal(orderStatus(o))).map((o) => o.id)
     const sent = this.sentCancels({ ...r, id: '', context: { ...r.context, components: open } }, acceptedSince)
     const newest = (id: string) => sent.find((c) => reaches(c, id, r.targetComplexId ?? r.context.group))
     const ok = open.filter((id) => counts(r, id) && counts(newest(id), id))
@@ -597,6 +641,14 @@ export class IntentStore {
       .query(`SELECT * FROM intents WHERE env = ? AND account = ? AND operation != 'cancel' AND ${UNRESOLVED}`)
       .all(env, account) as Raw[]
     return rows.map(fromRaw)
+  }
+
+  /** Accepted placements/brackets/replaces with an order not reported finished. */
+  accepted(env: Env, account: string): IntentRow[] {
+    const rows = this.db
+      .query(`SELECT * FROM intents WHERE env = ? AND account = ? AND operation != 'cancel' AND dispatch = 'acknowledged'`)
+      .all(env, account) as Raw[]
+    return rows.map(fromRaw).filter((r) => r.broker?.orders.some((o) => !isTerminal(o.status)))
   }
 
   /** Retention: drop finished intents older than `days` (unknown and unresolved ones are kept). */

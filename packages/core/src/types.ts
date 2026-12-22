@@ -247,6 +247,8 @@ export interface Order {
   rejectReason?: string
   /** server-local: when this version was merged (never sent by tastytrade) */
   localAt?: number
+  /** server-local: two conflicting versions were settled as this one (never sent by tastytrade) */
+  settled?: boolean
 }
 
 /**
@@ -804,6 +806,7 @@ export interface IntentPrincipal {
 
 export interface IntentBrokerOrder {
   id: string
+  /** as tastytrade reported it when stored; as orderStatus works it out in a view */
   status: string
   /** a cancel lists what its review listed (target), and what else there is since: member (in the same group), replacement (took the place of one of them outside the group; this cancel does not reach it) */
   role?: 'order' | 'trigger' | 'exit' | 'original' | 'replacement' | 'target' | 'member'
@@ -813,6 +816,8 @@ export interface IntentBrokerOrder {
   quantity?: number
   rejectReason?: string
   updatedAt?: number
+  /** false: open, but tastytrade says it cannot be cancelled (now) */
+  cancellable?: boolean
 }
 
 /** Broker lifecycle of what an intent sent. */
@@ -822,10 +827,12 @@ export interface IntentBroker {
   complexOrderId?: string
   /** replace: the order being replaced */
   originalOrderId?: string
-  /** status of the primary order */
+  /** status of the primary order; in a view in words, for people (orderStatusText) */
   status?: string
   rejectReason?: string
   orders: IntentBrokerOrder[]
+  /** the outcome was worked out from these orders, not from tastytrade's answer to our request: it follows them when they change */
+  inferred?: boolean
   /** cancel intents: what the cancel achieved, from the targets' states */
   cancelResult?: CancelResult
   updatedAt?: number

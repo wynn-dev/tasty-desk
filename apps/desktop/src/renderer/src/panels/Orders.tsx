@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
+import { orderStatusText } from '@tasty-desk/core/orderStatus'
 import { isOption, optionLabel } from '@shared/symbols'
 import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { CancelJobResult } from '@shared/ipc'
@@ -8,7 +9,7 @@ import { tasty } from '../api'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
-import { fmtExact, fmtQty } from '../format'
+import { fmtExact, fmtFill, fmtQty } from '../format'
 import { batchStatus, ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
@@ -30,17 +31,6 @@ function priceText(o: Order) {
   if (o.stopTrigger !== undefined) parts.push(`stop ${o.stopTrigger}`)
   if (o.price !== undefined) parts.push(`${o.price}${o.priceEffect ? ` ${o.priceEffect === 'Debit' ? 'db' : 'cr'}` : ''}`)
   return parts.join(' / ') || 'MKT'
-}
-
-function avgFill(o: Order): string {
-  let qty = 0
-  let notional = 0
-  for (const l of o.legs)
-    for (const f of l.fills ?? []) {
-      qty += f.quantity
-      notional += f.price * f.quantity
-    }
-  return qty ? (notional / qty).toFixed(2) : ''
 }
 
 const Row = memo(function Row({ o, onCancelBracket }: { o: Order; onCancelBracket: (t: CancelTarget) => void }) {
@@ -178,11 +168,11 @@ const Row = memo(function Row({ o, onCancelBracket }: { o: Order; onCancelBracke
       </td>
       <td>{o.timeInForce}</td>
       <td className={`status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
-        {o.status}
+        {orderStatusText(o)}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err ? <span className="down"> · {err}</span> : null}
       </td>
-      <td className="num">{avgFill(o)}</td>
+      <td className="num">{fmtFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
           <button className="small danger" disabled={readOnly || cancelBusy} title={readOnly ? 'Read-only mode' : undefined} onClick={() => void cancel()}>

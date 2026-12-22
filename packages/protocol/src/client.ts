@@ -1,3 +1,4 @@
+import { isTerminal } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, ConnectionStatus, DeviceInfo, OrderIntent, QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
 import { approvalContent, cancelContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
@@ -75,6 +76,13 @@ export interface ClientOptions {
 }
 
 const FINAL_OUTCOMES = new Set(['accepted', 'rejected', 'refused', 'expired', 'denied', 'settled'])
+
+/** An accepted order can still fill, be cancelled or be rejected by the exchange. */
+export function workingOrder(i: OrderIntent): boolean {
+  if (i.outcome !== 'accepted' || i.operation === 'cancel') return false
+  const b = i.broker
+  return !isTerminal(b?.status) || !!b?.orders.some((o) => !isTerminal(o.status))
+}
 
 export interface OrderCallOptions {
   /**
@@ -592,7 +600,8 @@ export class TastyDeskClient {
               ERR.connectionLost,
               `The server's answer was lost, so the outcome of this order action is unknown. It is never sent twice; check Orders before trying again.${retryable ? '' : ` (${(e as Error).message})`}`
             )
-          if (retryable) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
+          // The server's own `not_connected` says why nothing was sent: that is shown as it is.
+          if (lost || (retryable && this.state !== 'ready')) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
           throw e
         }
         this.opts.log?.(`${method}: ${code}; retrying with the same id`)
@@ -603,20 +612,19 @@ export class TastyDeskClient {
 
   private noteIntent(i: OrderIntent) {
     if (!this.inflight.has(i.id)) return
-    if (FINAL_OUTCOMES.has(i.outcome)) this.inflight.delete(i.id)
+    if (FINAL_OUTCOMES.has(i.outcome) && !workingOrder(i)) this.inflight.delete(i.id)
   }
 
-  /** After a reconnect, fetch every intent we sent that had not settled, and emit it. */
+  /** Read an order result by id and deliver it just like a live event. */
+  async refreshIntent(intentId: string): Promise<void> {
+    const i = await this.call('intents.get', { intentId })
+    this.noteIntent(i)
+    this.emit('intent', i)
+  }
+
+  /** After a reconnect, fetch every intent we sent that had not settled. */
   private refreshInflight() {
-    for (const id of [...this.inflight.keys()]) {
-      void this.call('intents.get', { intentId: id }).then(
-        (i) => {
-          this.noteIntent(i)
-          this.emit('intent', i)
-        },
-        () => {}
-      )
-    }
+    for (const id of this.inflight.keys()) void this.refreshIntent(id).catch(() => {})
   }
 
   /** Intents this client submitted that have not settled yet (survives reconnects). */

@@ -22,6 +22,11 @@ describe('order rows', () => {
     expect(donePrice(order({ status: 'Cancelled', orderType: 'Market', price: undefined, priceEffect: undefined }))).toBe('—')
   })
 
+  it('an unfilled stop shows its trigger; a fill the server has no price for shows a dash', () => {
+    expect(donePrice(order({ status: 'Cancelled', orderType: 'Stop', price: undefined, stopTrigger: 290 }))).toBe('290.00')
+    expect(donePrice(order({ status: 'Filled', legs: [leg({ quantity: 2, fills: [{ price: 10, quantity: 1 } as never] })] }))).toBe('—')
+  })
+
   it('nets what a spread traded at', () => {
     const at = (price: number, quantity: number) => [{ price, quantity } as never]
     const o = order({ status: 'Filled', price: 1.2, legs: [leg({ quantity: 2, fills: at(3, 2) }), leg({ quantity: 2, action: 'Sell to Open', fills: at(1.75, 2) })] })

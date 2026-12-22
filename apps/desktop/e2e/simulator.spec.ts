@@ -348,6 +348,70 @@ test('the strategy builder stays usable at every panel size, and gives the chain
   expect(await strikesFrom()).toBe(before)
 })
 
+test('the options header and the builder price are readable at every panel width', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  // Text that runs past the box it belongs in, at any width from 300 px up.
+  const cutOff = (text: string, box: string) =>
+    chain.locator('.panel').evaluate(
+      async (p, [text, box]) => {
+        const out: string[] = []
+        // Columns share edges, so text inside its own column is clear of the next one.
+        for (let w = 300; w <= 1000; w += 5) {
+          p.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:560px`
+          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+          for (const el of p.querySelectorAll<HTMLElement>(text)) {
+            const range = document.createRange()
+            range.selectNodeContents(el)
+            const [t, b] = [range.getBoundingClientRect(), el.closest(box)!.getBoundingClientRect()]
+            if (t.right > b.right + 0.5 || t.left < b.left - 0.5) out.push(`${w}: ${el.textContent}`)
+          }
+        }
+        return out
+      },
+      [text, box]
+    )
+
+  // MSFT has an estimated earnings date with a time of day, the longest cell there is.
+  await pickSymbol(chain, 'MSFT')
+  await expect(chain.locator('.opt-header')).toContainText('Earnings (est.)')
+  expect(await cutOff('.oh-label, .oh-value', '.oh-cell')).toEqual([])
+
+  await pickSymbol(chain, 'SPY')
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  await chain.getByRole('tab', { name: 'Straddle' }).click()
+  await chain.getByLabel('Quantity').fill('5000')
+  await expect(chain.locator('.sb-total')).toContainText(/\$\d,\d{3},\d{3}/, { timeout: 20_000 })
+  expect(await cutOff('.sb-price button', '.seg')).toEqual([])
+  expect(await cutOff('.sb-price', '.sb-risk')).toEqual([])
+
+  // The longest legs beside the longest price: two dates, index strikes and quotes, four-figure sizes.
+  await pickSymbol(chain, 'SPX')
+  await expect(chain.locator('.opt-header')).toHaveAttribute('aria-label', /SPX/)
+  await chain.getByRole('tab', { name: 'Calendar' }).click()
+  await chain.getByLabel('Quantity').fill('9999')
+  await expect(chain.locator('.sb-legs tbody tr')).toHaveCount(2, { timeout: 20_000 })
+  await expect(chain.locator('.sb-total')).toContainText(/\$\d+,\d{3},\d{3}/, { timeout: 20_000 })
+  expect(await cutOff('.sb-legs h3, .sb-legs td', '.sb-legs')).toEqual([])
+  expect(await cutOff('.sb-price, .sb-figs dt, .sb-figs dd', '.sb-risk')).toEqual([])
+
+  // A far leg in a later year shows the year as well, at a strike that far date lists.
+  await chain.getByRole('button', { name: 'Strike', exact: true }).click()
+  const far = chain.locator('.sb-field select')
+  await far.selectOption({ index: (await far.locator('option').count()) - 1 })
+  await expect(async () => {
+    if (!(await chain.locator('.sb-legs table').count())) await chain.getByLabel('Strike up').click()
+    await expect(chain.locator('.sb-legs tbody tr')).toHaveCount(2, { timeout: 200 })
+  }).toPass({ timeout: 20_000 })
+  await expect(chain.locator('.sb-legs tbody tr').last()).toContainText(/’\d\d .*\d+\.\d\d × \d+\.\d\d/, { timeout: 20_000 })
+  expect(await cutOff('.sb-legs h3, .sb-legs td', '.sb-legs')).toEqual([])
+  expect(await cutOff('.sb-price, .sb-figs dt, .sb-figs dd', '.sb-risk')).toEqual([])
+})
+
 test('a read-only server blocks sending and cancelling', async () => {
   a = await launch({ readOnly: true })
   const { page } = a

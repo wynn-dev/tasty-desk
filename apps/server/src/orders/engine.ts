@@ -1,4 +1,4 @@
-import { closingAction, compareVersions, easternDate, executedLeg, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { closingAction, compareVersions, easternDate, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -21,7 +21,7 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
-import { IntentStore, isWhole, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
+import { IntentStore, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
@@ -48,9 +48,15 @@ export interface BrokerPort {
     positionList(): Position[]
     workingOrders(): Order[]
     quantityOf(symbol: string): number
-    observeOrder(o: Order): void
+    observeOrder(o: Order, asOf?: number): void
+    /** taken before a request and passed to observeOrder with its answer: which conflicts, removals and resyncs the answer is newer than */
+    readonly readMark?: number
+    /** bumps every time a REST snapshot of the account is installed */
+    readonly generation?: number
     findOrderByExternalId(ext: string): Order[]
     order(id: string): Order | undefined
+    /** the record of what an order executed (knownFills) grew: show it again */
+    fillsGrew(orderId: string): void
   }
   dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>, orderId?: string, legs?: OrderRequest['legs']): Promise<DryRunResult>
   /** make sure the next mutation can go out at once (fresh OAuth token); runs BEFORE the claim */
@@ -219,10 +225,10 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
 }
 
 interface Facts {
-  /** replace: the original order as it is now */
-  original?: Order
-  /** cancel of a group, or another one after an unknown one: its orders as they are now */
-  targets?: Order[]
+  /** replace, cancel of a group, another cancel: the targets exactly as tastytrade just answered, before any merge */
+  answered?: Order[]
+  /** the account's REST snapshot when they were asked for: a later one makes them outdated */
+  generation?: number
 }
 
 /** Statuses an original may be in when its change is sent (it may have progressed, never toward cancel/replace). */
@@ -292,6 +298,8 @@ export class OrderEngine {
   private persistRetries = new Map<string, ReturnType<typeof setTimeout>>()
   /** approvals in flight per intent, so a retried call joins instead of asking twice */
   private approving = new Map<string, Promise<boolean>>()
+  /** intents whose submit took a rate limit slot, then was held back by a reconnect: the repeat is free */
+  private paid = new Set<string>()
 
   constructor(private opts: EngineOptions) {
     this.intents = opts.intents
@@ -465,9 +473,9 @@ export class OrderEngine {
       const pos = store.quantityOf(leg.symbol)
       if (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell') && pos !== 0)
         throw new OrderError('bad_request', `A futures bracket must open from flat; the account holds ${pos} ${leg.symbol}`)
-      const conflicting = store.workingOrders().filter((o) => o.legs.some((l) => l.symbol === leg.symbol))
+      const conflicting = this.workingIn(port, acct.accountNumber, leg.symbol)
       if (conflicting.length)
-        throw new OrderError('bad_request', `There are working orders in ${leg.symbol} (${conflicting.map((o) => `#${o.id}`).join(', ')}); cancel them before bracketing`)
+        throw new OrderError('bad_request', `There are working orders in ${leg.symbol} (${conflicting.map((id) => `#${id}`).join(', ')}); cancel them before bracketing`)
       request = toApiBracket(b, ext)
       summary = [
         ...describeOrder(f.order),
@@ -480,12 +488,13 @@ export class OrderEngine {
       if (!orderId || !params.changes) throw new OrderError('bad_request', 'orderId and changes are required')
       targetOrderId = String(orderId)
       let original: Order
+      const { readMark } = port.store(acct.accountNumber)
       try {
         original = await port.getOrder(acct.accountNumber, targetOrderId)
       } catch (e) {
         throw new OrderError('bad_request', `Could not load order ${targetOrderId}: ${(e as Error).message}`)
       }
-      port.store(acct.accountNumber).observeOrder(original)
+      port.store(acct.accountNumber).observeOrder(original, readMark)
       original = this.effective(port, original)
       if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
         throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
@@ -638,6 +647,7 @@ export class OrderEngine {
     let targetTypes: string[]
     let broker: IntentBroker
     let read: Order[]
+    const { readMark } = port.store(acct.accountNumber)
     if (params.orderId) {
       let o: Order | undefined
       let siblings: Order[] = []
@@ -646,7 +656,7 @@ export class OrderEngine {
         read = [o]
         // What tastytrade then does to the rest of its group is not known: an agent must be allowed every type in it.
         if (p.ref.kind === 'agent' && o.complexOrderId) siblings = (await port.getComplexOrder(acct.accountNumber, o.complexOrderId)).orders.filter((x) => !isTerminal(x.status))
-        port.store(acct.accountNumber).observeOrder(o)
+        port.store(acct.accountNumber).observeOrder(o, readMark)
         o = newest(port, o) // the stream may be ahead of the answer
       } catch (e) {
         throw new OrderError('bad_request', `Could not load order ${params.orderId}: ${(e as Error).message}`)
@@ -665,7 +675,7 @@ export class OrderEngine {
         throw new OrderError('bad_request', `Could not load complex order ${params.complexOrderId}: ${(e as Error).message}`)
       }
       read = group.orders
-      for (const o of read) port.store(acct.accountNumber).observeOrder(o)
+      for (const o of read) port.store(acct.accountNumber).observeOrder(o, readMark)
       const orders = read.map((o) => newest(port, o))
       const open = orders.filter((o) => !isTerminal(o.status))
       if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
@@ -735,8 +745,8 @@ export class OrderEngine {
       const stopped = orders.flatMap((id) => {
         const o = read.find((x) => x.id === id)
         if (!o) return [`#${id} is missing`]
-        const bad = [o, port.store(first.account).order(id) ?? o].find((v) => !isWorking(v) || isWhole(this.reconciler.known(first.account, brokerOrder(v, 'target'))))
-        return bad ? [`#${id} ${isWorking(bad) ? 'has filled' : `is ${bad.status}`}`] : []
+        const bad = [o, port.store(first.account).order(id) ?? o].map((v) => this.reconciler.known(first.account, brokerOrder(v, 'target'))).find((v) => !isWorking(v))
+        return bad ? [`#${id} is ${orderStatus(bad)}${bad.cancellable === false ? ' and cannot be cancelled' : ''}`] : []
       })
       return stopped.length ? `Another cancel can be sent only for orders tastytrade shows working right now: ${stopped.join(', ')}. Nothing was sent. Recheck the earlier cancel (intent ${first.id}).` : undefined
     }
@@ -795,8 +805,18 @@ export class OrderEngine {
     // Already decided (sent, refused, expired, denied): the stored state, before
     // any rate limit or expiry check, so retries are free and never resend.
     if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return this.toView(row)
+    // The account's orders and positions are not loaded (e.g. after a reconnect).
+    // Clients repeat this answer by themselves, so it costs no rate limit; any
+    // other reason to refuse takes the normal path below.
+    if (this.opts.broker()?.port.accountUnavailable?.(row.account)) {
+      try {
+        this.reauthorize(p, row)
+      } catch (e) {
+        if (e instanceof OrderError && e.code === 'not_connected') throw e
+      }
+    }
     const kind = row.operation === 'cancel' ? 'cancel' : 'place'
-    if (!p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again in a minute.' : 'Rate limit for order actions reached. Try again in a minute.')
+    if (!this.paid.delete(row.id) && !p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again in a minute.' : 'Rate limit for order actions reached. Try again in a minute.')
     if (Date.now() >= row.expiresAt) return this.get(null, row.id)
 
     // 1. Everything that awaits, first: hooks, the OAuth token for the
@@ -847,7 +867,7 @@ export class OrderEngine {
         // One DELETE per target (M1): whoever claims first sends it.
         const ids = fresh.context.components ?? []
         const sent = this.intents.sentCancels(fresh, Date.now() - this.ttl)
-        held = fresh.context.resendOf ? this.notOffered(port, fresh.context.resendOf, fresh.targetOrderId, ids, facts.targets ?? []) : sent[0] && alreadyCancelling(sent[0])
+        held = fresh.context.resendOf ? this.notOffered(port, fresh.context.resendOf, fresh.targetOrderId, ids, facts.answered ?? []) : sent[0] && alreadyCancelling(sent[0])
         if (held) return false
         // What the recheck showed of these orders is used up, for every cancel about them: yet another needs its own.
         passed = sent.filter((c) => c.workingIds?.some((id) => ids.includes(id)))
@@ -892,6 +912,8 @@ export class OrderEngine {
     const row = this.intents.get(id)
     if (!row || row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied' || Date.now() >= row.expiresAt) return undefined
     const port = this.reauthorize(p, row)
+    if (facts.generation !== undefined && facts.generation !== port.store(row.account).generation)
+      throw new OrderError('not_connected', `Account ${row.account} loaded its latest state again while this was being checked; nothing was sent. Try again.`)
     this.finalChecks(row, port, facts)
     hooks.finalCheck?.(row)
     return { row, port }
@@ -905,6 +927,7 @@ export class OrderEngine {
    */
   private refuseSend(row: IntentRow, p: EnginePrincipal, e: Error): OrderIntent {
     if (!(e instanceof OrderError) || !['read_only', 'forbidden', 'not_connected', 'rate_limited'].includes(e.code)) return this.refuseRow(row, p, e.message)
+    if (e.code === 'not_connected') this.paid.add(row.id)
     this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${row.operation === 'cancel' ? 'cancel' : 'submit'}`, args: row.id, outcome: 'denied', detail: e.message })
     throw e
   }
@@ -920,27 +943,46 @@ export class OrderEngine {
   /** Broker facts that need the network, fetched before the final boundary. */
   private async fetchFacts(r: IntentRow): Promise<Facts> {
     const { port } = this.port()
+    const store = port.store(r.account)
+    const { generation, readMark } = store
     if (r.operation === 'replace' && r.context.original) {
       const o = await port.getOrder(r.account, r.targetOrderId!)
-      port.store(r.account).observeOrder(o)
-      return { original: o }
+      store.observeOrder(o, readMark)
+      return { answered: [o], generation }
     }
     if (r.context.resendOf || r.targetComplexId) {
       const targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
-      for (const o of targets) port.store(r.account).observeOrder(o)
-      return { targets }
+      for (const o of targets) store.observeOrder(o, readMark)
+      return { answered: targets, generation }
     }
     return {}
   }
 
+  /** Ids of the working orders in a symbol: those listed, and those of our own accepted intents that are not known to be finished. */
+  private workingIn(port: BrokerPort, account: string, symbol: string): string[] {
+    const store = port.store(account)
+    const listed = store.workingOrders().filter((o) => o.legs.some((l) => l.symbol === symbol))
+    const own = this.intents
+      .accepted(this.opts.env, account)
+      .filter((x) => x.context.legs?.some((l) => l.symbol === symbol))
+      .flatMap((x) => x.broker?.orders ?? [])
+      .filter((o) => !isTerminal(o.status) && !isTerminal(store.order(o.id)?.status ?? ''))
+    return [...new Set([...listed, ...own].map((o) => o.id))]
+  }
+
   /** Facts about the order itself that must still hold, checked synchronously at the boundary (H7). */
   private finalChecks(r: IntentRow, port: BrokerPort, facts: Facts) {
+    // updated-at decides which version is shown, never what is safe to send:
+    // tastytrade's last answer and the version we know must each allow it.
+    const answered = facts.answered ?? []
+    const known = (id: string) => port.store(r.account).order(id)
     if (r.operation === 'replace' && r.context.original) {
-      if (!facts.original) throw new Error(`Order ${r.targetOrderId} could not be loaded; nothing was sent`)
-      const o = this.effective(port, facts.original)
+      const listed = known(r.targetOrderId!)
+      if (!listed) throw new Error(`Order ${r.targetOrderId} is not among tastytrade's current orders; nothing was sent`)
+      const o = this.effective(port, listed)
       const before = r.context.original
-      if (isTerminal(o.status) || !o.editable || !REPLACEABLE.has(o.status))
-        throw new Error(`Order ${o.id} is now ${o.status}; the change was not sent. Review it again.`)
+      const fixed = [...answered, o].find((x) => isTerminal(x.status) || !x.editable || !REPLACEABLE.has(x.status))
+      if (fixed) throw new Error(`Order ${o.id} is now ${fixed.status}${isTerminal(fixed.status) || fixed.editable ? '' : ' and cannot be changed'}; the change was not sent. Review it again.`)
       const filled = o.legs.map((l) => executedLeg(o.status, l))
       const remaining = o.legs.map((l) => l.remainingQuantity)
       if (canonical(filled) !== canonical(before.filled) || canonical(remaining) !== canonical(before.remaining))
@@ -948,8 +990,14 @@ export class OrderEngine {
       if (before.material && canonical(materialOf(o)) !== canonical(before.material))
         throw new Error(`Order ${o.id} changed since the change was reviewed (price, type, time in force or legs); nothing was sent. Review it again.`)
     }
-    if (r.operation === 'cancel' && facts.targets) {
-      const orders = facts.targets.map((o) => newest(port, o))
+    if (r.operation === 'cancel') {
+      const targets = (r.context.components ?? []).map(known)
+      // Only a finished order holds back a first cancel: tastytrade decides about any other.
+      if (targets.length && targets.every((o) => o && isTerminal(o.status)))
+        throw new Error(`${targets.map((o) => `Order ${o!.id} is now ${orderStatusText(o!)}`).join(', ')} and cannot be cancelled; nothing was sent.`)
+    }
+    if (r.operation === 'cancel' && facts.answered) {
+      const orders = facts.answered.map((o) => newest(port, o))
       if (!sameOpen(r.context.components, orders))
         throw new Error(`${r.targetComplexId ? `The orders of complex order ${r.targetComplexId}` : `Order ${r.targetOrderId}`} changed since the review (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}). Nothing was sent; review it again.`)
     }
@@ -958,8 +1006,8 @@ export class OrderEngine {
       const store = port.store(r.account)
       const now = store.quantityOf(leg.symbol)
       if (now !== (r.context.positionAtReview ?? 0)) throw new Error(`The ${leg.symbol} position changed since review (${r.context.positionAtReview ?? 0} → ${now}); nothing was sent. Review it again.`)
-      const working = store.workingOrders().filter((o) => o.legs.some((l) => l.symbol === leg.symbol))
-      if (working.length) throw new Error(`There are working orders in ${leg.symbol} (${working.map((o) => `#${o.id}`).join(', ')}); the bracket was not sent. Cancel them first.`)
+      const working = this.workingIn(port, r.account, leg.symbol)
+      if (working.length) throw new Error(`There are working orders in ${leg.symbol} (${working.map((id) => `#${id}`).join(', ')}); the bracket was not sent. Cancel them first.`)
       const pending = this.intents.inFlight(r.env, r.account).filter((x) => x.id !== r.id && (x.context.legs ?? []).some((l) => l.symbol === leg.symbol))
       if (pending.length) throw new Error(`An order in ${leg.symbol} is still being sent or its outcome is pending (intent ${pending[0].id}); the bracket was not sent.`)
     }
@@ -1059,6 +1107,7 @@ export class OrderEngine {
       case 'rejected':
         dispatch = 'rejected'
         error = res.message
+        if (broker) broker = { ...broker, inferred: undefined }
         break
       case 'unknown':
         if (cur.dispatch === 'acknowledged' || cur.dispatch === 'rejected') {
@@ -1114,8 +1163,8 @@ export class OrderEngine {
     } catch (e) {
       this.opts.log?.(`could not raise the alarm of ${r.id}: ${(e as Error).message}`)
     }
-    const outcome = outcomeOf({ operation: r.operation, review: r.review, dispatch, broker })
-    const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome, dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
+    const view: OrderIntent = { ...toView({ ...r, dispatch, broker, error }), dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
+    const outcome = view.outcome
     // Everything below is bookkeeping after the broker answered: none of it
     // may turn the broker's answer into an error for the caller (M2).
     this.safeAudit({
@@ -1285,11 +1334,22 @@ export class OrderEngine {
     return this.intents.get(id)
   }
 
-  /** Every order in anything the broker sent, before any check. */
-  onOrders(acct: string, orders: Order[]) {
-    this.reconciler.onOrders(acct, orders)
+  /** Every order in anything the broker sent, before any check. `current`: to the session in use now. */
+  onOrders(acct: string, orders: Order[], current = true) {
+    this.reconciler.onOrders(acct, orders, current)
   }
 
+  /** What each leg of an order was ever seen to fill: account stores read every order with it. */
+  knownFills(acct: string, orderId: string): { leg: string; filled: number }[] {
+    try {
+      return [...this.reconciler.legFills(acct, orderId).legs].map(([leg, filled]) => ({ leg, filled }))
+    } catch (e) {
+      this.opts.log?.(`could not read the fills of order ${orderId}: ${(e as Error).message}`)
+      return []
+    }
+  }
+
+  /** One order version, e.g. the one a conflict was settled as. */
   onOrder(acct: string, o: Order) {
     this.onOrders(acct, [o])
   }

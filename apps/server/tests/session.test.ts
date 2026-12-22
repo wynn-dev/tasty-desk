@@ -2,8 +2,10 @@ import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fillPrice, orderStatusText } from '@tasty-desk/core'
 import { IntentStore } from '../src/orders/intents'
 import { RUNTIME_FILE } from '../src/paths'
+import { rawOrder } from './fakeBroker'
 import { pairClient, startServer, waitFor } from './helpers'
 
 describe('session lifecycle', () => {
@@ -30,6 +32,54 @@ describe('session lifecycle', () => {
       // configured production, effectively the simulator and locked read-only
       expect(rt).toMatchObject({ env: 'mock', readOnly: true, readOnlyLocked: true })
       expect(h.config.env).toBe('production')
+    } finally {
+      await h.close()
+    }
+  })
+
+  it('M18: a fill in an answer to the session before new credentials reaches the current one, which publishes it once', async () => {
+    const h = await startServer()
+    const { session, engine } = h.server
+    const account = '5WT00001'
+    try {
+      let resynced = () => {}
+      const published: string[][] = []
+      session.on({ status() {}, account: (s) => s.accountNumber === account && published.push(s.orders.map(orderStatusText)), resynced: (a) => a === account && resynced() })
+      const synced = () => new Promise<void>((r) => (resynced = r))
+      if (!session.brokerage || session.brokerage.accountUnavailable(account)) await synced()
+      const o = rawOrder({ 'account-number': account, status: 'Rejected', editable: false, cancellable: false, 'reject-reason': 'Exchange closed' })
+      const legs = (n: number) => [{ ...o.legs[0], quantity: '2', 'remaining-quantity': '0', fills: [100, 102].slice(0, n).map((price) => ({ quantity: '1', 'fill-price': String(price) })) }]
+      const partial = { ...o, legs: legs(1) }
+      const full = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 1, 'reject-reason': undefined, legs: legs(2) }
+      const late = Promise.withResolvers<any>()
+      const sim = session.sim!
+      const request = sim.request.bind(sim)
+      let first = true
+      sim.request = (async (m: any, p: string, ...rest: any[]) => {
+        if (p !== `/accounts/${account}/orders`) return (request as any)(m, p, ...rest)
+        if (!first) return { data: { items: [partial] } }
+        first = false
+        return late.promise
+      }) as typeof sim.request
+      const asked = session.brokerage!.todayOrders(account)
+      const again = synced()
+      await session.restart()
+      await again
+      const today = async () => orderStatusText((await session.brokerage!.todayOrders(account))[0])
+      expect(await today()).toBe('Rejected, 1 of 2 filled')
+      await new Promise((r) => setTimeout(r, 100))
+      published.length = 0
+      late.resolve({ data: { items: [full] } })
+      expect(fillPrice((await asked)[0])).toBe(101)
+      await new Promise((r) => setTimeout(r, 100))
+      expect(published).toEqual([['Filled']])
+      expect(engine.knownFills(account, String(o.id)).map((f) => f.filled)).toEqual([2])
+      expect(await today()).toBe('Filled')
+      const shown = session.snapshot(account).orders[0]
+      expect(orderStatusText(shown)).toBe('Filled')
+      // M20: this session's last report lists only the $100 fill, so the price is not known (it was shown as $100, not $101)
+      expect(shown.legs[0].fills?.map((f) => f.price)).toEqual([100])
+      expect(fillPrice(shown)).toBeUndefined()
     } finally {
       await h.close()
     }

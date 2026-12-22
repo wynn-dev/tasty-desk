@@ -311,8 +311,8 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
                       {qty === undefined ? '—' : `${l.side === 'buy' ? '+' : '−'}${l.ratio * qty}`}
                     </td>
                     <td>
-                      {needsFar && <span className="muted">{shortDate(l.expiration, today)} </span>}
-                      <b>{l.strike}</b> {l.right === 'call' ? 'Call' : 'Put'}
+                      {needsFar && <span className="muted">{shortDate(l.expiration, today)}</span>}{' '}
+                      <b>{l.strike}</b>{'\u00a0'}{l.right === 'call' ? 'Call' : 'Put'}
                     </td>
                     <td className="num muted">{fmtDelta(quotes[i]?.delta)}</td>
                     <td className="num">

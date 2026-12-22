@@ -1,7 +1,7 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
-import { executedLeg, filledOf, orderStatusText } from '@tasty-desk/core/orderStatus'
-import type { Order, OrderLeg } from '@tasty-desk/core/types'
+import { executedOf, fillPrice, orderStatusText } from '@tasty-desk/core/orderStatus'
+import type { Order } from '@tasty-desk/core/types'
 import { exactPx } from './format'
 import { orderPrice, orderWords, tifWords } from './ticket'
 
@@ -18,18 +18,10 @@ export const doneWords = (o: Order) => orderWords({ ...o, legs: o.legs.map((l) =
 /** "Filled", "Cancelled, 1 of 2 filled" */
 export const doneStatus = (o: Order) => orderStatusText(o)
 
-const average = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.price * f.quantity, 0) / filledOf(l)
-
-/** What a done order traded at, per unit; the price it asked for when nothing filled. */
+/** What a done order traded at, per unit: a dash when its fills do not say. The price it asked for when nothing filled. */
 export function donePrice(o: Order): string {
-  const [l] = o.legs
-  if (o.legs.length === 1 && l && filledOf(l) > 0) return exactPx(Number(average(l).toFixed(4)))
-  if (o.legs.some((x) => executedLeg(o.status, x) > 0) && o.legs.every((x) => filledOf(x) > 0)) {
-    const unit = Math.min(...o.legs.map((x) => x.quantity))
-    if (o.legs.every((x) => Number.isInteger(x.quantity / unit))) {
-      const net = o.legs.reduce((a, x) => a + (x.action.startsWith('Sell') ? 1 : -1) * average(x) * (x.quantity / unit), 0)
-      return `${exactPx(Number(Math.abs(net).toFixed(4)))}${net >= 0 ? ' CR' : ' DB'}`
-    }
-  }
-  return orderPrice(o) === undefined ? '—' : priceOf(o)
+  if (executedOf(o) <= 0) return orderPrice(o) === undefined ? '—' : priceOf(o)
+  const at = fillPrice(o)
+  if (at === undefined) return '—'
+  return `${exactPx(Number(at.toFixed(4)))}${o.legs.length > 1 ? (o.priceEffect === 'Credit' ? ' CR' : ' DB') : ''}`
 }

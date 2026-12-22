@@ -85,17 +85,21 @@ test('a bracket that changes while Touch ID is asked is not cancelled: the dialo
   expect((await phone.submitIntent({ intentId: i.id, accountNumber: ACCOUNT })).outcome).toBe('accepted')
   await hooks((t) => t.settle!(true))
   await expect(dialog).toContainText('Nothing was sent')
-  // the changed entry is an order of its own now, and no part of the bracket
-  await expect(dialog).toContainText(`2 orders on ${ACCOUNT}`)
-  await expect(dialog).not.toContainText(`#${entry.id} entry`)
-  expect(await working(phone)).toHaveLength(3)
+  // the changed entry is a new order in the old one's place
+  const now = await working(phone)
+  expect(now).toHaveLength(3)
+  const changed = now.find((o) => o.price === 1.5)!
+  expect(changed.id).not.toBe(entry.id)
+  const listed = new RegExp(`#${changed.id} entry of OTOCO \\d+: Buy to Open 1 MSFT · Limit \\$1\\.50 debit`)
+  await expect(dialog.locator('.cancel-list')).toContainText(listed)
+  await expect(dialog.locator('.cancel-list')).not.toContainText(`#${entry.id} entry`)
   // what it lists now goes, after a new press and a new prompt
   await hooks((t) => (t.auth = 'allow'))
   await dialog.getByRole('button', { name: 'Cancel orders' }).click()
   await expect(dialog).toHaveCount(0)
-  await expect.poll(async () => (await working(phone)).map((o) => o.price)).toEqual([1.5])
+  await expect.poll(async () => (await working(phone)).length).toBe(0)
   const prompt = await hooks((t) => t.prompts.at(-1))
-  expect(prompt).toContain(`2 orders on ${ACCOUNT}`)
+  expect(prompt).toMatch(listed)
   expect(prompt).not.toContain(`#${entry.id} entry`)
   phone.close()
 })

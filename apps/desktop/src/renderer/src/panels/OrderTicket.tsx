@@ -643,7 +643,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       {late.length > 0 && (
         <div className="late-results">
           {late.map((l) => {
-            const i = l.intent ? (followed(intents, l.intent.id) ?? l.intent) : [...intents.values()].find((x) => x.clientRequestId === l.requestId)
+            const i = l.intent ? (intents.get(l.intent.id) ?? l.intent) : [...intents.values()].find((x) => x.clientRequestId === l.requestId)
             return (
               <div key={l.id} className="late-result">
                 <div>

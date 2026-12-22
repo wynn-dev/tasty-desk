@@ -2,6 +2,7 @@ import { enableCompileCache } from 'node:module'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
 import { acknowledgement, cancelWaiting, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelJobResult, type CancelPlan } from '@shared/ipc'
@@ -23,7 +24,7 @@ import type {
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { DesktopAnalytics } from './analytics'
-import { benchEnabled, pairBench, runBench } from './bench'
+import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
 import { cancelKey, cancelPrompt, cancelTargets, describeCancels, describeTarget } from './cancels'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant } from './lock'
@@ -33,6 +34,7 @@ import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
 import { afterLostAnswer, forgotten, isLocal, localId, notSent, resultSeen, standIn, withLostAnswer, type SentAction } from './uncertain'
 import { UserStateSync } from './userState'
+import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
 
 // Cache compiled code for modules loaded after this point (ws, dynamic imports).
@@ -214,6 +216,7 @@ const cache = new StartupCache(() => ({
   ...market.cacheSnapshot(),
   userState: userState.all(),
   pendingUserState: userState.pendingKeys(),
+  watchlists: watchlists.forCache(),
   link: linkState
 }))
 const cached = cache.data
@@ -228,6 +231,19 @@ const userState = new UserStateSync(
   { entries: cached.userState, pending: cached.pendingUserState },
   (e, except) => broadcast(EVT.userState, e, except),
   () => cache.touch()
+)
+const watchlists = new WatchlistSync(
+  { cached: cached.watchlists, own: benchEnabled() ? benchLists() : store.ownLists },
+  {
+    notify: (v) => {
+      broadcast(EVT.watchlists, v)
+      cache.touch()
+    },
+    keepOwn: (own) => {
+      store.keepOwnLists(own)
+      cache.touch()
+    }
+  }
 )
 
 // ------------------------------------------------------------------ freshness
@@ -267,6 +283,7 @@ function resetDesk() {
   market.reset()
   analytics.reset()
   userState.reset()
+  watchlists.reset()
   cache.reset()
   for (const w of BrowserWindow.getAllWindows()) {
     if (w.isDestroyed()) continue
@@ -417,6 +434,7 @@ function setupLink() {
       analytics.attach(c)
     })
     userState.attach(c)
+    watchlists.attach(c)
     // The server can accept a connection before the brokerage has accounts.
     // Only the device default (or an existing choice) selects one, never the
     // first account event to arrive. The client emits status after each ready.
@@ -536,6 +554,7 @@ function bootState(): BootState {
     agent: link.ready ? null : offlineAgentStatus(),
     quotes: [...quotes],
     userState: userState.all(),
+    watchlists: watchlists.view(),
     freshness,
     lock: lock.state(),
     unsaved: store.unsaved,
@@ -580,6 +599,7 @@ function registerIpc() {
     market.detach()
     analytics.detach()
     userState.detach()
+    watchlists.detach()
     link.forget()
     return link.status()
   })
@@ -715,6 +735,7 @@ function registerIpc() {
     return hidden
   })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
+  handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
 
   handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : offlineAgentStatus()))
   handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => updateAgentSettings(lock, client(), patch ?? {}))

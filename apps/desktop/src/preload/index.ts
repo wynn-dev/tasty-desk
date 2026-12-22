@@ -18,6 +18,7 @@ const events: Record<string, string> = {
   agentApprovalDone: EVT.agentApprovalDone,
   lock: EVT.lock,
   userState: EVT.userState,
+  watchlists: EVT.watchlists,
   freshness: EVT.freshness,
   unsaved: EVT.unsaved,
   intent: EVT.intent,
@@ -67,6 +68,7 @@ const api: TastyApi = {
   acknowledgeIntent: (id, seen) => invoke(IPC.acknowledgeIntent, id, seen),
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
+  editWatchlists: (e) => invoke(IPC.editWatchlists, e),
 
   linkState: () => invoke(IPC.linkGet),
   setLink: (color, inst) => ipcRenderer.send(SEND.linkSet, color, inst),

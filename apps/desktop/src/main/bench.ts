@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { join } from 'node:path'
 import { SEND } from '@shared/ipc'
-import type { PanelSeed } from '@shared/types'
+import type { PanelSeed, Watchlist } from '@shared/types'
 import type { DesktopMarket } from './market'
 import type { ServerLink } from './serverLink'
 import { store } from './settings'
@@ -42,18 +42,19 @@ export async function pairBench(link: Pick<ServerLink, 'connectionStatus' | 'for
   throw new Error(`The benchmark runs only against the simulator, not ${env}.`)
 }
 
+const symbolCount = () => Number(process.env.TASTY_BENCH_SYMBOLS || 150)
+
+/** The list the benchmark shows, uploaded to its fresh server like the lists of an older desktop. */
+export function benchLists(): Watchlist[] {
+  const base = ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL', ...EXTRA]
+  const syms = Array.from({ length: symbolCount() }, (_, i) => base[i] ?? `Z${String(i).padStart(3, '0')}X`)
+  return [{ name: 'Bench', items: syms.map((s) => ({ symbol: s, instrumentType: 'Equity', streamerSymbol: s })) }]
+}
+
 export async function runBench(windows: WindowManager, hub: () => DesktopMarket) {
   const seconds = Number(process.env.TASTY_BENCH_SECONDS || 20)
   const warmup = Number(process.env.TASTY_BENCH_WARMUP || 5)
-  const nSyms = Number(process.env.TASTY_BENCH_SYMBOLS || 150)
   const outDir = process.env.TASTY_BENCH_OUT || join(process.cwd(), 'bench-results')
-
-  const base = ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL', ...EXTRA]
-  const syms: string[] = []
-  for (let i = 0; syms.length < nSyms; i++) syms.push(i < base.length ? base[i] : `Z${String(i).padStart(3, '0')}X`)
-  store.updateSettings({
-    watchlists: [{ name: 'Bench', items: syms.map((s) => ({ symbol: s, instrumentType: 'Equity' as const, streamerSymbol: s })) }]
-  })
 
   const w1: PanelSeed[] = [
     { component: 'watchlist', params: { link: 'red', list: 'Bench' } },
@@ -105,7 +106,7 @@ export async function runBench(windows: WindowManager, hub: () => DesktopMarket)
   const summary = {
     seconds,
     mockRate: Number(process.env.TASTY_MOCK_RATE || 3),
-    watchlistSymbols: nSyms,
+    watchlistSymbols: symbolCount(),
     subscriptions: hub().subscriptionCount,
     cpu: {
       main: sumCpu(byType('Browser')),

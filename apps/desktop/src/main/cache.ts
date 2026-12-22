@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UserStateEntry } from '@shared/desktop'
-import type { AccountSnapshot, Candle, Env, LinkState, Quote } from '@shared/types'
+import type { AccountSnapshot, Candle, Env, LinkState, Quote, Watchlist } from '@shared/types'
 import { dataDir, store } from './settings'
 
 /**
@@ -24,6 +24,7 @@ export interface CacheFile {
   /** most recent bars per candle key, newest key first */
   candles: { key: string; at: number; bars: Candle[] }[]
   userState: UserStateEntry[]
+  watchlists?: Watchlist[]
   /** which instrument each link colour showed (charts, tickets and chains follow it) */
   link?: LinkState
   /** user-state keys written while offline, not yet on the server */

@@ -96,6 +96,31 @@ describe('DesktopMarket', () => {
     vi.useRealTimers()
   })
 
+  it('a lost server connection clears every bid and ask, and a symbol watched again starts without its old ones', async () => {
+    vi.useFakeTimers()
+    const m = new DesktopMarket(10)
+    const c = fakeClient()
+    m.attach(c as never)
+    const w1 = fakeWindow(1)
+    m.subscribeQuotes(w1 as never, ['SPY', 'AAPL'])
+    c.emit('quotes', serverBatch([[7, 'AAPL'], [9, 'SPY']], [[7, { bid: 1, ask: 2 }], [9, { bid: 3, ask: 4 }]], true))
+    await vi.advanceTimersByTimeAsync(20)
+    expect(decode(w1).get('SPY')).toMatchObject({ bid: 3, ask: 4 })
+    // unwatched and watched again (also from another window): the server has not sent it since
+    m.unsubscribeQuotes(w1 as never, ['AAPL'])
+    const w2 = fakeWindow(2)
+    m.subscribeQuotes(w2 as never, ['AAPL', 'SPY'])
+    expect(decode(w2).get('AAPL')?.bid).toBeUndefined()
+    expect(decode(w2).get('SPY')).toMatchObject({ bid: 3, ask: 4 }) // still streaming for w1
+    // the connection drops: no window keeps an old side, new windows included
+    c.emit('state', { state: 'offline' })
+    expect(decode(w1).get('SPY')).toMatchObject({ bid: undefined, ask: undefined })
+    const w3 = fakeWindow(3)
+    m.subscribeQuotes(w3 as never, ['SPY'])
+    expect(decode(w3).get('SPY')?.bid).toBeUndefined()
+    vi.useRealTimers()
+  })
+
   it('replays interest into a new client and caches candle history for late windows', () => {
     const m = new DesktopMarket(10)
     const w1 = fakeWindow(1)

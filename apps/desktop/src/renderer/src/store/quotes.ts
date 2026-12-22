@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
-import { applyQuoteMask, skipQuoteMask } from '@shared/ipc'
+import { QF_ASK, QF_BID, applyQuoteMask, skipQuoteMask } from '@shared/ipc'
 import type { Quote, QuoteBatch } from '@shared/types'
 import { tasty } from '../api'
 
@@ -20,6 +20,7 @@ function queueFlush() {
   flushQueued = true
   queueMicrotask(() => {
     flushQueued = false
+    for (const s of pendingUnsub) liveSides.delete(s)
     if (pendingUnsub.size) tasty.unsubscribeQuotes([...pendingUnsub])
     if (pendingSub.size) tasty.subscribeQuotes([...pendingSub])
     pendingSub = new Set()
@@ -56,19 +57,23 @@ export function release(symbols: string[]) {
 }
 
 /**
- * Symbols with a quote from the live stream on this connection. Startup-cache
- * quotes are display only: they never price an order (H3).
+ * Which sides (QF_BID / QF_ASK) of each watched symbol came from the stream
+ * since it was subscribed on this connection. Everything else in `quotes` may
+ * be old (startup cache, an earlier subscription): display only, it never
+ * prices an order (H3).
  */
-const liveSyms = new Set<string>()
+const liveSides = new Map<string, number>()
 
-/** A quote that came from the live stream (not the startup cache), or undefined. */
+/** The quote that may price an order: only the sides that are live now. Undefined when nothing live arrived. */
 export function getLiveQuote(sym: string | undefined): Quote | undefined {
-  return sym && liveSyms.has(sym) ? quotes.get(sym) : undefined
+  const sides = sym ? liveSides.get(sym) : undefined
+  const q = sides === undefined ? undefined : quotes.get(sym!)
+  return q && { ...q, bid: sides! & QF_BID ? q.bid : undefined, ask: sides! & QF_ASK ? q.ask : undefined }
 }
 
 /** After the main process rebuilt its streams, ask for everything again. */
 export function resubscribeAll() {
-  liveSyms.clear()
+  liveSides.clear()
   pendingSub = new Set(refs.keys())
   pendingUnsub = new Set()
   queueFlush()
@@ -207,7 +212,7 @@ tasty.on(
           i = applyQuoteMask(next, data, i, mask, ts)
           quotes.set(sym, next)
         }
-        liveSyms.add(sym)
+        if (refs.has(sym)) liveSides.set(sym, (liveSides.get(sym) ?? 0) | (mask & (QF_BID | QF_ASK)))
         notify(sym)
         count++
       }

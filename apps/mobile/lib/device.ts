@@ -110,18 +110,19 @@ export function biometry(): Biometry {
 type TestAnswer = 'pass' | 'fail' | 'wrong' | 'lockout'
 const TEST_ANSWERS: readonly string[] = ['pass', 'fail', 'wrong', 'lockout']
 
-const testAnswers = () => (TEST_HOOKS ? (One.Storage.getItem(stored('td.test.biometry')) ?? '') : '').split(',').filter((x) => TEST_ANSWERS.includes(x)) as TestAnswer[]
-const testBiometry = (): TestAnswer | undefined => testAnswers()[0]
+// Every use stands behind TEST_HOOKS itself: only then does a release build leave the stub out (release-ios.sh checks).
+const testAnswers = () => (One.Storage.getItem(stored('td.test.biometry')) ?? '').split(',').filter((x) => TEST_ANSWERS.includes(x)) as TestAnswer[]
+const testBiometry = (): TestAnswer | undefined => (TEST_HOOKS ? testAnswers()[0] : undefined)
 
 /** Matched, not matched, or why nothing could be asked. */
 export type UnlockResult = 'ok' | 'cancelled' | 'failed' | Exclude<Biometry['state'], 'ready'>
 
 /** Unlock the app with Face ID / Touch ID. */
 export async function authenticate(reason: string): Promise<UnlockResult> {
-  const [t, ...next] = testAnswers()
-  if (t) {
+  if (TEST_HOOKS) {
+    const [t, ...next] = testAnswers()
     if (next.length) One.Storage.setItem(stored('td.test.biometry'), next.join(','))
-    return t === 'pass' ? 'ok' : t === 'fail' ? 'cancelled' : t === 'wrong' ? 'failed' : 'lockedOut'
+    if (t) return t === 'pass' ? 'ok' : t === 'fail' ? 'cancelled' : t === 'wrong' ? 'failed' : 'lockedOut'
   }
   const before = biometry().state
   if (before !== 'ready') return before

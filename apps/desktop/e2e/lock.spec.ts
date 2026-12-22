@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { mkdirSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { expectConnected, launch, panel, placeOrder, runApp, type Launched, type TestHooks } from './app'
+import { expectConnected, launch, panel, tryPlaceOrder, runApp, type Launched, type TestHooks } from './app'
 
 // App lock with a scripted Touch ID (TASTY_DESK_TEST_HOOKS, unpackaged builds only).
 
@@ -11,7 +11,7 @@ test.afterEach(async () => a?.close())
 const hooks = <T>(a: Launched, fn: (t: TestHooks) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
 
 const order = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
-const submit = (a: Launched) => placeOrder(a.page, order)
+const submit = (a: Launched) => tryPlaceOrder(a.page, order)
 
 test('locks at launch, hides the account, unlocks with Touch ID and asks again for orders', async () => {
   a = await launch({ auth: 'wait' })

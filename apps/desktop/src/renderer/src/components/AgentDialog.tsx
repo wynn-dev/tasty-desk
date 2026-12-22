@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@shared/types'
 import { tasty } from '../api'
-import { agentBox, useAccount, useAgent, useSettings, useStatus } from '../store/app'
+import { updateAgent, useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 import { Modal } from './Modal'
 
@@ -67,18 +67,10 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
 
   const update = async (patch: Partial<AgentSettings>) => {
     setErr(null)
-    // Show the change at once; the server's answer (or a refetch on error) settles it.
-    const cur = agentBox.get()
-    if (cur)
-      agentBox.set({
-        ...cur,
-        settings: { ...cur.settings, ...patch, permissions: { ...cur.settings.permissions, ...(patch.permissions ?? {}) } }
-      })
     try {
-      agentBox.set(await tasty.updateAgent(patch))
+      await updateAgent(patch)
     } catch (e) {
       setErr(cleanError(e))
-      void tasty.agentStatus().then((a) => agentBox.set(a), () => {})
       throw e
     }
   }

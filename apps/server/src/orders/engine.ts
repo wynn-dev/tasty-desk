@@ -238,6 +238,17 @@ function materialOf(o: Order) {
   }
 }
 
+/** Why a cancel is not sent: another one of the same order already was. */
+function alreadyCancelling(sent: IntentRow): string {
+  const state =
+    sent.dispatch === 'dispatching'
+      ? 'an earlier cancel is being sent'
+      : sent.dispatch === 'unknown'
+        ? "an earlier cancel's outcome is unknown and is still being checked. If the order stays open, cancel it at tastytrade"
+        : 'an earlier cancel was accepted by tastytrade'
+  return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.`
+}
+
 /** The intent is exactly the operation, account and target the caller asked for, or nothing is sent. */
 function checkExpected(i: OrderIntent, account: string, e: NonNullable<SubmitParams['expect']>) {
   const bad =
@@ -602,20 +613,9 @@ export class OrderEngine {
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     summary.push(`Account ${acct.accountNumber}`)
-    // One DELETE per target (M1): a cancel of the same order already on its
-    // way is joined (same principal) or reported, never sent again. Checked
-    // after the last await, so two concurrent calls cannot both pass.
     if (params.clientRequestId) {
       const raced = this.existingRequest(p, params.clientRequestId, fingerprint)
       if (raced) return toView(raced)
-    }
-    const active = this.intents
-      .activeCancels(port.env, acct.accountNumber, { orderId: target.targetOrderId, complexOrderId: target.targetComplexId }, now - this.ttl)
-      .filter((r) => (r.dispatch === undefined ? r.expiresAt > now : true))
-    if (active.length) {
-      const mine = active.find((r) => p.owns(r))
-      if (mine) return toView(mine)
-      throw new OrderError('bad_request', `Order ${target.targetOrderId ?? target.targetComplexId} is already being cancelled (intent ${active[0].id}). Nothing was sent.`)
     }
     const row: IntentRow = {
       id,
@@ -636,7 +636,16 @@ export class OrderEngine {
       updatedAt: now,
       checks: 0
     }
-    return toView(this.insertOrJoin(p, row))
+    // Every request gets an intent of its own, so its request id is bound to
+    // this target. An unsent cancel, whoever prepared it, holds back nobody;
+    // the claim lets one through. One already sent is reported right away.
+    const stored = this.insertOrJoin(p, row)
+    const sent = stored === row ? this.sentCancel(row) : undefined
+    return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : toView(stored)
+  }
+
+  private sentCancel(r: IntentRow): IntentRow | undefined {
+    return this.intents.sentCancel(r, Date.now() - this.ttl)
   }
 
   /**
@@ -741,8 +750,14 @@ export class OrderEngine {
       return this.refuseRow(fresh, p, (e as Error).message)
     }
     let claimed: boolean
+    let sent = undefined as IntentRow | undefined
     try {
-      claimed = this.intents.claim(fresh.id, Date.now(), () => p.authorize(fresh))
+      claimed = this.intents.claim(fresh.id, Date.now(), () => {
+        p.authorize(fresh)
+        // One DELETE per target (M1): whoever claims first sends it.
+        if (fresh.operation === 'cancel') sent = this.sentCancel(fresh)
+        return !sent
+      })
     } catch (e) {
       if (e instanceof OrderError) {
         this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
@@ -751,6 +766,7 @@ export class OrderEngine {
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
+    if (sent) return this.refuseRow(fresh, p, alreadyCancelling(sent))
     if (!claimed) return toView(this.intents.get(fresh.id) ?? fresh)
 
     // 3. Exactly the stored request, exactly once, started in this same turn.

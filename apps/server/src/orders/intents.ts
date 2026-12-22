@@ -264,17 +264,22 @@ export class IntentStore {
       )
   }
 
-  /** Cancel intents for one target that may still be on their way (M1: one DELETE per target). */
-  activeCancels(env: Env, account: string, target: { orderId?: string; complexOrderId?: string }, since: number): IntentRow[] {
-    const rows = this.db
+  /**
+   * The cancel already sent for this one's target, if any (M1: one DELETE per
+   * target). Unsent ones never count. One in flight or with an unknown outcome
+   * counts until that is resolved, however old; one the broker accepted counts
+   * if it was sent since `acceptedSince`.
+   */
+  sentCancel(r: IntentRow, acceptedSince: number): IntentRow | undefined {
+    const raw = this.db
       .query(
-        `SELECT * FROM intents WHERE env = ? AND account = ? AND operation = 'cancel' AND created_at >= ?
-           AND ${target.orderId ? 'target_order_id = ?' : 'target_complex_id = ?'}
-           AND review IN ('reviewed', 'approved') AND (dispatch IS NULL OR dispatch IN ('dispatching', 'unknown', 'acknowledged'))
-         ORDER BY created_at`
+        `SELECT * FROM intents WHERE env = ? AND account = ? AND operation = 'cancel' AND id != ?
+           AND ${r.targetOrderId ? 'target_order_id = ?' : 'target_complex_id = ?'}
+           AND (dispatch IN ('dispatching', 'unknown') OR (dispatch = 'acknowledged' AND dispatched_at >= ?))
+         ORDER BY dispatched_at DESC`
       )
-      .all(env, account, since, (target.orderId ?? target.complexOrderId)!) as Raw[]
-    return rows.map(fromRaw)
+      .get(r.env, r.account, r.id, (r.targetOrderId ?? r.targetComplexId)!, acceptedSince) as Raw | null
+    return raw ? fromRaw(raw) : undefined
   }
 
   get(id: string): IntentRow | undefined {
@@ -294,11 +299,12 @@ export class IntentStore {
    * only if nobody claimed it and it has not expired. Returns true for the
    * one caller allowed to transmit.
    */
-  claim(id: string, now: number, authorize?: () => void): boolean {
+  claim(id: string, now: number, authorize?: () => boolean): boolean {
     return this.db.transaction(() => {
       // Under the write lock: no other process can change a permission between
-      // this check and the claim. Throwing refuses, and nothing is claimed.
-      authorize?.()
+      // this check and the claim, or claim a cancel of the same order.
+      // Throwing or answering false refuses, and nothing is claimed.
+      if (authorize && !authorize()) return false
       const res = this.db
         .query(
           "UPDATE intents SET dispatch = 'dispatching', dispatched_at = ?, updated_at = ? WHERE id = ? AND dispatch IS NULL AND review IN ('reviewed', 'approved') AND expires_at > ?"

@@ -7,7 +7,7 @@ import { callTool, listTools, type AgentEngine, type ApprovalAsk, type ToolConte
 import { McpHandler } from '../src/mcp/server'
 import type { EnginePrincipal } from '../src/orders/engine'
 import type { IntentRow } from '../src/orders/intents'
-import { fixture, type Fixture } from './fakeBroker'
+import { device, fixture, type Fixture } from './fakeBroker'
 
 const vi = { fn: mock }
 
@@ -443,6 +443,25 @@ describe('preview_order / place_order', () => {
     expect(text(r)).toMatch(/different request/)
     expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
     expect(c.f.broker.transmits.every((t) => t.account === 'A1')).toBe(true)
+  })
+
+  it("an agent's cancel waiting for approval does not hold up the owner's; approved too late, it is not sent", async () => {
+    const c = toolContext({ ...placing, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
+    const held = c.f.broker.hold('A1')
+    let owner: { outcome: string } | Error | undefined
+    c.approve.mockImplementationOnce(async () => {
+      owner = await c.f.engine.cancel(device('dev_owner'), { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'owner' }).catch((e: Error) => e)
+      return { approved: true, approvalId: 'a', deviceId: 'dev_owner' }
+    })
+    const r = await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(held.id), requestId: 'req-00000003' })
+    expect(owner).toMatchObject({ outcome: 'accepted' })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/already being cancelled.*accepted by tastytrade/)
+    expect(c.f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
+    // a cancel asked for after that does not bother the owner for an approval
+    const again = await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(held.id), requestId: 'req-00000004' })
+    expect(text(again)).toMatch(/already being cancelled/)
+    expect(c.approve).toHaveBeenCalledTimes(1)
   })
 })
 

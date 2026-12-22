@@ -3,11 +3,13 @@
 import { One } from 'one'
 import { conn, pair, setUpTradeKey, unpair } from './conn'
 import { TEST_HOOKS } from './hooks'
+import type { LayoutInput } from './layout'
 import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
 import { stored, writeJson } from './persist'
 import { settings, ui, type CompactTab, type SideTab, type VolViewId } from './state'
 import { DUO_POSES, layoutOverride, noCanvas } from './testing'
+import { forcedText } from './textScale'
 import { emptyDraft } from './ticket'
 
 const wait = (pred: () => boolean, ms: number) =>
@@ -27,6 +29,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
     layoutOverride.set(null)
+    forcedText.set(null)
   }
   const canvas = p.get('canvas')
   if (canvas === '0' || canvas === '1') noCanvas.set(canvas === '0')
@@ -35,7 +38,9 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   const grid = p.get('grid')
   if (grid === 'text' || grid === 'canvas') settings.set((s) => ({ ...s, grid }))
   const pose = p.get('pose')
-  if (pose) layoutOverride.set(pose === 'auto' ? null : (DUO_POSES[pose] ?? null))
+  if (pose) layoutOverride.set(pose === 'auto' ? null : ((DUO_POSES as Record<string, LayoutInput>)[pose] ?? null))
+  const text = p.get('text')
+  if (text) forcedText.set(Number(text) || null)
   const tab = p.get('tab')
   if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
   const sym = p.get('symbol')

@@ -23,9 +23,9 @@ import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
 import { useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cachedBars, rememberBars } from '../lib/cache'
-import { changeFits, chartFit, legendFits } from '../lib/chartFit'
+import { HEAD, STRIP, changeFits, chartFit, legendFits } from '../lib/chartFit'
 import { applyLook, chartPrefs, keepInterval, keepLook } from '../lib/chartPrefs'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
@@ -33,6 +33,7 @@ import { bindDrawings } from '../lib/drawings'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
+import { cornerHeight, type Size, type Space } from '../lib/layout'
 import { isWorking } from '../lib/orders'
 import { useFresh, useQuote } from '../lib/quotes'
 import { ui } from '../lib/state'
@@ -43,9 +44,11 @@ import { snapLines } from '../lib/ticks'
 import { ChangePrice } from './ChangePrice'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
+import { useSize } from './size'
 import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
+import { barText, pt, useTextScale } from '../lib/textScale'
 
 const INTERVALS = [
   { id: '1m', period: '1m', days: 2 },
@@ -95,24 +98,8 @@ const NEW_NOTE = 'Note'
 
 const savedInterval = (symbol: string) => (chartPrefs(symbol).interval as IntervalId | undefined) ?? '5m'
 
-function useSize(ref: RefObject<HTMLDivElement | null>) {
-  const [size, setSize] = useState({ w: 0, h: 0 })
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = () => {
-      const r = el.getBoundingClientRect()
-      setSize((s) => (Math.round(r.width) === s.w && Math.round(r.height) === s.h ? s : { w: Math.round(r.width), h: Math.round(r.height) }))
-    }
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [ref])
-  return size
-}
-
-export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; testID?: string }) {
+/** `space`: full screen, where the panel itself goes round the housing. */
+export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boolean; space?: Space; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
   const still = useStore(noCanvas)
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
@@ -130,7 +117,15 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
   const host = useRef<HTMLDivElement | null>(null)
   const room = useSize(panel)
   const size = useSize(host)
-  const fit = chartFit(room.w || 402, room.h || 560)
+  const text = barText(useTextScale())
+  const beside = (a?: Size | null, b?: Size | null) => ({ paddingLeft: a?.width ?? 0, paddingRight: b?.width ?? 0 })
+  const up = space ? cornerHeight(space) : 0
+  const down = space ? Math.max(space.bl?.height ?? 0, space.br?.height ?? 0) : 0
+  // points at 100% text, beside the housing
+  const width = ((room.w || 402) - (space?.tl?.width ?? 0) - (space?.tr?.width ?? 0)) / text
+  const fit = chartFit(width, room.h || 560)
+  // a housing deeper than the title and the intervals leaves the quote room beside it
+  const statsUp = up > HEAD + STRIP + 20
 
   useEffect(() => setIv(savedInterval(symbol.symbol)), [symbol.symbol])
 
@@ -300,56 +295,59 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
     </button>
   ))
   // what the title's other controls leave for the symbol and its price
-  const titleRoom = (room.w || 402) - 64 - (fit.tools === 'title' ? 128 : 0) - (fit.intervals === 'title' ? 390 : fit.intervals === 'button' ? 44 : 0)
+  const titleRoom = width - 64 - (fit.tools === 'title' ? 128 : 0) - (fit.intervals === 'title' ? 390 : fit.intervals === 'button' ? 44 : 0)
 
   return (
     <div ref={panel} className="panel grow" data-testid={testID}>
-      <div className="paneHead" style={{ gap: 6 }}>
-        <button
-          type="button"
-          className="row"
-          style={{ gap: 8, background: 'transparent', border: 0, padding: 0, minHeight: 38, overflow: 'hidden', flex: '0 1 auto' }}
-          onClick={() => setSheet('symbol')}
-          aria-label="Change symbol"
-        >
-          <span className="sym" style={{ fontSize: 15 }} data-testid="chart-symbol">
-            {symbol.symbol}
-          </span>
-          <Last inst={symbol} room={titleRoom} />
-        </button>
-        {fit.intervals === 'title' ? (
-          <UI.Scroll axis="x" style={{ flex: 1, minWidth: 0 }}>
-            <div className="row" style={{ gap: 4, padding: '0 6px', minHeight: 38 }}>{intervals}</div>
-          </UI.Scroll>
-        ) : (
-          <span className="grow" />
-        )}
-        <div className="row" style={{ flex: 'none' }}>
-          {fit.intervals === 'button' ? (
-            <button type="button" className="iconBtn accent" onClick={() => setSheet('interval')} aria-label={`Interval ${interval}`} data-testid="chart-interval">
-              {interval}
-            </button>
-          ) : null}
-          {fit.tools === 'title' ? tools : null}
+      <div className="col" style={{ flex: 'none', minHeight: up, backgroundColor: 'var(--panel)', ...beside(space?.tl, space?.tr) }}>
+        <div className="paneHead" style={{ gap: 6 }}>
           <button
             type="button"
-            className="iconBtn"
-            aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
-            data-testid="chart-fullscreen"
-            onClick={() => ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))}
+            className="row"
+            style={{ gap: 8, background: 'transparent', border: 0, padding: 0, minHeight: 38, overflow: 'hidden', flex: '0 1 auto' }}
+            onClick={() => setSheet('symbol')}
+            aria-label="Change symbol"
           >
-            {fullscreen ? '✕' : '⤢'}
+            <span className="sym" style={{ fontSize: pt(15) }} data-testid="chart-symbol">
+              {symbol.symbol}
+            </span>
+            <Last inst={symbol} room={titleRoom} />
           </button>
-        </div>
-      </div>
-      {fit.intervals === 'row' ? (
-        <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
-          <div className="row" style={{ gap: 4, padding: fit.tools === 'row' ? '3px 4px' : '6px 8px' }}>
-            {fit.tools === 'row' ? tools : null}
-            {intervals}
+          {fit.intervals === 'title' ? (
+            <UI.Scroll axis="x" style={{ flex: 1, minWidth: 0 }}>
+              <div className="row" style={{ gap: 4, padding: '0 6px', minHeight: 38 }}>{intervals}</div>
+            </UI.Scroll>
+          ) : (
+            <span className="grow" />
+          )}
+          <div className="row" style={{ flex: 'none' }}>
+            {fit.intervals === 'button' ? (
+              <button type="button" className="iconBtn accent" onClick={() => setSheet('interval')} aria-label={`Interval ${interval}`} data-testid="chart-interval">
+                {interval}
+              </button>
+            ) : null}
+            {fit.tools === 'title' ? tools : null}
+            <button
+              type="button"
+              className="iconBtn"
+              aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}
+              data-testid="chart-fullscreen"
+              onClick={() => ui.set((s) => ({ ...s, chartFullscreen: !s.chartFullscreen }))}
+            >
+              {fullscreen ? '✕' : '⤢'}
+            </button>
           </div>
-        </UI.Scroll>
-      ) : null}
+        </div>
+        {fit.intervals === 'row' ? (
+          <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
+            <div className="row bar" style={{ gap: 4, padding: fit.tools === 'row' ? '3px 4px' : '6px 8px' }}>
+              {fit.tools === 'row' ? tools : null}
+              {intervals}
+            </div>
+          </UI.Scroll>
+        ) : null}
+        {statsUp ? <QuoteStats inst={symbol} /> : null}
+      </div>
       <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
           {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
@@ -391,7 +389,14 @@ export function ChartPanel({ compact, testID = 'chart' }: { compact?: boolean; t
           </OnChart>
         ) : null}
       </div>
-      {!compact || fullscreen || !fit.stats ? null : <QuoteStats inst={symbol} />}
+      {space ? (
+        // the axes stay clear of a housing at the bottom, and of the home indicator
+        <div className="col" style={{ flex: 'none', minHeight: Math.max(down, space.bottom), backgroundColor: 'var(--panel)', ...beside(space.bl, space.br) }}>
+          {down && !statsUp ? <QuoteStats inst={symbol} /> : null}
+        </div>
+      ) : compact && fit.stats ? (
+        <QuoteStats inst={symbol} />
+      ) : null}
 
       <PickSheet
         open={sheet === 'interval'}
@@ -471,12 +476,12 @@ function Last({ inst, room }: { inst: Instrument; room: number }) {
   const [last, change, percent] = [px(q?.last), signed(ch), pct(dayChangePct(q))]
   const show = changeFits(room - (fresh ? 0 : 42), inst.symbol, last, change, percent)
   return (
-    <span className="row" style={{ gap: 6, whiteSpace: 'nowrap' }}>
-      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: 14 }}>
+    <span className="row" style={{ gap: 6, whiteSpace: 'nowrap', flex: 'none' }}>
+      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: pt(14) }}>
         {last}
       </span>
       {show === 'none' ? null : (
-        <span className={fresh ? dir(ch) : 'stale'} style={{ fontSize: 12, fontWeight: 600 }}>
+        <span className={fresh ? dir(ch) : 'stale'} style={{ fontSize: pt(12), fontWeight: 600 }}>
           {show === 'all' ? `${change} ${percent}` : percent}
         </span>
       )}
@@ -576,7 +581,7 @@ export function PickSheet({
             onPick(o.id)
           }}
         >
-          <span className={o.danger ? 'down' : o.on ? 'accent' : ''} style={{ flex: 1, textAlign: 'left', fontSize: 14 }}>
+          <span className={o.danger ? 'down' : o.on ? 'accent' : ''} style={{ flex: 1, textAlign: 'left', fontSize: pt(14) }}>
             {o.label}
           </span>
           {o.on ? <span className="accent">✓</span> : null}

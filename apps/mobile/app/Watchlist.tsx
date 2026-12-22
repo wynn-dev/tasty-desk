@@ -24,6 +24,7 @@ import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
+import { pt } from '../lib/textScale'
 
 const FLASH_MS = 350
 
@@ -96,7 +97,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
         <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
           {editing ? 'DONE' : 'EDIT'}
         </button>
-        <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: 20 }}>
+        <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: pt(20) }}>
           +
         </button>
       </div>
@@ -247,7 +248,7 @@ const WatchRow = memo(function WatchRow({
       <div className="col" style={{ flex: 1 }}>
         <span className="sym">{item.symbol}</span>
         {!dense && q?.bid !== undefined ? (
-          <span className="faint" style={{ fontSize: 10.5 }}>
+          <span className="faint" style={{ fontSize: pt(10.5) }}>
             {px(q.bid)} × {px(q.ask)}
           </span>
         ) : null}
@@ -284,7 +285,7 @@ function PctOrChg({ q }: { q: ReturnType<typeof getQuote> }) {
   return (
     <span className="col" style={{ alignItems: 'flex-end' }}>
       <span>{pct(dayChangePct(q))}</span>
-      <span style={{ fontSize: 10.5, opacity: 0.8 }}>{signed(dayChange(q))}</span>
+      <span style={{ fontSize: pt(10.5), opacity: 0.8 }}>{signed(dayChange(q))}</span>
     </span>
   )
 }

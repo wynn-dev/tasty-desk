@@ -14,6 +14,7 @@ import { optionInstrument } from '../../lib/options'
 import { freshTick, getQuote, isFresh, quoteTick, useFresh, useQuote } from '../../lib/quotes'
 import { useStore } from '../../lib/store'
 import type { TicketDraft } from '../../lib/ticket'
+import { pt } from '../../lib/textScale'
 import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
 import { box, dash, rbox, tag, textWidth, label } from '../grid/ink'
 import { useOpenAt } from '../grid/openAt'
@@ -253,7 +254,7 @@ const ChainRow = memo(function ChainRow(p: {
           const text = cellText(c.id, q, { strike: row.strike, call, spot: p.spot, t: p.t, ticks: p.ticks })
           if (c.id !== 'bid' && c.id !== 'ask')
             return (
-              <span key={c.id} className="chainCell muted" style={{ width: c.width, fontSize: 12 }}>
+              <span key={c.id} className="chainCell muted" style={{ width: c.width, fontSize: pt(12) }}>
                 {text}
               </span>
             )

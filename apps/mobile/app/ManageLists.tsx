@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { haptic } from '../lib/haptics'
 import { createList, deleteList, listNameError, renameList } from '../lib/lists'
 import { ui } from '../lib/state'
+import { pt } from '../lib/textScale'
 
 const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 
@@ -129,7 +130,7 @@ function DeleteSheet({ list, onClose }: { list: Watchlist; onClose: () => void }
               Delete {list.name}
               {n ? ` and its ${n} ${n === 1 ? 'symbol' : 'symbols'}` : ''}?
             </span>
-            <span className="muted" style={{ fontSize: 12 }}>
+            <span className="muted" style={{ fontSize: pt(12) }}>
               It goes from every device on this server. Positions and orders stay as they are.
             </span>
             {error ? <span className="down" data-testid="list-error">{error}</span> : null}

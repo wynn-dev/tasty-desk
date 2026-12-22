@@ -20,6 +20,7 @@ import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } fr
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
 import { draftOf, stageLeg, type TicketDraft } from '../lib/ticket'
+import { pt } from '../lib/textScale'
 import { Empty, Seg } from './bits'
 import { ColumnPicker } from './chain/Columns'
 import { ChainGrid } from './chain/Grid'
@@ -278,7 +279,7 @@ function StagedBar({ draft, onRisk, onTrade }: { draft: TicketDraft; onRisk: () 
         <span className="lbl">
           {draft.legs.length} leg{draft.legs.length > 1 ? 's' : ''} · {n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'}
         </span>
-        <span style={{ fontSize: 11.5 }} className="muted">
+        <span style={{ fontSize: pt(11.5) }} className="muted">
           {draft.legs.map((l) => `${l.side === 'buy' ? '+' : '−'}${l.ratio} ${l.instrument.symbol.slice(-9, -8)}${Number(l.instrument.symbol.slice(-8)) / 1000 || l.instrument.symbol}`).join('  ')}
         </span>
       </div>

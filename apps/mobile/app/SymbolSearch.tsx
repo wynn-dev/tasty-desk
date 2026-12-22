@@ -8,6 +8,7 @@ import { haptic } from '../lib/haptics'
 import { addSymbol } from '../lib/lists'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
+import { pt } from '../lib/textScale'
 import { useDark } from './theme'
 
 export function SymbolSearch({
@@ -98,8 +99,8 @@ export function SymbolSearch({
                   if (e.key === 'Enter' && query.trim()) void pick(query.trim().toUpperCase())
                 }}
               />
-              {!online ? <span className="bannerWarn" style={{ fontSize: 12 }}>Offline: search needs the server.</span> : null}
-              {error ? <span className="down" style={{ fontSize: 12 }}>{error}</span> : null}
+              {!online ? <span className="bannerWarn" style={{ fontSize: pt(12) }}>Offline: search needs the server.</span> : null}
+              {error ? <span className="down" style={{ fontSize: pt(12) }}>{error}</span> : null}
             </div>
             <div className="col scroll" style={{ flex: 1 }}>
               {query.trim() && !results.some((r) => r.symbol.toUpperCase() === query.trim().toUpperCase()) ? (
@@ -121,7 +122,7 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
     <button
       type="button"
       className="tr"
-      style={{ height: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
+      style={{ minHeight: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
       disabled={busy}
       data-testid={`search-result-${symbol}`}
       onClick={() => onPick(symbol)}
@@ -129,7 +130,7 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
       <span className="sym" style={{ width: 90 }}>
         {symbol}
       </span>
-      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: 12, overflow: 'hidden', whiteSpace: 'nowrap' }}>
+      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: pt(12), overflow: 'hidden', whiteSpace: 'nowrap' }}>
         {description}
       </span>
     </button>

@@ -188,3 +188,32 @@ export function dragSash(width: number, columns: 2 | 3, from: DeskSplit, sash: '
   if (sash === 'watch') return { ...from, three: [end(clamp(w.watch + dx, PANE_MIN.watch, chartEnd - SASH - PANE_MIN.chart)), end(chartEnd)] }
   return { ...from, three: [end(w.watch), end(clamp(chartEnd + dx, w.watch + SASH + PANE_MIN.chart, width - SASH - PANE_MIN.side))] }
 }
+
+// ------------------------------------------------------------------ compact
+
+/** A window this low shares its header's lines: the panel under it needs the height. */
+const LOW = 520
+
+/**
+ * The compact header's lines: status, symbol and account each on their own;
+ * symbol and account together where they fit or the window is low; and all in
+ * one where a low window's housing does not take two anyway.
+ */
+export function headerLines(width: number, height: number, s: Space, text: number): 1 | 2 | 3 {
+  const free = besideCorners(width, s)
+  const low = height < LOW
+  if (low && cornerHeight(s) <= BAR && free >= 700 * text) return 1
+  return low || free >= 540 * text ? 2 : 3
+}
+
+// ------------------------------------------------------------------ tabs
+
+/** a capital of a side tab at 100%, and the room around a label */
+const TAB_CHAR = 8
+const TAB_PAD = 11
+
+/** The side tabs' text scale: the reader's, or as much of it as shows every tab whole. */
+export function tabText(room: number, labels: readonly string[], text: number): number {
+  const most = (room - labels.length * TAB_PAD) / (labels.join('').length * TAB_CHAR)
+  return Math.max(0.8, Math.min(text, Math.floor(most * 100) / 100))
+}

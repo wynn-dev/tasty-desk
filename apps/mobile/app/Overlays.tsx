@@ -18,6 +18,7 @@ import { answerApproval } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { describeApproval, type ShownEnv } from '../lib/ticket'
+import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
@@ -29,13 +30,13 @@ export function LockCover() {
   return (
     <div className="cover" data-testid="lock-cover" style={{ zIndex: 50 }}>
       <span className="brandMark">Tasty Desk</span>
-      <span className="muted" style={{ fontSize: 12 }}>
+      <span className="muted" style={{ fontSize: pt(12) }}>
         Locked
       </span>
-      <button type="button" className="btn btnPrimary" style={{ height: 48, minWidth: 220 }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
+      <button type="button" className="btn btnPrimary" style={{ minHeight: 48, minWidth: 220 }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
         {s.prompting ? `${bio.name}…` : `Unlock with ${bio.name}`}
       </button>
-      {s.message ? <span className="down" style={{ fontSize: 12 }}>{s.message}</span> : null}
+      {s.message ? <span className="down" style={{ fontSize: pt(12) }}>{s.message}</span> : null}
     </div>
   )
 }
@@ -90,14 +91,14 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
                 <span className="lbl accent">Agent request</span>
               </UI.Sheet.Title>
               <EnvTag env={ENVS[a.env] ?? 'unknown'} />
-              {a.accountNumber ? <span className="muted" style={{ fontSize: 12 }}>{tail(a.accountNumber)}</span> : null}
+              {a.accountNumber ? <span className="muted" style={{ fontSize: pt(12) }}>{tail(a.accountNumber)}</span> : null}
               <span className="grow" />
-              <span className="muted" style={{ fontSize: 12 }}>
+              <span className="muted" style={{ fontSize: pt(12) }}>
                 {left}s
               </span>
             </div>
             {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}
-            <span className="strong" style={{ fontSize: 17 }}>
+            <span className="strong" style={{ fontSize: pt(17) }}>
               {a.title}
             </span>
             <div className="col" style={{ gap: 4 }}>
@@ -111,10 +112,10 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{error}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
+              <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

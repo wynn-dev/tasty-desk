@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BAR, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
+import { BAR, headerLines, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, closedLeft, closedRight, flat, upright, book, tabletop, iphone, iphoneSide } = DUO_POSES
@@ -19,7 +19,7 @@ describe('which layout', () => {
 
   it('gives an iPad two or three panes', () => {
     expect(chooseLayout(ipad)).toEqual({ mode: 'desk', columns: 2 })
-    expect(chooseLayout({ ...ipad, width: 1180, height: 820 })).toEqual({ mode: 'desk', columns: 3 })
+    expect(chooseLayout({ ...ipad, width: 1180 })).toEqual({ mode: 'desk', columns: 3 })
   })
 })
 
@@ -116,5 +116,51 @@ describe('desk', () => {
     const moved = dragSash(669, 2, dragSash(669, 2, DESK_SPLIT, 'side', -900), 'side', 40)
     expect(deskWidths(669, 2, moved).chart).toBe(PANE_MIN.chart + 40)
     expect(deskWidths(951, 3, moved)).toEqual(three)
+  })
+})
+
+describe('text', () => {
+  const scales = [0.9, 1, 1.15, 1.3]
+  const FOUR = ['TICKET', 'CHAIN', 'POS', 'ORD']
+  const FIVE = ['WATCH', ...FOUR]
+  const wide = (labels: readonly string[], text: number) => labels.join('').length * 8 * text + labels.length * 11
+
+  it('shows every side tab whole, however narrow the pane was dragged and however large the text', () => {
+    for (const text of scales) {
+      for (const split of [DESK_SPLIT, { three: [0.25, 0.95], two: 0.95 } as DeskSplit]) {
+        const w = deskWidths(flat.width, 3, split)
+        const bar = deskBar(spaceIn(flat)).height
+        const room = besideCorners(w.side, { ...spaceIn(flat, { x: flat.width - w.side, y: bar, width: w.side, height: flat.height - bar }), right: 0 })
+        expect(wide(FOUR, tabText(room, FOUR, text))).toBeLessThanOrEqual(room)
+        expect(tabText(room, FOUR, text)).toBeGreaterThanOrEqual(0.9)
+
+        const two = deskWidths(upright.width, 2, split).side
+        expect(wide(FIVE, tabText(two, FIVE, text))).toBeLessThanOrEqual(two)
+        expect(tabText(two, FIVE, text)).toBeGreaterThanOrEqual(0.9)
+      }
+      for (const pane of [book.segments[1], tabletop.segments[1]]) {
+        const p = pane === book.segments[1] ? book : tabletop
+        const s = spaceIn(p, pane)
+        const room = besideCorners(pane.width, { ...s, left: 0, right: 0 })
+        expect(wide(FIVE, tabText(room, FIVE, text))).toBeLessThanOrEqual(room)
+        expect(tabText(room, FIVE, text)).toBeGreaterThanOrEqual(Math.min(text, 1.1))
+      }
+    }
+  })
+
+  it('leaves a low window most of its height', () => {
+    const lines = (p: LayoutInput, text: number) => headerLines(p.width, p.height, spaceIn(p), text)
+    expect(lines(closed, 1)).toBe(3)
+    expect(lines(iphone, 1)).toBe(3)
+    expect(lines(iphoneSide, 1)).toBe(1)
+    for (const text of scales) {
+      for (const p of [closedLeft, closedRight, iphoneSide]) expect(lines(p, text)).toBeLessThanOrEqual(2)
+      for (const p of [closed, closedLeft, closedRight, iphone, iphoneSide]) {
+        const s = spaceIn(p)
+        const header = Math.max(lines(p, text) * 40, cornerHeight(s)) + s.top
+        const left = p.height - header - 51 - s.bottom
+        expect(left / p.height, `${p.width}x${p.height}`).toBeGreaterThan(0.6)
+      }
+    }
   })
 })

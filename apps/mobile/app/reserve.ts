@@ -1,10 +1,38 @@
-import { useReservedRegions, useWindowSize } from 'one'
+// The window as it is now: size, fold, safe areas and what covers it.
+import { useHinge, useReservedRegions, useSafeAreaInsets, useSizeClass, useWindowSegments, useWindowSize } from 'one'
 import { useMemo } from 'react'
-import { topRight, type Rect } from '../lib/layout'
+import { TEST_HOOKS } from '../lib/hooks'
+import { spaceIn, type LayoutInput, type Space } from '../lib/layout'
+import { useStore } from '../lib/store'
+import { layoutOverride } from '../lib/testing'
 
-/** The camera / status island in the top-right corner (Duo: 84x174 outer, 84x124 inner), if any. */
-export function useTopRight(): Rect | null {
+/** Needs a UI.ReservedRegions.Provider around the window (App does that). */
+export function useWindowShape(forced?: LayoutInput): LayoutInput {
+  const override = useStore(layoutOverride)
+  const force = forced ?? (TEST_HOOKS ? (override ?? undefined) : undefined)
   const win = useWindowSize()
-  const occ = useReservedRegions({ kind: 'occlusion' })
-  return useMemo(() => topRight({ width: win.width, occlusions: occ.filter((o) => o.isActive).map((o) => o.frame) }), [win.width, occ])
+  const { horizontal } = useSizeClass()
+  const status = useHinge()?.status
+  const segments = useWindowSegments()
+  const occlusions = useReservedRegions({ kind: 'occlusion' })
+  const { top, right, bottom, left } = useSafeAreaInsets()
+  return useMemo(
+    () =>
+      force ?? {
+        width: win.width,
+        height: win.height,
+        horizontal,
+        hinge: status ? { status } : null,
+        segments,
+        occlusions: occlusions.filter((o) => o.isActive).map((o) => o.frame),
+        insets: { top, right, bottom, left }
+      },
+    [force, win.width, win.height, horizontal, status, segments, occlusions, top, right, bottom, left]
+  )
+}
+
+/** What to keep clear in the whole window. */
+export function useSpace(): Space {
+  const w = useWindowShape()
+  return useMemo(() => spaceIn(w), [w])
 }

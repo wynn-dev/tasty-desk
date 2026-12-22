@@ -18,6 +18,7 @@ import { useTicks } from '../lib/subs'
 import { intentPrice, orderPrice, orderWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { stepOf } from '../lib/ticks'
+import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 
@@ -79,14 +80,14 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
               </UI.Sheet.Title>
               <EnvTag env={c.status?.env} />
               <span className="grow" />
-              <span className="muted" style={{ fontSize: 12 }}>
+              <span className="muted" style={{ fontSize: pt(12) }}>
                 #{o.id} · {tail(o.accountNumber)}
               </span>
             </div>
             <span className="strong">{orderWords(o)}</span>
             {shown ? (
               <>
-                <span style={{ fontSize: 22, fontWeight: 700 }}>
+                <span style={{ fontSize: pt(22), fontWeight: 700 }}>
                   <span className="muted">{exactPx(old)}</span> → <span className="accent">{exactPx(intentPrice(shown))}</span>
                 </span>
                 <IntentReview intent={shown} />
@@ -118,14 +119,14 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
             {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" /> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn" style={{ flex: 1, height: 48 }} disabled={sending} onClick={onDone} data-testid="change-keep">
+              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={onDone} data-testid="change-keep">
                 {phase.kind === 'sent' ? 'Close' : `Keep ${exactPx(old)}`}
               </button>
               {!shown && phase.kind !== 'sent' ? (
                 <button
                   type="button"
                   className="btn btnPrimary"
-                  style={{ flex: 2, height: 48 }}
+                  style={{ flex: 2, minHeight: 48 }}
                   disabled={!working || !gate.canPreview || !(next >= 0) || next === old || phase.kind === 'reviewing'}
                   data-testid="change-review"
                   onClick={() => {

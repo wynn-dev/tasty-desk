@@ -11,6 +11,7 @@ import { budgets, perf } from '../lib/perf'
 import { stats } from '../lib/quotes'
 import { settings, type Appearance, type GridRenderer } from '../lib/state'
 import { useStore } from '../lib/store'
+import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
 import { AUTO_GRID, useDark } from './theme'
 
@@ -40,7 +41,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
     <div className="row" style={{ gap: 10, minHeight: 30 }}>
-      <span className="muted" style={{ width: 130, fontSize: 12.5 }}>
+      <span className="muted" style={{ width: 130, fontSize: pt(12.5) }}>
         {k}
       </span>
       <div className="row grow" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -156,7 +157,7 @@ export function Settings() {
         </Row>
         {gate.reason ? (
           <Row k="Trading">
-            <span className="accent" style={{ fontSize: 12 }}>
+            <span className="accent" style={{ fontSize: pt(12) }}>
               {gate.reason}
             </span>
           </Row>
@@ -186,7 +187,7 @@ export function Settings() {
             onChange={(v) => changeSettings({ lockAfterMinutes: Number(v) })}
           />
         </Row>
-        {bio.state === 'none' || bio.state === 'off' ? <span className="accent" style={{ fontSize: 12 }}>{bio.name} is not set up on this iPhone, so the app cannot lock.</span> : null}
+        {bio.state === 'none' || bio.state === 'off' ? <span className="accent" style={{ fontSize: pt(12) }}>{bio.name} is not set up on this iPhone, so the app cannot lock.</span> : null}
       </div>
 
       <div className="section">
@@ -256,7 +257,7 @@ export function Settings() {
 
       <div className="section">
         <span className="lbl">About</span>
-        <span className="muted" style={{ fontSize: 12 }}>
+        <span className="muted" style={{ fontSize: pt(12) }}>
           Tasty Desk {APP_VERSION} for iPhone. Market and account data from tastytrade via your own Tasty Desk server. Charts by the Tasty Desk chart engine. Not affiliated with
           tastytrade, Inc. Trading involves risk.
         </span>
@@ -269,7 +270,7 @@ export function Settings() {
           </button>
         ) : (
           <div className="col" style={{ gap: 8 }}>
-            <span className="muted" style={{ fontSize: 12 }}>
+            <span className="muted" style={{ fontSize: pt(12) }}>
               Deletes both keys on this iPhone. To stop the server trusting it now, also run tdsrv devices revoke {c.device?.id ?? '<id>'}.
             </span>
             <div className="row" style={{ gap: 8 }}>

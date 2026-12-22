@@ -14,6 +14,9 @@
   --faint: #5a5a5a;
   --accent: #e0a336;
   --accent-ink: #111111;
+  /* under white type: 4.5:1 and better */
+  --buy: #147a50;
+  --sell: #c22f3a;
   --accent-dim: rgba(224, 163, 54, 0.14);
   --up: #26b67c;
   --down: #f0444f;
@@ -36,7 +39,7 @@
   --muted: #6b6b6b;
   --faint: #a0a0a0;
   --accent: #b97c12;
-  --accent-ink: #ffffff;
+  --accent-ink: #111111;
   --accent-dim: rgba(185, 124, 18, 0.12);
   --up: #12865a;
   --down: #d02c38;
@@ -57,16 +60,27 @@
   background-color: var(--bg);
   color: var(--text);
   font-family: -apple-system, 'SF Pro Text', 'Helvetica Neue', sans-serif;
-  font-size: 13px;
+  font-size: calc(13px * var(--fs));
   line-height: 1.3;
   font-variant-numeric: tabular-nums;
   overflow: hidden;
   user-select: none;
+  /* the desk grows its own text: --ts and --tb come from app/TextProbe.tsx */
+  text-size-adjust: none;
+  --fs: var(--ts, 1);
+}
+/* bars keep their height, so their text stops growing at 130% */
+.paneHead,
+.tabbar,
+.thead,
+.stats,
+.bar {
+  --fs: var(--tb, 1);
 }
 
 /* ------------------------------------------------------------ type */
 .lbl {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs));
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -96,7 +110,7 @@
 }
 .mono {
   font-family: 'SF Mono', Menlo, monospace;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs));
 }
 
 /* ------------------------------------------------------------ layout */
@@ -130,24 +144,55 @@
   overflow: hidden;
 }
 
-/* What lies under a tab's panel: the tab bar (see .tabbar). */
-.overTabs {
-  --below: calc(51px + env(safe-area-inset-bottom, 0px));
+/* One line of whole items, the most needed first. What does not fit wraps to a
+   line of its own, which is not shown: nothing is ever cut in the middle. */
+.drop {
+  --row: 40px;
+  height: var(--row);
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.drop > * {
+  height: var(--row);
+  max-width: 100%;
+  flex: none;
+  display: flex;
+  align-items: center;
 }
 
 /* ------------------------------------------------------------ bars */
-.topbar {
-  height: 42px;
+.drop > .kv {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.headLine {
+  height: 40px;
   flex: none;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
   gap: 14px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--line);
-  background-color: var(--panel);
-  white-space: nowrap;
-  overflow: hidden;
+  padding-left: 12px;
+}
+.strip {
+  flex: 0 1 auto;
+  column-gap: 10px;
+  padding: 0;
+  border: 0;
+  background-color: transparent;
+  font-size: calc(16px * var(--fs));
+}
+.strip .sym {
+  font-size: calc(16px * var(--fs));
+}
+.stripChg {
+  font-size: calc(13px * var(--fs));
+  font-weight: 600;
 }
 .paneHead {
   height: 38px;
@@ -166,12 +211,12 @@
   gap: 1px;
 }
 .kv-v {
-  font-size: 13px;
+  font-size: calc(13px * var(--fs));
   font-weight: 600;
   color: var(--text-strong);
 }
 .envTag {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--fs));
   font-weight: 700;
   letter-spacing: 0.1em;
   padding: 2px 5px;
@@ -188,6 +233,7 @@
   color: var(--accent);
 }
 .dot {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 4px;
@@ -210,11 +256,9 @@
   flex-direction: row;
   border-top: 1px solid var(--line);
   background-color: var(--panel);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 .tab {
   flex: 1;
-  height: 50px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -223,7 +267,7 @@
   background-color: transparent;
   border: 0;
   color: var(--muted);
-  font-size: 10px;
+  font-size: calc(10px * var(--fs));
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -240,10 +284,39 @@
   background-color: var(--accent);
 }
 
+.sideTabs {
+  height: 41px;
+  flex: none;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+}
+.sideTab {
+  flex: 1 1 auto;
+  padding: 0 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: calc(10.5px * var(--fs));
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+.sideTabOn {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
 /* ------------------------------------------------------------ segmented */
 .seg {
   display: flex;
   flex-direction: row;
+  flex-wrap: wrap;
+  max-width: 100%;
   border: 1px solid var(--line-strong);
   border-radius: 3px;
   overflow: hidden;
@@ -251,7 +324,7 @@
 }
 .segB {
   padding: 0 9px;
-  height: 28px;
+  height: max(28px, calc(21px * var(--fs)));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -259,7 +332,7 @@
   border: 0;
   border-right: 1px solid var(--line);
   color: var(--muted);
-  font-size: 11px;
+  font-size: calc(11px * var(--fs));
   font-weight: 600;
   letter-spacing: 0.04em;
 }
@@ -270,24 +343,25 @@
 
 /* ------------------------------------------------------------ buttons */
 .btn {
-  height: 36px;
+  min-height: max(36px, calc(26px * var(--fs)));
   padding: 0 14px;
   display: flex;
   flex-direction: row;
   align-items: center;
   justify-content: center;
+  text-align: center;
   gap: 6px;
   border: 1px solid var(--line-strong);
   border-radius: 3px;
   background-color: var(--panel-2);
   color: var(--text);
-  font-size: 13px;
+  font-size: calc(13px * var(--fs));
   font-weight: 600;
 }
 .btnSm {
-  height: 28px;
+  min-height: max(28px, calc(22px * var(--fs)));
   padding: 0 10px;
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs));
 }
 .btnGhost {
   background-color: transparent;
@@ -304,7 +378,7 @@
 }
 .iconBtn {
   min-width: 34px;
-  height: 34px;
+  height: max(34px, calc(24px * var(--fs)));
   padding: 0 6px;
   display: flex;
   align-items: center;
@@ -312,12 +386,12 @@
   background-color: transparent;
   border: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs));
   font-weight: 700;
   letter-spacing: 0.06em;
 }
 .chip {
-  height: 28px;
+  min-height: max(28px, calc(21px * var(--fs)));
   padding: 0 10px;
   display: flex;
   align-items: center;
@@ -325,7 +399,7 @@
   border: 1px solid var(--line);
   background-color: var(--panel-2);
   color: var(--text);
-  font-size: 11.5px;
+  font-size: calc(11.5px * var(--fs));
   font-weight: 600;
   white-space: nowrap;
 }
@@ -337,13 +411,13 @@
 
 /* ------------------------------------------------------------ inputs */
 .input {
-  height: 38px;
+  height: max(38px, calc(27px * var(--fs)));
   padding: 0 10px;
   border: 1px solid var(--line-strong);
   border-radius: 3px;
   background-color: var(--panel-2);
   color: var(--text-strong);
-  font-size: 15px;
+  font-size: calc(15px * var(--fs));
   font-variant-numeric: tabular-nums;
 }
 .input:focus {
@@ -368,7 +442,7 @@
   background-color: var(--panel);
 }
 .th {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--fs));
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -394,7 +468,7 @@
 .sym {
   font-weight: 700;
   color: var(--text-strong);
-  font-size: 13.5px;
+  font-size: calc(13.5px * var(--fs));
   text-align: left;
 }
 .cell {
@@ -412,6 +486,38 @@
   background-color: var(--down-flash);
 }
 
+.posRow {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 42px;
+  padding: 5px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: calc(13px * var(--fs));
+  text-align: left;
+}
+.posGroup {
+  min-height: 36px;
+  background-color: var(--panel-2);
+}
+.posName {
+  font-size: calc(12.5px * var(--fs));
+  font-weight: 600;
+}
+.posLine {
+  --row: calc(14px * var(--fs));
+  font-size: calc(10.5px * var(--fs));
+}
+.picker {
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background-color: var(--panel);
+}
+
 /* ------------------------------------------------------------ chain */
 .chainRow {
   display: flex;
@@ -424,7 +530,7 @@
   align-items: center;
   justify-content: flex-end;
   padding: 0 5px;
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs));
   background-color: transparent;
   border: 0;
   color: var(--text);
@@ -436,7 +542,7 @@
   background-color: var(--panel-2);
   font-weight: 700;
   color: var(--text-strong);
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs));
 }
 .itm {
   background-color: var(--itm);
@@ -462,7 +568,7 @@
   background-color: transparent;
 }
 .sigmaTag {
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--fs));
   font-weight: 600;
   padding: 0 4px;
   border-radius: 2px;
@@ -470,7 +576,7 @@
   background-color: var(--panel-2);
 }
 .chainMark {
-  font-size: 9px;
+  font-size: calc(9px * var(--fs));
   font-weight: 700;
 }
 .chainOrder {
@@ -499,7 +605,7 @@
   background-color: var(--accent-dim);
 }
 .expDate {
-  font-size: 12.5px;
+  font-size: calc(12.5px * var(--fs));
   font-weight: 700;
   color: var(--text-strong);
 }
@@ -507,13 +613,13 @@
   color: var(--accent);
 }
 .expKind {
-  font-size: 9px;
+  font-size: calc(9px * var(--fs));
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--muted);
 }
 .expMark {
-  font-size: 9px;
+  font-size: calc(9px * var(--fs));
   font-weight: 700;
   line-height: 12px;
   width: 13px;
@@ -523,14 +629,14 @@
   color: var(--panel);
 }
 .expLine {
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--fs));
   color: var(--muted);
 }
 .expMove {
   color: var(--text);
 }
 .statK {
-  font-size: 9px;
+  font-size: calc(9px * var(--fs));
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -541,7 +647,7 @@
   color: var(--accent);
 }
 .statV {
-  font-size: 12px;
+  font-size: calc(12px * var(--fs));
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
@@ -565,7 +671,7 @@
   padding: 8px 12px;
   border-bottom: 1px solid var(--line);
   background-color: var(--panel-2);
-  font-size: 12px;
+  font-size: calc(12px * var(--fs));
   color: var(--muted);
 }
 .bannerWarn {
@@ -605,8 +711,16 @@
   gap: 1px;
   border-top: 1px solid var(--line);
 }
+.statsRow {
+  flex-wrap: nowrap;
+}
+.statsRow .stat {
+  width: auto;
+  flex: 1 1 auto;
+}
 .stat-v {
-  font-size: 12.5px;
+  white-space: nowrap;
+  font-size: calc(12.5px * var(--fs));
   color: var(--text);
   font-weight: 600;
 }
@@ -651,7 +765,7 @@
   background-color: var(--bg);
 }
 .brandMark {
-  font-size: 11px;
+  font-size: calc(11px * var(--fs));
   font-weight: 700;
   letter-spacing: 0.24em;
   text-transform: uppercase;
@@ -669,15 +783,15 @@
   gap: 3px;
   color: #ffffff;
   font-weight: 700;
-  font-size: 13px;
+  font-size: calc(13px * var(--fs));
   letter-spacing: 0.02em;
   text-align: center;
 }
 .sendBuy {
-  background-color: var(--up);
+  background-color: var(--buy);
 }
 .sendSell {
-  background-color: var(--down);
+  background-color: var(--sell);
 }
 .sendChange {
   background-color: var(--accent);
@@ -688,10 +802,9 @@
   color: var(--muted);
 }
 .sendSub {
-  font-size: 10px;
+  font-size: calc(10px * var(--fs));
   font-weight: 700;
   letter-spacing: 0.1em;
-  opacity: 0.85;
   text-transform: uppercase;
 }
 
@@ -701,7 +814,7 @@
   height: 30px;
   gap: 10px;
   padding: 0 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--fs));
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
   overflow: hidden;
@@ -710,7 +823,7 @@
   flex: none;
   height: 24px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: calc(11px * var(--fs));
   color: var(--accent);
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
@@ -720,7 +833,7 @@
   position: absolute;
   left: 10px;
   top: 7px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs));
   color: var(--muted);
   pointer-events: none;
 }
@@ -729,7 +842,7 @@
   height: 24px;
   gap: 14px;
   padding: 0 10px;
-  font-size: 10px;
+  font-size: calc(10px * var(--fs));
   color: var(--muted);
   border-top: 1px solid var(--line);
   white-space: nowrap;

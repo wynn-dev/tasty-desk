@@ -5,6 +5,7 @@ import * as UI from 'one/ui'
 import { haptic } from '../../lib/haptics'
 import { settings } from '../../lib/state'
 import { useStore } from '../../lib/store'
+import { pt } from '../../lib/textScale'
 
 const GROUPS: { id: ChainColumn['group']; label: string }[] = [
   { id: 'market', label: 'Prices and volatility' },
@@ -24,7 +25,7 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
         <UI.Sheet.Popup>
           <div className="td sheetBody" style={{ height: 420 }} data-testid="column-picker">
             <div className="row" style={{ padding: '8px 8px 4px 14px', gap: 8 }}>
-              <span className="strong" style={{ fontSize: 15 }}>
+              <span className="strong" style={{ fontSize: pt(15) }}>
                 Chain columns
               </span>
               <span className="grow" />
@@ -35,7 +36,7 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
                 DONE
               </button>
             </div>
-            <span className="muted" style={{ fontSize: 12, padding: '0 14px 6px' }}>
+            <span className="muted" style={{ fontSize: pt(12), padding: '0 14px 6px' }}>
               Bid and ask always show. The rest show when there is room; a dash marks one that does not fit now.
             </span>
             {GROUPS.map((g) => (

@@ -1,0 +1,839 @@
+// The strikes of one expiration on a canvas: calls left, puts right, strikes in
+// the middle with the money line, the expected-move levels and the owner's marks.
+// Quotes repaint only the cells whose value changed; React renders it only when
+// the strikes, the expiration or the columns change.
+
+import { memo, useLayoutEffect, useRef } from 'react'
+import { quoteMid } from '@shared/orders'
+import {
+  chainLevels,
+  extrinsic,
+  mid,
+  probItm,
+  sigmaLabels,
+  visibleChainColumns,
+  type ChainColumn,
+  type ChainColumnId,
+  type ChainLevels,
+  type ChainMark
+} from '@shared/options'
+import type { ChainStrike, Quote } from '@shared/types'
+import {
+  COLOR_MUTED,
+  COLOR_STRONG,
+  COLOR_TEXT,
+  drawNumericRight,
+  getGridTheme,
+  GRID_FLASH_MS,
+  tryGetNumericAtlas,
+  type NumericAtlas
+} from '../../components/canvasGrid'
+import { fmtExact, fmtInt, fmtPrice } from '../../format'
+import { getQuote, onQuoteFlush, release, retain, subscribeQuote } from '../../store/quotes'
+
+const ROW_H = 22
+const HEAD_SIDE_H = 17
+const HEAD_COL_H = 20
+const HEADER_H = HEAD_SIDE_H + HEAD_COL_H
+const PAD_X = 6
+const STRIKE_TEXT_W = 60
+/** What a price column can give up before its digits touch the next one. */
+const PRICE_SLACK = 4
+/** Marks sit beside the strike: a position and an order (or a leg being built) on each side. */
+const GUTTER_WIDE = 40
+const GUTTER_NARROW = 22
+/** Fits between the digits of two neighbouring strikes. */
+const TAG_H = 11
+/** Position, order and leg marks: they clear the level names on the lines above and below. */
+const MARK_H = 12
+const MARK_GAP = 2
+/** Middle-aligned digits sit high in a font's box: one pixel down centres them in the row. */
+const TEXT_Y = ROW_H / 2 + 1
+
+export type Right = 'call' | 'put'
+
+export interface ChainGridProps {
+  strikes: ChainStrike[]
+  /** changes with the expiration: the grid then opens at the money again */
+  expKey: string
+  spotSym: string | undefined
+  /** price for the first frames, before the underlying's quote is in */
+  spotHint?: number
+  /** σ·√t of this expiration: one standard deviation as a fraction of spot */
+  sigma?: number
+  /** years to settlement, for the in-the-money probability */
+  t?: number
+  /** decimals of the option prices */
+  decimals: number
+  columns: readonly ChainColumnId[]
+  marks: ReadonlyMap<string, ChainMark>
+  /** signed ratios of the strategy being built, keyed `C185` / `P180` */
+  legs?: ReadonlyMap<string, number>
+  onPick: (strike: ChainStrike, right: Right, side: 'buy' | 'sell', append: boolean) => void
+  onStrike?: (strike: number) => void
+  /** the columns that fit, whenever that changes */
+  onVisible?: (ids: ChainColumnId[]) => void
+}
+
+interface Col extends ChainColumn {
+  right: Right
+  x: number
+  w: number
+}
+
+interface Mark {
+  label: string
+  style: 'position' | 'order' | 'leg'
+  color: string
+}
+
+interface Layout {
+  calls: Col[]
+  puts: Col[]
+  strikeX: number
+  strikeW: number
+  gutter: number
+}
+
+function layoutColumns(width: number, chosen: readonly ChainColumnId[], priceW: number, markRoom: number): Layout {
+  const gutter = Math.max(width >= 760 ? GUTTER_WIDE : GUTTER_NARROW, markRoom)
+  const strikeW = STRIKE_TEXT_W + 2 * gutter
+  const strikeX = Math.max(0, Math.round((width - strikeW) / 2))
+  const fit = visibleChainColumns(chosen, strikeX, priceW)
+  const place = (cols: ChainColumn[], right: Right, from: number, to: number): Col[] => {
+    // Every column gets its least width, and an equal share of what is left.
+    const extra = (to - from - cols.reduce((s, c) => s + c.width, 0)) / cols.length
+    let x = from
+    return cols.map((c, i) => {
+      const x0 = Math.round(x)
+      x = i === cols.length - 1 ? to : x + c.width + extra
+      return { ...c, right, x: x0, w: Math.round(x) - x0 }
+    })
+  }
+  return {
+    calls: place(fit, 'call', 0, strikeX),
+    // mirrored around the strike, but bid stays left of ask
+    puts: place([...fit.slice(-2), ...fit.slice(0, -2).reverse()], 'put', strikeX + strikeW, width),
+    strikeX,
+    strikeW,
+    gutter
+  }
+}
+
+/** Bid and ask keep room for their digits on both sides, however wide the marks: a narrower panel scrolls sideways. */
+const leastWidth = (priceW: number, markRoom: number) => STRIKE_TEXT_W + 2 * Math.max(GUTTER_NARROW, markRoom) + 4 * (priceW - PRICE_SLACK)
+
+/** A level's name with its ground around it, in the font that is set. */
+const nameWidth = (ctx: CanvasRenderingContext2D, name: string) => Math.ceil(ctx.measureText(name).width) + 4
+
+const handleId = (c: Col) => (c.right === 'call' ? 'c' : 'p') + c.id[0].toUpperCase() + c.id.slice(1)
+
+/** The text of a cell, and what it depends on: a cell whose inputs are unchanged is neither formatted nor drawn. */
+function cellInput(id: ChainColumnId, q: Quote, spot: number | undefined): number {
+  switch (id) {
+    case 'oi':
+      return q.openInterest ?? NaN
+    case 'volume':
+      return q.volume ?? NaN
+    case 'itm':
+      return (q.delta ?? NaN) * 7919 + (q.iv ?? -1)
+    case 'extrinsic':
+      return (q.bid ?? NaN) * 7919 + (q.ask ?? NaN) + (spot ?? NaN) * 104729
+    case 'spread':
+    case 'mid':
+      return (q.bid ?? NaN) * 7919 + (q.ask ?? NaN)
+    default:
+      return q[id] ?? NaN
+  }
+}
+
+/** Fixed decimals, and never a "-0.00". */
+const fixed = (v: number | undefined, d: number) => (v === undefined || !Number.isFinite(v) ? '—' : Math.abs(v) < 0.5 / 10 ** d ? (0).toFixed(d) : v.toFixed(d))
+/** Whole contracts, so a column compares digit by digit. */
+const count = (v: number | undefined) => {
+  if (v === undefined || !Number.isFinite(v)) return '—'
+  if (v >= 1e6) return fmtInt(v)
+  // by hand: volume ticks with every trade, and toLocaleString took a third of the grid's time
+  const n = Math.round(v)
+  return n < 1000 ? String(n) : `${Math.floor(n / 1000)},${String(n % 1000).padStart(3, '0')}`
+}
+
+export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
+  const { strikes, expKey, spotSym, columns, decimals } = props
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const live = useRef(props)
+  live.current = props
+  const redraw = useRef<() => void>(() => {})
+  /** where the reader is: kept when the strike window moves, dropped with the expiration */
+  const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
+
+  // Marks, legs and the σ move only repaint: they never rebuild the grid.
+  useLayoutEffect(() => redraw.current(), [props.marks, props.legs, props.sigma, props.t, props.spotHint])
+
+  useLayoutEffect(() => {
+    const scrollEl = scrollRef.current
+    const canvas = canvasRef.current
+    if (!scrollEl || !canvas || !strikes.length) return
+    const ctx = canvas.getContext('2d', { alpha: false })
+    if (!ctx) return
+    const theme = getGridTheme()
+    if (place.current.expKey !== expKey) place.current = { expKey, moved: false, offset: 0 }
+
+    const n = strikes.length
+    const strikeDecimals = Math.min(5, strikes.reduce((d, s) => Math.max(d, (String(s.strike).split('.')[1] ?? '').length), 0))
+    const strikeText = strikes.map((s) => fmtPrice(s.strike, strikeDecimals))
+
+    // Flashes: [call bid, call ask, put bid, put ask] per row
+    const flashPrev = new Float64Array(n * 4).fill(NaN)
+    const flashDir = new Int8Array(n * 4)
+    const flashExp = new Float64Array(n * 4)
+    // What each cell shows, call columns first, then put columns
+    let slots = 0
+    let drawnInput = new Float64Array(0)
+    let drawnText: string[] = []
+    let drawnFlash = new Int8Array(0)
+    /** rows to look at again: 1 calls, 2 puts, 4 whole row, 8 its strike and the line under it */
+    const dirty = new Uint8Array(n)
+    let anyDirty = false
+    let fullDirty = true
+
+    /** the panel's width; the grid is wider (and scrolls) when that is too little for the prices */
+    let panelW = 0
+    let w = 0
+    let h = 0
+    let dpr = 0
+    let atlas: NumericAtlas | null = null
+    let layout: Layout = layoutColumns(400, columns, 0, 0)
+    let room = 0
+    let visibleKey = ''
+    let scrollTop = scrollEl.scrollTop
+    let spot: number | undefined
+    let spotText = ''
+    let levels: ChainLevels | undefined
+    let hoverRow = -1
+    let hoverCol: Col | null = null
+    let pointerIn = false
+    let maxOi = 0
+    let raf = 0
+    let flashTimer: number | null = null
+    let destroyed = false
+
+    const rowY = (r: number) => HEADER_H + r * ROW_H - scrollTop
+    const firstRow = () => Math.max(0, Math.floor(scrollTop / ROW_H))
+    const lastRow = () => Math.min(n - 1, Math.ceil((scrollTop + h - HEADER_H) / ROW_H))
+    const schedule = () => {
+      if (!raf && !destroyed) raf = requestAnimationFrame(paint)
+    }
+    const touch = (r: number, bits: number) => {
+      if (r < 0) return
+      dirty[r] |= bits
+      anyDirty = true
+      schedule()
+    }
+
+    // ---- flashes ----
+    const armFlashTimer = () => {
+      if (flashTimer !== null) return
+      let soonest = Infinity
+      for (let i = 0; i < flashExp.length; i++) if (flashDir[i] !== 0 && flashExp[i] < soonest) soonest = flashExp[i]
+      if (soonest === Infinity) return
+      flashTimer = window.setTimeout(sweepFlashes, Math.max(120, soonest - performance.now()))
+    }
+    const sweepFlashes = () => {
+      if (flashTimer !== null) clearTimeout(flashTimer)
+      flashTimer = null
+      const now = performance.now()
+      let active = false
+      for (let i = 0; i < flashDir.length; i++) {
+        if (flashDir[i] === 0) continue
+        if (now >= flashExp[i]) {
+          flashDir[i] = 0
+          touch(i >> 2, (i & 3) < 2 ? 1 : 2)
+        } else active = true
+      }
+      if (active) armFlashTimer()
+    }
+    const flash = (i: number, v: number | undefined, now: number) => {
+      const prev = flashPrev[i]
+      const cur = v ?? NaN
+      flashPrev[i] = cur
+      if (now && prev === prev && cur === cur && cur !== prev) {
+        flashDir[i] = cur > prev ? 1 : -1
+        flashExp[i] = now + GRID_FLASH_MS
+        armFlashTimer()
+      }
+    }
+
+    // ---- levels ----
+    /** A level moved from one line to another: repaint the rows it passed, and no more. */
+    const passed = (from: number, to: number, bits: number) => {
+      for (let r = Math.max(0, Math.min(from, to) - 1); r <= Math.min(n - 1, Math.max(from, to)); r++) touch(r, bits)
+    }
+    const readLevels = () => {
+      const p = live.current
+      const was = levels
+      const wasOff = spotOff()
+      const wasSpot = spot
+      spot = quoteMid(getQuote(spotSym)) ?? p.spotHint
+      const text = spot === undefined ? '' : fmtPrice(spot)
+      levels = chainLevels(strikes, spot, spot !== undefined && p.sigma ? spot * p.sigma : undefined)
+      const textMoved = text !== spotText
+      spotText = text
+      if (!levels && !was) return
+      if (!levels || !was || levels.sigmas.map((s) => s.sigma).join() !== was.sigmas.map((s) => s.sigma).join() || spotOff() !== wasOff) {
+        fullDirty = true
+        schedule()
+      } else {
+        if (levels.spot !== was.spot || levels.atm !== was.atm) passed(was.spot, levels.spot, 4)
+        if (textMoved) {
+          // its tag is on the line, or at the edge spot went off
+          const at = !wasOff ? levels.spot : wasOff < 0 ? firstRow() + 1 : lastRow()
+          passed(at, at, 8)
+        }
+        levels.sigmas.forEach((s, i) => {
+          const o = was.sigmas[i]
+          if (s.at !== o.at) passed(o.at, s.at, 4)
+          else if (sigmaText(s.price) !== sigmaText(o.price)) passed(s.at, s.at, 8)
+        })
+      }
+      // Time value is measured from spot: look at those cells again, whatever their own quotes do.
+      if (spot !== wasSpot && layout.calls.some((c) => c.id === 'extrinsic')) for (let r = firstRow(); r <= lastRow(); r++) touch(r, 3)
+      // Follow the money only once it nears the edge, and never under the pointer.
+      if (levels && !pointerIn && levels.spot !== was?.spot) {
+        const y = levels.spot * ROW_H - scrollTop
+        const body = h - HEADER_H
+        if (y < body * 0.25 || y > body * 0.75) centre()
+      }
+    }
+    const sigmaText = (price: number) => fmtPrice(price, strikeDecimals)
+
+    /** Open at the money, and stay there until the reader scrolls. */
+    const centre = (force = false) => {
+      if (force) place.current.moved = false
+      if (place.current.moved || !levels || h <= HEADER_H) return
+      // on a whole row, so the first strike isn't cut in half
+      const top = ROW_H * Math.round(levels.spot - (h - HEADER_H) / 2 / ROW_H)
+      scrollEl.scrollTop = Math.max(0, Math.min(top, n * ROW_H - (h - HEADER_H)))
+      scrollTop = scrollEl.scrollTop
+      fullDirty = true
+      schedule()
+    }
+
+    // ---- drawing ----
+    const text = (s: string, x: number, y: number, font: string, color: string, align: CanvasTextAlign = 'center') => {
+      ctx.font = font
+      ctx.fillStyle = color
+      ctx.textAlign = align
+      ctx.textBaseline = 'middle'
+      ctx.fillText(s, x, y)
+    }
+
+    const drawHeader = () => {
+      const { calls, puts, strikeX, strikeW } = layout
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(0, 0, w, HEADER_H)
+      ctx.fillStyle = theme.panel2
+      ctx.fillRect(strikeX, 0, strikeW, HEADER_H)
+      const sideY = HEAD_SIDE_H / 2 + 1
+      text('CALLS', strikeX / 2, sideY, theme.fontSub, theme.muted)
+      text('PUTS', strikeX + strikeW + (w - strikeX - strikeW) / 2, sideY, theme.fontSub, theme.muted)
+      const colY = HEAD_SIDE_H + HEAD_COL_H / 2 - 1
+      text('STRIKE', strikeX + strikeW / 2, colY, theme.fontSub, theme.muted)
+      for (const c of calls) text(c.label, c.x + c.w - PAD_X, colY, theme.fontSub, theme.muted, 'right')
+      for (const c of puts) text(c.label, c.x + c.w - PAD_X, colY, theme.fontSub, theme.muted, 'right')
+      ctx.fillStyle = theme.lineStrong
+      ctx.fillRect(0, HEADER_H - 1, w, 1)
+    }
+
+    const isItm = (r: number, right: Right) => !!levels && (right === 'call' ? r < levels.spot : r >= levels.spot)
+    const legOf = (r: number, right: Right) => live.current.legs?.get((right === 'call' ? 'C' : 'P') + strikes[r].strike) ?? 0
+
+    /** Ground of one side of a row (or of one of its cells): moneyness, a leg being built, the pointer. */
+    const drawGround = (r: number, right: Right, x: number, y: number, cw: number) => {
+      ctx.fillStyle = theme.panel
+      ctx.fillRect(x, y, cw, ROW_H - 1)
+      if (isItm(r, right)) {
+        ctx.fillStyle = theme.itm
+        ctx.fillRect(x, y, cw, ROW_H - 1)
+      }
+      const leg = legOf(r, right)
+      if (leg) {
+        ctx.globalAlpha = 0.09
+        ctx.fillStyle = leg > 0 ? theme.up : theme.down
+        ctx.fillRect(x, y, cw, ROW_H - 1)
+        ctx.globalAlpha = 1
+      }
+      if (hoverRow === r) {
+        ctx.fillStyle = theme.hover
+        ctx.fillRect(x, y, cw, ROW_H - 1)
+      }
+    }
+
+    const cellText = (c: Col, q: Quote, strike: number): string => {
+      switch (c.id) {
+        case 'bid':
+        case 'ask':
+          return fmtPrice(q[c.id], decimals)
+        case 'mid':
+          return fmtPrice(mid(q.bid, q.ask), decimals + (decimals === 2 ? 1 : 0))
+        case 'spread':
+          return q.bid !== undefined && q.ask !== undefined ? fmtPrice(q.ask - q.bid, decimals) : '—'
+        case 'extrinsic':
+          return fmtPrice(extrinsic(mid(q.bid, q.ask), strike, spot, c.right === 'call'), decimals)
+        case 'oi':
+          return count(q.openInterest)
+        case 'volume':
+          return count(q.volume)
+        case 'iv':
+          return fixed(q.iv === undefined ? undefined : q.iv * 100, 1)
+        case 'itm': {
+          const p = probItm(q.delta, q.iv, live.current.t, c.right === 'call')
+          return fixed(p === undefined ? undefined : p * 100, 0)
+        }
+        case 'gamma':
+          return fixed(q.gamma, 4)
+        default:
+          return fixed(q[c.id], 2)
+      }
+    }
+
+    const NO_QUOTE: Quote = {}
+    const drawSide = (r: number, y: number, right: Right, full: boolean) => {
+      const cols = right === 'call' ? layout.calls : layout.puts
+      const s = strikes[r]
+      const q = getQuote(right === 'call' ? s.callStreamer : s.putStreamer) ?? NO_QUOTE
+      const base = r * slots + (right === 'call' ? 0 : layout.calls.length)
+      if (full) drawGround(r, right, cols[0].x, y, cols[cols.length - 1].x + cols[cols.length - 1].w - cols[0].x)
+      const a = atlas ?? (atlas = tryGetNumericAtlas(dpr, theme))
+      for (let i = 0; i < cols.length; i++) {
+        const c = cols[i]
+        const at = base + i
+        const priced = c.id === 'bid' || c.id === 'ask'
+        const dir = priced ? flashDir[r * 4 + (right === 'call' ? 0 : 2) + (c.id === 'bid' ? 0 : 1)] : 0
+        const input = cellInput(c.id, q, spot)
+        if (!full && dir === drawnFlash[at] && (input === drawnInput[at] || (input !== input && drawnInput[at] !== drawnInput[at]))) continue
+        drawnInput[at] = input
+        const txt = cellText(c, q, s.strike)
+        if (!full && dir === drawnFlash[at] && txt === drawnText[at]) continue
+        drawnText[at] = txt
+        drawnFlash[at] = dir
+        if (!full) drawGround(r, right, c.x, y, c.w)
+        if (dir) {
+          ctx.fillStyle = dir > 0 ? theme.upFlash : theme.downFlash
+          ctx.fillRect(c.x, y, c.w, ROW_H - 1)
+        }
+        if (c.id === 'oi' && q.openInterest && maxOi > 0) {
+          // open interest against the busiest strike of the window, growing out from the strikes
+          const bar = Math.round((c.w - 4) * Math.min(1, q.openInterest / maxOi))
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.055)'
+          ctx.fillRect(right === 'call' ? c.x + c.w - bar : c.x, y + 3, bar, ROW_H - 7)
+        }
+        if (hoverRow === r && hoverCol === c && priced) {
+          ctx.strokeStyle = c.id === 'bid' ? theme.down : theme.up
+          ctx.lineWidth = 1
+          ctx.strokeRect(c.x + 0.5, y + 0.5, c.w - 1, ROW_H - 2)
+        }
+        const muted = c.group === 'activity' || c.id === 'spread'
+        const x = c.x + c.w - PAD_X
+        if (a && drawNumericRight(ctx, a, txt, priced ? COLOR_STRONG : muted ? COLOR_MUTED : COLOR_TEXT, x, y + TEXT_Y)) continue
+        text(txt, x, y + TEXT_Y, theme.font, priced ? theme.textStrong : muted ? theme.muted : theme.text, 'right')
+      }
+    }
+
+    /** What stands beside a strike, from the strike outwards. */
+    const marksOf = (r: number, right: Right): Mark[] => {
+      const out: Mark[] = []
+      const mark = live.current.marks.get(right === 'call' ? strikes[r].call : strikes[r].put)
+      const leg = legOf(r, right)
+      if (leg) out.push({ label: (leg > 0 ? '+' : '−') + Math.abs(leg), style: 'leg', color: leg > 0 ? theme.up : theme.down })
+      if (mark?.quantity) out.push({ label: (mark.quantity > 0 ? '+' : '−') + fmtInt(Math.abs(mark.quantity)), style: 'position', color: mark.quantity > 0 ? theme.up : theme.down })
+      for (const side of ['buy', 'sell'] as const) {
+        const q = mark?.orders.reduce((sum, o) => sum + (o.side === side ? o.quantity : 0), 0)
+        if (q) out.push({ label: (side === 'buy' ? 'B' : 'S') + fmtInt(q), style: 'order', color: side === 'buy' ? theme.up : theme.down })
+      }
+      return out
+    }
+    const markWidth = (label: string) => {
+      ctx.font = theme.fontSub
+      return Math.max(16, Math.ceil(ctx.measureText(label).width) + 6)
+    }
+    ctx.font = theme.fontSub
+    /** what a level's name takes in the gutter: how much depends on the system's font */
+    const nameRoom = Math.max(...['+1σ', '−2σ', '±2σ'].map((name) => nameWidth(ctx, name)))
+    /** The gutter the fullest strike needs, and a level's name: neither is ever left out for want of room. */
+    const markRoom = () => {
+      let room = nameRoom
+      for (let r = 0; r < n; r++)
+        for (const right of ['call', 'put'] as const) room = Math.max(room, marksOf(r, right).reduce((sum, m) => sum + markWidth(m.label) + MARK_GAP, 0))
+      return room
+    }
+
+    /** One small mark; returns its width. `x` is its inner edge, growing away from the strike. */
+    const drawMark = ({ label, style, color }: Mark, x: number, y: number, right: Right) => {
+      const mw = markWidth(label)
+      const x0 = right === 'call' ? x - mw : x
+      const y0 = y + (ROW_H - 1 - MARK_H) / 2
+      if (style === 'order') {
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1
+        ctx.strokeRect(x0 + 0.5, y0 + 0.5, mw - 1, MARK_H - 1)
+      } else {
+        ctx.globalAlpha = style === 'leg' ? 1 : 0.22
+        ctx.fillStyle = color
+        ctx.fillRect(x0, y0, mw, MARK_H)
+        ctx.globalAlpha = 1
+      }
+      text(label, x0 + mw / 2, y0 + MARK_H / 2 + 0.5, theme.fontSub, style === 'leg' ? '#0a0a0a' : color)
+      return mw
+    }
+
+    const drawStrikeCell = (r: number, y: number) => {
+      const { strikeX, strikeW, gutter } = layout
+      const s = strikes[r]
+      ctx.fillStyle = theme.panel2
+      ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
+      // The expected-move band: lighter inside 1σ, a step darker out to 2σ.
+      const m = (spot ?? 0) * (live.current.sigma ?? 0)
+      if (m > 0) {
+        const d = Math.abs(s.strike - spot!)
+        if (d <= 2 * m) {
+          ctx.fillStyle = d <= m ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.022)'
+          ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
+        }
+      }
+      if (hoverRow === r) {
+        ctx.fillStyle = theme.hover
+        ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
+      }
+      text(strikeText[r], strikeX + strikeW / 2, y + TEXT_Y, theme.fontBold, levels?.atm === r ? theme.accent : theme.textStrong)
+      for (const right of ['call', 'put'] as const) {
+        const dir = right === 'call' ? -1 : 1
+        let x = right === 'call' ? strikeX + gutter : strikeX + strikeW - gutter
+        for (const m of marksOf(r, right)) x += dir * (drawMark(m, x, y, right) + MARK_GAP)
+      }
+    }
+
+    const drawRowBorder = (r: number, y: number) => {
+      ctx.fillStyle = theme.rowBorder
+      ctx.fillRect(0, y + ROW_H - 1, w, 1)
+      if (!levels) return
+      const line = y + ROW_H - 1
+      if (levels.spot === r + 1 && levels.spot < n) {
+        ctx.fillStyle = theme.accent
+        ctx.fillRect(0, line, w, 1)
+        return
+      }
+      const s = levels.sigmas.find((x) => x.at === r + 1)
+      if (!s) return
+      ctx.fillStyle = theme.muted
+      const [on, step] = Math.abs(s.sigma) === 1 ? [5, 9] : [2, 6]
+      for (let x = 0; x < w; x += step) ctx.fillRect(x, line, on, 1)
+    }
+
+    const tag = (label: string, y: number, ground: string, color: string) => {
+      const { strikeX, strikeW } = layout
+      ctx.font = theme.fontSub
+      const tw = Math.ceil(ctx.measureText(label).width) + 10
+      const x = Math.round(strikeX + (strikeW - tw) / 2)
+      const y0 = Math.round(y - TAG_H / 2)
+      ctx.fillStyle = ground
+      ctx.fillRect(x, y0, tw, TAG_H)
+      text(label, x + tw / 2, y0 + TAG_H / 2 + 0.5, theme.fontSub, color)
+    }
+    /** Names a level on its line, in the gutters: the strikes above and below stay readable. */
+    const levelTag = (left: string, right: string, y: number) => {
+      const { strikeX, strikeW, gutter } = layout
+      const y0 = Math.round(y - TAG_H / 2)
+      const put = (label: string, x: number) => {
+        ctx.font = theme.fontSub
+        const tw = nameWidth(ctx, label)
+        if (tw > gutter) return
+        ctx.fillStyle = theme.panel2
+        ctx.fillRect(Math.round(x - tw / 2), y0, tw, TAG_H)
+        text(label, x, y0 + TAG_H / 2 + 0.5, theme.fontSub, theme.text)
+      }
+      put(left, strikeX + gutter / 2)
+      if (right) put(right, strikeX + strikeW - gutter / 2)
+    }
+
+    /** Spot is scrolled out of sight: which way it is. */
+    const spotOff = () => {
+      if (!levels || !spotText) return 0
+      const y = levels.spot * ROW_H - scrollTop
+      return y < 0 ? -1 : y > h - HEADER_H ? 1 : 0
+    }
+
+    const drawTags = () => {
+      if (!levels) return
+      for (const l of sigmaLabels(levels.sigmas)) {
+        const y = rowY(l.at) - 0.5
+        if (y < HEADER_H - TAG_H || y > h + TAG_H) continue
+        levelTag(l.name, l.other ?? (l.price === undefined ? '' : sigmaText(l.price)), y)
+      }
+      const off = spotOff()
+      if (off) tag(`${off < 0 ? '▲' : '▼'} ${spotText}`, off < 0 ? HEADER_H + TAG_H / 2 + 2 : h - TAG_H / 2 - 3, theme.panel2, theme.accent)
+      else if (levels.spot > 0 && levels.spot < n) tag(spotText, rowY(levels.spot) - 0.5, theme.accent, '#0a0a0a')
+    }
+
+    const drawRow = (r: number, bits: number) => {
+      const y = rowY(r)
+      const full = (bits & 4) !== 0
+      if (full || bits & 1) drawSide(r, y, 'call', full)
+      if (full || bits & 2) drawSide(r, y, 'put', full)
+      if (bits & 12) {
+        drawStrikeCell(r, y)
+        drawRowBorder(r, y)
+      }
+    }
+
+    const paint = () => {
+      raf = 0
+      if (destroyed || w <= 0 || h <= HEADER_H) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const first = firstRow()
+      const last = lastRow()
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, HEADER_H, w, h - HEADER_H)
+      ctx.clip()
+      if (fullDirty) {
+        ctx.fillStyle = theme.panel
+        ctx.fillRect(0, HEADER_H, w, h - HEADER_H)
+        for (let r = first; r <= last; r++) drawRow(r, 4)
+        drawTags()
+        ctx.restore()
+        drawHeader()
+      } else {
+        let tags = false
+        if (anyDirty)
+          for (let r = first; r <= last; r++) {
+            if (!dirty[r]) continue
+            drawRow(r, dirty[r])
+            if (dirty[r] & 12) tags = true
+          }
+        if (tags) drawTags()
+        ctx.restore()
+      }
+      if (anyDirty) dirty.fill(0)
+      fullDirty = anyDirty = false
+    }
+
+    // ---- size, scroll, pointer ----
+    const relayout = () => {
+      const top = Math.max(spot ?? 0, live.current.spotHint ?? 0)
+      const priceW = 20 + 7 * (String(Math.round(top / 8 || 1)).length + decimals)
+      room = markRoom()
+      w = Math.max(panelW, leastWidth(priceW, room))
+      const [pw, ph] = [Math.round(w * dpr), Math.round(h * dpr)]
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw
+        canvas.height = ph
+        canvas.style.width = `${w}px`
+        canvas.style.height = `${h}px`
+      }
+      layout = layoutColumns(w, live.current.columns, priceW, room)
+      slots = layout.calls.length + layout.puts.length
+      drawnInput = new Float64Array(n * slots).fill(NaN)
+      drawnText = new Array<string>(n * slots)
+      drawnFlash = new Int8Array(n * slots)
+      hoverRow = -1
+      hoverCol = null
+      const key = layout.calls.map((c) => c.id).join()
+      if (key !== visibleKey) {
+        visibleKey = key
+        live.current.onVisible?.(layout.calls.map((c) => c.id))
+      }
+      fullDirty = true
+      schedule()
+    }
+    const resize = () => {
+      const nw = Math.max(1, scrollEl.clientWidth)
+      const nh = Math.max(1, scrollEl.clientHeight)
+      const nd = window.devicePixelRatio || 1
+      if (nw === panelW && nh === h && nd === dpr) return
+      panelW = nw
+      h = nh
+      dpr = nd
+      atlas = tryGetNumericAtlas(dpr, theme)
+      relayout()
+      centre()
+    }
+
+    const onScroll = () => {
+      if (Math.abs(scrollEl.scrollTop - scrollTop) < 1) return
+      scrollTop = scrollEl.scrollTop
+      const r = firstRow()
+      place.current = { expKey, moved: true, topStrike: strikes[r]?.strike, offset: scrollTop - r * ROW_H }
+      fullDirty = true
+      schedule()
+    }
+
+    const hit = (e: MouseEvent): { r: number; col: Col | null; strike: boolean; head: Col | null; spot: boolean } => {
+      const box = canvas.getBoundingClientRect()
+      const x = e.clientX - box.left
+      const y = e.clientY - box.top
+      const { calls, puts, strikeX, strikeW } = layout
+      const strike = x >= strikeX && x < strikeX + strikeW
+      const col = [...calls, ...puts].find((c) => x >= c.x && x < c.x + c.w) ?? null
+      const off = spotOff()
+      if (y < HEADER_H) return { r: -1, col: null, strike, head: col, spot: false }
+      if (off && strike && (off < 0 ? y < HEADER_H + TAG_H + 4 : y > h - TAG_H - 5)) return { r: -1, col: null, strike, head: null, spot: true }
+      const r = Math.floor((y - HEADER_H + scrollTop) / ROW_H)
+      return r < 0 || r >= n ? { r: -1, col: null, strike: false, head: null, spot: false } : { r, col, strike, head: null, spot: false }
+    }
+
+    const isPrice = (c: Col | null): c is Col => c?.id === 'bid' || c?.id === 'ask'
+    const describe = (r: number): string => {
+      const out: string[] = []
+      for (const right of ['call', 'put'] as const) {
+        const m = live.current.marks.get(right === 'call' ? strikes[r].call : strikes[r].put)
+        if (m?.quantity) out.push(`${m.quantity > 0 ? 'Long' : 'Short'} ${Math.abs(m.quantity)} ${right}, opened at ${fmtExact(m.averageOpenPrice)}`)
+        for (const o of m?.orders ?? [])
+          out.push(`${o.side === 'buy' ? 'Buy' : 'Sell'} ${o.quantity} ${right}, ${o.type}${o.price ? ` ${fmtExact(o.price)}` : ''} ${o.tif}${o.legs > 1 ? `, ${o.legs}-leg order` : ''} (${o.status})`)
+      }
+      return out.join('\n')
+    }
+
+    const onMove = (e: MouseEvent) => {
+      pointerIn = true
+      const at = hit(e)
+      const cell = isPrice(at.col)
+      canvas.style.cursor = cell || at.spot || (at.strike && at.r >= 0 && live.current.onStrike) ? 'pointer' : ''
+      const title = at.spot
+        ? 'Back to the money'
+        : at.head
+          ? at.head.name
+          : cell
+            ? `${at.col!.id === 'bid' ? 'Sell' : 'Buy'} ${at.col!.right} (shift: add leg)`
+            : at.strike && at.r >= 0
+              ? describe(at.r)
+              : ''
+      if (canvas.title !== title) canvas.title = title
+      const col = cell ? at.col : null
+      if (at.r === hoverRow && col === hoverCol) return
+      const prev = hoverRow
+      hoverRow = at.r
+      hoverCol = col
+      touch(prev, 4)
+      touch(hoverRow, 4)
+    }
+    const onLeave = () => {
+      pointerIn = false
+      canvas.style.cursor = ''
+      canvas.title = ''
+      const prev = hoverRow
+      hoverRow = -1
+      hoverCol = null
+      touch(prev, 4)
+    }
+    const onClick = (e: MouseEvent) => {
+      const at = hit(e)
+      if (at.spot) return centre(true)
+      if (at.r < 0) return
+      if (isPrice(at.col)) live.current.onPick(strikes[at.r], at.col.right, at.col.id === 'bid' ? 'sell' : 'buy', e.shiftKey || e.metaKey)
+      else if (at.strike) live.current.onStrike?.(strikes[at.r].strike)
+    }
+
+    // ---- wiring ----
+    const unsubs: (() => void)[] = []
+    for (let r = 0; r < n; r++) {
+      const s = strikes[r]
+      const listen = (sym: string, slot: number, bit: number) => {
+        const on = (q: Quote | undefined, now: number) => {
+          flash(slot, q?.bid, now)
+          flash(slot + 1, q?.ask, now)
+          if (q?.openInterest !== undefined && q.openInterest > maxOi) {
+            maxOi = q.openInterest
+            fullDirty = true
+            schedule()
+          }
+        }
+        on(getQuote(sym), 0)
+        unsubs.push(
+          subscribeQuote(sym, (q) => {
+            on(q, performance.now())
+            const y = rowY(r)
+            if (y > HEADER_H - ROW_H && y < h) touch(r, bit)
+          })
+        )
+      }
+      listen(s.callStreamer, r * 4, 1)
+      listen(s.putStreamer, r * 4 + 2, 2)
+    }
+    unsubs.push(onQuoteFlush(() => flashTimer !== null && sweepFlashes()))
+    if (spotSym) {
+      retain([spotSym])
+      unsubs.push(subscribeQuote(spotSym, readLevels), () => release([spotSym]))
+    }
+
+    ;(canvas as unknown as Record<string, unknown>).__grid = {
+      rowCount: () => n,
+      columns: () => [...layout.calls, ...layout.puts].map(handleId),
+      cellPoint: (row: number, id: string) => {
+        if (row < 0 || row >= n) return null
+        const col = id === 'strike' ? { x: layout.strikeX, w: layout.strikeW } : [...layout.calls, ...layout.puts].find((c) => handleId(c) === id)
+        return col ? { x: col.x + col.w / 2, y: rowY(row) + ROW_H / 2 } : null
+      },
+      getRow: (row: number) => {
+        const s = strikes[row]
+        if (!s) return null
+        const out: Record<string, unknown> = { strike: s.strike, call: s.call, put: s.put }
+        for (const c of [...layout.calls, ...layout.puts]) out[handleId(c)] = cellText(c, getQuote(c.right === 'call' ? s.callStreamer : s.putStreamer) ?? NO_QUOTE, s.strike)
+        return out
+      },
+      /** the text last painted in a cell */
+      drawn: (row: number, id: string) => drawnText[row * slots + [...layout.calls, ...layout.puts].findIndex((c) => handleId(c) === id)],
+      visibleRows: () => [firstRow(), lastRow()],
+      levels: () => ({ price: spot, ...levels }),
+      describe
+    }
+
+    redraw.current = () => {
+      readLevels()
+      if (markRoom() !== room) relayout()
+      fullDirty = true
+      schedule()
+    }
+
+    scrollEl.addEventListener('scroll', onScroll, { passive: true })
+    canvas.addEventListener('mousemove', onMove)
+    canvas.addEventListener('mouseleave', onLeave)
+    canvas.addEventListener('click', onClick)
+    const ro = new ResizeObserver(resize)
+    ro.observe(scrollEl)
+    readLevels()
+    resize()
+    // The strike window moved under a reader who had scrolled: keep their strikes where they were.
+    const was = place.current
+    if (was.moved && was.topStrike !== undefined) {
+      const r = strikes.findIndex((s) => s.strike >= was.topStrike!)
+      scrollEl.scrollTop = (r < 0 ? 0 : r) * ROW_H + was.offset
+      scrollTop = scrollEl.scrollTop
+    }
+    if (raf) cancelAnimationFrame(raf)
+    paint()
+
+    return () => {
+      destroyed = true
+      if (raf) cancelAnimationFrame(raf)
+      if (flashTimer !== null) clearTimeout(flashTimer)
+      redraw.current = () => {}
+      for (const u of unsubs) u()
+      scrollEl.removeEventListener('scroll', onScroll)
+      canvas.removeEventListener('mousemove', onMove)
+      canvas.removeEventListener('mouseleave', onLeave)
+      canvas.removeEventListener('click', onClick)
+      ro.disconnect()
+    }
+  }, [strikes, expKey, spotSym, columns, decimals])
+
+  return (
+    <div className="scroll grid-scroll" ref={scrollRef}>
+      <div className="grid-sticky">
+        <canvas className="grid-canvas" ref={canvasRef} aria-label="Option Chain" />
+      </div>
+      <div className="grid-spacer" style={{ height: HEADER_H + strikes.length * ROW_H }} />
+    </div>
+  )
+})

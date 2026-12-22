@@ -83,25 +83,25 @@ export interface DryRunExpect {
   legs?: OrderRequest['legs']
 }
 
-/** Do the echoed legs hold exactly the legs sent (in any order; each symbol appears once in an order)? */
-function sameLegs(got: unknown, sent: unknown): boolean {
+/** The echoed legs are exactly the legs sent, in any order, each standing for one. `intent`: what a bracket's legs do. */
+function sameLegs(got: unknown, sent: unknown, intent?: 'Open' | 'Close'): boolean {
   const sym = (s: unknown) => String(s).replace(/\s+/g, ' ')
   // A plain futures Buy/Sell may come back with its open/close intent.
-  const action = (g: unknown, s: unknown) => g === s || ((s === 'Buy' || s === 'Sell') && typeof g === 'string' && g.startsWith(`${s} to `))
-  return (
-    Array.isArray(got) &&
-    Array.isArray(sent) &&
-    got.length === sent.length &&
-    sent.every((s) => got.some((g) => isObj(g) && sym(g.symbol) === sym(s.symbol) && g['instrument-type'] === s['instrument-type'] && same(g.quantity, s.quantity) && action(g.action, s.action)))
-  )
+  const action = (g: unknown, s: unknown) => g === s || ((s === 'Buy' || s === 'Sell') && (intent ? [intent] : ['Open', 'Close']).some((i) => g === `${s} to ${i}`))
+  if (!Array.isArray(got) || !Array.isArray(sent) || got.length !== sent.length) return false
+  const left = [...got]
+  return sent.every((s) => {
+    const i = left.findIndex((g) => isObj(g) && sym(g.symbol) === sym(s.symbol) && g['instrument-type'] === s['instrument-type'] && same(g.quantity, s.quantity) && action(g.action, s.action))
+    return i >= 0 && left.splice(i, 1).length === 1
+  })
 }
 
 /** Which term of an order echoed by a dry-run is not the one sent, if any (S10). */
-function wrongTerm(got: unknown, sent: Record<string, any>): string | undefined {
+function wrongTerm(got: unknown, sent: Record<string, any>, intent?: 'Open' | 'Close'): string | undefined {
   if (!isObj(got)) return 'order'
   if (got['order-type'] !== sent['order-type']) return 'order type'
   if (got['time-in-force'] !== sent['time-in-force']) return 'time in force'
-  if (!sameLegs(got.legs, sent.legs)) return 'legs'
+  if (!sameLegs(got.legs, sent.legs, intent)) return 'legs'
   if (sent.price !== undefined && !same(got.price, sent.price)) return 'price'
   // An even-money price has no direction.
   if (sent.price !== undefined && Number(sent.price) !== 0 && got['price-effect'] !== sent['price-effect']) return 'price effect'
@@ -142,7 +142,10 @@ export function mapDryRun(raw: any, expect: DryRunExpect): DryRunResult {
     if (group.orders !== undefined && group.orders !== null) {
       exits = group.orders
       const want = sent.orders as Record<string, any>[]
-      if (!Array.isArray(exits) || exits.length !== want.length || !want.every((w) => exits.some((x) => !wrongTerm(x, w)))) throw malformed('its exits are not the ones sent')
+      if (!Array.isArray(exits) || exits.length !== want.length || !want.every((w) => exits.some((x) => !wrongTerm(x, w, 'Close')))) throw malformed('its exits are not the ones sent')
+    } else if ((order['external-identifier'] ?? undefined) === undefined) {
+      // Only this review's own external id then ties the answer to its exits.
+      throw malformed('neither its exits nor its external id')
     }
     sent = sent['trigger-order']
   } else {
@@ -154,7 +157,7 @@ export function mapDryRun(raw: any, expect: DryRunExpect): DryRunResult {
   const other = accounts.find((a) => a !== undefined && a !== expect.account)
   if (other !== undefined) throw new ApiError(`tastytrade answered the dry-run for another account (${other}, not ${expect.account})`, 200, 'malformed_response')
   if ((accounts[0] ?? accounts[1]) === undefined) throw malformed('no account')
-  const wrong = wrongTerm(order, sent)
+  const wrong = wrongTerm(order, sent, expect.kind === 'bracket' ? 'Open' : undefined)
   if (wrong) throw malformed(`its ${wrong} is not the one sent`)
   const fee = isObj(d['fee-calculation']) ? d['fee-calculation'] : {}
   const list = (v: unknown) => (Array.isArray(v) ? v : []).map((e: any) => ({ code: String(e?.code ?? ''), message: String(e?.message ?? e?.code ?? '') }))

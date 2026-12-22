@@ -306,7 +306,7 @@ export class TastyApi {
     const orders = [...(d['trigger-order'] ? [d['trigger-order']] : []), ...d.orders].map((raw) => {
       const o = ownOrder(raw, acct)
       if (o.complexOrderId !== undefined && o.complexOrderId !== id) throw new Error(`tastytrade answered with order ${o.id} of complex order ${o.complexOrderId}, not ${id}`)
-      return o
+      return { ...o, complexOrderId: id }
     })
     return { id, type: d.type, orders }
   }

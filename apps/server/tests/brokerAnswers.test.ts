@@ -64,6 +64,27 @@ describe('S7: answers about another order', () => {
   })
 })
 
+describe('S7: the members of a verified group', () => {
+  it('an unknown bracket gets its exits even when they do not repeat the group id', async () => {
+    f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+    const order = rawOrder({ id: 1, status: 'Filled', 'complex-order-id': 77 })
+    f.broker.dryRun = async () => ({ ok: true, errors: [], warnings: [] }) as never
+    const i = await f.engine.preview(me, { accountNumber: 'A1', bracket: { entry: limitBuy(), takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' } })
+    expect((await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).dispatch).toBe('unknown')
+    const trigger = { ...order, 'external-identifier': i.externalIdentifier }
+    answers['GET /accounts/A1/orders/live'] = { items: [trigger] }
+    answers['GET /accounts/A1/complex-orders/77'] = {
+      id: 77,
+      type: 'OTOCO',
+      'trigger-order': trigger,
+      orders: [rawOrder({ id: 2, status: 'Filled' }), rawOrder({ id: 3, status: 'Cancelled' })]
+    }
+    const v = await f.engine.recheck(i.id)
+    expect(v.broker?.orders.map((o) => [o.id, o.role])).toEqual([['1', 'trigger'], ['2', 'exit'], ['3', 'exit']])
+    expect(f.engine.reconciler.isTracked(i.id)).toBe(false)
+  })
+})
+
 describe('S10: dry-runs of something else', () => {
   it('an order whose dry-run describes another one is denied and cannot be sent', async () => {
     answers['POST /accounts/A1/orders/dry-run'] = { order: rawOrder({ price: '9.0' }), 'buying-power-effect': bpe }

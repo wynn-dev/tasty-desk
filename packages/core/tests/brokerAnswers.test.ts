@@ -81,7 +81,7 @@ describe('S7: a complex order and every member are the ones asked for, or an err
   it('takes the requested group; the fields real answers may leave out stay optional', async () => {
     expect((await get(group())).orders.map((o) => o.id)).toEqual(['1', '2', '3'])
     // an OCO has no trigger; members nested in the group may not repeat its id
-    expect((await get(group({ 'account-number': undefined, 'trigger-order': null, orders: [member(2, { 'complex-order-id': undefined }), member(3)] }))).orders).toHaveLength(2)
+    expect((await get(group({ 'account-number': undefined, 'trigger-order': null, orders: [member(2, { 'complex-order-id': undefined }), member(3)] }))).orders.map((o) => o.complexOrderId)).toEqual(['77', '77'])
   })
 
   it.each([
@@ -175,6 +175,12 @@ describe('S10: a dry-run passes only when it is readable and describes the froze
     await expect(place(data)).rejects.toThrow(/dry-run/)
   })
 
+  it('one echoed leg never stands for two sent legs', async () => {
+    const call = (over: Json = {}) => ({ 'instrument-type': 'Equity Option', symbol: 'AAPL  270115C00100000', quantity: 1, action: 'Buy to Open', ...over })
+    const sent = { ...body, legs: [call(), call()] }
+    await expect(place(answer(echo({ legs: [call(), call({ symbol: 'AAPL  270115C00105000', action: 'Sell to Open' })] })), sent)).rejects.toThrow(/dry-run/)
+  })
+
   it('refuses another stop trigger or GTD date', async () => {
     const sent = toApiOrder({ ...limit, orderType: 'Stop Limit', timeInForce: 'GTD', gtcDate: '2027-01-15', stopTrigger: 1.5 }, 'td-x')
     await expect(place(answer({ ...sent, 'account-number': 'A1', 'stop-trigger': '2' }), sent)).rejects.toThrow(/dry-run/)
@@ -196,8 +202,8 @@ describe('S10: a dry-run passes only when it is readable and describes the froze
     const sent = toApiBracket({ entry: limit, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' }, 'td-x') as Json
     const [profit, stop] = sent.orders as Json[]
     const co = (over: Json = {}): Json => ({ type: 'OTOCO', 'account-number': 'A1', 'trigger-order': echo(), orders: [profit, stop].map((o) => ({ ...o, 'account-number': 'A1' })), ...over })
-    const run = async (complex: unknown) =>
-      (await brokerage({ 'POST /accounts/A1/complex-orders/dry-run': { 'complex-order': complex, warnings: [], 'buying-power-effect': bpe } })).dryRun('A1', 'bracket', sent)
+    const run = async (complex: unknown, body = sent) =>
+      (await brokerage({ 'POST /accounts/A1/complex-orders/dry-run': { 'complex-order': complex, warnings: [], 'buying-power-effect': bpe } })).dryRun('A1', 'bracket', body)
 
     it('passes as sent, with the account on the group or the trigger, and exits in any order or not returned', async () => {
       expect(await run(co())).toMatchObject({ ok: true })
@@ -205,7 +211,21 @@ describe('S10: a dry-run passes only when it is readable and describes the froze
       expect(await run(co({ 'trigger-order': echo({ 'account-number': undefined }), orders: undefined }))).toMatchObject({ ok: true })
     })
 
+    it('a futures bracket may come back as opening then closing, never another way', async () => {
+      const entry: OrderRequest = { ...limit, legs: [{ instrumentType: 'Future', symbol: '/ESZ6', quantity: 1, action: 'Buy' }] }
+      const future = toApiBracket({ entry, takeProfit: 2, exitTif: 'GTC' }, 'td-x') as Json
+      const as = (o: Json, action: string) => ({ ...o, legs: [{ ...o.legs[0], action }] })
+      const answered = (open: string, close: string) =>
+        run({ ...future, 'account-number': 'A1', 'trigger-order': as(future['trigger-order'], open), orders: [as(future.orders[0], close)] }, future)
+      expect(await answered('Buy', 'Sell')).toMatchObject({ ok: true })
+      expect(await answered('Buy to Open', 'Sell to Close')).toMatchObject({ ok: true })
+      await expect(answered('Buy to Open', 'Sell to Open')).rejects.toThrow(/dry-run/)
+      await expect(answered('Buy to Close', 'Sell to Close')).rejects.toThrow(/dry-run/)
+    })
+
     it.each<[string, Json]>([
+      ['neither the exits nor the external id', co({ 'trigger-order': echo({ 'external-identifier': undefined }), orders: undefined })],
+      ['null exits and no external id', co({ 'trigger-order': echo({ 'external-identifier': null }), orders: null })],
       ['no account anywhere', co({ 'account-number': undefined, 'trigger-order': echo({ 'account-number': undefined }) })],
       ['a group of another account', co({ 'account-number': 'B2' })],
       ['another entry', co({ 'trigger-order': echo({ price: '3' }) })],

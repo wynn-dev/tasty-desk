@@ -196,10 +196,6 @@ export class ServerSession {
           }
         }
         await sim.start()
-        // Its order numbers start over: what an earlier run filled is not about its orders, and none of its orders are those of earlier intents.
-        this.opts.store.db.query("DELETE FROM order_fills WHERE env = 'mock'").run()
-        this.opts.store.db.query("UPDATE intents SET working_seen_at = NULL WHERE env = 'mock'").run()
-        this.opts.store.setMeta('sim_started_at', String(Date.now()))
         this.sim = sim
         return sim
       })().finally(() => (this.simStarting = null))

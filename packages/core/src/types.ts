@@ -865,7 +865,7 @@ export interface OrderIntent {
   alarm?: string
   /** cancel: the earlier cancel with an unknown outcome that this one was sent after */
   resendOf?: string
-  /** an unknown cancel: a complete recheck since still shows an order of it working, so a device may review another one (`orders.cancelAgain`) */
+  /** an unknown cancel: a complete recheck since showed an order of it working and nothing newer says otherwise, so a device may review another one (`orders.cancelAgain`) */
   canCancelAgain?: boolean
   updatedAt: number
 }

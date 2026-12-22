@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS intents (
   alarm TEXT,
   request_fingerprint TEXT,
   acks TEXT,
-  working_seen_at INTEGER,
+  working_ids TEXT,
   UNIQUE (principal_kind, principal_id, client_request_id)
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
@@ -254,8 +254,8 @@ export class Store {
     if (!intents.has('request_fingerprint')) this.db.exec('ALTER TABLE intents ADD COLUMN request_fingerprint TEXT')
     // Per-device acknowledgements of an unknown outcome (JSON list); they never hide it from anyone else.
     if (!intents.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
-    // An unknown cancel: when the last complete recheck that still showed its whole target working began.
-    if (!intents.has('working_seen_at')) this.db.exec('ALTER TABLE intents ADD COLUMN working_seen_at INTEGER')
+    // An unknown cancel: the orders the last complete recheck showed working (JSON list), less those that anything since says otherwise of.
+    if (!intents.has('working_ids')) this.db.exec('ALTER TABLE intents ADD COLUMN working_ids TEXT')
     // The biometric trade key a device signs its order actions with (NULL: it has none, e.g. the desktop).
     const devices = cols('devices')
     if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')

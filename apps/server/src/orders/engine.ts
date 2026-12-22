@@ -250,6 +250,13 @@ function sameOpen(components: string[] | undefined, orders: Order[]): boolean {
   return open.length === components?.length && open.every((o) => components.includes(o.id))
 }
 
+/** Why another cancel is not sent: the last complete recheck does not count for all of its orders. */
+function notShownWorking(first: IntentRow, ids: string[]): string {
+  const missing = ids.filter((id) => !first.workingIds?.includes(id)).map((id) => `#${id}`)
+  const shown = first.workingIds?.map((id) => `#${id}`)
+  return `The last complete recheck did not show ${missing.join(', ')} working, or something newer says otherwise (intent ${first.id}). Recheck it${shown?.length ? `, or cancel only ${shown.join(' or ')}` : ''}. Nothing was sent.`
+}
+
 /** Why a cancel is not sent: another one of the same order already was. */
 function alreadyCancelling(sent: IntentRow): string {
   const state =
@@ -593,9 +600,9 @@ export class OrderEngine {
   /**
    * Review another cancel of an order whose earlier cancel has an unknown
    * outcome. Never automatic and never an agent's: a device asks for it by
-   * naming that cancel, after a complete recheck since still showed one of
-   * its orders working. It is for what is open now, a changed order's
-   * replacement included: the whole group, or one named order of it.
+   * naming that cancel, after a complete recheck since. It is for what is
+   * open now, a changed order's replacement included: the whole group, or one
+   * named order of it, and only if that recheck showed each of them working.
    * `submit` sends it.
    */
   async prepareCancelAgain(p: EnginePrincipal, params: CancelAgainParams): Promise<OrderIntent> {
@@ -669,6 +676,9 @@ export class OrderEngine {
     summary.push(`Account ${acct.accountNumber}`)
     if (first) {
       this.checkStillWorking(components, loaded)
+      // As it is by now: the reads above may have shown something newer.
+      const shown = this.intents.get(first.id)!
+      if (!mayCancelAgain(shown, components)) throw new OrderError('bad_request', notShownWorking(shown, components))
       summary.unshift(`An earlier cancel (intent ${first.id}) has an unknown outcome. This sends another one.`)
     }
     if (params.clientRequestId) {
@@ -706,20 +716,24 @@ export class OrderEngine {
   /**
    * The sent cancel that holds back this one, if any. One sent again passes
    * the unknown cancel it names, and the newest one about each of its orders,
-   * if each of them may be followed by another (`passes`).
+   * if the last complete recheck of each showed the orders working (`passes`).
    */
   private sentCancel(r: IntentRow): { holds?: IntentRow; passes: IntentRow[] } {
     const sent = this.intents.sentCancels(r, Date.now() - this.ttl)
     const first = r.context.resendOf ? this.intents.get(r.context.resendOf) : undefined
     if (!first) return { holds: sent[0], passes: [] }
-    const newest = (r.context.components ?? []).flatMap((id) => sent.find((c) => reaches(c, id, r.context.group)) ?? [])
-    const passes = [...new Map([first, ...newest].map((c) => [c.id, c])).values()]
-    return { holds: passes.find((c) => !this.intents.current(c) || !mayCancelAgain(c)), passes }
+    const orders = new Map([[first.id, { c: first, ids: r.context.components ?? [] }]])
+    for (const id of r.context.components ?? []) {
+      const c = sent.find((x) => reaches(x, id, r.context.group))
+      if (c && c.id !== first.id) orders.set(c.id, { c, ids: [...(orders.get(c.id)?.ids ?? []), id] })
+    }
+    const passes = [...orders.values()]
+    return { holds: passes.find((x) => !mayCancelAgain(x.c, x.ids))?.c, passes: passes.map((x) => x.c) }
   }
 
-  /** What another cancel is for: exactly these orders are open, and one of them is not being cancelled yet. A group's DELETE would cancel any other too. */
+  /** What another cancel is for: exactly these orders are open, and none of them is being cancelled yet. A group's DELETE would cancel any other too. */
   private checkStillWorking(components: string[] | undefined, orders: Order[]) {
-    if (!sameOpen(components, orders) || !orders.some(isWorking))
+    if (!sameOpen(components, orders) || !orders.every((o) => isTerminal(o.status) || isWorking(o)))
       throw new OrderError('bad_request', `The order changed since the recheck (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}); no other cancel was sent. Recheck it.`)
   }
 
@@ -833,7 +847,7 @@ export class OrderEngine {
         // One DELETE per target (M1): whoever claims first sends it.
         if (fresh.operation === 'cancel') ({ holds: sent, passes: passed } = this.sentCancel(fresh))
         // The recheck that allowed this one is used up: yet another needs its own.
-        if (!sent) for (const c of passed) this.intents.setWorkingSeen(c.id, null)
+        if (!sent) for (const c of passed) this.intents.setWorking(c.id, [])
         return !sent
       })
     } catch (e) {
@@ -844,7 +858,7 @@ export class OrderEngine {
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
-    if (sent) return this.refuseRow(fresh, p, alreadyCancelling(sent))
+    if (sent) return this.refuseRow(fresh, p, fresh.context.resendOf && outcomeOf(sent) === 'unknown' ? notShownWorking(sent, fresh.context.components ?? []) : alreadyCancelling(sent))
     if (!claimed) return toView(this.intents.get(fresh.id) ?? fresh)
 
     // 3. Exactly the stored request, exactly once, started in this same turn.

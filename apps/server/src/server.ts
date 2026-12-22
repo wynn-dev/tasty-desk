@@ -617,6 +617,8 @@ export class DeskServer {
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
     this.startedAt = new Date().toISOString()
     this.writeRuntime()
+    // Before anything of an earlier run is taken up again, or can be sent.
+    if (this.session.env === 'mock') this.engine.intents.forgetSimulator()
     this.engine.start()
     this.timers.push(
       setInterval(() => {

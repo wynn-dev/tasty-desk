@@ -57,9 +57,10 @@ describe('agent settings changed by two windows at once', () => {
       await set(only({ [place]: false, [modify]: true }))
       const { permissions } = await now()
       asked = 0
+      // Either may land first. The enabling window also sends its older view, with modify still on.
       const [enable] = await Promise.allSettled([
         updateAgentSettings(lock, c, { permissions: { ...permissions, [place]: true } }),
-        updateAgentSettings(declined, c, { permissions: { ...permissions, [modify]: false } })
+        updateAgentSettings(declined, c, only({ [modify]: false }))
       ])
       expect(asked).toBe(1)
       expect((await now()).permissions).toMatchObject({ [place]: lock === allowed && enable.status === 'fulfilled', [modify]: false })

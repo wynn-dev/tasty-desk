@@ -24,7 +24,9 @@ const phone = vi.hoisted(() => ({
   shown: { locked: false, coverAway: false, button: '', message: '', busy: false, dark: true },
   /** the window still covers an app that came back */
   cameBack: 0,
-  tapUnlock: () => {}
+  tapUnlock: () => {},
+  /** a touch or typing anywhere in the app, a sheet included */
+  use: () => {}
 }))
 
 vi.mock('one', () => ({
@@ -46,7 +48,8 @@ vi.mock('../lib/lockWindow', () => ({
   LockWindow: {
     update: async (locked: boolean, coverAway: boolean, button: string, message: string, busy: boolean, dark: boolean) => void (phone.shown = { locked, coverAway, button, message, busy, dark }),
     cameBack: async () => void phone.cameBack++,
-    onUnlock: (cb: () => void) => ((phone.tapUnlock = cb), () => {})
+    onUnlock: (cb: () => void) => ((phone.tapUnlock = cb), () => {}),
+    onUse: (cb: () => void) => ((phone.use = cb), () => {})
   }
 }))
 vi.mock('../lib/quotes', () => ({ getQuote: () => undefined, isFresh: () => false, applyBatch: () => {}, markAllStale: () => {}, seedQuotes: () => {}, snapshotQuotes: () => ({}) }))
@@ -318,6 +321,19 @@ describe('no way around the lock', () => {
     await LOCKED_BY['return from background'](app)
     expect(app.lock.get().locked).toBe(false)
     expect(phone.shown.coverAway).toBe(false)
+  })
+})
+
+describe('in use', () => {
+  it('touches and typing in a sheet keep it unlocked, and it locks once they stop', async () => {
+    const app = await open()
+    for (let i = 0; i < 12; i++) {
+      await vi.advanceTimersByTimeAsync(MIN)
+      phone.use()
+    }
+    expect(app.lock.get().locked).toBe(false)
+    await vi.advanceTimersByTimeAsync(5 * MIN + 15_000)
+    expect(app.lock.get().locked).toBe(true)
   })
 })
 

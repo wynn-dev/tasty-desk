@@ -3,4 +3,5 @@ export declare const LockWindow: {
   update(locked: boolean, coverAway: boolean, button: string, message: string, busy: boolean, dark: boolean): Promise<void>
   cameBack(): Promise<void>
   onUnlock(listener: () => void): () => void
+  onUse(listener: () => void): () => void
 }

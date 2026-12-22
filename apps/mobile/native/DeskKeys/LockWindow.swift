@@ -1,4 +1,5 @@
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // The lock screen, in a window of its own above every sheet, dialog, popover
 // and keyboard. While it is up, every other window of the app takes no touch,
@@ -9,6 +10,9 @@ import UIKit
 // picture it shows in the app switcher, and stays until the app has decided on
 // its return whether to lock (`cameBack`). Not when it merely turns inactive:
 // the Face ID prompt over an order does that too.
+//
+// It also tells lib/lock.ts when the app is being used, wherever the finger is:
+// a sheet is not beneath the page, so the page never hears of touches there.
 //
 // lib/lock.ts decides what is locked and when; this only draws it.
 
@@ -34,6 +38,69 @@ import UIKit
   func onUnlock(_ callback: @escaping () -> Void) {
     Cover.shared.onUnlock = callback
   }
+
+  /// A touch or typing anywhere in the app, at most once a second.
+  func onUse(_ callback: @escaping () -> Void) {
+    Use.shared.start(callback)
+  }
+}
+
+/// Notices touches in every window of the app (sheets, dialogs, popovers) and
+/// typing, and takes nothing away from what is touched.
+@MainActor private final class Use: NSObject {
+  static let shared = Use()
+  private var callback: (() -> Void)?
+  private var last = Date.distantPast
+
+  func start(_ callback: @escaping () -> Void) {
+    let first = self.callback == nil
+    self.callback = callback
+    guard first else { return }
+    let on = { (name: Notification.Name, action: Selector) in
+      NotificationCenter.default.addObserver(self, selector: action, name: name, object: nil)
+    }
+    on(UIWindow.didBecomeVisibleNotification, #selector(watch))
+    on(UITextField.textDidChangeNotification, #selector(used))
+    on(UITextView.textDidChangeNotification, #selector(used))
+    watch()
+  }
+
+  @objc private func watch() {
+    for w in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).flatMap(\.windows)
+    where !(w is CoverWindow) && !(w.gestureRecognizers ?? []).contains(where: { $0 is Touches }) {
+      w.addGestureRecognizer(Touches(target: nil, action: nil))
+    }
+  }
+
+  @objc fileprivate func used() {
+    guard Date().timeIntervalSince(last) >= 1 else { return }
+    last = Date()
+    callback?()
+  }
+}
+
+/// Sees the touches of a window and never recognizes anything.
+private final class Touches: UIGestureRecognizer {
+  override init(target: Any?, action: Selector?) {
+    super.init(target: target, action: action)
+    cancelsTouchesInView = false
+    delaysTouchesBegan = false
+    delaysTouchesEnded = false
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { Use.shared.used() }
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { Use.shared.used() }
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { end(event) }
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { end(event) }
+
+  private func end(_ event: UIEvent) {
+    Use.shared.used()
+    let down = event.touches(for: self)?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
+    if !down { state = .failed }
+  }
+
+  override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+  override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
 }
 
 private struct Look: Equatable {
@@ -162,6 +229,8 @@ private final class CoverScreen: UIViewController {
   private let button = UIButton(configuration: .filled())
   private let message = UILabel()
   private var look: Look?
+  private var across: NSLayoutConstraint?
+  private var down: NSLayoutConstraint?
 
   /// Where VoiceOver goes first.
   var focus: UIView { button.isHidden ? mark : button }
@@ -190,14 +259,35 @@ private final class CoverScreen: UIViewController {
     stack.spacing = 18
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
+    let across = stack.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+    let down = stack.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+    self.across = across
+    self.down = down
     NSLayoutConstraint.activate([
-      stack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      stack.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+      across,
+      down,
       stack.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -48),
       stack.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
       button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
       button.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
     ])
+  }
+
+  /// In the middle, or beside the fold of a half-open iPhone: a button on the
+  /// fold is blurred and takes no touch there. Runs again when the fold changes.
+  override func viewWillLayoutSubviews() {
+    super.viewWillLayoutSubviews()
+    let all = view.bounds
+    var side = all
+    if #available(iOS 27.1, *), let fold = view.reservedRegions(kind: .division).first(where: \.isActive)?.frame {
+      if fold.height > fold.width {
+        side = CGRect(x: fold.maxX, y: 0, width: all.maxX - fold.maxX, height: all.height)
+      } else {
+        side = CGRect(x: 0, y: fold.maxY, width: all.width, height: all.maxY - fold.maxY)
+      }
+    }
+    across?.constant = side.midX - all.midX
+    down?.constant = side.midY - all.midY
   }
 
   /// Not locked is the plain cover shown while the app is away.

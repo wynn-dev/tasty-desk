@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, tryPlaceOrder, type LaunchOptions, type Launched } from './app'
+import { confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, tryPlaceOrder, type LaunchOptions, type Launched } from './app'
 import { startSimServer } from '../scripts/sim-server.mjs'
 
 // A button that sends takes its terms when it is pressed. If they are others at
@@ -436,6 +436,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
   await expect(orders.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Cancel', exact: true })).toHaveAttribute('title', 'Cancel Buy to Open 12 SPY 12/15/27 900C, 0.01 db')
   // and it cancels from there
   await orders.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await (await confirmCancel(page)).click()
   await expect(orders.locator('tbody tr', { hasText: 'SPY' })).toHaveCount(0)
 })
 

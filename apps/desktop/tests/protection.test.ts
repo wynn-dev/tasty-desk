@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AgentSettings } from '../src/shared/types'
 import type { OrderGrant } from '../src/main/lock'
-import { loosensUnapproved, setServerReadOnly, updateAgentSettings } from '../src/main/protection'
+import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
+import { setServerReadOnly, updateAgentSettings } from '../src/main/protection'
 
 const permissions = { 'market:read': true, 'account:read': true, 'orders:read': true, 'orders:preview': true, 'orders:place': false, 'orders:modify': false }
 const base: AgentSettings = {

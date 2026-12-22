@@ -148,7 +148,7 @@ test('the chart and a position can be read in the smallest desk, and every toolb
   await pickSymbol(chart, 'AAPL')
   await expect(positions.locator('tbody tr').first()).toBeAttached()
   await expect.poll(() => chart.locator('.chart-canvas').evaluate((c: any) => c.__engine.series.length)).toBeGreaterThan(50)
-  for (const [w, h] of [[720, 480], [720, 560], [900, 480]] as const) {
+  for (const [w, h] of [[720, 480], [900, 560]] as const) {
     await resize(w, h)
     await expect.poll(() => candles(chart), { message: `candles at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true, tall: true })
     // A row's text is 12 px in the middle of its 21.

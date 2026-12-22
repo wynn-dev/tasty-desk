@@ -123,7 +123,8 @@ export class FakeBroker implements BrokerPort {
       return { kind: 'acknowledged', orderId: String(trig.id), complexOrderId: '77', orders: [mapOrder(trig)] }
     }
     const target = this.held.get(op.account)!.find((o) => String(o.id) === (op.kind === 'cancel' ? op.orderId : ''))
-    if (target) Object.assign(target, { status: 'Cancel Requested', 'updated-at': Date.now() })
+    // never earlier than the order's own last change, which a test may have put a few ms ahead
+    if (target) Object.assign(target, { status: 'Cancel Requested', 'updated-at': Math.max(Date.now(), Number(target['updated-at'] ?? 0) + 1) })
     return { kind: 'acknowledged', orderId: op.kind === 'cancel' ? op.orderId : undefined, orders: target ? [mapOrder(target)] : [] }
   }
 

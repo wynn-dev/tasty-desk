@@ -37,12 +37,25 @@ step "Source"
 [ -z "$(git status --porcelain)" ] || die "uncommitted changes: release a clean checkout of main"
 git fetch --quiet "$REPO" main
 git merge-base --is-ancestor HEAD FETCH_HEAD || die "$(git rev-parse --short HEAD) is not on main"
-echo "commit $(git rev-parse HEAD), build $BUILD"
+COMMIT=$(git rev-parse HEAD)
+if [ -n "$UPLOAD" ]; then
+  # the newest run of each check on this very commit; none at all means they have not started
+  # shellcheck disable=SC2016
+  curl -fsS "https://api.github.com/repos/${REPO#https://github.com/}/commits/$COMMIT/check-runs?per_page=100" | node -e '
+    const runs = JSON.parse(require("fs").readFileSync(0, "utf8")).check_runs
+    for (const r of runs) console.log(`check ${r.name}: ${r.conclusion ?? r.status}`)
+    process.exit(runs.length && runs.every((r) => r.conclusion === "success") ? 0 : 1)
+  ' || die "the GitHub checks of $COMMIT have not all passed: upload a commit of main whose checks are green"
+fi
+echo "commit $COMMIT, build $BUILD"
 
 umask 077
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/tastydesk-release.XXXXXX")
 KEYS=$(mktemp -d "${TMPDIR:-/tmp}/tastydesk-key.XXXXXX")
-trap 'rm -rf "$KEYS"' EXIT
+# One builds in .one/native (gigabytes): remove it too, unless it was there before
+NATIVE=$PWD/.one/native
+[ ! -e "$NATIVE" ] || NATIVE=
+trap 'rm -rf "$KEYS" "$WORK" ${NATIVE:+"$NATIVE"}' EXIT
 trap 'exit 1' HUP INT TERM
 
 # kept in shell variables, so the build tools below don't get the keys
@@ -153,7 +166,7 @@ AUTH=(--api-key "$ASC_KEY_ID" --api-issuer "$APPLE_API_ISSUER" --p8-file-path "$
 xcrun altool --validate-app "$IPA" "${AUTH[@]}"
 
 if [ -z "$UPLOAD" ]; then
-  echo "Not uploaded. Signed and validated: $IPA"
+  echo "Build $BUILD is signed and valid. Not uploaded, and the build output is removed."
   exit 0
 fi
 step "Upload to TestFlight"

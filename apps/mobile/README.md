@@ -174,9 +174,9 @@ apps/mobile/scripts/release-ios.sh <build-number> --upload
 
 It needs a Mac with Xcode 27, Node, pnpm and One CLI 3.18. Each upload needs a higher build number than the last. A key bundle is `{ echo AuthKey_XXXX.p8; cat AuthKey_XXXX.p8; } | base64`.
 
-- **It refuses** a dirty tree, a commit that is not on GitHub's `main`, and a build with test hooks.
-- **Signing** uses the team's cloud-managed Apple Distribution certificate, so none has to be installed. Apple allows that only to an Admin key, which is used for nothing else; an App Manager key does the rest. The team's account also signs other apps, so the script stops before signing when there is no managed certificate (Xcode would create one), and stops before uploading when signing changed any certificate.
-- **It checks the `.ipa`**: bundle id, build number, signature, team, certificate and entitlements, then Apple's own validation.
+- **It refuses** a dirty tree, a commit that is not on GitHub's `main`, and a build with test hooks. It uploads only a commit whose GitHub checks have all passed.
+- **Signing** uses the team's cloud-managed Apple Distribution certificate, so none has to be installed. Apple allows that only to an Admin key, which is used for nothing else; an App Manager key does the rest. The team's account also signs other apps, so the script stops before signing when no managed certificate is valid for another 91 days (signing would create one), and stops before uploading when signing changed any certificate.
+- **It checks the `.ipa`**: bundle id, build number, signature, team, certificate and entitlements, then Apple's own validation. The build output is removed when it ends.
 
 **Before submitting:**
 

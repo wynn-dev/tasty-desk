@@ -1,7 +1,7 @@
 // Read-only App Store Connect lookups for release-ios.sh. Nothing here creates, changes or deletes anything.
 //
 //   node scripts/asc.mjs managed   the team's cloud-managed distribution certificates, one JSON line each;
-//                                  fails unless one is valid for another 30 days
+//                                  fails unless one is valid for another 91 days
 //   node scripts/asc.mjs account   every certificate and profile the API lists, one JSON line each
 //
 // ASC_KEY_FILE (the .p8), ASC_KEY_ID and APPLE_API_ISSUER say which key asks. Never prints the key.
@@ -53,8 +53,9 @@ const commands = {
         urlEncodedQueryParams: new URLSearchParams({ teamId: TEAM_ID, 'filter[certificateType]': 'DISTRIBUTION_MANAGED', limit: '200' }).toString(),
       }),
     })
-    const valid = data.filter((d) => d.attributes.serialNumber && Date.parse(d.attributes.expirationDate) > Date.now() + 30 * DAY)
-    if (!valid.length) throw new Error('no cloud-managed distribution certificate valid for another 30 days: Xcode would create one')
+    // Apple replaces a managed certificate at the first signing request in its last 90 days
+    const valid = data.filter((d) => d.attributes.serialNumber && Date.parse(d.attributes.expirationDate) > Date.now() + 91 * DAY)
+    if (!valid.length) throw new Error('no cloud-managed distribution certificate valid for another 91 days: signing would create one')
     return valid
   },
   async account() {

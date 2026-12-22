@@ -34,6 +34,8 @@ describe('chain columns', () => {
     expect(at(160)).toEqual(['delta', 'bid', 'ask'])
     expect(at(10)).toEqual(['bid', 'ask'])
     expect(at(210, 70)).toEqual(['delta', 'bid', 'ask']) // four-digit premiums need room
+    // a column that needs more than its own width has it
+    expect(visibleChainColumns(all, 210, 0, new Map([['ask', 70], ['bid', 70]])).map((c) => [c.id, c.width])).toEqual([['delta', 46], ['bid', 70], ['ask', 70]])
     for (let w = 100; w < 900; w += 7) {
       const cols = visibleChainColumns(all, w)
       if (cols.length > 2) expect(cols.reduce((s, c) => s + c.width, 0)).toBeLessThanOrEqual(w)

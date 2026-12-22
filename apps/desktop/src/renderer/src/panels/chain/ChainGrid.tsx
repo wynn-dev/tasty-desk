@@ -6,6 +6,7 @@
 import { memo, useLayoutEffect, useRef } from 'react'
 import { quoteMid } from '@shared/orders'
 import {
+  CHAIN_COLUMNS,
   chainLevels,
   extrinsic,
   mid,
@@ -31,6 +32,7 @@ import {
 } from '../../components/canvasGrid'
 import { fmtExact, fmtInt, fmtPrice } from '../../format'
 import { getQuote, onQuoteFlush, release, retain, subscribeQuote } from '../../store/quotes'
+import { noRoom } from '../volsurface/plot'
 
 const ROW_H = 22
 const HEAD_SIDE_H = 17
@@ -38,13 +40,13 @@ const HEAD_COL_H = 20
 const HEADER_H = HEAD_SIDE_H + HEAD_COL_H
 const PAD_X = 6
 const STRIKE_TEXT_W = 60
-/** What a price column can give up before its digits touch the next one. */
-const PRICE_SLACK = 4
 /** Marks sit beside the strike: a position and an order (or a leg being built) on each side. */
 const GUTTER_WIDE = 40
 const GUTTER_NARROW = 22
 /** Fits between the digits of two neighbouring strikes. */
 const TAG_H = 11
+/** Around the text of spot's tag, both sides together. */
+const SPOT_PAD = 10
 /** Position, order and leg marks: they clear the level names on the lines above and below. */
 const MARK_H = 12
 const MARK_GAP = 2
@@ -95,30 +97,36 @@ interface Layout {
   puts: Col[]
   strikeX: number
   strikeW: number
-  gutter: number
 }
 
-function layoutColumns(width: number, chosen: readonly ChainColumnId[], priceW: number, strikeW: number, gutter: number): Layout {
-  const strikeX = Math.max(0, Math.round((width - strikeW) / 2))
-  const fit = visibleChainColumns(chosen, strikeX, priceW)
+/** Column widths by id, and the strike column's: each as wide as its widest text so far. */
+type Widths = Map<ChainColumnId | 'strike', number>
+const startWidths = (): Widths => new Map([...CHAIN_COLUMNS.map((c) => [c.id, c.width] as const), ['strike', 0]])
+
+/** Nothing is squeezed below its text: a panel narrower than `w` scrolls sideways. */
+function layoutColumns(panelW: number, chosen: readonly ChainColumnId[], widths: Widths, roomyStrike: number): Layout & { w: number } {
+  const quotes = 2 * (widths.get('bid')! + widths.get('ask')!)
+  // What a panel has to spare goes to the strikes first (for the levels' names), then to every column.
+  const strikeW = Math.max(widths.get('strike')!, Math.min(roomyStrike, panelW - quotes))
+  const w = Math.max(panelW, strikeW + quotes)
+  const strikeX = Math.floor((w - strikeW) / 2)
+  const fit = visibleChainColumns(chosen, strikeX, 0, widths)
   const place = (cols: ChainColumn[], right: Right, from: number, to: number): Col[] => {
-    // Every column gets its least width (a mid price has a digit more than a bid), and an equal share of what is left.
-    const least = (c: ChainColumn) => c.width + (c.id === 'mid' ? 7 : 0)
-    const extra = (to - from - cols.reduce((s, c) => s + least(c), 0)) / cols.length
+    const extra = (to - from - cols.reduce((s, c) => s + c.width, 0)) / cols.length
     let x = from
     return cols.map((c, i) => {
       const x0 = Math.round(x)
-      x = i === cols.length - 1 ? to : x + least(c) + extra
+      x = i === cols.length - 1 ? to : x + c.width + extra
       return { ...c, right, x: x0, w: Math.round(x) - x0 }
     })
   }
   return {
     calls: place(fit, 'call', 0, strikeX),
     // mirrored around the strike, but bid stays left of ask
-    puts: place([...fit.slice(-2), ...fit.slice(0, -2).reverse()], 'put', strikeX + strikeW, width),
+    puts: place([...fit.slice(-2), ...fit.slice(0, -2).reverse()], 'put', strikeX + strikeW, w),
     strikeX,
     strikeW,
-    gutter
+    w
   }
 }
 
@@ -164,8 +172,10 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const live = useRef(props)
   live.current = props
   const redraw = useRef<() => void>(() => {})
-  /** the reader scrolled sideways: the grid leaves it there while there is anything to scroll */
-  const sideways = useRef(false)
+  /** where the reader last scrolled to sideways; until then the grid keeps the strikes in view */
+  const readerLeft = useRef<number | undefined>(undefined)
+  /** only ever wider within one expiration, so that nothing moves back and forth as quotes tick */
+  const sizes = useRef<{ expKey: string; widths: Widths }>({ expKey: '', widths: startWidths() })
   /** where the reader is: kept when the strike window moves, dropped with the expiration */
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
 
@@ -188,6 +198,30 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const strikeTextW = strikeText.map((s) => ctx.measureText(s).width)
     const widestStrike = Math.ceil(Math.max(...strikeTextW))
 
+    if (sizes.current.expKey !== expKey) sizes.current = { expKey, widths: startWidths() }
+    const widths = sizes.current.widths
+    /** With every digit as wide as a 0: the text can tick without changing its width. */
+    const textWidth = (font: string, s: string) => {
+      ctx.font = font
+      return ctx.measureText(s.replace(/\d/g, '0')).width
+    }
+    const widen = (id: ChainColumnId | 'strike', width: number) => {
+      if (width <= widths.get(id)!) return
+      widths.set(id, Math.ceil(width))
+      grew = true
+      schedule()
+    }
+    /** The quote columns hold the highest price of all the strikes, in view or not. */
+    let highest = -1
+    const widenQuotes = (price: number) => {
+      if (!(price > highest)) return
+      highest = price
+      const width = textWidth(theme.font, fmtPrice(price, decimals)) + 2 * PAD_X
+      // up to a pixel a digit more, for the drawn sheet of digits
+      widen('bid', width + 2)
+      widen('ask', width + 2)
+    }
+
     // Flashes: [call bid, call ask, put bid, put ask] per row
     const flashPrev = new Float64Array(n * 4).fill(NaN)
     const flashDir = new Int8Array(n * 4)
@@ -202,14 +236,21 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     let anyDirty = false
     let fullDirty = true
 
-    /** the panel's width; the grid is wider (and scrolls) when that is too little for the prices */
+    /** the panel's width; the grid is wider (and scrolls) when that is too little for the quotes */
     let panelW = 0
+    /** the size the last layout ended with */
+    let seen = ''
+    /** two whole rows, and the strikes with a quote beside them: with less, the grid says so instead */
+    let roomy = true
     let w = 0
     let h = 0
     let dpr = 0
     let atlas: NumericAtlas | null = null
-    let layout: Layout = layoutColumns(400, columns, 0, STRIKE_TEXT_W, 0)
-    let room = 0
+    let layout: Layout = { calls: [], puts: [], strikeX: 0, strikeW: 0 }
+    let gutter = 0
+    let marksW = 0
+    let grew = false
+    let headDirty = false
     let visibleKey = ''
     let scrollTop = scrollEl.scrollTop
     let scrollLeft = scrollEl.scrollLeft
@@ -284,6 +325,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const text = spot === undefined ? '' : fmtPrice(spot)
       levels = chainLevels(strikes, spot, spot !== undefined && p.sigma ? spot * p.sigma : undefined)
       const textMoved = text !== spotText
+      if (text.length > spotText.length) widen('strike', textWidth(theme.fontSub, `▲ ${text}`) + SPOT_PAD)
       spotText = text
       if (!levels && !was) return
       if (!levels || !was || levels.sigmas.map((s) => s.sigma).join() !== was.sigmas.map((s) => s.sigma).join() || spotOff() !== wasOff) {
@@ -292,9 +334,10 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       } else {
         if (levels.spot !== was.spot || levels.atm !== was.atm) passed(was.spot, levels.spot, 4)
         if (textMoved) {
-          // its tag is on the line, or at the edge spot went off
-          const at = !wasOff ? levels.spot : wasOff < 0 ? firstRow() + 1 : lastRow()
-          passed(at, at, 8)
+          // its tag is on the line, or in the heading when that is out of view
+          if (wasOff) headDirty = true
+          else passed(levels.spot, levels.spot, 8)
+          schedule()
         }
         levels.sigmas.forEach((s, i) => {
           const o = was.sigmas[i]
@@ -316,7 +359,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     /** Open at the money, and stay there until the reader scrolls. */
     const centre = (force = false) => {
       if (force) place.current.moved = false
-      if (place.current.moved || !levels || h <= HEADER_H) return
+      if (place.current.moved || !levels || !roomy) return
       // on a whole row, so the first strike isn't cut in half
       const top = ROW_H * Math.round(levels.spot - (h - HEADER_H) / 2 / ROW_H)
       scrollEl.scrollTop = Math.max(0, Math.min(top, n * ROW_H - (h - HEADER_H)))
@@ -339,19 +382,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       x0 >= scrollLeft && x1 <= scrollLeft + panelW && rowTop + TEXT_Y - DIGIT_HALF >= HEADER_H && rowTop + TEXT_Y + DIGIT_HALF <= h
     const strikeWhole = (r: number) => {
       const x = layout.strikeX + layout.strikeW / 2
-      return whole(x - strikeTextW[r] / 2, x + strikeTextW[r] / 2, rowY(r))
+      return roomy && whole(x - strikeTextW[r] / 2, x + strikeTextW[r] / 2, rowY(r))
     }
-    const cellWhole = (c: Col, txt: string, y: number) => {
-      const x = c.x + c.w - PAD_X
-      let tw = atlas ? numericWidth(atlas, txt) : undefined
-      if (tw === undefined) {
-        ctx.font = theme.font
-        tw = ctx.measureText(txt).width
-      }
-      // the first digit's own margin may lie over the edge
-      return x - tw >= c.x - 1 && whole(x - tw, x, y)
-    }
-
     const drawHeader = () => {
       const { calls, puts, strikeX, strikeW } = layout
       ctx.fillStyle = theme.panel
@@ -367,6 +399,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       for (const c of puts) text(c.label, c.x + c.w - PAD_X, colY, theme.fontSub, theme.muted, 'right')
       ctx.fillStyle = theme.lineStrong
       ctx.fillRect(0, HEADER_H - 1, w, 1)
+      // Out of view, spot is named over the strikes, where it covers none of them.
+      const off = spotOff()
+      if (off) text(`${off < 0 ? '▲' : '▼'} ${spotText}`, strikeX + strikeW / 2, sideY, theme.fontSub, theme.accent)
     }
 
     const isItm = (r: number, right: Right) => !!levels && (right === 'call' ? r < levels.spot : r >= levels.spot)
@@ -438,7 +473,10 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         if (!full && dir === drawnFlash[at] && (input === drawnInput[at] || (input !== input && drawnInput[at] !== drawnInput[at]))) continue
         drawnInput[at] = input
         const value = cellText(c, q, s.strike)
-        const txt = cellWhole(c, value, y) ? value : ''
+        const tw = (a && numericWidth(a, value)) ?? textWidth(theme.font, value)
+        widen(c.id, tw + 2 * PAD_X)
+        const x = c.x + c.w - PAD_X
+        const txt = whole(x - tw, x, y) ? value : ''
         if (!full && dir === drawnFlash[at] && txt === drawnText[at]) continue
         drawnText[at] = txt
         drawnFlash[at] = dir
@@ -460,7 +498,6 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
           ctx.strokeRect(c.x + 0.5, y + 0.5, c.w - 1, ROW_H - 2)
         }
         const muted = c.group === 'activity' || c.id === 'spread'
-        const x = c.x + c.w - PAD_X
         if (a && drawNumericRight(ctx, a, txt, priced ? COLOR_STRONG : muted ? COLOR_MUTED : COLOR_TEXT, x, y + TEXT_Y)) continue
         text(txt, x, y + TEXT_Y, theme.font, priced ? theme.textStrong : muted ? theme.muted : theme.text, 'right')
       }
@@ -480,8 +517,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       return out
     }
     const markWidth = (label: string) => {
-      ctx.font = theme.fontSub
-      return Math.max(16, Math.ceil(ctx.measureText(label).width) + 6)
+      return Math.max(16, Math.ceil(textWidth(theme.fontSub, label)) + 6)
     }
     ctx.font = theme.fontSub
     /** what a level's name takes in the gutter: how much depends on the system's font */
@@ -490,7 +526,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const markRoom = () => {
       let room = PAD_X
       for (let r = 0; r < n; r++)
-        for (const right of ['call', 'put'] as const) room = Math.max(room, marksOf(r, right).reduce((sum, m) => sum + markWidth(m.label) + MARK_GAP, 0))
+        for (const right of ['call', 'put'] as const) room = Math.max(room, marksOf(r, right).reduce((sum, m) => sum + markWidth(m.label) + MARK_GAP, MARK_GAP))
       return room
     }
 
@@ -514,7 +550,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
 
     const drawStrikeCell = (r: number, y: number) => {
-      const { strikeX, strikeW, gutter } = layout
+      const { strikeX, strikeW } = layout
       const s = strikes[r]
       ctx.fillStyle = theme.panel2
       ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
@@ -534,7 +570,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       if (strikeWhole(r)) text(strikeText[r], strikeX + strikeW / 2, y + TEXT_Y, theme.fontBold, levels?.atm === r ? theme.accent : theme.textStrong)
       for (const right of ['call', 'put'] as const) {
         const dir = right === 'call' ? -1 : 1
-        let x = right === 'call' ? strikeX + gutter : strikeX + strikeW - gutter
+        let x = (right === 'call' ? strikeX + gutter : strikeX + strikeW - gutter) + dir * MARK_GAP
         for (const m of marksOf(r, right)) x += dir * (drawMark(m, x, y, right) + MARK_GAP)
       }
     }
@@ -556,49 +592,49 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       for (let x = 0; x < w; x += step) ctx.fillRect(x, line, on, 1)
     }
 
-    const tag = (label: string, y: number, ground: string, color: string) => {
+    /** Spot on its line, between two strikes. */
+    const drawSpot = () => {
       const { strikeX, strikeW } = layout
-      ctx.font = theme.fontSub
-      const tw = Math.ceil(ctx.measureText(label).width) + 10
+      const tw = Math.ceil(textWidth(theme.fontSub, spotText)) + SPOT_PAD
       const x = Math.round(strikeX + (strikeW - tw) / 2)
-      const y0 = Math.round(y - TAG_H / 2)
-      ctx.fillStyle = ground
+      const y0 = Math.round(rowY(levels!.spot) - 0.5 - TAG_H / 2)
+      ctx.fillStyle = theme.accent
       ctx.fillRect(x, y0, tw, TAG_H)
-      text(label, x + tw / 2, y0 + TAG_H / 2 + 0.5, theme.fontSub, color)
+      text(spotText, x + tw / 2, y0 + TAG_H / 2 + 0.5, theme.fontSub, '#0a0a0a')
+      return (strikeW - tw) / 2
     }
     /** Names a level on its line, in the gutters: the strikes above and below stay readable. */
-    const levelTag = (left: string, right: string, y: number) => {
-      const { strikeX, strikeW, gutter } = layout
+    const levelTag = (left: string, right: string, y: number, room: number) => {
+      const { strikeX, strikeW } = layout
       const y0 = Math.round(y - TAG_H / 2)
       const put = (label: string, x: number) => {
         ctx.font = theme.fontSub
         const tw = nameWidth(ctx, label)
-        if (tw > gutter) return
+        if (tw > room) return
         ctx.fillStyle = theme.panel2
         ctx.fillRect(Math.round(x - tw / 2), y0, tw, TAG_H)
         text(label, x, y0 + TAG_H / 2 + 0.5, theme.fontSub, theme.text)
       }
-      put(left, strikeX + gutter / 2)
-      if (right) put(right, strikeX + strikeW - gutter / 2)
+      put(left, strikeX + room / 2)
+      if (right) put(right, strikeX + strikeW - room / 2)
     }
 
-    /** Spot is scrolled out of sight: which way it is. */
+    /** Spot's line, with its tag, is scrolled out of sight: which way it is. */
     const spotOff = () => {
       if (!levels || !spotText) return 0
       const y = levels.spot * ROW_H - scrollTop
-      return y < 0 ? -1 : y > h - HEADER_H ? 1 : 0
+      return y < TAG_H / 2 + 1 ? -1 : y > h - HEADER_H - TAG_H / 2 ? 1 : 0
     }
 
     const drawTags = () => {
       if (!levels) return
+      const spotAt = spotOff() || !spotText ? -1 : levels.spot
+      const beside = spotAt < 0 ? 0 : drawSpot()
       for (const l of sigmaLabels(levels.sigmas)) {
         const y = rowY(l.at) - 0.5
-        if (y < HEADER_H - TAG_H || y > h + TAG_H) continue
-        levelTag(l.name, l.other ?? (l.price === undefined ? '' : sigmaText(l.price)), y)
+        if (y < HEADER_H + TAG_H / 2 || y > h - TAG_H / 2) continue
+        levelTag(l.name, l.other ?? (l.price === undefined ? '' : sigmaText(l.price)), y, l.at === spotAt ? Math.min(beside, gutter) : gutter)
       }
-      const off = spotOff()
-      if (off) tag(`${off < 0 ? '▲' : '▼'} ${spotText}`, off < 0 ? HEADER_H + TAG_H / 2 + 2 : h - TAG_H / 2 - 3, theme.panel2, theme.accent)
-      else if (levels.spot > 0 && levels.spot < n) tag(spotText, rowY(levels.spot) - 0.5, theme.accent, '#0a0a0a')
     }
 
     const drawRow = (r: number, bits: number) => {
@@ -614,8 +650,15 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
 
     const paint = () => {
       raf = 0
-      if (destroyed || w <= 0 || h <= HEADER_H) return
+      if (destroyed || w <= 0) return
+      if (grew) relayout()
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      if (!roomy) {
+        ctx.fillStyle = theme.panel
+        ctx.fillRect(0, 0, w, h)
+        noRoom(ctx, w, h)
+        return
+      }
       const first = firstRow()
       const last = lastRow()
       ctx.save()
@@ -639,38 +682,50 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
           }
         if (tags) drawTags()
         ctx.restore()
+        if (headDirty) drawHeader()
       }
       if (anyDirty) dirty.fill(0)
-      fullDirty = anyDirty = false
+      fullDirty = anyDirty = headDirty = false
+      // A text wider than its column so far: once more with room for it, before anyone sees this.
+      if (grew) paint()
     }
 
     // ---- size, scroll, pointer ----
     const relayout = () => {
-      const top = Math.max(spot ?? 0, live.current.spotHint ?? 0)
-      const priceW = 20 + 7 * (String(Math.round(top / 8 || 1)).length + decimals)
-      room = markRoom()
-      // Bid and ask keep room for their digits on both sides. When that is too much, the strikes
-      // give up the room beside them (a level's name goes, a mark stays); then the grid scrolls sideways.
-      const prices = 4 * (priceW - PRICE_SLACK)
-      let gutter = Math.max(panelW >= 760 ? GUTTER_WIDE : GUTTER_NARROW, nameRoom, room)
-      let strikeW = STRIKE_TEXT_W + 2 * gutter
-      if (panelW < strikeW + prices) {
-        strikeW = Math.max(widestStrike + 2 * room, panelW - prices)
-        gutter = (strikeW - widestStrike) / 2
+      grew = false
+      if (raf) cancelAnimationFrame(raf)
+      raf = 0
+      const [wasH, wasRoomy] = [h, roomy]
+      panelW = Math.max(1, scrollEl.clientWidth)
+      dpr = window.devicePixelRatio || 1
+      atlas = tryGetNumericAtlas(dpr, theme)
+      marksW = markRoom()
+      // the narrowest strike column: its text and marks, or spot over it
+      const least = Math.max(widths.get('strike')!, widestStrike + 2 * marksW)
+      const spare = Math.max(panelW >= 760 ? GUTTER_WIDE : GUTTER_NARROW, nameRoom, marksW)
+      ;({ w, ...layout } = layoutColumns(panelW, live.current.columns, new Map(widths).set('strike', least), Math.max(STRIKE_TEXT_W, widestStrike) + 2 * spare))
+      gutter = (layout.strikeW - widestStrike) / 2
+      // Measured with the grid in it: a scrollbar under the columns takes some of the height.
+      scrollEl.style.overflow = ''
+      canvas.style.width = `${w}px`
+      h = scrollEl.clientHeight
+      roomy = panelW >= least + widths.get('ask')! && h >= HEADER_H + 2 * ROW_H
+      if (!roomy) {
+        scrollEl.style.overflow = 'hidden'
+        w = panelW
+        h = scrollEl.clientHeight
       }
-      w = Math.max(panelW, strikeW + prices)
+      seen = `${scrollEl.clientWidth}x${scrollEl.clientHeight}x${dpr}`
       const [pw, ph] = [Math.round(w * dpr), Math.round(h * dpr)]
       if (canvas.width !== pw || canvas.height !== ph) {
         canvas.width = pw
         canvas.height = ph
-        canvas.style.width = `${w}px`
-        canvas.style.height = `${h}px`
       }
-      layout = layoutColumns(w, live.current.columns, priceW, strikeW, gutter)
-      // Too narrow for both sides: show the strikes whole, with the calls beside them.
-      if (w <= panelW) sideways.current = false
-      if (!sideways.current) scrollEl.scrollLeft = Math.max(0, layout.strikeX + (strikeW + widestStrike) / 2 + PAD_X - panelW)
-      // read back: the browser may have moved it to fit the new width
+      canvas.style.width = `${w}px`
+      canvas.style.height = `${h}px`
+      // Open with the strikes and the calls beside them in view, and stay where the reader scrolls to.
+      scrollEl.scrollLeft = readerLeft.current ?? Math.max(0, layout.strikeX + layout.strikeW - panelW)
+      // read back: the browser keeps it within the grid
       scrollLeft = scrollEl.scrollLeft
       slots = layout.calls.length + layout.puts.length
       drawnInput = new Float64Array(n * slots).fill(NaN)
@@ -683,27 +738,19 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         visibleKey = key
         live.current.onVisible?.(layout.calls.map((c) => c.id))
       }
+      if (h !== wasH || roomy !== wasRoomy) centre()
       fullDirty = true
       schedule()
     }
     const resize = () => {
-      const nw = Math.max(1, scrollEl.clientWidth)
-      const nh = Math.max(1, scrollEl.clientHeight)
-      const nd = window.devicePixelRatio || 1
-      if (nw === panelW && nh === h && nd === dpr) return
-      panelW = nw
-      h = nh
-      dpr = nd
-      atlas = tryGetNumericAtlas(dpr, theme)
-      relayout()
-      centre()
+      if (`${scrollEl.clientWidth}x${scrollEl.clientHeight}x${window.devicePixelRatio || 1}` !== seen) relayout()
     }
 
     const onScroll = () => {
       // Whatever the grid did itself is in `scrollLeft` already.
       if (Math.abs(scrollEl.scrollLeft - scrollLeft) >= 1) {
         scrollLeft = scrollEl.scrollLeft
-        sideways.current = true
+        readerLeft.current = scrollLeft
         fullDirty = true
         schedule()
       }
@@ -724,9 +771,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const cols = [...calls, ...puts]
       const i = cols.findIndex((c) => x >= c.x && x < c.x + c.w)
       const col = cols[i] ?? null
-      const off = spotOff()
-      if (y < HEADER_H) return { r: -1, col: null, strike, head: col, spot: false }
-      if (off && strike && (off < 0 ? y < HEADER_H + TAG_H + 4 : y > h - TAG_H - 5)) return { r: -1, col: null, strike, head: null, spot: true }
+      if (!roomy) return { r: -1, col: null, strike: false, head: null, spot: false }
+      if (y < HEADER_H) return { r: -1, col: null, strike, head: col, spot: strike && spotOff() !== 0 }
       const r = Math.floor((y - HEADER_H + scrollTop) / ROW_H)
       return r < 0 || r >= n ? { r: -1, col: null, strike: false, head: null, spot: false } : { r, col: col && drawnText[r * slots + i] ? col : null, strike: strike && strikeWhole(r), head: null, spot: false }
     }
@@ -791,6 +837,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         const on = (q: Quote | undefined, now: number) => {
           flash(slot, q?.bid, now)
           flash(slot + 1, q?.ask, now)
+          widenQuotes(Math.max(q?.bid ?? 0, q?.ask ?? 0))
           if (q?.openInterest !== undefined && q.openInterest > maxOi) {
             maxOi = q.openInterest
             fullDirty = true
@@ -830,6 +877,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         for (const c of [...layout.calls, ...layout.puts]) out[handleId(c)] = cellText(c, getQuote(c.right === 'call' ? s.callStreamer : s.putStreamer) ?? NO_QUOTE, s.strike)
         return out
       },
+      /** false while the grid only says that there is not enough room */
+      roomy: () => roomy,
       /** the text last painted in a cell */
       drawn: (row: number, id: string) => drawnText[row * slots + [...layout.calls, ...layout.puts].findIndex((c) => handleId(c) === id)],
       visibleRows: () => [firstRow(), lastRow()],
@@ -839,8 +888,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
 
     redraw.current = () => {
       readLevels()
-      const marks = markRoom()
-      if (marks !== room && (layout.gutter < nameRoom || Math.max(marks, room) > nameRoom)) relayout()
+      if (markRoom() !== marksW) relayout()
       fullDirty = true
       schedule()
     }

@@ -384,6 +384,8 @@ const reads = (p: Locator, kind: string) =>
       const n = columns.filter(Boolean).length
       return n > 30 && !columns[0] && !columns.at(-1) && whole({ left: at.left, right: at.right, top: at.top, bottom: at.top + 43 }) ? 'reads' : `${n} columns of pixels in ${JSON.stringify(edge)}`
     }
+    const said = all.at(-1)
+    if (kind === 'chain' && said && /room/.test(said.text) && whole({ left: at.left + said.left, right: at.left + said.right, top: at.top + said.y - 5, bottom: at.top + said.y + 5 })) return said.text
     const strike = all.find((t) => t.text === 'STRIKE')
     const middle = strike && (strike.left + strike.right) / 2
     const found = all.filter((t) =>
@@ -394,6 +396,8 @@ const reads = (p: Locator, kind: string) =>
     return found.some((t) => shown(t, kind === 'surface' ? 5 : 10)) ? 'reads' : `drawn: ${all.slice(-8).map((t) => `${t.text} at ${Math.round(t.left)}-${Math.round(t.right)},${Math.round(t.y)}`).join('; ')} in ${JSON.stringify(edge)}`
   }, kind)
 
+/** What a canvas says in place of a view it can't show. */
+const NO_ROOM = 'Not enough room for this view'
 const KINDS = [['watchlist', 'Watchlist'], ['chart', 'Chart'], ['ticket', 'Order Ticket'], ['positions', 'Positions'], ['orders', 'Orders'], ['account', 'Account'], ['chain', 'Option Chain'], ['timesales', 'Time & Sales'], ['surface', 'Vol Surface']] as const
 const SYMBOL: Record<string, string> = { chart: 'AAPL', ticket: 'AAPL', chain: 'SPY', timesales: 'MSFT', surface: 'SPY' }
 
@@ -418,9 +422,9 @@ test('at the smallest desk, with every divider at each of its stops, every panel
   await resize(DESK[0]!, DESK[1]!)
   await pickSymbol(panel(page, 'chart'), 'AAPL')
   await pickSymbol(panel(page, 'ticket'), 'AAPL')
-  const check = async (p: Locator, kind: string, where: string) => {
+  const check = async (p: Locator, kind: string, where: string, want = 'reads') => {
     expect(await groupsHold(page), where).toEqual([])
-    await expect.poll(() => reads(p, kind), { message: `${kind} ${where}`, timeout: 30_000 }).toBe('reads')
+    await expect.poll(() => reads(p, kind), { message: `${kind} ${where}`, timeout: 30_000 }).toBe(want)
   }
   // The desk as it comes: four panels, three dividers.
   for (const [kind, side, by] of [['watchlist', 'right', -700], ['watchlist', 'right', 700], ['watchlist', 'right', -700], ['ticket', 'left', 700], ['ticket', 'left', -700], ['positions', 'top', -500], ['positions', 'top', 500]] as const) {
@@ -442,7 +446,9 @@ test('at the smallest desk, with every divider at each of its stops, every panel
     }
     if (SYMBOL[kind]) await pickSymbol(p, kind === 'chart' ? 'NVDA' : SYMBOL[kind]!)
     await expect.poll(() => small.evaluate((g) => [g.clientWidth, g.clientHeight])).toEqual([160, 120])
-    await check(p, kind, 'at 160x120')
+    // Under its toolbar and heading a chain has no two rows left there, and says so.
+    const low = kind === 'chain' ? NO_ROOM : 'reads'
+    await check(p, kind, 'at 160x120', low)
     for (const [side, by, where] of [['top', -500, 'narrow'], ['right', 700, 'large'], ['top', 500, 'short'], ['right', -700, 'back at 160x120']] as const) {
       const r = await small.evaluate((g) => g.getBoundingClientRect().toJSON())
       const [x, y] = side === 'top' ? [r.left + r.width / 2, r.top] : [r.right, r.top + r.height / 2]
@@ -450,7 +456,7 @@ test('at the smallest desk, with every divider at each of its stops, every panel
       await page.mouse.down()
       await page.mouse.move(side === 'top' ? x : x + by, side === 'top' ? y + by : y, { steps: 6 })
       await page.mouse.up()
-      await check(p, kind, where)
+      await check(p, kind, where, /short|back/.test(where) ? low : 'reads')
     }
   }
 })
@@ -821,63 +827,187 @@ test('a chain in a low group says which expiration it shows, and changes it', as
     await divider(page, 'watchlist', 'right', by)
     await expect.poll(chosen).toEqual({ last: true, inside: true })
   }
+  // In a high, narrow group the facts above the strikes are there too, none running into the next.
+  await resize(DESK[0]!, 900)
+  await divider(page, 'chain', 'top', -500)
+  await expect(chain.locator('.oh-cell').first()).toBeVisible()
+  expect(await chain.locator('.chain-body').evaluate((el) => el.clientHeight)).toBeGreaterThan(360)
+  const facts = await chain.locator('.oh-cell').evaluateAll((all) =>
+    all.map((c) => {
+      const range = document.createRange()
+      const walk = document.createTreeWalker(c, NodeFilter.SHOW_TEXT)
+      let right = 0
+      while (walk.nextNode()) {
+        range.selectNodeContents(walk.currentNode)
+        right = Math.max(right, range.getBoundingClientRect().right)
+      }
+      return { text: c.textContent, whole: right <= c.getBoundingClientRect().right - parseFloat(getComputedStyle(c).paddingRight) + 0.5 }
+    })
+  )
+  expect(facts.length).toBeGreaterThan(5)
+  expect(facts.filter((f) => !f.whole)).toEqual([])
 })
 
-/** Every price in view of a chain: is its text whole where one is drawn, and what does pointing at it offer? */
-const prices = (canvas: Locator) =>
-  canvas.evaluate(async (el: any) => {
-    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
-    const [grid, view] = [el.__grid, el.closest('.grid-scroll')]
-    const [left, width, height] = [view.scrollLeft, view.clientWidth, view.clientHeight]
-    const box = el.getBoundingClientRect()
-    const ctx = document.createElement('canvas').getContext('2d')!
-    const family = getComputedStyle(el).fontFamily
-    const measure = (s: string, bold = false) => {
-      ctx.font = `${bold ? 600 : 400} 12px ${family}`
-      return ctx.measureText(s).width
-    }
-    const [first, last] = grid.visibleRows()
-    const w = grid.cellPoint(first, 'cAsk').x - grid.cellPoint(first, 'cBid').x
-    const cut: string[] = []
-    const wrong: string[] = []
-    const blank: { x: number; y: number }[] = []
-    let drawn = 0
-    for (let r = first; r <= last; r++)
-      for (const id of ['cBid', 'cAsk', 'pBid', 'pAsk']) {
-        const { x, y } = grid.cellPoint(r, id)
-        // The part of the cell in view, and a point in it.
-        const [a, b] = [Math.max(x - w / 2, left), Math.min(x + w / 2, left + width)]
-        if (b - a < 4 || y < 40 || y > height - 2) continue
-        const text = grid.drawn(r, id)
-        const at = { x: box.left + (a + b) / 2, y: box.top + y }
-        el.dispatchEvent(new MouseEvent('mousemove', { clientX: at.x, clientY: at.y, bubbles: true }))
-        const offer = el.title
-        if (text) {
-          drawn++
-          const end = x + w / 2 - 6
-          if (end - measure(text) < left - 0.5 || end > left + width || y - 5 < 37 || y + 5 > height) cut.push(`${id} ${text}`)
-          if (!/^(Sell|Buy) (call|put)/.test(offer)) wrong.push(`${id} ${text} offers nothing`)
-        } else {
-          blank.push(at)
-          if (offer || el.style.cursor) wrong.push(`${id} is blank and offers ${offer}`)
-        }
-      }
-    el.dispatchEvent(new MouseEvent('mouseleave'))
-    const atm = grid.levels().atm
-    const strike = grid.cellPoint(atm, 'strike').x - left
-    const half = measure(grid.getRow(atm).strike.toLocaleString('en-US'), true) / 2
-    return { cut, wrong, blank, drawn, width, left, strike: strike - half >= -0.5 && strike + half <= width, ask: grid.drawn(atm, 'cAsk'), bid: grid.drawn(atm, 'cBid') }
-  })
+/**
+ * Look at a chain's grid at one width, in every height and at every place in `views`, and click in it.
+ * `wrong` has what is not as it should be: a text painted over or into another one, a row without a whole
+ * strike and quote, a quote that can't be scrolled to, a click that stages anything but the price it is on.
+ */
+const sweep = (canvas: Locator, width: number, heights: number[]) =>
+  canvas.evaluate(async (el: any, [width, heights]: [number, number[]]) => {
+    const view = el.closest('.grid-scroll') as HTMLElement
+    const grid = el.__grid
+    const frames = async (n: number) => { for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(r)) }
+    // without its quotes, which tick
+    const legs = () => document.querySelector('[data-panel="ticket"] .legs')!.textContent!.split('Bid')[0]!
+    const price = () => (document.querySelector('[data-panel="ticket"] .price-row input') as HTMLInputElement | null)?.value ?? ''
 
-// At the money the first date's bids have two digits before the point, the last one's three.
-for (const [which, digits] of [['first', 2], ['last', 3]] as const)
-  test(`an SPX chain shows a ${digits}-digit price whole or not at all at every width, and a blank one cannot be clicked`, async () => {
+    // Every text on the canvas with the box of its ink: one digit at a time for prices, which come from a sheet of digits.
+    type Ink = { text: string; x0: number; x1: number; y0: number; y1: number; bold: boolean; cut?: boolean }
+    if (!el.__ink) {
+      const ink: Ink[] = (el.__ink = [])
+      const ctx = el.getContext('2d') as CanvasRenderingContext2D
+      const { fillText, drawImage, fillRect } = CanvasRenderingContext2D.prototype
+      const plain = () => { ctx.save(); ctx.font = `400 12px ${ctx.font.replace(/^.*?px /, '')}`; const w = [...'0123456789.,+-%KMB—'].map((c) => ctx.measureText(c).width); ctx.restore(); return w }
+      const wide = plain()
+      let size = ''
+      /** A canvas starts empty at a new size. */
+      const fresh = () => { if (size !== (size = `${el.width}x${el.height}`)) ink.length = 0 }
+      const put = (t: Ink) => ink.push(t)
+      ctx.fillText = function (this: CanvasRenderingContext2D, text: string, x: number, y: number) {
+        const w = this.measureText(text).width
+        const x0 = x - (this.textAlign === 'right' ? w : this.textAlign === 'center' ? w / 2 : 0)
+        const half = parseFloat(/([\d.]+)px/.exec(this.font)![1]!) * 0.36
+        put({ text, x0, x1: x0 + w, y0: y - half, y1: y + half, bold: /^(600|bold)/.test(this.font) })
+        fillText.call(this, text, x, y)
+      } as any
+      ctx.drawImage = function (this: CanvasRenderingContext2D, ...a: any[]) {
+        const i = Math.round(a[1] / a[3])
+        put({ text: '0123456789.,+-%KMB—'[i]!, x0: a[5] + 2, x1: a[5] + 2 + wide[i]!, y0: a[6] + a[8] / 2 - 4.3, y1: a[6] + a[8] / 2 + 4.3, bold: false })
+        ;(drawImage as any).apply(this, a)
+      } as any
+      // New ground: what was under it is gone, or a part of it.
+      ctx.fillRect = function (this: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
+        fresh()
+        // Rows are kept off the heading.
+        const [top, bottom] = [y > 0 ? Math.max(y, 37) : y, y + h]
+        if (this.globalAlpha === 1 && String(this.fillStyle).startsWith('#') && h > 1)
+          for (let i = ink.length - 1; i >= 0; i--) {
+            const o = ink[i]!
+            const [dx, dy] = [Math.min(o.x1, x + w) - Math.max(o.x0, x), Math.min(o.y1, bottom) - Math.max(o.y0, top)]
+            if (dx <= 1 || dy <= 0.5) continue
+            if ((dx < o.x1 - o.x0 - 1 && w < el.clientWidth) || dy < o.y1 - o.y0 - 1) o.cut = true
+            else ink.splice(i, 1)
+          }
+        fillRect.call(this, x, y, w, h)
+      } as any
+    }
+    const ink = el.__ink as Ink[]
+
+    const wrong: string[] = []
+    /** Once a frame is painted, no text lies in another one, or under something that hides a part of it. */
+    const clear = () => {
+      const shown = ink.filter((o, i) => !(o.cut && ink.some((t, j) => j > i && t.text === o.text && Math.abs(t.x0 - o.x0) < 1 && Math.abs(t.y0 - o.y0) < 1)))
+      shown.forEach((o, i) => {
+        if (o.cut) wrong.push(`${at}: ${o.text} at ${Math.round(o.x0)},${Math.round(o.y0)} is half covered`)
+        for (const t of shown.slice(i + 1)) if (Math.min(o.x1, t.x1) - Math.max(o.x0, t.x0) > 1 && Math.min(o.y1, t.y1) - Math.max(o.y0, t.y0) > 0.5) wrong.push(`${at}: ${t.text} at ${Math.round(t.x0)},${Math.round(t.y0)} over ${o.text}`)
+      })
+    }
+    const says: Record<number, string> = {}
+    const IDS = ['cBid', 'cAsk', 'pBid', 'pAsk']
+    const point = (x: number, y: number) => { const b = el.getBoundingClientRect(); return { clientX: b.left + x, clientY: b.top + y, bubbles: true } }
+    /** The cells of the rows in view: where they are, what is written there, and what pointing at them offers. */
+    const cells = () => {
+      const [first, last] = grid.visibleRows()
+      const [left, right] = [view.scrollLeft, view.scrollLeft + view.clientWidth]
+      const half = (grid.cellPoint(first, 'cAsk').x - grid.cellPoint(first, 'cBid').x) / 2
+      const out: { r: number; id: string; x: number; y: number; text: string; live: string }[] = []
+      for (let r = first; r <= last; r++)
+        for (const id of IDS) {
+          const { x, y } = grid.cellPoint(r, id)
+          const [a, b] = [Math.max(x - half, left), Math.min(x + half, right)]
+          if (b - a < 4 || y < 40 || y > view.clientHeight - 2) continue
+          // the digits in the cell, from left to right
+          const text = ink.filter((o) => o.text.length === 1 && o.x0 > x - half - 2 && o.x1 < x + half + 2 && o.y0 > y - 9 && o.y1 < y + 10).sort((p, q) => p.x0 - q.x0)
+          if (text.length && (text[0]!.x0 < left - 0.6 || text.at(-1)!.x1 > right + 0.6 || text[0]!.y0 < 36.5 || text[0]!.y1 > view.clientHeight + 0.5)) wrong.push(`${at}: ${text.map((o) => o.text).join('')} is cut`)
+          out.push({ r, id, x: (a + b) / 2, y, text: text.map((o) => o.text).join(''), live: grid.getRow(r)[id] })
+        }
+      return out
+    }
+    let at = ''
+    for (const height of heights) {
+      view.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${width + view.offsetWidth - view.clientWidth}px;height:${height}px`
+      await frames(3)
+      const most = view.scrollHeight - view.clientHeight
+      const open = view.scrollTop
+      for (const [where, top] of [['as it opens', open], ['off by half a row', open + 11], ['at the top', 0], ['half a row from the top', 11], ['far from spot', most]] as const) {
+        at = `${width}x${height} ${where}`
+        view.scrollTop = top
+        await frames(2)
+        const [left, right] = [view.scrollLeft, view.scrollLeft + view.clientWidth]
+        if (!grid.roomy()) {
+          // at 140, less than any group leaves, it is a pixel wider on either side
+          const [only] = ink
+          says[height] = only && ink.length === 1 && only.x0 >= -1.5 && only.x1 <= right + 1.5 ? only.text : `cut: ${ink.map((o) => o.text)}`
+          const was = legs()
+          for (const x of [20, width / 2, width - 30]) {
+            el.dispatchEvent(new MouseEvent('mousemove', point(x, height / 2)))
+            if (el.title || el.style.cursor) wrong.push(`${at}: offers ${el.title}`)
+            el.dispatchEvent(new MouseEvent('click', point(x, height / 2)))
+          }
+          await frames(3)
+          if (legs() !== was) wrong.push(`${at}: a click staged ${legs()}`)
+          continue
+        }
+        says[height] = 'grid'
+        clear()
+        const all = cells()
+        const whole = all.filter((c) => {
+          const strike = Number(grid.getRow(c.r).strike).toLocaleString('en-US')
+          return c.text && ink.some((o) => o.bold && o.text === strike && Math.abs((o.y0 + o.y1) / 2 - c.y) < 4 && o.x0 >= left && o.x1 <= right)
+        })
+        if (!whole.length) wrong.push(`${at}: no row with a whole strike and quote`)
+        for (const c of all) {
+          el.dispatchEvent(new MouseEvent('mousemove', point(c.x, c.y)))
+          const offer = c.text ? `${c.id.endsWith('Bid') ? 'Sell' : 'Buy'} ${c.id[0] === 'c' ? 'call' : 'put'} (shift: add leg)` : ''
+          if (el.title !== offer) wrong.push(`${at}: ${c.id} "${c.text}" offers "${el.title}"`)
+        }
+        await frames(1)
+        clear()
+        el.dispatchEvent(new MouseEvent('mouseleave'))
+        // What is written there now is what a click takes, another cell each time.
+        for (let i = 0; i < 20; i++) {
+          await frames(1)
+          const now = cells().filter((c) => c.text && c.text === c.live)
+          const c = now[(width + height + top) % now.length]
+          if (!c) continue
+          const [strike, want] = [grid.getRow(c.r).strike, Number(c.text.replace(',', ''))]
+          el.dispatchEvent(new MouseEvent('click', point(c.x, c.y)))
+          const done = () => legs().includes(`${strike}${c.id[0]!.toUpperCase()}`) && Number(price()) === want
+          for (let j = 0; j < 60 && !done(); j++) await frames(1)
+          if (!done()) wrong.push(`${at}: ${c.id} ${c.text} at ${strike} staged ${legs()} for ${price()}`)
+          break
+        }
+        // Nothing happens where nothing is written.
+        const was = legs() + price()
+        for (const c of cells()) if (!c.text) el.dispatchEvent(new MouseEvent('click', point(c.x, c.y)))
+        await frames(3)
+        if (legs() + price() !== was) wrong.push(`${at}: a click on a blank cell staged ${legs()}`)
+      }
+      view.scrollTop = open
+      await frames(1)
+    }
+    return { wrong, says }
+  }, [width, heights] as [number, number[]])
+
+// At the money the first date's bids have two digits before the point, the last one's three, and deep in the money four.
+for (const which of ['first', 'last'] as const)
+  test(`an SPX chain's ${which} date can be read and traded at every size, or says that there is not enough room`, async () => {
+    test.slow()
     a = await launch()
     const { page } = a
     await expectConnected(page)
-    await resize(DESK[0]!, DESK[1]!)
-    const g = await spot(page, 'watchlist')
-    await g.getByRole('button', { name: 'Add panel' }).click()
+    await page.locator('.dv-actions button[title="Add panel"]').first().click()
     await page.locator('.add-menu').getByText('Option Chain').click()
     const chain = panel(page, 'chain')
     await pickSymbol(chain, 'SPX')
@@ -887,62 +1017,46 @@ for (const [which, digits] of [['first', 2], ['last', 3]] as const)
     const date = chain.locator('.exp-strip button')[which]()
     await date.click()
     await expect(date).toHaveClass('on')
-    await expect.poll(async () => (await canvas.evaluate((el: any) => el.__grid.getRow(el.__grid.levels().atm)?.cBid ?? '')).split('.')[0].length).toBe(digits)
-    const leg = panel(page, 'ticket').locator('.legs')
-    let blanks = 0
-    /** Whole prices only, and nothing happens where there is none. */
-    const check = async (where: string) => {
-      const p = await prices(canvas)
-      expect({ cut: p.cut, wrong: p.wrong }, where).toEqual({ cut: [], wrong: [] })
-      for (const at of p.blank.slice(0, 2)) await page.mouse.click(at.x, at.y)
-      blanks += p.blank.length
-      return p
+    // Every strike has its quotes, so no width is still to come.
+    await expect.poll(() => canvas.evaluate((el: any) => { const g = el.__grid; for (let r = 0; r < g.rowCount(); r++) if (!/\d/.test(g.getRow(r).cAsk + '') || !/\d/.test(g.getRow(r).pAsk + '')) return r; return 'all' })).toBe('all')
+    for (let width = 140; width <= 400; width += 20) {
+      // Under the heading: less than two rows, two rows with and without a scrollbar, and more.
+      const { wrong, says } = await sweep(canvas, width, [63, 80, 97, 112, 180])
+      expect(wrong, `${width} wide`).toEqual([])
+      expect({ 63: says[63], 80: says[80], 97: says[97], 112: says[112], 180: says[180] }, `${width} wide`).toEqual({ 63: NO_ROOM, 80: NO_ROOM, 97: 'grid', 112: 'grid', 180: 'grid' })
     }
-    const y = (await g.boundingBox())!.y + 130
-    for (const x of [420, 300, 250, 190, 178, 150, 170, 210, 330, 150]) {
-      const from = (await g.boundingBox())!
-      await page.mouse.move(from.x + from.width, y)
-      await page.mouse.down()
-      await page.mouse.move(x, y, { steps: 3 })
-      const p = await check(`dragged to ${x}`)
-      expect({ strike: p.strike, price: !!(p.bid || p.ask) }, `at the money, dragged to ${x}`).toEqual({ strike: true, price: true })
-      await page.mouse.up()
-    }
-    expect(await g.evaluate((el) => el.clientWidth)).toBe(160)
-    // By hand, at the narrowest: anywhere, and it stays there while the divider moves, at 0 too.
-    for (const left of [40, 90, 1000, 3, 0]) {
-      await canvas.evaluate((el, left) => { el.closest('.grid-scroll')!.scrollLeft = left }, left)
-      const at = (await check(`scrolled to ${left}`)).left
-      if (left > 40) continue
-      expect(at).toBe(left)
-      await divider(page, 'chain', 'right', 8)
-      expect((await check(`scrolled to ${left}, then wider`)).left).toBe(left)
-      await divider(page, 'chain', 'right', -8)
-    }
-    // An order's mark needs room beside the strikes, so the grid scrolls by itself to keep them whole. At 0 by hand, it stays at 0.
-    const call = await canvas.evaluate((el: any) => el.__grid.getRow(el.__grid.levels().atm).call)
-    const placed = await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 0.05, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity Option', symbol: call, quantity: 1, action: 'Buy to Open' }] })
-    expect(placed).toMatchObject({ ok: true })
-    const left = () => canvas.evaluate((el) => el.closest('.grid-scroll')!.scrollLeft)
-    await divider(page, 'chain', 'right', 300)
-    await divider(page, 'chain', 'right', -400)
-    await expect.poll(left).toBeGreaterThan(5)
-    expect((await check('with an order')).strike).toBe(true)
-    await canvas.evaluate((el) => { el.closest('.grid-scroll')!.scrollLeft = 0 })
-    await check('with an order, scrolled to 0')
-    await divider(page, 'chain', 'right', 8)
-    await check('with an order, scrolled to 0, then wider')
-    expect(await left()).toBe(0)
-    expect(blanks).toBeGreaterThan(0)
-    await expect(leg).not.toContainText(/SPXW? \d+\/\d+/)
-    // A price that is there still goes into the ticket.
-    const ask = await canvas.evaluate((el: any) => {
-      const b = el.getBoundingClientRect()
-      const at = el.__grid.cellPoint(el.__grid.levels().atm, 'cAsk')
-      return { x: b.left + at.x, y: b.top + at.y }
+    // Every quote can be scrolled to, and the grid stays where it was scrolled to by hand, at 0 too, however its width changes.
+    const reach = await canvas.evaluate(async (el: any) => {
+      const view = el.closest('.grid-scroll') as HTMLElement
+      const frames = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r)) }
+      const size = (w: number) => { view.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:112px`; return frames() }
+      const missing: string[] = []
+      for (let w = 140; w <= 400; w += 20) {
+        await size(w)
+        for (const top of [0, view.scrollHeight]) {
+          view.scrollTop = top
+          const seen = new Set<string>()
+          for (let left = 0; left === 0 || left < view.scrollWidth - view.clientWidth + 20; left += 20) {
+            view.scrollLeft = left
+            await frames()
+            const [first, last] = el.__grid.visibleRows()
+            for (let r = first; r <= last; r++) for (const id of ['cBid', 'cAsk', 'pBid', 'pAsk']) if (el.__grid.drawn(r, id)) seen.add(id)
+          }
+          if (seen.size < 4) missing.push(`${w} wide, at ${top}: only ${[...seen]}`)
+        }
+      }
+      const kept: number[][] = []
+      for (const left of [40, 0]) {
+        await size(160)
+        view.scrollLeft = left
+        await frames()
+        const at: number[] = []
+        for (const w of [170, 420, 150]) { await size(w); at.push(view.scrollLeft) }
+        kept.push(at)
+      }
+      return { missing, kept }
     })
-    await page.mouse.click(ask.x, ask.y)
-    await expect(leg).toContainText(/SPXW? \d+\/\d+.* \d+C/)
+    expect(reach).toEqual({ missing: [], kept: [[40, 0, 40], [0, 0, 0]] })
   })
 
 test('a Smile in a low dock shows the state of the chosen quote and the way back to the money', async () => {

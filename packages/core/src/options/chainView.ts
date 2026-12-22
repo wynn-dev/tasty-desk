@@ -54,11 +54,12 @@ export function normalizeChainColumns(v: unknown): ChainColumnId[] {
   return CHAIN_COLUMNS.filter((c) => isFixedColumn(c.id) || want.has(c.id)).map((c) => c.id)
 }
 
-/** The chosen columns that fit in one side of the chain; the lowest ranks go first. `priceWidth` widens the price columns. */
-export function visibleChainColumns(chosen: readonly ChainColumnId[], sideWidth: number, priceWidth = 0): ChainColumn[] {
-  const cols = CHAIN_COLUMNS.filter((c) => isFixedColumn(c.id) || chosen.includes(c.id)).map((c) =>
-    c.id === 'bid' || c.id === 'ask' || c.id === 'mid' ? { ...c, width: Math.max(c.width, priceWidth) } : c
-  )
+/** The chosen columns that fit in one side of the chain; the lowest ranks go first. `priceWidth` widens the price columns, `widths` any column by its id. */
+export function visibleChainColumns(chosen: readonly ChainColumnId[], sideWidth: number, priceWidth = 0, widths?: ReadonlyMap<string, number>): ChainColumn[] {
+  const cols = CHAIN_COLUMNS.filter((c) => isFixedColumn(c.id) || chosen.includes(c.id)).map((c) => ({
+    ...c,
+    width: Math.max(c.width, c.id === 'bid' || c.id === 'ask' || c.id === 'mid' ? priceWidth : 0, widths?.get(c.id) ?? 0)
+  }))
   let total = cols.reduce((s, c) => s + c.width, 0)
   while (total > sideWidth) {
     let low = 0

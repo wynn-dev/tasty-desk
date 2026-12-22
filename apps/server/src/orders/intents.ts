@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import type {
+  CancelChoice,
   DryRunResult,
   Env,
   IntentBroker,
@@ -223,15 +224,6 @@ export const isWhole = (o: IntentBrokerOrder): boolean => o.status === 'Filled' 
 /** Open, and not being cancelled. */
 export const isWorking = (o: { status: string }): boolean => !TERMINAL.has(o.status) && o.status !== 'Cancel Requested'
 
-/**
- * May the owner send another cancel after this one, for these orders (none
- * named: for any)? Only while its outcome is unknown, a complete recheck since
- * showed each of them working, and nothing heard later (the account stream
- * included) says otherwise.
- */
-export const mayCancelAgain = (r: IntentRow, ids: string[] = []): boolean =>
-  r.operation === 'cancel' && outcomeOf(r) === 'unknown' && !!r.workingIds?.length && ids.every((id) => r.workingIds!.includes(id))
-
 /** Can this cancel reach the order? A group's reaches whatever is in the group (`group`: the one the order is in). */
 export const reaches = (c: IntentRow, orderId: string, group: string | undefined): boolean =>
   c.targetOrderId === orderId || !!c.context.components?.includes(orderId) || (!!group && c.targetComplexId === group)
@@ -242,7 +234,7 @@ const stillWorking = (from: IntentRow, to: Pick<IntentRow, 'dispatch' | 'broker'
   return ids?.length ? JSON.stringify(ids) : null
 }
 
-export function toView(r: IntentRow): OrderIntent {
+export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderIntent {
   return {
     id: r.id,
     accountNumber: r.account,
@@ -271,7 +263,7 @@ export function toView(r: IntentRow): OrderIntent {
     acknowledgements: r.acks,
     alarm: r.alarm,
     resendOf: r.context.resendOf,
-    canCancelAgain: mayCancelAgain(r) || undefined,
+    cancelAgain: cancelAgain.length ? cancelAgain : undefined,
     updatedAt: r.updatedAt
   }
 }
@@ -352,6 +344,28 @@ export class IntentStore {
       )
       .all(r.env, r.account, r.id, r.targetOrderId ?? null, r.targetComplexId ?? r.context.group ?? null, JSON.stringify(r.context.components ?? []), acceptedSince) as Raw[]
     return rows.map(fromRaw)
+  }
+
+  /**
+   * The other cancels the owner may send after this one: the one rule for
+   * what is offered, reviewed and claimed. An order qualifies while the
+   * outcome of this cancel, and of the newest one that reaches the order, is
+   * unknown, and the last complete recheck of each showed it working with
+   * nothing heard since that says otherwise (`workingIds`). If every open
+   * order qualifies it is the whole target again, else each that does by
+   * itself. An order with a later cancel is offered there, not here.
+   */
+  cancelsAgain(r: IntentRow, acceptedSince: number): CancelChoice[] {
+    const counts = (c: IntentRow | undefined, id: string) => !!c && outcomeOf(c) === 'unknown' && !!c.workingIds?.includes(id)
+    if (r.operation !== 'cancel' || outcomeOf(r) !== 'unknown' || !r.workingIds?.length) return []
+    // A replacement outside the group is out of this cancel's reach.
+    const open = (r.broker?.orders ?? []).filter((o) => o.role !== 'replacement' && !TERMINAL.has(o.status)).map((o) => o.id)
+    const sent = this.sentCancels({ ...r, id: '', context: { ...r.context, components: open } }, acceptedSince)
+    const newest = (id: string) => sent.find((c) => reaches(c, id, r.targetComplexId ?? r.context.group))
+    const ok = open.filter((id) => counts(r, id) && counts(newest(id), id))
+    const here = ok.filter((id) => newest(id)!.id === r.id)
+    if (!here.length) return []
+    return ok.length === open.length ? [{ orders: open }] : here.map((id) => ({ orderId: id, orders: [id] }))
   }
 
   /** The simulator starts with an empty book and numbers its orders from the start again: nothing stored of an earlier run is about them. */

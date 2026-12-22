@@ -61,8 +61,8 @@ describe('S6: a cancel succeeded only when the broker shows it', () => {
     const other = await f.engine.cancel(agent, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'other' })
     expect(other).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/outcome is unknown.*Recheck it/) })
     expect((await cancel(held)).id).toBe(c.id)
-    expect(view(c.id).canCancelAgain).toBeUndefined()
-    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    expect(view(c.id).cancelAgain).toBeUndefined()
+    expect((await f.engine.recheck(c.id)).cancelAgain).toBeDefined()
     const again = { accountNumber: 'A1', intentId: c.id, clientRequestId: 'again' }
     await expect(f.engine.prepareCancelAgain(agent, again)).rejects.toThrow(/Only a paired device/)
     expect((await submit(await f.engine.prepareCancelAgain(me, again))).outcome).toBe('accepted')
@@ -219,7 +219,7 @@ describe('S6: a cancel succeeded only when the broker shows it', () => {
       const copy = (later: number, remaining: number) => ({ complete: true, orders: [mapOrder({ ...held, 'updated-at': held['updated-at'] + later, legs: legs(10, remaining) })] })
       const check = async (remaining: number) => {
         f.broker.scanScript = () => ({ history: copy(1, remaining), live: copy(2, 10) })
-        expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+        expect((await f.engine.recheck(first.id)).cancelAgain).toBeDefined()
       }
       await check(learned === 'before its review' ? 6 : 10)
       const second = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: first.id, clientRequestId: 'again' })
@@ -433,7 +433,7 @@ describe('one record of what executed, whoever was watching when it was seen', (
       f.broker.stores.set('A1', store as never)
       const end = at(3, 'Cancelled', 0, 0)
       Object.assign(held, { 'updated-at': held['updated-at'] + 2, legs: two(undefined, more ? 7 : 10) })
-      expect((await next.recheck(a.id)).canCancelAgain).toBe(true)
+      expect((await next.recheck(a.id)).cancelAgain).toBeDefined()
       const b = await next.prepareCancelAgain(me, { accountNumber: 'A1', intentId: a.id, clientRequestId: 'b' })
       f.broker.script = () => {
         store.observeOrder(end)
@@ -481,6 +481,7 @@ describe('one record of what executed, whoever was watching when it was seen', (
       f.broker.getOrder = async () => base
       let n = 0
       const prepare = () => f.engine.prepareCancel(me, { accountNumber: 'A1', orderId: base.id, clientRequestId: `r${n++}` }).catch(() => undefined)
+      await prepare() // later ones are refused once the end is known
       const scans: Promise<void>[] = []
       const releases: (() => void)[] = []
       while (pending.length) {
@@ -606,7 +607,7 @@ describe("a cancel's targets are the orders its review listed", () => {
     f.broker.script = lost
     const c = await cancelGroup()
     const added = member('order', 'Live')
-    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    expect((await f.engine.recheck(c.id)).cancelAgain).toBeDefined()
     expect(view(c.id).broker!.orders.map((o) => o.role)).toEqual(['target', 'target', 'member'])
     const again = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: c.id, clientRequestId: 'again' })
     for (const o of [...exits, added]) expect(again.summary.join()).toContain(`#${o.id}`)

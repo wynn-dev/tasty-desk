@@ -370,13 +370,56 @@ test('after a lost cancel, a recheck offers another one; it is reviewed, confirm
   await server.stop()
 })
 
+test('after a lost cancel of a bracket whose exits are already being cancelled, the entry is offered, reviewed and sent alone', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'reach-exits-then-fail' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  a = await launch({ server })
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(async (entry) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', bracket: { entry, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' }, clientRequestId: crypto.randomUUID() })
+    await t.submitIntent({ intentId: i.id, accountNumber: '5WT00001' })
+  }, order(1, 'AAPL'))
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  await expect(orders.locator('tbody tr')).toHaveCount(3)
+  await orders.getByRole('button', { name: 'Cancel bracket' }).first().click()
+  const dialog = page.getByRole('alertdialog')
+  const unknown = orders.locator('.inflight-row', { hasText: 'Outcome unknown' })
+  await expect(unknown).toBeVisible()
+  const offers = unknown.getByRole('button', { name: /^Cancel / })
+  await expect(offers).toHaveCount(0)
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  // exactly the server's list: the entry, and not the whole bracket
+  await expect(offers).toHaveText([/^Cancel only #\d+…$/])
+  const listed = await page.evaluate(async () => (await (window as any).tasty.intents()).find((i: any) => i.cancelAgain))
+  const [{ orderId: id }] = listed.cancelAgain
+  expect(listed.broker.orders.map((o: any) => [o.id === id, o.status]).sort()).toEqual([[false, 'Cancel Requested'], [false, 'Cancel Requested'], [true, 'Live']])
+  await expect(offers).toHaveText(`Cancel only #${id}…`)
+  await expect(unknown).toContainText(`#${id} still working`)
+  // what is not listed is refused before anything is asked of the server
+  expect(await page.evaluate((i) => (window as any).tasty.reviewCancelAgain(i).catch((e: Error) => e.message), listed.id)).toMatch(/not possible right now/)
+  await offers.click()
+  await expect(dialog).toContainText('unknown outcome')
+  await expect(dialog).toContainText(`Cancel order #${id}`)
+  await expect(dialog).not.toContainText('Cancel complex order')
+  expect(await sentCancels(page, id)).toEqual({ sent: 0, again: 0 })
+  await dialog.getByRole('button', { name: 'Send another cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => sentCancels(page, id)).toEqual({ sent: 1, again: 1 })
+  await expect(offers).toHaveCount(0)
+  await a.close()
+  await server.stop()
+})
+
 test('the offer of another cancel is withdrawn, with its open review, when another device cancels the order', async () => {
   const { server, page, id, unknown, again, dialog } = await lostCancel()
   await unknown.getByRole('button', { name: 'Recheck' }).click()
   await again.click()
   await expect(dialog).toBeVisible()
   const phone = await pairPhone(server, 'read,preview,trade,modify')
-  const first = (await phone.call('intents.list', { unresolved: true })).find((i) => i.canCancelAgain)!
+  const first = (await phone.call('intents.list', { unresolved: true })).find((i) => i.cancelAgain)!
   const review = await phone.call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
   expect((await phone.submitIntent({ intentId: review.id, accountNumber: review.accountNumber })).outcome).toBe('accepted')
   await expect(dialog).toHaveCount(0)
@@ -467,7 +510,7 @@ test('the desktop that sent the lost cancel keeps its fill notice when another d
   await unknown.getByRole('button', { name: 'Recheck' }).click()
   await expect(again).toBeVisible()
   const phone = await pairPhone(server, 'read,preview,trade,modify')
-  const first = (await phone.call('intents.list', { unresolved: true })).find((i) => i.canCancelAgain)!
+  const first = (await phone.call('intents.list', { unresolved: true })).find((i) => i.cancelAgain)!
   const review = await phone.call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
   await phone.submitIntent({ intentId: review.id, accountNumber: review.accountNumber })
   const result = page.locator('.cancel-results .alarm')

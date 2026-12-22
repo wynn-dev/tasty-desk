@@ -30,9 +30,10 @@ export interface SimFault {
    * - malformed: do the action, answer 2xx with an unreadable body
    * - reject-later: accept, then reject the order a moment later (late broker rejection)
    * - fill-first: fill (part of) the target order just before handling the request
+   * - reach-exits-then-fail: a group cancel that gets as far as Cancel Requested on the exits, leaves the trigger, and fails like a dropped connection
    * - fail-page: fail the second page of a list
    */
-  kind: 'place-then-fail' | 'fail-before' | 'malformed' | 'reject-later' | 'fill-first' | 'fail-page'
+  kind: 'place-then-fail' | 'fail-before' | 'malformed' | 'reject-later' | 'fill-first' | 'reach-exits-then-fail' | 'fail-page'
 }
 
 interface MockPos {
@@ -694,6 +695,10 @@ export class MockTransport implements Transport {
           const fault = this.takeFault('cancel')
           if (fault === 'fail-before') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
           if (fault === 'fill-first' && trig?.status === 'Live') this.fillNow(trig.id)
+          if (fault === 'reach-exits-then-fail') {
+            for (const o of group) if (o !== trig && o.status === 'Contingent') this.setStatus(o, 'Cancel Requested')
+            throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
+          }
           for (const o of group) if (o.status === 'Live' || o.status === 'Contingent' || o.status === 'Received') this.setStatus(o, 'Cancel Requested')
           setTimeout(() => {
             for (const o of group) if (o.status === 'Cancel Requested') this.setStatus(o, 'Cancelled')

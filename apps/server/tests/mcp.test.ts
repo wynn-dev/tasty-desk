@@ -454,6 +454,13 @@ describe('preview_order / place_order', () => {
     expect(answered.outcome).toBe('unknown')
     expect(answered.note).toMatch(/answered the cancel, but the order does not show/)
     expect(answered.note).not.toMatch(/connection/)
+    // what the owner may cancel again is not the agent's to see
+    expect((await c.f.engine.recheck(answered.intentId)).cancelAgain).toEqual([{ orders: [String(live.id)] }])
+    for (const [tool, args] of [['get_intent', { intentId: answered.intentId }], ['list_intents', {}]] as const) {
+      const shown = text(await callTool(c.ctx, tool, args))
+      expect(shown).toContain(answered.intentId)
+      expect(shown).not.toContain('cancelAgain')
+    }
     const filling = c.f.broker.hold('A1')
     c.f.broker.script = () => {
       c.f.broker.store('A1').observeOrder({ ...c.f.broker.store('A1').order(String(filling.id))!, status: 'Filled' })

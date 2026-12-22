@@ -21,8 +21,6 @@ export interface ReconcilerDeps {
   broker(): BrokerPort | null
   publish(id: string): void
   alarm(a: Omit<ServerAlarm, 'time'>): void
-  /** another cancel that reaches this order was sent after this one and still counts */
-  laterCancel(r: IntentRow, orderId: string): boolean
   /** poll interval while the outcome is fresh (default 5 s) */
   fastMs?: number
   /** then (default 60 s) */
@@ -47,8 +45,8 @@ export class Reconciler {
   private tracked = new Map<string, Tracked>()
   private scans = new Map<string, Promise<void>>()
   private rescan = new Set<string>()
-  /** per account being scanned: the cancels that were unknown, and with nothing newly being cancelled, ever since the scan began */
-  private unknownSince = new Map<string, Set<string>>()
+  /** per account being scanned: the cancels that were unknown ever since the scan began, and the orders newly being cancelled since */
+  private scanning = new Map<string, { unknown: Set<string>; cancelling: Set<string> }>()
   private timer: ReturnType<typeof setInterval> | null = null
   private fastMs: number
   private slowMs: number
@@ -304,7 +302,7 @@ export class Reconciler {
     // Only a check that begins after a cancel became unknown says anything about it.
     const unknownAtStart = new Set(mine.filter((t) => { const r = this.d.intents.get(t.id); return r && outcomeOf(r) === 'unknown' }).map((t) => t.id))
     const startDate = easternDate(since, -1)
-    this.unknownSince.set(acct, unknownAtStart)
+    this.scanning.set(acct, { unknown: unknownAtStart, cancelling: new Set() })
     const { live, history } = await port.scanOrders(acct, startDate)
     const byId = new Map<string, Order>()
     let conflicted = false
@@ -319,6 +317,7 @@ export class Reconciler {
     const all = [...byId.values()]
     for (const o of all) port.store(acct).observeOrder(o)
     const complete = live.complete && history.complete && !conflicted
+    const checked: string[] = []
     for (const t of mine) {
       const r = this.d.intents.get(t.id)
       if (!r) {
@@ -331,20 +330,27 @@ export class Reconciler {
       const after = this.d.intents.get(r.id)
       if (after && isUnresolved(after)) {
         this.d.intents.markChecked(r.id, complete, complete ? (after.operation === 'cancel' && unknownAtStart.has(r.id) ? this.shownWorking(after, hits) : []) : undefined)
-        this.d.publish(r.id)
+        checked.push(r.id)
       }
       if (after) t.unknown = isUnresolved(after)
       if (after && this.watch(after)) this.schedule(t, t.unknown)
       else this.tracked.delete(t.id)
       if (unknownBefore && !(after && isUnresolved(after))) this.d.log?.(`reconciled intent ${r.id}: ${after?.dispatch}`)
     }
+    // Once all are: what one cancel offers also depends on the others.
+    for (const id of checked) this.d.publish(id)
   }
 
-  /** The orders this cancel should have reached that a scan shows working, and nothing heard since says otherwise of. None if later cancels are about all of them: those are followed by another. */
+  /** A cancel of these orders is being sent: a scan that began before says nothing about them any more. */
+  cancelling(acct: string, orderIds: string[]) {
+    for (const id of orderIds) this.scanning.get(acct)?.cancelling.add(id)
+  }
+
+  /** The orders this cancel should have reached that a scan shows working, and nothing heard since it began says otherwise of. */
   private shownWorking(r: IntentRow, scanned: Order[]): string[] {
+    const out = this.scanning.get(r.account)?.cancelling
     const known = new Map((r.broker?.orders ?? []).filter((o) => o.role !== 'replacement' && isWorking(o) && !isWhole(o)).map((o) => [o.id, o]))
-    const ids = scanned.filter((o) => known.has(o.id) && isWorking(o)).map((o) => o.id)
-    return ids.some((id) => !this.d.laterCancel(r, id)) ? ids : []
+    return scanned.filter((o) => known.has(o.id) && isWorking(o) && !out?.has(o.id)).map((o) => o.id)
   }
 
   /** Fold order versions into an intent, persist and publish what changed. */
@@ -393,7 +399,8 @@ export class Reconciler {
     this.d.publish(r.id)
     const after = this.d.intents.get(r.id)
     const before = new Map(r.broker?.orders.map((o) => [o.id, o.status]))
-    if (after && (outcomeOf(after) !== 'unknown' || after.broker?.orders.some((o) => o.status === 'Cancel Requested' && before.get(o.id) !== o.status))) this.unknownSince.get(r.account)?.delete(r.id)
+    if (after && outcomeOf(after) !== 'unknown') this.scanning.get(r.account)?.unknown.delete(r.id)
+    this.cancelling(r.account, (after?.broker?.orders ?? []).filter((o) => o.status === 'Cancel Requested' && before.get(o.id) !== o.status).map((o) => o.id))
     if (after) this.track(after)
   }
 }

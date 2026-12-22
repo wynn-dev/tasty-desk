@@ -101,7 +101,7 @@ describe('1. a group cancel is settled only when the group is', () => {
     expect(v).toMatchObject({ outcome: 'unknown' })
     expect(v.error).toContain(`#${next.id}`)
     // the group's DELETE cannot reach it, so it is not held back
-    expect(v.canCancelAgain).toBeUndefined()
+    expect(v.cancelAgain).toBeUndefined()
     f.broker.script = null
     expect((await cancel({ orderId: String(next.id) })).outcome).toBe('accepted')
   })
@@ -149,11 +149,11 @@ describe('2. one way in for broker evidence', () => {
     const o = f.broker.hold('A1')
     f.broker.script = lost
     const c = await cancel({ orderId: String(o.id) })
-    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    expect((await f.engine.recheck(c.id)).cancelAgain).toBeDefined()
     const review = await again(c.id)
     await today({ ...o, status: 'Filled', 'updated-at': Date.now() + 1000 })
     expect(view(c.id)).toMatchObject({ outcome: 'settled', broker: { cancelResult: 'filled' } })
-    expect(view(c.id).canCancelAgain).toBeUndefined()
+    expect(view(c.id).cancelAgain).toBeUndefined()
     expect((await submit(review)).outcome).toBe('refused')
     expect(deletes()).toHaveLength(1)
   })
@@ -271,13 +271,15 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
           })
 
   it('an order that came to the group later is held back too: the first cancel may still reach it', async () => {
-    const [a] = group()
+    const [a, b] = group()
+    const raw = (id: string) => f.broker.held.get('A1')!.find((o) => String(o.id) === id)
     f.broker.script = lost
     const c = await cancelGroup()
-    const next = replace(f.broker.held.get('A1')!.find((o) => String(o.id) === a))
+    const next = replace(raw(a))
+    change(raw(b), { status: 'Cancel Requested' })
     f.broker.script = null
     expect((await cancel({ orderId: String(next.id) }, agent)).outcome).toBe('refused')
-    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    expect((await f.engine.recheck(c.id)).cancelAgain).toEqual([{ orderId: String(next.id), orders: [String(next.id)] }])
     const review = await again(c.id, String(next.id))
     expect((await submit(review)).outcome).toBe('accepted')
     expect(deletes().at(-1)).toMatchObject({ kind: 'cancel', orderId: String(next.id) })
@@ -289,26 +291,27 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
     f.broker.script = lost
     const c = await cancelGroup()
     await f.engine.recheck(c.id)
-    await expect(again(c.id, String(other.id))).rejects.toThrow(/not an order of/)
+    await expect(again(c.id, String(other.id))).rejects.toThrow(/Nothing was sent/)
   })
 
-  it('one order after the other: each unknown cancel is followed on its own, then the whole group once more', async () => {
+  it('one order after the other: each unknown cancel is followed on its own, and each order needs a recheck of its own', async () => {
     const [a, b] = group()
+    member('order', 'Cancel Requested')
     f.broker.script = lost
     const c = await cancelGroup()
     await f.engine.recheck(c.id)
     const one = await submit(await again(c.id, a))
     expect(one.outcome).toBe('unknown')
-    // that recheck is used up, for both orders
-    await expect(again(c.id, b)).rejects.toThrow(/Recheck/)
+    // that recheck is used up for a, not for b
+    await expect(again(c.id, a)).rejects.toThrow(`can be cancelled again: order #${b}.`)
+    await again(c.id, b)
     await f.engine.recheck(c.id)
     await f.engine.recheck(one.id)
     // a's newest cancel is `one`, b's is still the first
-    expect([view(c.id).canCancelAgain, view(one.id).canCancelAgain]).toEqual([true, true])
+    expect([view(c.id).cancelAgain, view(one.id).cancelAgain]).toEqual([[{ orderId: b, orders: [b] }], [{ orders: [a] }]])
     expect((await submit(await again(c.id, b))).outcome).toBe('unknown')
     expect(deletes()).toHaveLength(3)
-    // nothing newer than their own rechecks: neither may go again
-    f.engine.intents.setWorking(one.id, [])
+    await expect(again(c.id, b)).rejects.toThrow(/Recheck/)
     await expect(again(c.id)).rejects.toThrow(/Recheck/)
   })
 
@@ -328,14 +331,10 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
             const open = ids(f.broker.held.get('A1')!.filter((o) => !isTerminal(o.status)))
             return { c, open }
           }
-          const fresh = () => {
-            f.close()
-            f = fixture()
-            f.engine.reconciler.stop()
-          }
           const { c, open } = await prepare()
           const v = await f.engine.recheck(c.id)
-          expect(v.canCancelAgain).toBe(open.length ? true : undefined)
+          expect(v.cancelAgain).toEqual(open.length ? [{ orders: expect.any(Array) }] : undefined)
+          expect([...(v.cancelAgain?.[0].orders ?? [])].sort()).toEqual(open)
           if (!open.length) {
             const all = new Set([e, x, y])
             expect(v.outcome).toBe(all.has('Filled') ? 'settled' : 'accepted')
@@ -349,39 +348,35 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
           await expect(again(c.id, undefined, agent)).rejects.toThrow(/Only a paired device/)
           await expect(again(c.id, open[0], agent)).rejects.toThrow(/Only a paired device/)
           expect(deletes()).toHaveLength(1)
+          // one order by itself is not offered while the whole group can go
+          for (const id of open) await expect(again(c.id, id)).rejects.toThrow(/can be cancelled again: complex order 88\./)
           // device, the whole group: exactly what is still open
           const whole = await again(c.id)
           expect(ids(view(whole.id).broker!.orders)).toEqual(open)
           await expect(submit(whole, { ...agent, owns: (r) => r.principal.kind === 'agent' })).rejects.toThrow()
           expect((await submit(whole)).outcome).not.toBe('refused')
           expect(deletes().map((t) => t.kind)).toEqual(['cancelComplex', 'cancelComplex'])
-          // device, each order by itself
-          for (let n = 0; n < open.length; n++) {
-            fresh()
-            const next = await prepare()
-            await f.engine.recheck(next.c.id)
-            const one = await again(next.c.id, next.open[n])
-            expect(ids(view(one.id).broker!.orders)).toEqual([next.open[n]])
-            expect(await submit(one)).toMatchObject({ outcome: 'accepted' })
-            expect(deletes()[1]).toEqual({ kind: 'cancel', account: 'A1', orderId: next.open[n] })
-          }
         }, 20_000)
 
   // Which of two open orders a complete recheck showed working, and what is heard of the first one after it.
+  const told = (raw: any) => {
+    f.broker.store('A1').observeOrder(mapOrder(raw))
+    heard(raw)
+  }
   const LATER: Record<string, (raw: any) => void> = {
     nothing: () => {},
-    'Cancel Requested': (raw) => void heard(change(raw, { status: 'Cancel Requested' })),
-    'Cancel Requested, then Live': (raw) => ['Cancel Requested', 'Live'].forEach((status) => heard(change(raw, { status }))),
-    Filled: (raw) => void heard(change(raw, { status: 'Filled' })),
-    'Filled, while single reads still say Live': (raw) => void heard({ ...raw, status: 'Filled', 'updated-at': raw['updated-at'] + 5 }),
-    Cancelled: (raw) => void heard(change(raw, { status: 'Cancelled' }))
+    'Cancel Requested': (raw) => told(change(raw, { status: 'Cancel Requested' })),
+    'Cancel Requested, then Live': (raw) => ['Cancel Requested', 'Live'].forEach((status) => told(change(raw, { status }))),
+    Filled: (raw) => told(change(raw, { status: 'Filled' })),
+    'Filled, while single reads still say Live': (raw) => told({ ...raw, status: 'Filled', 'updated-at': raw['updated-at'] + 5 }),
+    Cancelled: (raw) => told(change(raw, { status: 'Cancelled' }))
   }
   const SHOWN = { both: [0, 1], 'only the first': [0], 'only the second': [1], neither: [] }
   for (const [shown, idx] of Object.entries(SHOWN))
     for (const later of Object.keys(LATER))
       for (const when of ['before the review', 'after it'])
         for (const named of ['group', 'first', 'second'])
-          it(`the recheck showed ${shown}; then the first is heard: ${later}, ${when}; another cancel of the ${named} needs each open order shown working and nothing since`, async () => {
+          it(`the recheck showed ${shown}; then the first is heard: ${later}, ${when}; another cancel of the ${named} is sent only if it is a choice by then`, async () => {
             const orders = [member('order'), member('order')]
             const [a, b] = orders.map((o) => String(o.id))
             f.broker.script = lost
@@ -389,28 +384,133 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
             f.broker.script = null
             f.broker.scanScript = () => ({ live: { orders: idx.map((n) => mapOrder(orders[n])), complete: true }, history: { orders: [], complete: true } })
             await f.engine.recheck(c.id)
-            const ask = () => again(c.id, named === 'group' ? undefined : named === 'first' ? a : b).catch((e: Error) => e)
+            const id = named === 'group' ? undefined : named === 'first' ? a : b
+            const ask = () => again(c.id, id).catch((e: Error) => e)
+            /** What may go, for which orders, by the rule itself. */
+            const choice = (shownIds: string[], open: string[]) => {
+              const whole = !!open.length && open.every((x) => shownIds.includes(x))
+              return id === undefined ? whole && open.join() : !whole && open.includes(id) && shownIds.includes(id) && id
+            }
+            const shownIds = idx.map((n) => [a, b][n])
             const early = when === 'after it' ? await ask() : undefined
             LATER[later](orders[0])
             const review = early ?? (await ask())
             const out = review instanceof Error ? review.message : await submit(review)
-            const confirmed = idx.map((n) => [a, b][n]).filter((id) => id !== a || later === 'nothing')
-            // the group as single reads show it: one that ended is no target any more (but was one of a review made before)
-            const ended = later === 'Cancelled' || later === 'Filled'
-            const wanted = named === 'first' ? [a] : named === 'second' ? [b] : ended && when === 'before the review' ? [b] : [a, b]
-            const allowed = wanted.every((id) => confirmed.includes(id))
-            if (typeof out === 'string') expect(out).toMatch(/Nothing was sent|already (Filled|Cancelled)|no other cancel was sent/)
+            const ended = later === 'Cancelled' || later.startsWith('Filled')
+            const now = choice(later === 'nothing' ? shownIds : shownIds.filter((x) => x !== a), ended ? [b] : [a, b])
+            const allowed = !!now && (!early || now === choice(shownIds, [a, b]))
+            if (typeof out === 'string') expect(out).toMatch(/Nothing was sent|already (Filled|Cancelled)/)
             else expect(out.outcome === 'refused').toBe(!allowed)
             expect(deletes()).toHaveLength(allowed ? 2 : 1)
             expect(typeof out === 'string' && allowed).toBe(false)
             // whatever dropped out, a new complete recheck of the real state puts back
             if (!allowed && later !== 'Filled, while single reads still say Live') {
               f.broker.scanScript = null
-              const open = orders.filter((o) => o.status === 'Live').map((o) => String(o.id))
-              expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(open.length ? true : undefined)
-              for (const id of open.slice(0, 1)) expect((await submit(await again(c.id, id))).outcome).toBe('accepted')
+              const [first] = (await f.engine.recheck(c.id)).cancelAgain!
+              expect((await submit(await again(c.id, first.orderId))).outcome).not.toBe('refused')
+              expect(deletes()).toHaveLength(2)
             }
           })
+
+  // One rule says what may be cancelled again. Every group of one to three
+  // orders, in every state, after every kind of recheck, with another cancel
+  // already sent or not: what is offered is accepted, covers what the recheck
+  // showed working and nothing else, and goes out once.
+  const STATUS = ['Live', 'Cancel Requested', 'partly filled', 'Filled', 'Cancelled']
+  const RECHECK = ['complete', 'incomplete', 'complete, then incomplete', 'without the first order'] as const
+  const EARLIER = ['no other cancel', 'another of the group, unknown', 'another of the group, on its way', 'another of the first, unknown', 'another of the first, on its way'] as const
+  const groups = (n: number): string[][] => (n ? groups(n - 1).flatMap((g) => STATUS.map((x) => [...g, x])) : [[]])
+  const legs = (left: number) => [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': String(left), action: 'Buy to Open', fills: [] }]
+  const move = (raw: any, status: string) => change(raw, { status: status === 'partly filled' ? 'Live' : status, legs: legs(status === 'Filled' ? 0 : status === 'partly filled' ? 6 : 10) })
+  const choices = (id: string) => view(id).cancelAgain ?? []
+  const table = async (states: string[], recheck: (typeof RECHECK)[number], earlier: (typeof EARLIER)[number]) => {
+    const raws = states.map(() => member('order', 'Live', { legs: legs(10) }))
+    const all = raws.map((o) => String(o.id))
+    f.broker.script = lost
+    const cancels = [(await cancelGroup()).id]
+    let answer = () => {}
+    let sending: Promise<unknown> | undefined
+    if (earlier !== 'no other cancel') {
+      // only the first is offered by itself while the others are being cancelled
+      const one = earlier.includes('the first') && all.length > 1
+      if (one) for (const o of raws.slice(1)) move(o, 'Cancel Requested')
+      const [choice] = (await f.engine.recheck(cancels[0])).cancelAgain!
+      expect(choice).toEqual(one ? { orderId: all[0], orders: [all[0]] } : { orders: all })
+      const other = await again(cancels[0], choice.orderId)
+      cancels.push(other.id)
+      if (earlier.endsWith('unknown')) expect((await submit(other)).outcome).toBe('unknown')
+      else {
+        f.broker.script = () => new Promise<void>((r) => (answer = r)).then(lost)
+        sending = submit(other)
+        while (deletes().length < 2) await Bun.sleep(0)
+      }
+    }
+    f.broker.script = lost
+    const before = deletes().length
+    raws.forEach((o, n) => move(o, states[n]))
+    const scan = (complete: boolean, from = 0) => {
+      const orders = f.broker.held.get('A1')!.slice(from).map(mapOrder)
+      f.broker.scanScript = () => ({ live: { orders, complete }, history: { orders, complete: true } })
+    }
+    for (const how of recheck.split(', then ')) {
+      scan(how !== 'incomplete', how === 'without the first order' ? 1 : 0)
+      for (const id of cancels) await f.engine.recheck(id)
+    }
+    // A recheck that could not finish confirms nothing, and takes nothing back.
+    const shown = recheck === 'incomplete' ? [] : all.filter((_, n) => ['Live', 'partly filled'].includes(states[n]) && (n || recheck !== 'without the first order'))
+    const open = all.filter((_, n) => !['Filled', 'Cancelled'].includes(states[n]))
+    const busy = !sending ? [] : earlier.includes('the first') ? [all[0]] : all
+    const expected = shown.filter((id) => !busy.includes(id)).sort()
+    const reached = (t: any) => (t.kind === 'cancelComplex' ? open : [t.orderId])
+    const now = () => deletes().slice(before).flatMap(reached).sort()
+
+    // 2. everything it showed working can be cancelled, one on its way aside; 3. nothing else can
+    expect([...new Set(cancels.flatMap(choices).flatMap((c) => c.orders))].sort()).toEqual(expected)
+    for (let round = 0; cancels.some((id) => choices(id).length); round++) {
+      expect(round).toBeLessThan(all.length)
+      // 1. each is accepted, twice over; 4. never for an agent
+      const reviews: { id: string }[] = []
+      for (const id of cancels)
+        for (const c of choices(id)) {
+          await expect(again(id, c.orderId, agent)).rejects.toThrow(/Only a paired device/)
+          for (let n = 0; n < 2; n++) {
+            const review = await again(id, c.orderId)
+            expect(ids(view(review.id).broker!.orders)).toEqual([...c.orders].sort())
+            reviews.push(review)
+          }
+        }
+      const sent = deletes().length
+      for (const r of reviews) await submit(r)
+      expect(deletes().length).toBeGreaterThan(sent)
+    }
+    // 3. each went out once, and nothing is left for the same evidence, asked for in any way
+    expect(now()).toEqual(expected)
+    for (const id of cancels) for (const one of [undefined, ...all]) await expect(again(id, one)).rejects.toThrow()
+    for (const who of [me, agent])
+      for (const t of [{ complexOrderId: '88' }, ...all.map((orderId) => ({ orderId }))]) {
+        const out = await cancel(t, who).catch(() => undefined)
+        if (out) expect(out.outcome).toBe('refused')
+      }
+    expect(now()).toEqual(expected)
+    answer()
+    await sending
+  }
+  for (const states of [1, 2, 3].flatMap(groups))
+    it(`orders ${states.join(' + ')}: after every recheck, what is offered again is accepted, complete and sent once`, async () => {
+      const failed: string[] = []
+      f.store.db.run('PRAGMA synchronous = OFF')
+      for (const recheck of RECHECK)
+        for (const earlier of EARLIER) {
+          // a fresh start on the same database: opening one for each takes most of the time
+          f.engine.reconciler.stop()
+          for (const t of ['intents', 'order_fills']) f.store.db.run(`DELETE FROM ${t}`)
+          f.broker.held.set('A1', [])
+          f.broker.store('A1').orders.clear()
+          Object.assign(f.broker, { transmits: [], script: null, scanScript: null })
+          await table(states, recheck, earlier).catch((e: Error) => failed.push(`recheck ${recheck}; ${earlier}: ${e.message}`))
+        }
+      expect(failed).toEqual([])
+    }, 30_000)
 
   it('it is checked again right before sending: what ended since is not sent', async () => {
     const [a, b] = group()
@@ -418,14 +518,15 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
     f.broker.script = lost
     const c = await cancelGroup()
     await f.engine.recheck(c.id)
-    const reviews = [await again(c.id), await again(c.id, b)]
+    const review = await again(c.id)
     change(raw(b), { status: 'Filled' })
-    for (const r of reviews) expect((await submit(r)).outcome).toBe('refused')
+    expect((await submit(review)).outcome).toBe('refused')
     expect(deletes()).toHaveLength(1)
     // a is still open: a recheck later, it can be cancelled
-    expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
+    expect((await f.engine.recheck(c.id)).cancelAgain).toEqual([{ orders: [a] }])
     f.broker.script = null
-    expect((await submit(await again(c.id, a))).outcome).toBe('accepted')
+    expect((await submit(await again(c.id))).outcome).not.toBe('refused')
+    expect(deletes()).toHaveLength(2)
   })
 })
 

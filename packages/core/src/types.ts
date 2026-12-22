@@ -821,6 +821,14 @@ export interface IntentBroker {
   updatedAt?: number
 }
 
+/** Another cancel that may be sent after an unknown one: of its whole target, or of one order of its group. */
+export interface CancelChoice {
+  /** only this order of the group; absent: everything still open of what the unknown one was for */
+  orderId?: string
+  /** the open orders it is for */
+  orders: string[]
+}
+
 /** A server-stored, reviewed order action. Submitting sends exactly `request`. */
 export interface OrderIntent {
   id: string
@@ -865,8 +873,8 @@ export interface OrderIntent {
   alarm?: string
   /** cancel: the earlier cancel with an unknown outcome that this one was sent after */
   resendOf?: string
-  /** an unknown cancel: a complete recheck since showed an order of it working and nothing newer says otherwise, so a device may review another one (`orders.cancelAgain`) */
-  canCancelAgain?: boolean
+  /** an unknown cancel: the other cancels a device may review now (`orders.cancelAgain`), exactly these; absent when there is none */
+  cancelAgain?: CancelChoice[]
   updatedAt: number
 }
 

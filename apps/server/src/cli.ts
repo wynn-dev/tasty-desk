@@ -12,8 +12,9 @@ import { DEFAULT_PORT, defaultConfig, ensureDir, ENV_LABEL, loadConfig, saveConf
 import { Store } from './db'
 import { runDoctor } from './doctor'
 import { checkListen } from './listen'
+import { unlockedServer } from './lock'
 import { agentTokenBlob, agentTokenMayBeKnownTo, newAgentToken } from './mcp/token'
-import { CONFIG_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
+import { CONFIG_FILE, DB_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
 import { ask, confirm, isInteractive } from './prompt'
 import { terminalQr } from './qr'
 import { createMasterKey, loadMasterKey } from './secrets'
@@ -141,11 +142,27 @@ function otherRunning(a: Args): string | null {
   return rt && `The ${label(other)} server is running at ${rt.url}. For that one: tdsrv ${a._[0]}${other.env === 'simulator' ? ' --simulator' : ''}`
 }
 
-function openStore(cfg: ServerConfig) {
+function openStore(cfg: ServerConfig, wasSimulator = false) {
+  let store: Store
   try {
-    return new Store(cfg.dataDir)
+    store = new Store(cfg.dataDir)
   } catch (e) {
     throw new Error(`Cannot open database in ${cfg.dataDir}: ${(e as Error).message}`)
+  }
+  if (cfg.env === 'simulator') return store
+  try {
+    const dropped = store.claimForLive(wasSimulator, () => {
+      const old = unlockedServer(cfg.dataDir)
+      if (old) throw new Error(`A server of an earlier version is still running on ${cfg.dataDir} (pid ${old.pid}, ${old.url}). Stop it first.`)
+    })
+    if (dropped) {
+      store.audit({ actor: 'cli', action: 'simulator.dropped', outcome: 'ok' })
+      err('This data folder was used by the simulator of an earlier version. For the live server its devices, agent token and agent settings were removed; its orders were kept. Pair your devices again: tdsrv pair')
+    }
+    return store
+  } catch (e) {
+    store.close()
+    throw e
   }
 }
 
@@ -217,12 +234,14 @@ async function cmdInit(a: Args) {
   })
   if (cfg.tls) loadTls(cfg.tls.cert, cfg.tls.key) // fail early on unreadable files
   const listen = checkListen({ host, tls: !!cfg.tls, allowPrivateHttp: cfg.allowPrivateHttp, insecure: false })
-  ensureDir(configDir)
+  // Before the config says otherwise: whose data is in the folder (see claimForLive).
+  if (prev && prev.env !== 'simulator' && existsSync(join(prev.dataDir, DB_FILE))) openStore(prev).close()
+  const server = serverFor(cfg)
   ensureDir(cfg.dataDir)
+  openStore(server, prev?.env === 'simulator' && prev.dataDir === cfg.dataDir).close()
+  ensureDir(configDir)
   const keyPathOut = createMasterKey(configDir)
   saveConfig(configDir, cfg)
-  const server = serverFor(cfg)
-  openStore(server).close()
   out(`Config     ${join(configDir, CONFIG_FILE)}`)
   out(`Master key ${keyPathOut} (keep it out of backups of the data dir)`)
   out(`Data       ${server.dataDir}`)
@@ -265,7 +284,7 @@ async function cmdLogin(a: Args) {
       throw new Error(`tastytrade refused these credentials: ${(e as Error).message}. Nothing was saved.`)
     }
   }
-  const store = openStore(cfg)
+  const store = openStore({ ...cfg, env }, cfg.env === 'simulator')
   try {
     saveCredentials(store, box, env, { clientSecret, refreshToken })
     store.audit({ actor: 'cli', action: 'login', args: env, outcome: 'ok' })

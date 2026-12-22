@@ -95,10 +95,11 @@ export function toCoreEnv(e: ServerEnv): Env {
  * The simulator, configured or asked for, has its own data folder, so its
  * devices, agent settings, token and read-only switch are never the live
  * server's. To clients it is another server: they tell servers apart by id.
+ * Beside a live server it is not at that one's public URL either.
  */
 export function serverFor(c: ServerConfig, simulator = false): ServerConfig {
   if (!simulator && c.env !== 'simulator') return c
-  return { ...c, env: 'simulator', serverId: `${c.serverId}-simulator`, dataDir: join(c.dataDir, SIMULATOR_DIR) }
+  return { ...c, publicUrl: c.env === 'simulator' ? c.publicUrl : undefined, env: 'simulator', serverId: `${c.serverId}-simulator`, dataDir: join(c.dataDir, SIMULATOR_DIR) }
 }
 
 export const ENV_LABEL: Record<Env, string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE' }

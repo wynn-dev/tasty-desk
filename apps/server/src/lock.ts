@@ -4,6 +4,37 @@ import { join } from 'node:path'
 import { LOCK_FILE, RUNTIME_FILE } from './paths'
 
 /**
+ * The server of an earlier version that runs on this folder, if one does.
+ * Those take no lock and leave only their runtime file, which a crash leaves
+ * too, and its pid may be another program's by now: every server's command
+ * line has `start` in it. When that can't be read, it counts as running.
+ */
+export function unlockedServer(dataDir: string): { pid: number; url: string } | null {
+  let rt: { pid: number; url: string; locks?: boolean }
+  try {
+    rt = JSON.parse(readFileSync(join(dataDir, RUNTIME_FILE), 'utf8'))
+  } catch {
+    return null
+  }
+  if (!rt || rt.locks || !Number.isInteger(rt.pid) || rt.pid <= 0 || rt.pid === process.pid) return null
+  try {
+    process.kill(rt.pid, 0)
+  } catch (e) {
+    if ((e as { code?: string }).code === 'ESRCH') return null
+  }
+  let args: string[]
+  try {
+    args =
+      process.platform === 'linux'
+        ? readFileSync(`/proc/${rt.pid}/cmdline`, 'utf8').split('\0')
+        : Bun.spawnSync(['ps', '-ww', '-o', 'command=', '-p', String(rt.pid)]).stdout.toString().trim().split(/\s+/)
+  } catch {
+    return rt
+  }
+  return args.includes('start') ? rt : null
+}
+
+/**
  * Take the data folder for this server, or throw naming the server that has
  * it. Returns the release.
  *
@@ -33,6 +64,13 @@ export function lockDataDir(dataDir: string): () => void {
       /* not written yet */
     }
     throw new Error(`A server is already running on ${dataDir} (${who}). Only one can: stop that one first.`)
+  }
+  const old = unlockedServer(dataDir)
+  if (old) {
+    db.close()
+    throw new Error(
+      `A server of an earlier version is already running on ${dataDir} (pid ${old.pid}, ${old.url}). Only one can: stop that one first. (If pid ${old.pid} is another program, delete ${runtime}.)`
+    )
   }
   // Left by a run that crashed: from here on the file is about this server.
   rmSync(runtime, { force: true })

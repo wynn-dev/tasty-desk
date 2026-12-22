@@ -658,7 +658,7 @@ export class DeskServer {
     try {
       writeSecretFile(
         join(this.opts.config.dataDir, RUNTIME_FILE),
-        JSON.stringify({ pid: process.pid, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
+        JSON.stringify({ pid: process.pid, locks: true, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
       )
     } catch (e) {
       this.log(`could not write the runtime file: ${(e as Error).message}`)

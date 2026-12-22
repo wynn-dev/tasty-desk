@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
-import { DB_FILE, RUNTIME_FILE } from '../src/paths'
+import { DB_FILE, LOCK_FILE, RUNTIME_FILE } from '../src/paths'
 import { makeSigner, newClient, waitFor } from './helpers'
 
 // Real server processes, as an owner starts them. The live ones have no
@@ -44,7 +44,7 @@ async function ok(...args: string[]) {
   if (r.code) throw new Error(`tdsrv ${args.join(' ')}: ${r.all}`)
   return r
 }
-const init = (e = 'production') => ok('init', '--env', e, '--port', '0', '--data', data(), '--yes')
+const init = (e = 'production', ...args: string[]) => ok('init', '--env', e, '--port', '0', '--data', data(), '--yes', ...args)
 
 interface Run {
   /** what it listens on; undefined when it exited instead */
@@ -115,6 +115,44 @@ async function loosenSimulator() {
   return o
 }
 
+/** An order sent live and long done, as the live server's store has them. */
+function sentLive(s: Store) {
+  const at = Date.now() - 86400_000
+  new IntentStore(s.db).insert({
+    id: 'sent-live', env: 'production', account: 'LIVE1', operation: 'cancel', principal: { kind: 'device', id: 'd' }, clientRequestId: 'old', targetOrderId: '4000',
+    view: { summary: [], warnings: [] }, context: { components: ['4000'], done: [] }, brokerageGen: 1, review: 'reviewed', dispatch: 'acknowledged', createdAt: at, expiresAt: at, updatedAt: at, checks: 0
+  })
+}
+
+/** The data folder as an earlier version's simulator left it: everything in the folder itself, all allowed. */
+async function oldSimulator() {
+  const s = new Store(data())
+  const signer = await makeSigner()
+  const d = s.addDevice({ name: 'Sim phone', publicKey: signer.publicKey, permissions: ['read', 'preview', 'trade', 'modify', 'admin'] })
+  s.addPairingCode('AAAAABBBBB', ['read', 'trade', 'admin'], 600_000)
+  s.setKv('agent', { enabled: true, requireApproval: false, accounts: ['5WT00001'], permissions: { 'orders:place': true } })
+  s.setSecret('mcp_token', 'old')
+  s.close()
+  return { signer, id: d.id }
+}
+const allowed = () => {
+  const s = new Store(data())
+  const r = { devices: s.devices().length, codes: s.activePairingCodes(), agent: s.getKv('agent'), token: s.getSecret('mcp_token') }
+  s.close()
+  return r
+}
+const NOTHING = { devices: 0, codes: 0, agent: undefined, token: undefined }
+const editEnv = (e: string) => {
+  const p = join(cfg(), 'config.json')
+  writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, 'utf8')), env: e }))
+}
+/** The server that runs here, as one of an earlier version: it holds no lock, and its runtime file doesn't say it does. */
+function asEarlierVersion() {
+  rmSync(data(LOCK_FILE))
+  const { locks: _, ...rt } = JSON.parse(readFileSync(data(RUNTIME_FILE), 'utf8'))
+  writeFileSync(data(RUNTIME_FILE), JSON.stringify(rt))
+}
+
 describe('simulator data and live data never share a store', () => {
   it('simulator then live: nothing done in the simulator is there on the next live start', async () => {
     await init()
@@ -176,6 +214,7 @@ describe('simulator data and live data never share a store', () => {
     const old = new Store(data())
     const d = old.addDevice({ name: 'Desk', publicKey: 'pk', permissions: ['read'] })
     old.setKv('agent', { accounts: ['LIVE1'] })
+    sentLive(old)
     old.close()
     const sim = await start(SIM)
     expect(sim.code).toBeNull()
@@ -203,6 +242,71 @@ describe('simulator data and live data never share a store', () => {
     expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toEqual([])
     expect(JSON.parse((await ok('devices', 'list', '--json', SIM)).out)).toMatchObject([{ id: o.id }])
     expect(readdirSync(data('simulator'))).not.toContain('simulator')
+  }, 60_000)
+
+  it("an earlier version's simulator set up again for live: nothing it allowed counts, orders stay, and its app pairs again in one step", async () => {
+    await init('simulator')
+    const phone = await oldSimulator()
+    const s = new Store(data())
+    sentLive(s)
+    s.close()
+    const r = await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
+    expect(r.err).toContain('Pair your devices again')
+    expect(allowed()).toEqual(NOTHING)
+    const live = await start()
+    await expect(again({ ...phone } as unknown as Owner, live.url!)).rejects.toThrow(/Unknown device/)
+    const link = JSON.parse((await ok('pair', '--json')).out) as { code: string }
+    const client = newClient(live.url!, phone.signer)
+    clients.push(client)
+    const d = await client.pair(link.code, 'Phone')
+    const after = new Store(data())
+    expect(new IntentStore(after.db).get('sent-live')?.dispatch).toBe('acknowledged')
+    after.close()
+    // Only that once: what is allowed from here on is the live server's own.
+    client.close()
+    await live.end()
+    await ok('init', '--env', 'simulator', '--port', '0', '--yes', '--force')
+    expect((await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')).err).toBe('')
+    expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toMatchObject([{ id: d.id }])
+  }, 60_000)
+
+  it('the same when the config was edited by hand, or a live login stored first', async () => {
+    await init('simulator')
+    await oldSimulator()
+    editEnv('production')
+    expect((await start()).log).toMatch(/Pair your devices again[^]*devices\s+0 paired/)
+    expect(allowed()).toEqual(NOTHING)
+    await running[0].end()
+
+    rmSync(root, { recursive: true, force: true })
+    await init('simulator')
+    await oldSimulator()
+    const secret = join(root, 'secret')
+    writeFileSync(secret, 'not-a-real-one')
+    expect((await ok('login', '--env', 'production', '--no-verify', '--secret-file', secret, '--refresh-file', secret)).err).toContain('Pair your devices again')
+    expect(allowed()).toEqual(NOTHING)
+  }, 60_000)
+
+  it("a live server's store of an earlier version keeps everything when the config goes to the simulator and back", async () => {
+    await init()
+    await oldSimulator()
+    const s = new Store(data())
+    sentLive(s)
+    s.close()
+    const before = allowed()
+    await ok('init', '--env', 'simulator', '--port', '0', '--yes', '--force')
+    await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
+    expect(allowed()).toEqual(before)
+    expect(before.devices).toBe(1)
+  }, 60_000)
+
+  it("with a public URL for live, pairing with the simulator beside it is one step, at its own address", async () => {
+    await init('production', '--public-url', 'https://desk.example.com')
+    const [live, sim] = await Promise.all([start(), start(SIM)])
+    expect(live.url).toBe('https://desk.example.com')
+    expect(sim.url).toStartWith('http://127.0.0.1:')
+    expect((await owner(SIM)).url).toBe(sim.url!)
+    expect(JSON.parse((await ok('pair', '--json')).out).url).toBe('https://desk.example.com')
   }, 60_000)
 
   it('the CLI says which server it used, and points at the simulator when only that runs', async () => {
@@ -267,6 +371,46 @@ describe('one running server per data folder', () => {
     expect(next.code).toBeNull()
     expect(dispatch()).toBe('unknown')
     await again(o, next.url!)
+  }, 60_000)
+
+  it("a running server of an earlier version, which holds no lock, is not started over, on another port or its own", async () => {
+    await init()
+    const old = await start()
+    asEarlierVersion()
+    underWay()
+    const file = readFileSync(data(RUNTIME_FILE), 'utf8')
+    for (const port of ['0', new URL(old.url!).port]) {
+      const next = await start('--port', port)
+      expect([next.code, next.log]).toEqual([1, expect.stringContaining(`already running on ${data()} (pid ${old.pid}, ${old.url}`)])
+      expect(dispatch()).toBe('dispatching')
+      expect(readFileSync(data(RUNTIME_FILE), 'utf8')).toBe(file)
+    }
+    // Crashed, it is recovered from, also when its pid is another program's by now.
+    await old.end('SIGKILL')
+    const other = Bun.spawn(['sleep', '60'])
+    writeFileSync(data(RUNTIME_FILE), JSON.stringify({ ...JSON.parse(file), pid: other.pid }))
+    const next = await start()
+    other.kill()
+    expect(next.url).toBeDefined()
+    expect(dispatch()).toBe('unknown')
+  }, 60_000)
+
+  it("a simulator of an earlier version still running on the folder keeps it from being set up for live", async () => {
+    await init()
+    const old = await start()
+    asEarlierVersion()
+    await oldSimulator()
+    const s = new Store(data())
+    s.db.exec("DELETE FROM meta WHERE key = 'live'")
+    s.close()
+    editEnv('simulator')
+    const r = await tdsrv('init', '--env', 'production', '--port', '0', '--yes', '--force')
+    expect([r.code, r.err]).toEqual([1, expect.stringContaining(`pid ${old.pid}`)])
+    expect(JSON.parse(readFileSync(join(cfg(), 'config.json'), 'utf8')).env).toBe('simulator')
+    expect(allowed().devices).toBe(1)
+    await old.end('SIGKILL')
+    await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
+    expect(allowed()).toEqual(NOTHING)
   }, 60_000)
 
   for (const which of [[], [SIM]])

@@ -74,7 +74,7 @@ The simulator never shares anything with your live server. It keeps its own devi
 
 One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
 
-*Upgrading:* a live server's data stays where it is. The simulator starts with an empty folder, so pair your devices with it again, also when the config says `simulator`. Earlier versions kept both in one place: if you ever ran `--simulator` on a live setup, check **Agents** and read-only on the live server once, as changes made in the simulator are still there.
+*Upgrading:* a live server's data stays where it is. The simulator starts with an empty folder, so pair your devices with it again, also when the config says `simulator`. Stop the old server before you start the new version. If the config said `simulator` and you switch it to live, the simulator's devices, agent token and agent settings are removed from the live data first, and you pair your devices again. Earlier versions kept both in one place: if you ever ran `--simulator` on a live setup, check **Agents** and read-only on the live server once, as changes made in the simulator are still there.
 
 ### 2. Choose how clients reach it
 

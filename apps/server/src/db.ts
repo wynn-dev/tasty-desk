@@ -335,6 +335,37 @@ export class Store {
     this.db.query('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value))
   }
 
+  // ------------------------------------------------------------ simulator data of earlier versions
+
+  /**
+   * Called before this store is used for live. Earlier versions kept a
+   * configured simulator's data right here, where the live server's is now:
+   * what it allowed must not count for live. So the first time, unless the
+   * store was a live server's, its devices, pairing codes, agent token and
+   * agent settings are removed; orders and the rest stay. (A revoked device
+   * would stay in the way: an app pairs again with the key it has.)
+   * `wasSimulator`: the config said so until now. Otherwise a stored login or
+   * an order sent live tells a live server's store. `before` runs only when
+   * something will be removed, and may throw to stop it. Returns whether
+   * anything was.
+   */
+  claimForLive(wasSimulator: boolean, before: () => void): boolean {
+    return this.exclusive(() => {
+      if (this.meta('live')) return false
+      const has = (sql: string) => this.db.query(`SELECT 1 FROM ${sql} LIMIT 1`).get() !== null
+      const live = !wasSimulator && (has("secrets WHERE name IN ('tastytrade_credentials:production', 'tastytrade_credentials:sandbox')") || has("intents WHERE env IN ('production', 'sandbox')"))
+      const drop = !live && (has('devices') || has('pairing_codes') || has("secrets WHERE name = 'mcp_token'") || has("kv WHERE key = 'agent'"))
+      if (drop) {
+        before()
+        this.db.exec("DELETE FROM devices; DELETE FROM pairing_codes; DELETE FROM kv WHERE key IN ('agent', 'agent_token_seen')")
+        this.deleteSecret('mcp_token')
+        this.bump('devices_rev')
+      }
+      this.setMeta('live', '1')
+      return drop
+    })
+  }
+
   // ------------------------------------------------------------ secrets (ciphertext only)
 
   getSecret(name: string): string | undefined {

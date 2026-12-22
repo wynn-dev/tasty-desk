@@ -143,14 +143,15 @@ export interface Box {
 }
 
 /** Horizontal grid lines and IV labels; returns the y of a value. */
-export function yAxis(ctx: CanvasRenderingContext2D, b: Box, s: Scale, format: (v: number) => string = (v) => ivTick(v, s)): (v: number) => number {
+export function yAxis(ctx: CanvasRenderingContext2D, b: Box, s: Scale, format: (v: number) => string = (v) => ivTick(v, s), tags: readonly (number | undefined)[] = []): (v: number) => number {
   const c = ink()
   const y = (v: number) => b.y1 - ((v - s.lo) / (s.hi - s.lo)) * (b.y1 - b.y0)
   const every = Math.max(1, Math.ceil((16 * s.ticks.length) / Math.max(1, b.y1 - b.y0)))
   s.ticks.forEach((v, i) => {
     if (i % every) return
     line(ctx, b.x0, px(y(v)), b.x1, px(y(v)), i === 0 ? c.line : c.grid)
-    text(ctx, format(v), b.x0 - 7, y(v), c.muted, 'right')
+    // a tag of its own marks a value on the axis: no tick label under it
+    if (!tags.some((t) => t !== undefined && Math.abs(y(t) - y(v)) < 14)) text(ctx, format(v), b.x0 - 7, y(v), c.muted, 'right')
   })
   return y
 }

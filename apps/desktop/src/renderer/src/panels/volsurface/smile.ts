@@ -75,7 +75,7 @@ export class SmileView implements View {
         hi = Math.max(hi, p.iv, p.ask ?? p.iv)
       }
     const scale = niceScale(lo, hi, Math.max(2, Math.min(8, (b.y1 - b.y0) / 46)))
-    const y = yAxis(ctx, b, scale)
+    const y = yAxis(ctx, b, scale, undefined, [sel.point?.iv, m.hover && m.at(m.hover)?.point.iv])
     const raw = axisDomain(m.axis, all)
     const pad = (raw[1] - raw[0]) * 0.02
     const dom: [number, number] = [raw[0] - pad, raw[1] + pad]

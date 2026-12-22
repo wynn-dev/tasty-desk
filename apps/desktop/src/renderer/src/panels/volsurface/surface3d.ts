@@ -476,7 +476,7 @@ export class Surface3D implements View {
         const x = hx * (2 * unit(t.pos, g.xDomain) - 1)
         label(t.label, [x, -hy, nz * hz], [x, -hy, nz * hz * 1.2], 9, c.muted)
       }
-      if (roomy) label(AXIS_TITLE[m.axis], title, [0, -hy, nz * hz * 1.2], 26, c.text, FONT_TITLE)
+      if (roomy) label(AXIS_TITLE[m.axis], title, [0, -hy, nz * hz * 1.2], 40, c.text, FONT_TITLE)
     }
   }
 

@@ -165,9 +165,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const live = useRef(props)
   live.current = props
   const redraw = useRef<() => void>(() => {})
-  /** where the reader is: kept when the strike window moves, dropped with the expiration */
   /** where the grid put its own sideways scroll; anywhere else, the reader did */
   const autoLeft = useRef(0)
+  /** where the reader is: kept when the strike window moves, dropped with the expiration */
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
 
   // Marks, legs and the σ move only repaint: they never rebuild the grid.

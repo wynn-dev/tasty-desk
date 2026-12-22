@@ -243,9 +243,21 @@ const EVENTS: Record<string, (w: Working) => Promise<void>> = {
   },
 
   async 'an order fills in part while Face ID is up'(w) {
-    const i = await shown(w)
+    let i = await shown(w)
     const [o] = w.orders()
-    ios.onFaceId = () => sim().fillNow(o.id, 0.4)
+    let [more, filled] = [0.4, 4]
+    if (w.target.complexOrderId) {
+      // a bracket's entry: its first fill makes a position the exits protect, and that is said before they go
+      ios.onFaceId = () => sim().fillNow(o.id, 0.2)
+      await app.sendCancel()
+      await refusedThenReviewedAgain(w, i)
+      i = phase().intent
+      expect(phase().note).toContain(`The entry #${o.id} filled 2 of 10`)
+      expect(i.summary).toContain(`The entry #${o.id} filled 2 of 10: its exits protect that position`)
+      ios.signed = []
+      ;[more, filled] = [0.5, 6]
+    }
+    ios.onFaceId = () => sim().fillNow(o.id, more)
     await app.sendCancel()
     // what was signed covers it: there is only less left to cancel
     expect(ios.signed.map((s) => s.summary)).toEqual([i.summary])
@@ -254,7 +266,7 @@ const EVENTS: Record<string, (w: Working) => Promise<void>> = {
     // and what the owner holds now is said, until they saw it
     const { text, tone } = app.outcomeOf(await result(i.id, w.target.orderId ? 'partial' : 'mixed'))
     expect(tone).toBe('bad')
-    expect(text).toContain(`#${o.id} filled 4 of 10 (Cancelled)`)
+    expect(text).toContain(`#${o.id} filled ${filled} of 10 (Cancelled)`)
     expect(notices().map((n) => n.id)).toEqual([i.id])
   },
 
@@ -270,8 +282,8 @@ const EVENTS: Record<string, (w: Working) => Promise<void>> = {
     }
     // a bracket's entry: its exits protect the new position now, and that is said before they go
     await refusedThenReviewedAgain(w, i)
-    expect(phase().note).toContain(`the entry #${o.id} filled 10 of 10`)
-    expect(phase().intent.summary).toContain(`The entry #${o.id} filled 10 of 10: these orders protect that position`)
+    expect(phase().note).toContain(`The entry #${o.id} filled 10 of 10`)
+    expect(phase().intent.summary).toContain(`The entry #${o.id} filled 10 of 10: its exits protect that position`)
     await thenSent(w)
   },
 

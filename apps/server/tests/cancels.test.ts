@@ -736,14 +736,15 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     expect(cancels()).toBe(0)
   })
 
-  // The entry's fill makes a position, and the exits then are its protection.
-  for (const [what, entryIs] of [
-    ['filled', { status: 'Filled', legs: [leg(10, 0)] }],
-    ['filled and is still called Live', { status: 'Live', legs: [leg(10, 0)] }],
-    ['was cancelled after a part of it filled', { status: 'Cancelled', legs: [leg(10, 6)] }]
+  // The entry's first fill makes a position, and the exits then are its protection.
+  for (const [what, n, entryIs] of [
+    ['filled', 10, { status: 'Filled', legs: [leg(10, 0)] }],
+    ['filled and is still called Live', 10, { status: 'Live', legs: [leg(10, 0)] }],
+    ['filled in part and still works', 4, { status: 'Live', legs: [leg(10, 6)] }],
+    ['was cancelled after a part of it filled', 4, { status: 'Cancelled', legs: [leg(10, 6)] }]
   ] as const)
     for (const streamed of [true, false])
-      it(`a bracket whose entry ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: reviewed again with only its exits, and what they protect`, async () => {
+      it(`a bracket whose entry ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: reviewed again with what is open now, and what its exits protect`, async () => {
         f = fixture()
         reaches()
         const { of } = targets['a bracket']()
@@ -751,35 +752,107 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
         const review = await prepare(of())
         expect(review.summary.join()).not.toMatch(/protect/)
         change(entry, entryIs, streamed)
-        const n = what.includes('part') ? 4 : 10
-        expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`changed since the review: the entry #${entry.id} filled ${n} of 10.*protect.*Nothing was sent; review it again`, 'i')) })
+        const protects = `The entry #${entry.id} filled ${n} of 10: its exits protect that position`
+        const out = await send(review)
+        expect(out.outcome).toBe('refused')
+        expect(out.error).toStartWith(`Changed since the review: ${protects}`)
+        expect(out.error).toEndWith('Nothing was sent; review it again.')
         expect(cancels()).toBe(0)
         const fresh = await prepare(of())
-        expect(fresh.broker!.orders.map((o) => o.id)).toEqual(exits.map((o) => String(o.id)))
+        const works = what.endsWith('still works') ? [entry] : []
+        expect(fresh.broker!.orders.map((o) => o.id)).toEqual([...works, ...exits].map((o) => String(o.id)))
         expect(fresh.summary).toEqual([
-          'Cancel complex order 88: 2 open orders',
+          `Cancel complex order 88: ${works.length + 2} open orders`,
+          ...works.map((o) => expect.stringMatching(new RegExp(`^#${o.id} entry .*Buy to Open 6 of 10 AAPL remaining`))),
           expect.stringMatching(new RegExp(`^#${exits[0].id} take profit`)),
           expect.stringMatching(new RegExp(`^#${exits[1].id} stop loss`)),
-          `The entry #${entry.id} filled ${n} of 10: these orders protect that position`,
+          protects,
           'Account A1'
         ])
         expect((await send(fresh)).outcome).toBe('accepted')
         expect(cancels()).toBe(1)
       })
 
-  it('a bracket whose entry filled in part and still works: sent, and the result says how much filled', async () => {
+  it('a bracket whose entry had filled in part at its review, and fills further: sent, and the result says how much filled', async () => {
     f = fixture()
     reaches()
     const { of } = targets['a bracket']()
     const orders = f.broker.held.get('A1')!
+    change(orders[0], { legs: [leg(10, 8)] })
     const review = await prepare(of())
-    change(orders[0], { status: 'Live', legs: [leg(10, 6)] }, false)
+    expect(review.summary).toContain(`The entry #${orders[0].id} filled 2 of 10: its exits protect that position`)
+    change(orders[0], { legs: [leg(10, 6)] }, false)
     const sent = await send(review)
     expect(sent).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'requested', orders: [{ filledQuantity: 4, quantity: 10 }, {}, {}] } })
     for (const o of orders) change(o, { status: 'Cancelled' })
     for (const o of orders) f.engine.onOrder('A1', mapOrder(o))
     const done = f.engine.view(review.id)!
     expect(cancelResultText(done)).toBe(`the orders ended differently · #${orders[0].id} filled 4 of 10 (Cancelled) · #${orders[1].id} Cancelled · #${orders[2].id} Cancelled · check positions`)
+  })
+
+  // The one rule: the review, made again right before sending, must say the
+  // same or that a listed order has less left. Read here from the words alone.
+  describe("a bracket's entry, by what it was at the review and what it is when the cancel is sent", () => {
+    const states: Record<string, { status: string; legs: object[] }> = {}
+    for (const filled of [0, 4, 7, 10]) {
+      states[`working, ${filled} filled`] = { status: 'Live', legs: [leg(10, 10 - filled)] }
+      states[`ended, ${filled} filled`] = { status: filled === 10 ? 'Filled' : 'Cancelled', legs: [leg(10, 10 - filled)] }
+    }
+    /** What the words of a review say: each open order with what is left of it, and each filled entry. */
+    const read = (summary: string[]) => ({
+      orders: summary.flatMap((l) => {
+        const m = /^#(\d+) (.*?) (\d+)(?: of (\d+))? AAPL(?: remaining)? · (.*) · [\w ]+$/.exec(l)
+        return m ? [{ id: m[1], left: Number(m[3]), rest: [m[2], m[4] ?? m[3], m[5]].join() }] : []
+      }),
+      entries: summary.flatMap((l) => {
+        const m = /^The entry #(\d+) filled (\d+) of (\d+): its exits protect that position$/.exec(l)
+        return m ? [{ id: m[1], filled: m[2], whole: m[2] === m[3] }] : []
+      })
+    })
+    const sameOrLess = (signed: string[], fresh: string[]) => {
+      const [was, now] = [read(signed), read(fresh)]
+      const listed = (id: string) => was.orders.find((o) => o.id === id)
+      return (
+        now.orders.every((o) => listed(o.id)?.rest === o.rest && o.left <= listed(o.id)!.left) &&
+        was.orders.every((o) => now.orders.some((x) => x.id === o.id) || now.entries.some((x) => x.id === o.id && x.whole)) &&
+        now.entries.every((e) => was.entries.some((x) => x.id === e.id && (x.filled === e.filled || listed(e.id))))
+      )
+    }
+    /** Spelled out for an entry that moves on as orders do; from any other state only the same one may be sent. */
+    const sends: Record<string, string[]> = {
+      'working, 4 filled': ['working, 4 filled', 'working, 7 filled', 'working, 10 filled', 'ended, 10 filled'],
+      'working, 7 filled': ['working, 7 filled', 'working, 10 filled', 'ended, 10 filled'],
+      'working, 10 filled': ['working, 10 filled', 'ended, 10 filled']
+    }
+    const ways = {
+      'told by the stream': (raw: any, over: Record<string, unknown>) => change(raw, over),
+      'seen only by the last look': (raw: any, over: Record<string, unknown>) => change(raw, over, false),
+      'told by an older report': (raw: any, over: Record<string, unknown>) => f.engine.onOrders('A1', [mapOrder({ ...raw, ...over, 'updated-at': raw['updated-at'] - 1 })])
+    }
+    for (const [way, becomes] of Object.entries(ways))
+      for (const [was, before] of Object.entries(states))
+        for (const [is, after] of Object.entries(states))
+          it(`${was} → ${is}, ${way}`, async () => {
+            f = fixture()
+            const { of } = targets['a bracket']()
+            const [entry, ...exits] = f.broker.held.get('A1')!
+            change(entry, before)
+            const review = await prepare(of())
+            expect(read(review.summary).orders.map((o) => o.id)).toEqual((was.startsWith('working') && !was.includes('10') ? [entry, ...exits] : exits).map((o) => String(o.id)))
+            becomes(entry, after)
+            // nothing is said of the orders, so that the fresh review finds them as this one's last look did
+            f.broker.script = (op) => ({ kind: 'acknowledged', complexOrderId: (op as { complexOrderId: string }).complexOrderId, orders: [] })
+            const { outcome, error } = await send(review)
+            const { summary } = await prepare(of(), device('fresh'))
+            const may = sameOrLess(review.summary, summary)
+            expect({ sent: cancels(), refused: outcome === 'refused' }, summary.join('\n')).toEqual({ sent: may ? 1 : 0, refused: !may })
+            if (!may) expect(error).toMatch(/^Changed since the review: .*Nothing was sent; review it again\.$/)
+            const filled = (s: string) => Number(/\d+/.exec(s)![0])
+            const onwards = filled(is) >= filled(was) && (was.startsWith('working') || is.startsWith('ended'))
+            if (onwards && way !== 'told by an older report') expect(may).toBe((sends[was] ?? [was]).includes(is))
+            // more filled than the review said, of an entry it did not list, or none at all
+            if (filled(is) > filled(was) && (was.startsWith('ended') || !filled(was))) expect(may).toBe(false)
+          })
   })
 
   for (const streamed of [true, false])

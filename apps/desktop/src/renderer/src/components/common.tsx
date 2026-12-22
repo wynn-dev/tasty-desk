@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
 import { tasty } from '../api'
 import { fmtPrice } from '../format'
@@ -150,7 +150,8 @@ async function findSymbols(q: string): Promise<Hit[]> {
  * rows on screen for the current text it resolves exactly that text. An
  * Enter still being looked up is dropped once something newer is typed,
  * entered, shown (`initial`, `selection`) or picked in the panel's link group,
- * unless `keepAll` is set.
+ * unless `keepAll` is set. A symbol the panel gets from elsewhere never mixes
+ * with typing: text being typed stays, and any other text is replaced whole.
  */
 export function SymbolInput({
   onResolve,
@@ -180,6 +181,10 @@ export function SymbolInput({
   const searchSeq = useRef(0)
   const submitSeq = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const box = useRef<HTMLInputElement>(null)
+  /** text is being typed: not entered, and the box not left */
+  const typing = useRef(false)
+  const shown = useRef(initial)
 
   /** Close the list and drop any search still on its way: rows on screen always belong to the current text. */
   const closeHits = () => {
@@ -196,12 +201,24 @@ export function SymbolInput({
     closeHits()
   }
 
-  useEffect(() => {
+  const showPanelSymbol = () => {
+    shown.current = initial
+    supersede()
     setText(initial ?? '')
-    return supersede
+  }
+
+  useEffect(() => {
+    if (!typing.current) showPanelSymbol()
   }, [initial, selection])
+  useEffect(() => supersede, [])
+
+  // New text in a focused box is selected, as on focus, so the next key replaces it.
+  useLayoutEffect(() => {
+    if (!typing.current && box.current?.matches(':focus')) box.current.select()
+  }, [text])
 
   const type = (value: string) => {
+    typing.current = value !== ''
     setText(value)
     supersede()
     const q = value.trim()
@@ -218,6 +235,7 @@ export function SymbolInput({
   const submit = async (value: string) => {
     const v = value.trim()
     if (!v) return
+    typing.current = false
     const my = ++submitSeq.current
     const newest = startPick(link)
     const dropped = () => {
@@ -248,6 +266,7 @@ export function SymbolInput({
   return (
     <div className="symbol-input">
       <input
+        ref={box}
         value={text}
         placeholder={placeholder}
         autoFocus={autoFocus}
@@ -256,7 +275,12 @@ export function SymbolInput({
         title={err ?? undefined}
         onChange={(e) => type(e.target.value.toUpperCase())}
         onFocus={(e) => e.target.select()}
-        onBlur={closeHits}
+        onBlur={() => {
+          closeHits()
+          // The panel's symbol changed while this was being typed: show it now.
+          if (typing.current && shown.current !== initial) showPanelSymbol()
+          typing.current = false
+        }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' && hits.length) {
             e.preventDefault()

@@ -100,10 +100,10 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
             ))}
           </div>
         </UI.Scroll>
-        <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
+        <button type="button" className="iconBtn" style={locked ? { opacity: 0.35 } : undefined} disabled={!!locked} aria-label={editing ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => setEditing((e) => !e)}>
           {editing ? 'DONE' : 'EDIT'}
         </button>
-        <button type="button" className={locked ? 'iconBtn faint' : 'iconBtn'} disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: pt(20) }}>
+        <button type="button" className="iconBtn" disabled={!!locked} aria-label="Add symbol" data-testid="watch-add" onClick={() => setSearch(true)} style={{ fontSize: pt(20), opacity: locked ? 0.35 : 1 }}>
           +
         </button>
       </div>
@@ -419,27 +419,42 @@ function WatchCanvas({
             }
           : undefined
       }
-      onTap={(r) => {
-        const it = items[r]
-        if (it) onSelect(it)
-      }}
+      // under the swipe rows the row itself takes the tap: here a quick swipe would count as one
+      onTap={
+        onRemove
+          ? undefined
+          : (r) => {
+              const it = items[r]
+              if (it) onSelect(it)
+            }
+      }
       onLongPress={() => {
         // long-press opens edit mode (reorder, remove) like the system lists
         if (!onEdit) return
         haptic.tap('medium')
         onEdit()
       }}
-      rowLayer={onRemove ? <SwipeRows items={items} rowH={fit.row * fit.zoom} onRemove={onRemove} /> : null}
+      rowLayer={onRemove ? <SwipeRows items={items} rowH={fit.row * fit.zoom} onSelect={onSelect} onRemove={onRemove} /> : null}
       testID="watch-canvas"
     />
   )
 }
 
-/** The same swipe as the text rows: clear rows over the drawn ones, untouched by ticks. */
-const SwipeRows = memo(function SwipeRows({ items, rowH, onRemove }: { items: WatchItem[]; rowH: number; onRemove: (symbol: string) => void }) {
+/** The same tap and swipe as the text rows: clear rows over the drawn ones, untouched by ticks. */
+const SwipeRows = memo(function SwipeRows({
+  items,
+  rowH,
+  onSelect,
+  onRemove
+}: {
+  items: WatchItem[]
+  rowH: number
+  onSelect: (it: WatchItem) => void
+  onRemove: (symbol: string) => void
+}) {
   return items.map((it) => (
     <SwipeToRemove key={it.symbol} symbol={it.symbol} onRemove={onRemove}>
-      <div style={{ height: rowH }} data-testid={`watch-swipe-${it.symbol}`} />
+      <div style={{ height: rowH }} onClick={() => onSelect(it)} data-testid={`watch-swipe-${it.symbol}`} />
     </SwipeToRemove>
   ))
 })

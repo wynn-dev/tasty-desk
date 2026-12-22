@@ -57,9 +57,6 @@ function hash01(s: string) {
   return (h >>> 0) / 4294967296
 }
 
-/** The grid MockMarket.optionQuote prices every option on, futures options included. */
-const OPTION_TICKS = [{ threshold: '3.0', value: '0.01' }, { value: '0.05' }]
-
 /**
  * In-process emulation of the tastytrade REST API for the simulator.
  * Response bodies use the real dasherized shapes so the production mappers

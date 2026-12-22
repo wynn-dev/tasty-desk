@@ -202,10 +202,6 @@ class Renderer {
     for (const f of this.waiting) f()
   }
 
-  get lost() {
-    return !this.passes || this.gl.isContextLost()
-  }
-
   private pass(vs: string, fs: string, stride: number, sizes: number[], instanced: boolean, uniforms: string[]): Pass {
     const gl = this.gl
     const program = gl.createProgram()!
@@ -334,9 +330,6 @@ class Renderer {
 
 let shared: Renderer | undefined
 let holders = 0
-
-/** How many panels hold the context, and whether it exists (for tests). */
-export const glStatus = () => ({ holders, live: !!shared && !shared.lost })
 
 /** A panel's hold on the shared context. `redraw` is called when a lost context is back. */
 export class GlHold {

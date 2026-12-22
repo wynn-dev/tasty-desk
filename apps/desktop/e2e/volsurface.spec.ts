@@ -1,28 +1,154 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectConnected, launch, panel, type Launched } from './app'
 
-let a: Launched
-test.afterAll(async () => a?.close())
+// one app; each test goes on where the last one stopped
+test.describe.configure({ mode: 'serial' })
 
-test('Vol Surface follows a linked option to its underlying', async () => {
+let a: Launched
+test.beforeAll(async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
   // A slow start shows the pairing dialog before the automatic pairing is done.
   const cancel = page.locator('.modal').getByRole('button', { name: 'Cancel' })
   if (await cancel.isVisible()) await cancel.click()
-  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  // Remember every WebGL context the window makes.
+  await page.evaluate(() => {
+    const made: WebGL2RenderingContext[] = ((window as any).__gl = [])
+    const real = HTMLCanvasElement.prototype.getContext as any
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      const c = real.call(this, type, ...rest)
+      if (type === 'webgl2' && c && !made.includes(c)) made.push(c)
+      return c
+    } as any
+  })
+})
+test.afterAll(async () => a?.close())
+
+async function addSurface(page: Page, group = 0) {
+  await page.locator('.dv-actions button[title="Add panel"]').nth(group).click()
   await page.locator('.add-menu').getByText('Vol Surface').click()
+}
+const link = (page: Page, option: boolean) =>
+  page.evaluate(async (option) => {
+    const t = (window as any).tasty
+    const u = await t.resolve('AAPL')
+    let to = u
+    if (option) {
+      const s = (await t.chain(u)).expirations[2].strikes[10]
+      to = { symbol: s.call, instrumentType: 'Equity Option', streamerSymbol: s.callStreamer }
+    }
+    for (const c of ['red', 'green', 'blue', 'yellow', 'purple']) t.setLink(c, to)
+  }, option)
+const field = (scope: Locator, name: string) => scope.locator(`[data-testid="vol-readout"] [data-field="${name}"]`)
+const frames = (canvas: Locator) => canvas.evaluate((c: any) => c.__stage.frames as number)
+/** What is on the canvas, to tell one picture from another. */
+const picture = (canvas: Locator) => canvas.evaluate((c) => (c as HTMLCanvasElement).toDataURL())
+const liveContexts = (page: Page) => page.evaluate(() => (window as any).__gl.filter((g: WebGL2RenderingContext) => !g.isContextLost()).length as number)
+
+test('Vol Surface follows a linked option to its underlying', async () => {
+  const { page } = a
+  await addSurface(page)
   const surface = panel(page, 'surface')
   await expect(surface).toBeVisible()
   // the default link group of a new panel, set to an option as the watchlist does
-  await page.evaluate(async () => {
-    const t = (window as any).tasty
-    const u = await t.resolve('AAPL')
-    const chain = await t.chain(u)
-    const option = { symbol: chain.expirations[2].strikes[10].call, instrumentType: 'Equity Option', streamerSymbol: chain.expirations[2].strikes[10].callStreamer }
-    for (const c of ['red', 'green', 'blue', 'yellow', 'purple']) t.setLink(c, option)
-  })
+  await link(page, true)
   await expect(page.locator('.dv-tab', { hasText: 'Vol Surface · AAPL' })).toBeVisible()
-  await expect(surface.locator('tbody tr').first()).toContainText(/\d+\.\d/, { timeout: 30_000 })
+  await expect(field(surface, 'iv')).toContainText(/\d+\.\d/, { timeout: 30_000 })
+})
+
+test('rotates the surface, reads a point, and keeps one selection across the views', async () => {
+  const { page } = a
+  const surface = panel(page, 'surface')
+  const canvas = surface.locator('.vs-main canvas')
+  const box = (await canvas.boundingBox())!
+  const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+
+  // drag to rotate, wheel to zoom, Reset to come back
+  const pose = () => canvas.evaluate((c: any) => ({ ...c.__stage.current.pose }) as { yaw: number; pitch: number; zoom: number })
+  const start = await pose()
+  const before = await picture(canvas)
+  await page.mouse.move(centre.x, centre.y)
+  await page.mouse.down()
+  await page.mouse.move(centre.x + 90, centre.y + 30, { steps: 6 })
+  await page.mouse.up()
+  const turned = await pose()
+  expect(turned.yaw - start.yaw).toBeGreaterThan(0.3)
+  expect(turned.pitch).toBeGreaterThan(start.pitch)
+  await expect.poll(() => picture(canvas)).not.toBe(before)
+  await page.mouse.wheel(0, -300)
+  await expect.poll(async () => (await pose()).zoom).toBeGreaterThan(1.2)
+  await surface.getByRole('button', { name: 'Reset' }).click()
+  expect(await pose()).toEqual(start)
+
+  // the readout gives the exact figures of the quote under the pointer, and a click selects it
+  let target: { x: number; y: number; strike: number } | undefined
+  await expect(async () => {
+    target = await canvas.evaluate((c: any) => {
+      const { model, current } = c.__stage
+      const s = model.selected()
+      for (let y = c.clientHeight * 0.3; y < c.clientHeight * 0.8; y += 4)
+        for (let x = c.clientWidth * 0.25; x < c.clientWidth * 0.75; x += 4) {
+          const p = current.pick(x, y)
+          if (p?.strike === undefined || p.key === s.slice.key || p.strike === s.point.strike) continue
+          // well inside its reach, so a live update in between does not matter
+          const same = [[-5, 0], [5, 0], [0, -5], [0, 5]].every(([dx, dy]) => {
+            const q = current.pick(x + dx, y + dy)
+            return q?.key === p.key && q?.strike === p.strike
+          })
+          if (same) return { x, y, strike: p.strike as number }
+        }
+    })
+    await page.mouse.move(box.x + target!.x, box.y + target!.y)
+    await expect(surface.locator('.vs-read.hover [data-field="strike"]')).toHaveText(String(target!.strike), { timeout: 1000 })
+  }).toPass({ timeout: 15_000 })
+  await page.mouse.click(box.x + target!.x, box.y + target!.y)
+  await page.mouse.move(box.x + 3, box.y + 3)
+  await expect(surface.locator('.vs-read.sel')).toBeVisible()
+  await expect(field(surface, 'strike')).toHaveText(String(target!.strike))
+  const expiry = await field(surface, 'expiry').innerText()
+
+  const seen = new Set<string>()
+  for (const view of ['Smile', 'Term', 'Skew', 'Heatmap', 'Surface']) {
+    await surface.getByRole('button', { name: view, exact: true }).click()
+    await expect.poll(() => frames(canvas)).toBeGreaterThan(0)
+    seen.add(await picture(canvas))
+    await expect(field(surface, 'strike')).toHaveText(String(target!.strike))
+    expect(await field(surface, 'expiry').innerText()).toBe(expiry)
+  }
+  expect(seen.size).toBe(5)
+})
+
+test('draws only while it is seen, shares one WebGL context and gives it back', async () => {
+  const { page } = a
+  const canvas = panel(page, 'surface').locator('.vs-main canvas')
+  // nothing moves: only the live updates draw (one every 3 s)
+  const idle = await frames(canvas)
+  await page.waitForTimeout(3500)
+  expect((await frames(canvas)) - idle).toBeLessThanOrEqual(3)
+
+  // behind another tab it draws nothing, though updates keep coming
+  const stage = await canvas.evaluateHandle((c: any) => c.__stage)
+  const tab = page.locator('.dv-tab', { hasText: 'Vol Surface' })
+  await page.locator('.dv-groupview', { has: tab }).locator('.dv-tab').first().click()
+  await expect(canvas).toBeHidden()
+  const [hidden, version] = await stage.evaluate((s: any) => [s.frames, s.model.dataVersion])
+  await expect.poll(() => stage.evaluate((s: any) => s.model.dataVersion), { timeout: 20_000 }).toBeGreaterThan(version)
+  expect(await stage.evaluate((s: any) => s.frames)).toBe(hidden)
+  await tab.click()
+  await expect.poll(() => stage.evaluate((s: any) => s.frames)).toBeGreaterThan(hidden)
+
+  const groups = await page.locator('.dv-actions button[title="Add panel"]').count()
+  for (let i = 1; i < Math.min(4, groups); i++) await addSurface(page, i)
+  await expect(tab).toHaveCount(Math.min(4, groups))
+  await expect.poll(() => page.locator('[data-panel="surface"] .vs-main canvas').evaluateAll((all) => all.length > 1 && all.every((c: any) => c.__stage.frames > 0)), { timeout: 30_000 }).toBe(true)
+  expect(await liveContexts(page)).toBe(1)
+
+  while (await tab.count()) {
+    const n = await tab.count()
+    await tab.first().hover()
+    await tab.first().locator('.dv-default-tab-action').click()
+    await expect(tab).toHaveCount(n - 1)
+  }
+  await expect.poll(() => liveContexts(page)).toBe(0)
 })

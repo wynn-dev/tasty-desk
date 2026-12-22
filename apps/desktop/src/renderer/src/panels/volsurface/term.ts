@@ -93,7 +93,7 @@ export class TermView extends ByExpiry {
     const m = this.m
     const c = ink()
     const small = this.compact || w < 420
-    const b: Box = { x0: small ? 34 : 46, y0: this.compact ? 34 : 40, x1: w - (small ? 14 : 34), y1: h - (this.compact ? 22 : 38) }
+    const b: Box = { x0: small ? 40 : 46, y0: this.compact ? 34 : 40, x1: w - (small ? 14 : 34), y1: h - (this.compact ? 22 : 38) }
     if (this.compact) text(ctx, 'Term structure  ATM', 12, 14, c.muted, 'left', FONT_TITLE)
     const pts = termStructure(m.slices)
     const k = m.sel.strike

@@ -288,7 +288,7 @@ export function ivAtStrike(s: Slice, strike: number): SmileSample | undefined {
   return {
     strike,
     iv: a.iv + w * (b.iv - a.iv),
-    delta: a.delta !== undefined && b.delta !== undefined ? a.delta + w * (b.delta - a.delta) : undefined,
+    delta: a.delta !== undefined && b.delta !== undefined ? normCdf(zOf(a.delta) + w * (zOf(b.delta) - zOf(a.delta))) : undefined,
     flag: worst(a.flag, b.flag),
     quoted: false
   }

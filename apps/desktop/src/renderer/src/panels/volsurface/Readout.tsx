@@ -211,7 +211,7 @@ export function ExpiryStrip({ model }: { model: SurfaceModel }) {
   const on = model.selected()?.slice.key
   const compared = model.compared().map((s) => s.key)
   const strip = useRef<HTMLDivElement>(null)
-  useEffect(() => strip.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [on])
+  useEffect(() => void strip.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [on])
   return (
     <div className="exp-strip vs-strip" ref={strip}>
       {model.slices.map((s) => {

@@ -150,11 +150,18 @@ function seedDefault(api: DockviewApi, seed: PanelSeed[]) {
 
 function HeaderActions(props: IDockviewHeaderActionsProps) {
   const [open, setOpen] = useState(false)
+  const moveTitle = props.activePanel?.api.component === 'ticket'
+    ? 'Move to a new window (clears the draft and unlinks the ticket)'
+    : 'Move to a new window (drag it to any monitor)'
   const popout = (e: React.MouseEvent) => {
     const panel = props.group.activePanel
     if (!panel) return
-    const params = (panel.params ?? {}) as BaseParams
-    const seed: PanelSeed = { component: params.kind as PanelKind, title: panel.title, params: { ...params } }
+    const component = panel.api.component as PanelKind
+    // The draft and its review are local. Following the old link here would
+    // create a different order for the same symbol in the new window.
+    const seed: PanelSeed = component === 'ticket'
+      ? { component, params: { link: 'none' } }
+      : { component, title: panel.title, params: { ...panel.params } }
     void tasty.popout(seed, e.screenX, e.screenY).then(() => panel.api.close())
   }
   return (
@@ -162,7 +169,7 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
       <button className="icon" title="Add panel" aria-label="Add panel" onClick={() => setOpen((o) => !o)}>
         <Icon name="plus" />
       </button>
-      <button className="icon" title="Move to a new window (drag it to any monitor)" aria-label="Move to a new window" onClick={popout}>
+      <button className="icon" title={moveTitle} aria-label="Move to a new window" onClick={popout}>
         <Icon name="popout" />
       </button>
       {open && (

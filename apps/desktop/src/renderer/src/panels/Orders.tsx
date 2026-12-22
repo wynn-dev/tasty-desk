@@ -258,6 +258,8 @@ function InFlight({ account }: { account?: string }) {
   const [sentId, setSentId] = useState<string | null>(null)
   const [failed, setErr] = useState<string | null>(null)
   const sending = useRef(false)
+  /** `sending` for the dialog; not `busy`, which another row's Recheck clears when it ends */
+  const [submitting, setSubmitting] = useState(false)
   const readOnly = !!useSettings()?.readOnly
   const open = [...intents.values()]
     .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.canCancelAgain))))
@@ -292,6 +294,7 @@ function InFlight({ account }: { account?: string }) {
   const sendAgain = async () => {
     if (!again || sending.current) return
     sending.current = true
+    setSubmitting(true)
     setBusy(again.first)
     try {
       const r = await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber })
@@ -301,6 +304,7 @@ function InFlight({ account }: { account?: string }) {
       setErr(cleanError(e))
     } finally {
       sending.current = false
+      setSubmitting(false)
       setAgain(null)
       setBusy(null)
     }
@@ -351,7 +355,7 @@ function InFlight({ account }: { account?: string }) {
         </div>
       )}
       {again && (
-        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger busy={busy === again.first} onConfirm={() => void sendAgain()} onCancel={() => !sending.current && setAgain(null)}>
+        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} onConfirm={() => void sendAgain()} onCancel={() => setAgain(null)}>
           {again.review.summary.map((l, n) => (
             <p key={n}>{l}</p>
           ))}

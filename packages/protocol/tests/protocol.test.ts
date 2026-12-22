@@ -169,7 +169,7 @@ describe('trade confirmation payloads', () => {
   // Both sides build the content with the same functions, so dropping a field
   // from one would go unnoticed everywhere else.
   it('names the account and the exact order in what each action signs', async () => {
-    const { approvalContent, cancelContent, intentContent } = await import('../src/index')
+    const { approvalContent, intentContent } = await import('../src/index')
     const intent = {
       id: 'i1',
       env: 'mock',
@@ -179,11 +179,11 @@ describe('trade confirmation payloads', () => {
       targetComplexOrderId: 'c7',
       externalIdentifier: 'td-i1',
       request: { price: '1.0' },
+      summary: ['Change order #7'],
       outcome: 'reviewed',
       updatedAt: 5
     } as unknown as OrderIntent
-    expect(intentContent(intent)).toEqual({ env: 'mock', accountNumber: 'A1', operation: 'replace', targetOrderId: '7', targetComplexOrderId: 'c7', externalIdentifier: 'td-i1', request: { price: '1.0' } })
-    expect(cancelContent('mock', { accountNumber: 'A1', orderId: '7', clientRequestId: 'r' })).toEqual({ env: 'mock', accountNumber: 'A1', operation: 'cancel', targetOrderId: '7', targetComplexOrderId: undefined })
+    expect(intentContent(intent)).toEqual({ env: 'mock', accountNumber: 'A1', operation: 'replace', targetOrderId: '7', targetComplexOrderId: 'c7', externalIdentifier: 'td-i1', request: { price: '1.0' }, summary: ['Change order #7'] })
     const { expiresAt: _, ...shown } = {
       id: 'a1',
       title: 'Agent order',

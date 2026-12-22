@@ -1,7 +1,7 @@
 import { isTerminal } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, ConnectionStatus, DeviceInfo, OrderIntent, QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
-import { approvalContent, cancelContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
+import { approvalContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
 import { challengePayload, randomBase64Url, toBase64Url, type DeviceSigner } from './crypto'
 import { normalizePairingCode, wsUrl } from './pairing'
 import {
@@ -657,20 +657,17 @@ export class TastyDeskClient {
     return i
   }
 
-  /** cancelOrder for a device with a trade key. One attempt. */
-  async cancelConfirmed(params: CancelParams, confirm: TradeConfirmer, summary: string): Promise<OrderIntent> {
-    const i = await this.confirmedCall('orders.cancel', params, cancelContent(this._status?.env ?? '', params), confirm, summary)
-    this.inflight.set(i.id, i.accountNumber)
-    this.noteIntent(i)
-    return i
-  }
-
   /** Approve an agent's order with the trade key: it signs what was shown and the exact order behind it. */
   approveConfirmed(a: AgentApproval, confirm: TradeConfirmer, summary: string): Promise<null> {
     return this.confirmedCall('approvals.respond', { id: a.id, approved: true }, approvalContent(a), confirm, summary)
   }
 
-  /** Cancel an order (or complex order). `clientRequestId` makes retries safe. */
+  /** Review a cancel of an order (or complex order); submitIntent or submitConfirmed sends it. */
+  prepareCancel(params: CancelParams): Promise<OrderIntent> {
+    return this.call('orders.prepareCancel', params)
+  }
+
+  /** Cancel an order (or complex order) in one call, for a device without a trade key. `clientRequestId` makes retries safe. */
   async cancelOrder(params: CancelParams, opts?: OrderCallOptions): Promise<OrderIntent> {
     const i = await this.orderCall('orders.cancel', params, opts)
     this.inflight.set(i.id, i.accountNumber)

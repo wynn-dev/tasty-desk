@@ -2,7 +2,7 @@ import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
 import { mapOrder } from '@tasty-desk/core'
-import { device, fixture, until, type Fixture } from './fakeBroker'
+import { device, fixture, rawOrder, until, type Fixture } from './fakeBroker'
 import { pairClient, startServer, waitFor, type Harness } from './helpers'
 
 // Getting out of an order never waits on someone else's unsent request: only
@@ -610,6 +610,146 @@ describe('another cancel after an unknown one', () => {
   })
 })
 
+// What was allowed is what the summary listed. The one who allows it takes a
+// while (Face ID, an approval), and the orders move on meanwhile.
+describe('a reviewed cancel goes out only while its orders are as the review listed them', () => {
+  const leg = (quantity: number, remaining = quantity, action = 'Buy to Open') => ({ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: String(quantity), 'remaining-quantity': String(remaining), action, fills: [] })
+  const exit = { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', status: 'Contingent' }
+  const stop = { ...exit, 'order-type': 'Stop', price: undefined, 'stop-trigger': '0.5', 'time-in-force': 'GTC', legs: [leg(10, 10, 'Sell to Close')] }
+  const targets = {
+    'one order': () => ({ moved: f.broker.hold('A1', { legs: [leg(10)] }), of: (raw: { id: number }) => ({ orderId: String(raw.id) }) }),
+    'a bracket': () => {
+      f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs: [leg(10)] })
+      f.broker.hold('A1', { ...exit, price: '2.0', legs: [leg(10, 10, 'Sell to Close')] })
+      return { moved: f.broker.hold('A1', stop), of: () => ({ complexOrderId: '88' }) }
+    }
+  }
+  /** At the broker, and told by the stream unless a test leaves that out. */
+  const change = (raw: any, over: Record<string, unknown>, streamed = true) => {
+    Object.assign(raw, over, { 'updated-at': Number(raw['updated-at']) + 5 })
+    if (streamed) f.broker.store('A1').observeOrder(mapOrder(raw))
+  }
+  /** A broker whose cancel of a group reaches its open orders. */
+  const reaches = () => {
+    f.broker.script = (op, b) => {
+      if (op.kind !== 'cancelComplex') return b.accept(op)
+      const open = b.held.get('A1')!.filter((o) => String(o['complex-order-id']) === op.complexOrderId && ['Received', 'Live', 'Contingent'].includes(o.status))
+      for (const o of open) change(o, { status: 'Cancel Requested' })
+      return { kind: 'acknowledged', complexOrderId: op.complexOrderId, orders: open.map(mapOrder) }
+    }
+  }
+  const prepare = (target: object, who = device('phone')) => f.engine.prepareCancel(who, { accountNumber: 'A1', clientRequestId: crypto.randomUUID(), ...target })
+  const send = (i: { id: string }, who = device('phone')) => f.engine.submit(who, { intentId: i.id, accountNumber: 'A1' })
+
+  const changes: [string, (raw: any, streamed?: boolean) => void, RegExp][] = [
+    ['another price', (o, s) => change(o, { 'order-type': o['order-type'] === 'Stop' ? 'Stop Limit' : 'Limit', price: '1.25', 'price-effect': 'Debit' }, s), /\$1\.25 debit/],
+    ['another stop', (o, s) => change(o, { 'order-type': 'Stop', price: undefined, 'stop-trigger': '0.6' }, s), /trigger \$0\.60/],
+    ['another time in force', (o, s) => change(o, { 'time-in-force': 'Ext' }, s), /Ext/],
+    ['another quantity', (o, s) => change(o, { legs: [leg(12, 12, o.legs[0].action)] }, s), /12 AAPL/],
+    ['another side', (o, s) => change(o, { legs: [leg(10, 10, 'Sell Short')] }, s), /Sell Short/],
+    ['a part of it filled', (o, s) => change(o, { status: 'Live', legs: [leg(10, 6, o.legs[0].action)] }, s), /6 of 10 AAPL remaining/],
+    ['it filled', (o, s) => change(o, { status: 'Filled', legs: [leg(10, 0, o.legs[0].action)] }, s), /Filled/],
+    ['it was cancelled', (o, s) => change(o, { status: 'Cancelled' }, s), /Cancelled/]
+  ]
+  for (const [name, target] of Object.entries(targets))
+    for (const [what, happens, says] of changes)
+      for (const streamed of [true, false])
+        it(`${name}: ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}`, async () => {
+          f = fixture()
+          reaches()
+          const { moved, of } = target()
+          const review = await prepare(of(moved))
+          happens(moved, streamed)
+          const out = await send(review)
+          expect(out.outcome).toBe('refused')
+          expect(out.error).toMatch(says)
+          expect(out.error).toMatch(/[Nn]othing was sent/)
+          expect(cancels()).toBe(0)
+          // the same review never goes out later
+          expect((await send(review)).outcome).toBe('refused')
+          if (name === 'one order' && ['Filled', 'Cancelled'].includes(moved.status)) return
+          // a fresh one does, once, with the orders as they are now
+          const fresh = await prepare(of(moved))
+          expect(fresh.id).not.toBe(review.id)
+          expect(fresh.summary).not.toEqual(review.summary)
+          expect((await send(fresh)).outcome).toBe('accepted')
+          expect(cancels()).toBe(1)
+        })
+
+  for (const streamed of [true, false])
+    it(`a bracket: an order that joined it, ${streamed ? 'told by the stream after the last look' : 'seen only by the last look'}`, async () => {
+      f = fixture()
+      const { moved, of } = targets['a bracket']()
+      const review = await prepare(of())
+      change(moved, { status: 'Cancelled' })
+      const join = () => f.broker.hold('A1', { ...stop, 'stop-trigger': '0.6' })
+      const look = f.broker.getComplexOrder.bind(f.broker)
+      if (streamed) {
+        // the group as it was reviewed, and only then the new order
+        change(moved, { status: 'Contingent' })
+        moved.status = 'Contingent'
+        f.broker.store('A1').orders.set(String(moved.id), mapOrder(moved))
+        f.broker.getComplexOrder = async (acct, id) => {
+          const before = await look(acct, id)
+          join()
+          return before
+        }
+      } else f.broker.held.get('A1')!.push(rawOrder({ ...stop, 'stop-trigger': '0.6' }))
+      const out = await send(review)
+      expect(out.outcome).toBe('refused')
+      expect(out.error).toMatch(/changed since the review.*#\d+ .*Nothing was sent; review it again/i)
+      expect(cancels()).toBe(0)
+    })
+
+  for (const [name, target] of Object.entries(targets)) {
+    it(`${name}: goes out when nothing but its status moved on, once`, async () => {
+      f = fixture()
+      reaches()
+      const { moved, of } = target()
+      change(moved, { status: 'Received' })
+      const review = await prepare(of(moved))
+      change(moved, { status: 'Live' })
+      expect((await send(review)).outcome).toBe('accepted')
+      expect((await send(review)).outcome).toBe('accepted')
+      expect(cancels()).toBe(1)
+    })
+
+    it(`${name}: is not sent when the last look fails`, async () => {
+      f = fixture()
+      const { moved, of } = target()
+      const review = await prepare(of(moved))
+      f.broker.getOrder = f.broker.getComplexOrder = async () => Promise.reject(new Error('HTTP 503'))
+      expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/HTTP 503\. Nothing was sent; review it again/) })
+      expect(cancels()).toBe(0)
+    })
+
+    it(`${name}: a lost answer stays unknown, and only the choice the server then offers sends another`, async () => {
+      f = fixture()
+      f.engine.reconciler.stop()
+      const { moved, of } = target()
+      f.broker.script = () => ({ kind: 'unknown', reason: 'HTTP 503' })
+      const first = await send(await prepare(of(moved)))
+      expect(first.outcome).toBe('unknown')
+      reaches()
+      // the same review again, and a new one of the same target: neither is sent
+      expect((await send(first)).outcome).toBe('unknown')
+      expect(await prepare(of(moved))).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/already being cancelled/) })
+      expect(cancels()).toBe(1)
+      expect((await f.engine.recheck(first.id)).cancelAgain).toContainEqual(expect.objectContaining({ orders: expect.arrayContaining([String(moved.id)]) }))
+      const again = () => f.engine.prepareCancelAgain(device('phone'), { accountNumber: 'A1', intentId: first.id, clientRequestId: crypto.randomUUID() })
+      // it is a review like any other: what it listed must hold too
+      const stale = await again()
+      expect(stale.summary[0]).toMatch(/unknown outcome/)
+      change(moved, { status: 'Live', legs: [leg(10, 6, moved.legs[0].action)] })
+      expect(await send(stale)).toMatchObject({ outcome: 'refused' })
+      expect(cancels()).toBe(1)
+      await f.engine.recheck(first.id)
+      expect((await send(await again())).outcome).toBe('accepted')
+      expect(cancels()).toBe(2)
+    })
+  }
+})
+
 describe('a cancel the broker is still working on', () => {
   const later = async (o: { id: number }, id: string) => {
     const now = Date.now
@@ -755,10 +895,10 @@ describe('a cancel the broker rejects still says what became of its order', () =
     f = fixture()
     f.engine.reconciler.stop()
     f.broker.getOrder = async (_acct, id) => {
-      if (looks-- > 0) return mapOrder([o, p].find((x) => String(x.id) === id))
-      throw new Error('HTTP 503')
+      // every look works until its cancel went out
+      if (f.broker.transmits.some((t) => t.kind === 'cancel' && t.orderId === id)) throw new Error('HTTP 503')
+      return mapOrder([o, p].find((x) => String(x.id) === id))
     }
-    let looks = 2 // the reviews
     const [o, p] = [f.broker.hold('A1'), f.broker.hold('A1')]
     const reviews = [await f.engine.prepareCancel(device('owner'), cancelOf(o, 'one')), await f.engine.prepareCancel(device('owner'), cancelOf(p, 'two'))]
     f.broker.script = () => rejected

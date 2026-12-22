@@ -5,7 +5,6 @@ import {
   RpcError,
   agentContent,
   approvalContent,
-  cancelContent,
   derToRaw,
   grantContent,
   intentContent,
@@ -218,13 +217,13 @@ describe('trade key on order intents', () => {
     const changed = await t.client.submitConfirmed(change, confirm, 'CHANGE')
     expect(changed.outcome).toBe('accepted')
     const target = changed.broker!.orderId!
-    const cancelled = await t.client.cancelConfirmed({ accountNumber: A1, orderId: target, clientRequestId: crypto.randomUUID() }, confirm, 'CANCEL')
+    const cancelled = await t.client.submitConfirmed(await t.client.prepareCancel({ accountNumber: A1, orderId: target, clientRequestId: crypto.randomUUID() }), confirm, 'CANCEL')
     expect(cancelled.outcome).toBe('accepted')
     expect(prompts).toEqual(['BUY 2 AAPL', 'CHANGE', 'CANCEL'])
     expect(sent() - before).toBe(3)
 
     const audit = h.store.recentAudit('device', 40).filter((e) => e.deviceId === t.deviceId)
-    expect(audit.filter((e) => e.tool === 'trade.confirmed').map((e) => e.detail?.split(' ')[0])).toEqual(['orders.cancel', 'orders.submit', 'orders.submit'])
+    expect(audit.filter((e) => e.tool === 'trade.confirmed').map((e) => e.detail?.split(' ')[0])).toEqual(['orders.submit', 'orders.submit', 'orders.submit'])
     expect(JSON.stringify(audit)).not.toMatch(/signature|"confirm|\\"confirm/)
     t.client.close()
   })
@@ -334,6 +333,7 @@ describe('trade key on order intents', () => {
       { ...intentContent(i), operation: 'replace' },
       { ...intentContent(i), externalIdentifier: 'td-other' },
       { ...intentContent(i), request: undefined },
+      { ...intentContent(i), summary: ['Buy 1 AAPL'] },
       {}
     ]
     for (const content of altered)
@@ -346,22 +346,76 @@ describe('trade key on order intents', () => {
     t.client.close()
   })
 
-  it('binds a cancel to its account and its order', async () => {
+  it('binds a cancel to its account, its order and the lines it was shown with', async () => {
     const { t, key } = await phone()
-    const mine = await t.client.submitConfirmed(await review(t), signs(key), 'x')
-    const keep = await t.client.submitConfirmed(await review(t), signs(key), 'x')
-    const target = { accountNumber: A1, orderId: mine.broker!.orderId!, clientRequestId: 'cancel-1' }
+    const cancelOf = async () => {
+      const orderId = (await t.client.submitConfirmed(await review(t), signs(key), 'x')).broker!.orderId!
+      return t.client.prepareCancel({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
+    }
+    const mine = await cancelOf()
+    const keep = await cancelOf()
+    const content = intentContent(mine)
     const before = sent()
     const wrong = [
-      { params: { ...target, orderId: keep.broker!.orderId! }, signedParams: target, content: cancelContent('mock', target) },
-      { params: target, content: cancelContent('mock', { ...target, orderId: keep.broker!.orderId! }) },
-      { params: target, content: cancelContent('mock', { ...target, accountNumber: B2 }) },
-      { params: target, content: cancelContent('production', target) }
+      { params: submitParams(keep), signedParams: submitParams(mine), content },
+      { params: submitParams(keep), content },
+      { params: submitParams(mine), content: { ...content, targetOrderId: keep.targetOrderId } },
+      { params: submitParams(mine), content: { ...content, accountNumber: B2 } },
+      { params: submitParams(mine), content: { ...content, env: 'production' } },
+      { params: submitParams(mine), content: { ...content, summary: keep.summary } }
     ]
-    for (const w of wrong) expect(await code(raw(t, 'orders.cancel', await signedParams({ t, key, method: 'orders.cancel', ...w })))).toBe('confirm_required')
+    for (const w of wrong) expect(await code(raw(t, 'orders.submit', await signedParams({ t, key, method: 'orders.submit', ...w })))).toBe('confirm_required')
     expect(sent()).toBe(before)
-    expect((await t.client.cancelConfirmed(target, signs(key), 'x')).outcome).toBe('accepted')
+    expect((await t.client.submitConfirmed(mine, signs(key), 'x')).outcome).toBe('accepted')
     expect(sent()).toBe(before + 1)
+    t.client.close()
+  })
+
+  it('has no cancel without a review, signed or not', async () => {
+    const { t, key } = await phone()
+    const orderId = (await t.client.submitConfirmed(await review(t), signs(key), 'x')).broker!.orderId!
+    const before = sent()
+    const params = { accountNumber: A1, orderId, clientRequestId: 'at-once' }
+    expect(await code(raw(t, 'orders.cancel', params))).toBe('confirm_required')
+    expect(await code(raw(t, 'orders.cancel', await signedParams({ t, key, method: 'orders.cancel', params, content: { env: 'mock', accountNumber: A1, operation: 'cancel', targetOrderId: orderId } })))).toBe('confirm_required')
+    expect(sent()).toBe(before)
+    t.client.close()
+  })
+
+  it('never cancels a stop that took the place of the one it was shown', async () => {
+    const { t, key } = await phone()
+    const bracket = await t.client.preview({ accountNumber: A1, bracket: { entry: limitBuy('AMD', 10, 1), takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' } })
+    const complexOrderId = (await t.client.submitConfirmed(bracket, signs(key), 'x')).broker!.complexOrderId!
+    const sim = h.server.session.sim! as unknown as { allOrders(): any[]; setStatus(o: any, status: string): void; createOrder(acct: string, body: any, extra: any): any }
+    const members = () => sim.allOrders().filter((o) => String(o['complex-order-id']) === complexOrderId)
+    const stop = members().find((o) => o['order-type'] === 'Stop')
+    const prepare = () => t.client.prepareCancel({ accountNumber: A1, complexOrderId, clientRequestId: crypto.randomUUID() })
+    const shown = await prepare()
+    expect(shown.summary).toContainEqual(expect.stringMatching(new RegExp(`^#${stop.id} stop loss .*Sell to Close 10 AMD.*trigger \\$0\\.50, GTC`)))
+    const before = sent()
+
+    // While Face ID is up, another client moves the stop: the old one goes and a new one joins the same group.
+    let moved: any
+    const refused = await t.client.submitConfirmed(
+      shown,
+      async (payload) => {
+        sim.setStatus(stop, 'Cancelled')
+        const { 'complex-order-id': id, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco } = stop
+        moved = sim.createOrder(A1, { ...stop, 'stop-trigger': '0.6', legs: stop.legs.map(({ fills: _, 'remaining-quantity': __, ...l }: any) => l) }, { 'complex-order-id': id, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco })
+        sim.setStatus(moved, 'Contingent')
+        return signs(key)(payload, '')
+      },
+      'x'
+    )
+    expect(refused).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review.*Nothing was sent; review it again/) })
+    expect(sent()).toBe(before)
+    expect(moved.status).toBe('Contingent')
+
+    const again = await prepare()
+    expect(again.summary).toContainEqual(expect.stringMatching(new RegExp(`^#${moved.id} stop loss .*trigger \\$0\\.60`)))
+    expect((await t.client.submitConfirmed(again, signs(key), 'x')).outcome).toBe('accepted')
+    expect(sent()).toBe(before + 1)
+    await waitFor(() => members().every((o) => o.status === 'Cancelled'), 3000, 'the bracket to end')
     t.client.close()
   })
 

@@ -1,6 +1,5 @@
 import type { AgentApproval, AgentSettings, DeviceInfo, OrderIntent } from '@tasty-desk/core/types'
 import { normalizeFingerprint } from './crypto'
-import type { CancelParams } from './wire'
 
 // Trade confirmation: a second device key, bound to biometrics on the device
 // (iOS: Secure Enclave, kSecAccessControlBiometryCurrentSet), signs every order
@@ -40,7 +39,10 @@ export function tradeKeyPayload(p: { serverId: string; deviceId: string; publicK
 /** What a signature authorizes: the account and the exact action, not just an id. */
 export type ConfirmedContent = Record<string, unknown>
 
-/** `orders.submit`: the reviewed intent, down to the exact broker request. */
+/**
+ * `orders.submit`: the reviewed intent, down to the exact broker request and
+ * the words it was shown with (a cancel's are the open orders it ends).
+ */
 export function intentContent(i: OrderIntent): ConfirmedContent {
   return {
     env: i.env,
@@ -49,13 +51,9 @@ export function intentContent(i: OrderIntent): ConfirmedContent {
     targetOrderId: i.targetOrderId,
     targetComplexOrderId: i.targetComplexOrderId,
     externalIdentifier: i.externalIdentifier,
-    request: i.request
+    request: i.request,
+    summary: i.summary
   }
-}
-
-/** `orders.cancel`: which order, in which account (the intent is created by the call itself). */
-export function cancelContent(env: string, p: CancelParams): ConfirmedContent {
-  return { env, accountNumber: p.accountNumber, operation: 'cancel', targetOrderId: p.orderId, targetComplexOrderId: p.complexOrderId }
 }
 
 /** `approvals.respond`: everything the owner was shown, and the agent's exact order behind it. */

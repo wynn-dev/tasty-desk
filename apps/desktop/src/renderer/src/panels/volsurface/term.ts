@@ -1,8 +1,16 @@
-import { ivAtStrike, nearestQuoted, niceScale, skewByExpiry, SURFACE_FLAG, termStructure, timeDomain, timePos, unit, type Slice } from '@shared/options'
+import { decimalsOf, ivAtStrike, nearestQuoted, niceScale, skewByExpiry, SURFACE_FLAG, termStructure, timeDomain, timePos, unit, type Slice } from '@shared/options'
 import type { SurfaceModel } from './model'
 import { clear, dateText, dot, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, pct, px, signed, strikeText, tag, text, yAxis, type Box } from './plot'
 import type { View } from './stage'
 import { badgeE } from './surface3d'
+
+/** Range of the values, at least a tenth of their level: a flat curve should look flat. */
+function atLeast(v: readonly number[]): [number, number] {
+  const lo = Math.min(...v)
+  const hi = Math.max(...v)
+  const pad = Math.max(0, (0.1 * (lo + hi)) / 2 - (hi - lo)) / 2
+  return [lo - pad, hi + pad]
+}
 
 /** Shared expiration axis of the term and skew charts: log time, one tick per expiration. */
 abstract class ByExpiry implements View {
@@ -14,8 +22,10 @@ abstract class ByExpiry implements View {
   ) {}
   abstract draw(ctx: CanvasRenderingContext2D, w: number, h: number): void
 
-  protected place(b: Box) {
-    const dom = timeDomain(this.m.slices)
+  protected place(b: Box, inset = 0) {
+    const [t0, t1] = timeDomain(this.m.slices)
+    const pad = (inset * (t1 - t0)) / Math.max(1, b.x1 - b.x0 - 2 * inset)
+    const dom: [number, number] = [t0 - pad, t1 + pad]
     this.xs = this.m.slices.map((s) => ({ s, x: b.x0 + unit(timePos(s.days), dom) * (b.x1 - b.x0) }))
     return dom
   }
@@ -90,11 +100,10 @@ export class TermView extends ByExpiry {
     const row = k === undefined ? [] : m.slices.map((s) => ivAtStrike(s, k))
     const values = [...pts.flatMap((p) => [p.iv, this.compact ? undefined : p.forward]), ...(this.compact ? [] : m.slices.map((s) => (s.state === 'empty' ? undefined : s.metricsIv))), ...row.map((r) => r?.iv)].filter((v) => v !== undefined)
     if (!values.length || b.x1 - b.x0 < 40 || b.y1 - b.y0 < 30) return
-    const scale = niceScale(Math.min(...values), Math.max(...values), Math.max(2, Math.min(7, (b.y1 - b.y0) / 50)))
-    const dec = scale.step < 0.00999 ? (scale.step < 0.000999 ? 2 : 1) : 0
-    const y = yAxis(ctx, b, scale, (v) => pct(v, dec))
+    const scale = niceScale(...atLeast(values), Math.max(2, Math.min(7, (b.y1 - b.y0) / 50)))
+    const y = yAxis(ctx, b, scale)
     if (!small) text(ctx, 'IV %', b.x0 - 7, b.y0 - 14, c.text, 'right', FONT_TITLE)
-    const dom = this.place(b)
+    const dom = this.place(b, this.compact ? 0 : 12)
     this.frame(ctx, b, w, dom, [b])
     const X = this.xs
 
@@ -104,8 +113,6 @@ export class TermView extends ByExpiry {
       pts.forEach((p, i) => {
         if (p.iv === undefined) return
         if (from >= 0 && p.forward !== undefined) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.028)'
-          ctx.fillRect(X[from].x, y(p.forward), X[i].x - X[from].x, b.y1 - y(p.forward))
           line(ctx, X[from].x, y(p.forward), X[i].x, y(p.forward), c.dim)
         }
         from = i
@@ -182,12 +189,12 @@ export class SkewView extends ByExpiry {
     const b: Box = { ...a, y0: split + 16, y1: bottom }
     const ivs = pts.flatMap((p) => [p.put, p.call, p.atm]).filter((v) => v !== undefined)
     if (!ivs.length || a.x1 - a.x0 < 40 || a.y1 - a.y0 < 30) return
-    const dom = this.place(a)
-    const ys = niceScale(Math.min(...ivs), Math.max(...ivs), Math.max(2, Math.min(5, (a.y1 - a.y0) / 40)))
-    const y = yAxis(ctx, a, ys, (v) => pct(v, ys.step < 0.00999 ? 1 : 0))
+    const dom = this.place(a, small ? 10 : 18)
+    const ys = niceScale(...atLeast(ivs), Math.max(2, Math.min(5, (a.y1 - a.y0) / 40)))
+    const y = yAxis(ctx, a, ys)
     const sk = pts.map((p) => p.skew).filter((v) => v !== undefined)
-    const ss = niceScale(Math.min(0, ...sk), Math.max(0, ...sk), Math.max(2, Math.min(5, (b.y1 - b.y0) / 40)))
-    const z = yAxis(ctx, b, ss, (v) => signed(v, ss.step < 0.00999 ? 1 : 0))
+    const ss = niceScale(Math.min(0, ...sk), Math.max(0, ...sk), Math.max(2, Math.min(4, (b.y1 - b.y0) / 50)))
+    const z = yAxis(ctx, b, ss, (v) => signed(v, decimalsOf(ss.step * 100)))
     text(ctx, 'IV %', 12, a.y0 - 24, c.text, 'left', FONT_TITLE)
     text(ctx, '25Δ put − call, vol points', 12, b.y0 - 14, c.text, 'left', FONT_TITLE)
     this.frame(ctx, b, w, dom, [a, b])
@@ -236,7 +243,10 @@ export class SkewView extends ByExpiry {
       }
       const label = signed(v)
       const ty = v >= 0 ? y0 - 8 : y0 + len + 8
-      if (taken.text(ctx, label, x, ty, 'center', on ? FONT_BOLD : FONT)) text(ctx, label, x, ty, on ? c.accent : c.text, 'center', on ? FONT_BOLD : FONT)
+      if (!taken.text(ctx, label, x, ty, 'center', on ? FONT_BOLD : FONT)) return
+      ctx.fillStyle = c.panel
+      ctx.fillRect(x - 14, ty - 6, 28, 12)
+      text(ctx, label, x, ty, on ? c.accent : c.text, 'center', on ? FONT_BOLD : FONT)
     }
     const first = X.findIndex((q) => q.s.key === sel)
     if (first >= 0) draw(first)

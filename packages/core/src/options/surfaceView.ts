@@ -428,7 +428,8 @@ export function resolveSelection(slices: readonly Slice[], sel: SurfaceSelection
   if (!slices.length) return undefined
   let slice = slices.find((s) => s.key === sel.expiry)
   if (!slice) {
-    const want = sel.expiry ? (settlementTime(sel.expiry.slice(0, 10)) - settlementTime(slices[0].date)) / 86_400_000 + slices[0].days : 30
+    // the nearest one to a selection that is gone, unless it has expired
+    const want = sel.expiry && sel.expiry.slice(0, 10) >= slices[0].date ? (settlementTime(sel.expiry.slice(0, 10)) - settlementTime(slices[0].date)) / 86_400_000 + slices[0].days : 30
     const pool = slices.some((s) => s.state !== 'empty') ? slices.filter((s) => s.state !== 'empty') : slices
     slice = pool.reduce((a, b) => (Math.abs(b.days - want) < Math.abs(a.days - want) ? b : a))
   }

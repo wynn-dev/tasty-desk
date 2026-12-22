@@ -75,8 +75,7 @@ export class SmileView implements View {
         hi = Math.max(hi, p.iv, p.ask ?? p.iv)
       }
     const scale = niceScale(lo, hi, Math.max(2, Math.min(8, (b.y1 - b.y0) / 46)))
-    const dec = scale.step < 0.00999 ? (scale.step < 0.000999 ? 2 : 1) : 0
-    const y = yAxis(ctx, b, scale, (v) => pct(v, dec))
+    const y = yAxis(ctx, b, scale)
     const raw = axisDomain(m.axis, all)
     const pad = (raw[1] - raw[0]) * 0.02
     const dom: [number, number] = [raw[0] - pad, raw[1] + pad]
@@ -122,7 +121,7 @@ export class SmileView implements View {
     for (const t of axisTicks(m.axis, dom, Math.max(2, (b.x1 - b.x0) / 74))) {
       const x = X(t.pos)
       line(ctx, px(x), b.y1, px(x), b.y1 + 4, c.strong)
-      if (!tags.some((v) => v !== undefined && Math.abs(v - x) < 34)) text(ctx, t.label, x, b.y1 + 12, c.muted, 'center')
+      if (!tags.some((v) => v !== undefined && Math.abs(v - x) < 34) && taken.text(ctx, t.label, x, b.y1 + 12)) text(ctx, t.label, x, b.y1 + 12, c.muted, 'center')
     }
     if (!small) text(ctx, m.axis === 'strike' ? 'Strike' : m.axis === 'delta' ? 'Delta' : 'Moneyness', (b.x0 + b.x1) / 2, h - 11, c.text, 'center', FONT_TITLE)
     if (!small) text(ctx, 'IV %', b.x0 - 7, b.y0 - 14, c.text, 'right', FONT_TITLE)

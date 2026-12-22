@@ -41,6 +41,8 @@ export class SurfaceModel {
   version = 0
   /** moves only when the data changes, for views that cache geometry */
   dataVersion = 0
+  /** underlying the selection belongs to */
+  symbol?: string
   slices: readonly Slice[] = []
   spot?: number
   asOf = 0

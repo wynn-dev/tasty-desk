@@ -86,7 +86,7 @@ export class HeatmapView implements View {
     const small = w < 460
     const b: Box = (this.box = { x0: small ? 40 : 96, y0: 34, x1: w - 14, y1: h - 14 })
     if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 24) return
-    const rowH = Math.min(38, (b.y1 - b.y0) / n)
+    const rowH = Math.min(54, (b.y1 - b.y0) / n)
     b.y1 = b.y0 + rowH * n
     const live = m.slices.filter((s) => s.pts.length)
     const full = axisDomain(m.axis, live)
@@ -96,13 +96,17 @@ export class HeatmapView implements View {
     const dom: [number, number] = [lo + (this.at - 0.5 / this.zoom) * span, lo + (this.at + 0.5 / this.zoom) * span]
     const X = (v: number) => b.x0 + unit(v, dom) * (b.x1 - b.x0)
 
+    const sel = m.selected()
+    const tagged = [sel?.point && { s: sel.slice, p: sel.point }, m.hover && { s: m.slice(m.hover.key), p: m.at(m.hover)?.point }].map((q) => {
+      const v = q && q.s && q.p && pointPos(m.axis, q.p, q.s.spot)
+      return v === undefined ? NaN : X(v)
+    })
     for (const t of axisTicks(m.axis, dom, Math.max(2, (b.x1 - b.x0) / 78))) {
       const x = X(t.pos)
       line(ctx, px(x), b.y0 - 4, px(x), b.y1, '#1d1d1d')
-      if (x > b.x0 + 8 && x < b.x1 - 8) text(ctx, t.label, x, b.y0 - 13, c.muted, 'center')
+      if (x > b.x0 + 8 && x < b.x1 - 8 && !tagged.some((v) => Math.abs(v - x) < 32)) text(ctx, t.label, x, b.y0 - 13, c.muted, 'center')
     }
 
-    const sel = m.selected()
     const gap = rowH > 12 ? 1 : 0.5
     m.slices.forEach((s, r) => {
       const y0 = b.y0 + r * rowH
@@ -157,10 +161,9 @@ export class HeatmapView implements View {
         ctx.fillStyle = hatch(ctx, ivCss(q.p.iv, m.scale), q.p.flag === SURFACE_FLAG.stale ? 3 : 6, q.p.flag === SURFACE_FLAG.stale)
         ctx.fillRect(x, y, cw, ch)
       }
-      if (quoted && wide >= 28 && rowH >= 15) text(ctx, pct(q.p.iv), (q.x0 + q.x1) / 2, (q.y0 + q.y1) / 2 + 0.5, inkOn(q.p.iv, m.scale), 'center')
+      if (quoted && wide >= 26 && rowH >= 15) text(ctx, pct(q.p.iv), (q.x0 + q.x1) / 2, (q.y0 + q.y1) / 2 + 0.5, inkOn(q.p.iv, m.scale), 'center')
     }
 
-    // at the money: a tick through each row at its own spot
     const e = m.earnings
     if (e) {
       const i = m.slices.findIndex((s) => timePos(s.days) > timePos(e.days))
@@ -171,13 +174,17 @@ export class HeatmapView implements View {
         badgeE(ctx, small ? 8 : b.x1 - 9, y)
       }
     }
+    // the spot, notched into every row
     for (const r of this.rows) {
       const spot = r.s.spot
       if (!spot || r.s.state === 'empty') continue
       const x = X(m.axis === 'strike' ? spot : 0)
       if (x < b.x0 || x > b.x1) continue
-      line(ctx, x, r.y0, x, r.y1, '#0d0d0d', 3)
-      line(ctx, x, r.y0 + 1, x, r.y1 - 1, '#f2eee5', 1)
+      const n = Math.min(6, rowH * 0.2)
+      for (const [y0, y1] of [[r.y0, r.y0 + n], [r.y1 - n, r.y1]]) {
+        line(ctx, x, y0, x, y1, '#0d0d0d', 4)
+        line(ctx, x, y0, x, y1, '#f2eee5', 1.5)
+      }
     }
 
     const box = (key: string, strike: number, color: string, plate: string, label: boolean) => {

@@ -33,26 +33,37 @@ export interface Camera {
 }
 
 /**
- * Camera for a pose in a viewport, with the box (half sizes `half`) fitted
- * inside `pad`. The fit does not depend on the yaw, so turning never pulses.
+ * Camera for a pose in a viewport, with the box (half sizes `half`) inside
+ * `pad`. The fit holds for every yaw, so turning never crops or pulses.
  */
-export function makeCamera(pose: Pose, half: Vec3, w: number, h: number, pad: { x: number; top: number; bottom: number }): Camera {
-  const cosP = Math.cos(pose.pitch)
-  const sinP = Math.sin(pose.pitch)
-  const flat = Math.hypot(half[0], half[2])
-  const halfW = flat * 0.98
-  const halfH = half[1] * cosP + flat * 0.9 * sinP
-  const scale = Math.min(Math.max(40, w - 2 * pad.x) / (2 * halfW), Math.max(40, h - pad.top - pad.bottom) / (2 * halfH)) * pose.zoom
+export function makeCamera(pose: Pose, half: Vec3, w: number, h: number, pad: { left: number; right: number; top: number; bottom: number }): Camera {
+  const cam = { cosY: 1, sinY: 0, cosP: Math.cos(pose.pitch), sinP: Math.sin(pose.pitch), cx: 0, cy: 0, scale: 1, eye: EYE, radius: Math.hypot(...half) }
+  let wide = 0
+  let up = 0
+  let down = 0
+  for (let i = 0; i < 24; i++) {
+    cam.cosY = Math.cos((i * Math.PI) / 24)
+    cam.sinY = Math.sin((i * Math.PI) / 24)
+    for (const x of [-half[0], half[0]])
+      for (const y of [-half[1], half[1]])
+        for (const z of [-half[2], half[2]]) {
+          const p = project(cam, [x, y, z])
+          wide = Math.max(wide, Math.abs(p[0]))
+          up = Math.max(up, -p[1])
+          down = Math.max(down, p[1])
+        }
+  }
+  const boxW = Math.max(40, w - pad.left - pad.right)
+  const boxH = Math.max(40, h - pad.top - pad.bottom)
+  const fit = Math.min(boxW / (2 * wide), boxH / (up + down))
   return {
+    ...cam,
     cosY: Math.cos(pose.yaw),
     sinY: Math.sin(pose.yaw),
-    cosP,
-    sinP,
-    cx: w / 2,
-    cy: pad.top + (h - pad.top - pad.bottom) / 2,
-    scale,
-    eye: EYE,
-    radius: Math.hypot(...half)
+    scale: fit * pose.zoom,
+    cx: pad.left + boxW / 2,
+    // zoom about the middle of the box
+    cy: pad.top + boxH / 2 + (fit * (up - down)) / 2
   }
 }
 

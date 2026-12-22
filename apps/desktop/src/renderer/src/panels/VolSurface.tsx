@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SurfaceAxis } from '@shared/options'
-import type { Instrument, VolSurface as Surface } from '@shared/types'
-import { tasty } from '../api'
+import { underlyingSymbol } from '@shared/symbols'
+import type { VolSurface as Surface } from '@shared/types'
 import { Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { useMetrics, watchSurface } from '../store/analytics'
 import { setLinked, useLinked, useLock } from '../store/app'
@@ -43,8 +43,6 @@ const AXES: { v: SurfaceAxis; label: string }[] = [
 /** Views with a strike axis, and the one each starts with. */
 const DEFAULT_AXIS: Partial<Record<ViewId, SurfaceAxis>> = { surface: 'delta', smile: 'strike', heatmap: 'delta' }
 
-const isOption = (i: Instrument | undefined) => i?.instrumentType === 'Equity Option' || i?.instrumentType === 'Future Option'
-
 /** A canvas driven by a Stage for as long as it is mounted. */
 function StageCanvas({ model, make, paused, className, label, onStage }: { model: SurfaceModel; make: (redraw: () => void) => View & { destroy?(): void }; paused: boolean; className?: string; label: string; onStage?: (s: Stage | null) => void }) {
   const ref = useRef<HTMLCanvasElement>(null)
@@ -67,9 +65,8 @@ function StageCanvas({ model, make, paused, className, label, onStage }: { model
 /** Live implied volatility of an underlying: 3D surface, smile, term structure, skew and heatmap. */
 export function VolSurface({ params, update, setTitle }: PanelProps<SurfaceParams>) {
   const linked = useLinked(params.link)
-  const [local, setLocal] = useState<Instrument>()
-  const under = linked && !isOption(linked) ? linked : local
-  const symbol = under?.symbol
+  // A linked option shows its underlying; with nothing linked, the panel keeps its own symbol.
+  const symbol = linked ? underlyingSymbol(linked.symbol) : params.symbol
   const locked = !!useLock()?.locked
   const [state, setState] = useState<{ symbol: string; status: 'loading' | 'ready' | 'error'; error?: string }>()
   const [stage, setStage] = useState<Stage | null>(null)
@@ -90,25 +87,17 @@ export function VolSurface({ params, update, setTitle }: PanelProps<SurfaceParam
 
   useEffect(() => setTitle(symbol ? `Vol Surface · ${symbol}` : 'Vol Surface'), [symbol, setTitle])
 
-  // A linked option shows its underlying; without a link, the panel's own last symbol.
-  const wanted = linked && isOption(linked) ? linked.underlying : linked ? undefined : params.symbol
-  useEffect(() => {
-    if (!wanted || wanted === local?.symbol) return
-    let on = true
-    void tasty.resolve(wanted).then((i) => on && setLocal(i)).catch(() => {})
-    return () => {
-      on = false
-    }
-  }, [wanted, local?.symbol])
-
   useEffect(() => {
     if (!symbol) return
     const { params: p, update: up } = latest.current
-    if (p.symbol !== symbol) {
-      // another underlying: its strikes and expirations are not ours
-      model.setSelection({}, [])
-      up({ symbol, expiry: undefined, strike: undefined, compare: [] })
+    if (p.symbol !== symbol) up({ symbol })
+    if (model.symbol !== undefined && model.symbol !== symbol) {
+      // another underlying: stay near the same expiration, back at the money
+      const sel = { expiry: model.sel.expiry }
+      model.setSelection(sel, [])
+      up({ ...sel, strike: undefined, compare: [] })
     }
+    model.symbol = symbol
     model.clear()
     let status = 'loading'
     setState({ symbol, status: 'loading' })
@@ -163,8 +152,8 @@ export function VolSurface({ params, update, setTitle }: PanelProps<SurfaceParam
         <SymbolInput
           initial={symbol ?? ''}
           onResolve={(inst) => {
-            setLocal(inst)
-            if (params.link !== 'none') setLinked(params.link, inst)
+            if (params.link === 'none') update({ symbol: underlyingSymbol(inst.symbol) })
+            else setLinked(params.link, inst)
           }}
         />
         <Seg value={view} options={VIEWS} onChange={(v) => update({ view: v })} />

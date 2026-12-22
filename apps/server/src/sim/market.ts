@@ -332,7 +332,7 @@ export class MockMarket {
 
   /** `.AAPL260116C150` or `./ESH27 ... :XCME` style -> option reference */
   parseOptionStreamer(s: string): OptionRef | undefined {
-    let m = /^\.([A-Z0-9]+)(\d{6})([CP])([\d.]+)$/.exec(s)
+    let m = /^\.([A-Z0-9][A-Z0-9./]*)(\d{6})([CP])([\d.]+)$/.exec(s)
     if (m) {
       const root = m[1] === 'SPXW' || m[1] === 'SPXO' ? 'SPX' : m[1]
       const settlement = m[1] === 'SPX' || m[1] === 'SPXO' ? 'AM' : 'PM'

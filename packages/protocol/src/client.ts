@@ -101,6 +101,8 @@ interface Pending {
 }
 
 const OPEN = 1
+/** most symbols the server takes in one `market.metrics.sub` */
+const METRICS_BATCH = 100
 
 /**
  * Typed client for a Tasty Desk server, shared by the desktop app and (later)
@@ -688,12 +690,13 @@ export class TastyDeskClient {
 
   private subMetrics(symbols: string[]) {
     if (this._state !== 'ready' || !this.hasFeature('market.metrics')) return
-    this.call('market.metrics.sub', { symbols }).then(
-      (list) => {
-        for (const m of list) if (this.metricsSubs.has(m.symbol)) this.emit('metrics', m)
-      },
-      (e: Error) => this.opts.log?.(`market.metrics.sub failed: ${e.message}`)
-    )
+    for (let i = 0; i < symbols.length; i += METRICS_BATCH)
+      this.call('market.metrics.sub', { symbols: symbols.slice(i, i + METRICS_BATCH) }).then(
+        (list) => {
+          for (const m of list) if (this.metricsSubs.has(m.symbol)) this.emit('metrics', m)
+        },
+        (e: Error) => this.opts.log?.(`market.metrics.sub failed: ${e.message}`)
+      )
   }
 
   unsubscribeMetrics(symbols: string[]) {
@@ -721,14 +724,16 @@ export class TastyDeskClient {
   }
 
   private subSurface(symbol: string) {
-    if (this._state !== 'ready' || !this.hasFeature('analytics.surface')) return
+    if (this._state !== 'ready') return
+    const fail = (error: string) => {
+      this.opts.log?.(`analytics.surface.subscribe ${symbol} failed: ${error}`)
+      if (this.surfaceSubs.has(symbol))
+        this.emit('surface', { symbol, state: 'error', error, seq: 0, asOf: Date.now(), subscribed: 0, gridDeltas: [], grid: [], gridFlags: [], expiries: [] })
+    }
+    if (!this.hasFeature('analytics.surface')) return void queueMicrotask(() => fail('This server is too old for volatility surfaces. Update tdsrv.'))
     this.call('analytics.surface.subscribe', { symbol }).then(
       (s) => this.surfaceSubs.has(symbol) && this.emit('surface', s),
-      (e: Error) => {
-        this.opts.log?.(`analytics.surface.subscribe ${symbol} failed: ${e.message}`)
-        if (this.surfaceSubs.has(symbol))
-          this.emit('surface', { symbol, state: 'error', error: e.message, seq: 0, asOf: Date.now(), subscribed: 0, gridDeltas: [], grid: [], gridFlags: [], expiries: [] })
-      }
+      (e: Error) => fail(e.message)
     )
   }
 
@@ -745,7 +750,7 @@ export class TastyDeskClient {
     this.sendBatched('quotes.sub', [...this.quoteSubs.keys()])
     for (const c of this.candleSubs.values()) this.notify('candles.sub', { symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
     for (const s of this.tsSubs.keys()) this.notify('ts.sub', { symbol: s })
-    if (this.metricsSubs.size) this.subMetrics([...this.metricsSubs.keys()])
+    this.subMetrics([...this.metricsSubs.keys()])
     for (const s of this.surfaceSubs.keys()) this.subSurface(s)
   }
 }

@@ -3,7 +3,7 @@ import type { ChainExpiration, MarketMetrics, OptionChain, VolSurface } from '@t
 import { PROTOCOL_FEATURES, RpcError } from '@tasty-desk/protocol'
 import { MetricsService } from '../src/analytics/metrics'
 import { pickExpirations, pickStrikes } from '../src/analytics/surface'
-import { pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+import { newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
 // Options analytics end to end against the simulator: market metrics, the
 // enriched chain, and live volatility surfaces over the client protocol.
@@ -53,6 +53,43 @@ describe('market metrics', () => {
     await waitFor(() => got.find((m) => m.symbol === 'MSFT'), 5000, 'metrics event')
     t.client.unsubscribeMetrics(['MSFT'])
     off()
+  })
+
+  it('replays more than one request worth of subscriptions on connect', async () => {
+    const paired = await pairClient(h)
+    paired.client.close()
+    const c = newClient(h.url, paired.signer, paired.deviceId)
+    const got = new Set<string>()
+    c.on('metrics', (m) => got.add(m.symbol))
+    c.subscribeMetrics(Array.from({ length: 100 }, (_, i) => `SYM${i}`))
+    c.subscribeMetrics(['AAPL'])
+    c.connect()
+    await waitFor(() => got.has('AAPL') && got.has('SYM0'), 5000, 'metrics of both requests')
+    c.close()
+  })
+
+  it('answers at once while tastytrade is not connected', async () => {
+    const own = await startServer()
+    const { client } = await pairClient(own)
+    own.server.session.stop()
+    await expect(client.call('market.metrics', { symbols: ['AAPL'] })).rejects.toMatchObject({ code: 'not_connected' })
+    client.close()
+    await own.close()
+  })
+
+  it('a fetch that throws at once does not leave the symbol stuck', async () => {
+    let ready = false
+    const svc = new MetricsService(
+      (syms) => {
+        if (!ready) throw new Error('not connected')
+        return Promise.resolve(syms.map((symbol) => ({ symbol, ivIndex: 0.2, expirationIvs: [], fetchedAt: Date.now() })))
+      },
+      { batchMs: 1 }
+    )
+    await expect(svc.get(['AAPL'])).rejects.toThrow(/not connected/)
+    ready = true
+    expect((await svc.get(['AAPL']))[0].symbol).toBe('AAPL')
+    svc.stop()
   })
 
   it('caches and batches', async () => {
@@ -208,6 +245,26 @@ describe('volatility surface', () => {
     await waitFor(() => h.server.surfaces.stats()[0]?.subscribers === 1, 5000, 'one subscriber left')
     t.client.unsubscribeSurface('QQQ')
     await waitFor(() => h.server.surfaces.stats().length === 0, 5000, 'released')
+  })
+
+  it('samples a share class (a dot in the option root)', async () => {
+    const got: VolSurface[] = []
+    const off = t.client.on('surface', (s) => s.symbol === 'BRK.B' && got.push(s))
+    t.client.subscribeSurface('BRK.B')
+    await waitFor(() => got.some((s) => s.state === 'live' && s.expiries.every((e) => e.atmIv! > 0)), 15_000, 'live BRK.B surface')
+    t.client.unsubscribeSurface('BRK.B')
+    off()
+  })
+
+  it('says so when the server is older than surfaces, instead of loading forever', async () => {
+    const old = await pairClient(h)
+    old.client.features = [] // what a protocol 2.0 `ready` leaves
+    const got: VolSurface[] = []
+    old.client.on('surface', (s) => got.push(s))
+    old.client.subscribeSurface('SPY')
+    const s = await waitFor(() => got[0], 2000, 'error state')
+    expect(s).toMatchObject({ symbol: 'SPY', state: 'error', error: expect.stringContaining('Update tdsrv') })
+    old.client.close()
   })
 
   it('reports an unknown symbol as an error state', async () => {

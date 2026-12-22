@@ -1,4 +1,4 @@
-import { ivColor, luminance, type Scale, type Slice } from '@shared/options'
+import { decimalsOf, ivColor, luminance, type Scale, type Slice } from '@shared/options'
 import { getGridTheme } from '../../components/canvasGrid'
 
 // Drawing helpers shared by the views: ink, text, tags, hatching and the frame
@@ -22,6 +22,9 @@ export const inkOn = (iv: number, s: Scale) => (luminance(ivColor((iv - s.lo) / 
 export const pct = (v: number | undefined | null, d = 1) => (v === undefined || v === null || !Number.isFinite(v) ? '—' : (v * 100).toFixed(d))
 export const signed = (v: number | undefined, d = 1) => (v === undefined ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(d)}`)
 export const strikeText = (k: number) => (Number.isInteger(k) ? String(k) : String(Number(k.toFixed(4))))
+
+/** An IV tick with just the decimals its scale needs. */
+export const ivTick = (v: number, s: Scale) => pct(v, decimalsOf(s.step * 100))
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 /** "Jan 16", with the year once it is more than 300 days out. */
@@ -140,7 +143,7 @@ export interface Box {
 }
 
 /** Horizontal grid lines and IV labels; returns the y of a value. */
-export function yAxis(ctx: CanvasRenderingContext2D, b: Box, s: Scale, format: (v: number) => string): (v: number) => number {
+export function yAxis(ctx: CanvasRenderingContext2D, b: Box, s: Scale, format: (v: number) => string = (v) => ivTick(v, s)): (v: number) => number {
   const c = ink()
   const y = (v: number) => b.y1 - ((v - s.lo) / (s.hi - s.lo)) * (b.y1 - b.y0)
   const every = Math.max(1, Math.ceil((16 * s.ticks.length) / Math.max(1, b.y1 - b.y0)))
@@ -167,7 +170,7 @@ export function colorBar(ctx: CanvasRenderingContext2D, x: number, y0: number, y
   ctx.fillRect(x, y0, W, y1 - y0)
   const y = (v: number) => y1 - ((v - s.lo) / (s.hi - s.lo)) * (y1 - y0)
   const every = Math.max(1, Math.ceil((s.ticks.length * 13) / (y1 - y0)))
-  s.ticks.forEach((v, i) => i % every === 0 && text(ctx, pct(v, 0), x - 5, y(v), c.muted, 'right'))
+  s.ticks.forEach((v, i) => i % every === 0 && text(ctx, ivTick(v, s), x - 5, y(v), c.muted, 'right'))
   text(ctx, 'IV %', x + W, y0 - 13, c.muted, 'right', FONT_TITLE)
   if (mark) {
     const m = y(mark.iv)

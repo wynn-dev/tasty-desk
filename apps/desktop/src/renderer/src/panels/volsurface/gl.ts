@@ -65,8 +65,8 @@ vec3 ramp(float u) {
 }
 void main() {
   // light only bends the tone a little: the ramp carries the value
-  float light = 0.80 + 0.20 * abs(dot(normalize(vNormal), normalize(vec3(-0.35, 0.86, 0.36))));
-  vec3 c = ramp(vU) * light * 0.86;
+  float light = 0.82 + 0.18 * abs(dot(normalize(vNormal), normalize(vec3(-0.35, 0.86, 0.36))));
+  vec3 c = ramp(vU) * light * 0.94;
   float f = vU * uContours;
   float d = abs(fract(f - 0.5) - 0.5) / max(fwidth(f), 1e-5);
   c = mix(c, vec3(0.055), 0.42 * (1.0 - smoothstep(0.5 * uDpr, 1.1 * uDpr, d)));

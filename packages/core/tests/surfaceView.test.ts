@@ -258,7 +258,8 @@ describe('selection', () => {
     expect(at({}).point!.strike).toBe(100)
     expect(at({ expiry: '2027-04-16|', strike: 111 }).point!.strike).toBe(110)
   })
-  it('moves to the nearest expiration when the selected one is gone', () => {
+  it('moves to the nearest expiration when the selected one is gone, and starts over when it expired', () => {
+    expect(at({ expiry: '2027-01-15|' }).slice.date).toBe('2027-02-19')
     expect(at({ expiry: '2027-04-09|' }).slice.date).toBe('2027-04-16')
     expect(resolveSelection([], {})).toBeUndefined()
   })

@@ -18,7 +18,7 @@ import {
 import { DEFAULT_POSE, makeCamera, nearCorner, project, turn, zoomBy, type Camera, type Pose, type Vec3 } from './camera'
 import { DOT_STRIDE, GlHold, LINE_STRIDE, SHEET_STRIDE, type Scene } from './gl'
 import type { PointRef, SurfaceModel } from './model'
-import { clear, colorBar, dateText, expiryText, FONT_BOLD, FONT_TITLE, ink, Labels, line, pct, strikeText, tag, text, type Align } from './plot'
+import { clear, colorBar, dateText, expiryText, FONT, FONT_BOLD, FONT_TITLE, ink, ivTick, Labels, line, pct, strikeText, tag, text, type Align } from './plot'
 import type { Stage, View } from './stage'
 
 const MORPH_MS = 240
@@ -212,7 +212,7 @@ export class Surface3D implements View {
           points.push({ ref: { key: sl.key, strike: p.strike }, at })
           const t = ivColor((p.iv - s.lo) / (s.hi - s.lo)).map((v) => Math.min(1, v / 255 + 0.16))
           const c = on ? AMBER : t
-          dots.push(...at, c[0], c[1], c[2], 1, on ? 4.6 : 3.4, p.flag === SURFACE_FLAG.stale ? 1 : 0)
+          dots.push(...at, c[0], c[1], c[2], 1, on ? 4.6 : 3, p.flag === SURFACE_FLAG.stale ? 1 : 0)
         }
       }
     }
@@ -292,7 +292,7 @@ export class Surface3D implements View {
     const g = this.build(Math.round((w / Math.max(1, h)) * 20) / 20)
     if (!g) return
     const roomy = w > 520 && h > 300
-    const cam = (this.cam = makeCamera(this.pose, this.half, w, h, { x: roomy ? 74 : 44, top: roomy ? 26 : 14, bottom: roomy ? 44 : 30 }))
+    const cam = (this.cam = makeCamera(this.pose, this.half, w, h, roomy ? { left: 52, right: 84, top: 24, bottom: 24 } : { left: 38, right: 38, top: 14, bottom: 22 }))
     const turning = !!this.morph
     this.room(ctx, cam, g, turning)
     if (!this.hold.draw(ctx, g.scene, cam, w, h)) text(ctx, 'Restoring the graphics context…', w / 2, h / 2, c.muted, 'center')
@@ -410,7 +410,11 @@ export class Surface3D implements View {
       const ux = (q[0] - p[0]) / len
       const uy = (q[1] - p[1]) / len
       const align: Align = Math.abs(ux) < 0.35 ? 'center' : ux > 0 ? 'left' : 'right'
-      const x = p[0] + ux * gap
+      ctx.font = font ?? FONT
+      const tw = ctx.measureText(s).width
+      let x = p[0] + ux * gap
+      if (align === 'left') x = Math.min(x, w - 4 - tw)
+      if (align === 'right') x = Math.max(x, 4 + tw)
       const y = p[1] + uy * gap + (align === 'center' ? uy * 4 : 0)
       if (x < 4 || x > w - 4 || y < 6 || y > h - 6) return
       if (!taken.text(ctx, s, x, y, align, font) && !force) return
@@ -438,7 +442,7 @@ export class Surface3D implements View {
         if (i % every || (i === 0 && s.ticks.length > 3)) return
         const p = project(cam, [v[0] * hx, this.y(t), v[1] * hz])
         line(ctx, p[0] - 4, p[1], p[0], p[1], c.strong)
-        if (taken.text(ctx, pct(t, 0) + '%', p[0] - 8, p[1], 'right')) text(ctx, pct(t, 0) + '%', p[0] - 8, p[1], c.muted, 'right')
+        if (taken.text(ctx, ivTick(t, s) + '%', p[0] - 8, p[1], 'right')) text(ctx, ivTick(t, s) + '%', p[0] - 8, p[1], c.muted, 'right')
       })
       const top = project(cam, [v[0] * hx, hy, v[1] * hz])
       if (roomy && taken.text(ctx, 'IV', top[0] - 8, top[1] - 15, 'right')) text(ctx, 'IV', top[0] - 8, top[1] - 15, c.text, 'right', FONT_TITLE)

@@ -36,10 +36,6 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
     return () => offs.forEach((o) => o())
   }, [])
 
-  useEffect(() => {
-    if (paired) void start()
-  }, [paired])
-
   return (
     <UI.ReservedRegions.Provider style={{ flex: 1 }}>
     <div className={dark ? 'td' : 'td td-light'} onPointerDown={noteActivity} style={{ position: 'relative' }}>

@@ -6,19 +6,21 @@ import { APP_VERSION, conn, setReadOnly, setUpTradeKey, unpair } from '../lib/co
 import { biometry } from '../lib/device'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
+import { changeSettings } from '../lib/lock'
 import { budgets, perf } from '../lib/perf'
 import { stats } from '../lib/quotes'
 import { settings, type Appearance, type GridRenderer } from '../lib/state'
 import { useStore } from '../lib/store'
 import { EnvTag, Seg } from './bits'
-import { AUTO_GRID } from './theme'
+import { AUTO_GRID, useDark } from './theme'
 
 export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const dark = useDark()
   return (
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.95]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ height: 760 }}>
+          <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ height: 'min(760px, 95vh)' }}>
             <div className="paneHead">
               <UI.Sheet.Close>
                 <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
@@ -58,7 +60,6 @@ export function Settings() {
   const [msg, setMsg] = useState<string | null>(null)
   const b = budgets(p)
   const perms = c.device?.permissions ?? []
-  const set = (patch: Partial<typeof s>) => settings.set((x) => ({ ...x, ...patch }))
 
   return (
     <div className="col scroll" style={{ flex: 1 }} data-testid="settings">
@@ -169,7 +170,7 @@ export function Settings() {
       <div className="section">
         <span className="lbl">Lock</span>
         <Row k={`${bio.name} on open`}>
-          <Seg<'on' | 'off'> value={s.lockOnOpen ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => set({ lockOnOpen: v === 'on' })} />
+          <Seg<'on' | 'off'> value={s.lockOnOpen ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => changeSettings({ lockOnOpen: v === 'on' })} />
         </Row>
         <Row k="Lock after idle">
           <Seg<string>
@@ -182,10 +183,10 @@ export function Settings() {
               { id: '60', label: '1 H' },
               { id: '0', label: 'NEVER' }
             ]}
-            onChange={(v) => set({ lockAfterMinutes: Number(v) })}
+            onChange={(v) => changeSettings({ lockAfterMinutes: Number(v) })}
           />
         </Row>
-        {!bio.available ? <span className="accent" style={{ fontSize: 12 }}>{bio.name} is not set up on this iPhone, so the app cannot lock.</span> : null}
+        {bio.state === 'none' || bio.state === 'off' ? <span className="accent" style={{ fontSize: 12 }}>{bio.name} is not set up on this iPhone, so the app cannot lock.</span> : null}
       </div>
 
       <div className="section">
@@ -198,11 +199,11 @@ export function Settings() {
               { id: 'system', label: 'SYSTEM' },
               { id: 'light', label: 'LIGHT' }
             ]}
-            onChange={(v) => set({ appearance: v })}
+            onChange={(v) => changeSettings({ appearance: v })}
           />
         </Row>
         <Row k="Haptics">
-          <Seg<'on' | 'off'> value={s.haptics ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => set({ haptics: v === 'on' })} />
+          <Seg<'on' | 'off'> value={s.haptics ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => changeSettings({ haptics: v === 'on' })} />
         </Row>
         <Row k="Chain strikes">
           <Seg<string>
@@ -213,7 +214,7 @@ export function Settings() {
               { id: '20', label: '±20' },
               { id: '30', label: '±30' }
             ]}
-            onChange={(v) => set({ chainStrikes: Number(v) })}
+            onChange={(v) => changeSettings({ chainStrikes: Number(v) })}
           />
         </Row>
         <Row k="Dense tables">
@@ -224,7 +225,7 @@ export function Settings() {
               { id: 'text', label: 'TEXT' },
               { id: 'canvas', label: 'CANVAS' }
             ]}
-            onChange={(v) => set({ grid: v })}
+            onChange={(v) => changeSettings({ grid: v })}
           />
         </Row>
       </div>

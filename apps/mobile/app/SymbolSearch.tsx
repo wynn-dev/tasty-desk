@@ -8,6 +8,7 @@ import { haptic } from '../lib/haptics'
 import { addSymbol } from '../lib/lists'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
+import { useDark } from './theme'
 
 export function SymbolSearch({
   open,
@@ -27,6 +28,7 @@ export function SymbolSearch({
   const [busy, setBusy] = useState(false)
   const online = useStore(conn, (c) => c.state === 'ready')
   const seq = useRef(0)
+  const dark = useDark()
 
   useEffect(() => {
     if (!open) {
@@ -72,7 +74,7 @@ export function SymbolSearch({
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.92]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ minHeight: 420 }}>
+          <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ minHeight: 420 }}>
             <div className="paneHead">
               <UI.Sheet.Close>
                 <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>

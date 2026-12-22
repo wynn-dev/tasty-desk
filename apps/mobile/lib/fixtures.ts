@@ -20,6 +20,7 @@ const wait = (pred: () => boolean, ms: number) =>
 export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (!TEST_HOOKS) return
   if (p.get('reset') === '1') {
+    lock.set({ locked: false, prompting: false })
     await unpair()
     for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
     newTicket(emptyDraft())

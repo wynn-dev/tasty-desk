@@ -1,10 +1,16 @@
 // The lock cover (Face ID / Touch ID, never a password) and the agent
 // approval sheet (pushed by the server; approve is signed with the trade key).
+//
+// On iOS the cover lies beneath the lock window, which hides the sheets too
+// (lib/lock.ts): it is there from the first frame, before that window is up.
 import type { AgentApproval } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
+import { aside, setAside, toShow } from '../lib/approvals'
+import { conn } from '../lib/conn'
 import { approvals } from '../lib/data'
 import { biometry } from '../lib/device'
+import { tradeKeyReason } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
@@ -13,16 +19,12 @@ import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { describeApproval, type ShownEnv } from '../lib/ticket'
 import { EnvTag } from './bits'
+import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
 
 export function LockCover() {
   const s = useStore(lock)
   const bio = biometry()
-  useEffect(() => {
-    if (s.locked && !s.prompting) void unlock()
-    // prompt once when the cover appears
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.locked])
   if (!s.locked) return null
   return (
     <div className="cover" data-testid="lock-cover" style={{ zIndex: 50 }}>
@@ -39,10 +41,12 @@ export function LockCover() {
 }
 
 export function ApprovalSheet() {
-  const list = useStore(approvals)
-  const locked = useStore(lock, (s) => s.locked)
+  const all = useStore(approvals)
+  const away = useStore(aside)
+  const list = toShow(all, away, useStore(conn, (c) => !tradeKeyReason(c)))
+  // stays open beneath the lock screen: closing it would answer it
   // keyed by request: a tap meant for one request can never answer the next
-  return list.length && !locked ? <Approval key={list[0].id} a={list[0]} more={list.length - 1} /> : null
+  return list.length ? <Approval key={list[0].id} a={list[0]} more={list.length - 1} /> : null
 }
 
 const ENVS: Record<string, ShownEnv> = { LIVE: 'production', SANDBOX: 'sandbox', SIMULATOR: 'mock' }
@@ -59,6 +63,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   }, [])
   // the request does not carry the review's warnings; the stored intent does
   const intent = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
+  const cannot = useStore(conn, tradeKeyReason)
   const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
   const respond = async (approved: boolean) => {
     if (answering.current) return
@@ -76,7 +81,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     }
   }
   return (
-    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && void respond(false)}>
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void respond(false))}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="approval-sheet">
@@ -91,6 +96,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
                 {left}s
               </span>
             </div>
+            {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}
             <span className="strong" style={{ fontSize: 17 }}>
               {a.title}
             </span>
@@ -108,7 +114,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
               <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} disabled={busy || left === 0} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48, opacity: cannot ? 0.35 : 1 }} disabled={busy || left === 0 || !!cannot} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

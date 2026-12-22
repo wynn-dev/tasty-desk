@@ -18,7 +18,7 @@ export function tradeKeyReason(c: Conn): string | undefined {
     case 'ready':
       return undefined
     case 'setup':
-      return 'Turn on Face ID / Touch ID order confirmation in Settings › Trading.'
+      return 'This iPhone has no trade key yet. Turn it on in Settings › This iPhone › Trade key.'
     case 'reset':
       return `The trade key on this phone changed (biometrics re-enrolled). On the server: tdsrv devices trade-key-reset ${c.device?.id ?? c.pairing?.deviceId ?? '<device-id>'}`
     case 'oldServer':

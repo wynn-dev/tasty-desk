@@ -384,8 +384,6 @@ const reads = (p: Locator, kind: string) =>
       const n = columns.filter(Boolean).length
       return n > 30 && !columns[0] && !columns.at(-1) && whole({ left: at.left, right: at.right, top: at.top, bottom: at.top + 43 }) ? 'reads' : `${n} columns of pixels in ${JSON.stringify(edge)}`
     }
-    const said = all.at(-1)
-    if (kind === 'chain' && said && /room/.test(said.text) && whole({ left: at.left + said.left, right: at.left + said.right, top: at.top + said.y - 5, bottom: at.top + said.y + 5 })) return said.text
     const strike = all.find((t) => t.text === 'STRIKE')
     const middle = strike && (strike.left + strike.right) / 2
     const found = all.filter((t) =>
@@ -396,8 +394,6 @@ const reads = (p: Locator, kind: string) =>
     return found.some((t) => shown(t, kind === 'surface' ? 5 : 10)) ? 'reads' : `drawn: ${all.slice(-8).map((t) => `${t.text} at ${Math.round(t.left)}-${Math.round(t.right)},${Math.round(t.y)}`).join('; ')} in ${JSON.stringify(edge)}`
   }, kind)
 
-/** What a canvas says in place of a view it can't show. */
-const NO_ROOM = 'Not enough room for this view'
 const KINDS = [['watchlist', 'Watchlist'], ['chart', 'Chart'], ['ticket', 'Order Ticket'], ['positions', 'Positions'], ['orders', 'Orders'], ['account', 'Account'], ['chain', 'Option Chain'], ['timesales', 'Time & Sales'], ['surface', 'Vol Surface']] as const
 const SYMBOL: Record<string, string> = { chart: 'AAPL', ticket: 'AAPL', chain: 'SPY', timesales: 'MSFT', surface: 'SPY' }
 
@@ -422,9 +418,9 @@ test('at the smallest desk, with every divider at each of its stops, every panel
   await resize(DESK[0]!, DESK[1]!)
   await pickSymbol(panel(page, 'chart'), 'AAPL')
   await pickSymbol(panel(page, 'ticket'), 'AAPL')
-  const check = async (p: Locator, kind: string, where: string, want = 'reads') => {
+  const check = async (p: Locator, kind: string, where: string) => {
     expect(await groupsHold(page), where).toEqual([])
-    await expect.poll(() => reads(p, kind), { message: `${kind} ${where}`, timeout: 30_000 }).toBe(want)
+    await expect.poll(() => reads(p, kind), { message: `${kind} ${where}`, timeout: 30_000 }).toBe('reads')
   }
   // The desk as it comes: four panels, three dividers.
   for (const [kind, side, by] of [['watchlist', 'right', -700], ['watchlist', 'right', 700], ['watchlist', 'right', -700], ['ticket', 'left', 700], ['ticket', 'left', -700], ['positions', 'top', -500], ['positions', 'top', 500]] as const) {
@@ -446,9 +442,7 @@ test('at the smallest desk, with every divider at each of its stops, every panel
     }
     if (SYMBOL[kind]) await pickSymbol(p, kind === 'chart' ? 'NVDA' : SYMBOL[kind]!)
     await expect.poll(() => small.evaluate((g) => [g.clientWidth, g.clientHeight])).toEqual([160, 120])
-    // Under its toolbar and heading a chain has no two rows left there, and says so.
-    const low = kind === 'chain' ? NO_ROOM : 'reads'
-    await check(p, kind, 'at 160x120', low)
+    await check(p, kind, 'at 160x120')
     for (const [side, by, where] of [['top', -500, 'narrow'], ['right', 700, 'large'], ['top', 500, 'short'], ['right', -700, 'back at 160x120']] as const) {
       const r = await small.evaluate((g) => g.getBoundingClientRect().toJSON())
       const [x, y] = side === 'top' ? [r.left + r.width / 2, r.top] : [r.right, r.top + r.height / 2]
@@ -456,7 +450,7 @@ test('at the smallest desk, with every divider at each of its stops, every panel
       await page.mouse.down()
       await page.mouse.move(side === 'top' ? x : x + by, side === 'top' ? y + by : y, { steps: 6 })
       await page.mouse.up()
-      await check(p, kind, where, /short|back/.test(where) ? low : 'reads')
+      await check(p, kind, where)
     }
   }
 })
@@ -849,12 +843,14 @@ test('a chain in a low group says which expiration it shows, and changes it', as
 })
 
 /**
- * Look at a chain's grid at one width, in every height and at every place in `views`, and click in it.
- * `wrong` has what is not as it should be: a text painted over or into another one, a row without a whole
- * strike and quote, a quote that can't be scrolled to, a click that stages anything but the price it is on.
+ * Look at a chain at one width of its panel, in every height, scrolled up and down and sideways, and click in it.
+ * Returns what is not as it should be: no row with a whole strike and a whole quote, a text painted over or into
+ * another one, a quote that can't be scrolled to or has no strike beside it, a click that stages anything but the
+ * strike and price of its row.
  */
-const sweep = (canvas: Locator, width: number, heights: number[]) =>
-  canvas.evaluate(async (el: any, [width, heights]: [number, number[]]) => {
+const sweep = (box: Locator, width: number, heights: number[], step: number) =>
+  box.evaluate(async (panel: HTMLElement, [width, heights, step]: [number, number[], number]) => {
+    const el = panel.querySelector('canvas.grid-canvas') as any
     const view = el.closest('.grid-scroll') as HTMLElement
     const grid = el.__grid
     const frames = async (n: number) => { for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(r)) }
@@ -863,7 +859,7 @@ const sweep = (canvas: Locator, width: number, heights: number[]) =>
     const price = () => (document.querySelector('[data-panel="ticket"] .price-row input') as HTMLInputElement | null)?.value ?? ''
 
     // Every text on the canvas with the box of its ink: one digit at a time for prices, which come from a sheet of digits.
-    type Ink = { text: string; x0: number; x1: number; y0: number; y1: number; bold: boolean; cut?: boolean }
+    type Ink = { text: string; x0: number; x1: number; y0: number; y1: number; bold: boolean; from: number; to: number; cut?: boolean }
     if (!el.__ink) {
       const ink: Ink[] = (el.__ink = [])
       const ctx = el.getContext('2d') as CanvasRenderingContext2D
@@ -873,7 +869,9 @@ const sweep = (canvas: Locator, width: number, heights: number[]) =>
       let size = ''
       /** A canvas starts empty at a new size. */
       const fresh = () => { if (size !== (size = `${el.width}x${el.height}`)) ink.length = 0 }
-      const put = (t: Ink) => ink.push(t)
+      /** where the grid's own left edge is, scrolled sideways */
+      const left = () => { const m = ctx.getTransform(); return m.e / m.a }
+      const put = (t: Omit<Ink, 'from' | 'to'>) => ink.push({ ...t, x0: t.x0 + left(), x1: t.x1 + left(), from: t.y0, to: t.y1 })
       ctx.fillText = function (this: CanvasRenderingContext2D, text: string, x: number, y: number) {
         const w = this.measureText(text).width
         const x0 = x - (this.textAlign === 'right' ? w : this.textAlign === 'center' ? w / 2 : 0)
@@ -889,15 +887,21 @@ const sweep = (canvas: Locator, width: number, heights: number[]) =>
       // New ground: what was under it is gone, or a part of it.
       ctx.fillRect = function (this: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
         fresh()
+        const from = x + left()
+        const solid = this.globalAlpha === 1 && String(this.fillStyle).startsWith('#')
         // Rows are kept off the heading.
         const [top, bottom] = [y > 0 ? Math.max(y, 37) : y, y + h]
-        if (this.globalAlpha === 1 && String(this.fillStyle).startsWith('#') && h > 1)
+        if (solid)
           for (let i = ink.length - 1; i >= 0; i--) {
             const o = ink[i]!
-            const [dx, dy] = [Math.min(o.x1, x + w) - Math.max(o.x0, x), Math.min(o.y1, bottom) - Math.max(o.y0, top)]
-            if (dx <= 1 || dy <= 0.5) continue
-            if ((dx < o.x1 - o.x0 - 1 && w < el.clientWidth) || dy < o.y1 - o.y0 - 1) o.cut = true
-            else ink.splice(i, 1)
+            const [dx, dy] = [Math.min(o.x1, from + w) - Math.max(o.x0, from), Math.min(o.y1, bottom) - Math.max(o.y0, top)]
+            if (dx <= 1 || dy <= 0) continue
+            // Two rows may cover it, one from above and one from below: what is left of it is between them.
+            const across = dx >= o.x1 - o.x0 - 1
+            if (across && top <= o.from) o.from = Math.max(o.from, bottom)
+            if (across && bottom >= o.to) o.to = Math.min(o.to, top)
+            if (o.to - o.from <= 1) ink.splice(i, 1)
+            else if (h > 1 && dy > 0.5) o.cut = true
           }
         fillRect.call(this, x, y, w, h)
       } as any
@@ -905,104 +909,120 @@ const sweep = (canvas: Locator, width: number, heights: number[]) =>
     const ink = el.__ink as Ink[]
 
     const wrong: string[] = []
-    /** Once a frame is painted, no text lies in another one, or under something that hides a part of it. */
+    let at = ''
+    /** Once a frame is painted, all text is whole and in view, and none lies in another one. */
     const clear = () => {
       const shown = ink.filter((o, i) => !(o.cut && ink.some((t, j) => j > i && t.text === o.text && Math.abs(t.x0 - o.x0) < 1 && Math.abs(t.y0 - o.y0) < 1)))
       shown.forEach((o, i) => {
         if (o.cut) wrong.push(`${at}: ${o.text} at ${Math.round(o.x0)},${Math.round(o.y0)} is half covered`)
+        if (o.x0 < -0.6 || o.x1 > view.clientWidth + 0.6 || o.y1 > view.clientHeight + 0.5) wrong.push(`${at}: ${o.text} at ${Math.round(o.x0)},${Math.round(o.y0)} runs out of the grid`)
         for (const t of shown.slice(i + 1)) if (Math.min(o.x1, t.x1) - Math.max(o.x0, t.x0) > 1 && Math.min(o.y1, t.y1) - Math.max(o.y0, t.y0) > 0.5) wrong.push(`${at}: ${t.text} at ${Math.round(t.x0)},${Math.round(t.y0)} over ${o.text}`)
       })
     }
-    const says: Record<number, string> = {}
     const IDS = ['cBid', 'cAsk', 'pBid', 'pAsk']
     const point = (x: number, y: number) => { const b = el.getBoundingClientRect(); return { clientX: b.left + x, clientY: b.top + y, bubbles: true } }
-    /** The cells of the rows in view: where they are, what is written there, and what pointing at them offers. */
+    /** The quotes of the rows in view: where one can point at them, what is written there, and the strike beside it. */
     const cells = () => {
       const [first, last] = grid.visibleRows()
-      const [left, right] = [view.scrollLeft, view.scrollLeft + view.clientWidth]
       const half = (grid.cellPoint(first, 'cAsk').x - grid.cellPoint(first, 'cBid').x) / 2
-      const out: { r: number; id: string; x: number; y: number; text: string; live: string }[] = []
-      for (let r = first; r <= last; r++)
+      const out: { r: number; id: string; x: number; y: number; text: string; live: string; strike: boolean }[] = []
+      for (let r = first; r <= last; r++) {
+        const row = grid.getRow(r)
+        const name = Number(row.strike).toLocaleString('en-US')
+        const { x: middle, y } = grid.cellPoint(r, 'strike')
+        const strike = ink.find((o) => o.bold && o.text === name && Math.abs((o.y0 + o.y1) / 2 - y) < 4 && Math.abs((o.x0 + o.x1) / 2 - middle) < 2 && o.x0 >= 0 && o.x1 <= view.clientWidth)
+        if (y < 48 || (r === first && y !== 48)) wrong.push(`${at}: row ${r} is at ${y}`)
         for (const id of IDS) {
-          const { x, y } = grid.cellPoint(r, id)
-          const [a, b] = [Math.max(x - half, left), Math.min(x + half, right)]
-          if (b - a < 4 || y < 40 || y > view.clientHeight - 2) continue
-          // the digits in the cell, from left to right
+          const { x } = grid.cellPoint(r, id)
           const text = ink.filter((o) => o.text.length === 1 && o.x0 > x - half - 2 && o.x1 < x + half + 2 && o.y0 > y - 9 && o.y1 < y + 10).sort((p, q) => p.x0 - q.x0)
-          if (text.length && (text[0]!.x0 < left - 0.6 || text.at(-1)!.x1 > right + 0.6 || text[0]!.y0 < 36.5 || text[0]!.y1 > view.clientHeight + 0.5)) wrong.push(`${at}: ${text.map((o) => o.text).join('')} is cut`)
-          out.push({ r, id, x: (a + b) / 2, y, text: text.map((o) => o.text).join(''), live: grid.getRow(r)[id] })
+          // in the middle of what is written, or of the part in view
+          const [a, b] = text.length ? [text[0]!.x0, text.at(-1)!.x1] : [Math.max(x - half, 0), Math.min(x + half, view.clientWidth)]
+          if (b - a > 4 && y < view.clientHeight - 2) out.push({ r, id, x: (a + b) / 2, y, text: text.map((o) => o.text).join(''), live: row[id], strike: !!strike })
         }
+      }
       return out
     }
-    let at = ''
-    for (const height of heights) {
-      view.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${width + view.offsetWidth - view.clientWidth}px;height:${height}px`
+    /** What stands there now is right: a strike beside every quote, and an offer to trade it only where it is written. */
+    const look = () => {
+      clear()
+      const all = cells()
+      if (!all.some((c) => c.text && c.strike)) wrong.push(`${at}: no row with a whole strike and quote`)
+      for (const c of all) {
+        if (c.text && !c.strike) wrong.push(`${at}: ${c.id} ${c.text} has no strike beside it`)
+        el.dispatchEvent(new MouseEvent('mousemove', point(c.x, c.y)))
+        const offer = `${c.id.endsWith('Bid') ? 'Sell' : 'Buy'} ${c.id[0] === 'c' ? 'call' : 'put'} (shift: add leg)`
+        if (c.text ? el.title !== offer : /shift/.test(el.title)) wrong.push(`${at}: ${c.id} "${c.text}" offers "${el.title}"`)
+      }
+      return all
+    }
+    /** What is written there now is what a click takes, and nothing happens where nothing is written. */
+    const click = async (nth: number) => {
+      for (let i = 0; i < 20; i++) {
+        await frames(1)
+        const now = cells().filter((c) => c.text && c.text === c.live)
+        const c = now[nth % now.length]
+        if (!c) continue
+        const [strike, want] = [grid.getRow(c.r).strike, Number(c.text.replace(',', ''))]
+        el.dispatchEvent(new MouseEvent('click', point(c.x, c.y)))
+        const done = () => legs().includes(`${strike}${c.id[0]!.toUpperCase()}`) && Number(price()) === want
+        for (let j = 0; j < 60 && !done(); j++) await frames(1)
+        if (!done()) wrong.push(`${at}: ${c.id} ${c.text} at ${strike} staged ${legs()} for ${price()}`)
+        break
+      }
+      const was = legs() + price()
+      for (const c of cells()) if (!c.text) el.dispatchEvent(new MouseEvent('click', point(c.x, c.y)))
       await frames(3)
-      const most = view.scrollHeight - view.clientHeight
-      const open = view.scrollTop
-      for (const [where, top] of [['as it opens', open], ['off by half a row', open + 11], ['at the top', 0], ['half a row from the top', 11], ['far from spot', most]] as const) {
-        at = `${width}x${height} ${where}`
+      if (legs() + price() !== was) wrong.push(`${at}: a click on a blank cell staged ${legs()}`)
+    }
+
+    for (const height of heights) {
+      panel.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${width}px;height:${height}px`
+      await frames(3)
+      const [open, most] = [view.scrollTop, view.scrollHeight - view.clientHeight]
+      const size = `${width}x${height} (grid ${view.clientWidth}x${view.clientHeight})`
+      for (const [where, top] of [['as it opens', open], ['10 px on', open + 10], ['half a row on', open + 11], ['at the top', 0], ['at the end', most]] as const) {
+        at = `${size} ${where}`
         view.scrollTop = top
         await frames(2)
-        const [left, right] = [view.scrollLeft, view.scrollLeft + view.clientWidth]
         if (!grid.roomy()) {
-          // at 140, less than any group leaves, it is a pixel wider on either side
-          const [only] = ink
-          says[height] = only && ink.length === 1 && only.x0 >= -1.5 && only.x1 <= right + 1.5 ? only.text : `cut: ${ink.map((o) => o.text)}`
-          const was = legs()
-          for (const x of [20, width / 2, width - 30]) {
-            el.dispatchEvent(new MouseEvent('mousemove', point(x, height / 2)))
-            if (el.title || el.style.cursor) wrong.push(`${at}: offers ${el.title}`)
-            el.dispatchEvent(new MouseEvent('click', point(x, height / 2)))
-          }
-          await frames(3)
-          if (legs() !== was) wrong.push(`${at}: a click staged ${legs()}`)
-          continue
+          wrong.push(`${at}: has no room`)
+          break
         }
-        says[height] = 'grid'
-        clear()
-        const all = cells()
-        const whole = all.filter((c) => {
-          const strike = Number(grid.getRow(c.r).strike).toLocaleString('en-US')
-          return c.text && ink.some((o) => o.bold && o.text === strike && Math.abs((o.y0 + o.y1) / 2 - c.y) < 4 && o.x0 >= left && o.x1 <= right)
-        })
-        if (!whole.length) wrong.push(`${at}: no row with a whole strike and quote`)
-        for (const c of all) {
-          el.dispatchEvent(new MouseEvent('mousemove', point(c.x, c.y)))
-          const offer = c.text ? `${c.id.endsWith('Bid') ? 'Sell' : 'Buy'} ${c.id[0] === 'c' ? 'call' : 'put'} (shift: add leg)` : ''
-          if (el.title !== offer) wrong.push(`${at}: ${c.id} "${c.text}" offers "${el.title}"`)
-        }
+        look()
         await frames(1)
         clear()
         el.dispatchEvent(new MouseEvent('mouseleave'))
-        // What is written there now is what a click takes, another cell each time.
-        for (let i = 0; i < 20; i++) {
-          await frames(1)
-          const now = cells().filter((c) => c.text && c.text === c.live)
-          const c = now[(width + height + top) % now.length]
-          if (!c) continue
-          const [strike, want] = [grid.getRow(c.r).strike, Number(c.text.replace(',', ''))]
-          el.dispatchEvent(new MouseEvent('click', point(c.x, c.y)))
-          const done = () => legs().includes(`${strike}${c.id[0]!.toUpperCase()}`) && Number(price()) === want
-          for (let j = 0; j < 60 && !done(); j++) await frames(1)
-          if (!done()) wrong.push(`${at}: ${c.id} ${c.text} at ${strike} staged ${legs()} for ${price()}`)
-          break
-        }
-        // Nothing happens where nothing is written.
-        const was = legs() + price()
-        for (const c of cells()) if (!c.text) el.dispatchEvent(new MouseEvent('click', point(c.x, c.y)))
-        await frames(3)
-        if (legs() + price() !== was) wrong.push(`${at}: a click on a blank cell staged ${legs()}`)
+        await click(width + height + top)
       }
+      // Sideways: each quote comes into view with its strike.
+      const from = view.scrollLeft
+      for (const top of [0, open]) {
+        view.scrollTop = top
+        const seen = new Set<string>()
+        const end = view.scrollWidth - view.clientWidth
+        for (let left = 0, i = 0; left < end + step; left += step, i++) {
+          at = `${size} from ${top}, ${left} px sideways`
+          view.scrollLeft = left
+          await frames(2)
+          for (const c of look()) if (c.text && c.strike) seen.add(c.id)
+          if (i % 40 === 0) await click(i)
+        }
+        el.dispatchEvent(new MouseEvent('mouseleave'))
+        if (seen.size < 4) wrong.push(`${size} from ${top}: only ${[...seen]} can be scrolled to`)
+      }
+      view.scrollLeft = from
       view.scrollTop = open
       await frames(1)
     }
-    return { wrong, says }
-  }, [width, heights] as [number, number[]])
+    return wrong.slice(0, 40)
+  }, [width, heights, step] as [number, number[], number])
+
+/** What the tabs leave a panel of the lowest group there is. */
+const LOWEST = 94
 
 // At the money the first date's bids have two digits before the point, the last one's three, and deep in the money four.
-for (const which of ['first', 'last'] as const)
-  test(`an SPX chain's ${which} date can be read and traded at every size, or says that there is not enough room`, async () => {
+for (const [which, widths, step] of [['first', [160], 1], ['last', [160], 1], ['first', [200, 240, 280, 320, 360, 400], 24], ['last', [200, 240, 280, 320, 360, 400], 24]] as const)
+  test(`an SPX chain's ${which} date can be read and traded wherever it is scrolled to, at every height, ${widths.join(', ')} px wide`, async () => {
     test.slow()
     a = await launch()
     const { page } = a
@@ -1011,6 +1031,7 @@ for (const which of ['first', 'last'] as const)
     await page.locator('.add-menu').getByText('Option Chain').click()
     const chain = panel(page, 'chain')
     await pickSymbol(chain, 'SPX')
+    const box = chain.locator('.panel').first()
     const canvas = chain.locator('canvas.grid-canvas')
     await expect(canvas).toBeVisible()
     await expect(chain.locator('.exp-strip button', { hasText: 'AM' }).first()).toBeAttached()
@@ -1019,45 +1040,90 @@ for (const which of ['first', 'last'] as const)
     await expect(date).toHaveClass('on')
     // Every strike has its quotes, so no width is still to come.
     await expect.poll(() => canvas.evaluate((el: any) => { const g = el.__grid; for (let r = 0; r < g.rowCount(); r++) if (!/\d/.test(g.getRow(r).cAsk + '') || !/\d/.test(g.getRow(r).pAsk + '')) return r; return 'all' })).toBe('all')
-    for (let width = 140; width <= 400; width += 20) {
-      // Under the heading: less than two rows, two rows with and without a scrollbar, and more.
-      const { wrong, says } = await sweep(canvas, width, [63, 80, 97, 112, 180])
-      expect(wrong, `${width} wide`).toEqual([])
-      expect({ 63: says[63], 80: says[80], 97: says[97], 112: says[112], 180: says[180] }, `${width} wide`).toEqual({ 63: NO_ROOM, 80: NO_ROOM, 97: 'grid', 112: 'grid', 180: 'grid' })
-    }
-    // Every quote can be scrolled to, and the grid stays where it was scrolled to by hand, at 0 too, however its width changes.
-    const reach = await canvas.evaluate(async (el: any) => {
-      const view = el.closest('.grid-scroll') as HTMLElement
-      const frames = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r)) }
-      const size = (w: number) => { view.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:112px`; return frames() }
-      const missing: string[] = []
-      for (let w = 140; w <= 400; w += 20) {
-        await size(w)
-        for (const top of [0, view.scrollHeight]) {
-          view.scrollTop = top
-          const seen = new Set<string>()
-          for (let left = 0; left === 0 || left < view.scrollWidth - view.clientWidth + 20; left += 20) {
-            view.scrollLeft = left
-            await frames()
-            const [first, last] = el.__grid.visibleRows()
-            for (let r = first; r <= last; r++) for (const id of ['cBid', 'cAsk', 'pBid', 'pAsk']) if (el.__grid.drawn(r, id)) seen.add(id)
-          }
-          if (seen.size < 4) missing.push(`${w} wide, at ${top}: only ${[...seen]}`)
-        }
-      }
-      const kept: number[][] = []
-      for (const left of [40, 0]) {
-        await size(160)
-        view.scrollLeft = left
-        await frames()
-        const at: number[] = []
-        for (const w of [170, 420, 150]) { await size(w); at.push(view.scrollLeft) }
-        kept.push(at)
-      }
-      return { missing, kept }
-    })
-    expect(reach).toEqual({ missing: [], kept: [[40, 0, 40], [0, 0, 0]] })
+    // A panel in the lowest group, in the one of the smallest desk as it opens, and in two higher ones.
+    for (const width of widths) expect(await sweep(box, width, [LOWEST, LOWEST + 13, 200, 330], step), `${width} wide`).toEqual([])
   })
+
+test('a chain has room for a row at every size, and keeps its place sideways', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'SPX')
+  await expect(chain.locator('.exp-strip button', { hasText: 'AM' }).first()).toBeAttached()
+  await chain.locator('.exp-strip button').last().click()
+  await expect(chain.locator('.exp-strip button').last()).toHaveClass('on')
+  const box = chain.locator('.panel').first()
+  const none = await box.evaluate(async (panel: HTMLElement, lowest) => {
+    const out: string[] = []
+    const view = panel.querySelector('.grid-scroll') as HTMLElement
+    const grid = (panel.querySelector('canvas.grid-canvas') as any).__grid
+    for (let w = 160; w <= 480; w += 40)
+      for (let h = lowest; h < 420; h += 9) {
+        panel.style.width = `${w}px`
+        panel.style.height = `${h}px`
+        for (let i = 0; i < 2; i++) await new Promise((r) => requestAnimationFrame(r))
+        if (!grid.roomy()) out.push(`${w}x${h}: grid ${view.clientWidth}x${view.clientHeight}`)
+      }
+    return out
+  }, LOWEST)
+  expect(none).toEqual([])
+  // The grid stays where it was scrolled to by hand, at 0 too, however its width changes.
+  const kept = await box.evaluate(async (panel: HTMLElement) => {
+    const view = panel.querySelector('.grid-scroll') as HTMLElement
+    const frames = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r)) }
+    const size = (w: number) => { panel.style.width = `${w}px`; return frames() }
+    const kept: number[][] = []
+    for (const left of [40, 0]) {
+      await size(170)
+      view.scrollLeft = left
+      await frames()
+      const at: number[] = []
+      for (const w of [180, 430, 160]) { await size(w); at.push(view.scrollLeft) }
+      kept.push(at)
+    }
+    return kept
+  })
+  expect(kept).toEqual([[40, 0, 40], [0, 0, 0]])
+})
+
+test('a chain in the lowest groups shows a row to trade, before and after a short turn of the wheel', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(DESK[0]!, DESK[1]!)
+  const g = await spot(page, 'positions')
+  await g.getByRole('button', { name: 'Add panel' }).click()
+  await g.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const canvas = chain.locator('canvas.grid-canvas')
+  const legs = panel(page, 'ticket').locator('.legs')
+  const trade = async (where: string) => {
+    const rows = () => canvas.evaluate((el: any) => { const g = el.__grid; const r = g.visibleRows()[0]; const id = ['cAsk', 'cBid'].find((i) => g.drawn(r, i)); return { roomy: g.roomy(), id, strike: g.getRow(r).strike, at: id && g.cellPoint(r, id) } })
+    await expect.poll(async () => { const { roomy, id } = await rows(); return [roomy, id] }, where).toEqual([true, 'cAsk'])
+    const { at, strike } = await rows()
+    await canvas.click({ position: at })
+    await expect(legs, where).toContainText(`${strike}C`)
+  }
+  for (const symbol of ['SPX', 'SPY']) {
+    await pickSymbol(chain, symbol)
+    for (const where of ['on the desk as it opens', 'at 160x120']) {
+      if (where !== 'on the desk as it opens') {
+        await divider(page, 'watchlist', 'right', 700)
+        await divider(page, 'chain', 'top', 500)
+        await expect.poll(() => g.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([160, 120])
+      }
+      await trade(`${symbol} ${where}`)
+      for (const by of [10, 12]) {
+        await canvas.hover({ position: { x: 50, y: 45 } })
+        await page.mouse.wheel(0, by)
+        await trade(`${symbol} ${where}, ${by} px on`)
+      }
+    }
+  }
+})
 
 test('a Smile in a low dock shows the state of the chosen quote and the way back to the money', async () => {
   a = await launch()

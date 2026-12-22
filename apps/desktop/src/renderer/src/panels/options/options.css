@@ -450,4 +450,7 @@
   .chain-main > .opt-header {
     display: none;
   }
+  .chain-body .grid-scroll {
+    scrollbar-width: none;
+  }
 }

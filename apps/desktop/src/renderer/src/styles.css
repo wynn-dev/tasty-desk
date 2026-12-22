@@ -633,9 +633,6 @@ td.clickable:hover {
 .chain-body .grid-scroll {
   overflow-x: auto;
 }
-.chain-body .grid-sticky {
-  left: auto;
-}
 .exp-strip {
   display: flex;
   overflow-x: auto;

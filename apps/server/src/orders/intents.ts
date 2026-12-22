@@ -14,6 +14,7 @@ import type {
   IntentReview,
   InstrumentType,
   LegAction,
+  LegEffect,
   Order,
   OrderIntent,
   PriceEffect
@@ -27,12 +28,10 @@ import type {
 export interface IntentContext {
   legs?: { symbol: string; instrumentType: InstrumentType; streamerSymbol: string; multiplier?: number; action: LegAction; quantity: number }[]
   orderType?: string
+  /** place, bracket, replace: what each leg does to its position, all that was known to have executed in its symbol when that position was asked for, and how much of the position other orders were already closing */
+  effects?: (LegEffect & { executed: number; taken: number })[]
   /** replace: the original order as reviewed */
   original?: { status: string; updatedAt?: number; filled: number[]; remaining: (number | undefined)[]; legs: { symbol: string; quantity: number; action: string }[]; material?: unknown }
-  /** bracket: position quantity in the entry symbol at review */
-  positionAtReview?: number
-  /** bracket: everything known to have executed in that symbol when that position was asked for */
-  executedAtReview?: number
   /** cancel: the components being cancelled */
   components?: string[]
   /** cancel reviewed before it is sent: what the review said of each of those orders (their status aside), and of the filled entries whose exits they are */
@@ -293,6 +292,7 @@ export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderInt
     targetComplexOrderId: r.targetComplexId,
     externalIdentifier: r.externalId,
     request: r.request,
+    effects: r.context.effects?.map(({ executed: _, taken: __, ...e }) => e),
     summary: r.view.summary,
     effectivePrice: r.view.effectivePrice,
     dryRun: r.view.dryRun,

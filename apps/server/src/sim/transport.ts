@@ -691,7 +691,8 @@ export class MockTransport implements Transport {
         return r({ ...rest, 'complex-order': { ...body, 'account-number': acct, 'trigger-order': order, orders: body.orders.map((o: any) => ({ ...o, 'account-number': acct })) } })
       }
       if (seg[3] === 'complex-orders' && seg[4]) {
-        const group = mine().filter((o) => String(o['complex-order-id']) === seg[4])
+        // like tastytrade's `orders`: a replaced one is not in it
+        const group = mine().filter((o) => String(o['complex-order-id']) === seg[4] && !mine().some((x) => x['replaces-order-id'] === o.id))
         if (!group.length) throw new ApiError('Complex order not found', 404, 'record_not_found')
         const trig = group.find((o) => String(o['complex-order-tag']).endsWith('trigger-order'))
         const json = { id: Number(seg[4]), type: String(group[0]['complex-order-tag']).split('::')[0], 'trigger-order': trig, orders: group.filter((o) => o !== trig) }
@@ -742,7 +743,11 @@ export class MockTransport implements Transport {
           this.dryRun(acct, { ...body, legs: o.legs })
           const remaining = (o.legs as any[]).map((l: any) => ({ symbol: l.symbol, 'instrument-type': l['instrument-type'], quantity: l['remaining-quantity'] ?? l.quantity, action: l.action }))
           this.setStatus(o, 'Cancelled')
-          const n = this.createOrder(acct, { ...body, legs: remaining }, { 'replaces-order-id': o.id })
+          // A replacement takes its original's place in a complex order, as tastytrade documents (PROTOCOL.md, "What an order does to a position").
+          const { 'complex-order-id': cid, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco } = o
+          const n = this.createOrder(acct, { ...body, legs: remaining }, { 'replaces-order-id': o.id, ...(cid && { 'complex-order-id': cid, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco }) })
+          for (const x of this.orders.values()) if (x['trigger-id'] === o.id) x['trigger-id'] = n.id
+          if (this.orders.get(trigger)?.status === 'Live') this.setStatus(n, 'Contingent')
           if (n['order-type'] === 'Market') setTimeout(() => this.matchOrders(), 150)
           if (fault === 'place-then-fail') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
           return r(n)

@@ -1,9 +1,9 @@
 // What Face ID / Touch ID shows, taken where the app hands it over to be signed.
-import { toApiBracket } from '@tasty-desk/core/orders'
-import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent } from '@tasty-desk/core/types'
+import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
+import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAccounts } from '../lib/data'
-import { answerApproval, approvalReview, cancelPhase, editCancel, editTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
+import { answerApproval, approvalReview, cancelPhase, editCancel, editTicket, newTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
 import { intentOf } from './intents'
 
 const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
@@ -65,6 +65,38 @@ it('refreshes the displayed result by id even when a new client has no history',
   expect(client.refreshIntent).toHaveBeenCalledTimes(1)
   client.pendingIntents = []
   ticketPhase.set({ kind: 'editing' })
+})
+
+it('a future that only brings its position down is reviewed as a close', async () => {
+  const legs = [{ instrument: { symbol: '/ESH7', instrumentType: 'Future' as const, streamerSymbol: '/ESH27:XCME' }, side: 'sell' as const, ratio: 1 }]
+  const hold = (...quantity: number[]) =>
+    applyAccounts([{ accountNumber: 'SIM0001', accounts: [], positions: quantity.map((q) => ({ symbol: '/ESH7', quantity: q })), orders: [] } as unknown as AccountSnapshot], undefined)
+  const asked = async (side: 'buy' | 'sell', quantity: number) => {
+    call.mockClear()
+    editTicket((d) => ({ ...d, legs: [{ ...legs[0], side }], quantity, orderType: 'Market', limit: undefined, bracket: undefined }))
+    await review()
+    return (call.mock.calls[0]![1] as { closes?: true }).closes
+  }
+  const effects = [{ symbol: '/ESH7', action: 'Sell' as const, quantity: 1, position: 1, effect: 'closes' as const }]
+  call.mockImplementation(async (_: string, p: { order: OrderRequest; closes?: true }) => intentOf({ request: toApiOrder(p.order), effects }))
+  hold(1)
+  expect(await asked('buy', 1)).toBeUndefined()
+  expect(await asked('sell', 2)).toBeUndefined()
+  expect(await asked('sell', 1)).toBe(true)
+  expect(ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { effects } })
+  hold()
+  await expect.poll(() => ticketPhase.get().kind).toBe('editing')
+  hold(-2)
+  expect(await asked('sell', 1)).toBeUndefined()
+  expect(await asked('buy', 2)).toBe(true)
+  hold()
+  expect(await asked('sell', 1)).toBeUndefined()
+  // a server that does not know what an order does to the position: nothing to send
+  hold(1)
+  call.mockImplementation(async (_: string, p: { order: OrderRequest }) => intentOf({ request: toApiOrder(p.order) }))
+  expect(await asked('sell', 1)).toBe(true)
+  expect(ticketPhase.get()).toMatchObject({ kind: 'failed', messages: [expect.stringContaining('Update the server')] })
+  newTicket()
 })
 
 it('a bracket: the entry and both exits, each with its own price and time in force', async () => {

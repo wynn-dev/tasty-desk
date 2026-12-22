@@ -378,9 +378,10 @@ for (const how of ['answered', 'lost'] as const)
     await expect(ticket.getByRole('button', { name: 'Checking…' })).toBeDisabled()
     await expect(send).toHaveCount(0)
     await held[how === 'lost' ? 'lose' : 'release'](0)
-    // what happened to it is said, never dropped; the new values are a new order
-    if (how === 'lost') await expect(ticket.locator('.review.bad')).toContainText('Connection lost')
-    else await expect(ticket.locator('.ok-box')).toBeVisible()
+    // what happened to it is said, under its own order; the new values are a new order
+    // (the answer that was lost is known from the server: it did go out)
+    await expect(ticket.locator('.late-result')).toContainText('BUY 1 AAPL · LMT 1')
+    await expect(ticket.locator('.late-result')).toContainText(/Sent #\d+/)
     await expect(send).toBeEnabled()
     await onlyOrders(page, [1])
   })

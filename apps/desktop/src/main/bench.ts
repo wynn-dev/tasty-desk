@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { SEND } from '@shared/ipc'
 import type { PanelSeed } from '@shared/types'
 import type { DesktopMarket } from './market'
+import type { ServerLink } from './serverLink'
 import { store } from './settings'
 import type { WindowManager } from './windows'
 
@@ -22,8 +23,23 @@ const EXTRA = ['AMD', 'NFLX', 'JPM', 'XOM', 'BA', 'DIS', 'KO', 'PEP', 'WMT', 'CO
 // Electron's percentCPUUsage is normalized over every core; report % of one core like Activity Monitor.
 const CORES = cpus().length
 
+/** Development builds only: the benchmark opens the desk without the app lock. */
 export function benchEnabled() {
-  return process.env.TASTY_BENCH === '1'
+  return process.env.TASTY_BENCH === '1' && !app.isPackaged
+}
+
+/**
+ * The benchmark's own pairing, with a simulator, in a fresh profile. It never
+ * uses (or replaces) a saved one, which could be a real account.
+ */
+export async function pairBench(link: Pick<ServerLink, 'connectionStatus' | 'forget'>, pair: () => Promise<boolean>) {
+  if (store.server) throw new Error('This profile has a saved pairing. Set TASTY_DESK_HOME to an empty folder.')
+  if (!(await pair())) throw new Error('Set TASTY_DESK_PAIR to a pairing link from a simulator server.')
+  const { env } = link.connectionStatus()
+  if (env === 'mock') return
+  link.forget()
+  store.flush()
+  throw new Error(`The benchmark runs only against the simulator, not ${env}.`)
 }
 
 export async function runBench(windows: WindowManager, hub: () => DesktopMarket) {

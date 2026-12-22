@@ -20,10 +20,11 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ORDER_ACTIONS, parsePairingLink, type MethodName, type Params, type PreviewParams, type Result, type SubmitParams } from '@tasty-desk/protocol'
-import { benchEnabled, runBench } from './bench'
+import { benchEnabled, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
 import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant } from './lock'
 import { DesktopMarket } from './market'
+import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
 import { UserStateSync } from './userState'
@@ -393,10 +394,12 @@ function registerIpc() {
   handle(IPC.settingsGet, () => settingsView())
   handle(IPC.settingsSet, async (_e, patch: Partial<Settings>) => {
     const { env: _env, readOnly, ...rest } = patch ?? {}
-    if (Object.keys(rest).length) store.updateSettings(rest)
-    if (rest.flushIntervalMs) market.setFlushInterval(rest.flushIntervalMs)
+    // Refused before anything is saved: no protection changes while locked, and a declined one changes nothing.
+    if (readOnly !== undefined || rest.confirmOrders !== undefined) lock.assertUnlocked()
     try {
-      if (typeof readOnly === 'boolean' && readOnly !== link.connectionStatus().readOnly) await call('server.setReadOnly', { readOnly })
+      if (typeof readOnly === 'boolean' && readOnly !== link.connectionStatus().readOnly) await setServerReadOnly(lock, client(), readOnly)
+      if (Object.keys(rest).length) store.updateSettings(rest)
+      if (rest.flushIntervalMs) market.setFlushInterval(rest.flushIntervalMs)
     } finally {
       lastStatusJson = ''
       pushStatus()
@@ -506,9 +509,13 @@ function registerIpc() {
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
 
   handle(IPC.agentStatus, () => (link.ready ? call('agent.status') : offlineAgentStatus()))
-  handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => call('agent.update', { patch: patch ?? {} }))
-  handle(IPC.agentRegenerateToken, () => call('agent.regenerateToken'))
+  handle(IPC.agentUpdate, (_e, patch: Partial<AgentSettings>) => updateAgentSettings(lock, client(), patch ?? {}))
+  handle(IPC.agentRegenerateToken, () => {
+    lock.assertUnlocked()
+    return call('agent.regenerateToken')
+  })
   handle(IPC.agentCopy, async (_e, kind: 'token' | 'command') => {
+    lock.assertUnlocked()
     // The token goes from the server straight to the clipboard; never to a renderer.
     const { token, url } = await call('agent.token')
     clipboard.writeText(kind === 'token' ? token : `claude mcp add --transport http tasty-desk ${url} --header "Authorization: Bearer ${token}"`)
@@ -676,7 +683,12 @@ app.whenReady().then(async () => {
   installTestHooks()
   if (benchEnabled()) {
     buildMenu()
-    if (!(await autoPair())) await link.start()
+    try {
+      await pairBench(link, autoPair)
+    } catch (e) {
+      console.error(`[bench] ${(e as Error).message}`)
+      return app.exit(1)
+    }
     process.env.TASTY_PERF = '1'
     void runBench(windows, () => market)
     return

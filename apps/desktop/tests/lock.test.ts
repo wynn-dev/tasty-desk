@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { LockSettings } from '../src/shared/desktop'
 
 vi.mock('electron', () => ({
   app: { isPackaged: false },
@@ -112,5 +113,143 @@ describe('H4: order authorization', () => {
     expect(g.scope).toBe('intent:A')
     lock.lockNow('sleep')
     expect(g.valid()).toBe(false)
+  })
+})
+
+describe('only a successful check counts as presence (round 3, finding 3)', () => {
+  const none: Result = { ok: false, error: 'Passcode not set', unavailable: true }
+
+  it('an unlock without a working authenticator shows the desk but authorizes nothing', async () => {
+    const auth = vi.fn(async () => none)
+    const lock = make(auth, 'unlock')
+    lock.lockNow('launch')
+    expect((await lock.unlock()).locked).toBe(false)
+    await expect(lock.authorize('intent:A', 'A', 'production')).rejects.toThrow(/user presence/i)
+    expect(auth).toHaveBeenCalledTimes(2)
+  })
+
+  it('the simulator exception never carries over to a live order', async () => {
+    const lock = make(async () => none, 'unlock')
+    await expect(lock.authorize('intent:sim', 'sim', 'mock')).resolves.toMatchObject({ scope: 'intent:sim' })
+    await expect(lock.authorize('intent:live', 'live', 'production')).rejects.toThrow(/user presence/i)
+  })
+})
+
+describe('the lock cannot be weakened quietly (round 3, finding 4)', () => {
+  const setup = (settings: Partial<LockSettings> = {}) => {
+    const auth = vi.fn(async (_reason: string) => ({ ok: true }) as Result)
+    const save = vi.fn()
+    const lock = new AppLock({ enabled: true, idleMinutes: 5, orderAuth: 'every', ...settings }, save, () => {}, auth)
+    return { auth, save, lock }
+  }
+
+  it('refuses every change while locked and keeps the settings', async () => {
+    const { auth, save, lock } = setup()
+    lock.lockNow('manual')
+    for (const patch of [{ enabled: false }, { orderAuth: 'unlock' }, { idleMinutes: 60 }, { idleMinutes: 1 }] as Partial<LockSettings>[])
+      await expect((async () => lock.update(patch))()).rejects.toThrow(/locked/i)
+    expect(lock.state().settings).toEqual({ enabled: true, idleMinutes: 5, orderAuth: 'every' })
+    expect(save).not.toHaveBeenCalled()
+    expect(auth).not.toHaveBeenCalled()
+  })
+
+  it('weakening needs a fresh check; declined or unavailable leaves it as it was', async () => {
+    const { auth, save, lock } = setup()
+    const weaker: Partial<LockSettings>[] = [{ enabled: false }, { orderAuth: 'unlock' }, { idleMinutes: 60 }, { idleMinutes: 0 }]
+    for (const r of [{ ok: false, error: 'Cancelled' }, { ok: false, error: 'Passcode not set', unavailable: true }] as Result[]) {
+      auth.mockResolvedValue(r)
+      for (const patch of weaker) await expect((async () => lock.update(patch))()).rejects.toThrow(/not changed/i)
+    }
+    expect(auth).toHaveBeenCalledTimes(8)
+    expect(save).not.toHaveBeenCalled()
+    expect(lock.state().settings).toEqual({ enabled: true, idleMinutes: 5, orderAuth: 'every' })
+    auth.mockResolvedValue({ ok: true })
+    expect((await lock.update({ idleMinutes: 60 })).settings.idleMinutes).toBe(60)
+  })
+
+  it('the prompt names everything a change gives up', async () => {
+    const { auth, lock } = setup()
+    await lock.update({ enabled: false, orderAuth: 'unlock' })
+    expect(auth.mock.calls).toEqual([['turn off the app lock and stop asking for every order']])
+  })
+
+  it('strengthening, or no change, never asks', async () => {
+    const { auth, lock } = setup({ enabled: false, idleMinutes: 0, orderAuth: 'every' })
+    await lock.update({ enabled: true })
+    await lock.update({ idleMinutes: 60 })
+    await lock.update({ idleMinutes: 5 })
+    await lock.update({ idleMinutes: 5, orderAuth: 'every' })
+    expect(auth).not.toHaveBeenCalled()
+  })
+
+  it('a longer "once per unlock" window counts as weaker even when it adds idle locking', async () => {
+    const { auth, lock } = setup({ idleMinutes: 0, orderAuth: 'unlock' })
+    await lock.update({ idleMinutes: 60 })
+    expect(auth).toHaveBeenCalledTimes(1)
+  })
+
+  it('a policy change clears what earlier checks allowed', async () => {
+    const { auth, lock } = setup()
+    lock.lockNow('launch')
+    await lock.unlock()
+    const before = await lock.authorize('intent:A', 'A', 'production')
+    await lock.update({ orderAuth: 'unlock' })
+    expect(before.valid()).toBe(false)
+    const n = auth.mock.calls.length
+    await lock.authorize('intent:B', 'B', 'production') // asks: the unlock predates the policy
+    expect(auth).toHaveBeenCalledTimes(n + 1)
+    await lock.authorize('intent:C', 'C', 'production') // once per unlock from here on
+    expect(auth).toHaveBeenCalledTimes(n + 1)
+  })
+
+  it('locking while the confirmation is up leaves the settings alone', async () => {
+    const t = scripted()
+    const lock = make(t.auth)
+    const p = (async () => lock.update({ enabled: false }))()
+    p.catch(() => {})
+    await tick()
+    expect(t.prompts).toHaveLength(1)
+    lock.lockNow('screen')
+    t.prompts[0].settle({ ok: true })
+    await expect(p).rejects.toThrow(/locked/i)
+    expect(lock.state().settings.enabled).toBe(true)
+  })
+})
+
+describe('requests never outlive a lock (round 3, finding 5)', () => {
+  for (const when of ['before', 'during'] as const)
+    it(`an order queued just ${when} a lock is refused after the unlock`, async () => {
+      const t = scripted()
+      const lock = make(t.auth, 'unlock')
+      const first = lock.authorize('intent:A', 'A', 'production')
+      first.catch(() => {})
+      await tick()
+      const queue = () => {
+        const p = lock.authorize('intent:B', 'B', 'production')
+        p.catch(() => {})
+        return p
+      }
+      let second = when === 'before' ? queue() : undefined
+      lock.lockNow('manual')
+      second ??= queue()
+      const unlocking = lock.unlock()
+      t.prompts[1].settle({ ok: true })
+      await unlocking
+      t.prompts[0].settle({ ok: true })
+      await expect(first).rejects.toThrow(/locked/i)
+      await expect(second).rejects.toThrow(/locked/i)
+      expect(t.prompts).toHaveLength(2)
+    })
+
+  it('a request made while locked is refused at once, not when the queue drains', async () => {
+    const t = scripted()
+    const lock = make(t.auth)
+    lock.authorize('intent:A', 'A', 'production').catch(() => {})
+    await tick()
+    lock.lockNow('manual')
+    const refused = vi.fn()
+    lock.authorize('intent:B', 'B', 'production').catch(refused)
+    await tick()
+    expect(refused).toHaveBeenCalledTimes(1)
   })
 })

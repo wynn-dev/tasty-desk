@@ -48,7 +48,7 @@ class FakeStore {
   observeOrder(o: Order) {
     if (compareVersions(this.orders.get(o.id), o) === 'take') this.orders.set(o.id, o)
   }
-  withFills(o: Order) {
+  shown(o: Order) {
     return o
   }
   findOrderByExternalId(ext: string) {

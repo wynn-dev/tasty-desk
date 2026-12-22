@@ -536,7 +536,7 @@ export const TOOLS: ToolDef[] = [
         editable: o.editable,
         complexOrderId: o.complexOrderId,
         receivedAt: o.receivedAt,
-        rejectReason: o.status === 'Filled' ? undefined : o.rejectReason
+        rejectReason: o.rejectReason
       }))
     }
   }),

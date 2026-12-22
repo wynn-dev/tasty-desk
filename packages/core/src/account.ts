@@ -75,6 +75,12 @@ function keepExecutions(win: Order, other: Order): Order {
   return changed ? { ...win, legs } : win
 }
 
+/** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
+function shown({ localAt: _l, settled: _s, ...o }: Order): Order {
+  const status = orderStatus(o) as OrderStatus
+  return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
+}
+
 /** Do two versions of an order show the same status and the same fills? */
 const sameState = (a: Order, b: Order) => a.status === b.status && keepExecutions(a, b) === a && keepExecutions(b, a) === b
 
@@ -392,7 +398,7 @@ export class AccountStore {
     const listed = this.orders.get(o.id)
     const gone = listed ? undefined : this.dropped.get(o.id)
     const prev = listed ?? gone?.order
-    if (!prev) o = this.withFills(o)
+    if (!prev) o = withFills(o, this.knownFills?.(o.id) ?? [])
     const before = this.newest.get(o.id) ?? 0
     const newest = Math.max(before, o.updatedAt ?? 0)
     if (newest) this.newest.set(o.id, newest)
@@ -456,6 +462,25 @@ export class AccountStore {
     if (this.mergeOrder(o, 'rest', asOf)) this.emit()
   }
 
+  /**
+   * Orders in any answer, also one whose reader fails or only looks: what they
+   * show as filled counts, their status does not. An order not seen before
+   * gets it from `knownFills`.
+   */
+  learnFills(orders: Order[]) {
+    let changed = false
+    for (const o of orders) {
+      const x = this.dropped.get(o.id)
+      const prev = this.orders.get(o.id) ?? x?.order
+      const next = prev && keepExecutions(prev, o)
+      if (!next || next === prev) continue
+      if (x) x.order = next
+      else this.orders.set(o.id, next)
+      changed = true
+    }
+    if (changed) this.emit()
+  }
+
   private prune(now = Date.now()) {
     let terminal: Order[] = []
     // An order in conflict stays until that is settled: it blocks the account.
@@ -483,7 +508,7 @@ export class AccountStore {
       accounts: this.accountsList(),
       balances: this.balances,
       positions: [...this.positions.values()],
-      orders: orders.map(({ localAt: _l, settled: _s, ...o }) => ({ ...o, status: orderStatus(o) as OrderStatus })),
+      orders: orders.map(shown),
       epoch: this.epoch || undefined,
       seq: this.seq,
       generation: this.generation,
@@ -491,11 +516,9 @@ export class AccountStore {
     }
   }
 
-  /** An order with every fill known of it, also from before this process started. */
-  withFills(o: Order): Order {
-    const seen = this.orders.get(o.id) ?? this.dropped.get(o.id)?.order
-    if (seen) return keepExecutions(o, seen)
-    return withFills(o, this.knownFills?.(o.id) ?? [])
+  /** An order just observed, as everyone sees it: the newest version known, listed or not, with every fill ever seen. */
+  shown(o: Order): Order {
+    return shown(this.orders.get(o.id) ?? this.dropped.get(o.id)?.order ?? withFills(o, this.knownFills?.(o.id) ?? []))
   }
 
   order(id: string): Order | undefined {

@@ -14,7 +14,6 @@ import { AccountStore, type OrderSource } from './account'
 import { ApiError, type Transport } from './api/http'
 import { TastyApi, mapOrder, type ScanResult } from './api/tasty'
 import { easternDate } from './orders'
-import { orderStatus } from './orderStatus'
 import { AccountStreamer, type AccountStreamerOptions } from './stream/accountStreamer'
 import { SymbolResolver } from './symbolResolver'
 
@@ -317,9 +316,12 @@ export class Brokerage {
     this.resolver = new SymbolResolver(this.api)
   }
 
-  private seen = (acct: string, d: unknown) => {
-    const orders = this.opts.onOrders ? ordersIn(d, acct) : []
-    if (orders.length) this.opts.onOrders!(acct, orders)
+  private seen = (acct: string, d: unknown, answer = true) => {
+    const orders = ordersIn(d, acct)
+    if (!orders.length) return
+    this.opts.onOrders?.(acct, orders)
+    // The stream's go through apply(); an answer may never get there (its reader failed, or only looks).
+    if (answer) this.stores.get(acct)?.learnFills(orders)
   }
 
   get transport() {
@@ -366,7 +368,7 @@ export class Brokerage {
       (m) => {
         const acct = m.data?.['account-number']
         if (typeof acct !== 'string') return
-        if (m.type === 'Order') this.seen(acct, m.data)
+        if (m.type === 'Order') this.seen(acct, m.data, false)
         this.stores.get(acct)?.apply(m)
       },
       (s, err) => {
@@ -530,12 +532,14 @@ export class Brokerage {
     return lists
   }
 
-  /** Every order in an account since midnight ET, all pages (fetched, not cached). */
+  /** Every order in an account since midnight ET, all pages: fetched, and merged like any other read. */
   async todayOrders(acct: string): Promise<Order[]> {
     const store = this.store(acct)
+    const asOf = store.readMark
     const r = await this.need(this.api).ordersSince(acct, easternDate())
     if (!r.complete) throw new Error(`Could not load every order for today: ${r.error ?? 'incomplete'}`)
-    return r.orders.map((o) => store.withFills(o)).map((o) => ({ ...o, status: orderStatus(o) as Order['status'] }))
+    for (const o of r.orders) store.observeOrder(o, asOf)
+    return r.orders.map((o) => store.shown(o))
   }
 
   // ------------------------------------------------------------ orders

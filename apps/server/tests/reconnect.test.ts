@@ -770,6 +770,87 @@ describe('S5: a change is never sent over a known fill', () => {
     expect(orderStatusText(d.brokerage.snapshot('A1').orders[0])).toBe('Rejected, 0.5 of 1 filled')
   })
 
+  /** Everything that shows an order, each made to show `raw`. */
+  const answer = (path: string, data: unknown) => {
+    const request = d!.transport.request.bind(d!.transport)
+    d!.transport.request = async (m: any, p: string, ...rest: any[]) => (p === `/accounts/A1/${path}` ? { data: structuredClone(data) } : (request as any)(m, p, ...rest))
+  }
+  const sources: Record<string, (raw: any) => unknown> = {
+    stream: (raw) => d!.socket().push('Order', raw),
+    'today’s orders': async (raw) => {
+      answer('orders', { items: [raw] })
+      expect(orderStatusText((await d!.brokerage.todayOrders('A1'))[0])).toBe('Filled')
+    },
+    'live list': async (raw) => {
+      d!.broker.orders = [raw]
+      await d!.brokerage.store('A1').resync()
+    },
+    reconnect: async (raw) => {
+      d!.broker.orders = [raw]
+      ;(d!.brokerage as any).acctStream.attempt = -6 // the first retry after 8 ms instead of 500
+      await d!.reconnect()
+      await until(() => !d!.brokerage.store('A1').resyncInFlight)
+    },
+    start: (raw) => restart([raw]),
+    'single read': async (raw) => {
+      answer(`orders/${raw.id}`, raw)
+      await d!.brokerage.getOrder('A1', String(raw.id))
+    },
+    'group read': async (raw) => {
+      answer('complex-orders/88', { id: 88, orders: [raw] })
+      await d!.brokerage.getComplexOrder('A1', '88')
+    },
+    acknowledgement: async (raw) => {
+      answer(`orders/${raw.id}`, raw)
+      await Brokerage.prototype.transmit.call(d!.brokerage, { kind: 'cancel', account: 'A1', orderId: String(raw.id) })
+    }
+  }
+
+  for (const [full, showFull] of Object.entries(sources))
+    it(`M17: a full fill only the ${full} showed stays everywhere, whatever shows an older rejection next, also after a restart`, async () => {
+      for (const [next, showNext] of Object.entries(sources))
+        for (const later of [0, 1]) // the reviewer's: both at the same time
+          for (const again of [false, true]) {
+            d = await desk()
+            const i = await placeTwo()
+            const o = rawOrder({ 'external-identifier': i.externalIdentifier })
+            const at = o['updated-at'] + 1
+            d.socket().push('Order', two(o, 1))
+            const rejected = done(two(o, 0), 'Rejected', { 'reject-reason': 'Exchange closed', 'updated-at': at })
+            d.socket().push('Order', rejected)
+            const listed = () => d!.brokerage.snapshot('A1').orders.map((x) => [orderStatusText(x), x.rejectReason])
+            const known = () => ({ intent: view(i.id), saved: d!.engine.knownFills('A1', String(o.id)).map((f) => f.filled) })
+            const all = { intent: allFilled, saved: [2] }
+            const where = `${full}, then ${next}, ${later} later${again ? ', restarted' : ''}`
+            await showFull(two(o, 2, { status: 'Filled', editable: false, cancellable: false, 'updated-at': at + later }))
+            expect({ where, ...known(), listed: listed() }).toEqual({ where, ...all, listed: [['Filled', undefined]] })
+            if (again) await restart([])
+            await showNext(rejected)
+            expect({ where, ...known() }).toEqual({ where, ...all })
+            for (const x of listed()) expect({ where, x }).toEqual({ where, x: ['Filled', undefined] })
+            // The history that shows the rejection is a source too, and lists the order again.
+            await sources['today’s orders'](rejected)
+            expect({ where, ...known(), listed: listed() }).toEqual({ where, ...all, listed: [['Filled', undefined]] })
+            d.close()
+            d = undefined
+          }
+    }, 60_000)
+
+  it('M17: today’s orders and the order list show the same newest status, whichever read had it', async () => {
+    d = await desk()
+    const o = two(rawOrder(), 0)
+    d.socket().push('Order', o)
+    const shown = async (raw: any) => {
+      answer('orders', { items: [raw] })
+      const today = await d!.brokerage.todayOrders('A1')
+      expect(today.map(orderStatusText)).toEqual(d!.brokerage.snapshot('A1').orders.map(orderStatusText))
+      return orderStatusText(today[0])
+    }
+    const cancelled = done(two(o, 1), 'Cancelled', { 'updated-at': o['updated-at'] + 2 })
+    expect(await shown(cancelled)).toBe('Cancelled, 1 of 2 filled')
+    expect(await shown(o)).toBe('Cancelled, 1 of 2 filled')
+  })
+
   it('M16: a cancel whose order filled completely is `filled`, whatever status it ended with', async () => {
     for (const status of ['Cancelled', 'Rejected']) {
       const o = rawOrder()

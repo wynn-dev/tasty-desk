@@ -158,6 +158,14 @@ async function holdReviews() {
   }
 }
 
+/** The AAPL orders are exactly these. The account snapshot follows a send on its own, so wait for it, then look again for one too many. */
+async function onlyOrders(page: Page, prices: number[]) {
+  const orders = () => page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.filter((o: any) => o.legs[0].symbol === 'AAPL').map((o: any) => o.price))
+  await expect.poll(orders).toEqual(prices)
+  await page.waitForTimeout(500)
+  expect(await orders()).toEqual(prices)
+}
+
 async function limitTicket(page: Page) {
   const ticket = panel(page, 'ticket')
   await pickSymbol(ticket, 'AAPL')
@@ -201,8 +209,7 @@ test('an edit while a review loads drops it: Review works at once, and the late 
   await expect(frozen).toContainText('4.00')
   await send.click()
   await expect(ticket.locator('.ok-box')).toBeVisible()
-  const orders = await page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.filter((o: any) => o.legs[0].symbol === 'AAPL').map((o: any) => o.price))
-  expect(orders).toEqual([4])
+  await onlyOrders(page, [4])
 })
 
 for (const how of ['answered', 'lost'] as const)
@@ -222,6 +229,5 @@ for (const how of ['answered', 'lost'] as const)
     if (how === 'lost') await expect(ticket.locator('.review.bad')).toContainText('Connection lost')
     else await expect(ticket.locator('.ok-box')).toBeVisible()
     await expect(send).toBeEnabled()
-    const orders = await page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.filter((o: any) => o.legs[0].symbol === 'AAPL').map((o: any) => o.price))
-    expect(orders).toEqual([1])
+    await onlyOrders(page, [1])
   })

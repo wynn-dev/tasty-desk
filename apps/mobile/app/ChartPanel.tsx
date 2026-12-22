@@ -536,13 +536,16 @@ function TallSheet({ open, title, onClose, children }: { open: boolean; title: s
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[height]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ height: 'auto', overflow: 'visible' }}>
+          <div className="td sheetBody" style={{ flex: 'none', height: `calc(${height}px + env(safe-area-inset-bottom, 0px))` }}>
             <div className="paneHead">
               <UI.Sheet.Title>
                 <span className="lbl">{title}</span>
               </UI.Sheet.Title>
             </div>
-            <div className="col" style={{ paddingBottom: 24 }}>{children}</div>
+            <div className="col scroll" style={{ flex: 1 }}>
+              {children}
+              <div style={{ flex: 'none', height: 30 }} />
+            </div>
           </div>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>

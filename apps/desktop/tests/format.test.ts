@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtExact, fmtFill, fmtPrice, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
+import { fmtExact, fmtFill, fmtPrice, fmtQty, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
 import { frozenPrice } from '../src/renderer/src/orders'
 
 describe('H14: prices a trader authorizes are never rounded', () => {
@@ -43,5 +43,11 @@ describe('P3: tables keep the decimals a price has', () => {
   it('fmtTimeET is Eastern and starts the day at 00', () => {
     expect(fmtTimeET(Date.UTC(2026, 11, 22, 9, 30, 54))).toBe('04:30:54')
     expect(fmtTimeET(Date.UTC(2026, 11, 22, 5, 0, 1))).toBe('00:00:01')
+  })
+})
+
+describe('quantities', () => {
+  it('a small quantity is never shown as 0', () => {
+    expect([0.00001, 0.00000001, 1.12345679, 100, 1500].map((q) => fmtQty(q))).toEqual(['0.00001', '0.00000001', '1.12345679', '100', '1500'])
   })
 })

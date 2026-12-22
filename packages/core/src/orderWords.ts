@@ -1,6 +1,6 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
-import { closingAction, isBuy } from './orders'
+import { asSent, bracketAsSent, closingAction, isBuy } from './orders'
 import { isOption, optionLabel, parseOcc } from './symbols'
 import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
@@ -124,9 +124,10 @@ function inWords(o: OrderRequest, env: ShownEnv, exits: string[] = []): string {
   return [legsWords(o), priceWords(o, o.legs.length > 1), tifWords(o), ...(exits.length ? [exits.join(' / ')] : []), envLabel(env)].join(' · ')
 }
 
-/** An order or bracket that is still being edited, in words. */
-export function describeRequest(r: OrderRequest | BracketRequest, env: ShownEnv): string {
-  if (!('entry' in r)) return inWords(r, env)
+/** An order or bracket that is still being edited, in words: with the values the server would send, not as typed. */
+export function describeRequest(draft: OrderRequest | BracketRequest, env: ShownEnv): string {
+  if (!('entry' in draft)) return inWords(asSent(draft), env)
+  const r = bracketAsSent(draft)
   const exits = [{ name: 'TP', price: r.takeProfit }, { name: 'SL', price: r.stopLoss }]
   const set = exits.filter((x) => x.price !== undefined)
   // a bracket without any exit price is refused: say what is missing, never show a plain order

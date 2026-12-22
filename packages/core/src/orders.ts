@@ -152,7 +152,31 @@ export function validateOrder(o: OrderRequest, today = easternDate()): string[] 
   return errs
 }
 
-const num = (n: number) => String(Number(n.toFixed(8)))
+/** A price or quantity as it is sent: at most 8 decimals. */
+const num8 = <T extends number | undefined>(n: T): T => (n === undefined ? n : Number(n.toFixed(8))) as T
+const num = (n: number) => String(num8(n))
+
+/**
+ * An order with exactly the values that are sent: rounded, and only the
+ * prices and date its type has. The server stores this, and the words for a
+ * draft are written from it, so both always say the same.
+ */
+export function asSent(o: OrderRequest): OrderRequest {
+  const limit = o.orderType === 'Limit' || o.orderType === 'Stop Limit'
+  const stop = o.orderType === 'Stop' || o.orderType === 'Stop Limit'
+  return {
+    orderType: o.orderType,
+    timeInForce: o.timeInForce,
+    gtcDate: o.timeInForce === 'GTD' ? o.gtcDate : undefined,
+    price: limit ? num8(o.price) : undefined,
+    priceEffect: limit ? o.priceEffect : undefined,
+    stopTrigger: stop ? num8(o.stopTrigger) : undefined,
+    legs: o.legs.map((l) => ({ instrumentType: l.instrumentType, symbol: l.symbol, quantity: num8(l.quantity), action: l.action }))
+  }
+}
+
+/** The same for a bracket: its entry and both exits. */
+export const bracketAsSent = (b: BracketRequest): BracketRequest => ({ ...b, entry: asSent(b.entry), takeProfit: num8(b.takeProfit), stopLoss: num8(b.stopLoss) })
 
 /** Convert to the dasherized JSON body tastytrade expects. */
 export function toApiOrder(o: OrderRequest, externalIdentifier?: string): Record<string, unknown> {

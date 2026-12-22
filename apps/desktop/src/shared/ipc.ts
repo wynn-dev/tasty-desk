@@ -167,8 +167,12 @@ export interface TastyApi {
   accountSnapshot(): Promise<AccountSnapshot>
   selectAccount(accountNumber: string): Promise<void>
 
-  /** Dry-run into a server-stored intent: the exact request that would be sent. */
-  preview(p: PreviewParams): Promise<OrderIntent>
+  /**
+   * Dry-run into a server-stored intent: the exact request that would be sent.
+   * With `submit` (quick send) it is sent too, but only if it reads exactly as
+   * `said`, the words on the button; else it comes back reviewed, not sent.
+   */
+  preview(p: PreviewParams, said?: string): Promise<OrderIntent>
   /** Send exactly that intent, at most once (retried with the same id if the link drops). */
   submitIntent(p: SubmitParams): Promise<OrderIntent>
   /** Cancel an order or a complex order (main adds the idempotency key). */

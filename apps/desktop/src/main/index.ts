@@ -22,7 +22,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
-import { describeRequest } from '@tasty-desk/core/orderWords'
+import { describeIntent } from '@tasty-desk/core/orderWords'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -612,25 +612,13 @@ function registerIpc() {
 
   // Orders (protocol v2): preview into a server-stored intent, then submit
   // that intent. Every call names its account; nothing is rebuilt here.
-  handle(IPC.preview, async (_e, p: PreviewParams) => {
-    // `submit: true` (simulator/sandbox quick send) sends at once: same gate as a submit.
-    if (p?.submit) {
-      const c = client()
-      const clientRequestId = p.clientRequestId ?? crypto.randomUUID()
-      const order = p.bracket ?? p.order
-      await authorize(`quick:${clientRequestId}`, `send an order on ${p.accountNumber}${order ? `: ${describeRequest(order, c.status?.env)}` : ''}`)
-      const action = sending(c, { id: localId(clientRequestId), clientRequestId, accountNumber: p.accountNumber, operation: p.operation ?? 'place', summary: [`Order on ${p.accountNumber}`] })
-      try {
-        return noteFrom(c, await c.call('orders.preview', { ...p, clientRequestId }))
-      } catch (e) {
-        return lost(c, e, byRequest(c, clientRequestId), action)
-      }
-    }
-    const i = await call('orders.preview', p)
-    noteIntent(i)
-    return i
+  handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
+    const i = noteIntent(await call('orders.preview', p))
+    // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
+    const send = submit && i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && describeIntent(i) === said
+    return send ? submitIntent({ intentId: i.id, accountNumber: i.accountNumber }) : i
   })
-  handle(IPC.submitIntent, async (_e, p: SubmitParams) => {
+  const submitIntent = async (p: SubmitParams) => {
     const c = client()
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
     const known = intents.get(target.intentId)
@@ -652,7 +640,8 @@ function registerIpc() {
     } catch (e) {
       return lost(c, e, intents.get(target.intentId) ?? known, action)
     }
-  })
+  }
+  handle(IPC.submitIntent, (_e, p: SubmitParams) => submitIntent(p))
   handle(IPC.cancelOrder, async (_e, p: CancelTarget) => {
     const c = client()
     const [t] = cancelTargets([p])

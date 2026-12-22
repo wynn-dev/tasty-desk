@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import type { AgentApproval } from '@shared/types'
 import { tasty } from '../api'
 import { useLock } from '../store/app'
+import { ActButton } from './ActButton'
 import { cleanError } from './common'
 import { Modal, settleFocus } from './Modal'
 
@@ -99,9 +100,9 @@ function ApprovalCard({ request, waiting, onAnswered }: { request: AgentApproval
         <button className="danger" data-safe disabled={answering} onClick={reject}>
           Reject
         </button>
-        <button className="primary" disabled={answering} onClick={() => void approve()}>
+        <ActButton className="primary" disabled={answering} onAct={() => void approve()}>
           {answering ? 'Waiting…' : 'Approve'}
-        </button>
+        </ActButton>
       </div>
     </Modal>
   )

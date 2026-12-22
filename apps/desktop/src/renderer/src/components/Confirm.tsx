@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ActButton } from './ActButton'
 import { Modal } from './Modal'
 
 /** A small in-app confirmation. "Keep" has the first focus; Escape keeps too. */
@@ -33,9 +34,9 @@ export function Confirm({
         <button data-safe disabled={sending} onClick={keep}>
           Keep
         </button>
-        <button className={danger ? 'primary sell' : 'primary'} disabled={busy || sending} onClick={onConfirm}>
+        <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending} onAct={onConfirm}>
           {busy || sending ? 'Waiting…' : confirmLabel}
-        </button>
+        </ActButton>
       </div>
     </Modal>
   )

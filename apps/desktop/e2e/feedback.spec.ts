@@ -298,8 +298,8 @@ async function holdReviews() {
     const held: { ok: () => void; no: () => void }[] = ((globalThis as any).__held = [])
     const real = (ipcMain as any)._invokeHandlers.get('order:preview')
     ipcMain.removeHandler('order:preview')
-    ipcMain.handle('order:preview', async (e, p) => {
-      const answer = await real(e, p)
+    ipcMain.handle('order:preview', async (e, ...args) => {
+      const answer = await real(e, ...args)
       return new Promise((ok, no) => held.push({ ok: () => ok(answer), no: () => no(new Error('Connection lost')) }))
     })
   })

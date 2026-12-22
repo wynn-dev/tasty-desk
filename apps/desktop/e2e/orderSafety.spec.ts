@@ -179,7 +179,70 @@ test('Touch ID says the whole order of a quick send, each exit included', async 
   await ticket.locator('label', { hasText: 'Stop loss' }).locator('input').fill('90')
   await ticket.getByRole('button', { name: /^Send/ }).click()
   await expect(ticket.locator('.ok-box')).toBeVisible()
-  expect(await hooks(a, (t) => t.prompts.at(-1)!)).toBe('send an order on 5WT00001: BUY 1 MSFT · LMT 100 · DAY · TP 120.5 GTC / SL 90 GTC · SIM')
+  expect(await hooks(a, (t) => t.prompts.at(-1)!)).toBe('send a bracket order: Buy to Open 1 MSFT (Equity), Limit $100.00 debit, Day, Exits (GTC): take profit $120.50, stop loss $90.00 → Sell to Close 1, Account 5WT00001 (Simulator) · SIMULATOR')
+})
+
+/** MSFT in the ticket, quick send on, at a price and quantity as typed. */
+async function quickTicket(page: Launched['page'], price: string, quantity = '1') {
+  await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.ticket-actions')).toContainText('MSFT')
+  await ticket.getByLabel('Quantity').first().fill(quantity)
+  await ticket.locator('.price-row input').fill(price)
+  return { ticket, send: ticket.getByRole('button', { name: /^Send/ }) }
+}
+
+test('a quick send says the values that go out, not as typed: on the button, in Touch ID and in the stored order', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const { ticket, send } = await quickTicket(page, '1.000000004', '1.123456789')
+  await expect(send).toContainText('BUY 1.12345679 MSFT · LMT 1 · DAY · SIM')
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  expect(await hooks(a, (t) => t.prompts.at(-1)!)).toContain('Buy to Open 1.12345679 MSFT (Equity), Limit $1.00 debit, Day')
+  const sent = await page.evaluate(async () => (await window.tasty.intents()).map((i) => i.request as any))
+  expect(sent.map((r) => [r.price, r.legs[0].quantity])).toEqual([['1', '1.12345679']])
+})
+
+test('a quick send whose stored order differs from its button is not sent: the review shows it, and Send sends that', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  // the order changes between the button and the server
+  await a.app.evaluate(({ ipcMain }) => {
+    const real = (ipcMain as any)._invokeHandlers.get('order:preview')
+    ipcMain.removeHandler('order:preview')
+    ipcMain.handle('order:preview', (e, p, ...rest) => real(e, { ...p, order: { ...p.order, price: 2 } }, ...rest))
+  })
+  const prompts = await hooks(a, (t) => t.prompts.length)
+  const { ticket, send } = await quickTicket(page, '1')
+  await send.click()
+  await expect(ticket).toContainText('Not sent: the order differs from what the button said. Check it, then press Send.')
+  await expect(send).toContainText('BUY 1 MSFT · LMT 2 · DAY · SIM')
+  expect(await hooks(a, (t) => t.prompts.length)).toBe(prompts)
+  expect(await page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.dispatch !== undefined).length)).toBe(0)
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  await expect(ticket).not.toContainText('Not sent')
+  expect(await hooks(a, (t) => t.prompts.at(-1)!)).toContain('Limit $2.00 debit')
+})
+
+test('Orders shows the date of a GTD order, and never a small quantity as 0', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10)
+  const dates = [day(20), day(40)]
+  for (const gtcDate of dates) await placeOrder(page, { ...order(1), timeInForce: 'GTD', gtcDate })
+  await placeOrder(page, { ...order(1), legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 0.00001, action: 'Buy to Open' }] })
+  await showTab(page, 'Orders')
+  const rows = panel(page, 'orders').locator('tbody tr')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.nth(0)).toContainText('Buy to Open 0.00001 AAPL')
+  await expect(rows.nth(1)).toContainText(`GTD ${dates[1]}`)
+  await expect(rows.nth(2)).toContainText(`GTD ${dates[0]}`)
 })
 
 const cancelsOf = (page: Launched['page'], orderId: string) =>
@@ -1013,11 +1076,35 @@ test('a quick send whose answer is lost is unknown in the ticket, until the serv
   await pickSymbol(ticket, 'MSFT')
   await expect(ticket.locator('.legs')).toContainText('MSFT')
   await ticket.locator('.price-row input').fill('1')
-  await loseAnswer(() => ticket.locator('button.primary').click())
+  // reviewed, and on its way once Touch ID allows it
+  await hooks(a, (t) => (t.auth = 'wait'))
+  const n = await hooks(a, (t) => t.prompts.length)
+  await ticket.locator('button.primary').click()
+  await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(n + 1)
+  await loseAnswer(() => hooks(a, (t) => t.settle!(true)))
   await expect(ticket).toContainText(/outcome unknown/i)
+  await expect(ticket.getByRole('button', { name: /^Send/ })).toHaveCount(0)
   await back()
   await expect(ticket.locator('.ok-box')).toBeVisible()
   await expect(ticket).not.toContainText(/outcome unknown/i)
+  expect(await dispatched(page, 'MSFT')).toEqual({ sent: 1, reviews: 1 })
+  await stop()
+})
+
+test('a quick send whose review never arrives sends nothing, and can be sent again', async () => {
+  const { page, loseAnswer, back, stop } = await behindProxy()
+  await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  await loseAnswer(() => ticket.getByRole('button', { name: /^Send/ }).click())
+  await expect(ticket.locator('.review.bad')).toBeVisible()
+  await back()
+  expect((await dispatched(page, 'MSFT')).sent).toBe(0)
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
   expect(await dispatched(page, 'MSFT')).toEqual({ sent: 1, reviews: 1 })
   await stop()
 })

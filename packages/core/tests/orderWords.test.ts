@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { describeIntent, describeRequest, workingWords } from '../src/orderWords'
-import { toApiBracket } from '../src/orders'
+import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
 const entry: OrderRequest = {
@@ -20,6 +20,20 @@ describe('an order in words', () => {
     expect(describeRequest(bracket, 'mock')).toBe(words)
     // and the same once the server has stored it
     expect(describeIntent({ operation: 'bracket', env: 'mock', request: toApiBracket(bracket, 'td-1') } as unknown as OrderIntent)).toBe(words)
+  })
+
+  it('says the values that are sent, not as typed: every quantity and price at 8 decimals, exits included', () => {
+    const typed: BracketRequest = {
+      entry: { ...entry, price: 101.000000004, stopTrigger: 100.123456789, legs: [{ ...entry.legs[0], quantity: 1.123456789 }] },
+      takeProfit: 110.000000006,
+      stopLoss: 95.999999999,
+      exitTif: 'GTC'
+    }
+    const words = 'BUY 1.12345679 AAPL · STP LMT 100.12345679/101 · GTD 2026-12-31 · TP 110.00000001 GTC / SL 96 GTC · SIM'
+    expect(describeRequest(typed, 'mock')).toBe(words)
+    expect(describeIntent({ operation: 'bracket', env: 'mock', request: toApiBracket(bracketAsSent(typed), 'td-1') } as unknown as OrderIntent)).toBe(words)
+    // a price or date its type does not have is neither sent nor said
+    expect(describeRequest({ ...entry, orderType: 'Market', timeInForce: 'Day' }, 'mock')).toBe('BUY 2 AAPL · MKT · DAY · SIM')
   })
 
   it('says what is missing: a bracket without exits never reads as a plain order', () => {

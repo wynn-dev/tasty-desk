@@ -17,6 +17,7 @@ import type {
   TimeInForce
 } from '@shared/types'
 import { tasty } from '../api'
+import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET } from '../format'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
@@ -411,7 +412,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
 
-  const doReview = async () => {
+  /** `send`: quick send, from its button only. Anything else reviews. */
+  const doReview = async (send = false) => {
     if (!legs.length || lookup || !acct || busy || latched || noReview || !dataLive || reviewLock.current || sendLock.current) return
     reviewLock.current = true
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
@@ -420,7 +422,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const frozenKey = draftKey({ acct, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
-    const send = quickSend
+    // what the button said: only an order that reads exactly the same goes out unseen
+    const said = send ? words() : undefined
     setPhase({ kind: 'reviewing', token, key: frozenKey, send })
     // Quick send has its own stable operation id per frozen draft: a retry returns the same intent.
     if (send && quickOp.current?.key !== frozenKey) quickOp.current = { key: frozenKey, id: crypto.randomUUID() }
@@ -434,14 +437,17 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         ...(useBracket ? { operation: 'bracket' as const, bracket: bracketReq(px) } : { operation: 'place' as const, order: request(px) }),
         clientRequestId: send ? quickOp.current!.id : crypto.randomUUID(),
         submit: send || undefined
-      })
+      }, said)
       // Answered: this operation is over. Only a send with no answer keeps its id, so trying again cannot send it twice.
       if (send) quickOp.current = null
       putIntent(intent)
       // An answer to an out-of-date review is ignored (a quick send still latches).
       if (token !== reviewSeq.current && !(send && intent.dispatch !== undefined)) return send ? setPhase({ kind: 'editing' }) : undefined
       if (send && intent.dispatch !== undefined) setPhase({ kind: 'outcome', intentId: intent.id, key: frozenKey, sent: true })
-      else setPhase(intent.outcome === 'reviewed' ? { kind: 'reviewed', key: frozenKey, intent } : { kind: 'outcome', intentId: intent.id })
+      else {
+        setPhase(intent.outcome === 'reviewed' ? { kind: 'reviewed', key: frozenKey, intent } : { kind: 'outcome', intentId: intent.id })
+        if (send && intent.outcome === 'reviewed') setSendError('Not sent: the order differs from what the button said. Check it, then press Send.')
+      }
     } catch (e) {
       if (token !== reviewSeq.current && !send) return
       // A quick send that failed in transit may have gone out: stay latched, and say so also after an edit.
@@ -459,6 +465,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const intent = reviewed
     const sentKey = key
     freezeActions()
+    setSendError(null)
     setPhase({ kind: 'sending', key: sentKey, intent })
     try {
       // Exactly the reviewed intent, on its own account. Never rebuilt here.
@@ -530,12 +537,15 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (l.instrument.instrumentType === 'Equity Option' ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
   const est = !lookup && limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
 
+  /** The draft in words. */
+  const words = () => {
+    const order = { ...request(), stopTrigger: Number(stop) || undefined }
+    return describeRequest(useBracket ? { ...bracketReq(), entry: order } : order, status?.env)
+  }
   /** Everything the button's order does, exits included: once reviewed, read from the request the server will send. */
   const describe = () => {
     const intent = reviewed ?? (phase.kind === 'sending' ? phase.intent : undefined)
-    if (intent) return `${describeIntent(intent)} · ${intent.accountNumber}`
-    const order = { ...request(), stopTrigger: Number(stop) || undefined }
-    return `${describeRequest(useBracket ? { ...bracketReq(), entry: order } : order, status?.env)} · ${acct ?? 'no account'}`
+    return intent ? `${describeIntent(intent)} · ${intent.accountNumber}` : `${words()} · ${acct ?? 'no account'}`
   }
   const live = status?.env === 'production'
   const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'
@@ -817,19 +827,19 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </button>
             ) : reviewed || phase.kind === 'sending' ? (
               <>
-                <button className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} onClick={() => void doSend()}>
+                <ActButton className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} onAct={() => void doSend()}>
                   {phase.kind === 'sending' ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
                   <small>{describe()}</small>
-                </button>
+                </ActButton>
                 <button className="ghost" disabled={phase.kind === 'sending'} onClick={() => setPhase({ kind: 'editing' })}>
                   Edit order
                 </button>
               </>
             ) : (
-              <button className="primary" disabled={noReview || busy || qty <= 0 || !acct || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
+              <ActButton key={quickSend ? 'send' : 'review'} className="primary" disabled={noReview || busy || qty <= 0 || !acct || missingPrice || !dataLive || !!lookup} onAct={() => void doReview(quickSend)}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{waitHint ?? describe()}</small>
-              </button>
+              </ActButton>
             )}
             {(reviewOnly || noReview) && (
               <div className="note warn">

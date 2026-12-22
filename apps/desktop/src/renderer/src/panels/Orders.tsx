@@ -1,11 +1,13 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
 import { orderStatusText } from '@tasty-desk/core/orderStatus'
+import { tifWords } from '@tasty-desk/core/orderWords'
 import { isOption, optionLabel } from '@shared/symbols'
 import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { CancelJobResult } from '@shared/ipc'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
+import { ActButton } from '../components/ActButton'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
@@ -201,7 +203,7 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
           </span>
         )}
       </td>
-      <td>{o.timeInForce}</td>
+      <td>{o.timeInForce === 'GTD' ? tifWords(o) : o.timeInForce}</td>
       <td className={`status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
         {orderStatusText(o)}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
@@ -210,19 +212,19 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
       <td className="num">{fmtFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges} onClick={() => void cancel()}>
+          <ActButton className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges} onAct={() => void cancel()}>
             Cancel
-          </button>
+          </ActButton>
         )}
         {working && o.complexOrderId && (
-          <button
+          <ActButton
             className="small"
             disabled={!!noChanges || cancelBusy}
             title={noChanges ?? 'Cancel the whole bracket'}
-            onClick={() => onCancelBracket({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}
+            onAct={() => onCancelBracket({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}
           >
             Cancel bracket
-          </button>
+          </ActButton>
         )}
       </td>
     </tr>
@@ -265,9 +267,9 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
               </div>
             ))}
             <span className="inline-confirm">
-              <button className="small primary" disabled={busy} onClick={() => void sendChange()}>
+              <ActButton className="small primary" disabled={busy} onAct={() => void sendChange()}>
                 Send change{change.env === 'production' ? ' · LIVE' : ''}
-              </button>
+              </ActButton>
               <button className="small ghost" disabled={busy} onClick={discard}>
                 Discard
               </button>
@@ -380,9 +382,9 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
               )}
               {i.cancelAgain?.map(({ orderId }) => (
                 // stays enabled during its own review: a disabled button loses the focus the dialog gives back
-                <button key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} onClick={() => void reviewAgain(i, orderId)}>
+                <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} onAct={() => void reviewAgain(i, orderId)}>
                   {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
-                </button>
+                </ActButton>
               ))}
               {!i.acknowledgedAt && (
                 <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
@@ -456,14 +458,14 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           ]}
         />
         <span className="spacer" />
-        <button
+        <ActButton
           className="danger"
           disabled={!working.length || !!noChanges}
           title={noChanges}
-          onClick={cancelAll}
+          onAct={cancelAll}
         >
           Cancel all
-        </button>
+        </ActButton>
       </Toolbar>
       <InFlight account={account} reported={reported} />
       {status.length > 0 && <div className="error-box">{status.join(' · ')}</div>}

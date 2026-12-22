@@ -557,6 +557,8 @@ async function everyMenu(page: Page, g: Locator, where: string) {
   await inside(g.locator('.add-menu'), `add panel ${where}`)
   await g.locator('.add-menu').getByText('Option Chain').click()
   const chain = g.locator('[data-panel="chain"]')
+  // A popout grows into a desk a moment after its second panel, and a menu closes when the window changes size.
+  await page.waitForFunction((w) => window.innerWidth >= w, DESK[0]!)
   await pickSymbol(chain, 'SPY')
   await chain.getByRole('button', { name: /Columns/ }).click()
   // This one hangs on the window, not in the panel.

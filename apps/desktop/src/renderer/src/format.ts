@@ -78,9 +78,10 @@ export function fmtInt(v: number | undefined): string {
   return fmtFixed(v, 0)
 }
 
+/** A quantity with all the decimals an order can have (8): a small one never reads as 0. */
 export function fmtQty(v: number): string {
   if (Number.isInteger(v)) return String(v)
-  return fmtFixed(v, 4).replace(/\.?0+$/, '')
+  return fmtFixed(v, 8).replace(/\.?0+$/, '')
 }
 
 export const signClass = (v: number | undefined) => (v === undefined || !Number.isFinite(v) || v === 0 ? '' : v > 0 ? 'up' : 'down')

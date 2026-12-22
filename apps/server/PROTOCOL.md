@@ -140,7 +140,7 @@ Types (`OrderRequest`, `OrderIntent`, `Instrument`, `ConnectionStatus`, …) are
 
 ### User state
 
-`state.*` stores small JSON documents that the owner's apps share: chart drawings, indicators and series type per symbol (`chart/<symbol>`), and later watchlists or preferences. It is **per server**, not per device, so every paired device reads and writes the same values (any device with `read` may, since it is the owner's own UI state, not brokerage data). Writes are last-write-wins.
+`state.*` stores small JSON documents that the owner's apps share: chart drawings, indicators and series type per symbol (`chart/<symbol>`), and later preferences. It is **per server**, not per device, so every paired device reads and writes the same values (any device with `read` may, since it is the owner's own UI state, not brokerage data). Writes are last-write-wins. Watchlists have methods of their own (`watchlists.*`), with a revision.
 
 ```ts
 interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: string; deviceId?: string; deleted?: boolean }

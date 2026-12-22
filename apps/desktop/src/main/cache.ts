@@ -2,7 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { UserStateEntry } from '@shared/desktop'
-import type { AccountSnapshot, Candle, Env, LinkState, Quote } from '@shared/types'
+import type { AccountSnapshot, Candle, Env, LinkState, Quote, Watchlist } from '@shared/types'
 import { dataDir, store } from './settings'
 
 /**
@@ -24,6 +24,7 @@ export interface CacheFile {
   /** most recent bars per candle key, newest key first */
   candles: { key: string; at: number; bars: Candle[] }[]
   userState: UserStateEntry[]
+  watchlists?: Watchlist[]
   /** which instrument each link colour showed (charts, tickets and chains follow it) */
   link?: LinkState
   /** user-state keys written while offline, not yet on the server */
@@ -53,6 +54,8 @@ export class StartupCache {
         const d = JSON.parse(readFileSync(path, 'utf8')) as CacheFile
         // URL-only caches from older versions may already contain another server's data.
         if (d?.v === 1 && d.serverId && d.serverId === store.server?.serverId) this.data = { ...empty(), ...d }
+        // The lists are the owner's, not a server's: they go to the next one if it has none.
+        else if (d?.v === 1) this.data.watchlists = d.watchlists
       }
     } catch (e) {
       console.error('[cache] unreadable, ignoring', (e as Error).message)

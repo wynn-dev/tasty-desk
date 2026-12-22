@@ -1,6 +1,7 @@
 // Types only the desktop app uses (main <-> renderer). Shared brokerage and
 // protocol types live in @tasty-desk/core and @tasty-desk/protocol.
 import type { UserStateEntry } from '@tasty-desk/protocol'
+import type { WatchlistsView } from './watchlists'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
 
 export type { UserStateEntry }
@@ -45,6 +46,7 @@ export interface BootState {
   /** last known quotes (cache or live), so rows have numbers before the socket is up */
   quotes: [string, Quote][]
   userState: UserStateEntry[]
+  watchlists: WatchlistsView
   freshness: Freshness
   lock: LockState
   /** an order action could not be written to disk, and still is not */

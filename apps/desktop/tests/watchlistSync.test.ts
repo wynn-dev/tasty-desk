@@ -1,0 +1,249 @@
+import { ERR, RpcError } from '@tasty-desk/protocol'
+import { describe, expect, it, vi } from 'vitest'
+import { WatchlistSync } from '../src/main/watchlists'
+import type { SyncedWatchlists, Watchlist } from '../src/shared/types'
+
+const items = (...syms: string[]) => syms.map((s) => ({ symbol: s, instrumentType: 'Equity' as const, streamerSymbol: s }))
+const list = (name: string, ...syms: string[]): Watchlist => ({ name, items: items(...syms) })
+const add = (to: string, s: string) => ({ op: 'add' as const, list: to, item: items(s)[0]! })
+const settle = () => new Promise((r) => setTimeout(r, 5))
+
+/** The server's side of the contract: a write needs the current revision, and everyone else hears of it. */
+class Server {
+  data: SyncedWatchlists = { lists: [], rev: 0 }
+  clients = new Set<Client>()
+  sets = 0
+  set(lists: Watchlist[], baseRev = this.data.rev, from?: Client) {
+    if (baseRev !== this.data.rev) throw new RpcError(ERR.conflict, 'changed on another device')
+    this.data = structuredClone({ lists, rev: this.data.rev + 1 })
+    for (const c of this.clients) if (c !== from) c.emit('watchlists', this.data)
+    return this.data
+  }
+}
+
+class Client {
+  state = 'idle'
+  features = ['watchlists']
+  private on_ = new Map<string, Set<(p: never) => void>>()
+  /** runs before the server sees the next call */
+  before: ((method: string) => unknown) | undefined
+  constructor(private server: Server) {}
+  on(e: string, cb: (p: never) => void) {
+    if (!this.on_.has(e)) this.on_.set(e, new Set())
+    this.on_.get(e)!.add(cb)
+    return () => this.on_.get(e)!.delete(cb)
+  }
+  emit(e: string, p?: unknown) {
+    for (const cb of this.on_.get(e) ?? []) cb(p as never)
+  }
+  async up() {
+    this.server.clients.add(this)
+    this.state = 'ready'
+    this.emit('state')
+    this.emit('ready')
+    await settle()
+  }
+  down() {
+    this.server.clients.delete(this)
+    this.state = 'offline'
+    this.emit('state')
+  }
+  async call(method: string, p?: { lists: Watchlist[]; baseRev: number }) {
+    await this.before?.(method)
+    if (this.state !== 'ready') throw new RpcError(ERR.connectionLost, 'gone')
+    if (method === 'watchlists.get') return structuredClone(this.server.data)
+    this.server.sets++
+    return structuredClone(this.server.set(p!.lists, p!.baseRev, this))
+  }
+}
+
+function desktop(server: Server, initial: { cached?: Watchlist[]; own?: Watchlist[] } = {}) {
+  const client = new Client(server)
+  const notify = vi.fn()
+  const ownSaved = vi.fn()
+  const sync = new WatchlistSync(initial, { notify, ownSaved, retryMs: 1 })
+  sync.attach(client as never)
+  return { client, sync, notify, ownSaved, lists: () => sync.view().lists }
+}
+
+describe('the desktop shows the lists of the server', () => {
+  it('an edit on one device shows on the other', async () => {
+    const server = new Server()
+    server.set([list('Main', 'SPY')])
+    const a = desktop(server)
+    const b = desktop(server)
+    await a.client.up()
+    await b.client.up()
+    await a.sync.edit(add('Main', 'AAPL'))
+    expect(b.lists()).toEqual([list('Main', 'SPY', 'AAPL')])
+    expect(b.notify).toHaveBeenLastCalledWith(expect.objectContaining({ lists: b.lists() }))
+    await b.sync.edit({ op: 'delete', list: 'Main' })
+    expect(a.lists()).toEqual([])
+  })
+
+  it('an edit shows at once, and is made again on the newest lists when another device was first', async () => {
+    const server = new Server()
+    server.set([list('Main', 'SPY')])
+    const { sync, client, lists } = desktop(server)
+    await client.up()
+    client.before = (m) => {
+      if (m !== 'watchlists.set') return
+      client.before = undefined
+      // written behind this client's back: its event is still on the way
+      server.data = { lists: [list('Main', 'SPY', 'TLT'), list('Phone')], rev: server.data.rev + 1 }
+    }
+    const done = sync.edit(add('Main', 'AAPL'))
+    expect(lists()).toEqual([list('Main', 'SPY', 'AAPL')])
+    await done
+    expect(server.data.lists).toEqual([list('Main', 'SPY', 'TLT', 'AAPL'), list('Phone')])
+    expect(lists()).toEqual(server.data.lists)
+  })
+
+  it('edits made at the same time are all kept, in order', async () => {
+    const server = new Server()
+    const { sync, client, lists } = desktop(server, { cached: [list('Main')] })
+    await client.up()
+    await Promise.all(['A', 'B', 'C'].map((s) => sync.edit(add('Main', s))))
+    expect(server.data.lists).toEqual([list('Main', 'A', 'B', 'C')])
+    expect(lists()).toEqual(server.data.lists)
+  })
+
+  it('a refused edit is taken back, with the reason', async () => {
+    const server = new Server()
+    server.set([list('Main', 'SPY')])
+    const { sync, client, lists } = desktop(server)
+    await client.up()
+    client.before = (m) => {
+      if (m === 'watchlists.set') throw new RpcError(ERR.badRequest, 'too many')
+    }
+    await expect(sync.edit(add('Main', 'AAPL'))).rejects.toThrow('Not saved: too many')
+    expect(lists()).toEqual([list('Main', 'SPY')])
+  })
+})
+
+describe('without a server', () => {
+  it('the last lists are shown and cannot be changed; what changed meanwhile shows on reconnect', async () => {
+    const server = new Server()
+    server.set([list('Main', 'SPY')])
+    const { sync, client, lists } = desktop(server, { cached: [list('Main', 'OLD')] })
+    expect(lists()).toEqual([list('Main', 'OLD')])
+    expect(sync.view().locked).toMatch(/Offline/)
+    await expect(sync.edit(add('Main', 'AAPL'))).rejects.toThrow(/Offline/)
+    expect(lists()).toEqual([list('Main', 'OLD')])
+
+    await client.up()
+    expect(sync.view()).toEqual({ lists: [list('Main', 'SPY')], locked: undefined, problem: undefined })
+    client.down()
+    server.set([list('Main', 'TLT')])
+    expect(lists()).toEqual([list('Main', 'SPY')])
+    await client.up()
+    expect(lists()).toEqual([list('Main', 'TLT')])
+  })
+
+  it('an edit the connection dropped under says so, and the lists then show whether it was saved', async () => {
+    const server = new Server()
+    server.set([list('Main', 'SPY')])
+    const { sync, client, lists } = desktop(server)
+    await client.up()
+    client.before = (m) => m === 'watchlists.set' && client.down()
+    await expect(sync.edit(add('Main', 'AAPL'))).rejects.toThrow(/did not answer/)
+    client.before = undefined
+    await client.up()
+    expect(lists()).toEqual([list('Main', 'SPY')])
+  })
+
+  it('a server too old to keep lists says so', async () => {
+    const { sync, client } = desktop(new Server(), { own: [list('Main', 'SPY')] })
+    client.features = []
+    await client.up()
+    await expect(sync.edit(add('Main', 'AAPL'))).rejects.toThrow(/Update it/)
+    expect(sync.view().lists).toEqual([list('Main', 'SPY')])
+  })
+})
+
+describe('the lists a desktop had of its own', () => {
+  it('go to a server that has none', async () => {
+    const server = new Server()
+    const own = [list('Mine', 'NVDA'), list('Mine', 'AMD')]
+    const { client, lists, ownSaved } = desktop(server, { own })
+    // shown before there is a server, twins apart
+    expect(lists()).toEqual([list('Mine', 'NVDA'), list('Mine (2)', 'AMD')])
+    await client.up()
+    expect(server.data).toEqual({ lists: lists(), rev: 1 })
+    expect(ownSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('join the lists of a server that has some, once', async () => {
+    const server = new Server()
+    server.set([list('Main', 'TLT', 'SPY')])
+    const { client, sync, lists, ownSaved } = desktop(server, { own: [list('Main', 'SPY', 'QQQ'), list('Mine', 'NVDA')] })
+    await client.up()
+    expect(server.data.lists).toEqual([list('Main', 'TLT', 'SPY', 'QQQ'), list('Mine', 'NVDA')])
+    expect(ownSaved).toHaveBeenCalledTimes(1)
+    // removed afterwards, here and on the phone: gone for good
+    await sync.edit({ op: 'delete', list: 'Mine' })
+    server.set([list('Main', 'TLT')])
+    client.down()
+    await client.up()
+    expect(lists()).toEqual([list('Main', 'TLT')])
+    expect(server.data.lists).toEqual([list('Main', 'TLT')])
+    expect(ownSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('that the server refuses stay shown, say why, and go with the next edit that makes them fit', async () => {
+    const server = new Server()
+    server.set([list('Main', 'SPY')])
+    const { client, sync, lists, ownSaved } = desktop(server, { own: [list('Mine', 'NVDA'), list('Bad')] })
+    client.before = (m) => {
+      if (m === 'watchlists.set' && sync.view().lists.length > 2) throw new RpcError(ERR.badRequest, 'too many lists')
+    }
+    await client.up()
+    expect(sync.view().problem).toMatch(/too many lists/)
+    expect(lists()).toHaveLength(3)
+    expect(ownSaved).not.toHaveBeenCalled()
+    await sync.edit({ op: 'delete', list: 'Bad' })
+    expect(server.data.lists).toEqual([list('Main', 'SPY'), list('Mine', 'NVDA')])
+    expect(sync.view().problem).toBeUndefined()
+    expect(ownSaved).toHaveBeenCalledTimes(1)
+  })
+
+  it('are kept while the connection drops under the upload', async () => {
+    const server = new Server()
+    const { client, ownSaved } = desktop(server, { own: [list('Mine', 'NVDA')] })
+    client.before = (m) => m === 'watchlists.set' && client.down()
+    await client.up()
+    expect(ownSaved).not.toHaveBeenCalled()
+    client.before = undefined
+    await client.up()
+    expect(server.data.lists).toEqual([list('Mine', 'NVDA')])
+    expect(ownSaved).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('a desktop without lists of its own', () => {
+  it('gives the ones it shows to a new server, but adds nothing to one that has lists', async () => {
+    const fresh = new Server()
+    const a = desktop(fresh)
+    await a.client.up()
+    expect(fresh.data.lists.map((l) => l.name)).toEqual(['Main'])
+
+    const used = new Server()
+    used.set([list('Phone', 'GLD')])
+    const b = desktop(used)
+    await b.client.up()
+    expect(b.lists()).toEqual([list('Phone', 'GLD')])
+    expect(used.sets).toBe(0)
+  })
+
+  it('takes the lists of a phone that seeded the new server first', async () => {
+    const server = new Server()
+    const { client, lists } = desktop(server)
+    client.before = (m) => {
+      if (m !== 'watchlists.set' || server.data.rev) return
+      server.data = { lists: [list('Phone', 'GLD')], rev: 1 }
+    }
+    await client.up()
+    expect(server.data.lists).toEqual([list('Phone', 'GLD')])
+    expect(lists()).toEqual(server.data.lists)
+  })
+})

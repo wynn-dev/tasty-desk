@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { Freshness, LockState } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
 import { resubscribeAll, seedQuotes } from './quotes'
 import { applyUserState } from './userState'
@@ -31,6 +32,7 @@ export const agentBox = new Box<AgentStatus | null>(null)
 export const lockBox = new Box<LockState | null>(null)
 export const freshnessBox = new Box<Freshness>({ live: false })
 export const unsavedBox = new Box(false)
+export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 /** order intents by id (this device's, other devices' and agents'), kept fresh by server events */
 export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 /** server alarms the owner has not dismissed */
@@ -42,6 +44,12 @@ export function putIntent(i: OrderIntent) {
   const m = new Map(intentsBox.get())
   m.set(i.id, i)
   intentsBox.set(m)
+}
+
+/** A list that did not change stays the same object, so its panels do not redraw. */
+function putWatchlists(v: WatchlistsView) {
+  const before = new Map(watchlistsBox.get().lists.map((l) => [JSON.stringify(l), l]))
+  watchlistsBox.set({ ...v, lists: v.lists.map((l) => before.get(JSON.stringify(l)) ?? l) })
 }
 
 export function dismissAlarm(a: ServerAlarm) {
@@ -162,6 +170,7 @@ export async function initAppStores() {
   tasty.on('freshness', afterSnapshot((f) => freshnessBox.set(f)))
   tasty.on('unsaved', afterSnapshot((u) => unsavedBox.set(u)))
   tasty.on('userState', afterSnapshot(applyUserState))
+  tasty.on('watchlists', afterSnapshot(putWatchlists))
 
   const init = await tasty.init()
   const { boot } = init
@@ -176,6 +185,7 @@ export async function initAppStores() {
   lockBox.set(boot.lock)
   freshnessBox.set(boot.freshness)
   unsavedBox.set(boot.unsaved)
+  watchlistsBox.set(boot.watchlists)
   if (boot.agent) showAgent(boot.agent)
   seedQuotes(boot.quotes)
   for (const entry of boot.userState) applyUserState(entry)
@@ -198,6 +208,7 @@ export const useAgent = () => agentBox.use()
 export const useLock = () => lockBox.use()
 export const useFreshness = () => freshnessBox.use()
 export const useUnsaved = () => unsavedBox.use()
+export const useWatchlists = () => watchlistsBox.use()
 export const useIntents = () => intentsBox.use()
 export const useAlarms = () => alarmsBox.use()
 

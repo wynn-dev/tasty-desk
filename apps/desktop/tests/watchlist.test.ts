@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { layoutCols, type TextWidths } from '../src/renderer/src/panels/watchlistLayout'
-import { mergeImported, newListError, withUniqueNames } from '../src/renderer/src/watchlists'
+import { applyEdit, mergeImported, mergeOwn, newListError, renamedTo, withUniqueNames } from '../src/shared/watchlists'
 
 const list = (name: string, ...syms: string[]) => ({ name, items: syms.map((s) => ({ symbol: s, instrumentType: 'Equity' as const, streamerSymbol: s })) })
 const names = (ls: { name: string }[]) => ls.map((l) => l.name)
@@ -41,6 +41,47 @@ describe('importing tastytrade watchlists', () => {
     expect(newListError(remote, 'Energy')).toBeNull()
     expect(newListError(remote, '  ')).toMatch(/Enter a name/)
     expect(newListError(remote, ' tech ')).toMatch(/already have a list named “Tech”/)
+  })
+})
+
+describe('lists shared with other devices', () => {
+  const main = list('Main', 'SPY', 'QQQ')
+
+  it('the lists of this computer join the ones of the server by name, the symbols of the server first', () => {
+    const merged = mergeOwn([list('Main', 'TLT', 'SPY'), list('Phone', 'GLD')], [main, list('phone', 'SLV'), list('Desk', '/ES')])
+    expect(merged).toEqual([list('Main', 'TLT', 'SPY', 'QQQ'), list('Phone', 'GLD', 'SLV'), list('Desk', '/ES')])
+    expect(mergeOwn(merged, [main])).toBe(merged)
+  })
+
+  it('names the server would refuse, twins but for the case or too long, become names of their own', () => {
+    const long = 'x'.repeat(70)
+    const fixed = names(withUniqueNames([list('Tech'), list('tech'), list(long, 'A'), list(long, 'B')]))
+    expect(fixed).toEqual(['Tech', 'tech (2)', 'x'.repeat(64), `${'x'.repeat(60)} (2)`])
+  })
+
+  it('an edit made twice changes nothing the second time', () => {
+    const item = list('', 'AAPL').items[0]!
+    for (const e of [
+      { op: 'add', list: 'Main', item },
+      { op: 'add', list: 'Gone', item },
+      { op: 'remove', list: 'Main', symbol: 'SPY' },
+      { op: 'create', list: 'New' },
+      { op: 'delete', list: 'Main' },
+      { op: 'import', lists: [list('Main', 'IWM')] }
+    ] as const) {
+      const once = applyEdit([main], e as never)
+      expect(once, e.op).not.toEqual([main])
+      expect(applyEdit(once, e as never), e.op).toBe(once)
+    }
+  })
+
+  it('tells a renamed list from a deleted one', () => {
+    const before = [main, list('Tech', 'NVDA')]
+    expect(renamedTo(before, [main, list('Chips', 'NVDA')], 'Tech')).toBe('Chips')
+    expect(renamedTo(before, [main], 'Tech')).toBeUndefined()
+    expect(renamedTo(before, [main, list('TECH', 'AMD')], 'Tech')).toBe('TECH')
+    // the same symbols in a list that was already there is not the renamed one
+    expect(renamedTo([...before, list('Copy', 'NVDA')], [main, list('Copy', 'NVDA')], 'Tech')).toBeUndefined()
   })
 })
 

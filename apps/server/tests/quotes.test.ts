@@ -56,10 +56,14 @@ describe('executable quotes', () => {
     expect(hub.executable('QQQ', 'bid').reason).toBe('missing')
 
     // A side going away (DXLink NaN) clears it rather than keeping the old price.
-    const onRow = (hub as unknown as { onRow: (t: string, r: unknown[], o: number, c: Record<string, number>) => void }).onRow
-    onRow('Quote', ['Quote', 'SPY', 'NaN', 101, 5, 5, Date.now(), Date.now()], 0, { eventType: 0, eventSymbol: 1, bidPrice: 2, askPrice: 3, bidSize: 4, askSize: 5, bidTime: 6, askTime: 7 })
-    expect(hub.executable('SPY', 'bid').reason).toBe('missing')
+    // Ticks pause meanwhile: the next one would quote both sides again.
+    const { rate } = server
+    server.rate = 0
+    server.pushQuote({ eventSymbol: 'SPY', bidPrice: 'NaN', askPrice: 101, bidSize: 5, askSize: 5, bidTime: Date.now(), askTime: Date.now() })
     await waitFor(() => quotes.get('SPY')?.bid === undefined && quotes.get('SPY')?.ask === 101)
+    expect(hub.executable('SPY', 'bid').reason).toBe('missing')
+    expect(hub.executable('SPY', 'ask').price).toBe(101)
+    server.rate = rate
 
     // Disconnect: nothing is executable and the clear reaches the sink.
     await waitFor(() => (quotes.get('SPY')?.bid ?? 0) > 0)

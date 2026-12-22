@@ -11,7 +11,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 ## What it does
 
-- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type; you can add, remove (swipe or EDIT) and reorder.
+- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe to remove, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;
@@ -113,7 +113,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 |---|---|
 | `pairing` | A wrong code is refused. A pairing link pairs the device (Secure Enclave key), turns on the trade key and goes live. The server lists the device with the right permissions and a trade key. |
 | `lock` | A failed biometric check keeps the cover up, and no password field ever appears; a passing check unlocks. |
-| `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. |
+| `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. Dragging the first symbol down three rows and back updates the server's saved order. |
 | `ticket` | Bid, mid and ask follow the market. Review first, then the exact send text. An edit drops the review. The send is signed with the trade key (the server's audit log says so), and there is exactly one submit. |
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
 | `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe: three server intents, each signed once with the trade key and sent once. |
@@ -130,7 +130,7 @@ one test --target ios --device <iPhone simulator udid> \
   --app ".one/native/ios-simulator/Tasty Desk.app" --scheme tastydesk
 ```
 
-Result on the iPhone 18 Pro simulator (iOS 27.2): **8 of 8 pass**, three runs in a row (about 50 s each).
+The original eight cases passed three runs in a row on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
 
 Things to know:
 
@@ -150,7 +150,7 @@ Things to know:
 See [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 
 - **Dense tables:** the Skia canvas grid holds 60/60 fps with zero long frames under streaming, where text rows drop about 5% of frames. It is the default.
-- **Startup:** the app's own share is about 190 ms to cached content and about 250 ms to live. One's runtime takes 1.3–1.7 s before JavaScript on the simulator, which puts cold start over budget there; needs measuring on a device.
+- **Startup:** on the Duo simulator with protocol v2, median cached content took 1.58 s and live quotes 1.62 s. Even a nearly empty One app took 1.22 s to reach its JS timing module. Both budgets still need checking on hardware.
 - **Resume:** live again in 12–26 ms.
 
 ## Release (TestFlight)
@@ -200,8 +200,7 @@ To export and upload, the lead needs:
 
 - **Self-signed certificate pinning.** Needs a Swift URLSession WebSocket module; see the security model above.
 - **Price alerts on the chart.** The engine draws them, but the server has no alerts API yet.
-- **Drag-to-reorder in the watchlist.** Use EDIT and the ▲/▼ buttons.
 - **Live QR scanning on a device is untested.** The simulator has no camera; VisionKit's scanner is guarded off there. The deep-link path (scan with the Camera app, which opens `tastydesk://pair`) was tested.
-- **Hardware numbers.** Startup, CPU and 120 Hz pacing were measured on the simulator only (docs/PERFORMANCE.md).
+- **Hardware numbers.** Startup and CPU were measured on a 60 Hz simulator. Testing 120 Hz gesture pacing still needs a phone (docs/PERFORMANCE.md).
 - **Initial scroll of the canvas chain.** It should start at the money; the canvas grid's `scrollTo` does not take effect yet, so the chain opens at the lowest strike shown.
 - **Second open() in a test.** The iOS runner allows one `open()` per test, so later fixture changes go through a hidden control in test builds (`FixtureControl` in `app/App.tsx`).

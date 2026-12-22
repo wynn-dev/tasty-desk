@@ -4,7 +4,7 @@
 import { optionLabel } from '@tasty-desk/core/symbols'
 import type { Order, OrderIntent, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { conn } from '../lib/conn'
 import { account, instrumentOf } from '../lib/data'
 import { compact, dir, exactPx, money, pnl, px } from '../lib/format'
@@ -14,7 +14,7 @@ import { alarms, cancelOf, intents, isOpen, outcomeOf } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
 import { acknowledge, cancelOrder, isWorking, recheck, selectAccount } from '../lib/orders'
 import { groupPositions, viewOf } from '../lib/pnl'
-import { getQuote, quoteTick } from '../lib/quotes'
+import { getQuote, useQuoteClock } from '../lib/quotes'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -22,31 +22,6 @@ import { orderPrice, orderWords } from '../lib/ticket'
 import { Empty, KV } from './bits'
 import { ChangePrice } from './ChangePrice'
 import { IntentOutcome } from './IntentView'
-
-/** Re-render on quote frames, at most ~4 times a second (totals, not cells). */
-function useQuoteClock(ms = 250) {
-  const [, set] = useState(0)
-  useEffect(() => {
-    let last = 0
-    let t: ReturnType<typeof setTimeout> | null = null
-    const off = quoteTick.subscribe(() => {
-      const now = Date.now()
-      if (now - last >= ms) {
-        last = now
-        set((n) => (n + 1) % 1e6)
-      } else if (!t)
-        t = setTimeout(() => {
-          t = null
-          last = Date.now()
-          set((n) => (n + 1) % 1e6)
-        }, ms)
-    })
-    return () => {
-      off()
-      if (t) clearTimeout(t)
-    }
-  }, [ms])
-}
 
 const NONE: Position[] = []
 const usePositions = () => useStore(account, (a) => a?.positions ?? NONE)

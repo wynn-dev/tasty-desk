@@ -4,7 +4,7 @@
 import { applyQuoteMask } from '@tasty-desk/core/quoteCodec'
 import type { Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { Values } from 'one/values'
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 
 export interface Moves {
   /** +1 / -1: direction of the last change of last, bid, ask */
@@ -30,6 +30,30 @@ export const quoteTick = Values.value(0)
 export const freshTick = Values.value(0)
 
 export const stats = { batches: 0, updates: 0, flushes: 0, lastFlushMs: 0 }
+
+export function useQuoteClock(ms = 250) {
+  const [, set] = useState(0)
+  useEffect(() => {
+    let last = 0
+    let t: ReturnType<typeof setTimeout> | null = null
+    const off = quoteTick.subscribe(() => {
+      const now = Date.now()
+      if (now - last >= ms) {
+        last = now
+        set((n) => (n + 1) % 1e6)
+      } else if (!t)
+        t = setTimeout(() => {
+          t = null
+          last = Date.now()
+          set((n) => (n + 1) % 1e6)
+        }, ms)
+    })
+    return () => {
+      off()
+      if (t) clearTimeout(t)
+    }
+  }, [ms])
+}
 
 const raf: (cb: () => void) => unknown =
   typeof requestAnimationFrame === 'function' ? (cb) => requestAnimationFrame(cb) : (cb) => setTimeout(cb, 16)

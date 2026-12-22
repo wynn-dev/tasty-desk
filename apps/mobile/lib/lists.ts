@@ -41,15 +41,17 @@ export function removeSymbol(list: string, symbol: string) {
   return editLists((ls) => ls.map((l) => (l.name === list ? { ...l, items: l.items.filter((i) => i.symbol !== symbol) } : l)))
 }
 
-export function moveSymbol(list: string, symbol: string, by: -1 | 1) {
+export function moveSymbol(list: string, symbol: string, anchor: string, after: boolean) {
   return editLists((ls) =>
     ls.map((l) => {
-      if (l.name !== list) return l
-      const i = l.items.findIndex((x) => x.symbol === symbol)
-      const j = i + by
-      if (i < 0 || j < 0 || j >= l.items.length) return l
+      if (l.name !== list || symbol === anchor) return l
+      const source = l.items.findIndex((item) => item.symbol === symbol)
+      if (source < 0) return l
       const items = l.items.slice()
-      ;[items[i], items[j]] = [items[j], items[i]]
+      const [moved] = items.splice(source, 1)
+      const target = items.findIndex((item) => item.symbol === anchor)
+      if (target < 0) return l
+      items.splice(target + Number(after), 0, moved!)
       return { ...l, items }
     })
   )

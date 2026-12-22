@@ -1,8 +1,13 @@
 // An order action as the server stored it: what it will send (review) and
 // what became of it. Used by the ticket, price changes and the Orders screen.
 import type { OrderIntent } from '@tasty-desk/core/types'
+import { One } from 'one'
+import { biometry } from '../lib/device'
 import { money } from '../lib/format'
+import { haptic } from '../lib/haptics'
 import { outcomeOf } from '../lib/intents'
+import { tail } from '../lib/orderFlow'
+import type { Phase } from '../lib/ticketMachine'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
 
@@ -24,12 +29,46 @@ export function IntentReview({ intent: i }: { intent: OrderIntent }) {
         <Kv k="Fees" v={money(r?.fees)} />
         {r?.marginChange !== undefined ? <Kv k="Margin" v={money(r.marginChange)} /> : null}
       </div>
-      {i.warnings.map((w, n) => (
+      <Warnings intent={i} />
+    </>
+  )
+}
+
+export function Warnings({ intent }: { intent: OrderIntent }) {
+  return (
+    <>
+      {intent.warnings.map((w, n) => (
         <span key={n} className="accent" style={{ fontSize: 12 }}>
           {w.message}
         </span>
       ))}
     </>
+  )
+}
+
+/**
+ * Signs and sends what was reviewed. It says every part of it, in the words
+ * Face ID / Touch ID shows, and stands right under the review in the same
+ * scroll area: whoever reaches it has the review in view or scrolled past it.
+ */
+export function SendButton({ phase, canSend, onSend, testID }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string }) {
+  const { label, intent } = phase
+  const tone = !canSend ? 'sendOff' : label.startsWith('BUY') ? 'sendBuy' : label.startsWith('SELL') ? 'sendSell' : 'sendChange'
+  return (
+    <button
+      type="button"
+      data-testid={testID}
+      className={`sendBtn ${tone}`}
+      disabled={!canSend || phase.kind === 'sending'}
+      onClick={() => {
+        haptic.tap('medium')
+        One.Keyboard.dismiss()
+        onSend()
+      }}
+    >
+      <span>{label}</span>
+      <span className="sendSub">{phase.kind === 'sending' ? 'Sending…' : canSend ? `Confirm with ${biometry().name} · account ${tail(intent.accountNumber)}` : 'Trading disabled'}</span>
+    </button>
   )
 }
 

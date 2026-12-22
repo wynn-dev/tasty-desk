@@ -371,7 +371,7 @@ export class IntentStore {
     return ok.length === open.length ? [{ orders: open }] : here.map((id) => ({ orderId: id, orders: [id] }))
   }
 
-  /** The simulator starts with an empty book and numbers its orders from the start again: nothing stored of an earlier run is about them. */
+  /** The simulator starts with an empty book: nothing stored of an earlier run is about its orders. */
   forgetSimulator() {
     this.atomically(() => {
       this.db.query("DELETE FROM intents WHERE env = 'mock'").run()

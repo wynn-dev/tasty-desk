@@ -300,6 +300,12 @@ export class Store {
     this.db.query('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   }
 
+  /** The next number of a count that starts at `first` and only grows, over restarts too. */
+  next(key: string, first: number): number {
+    const r = this.db.query('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 RETURNING value').get(key, String(first)) as { value: string }
+    return Number(r.value)
+  }
+
   bump(key: 'devices_rev' | 'secrets_rev') {
     this.db.query("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1").run(key)
   }

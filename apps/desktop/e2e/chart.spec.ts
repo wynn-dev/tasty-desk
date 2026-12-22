@@ -133,7 +133,7 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
 
   // A resting buy limit inside the visible price range, below the market.
   const px = await engine(chart, ({ __engine: e }) => {
-    const p = e.mainScale.fromY(e.mainPane.top + e.mainPane.height * 0.8)
+    const p = e.mainScale.fromY(e.mainPane.top + e.mainPane.height * 0.6)
     return Math.round(Math.min(p, e.series.close[e.series.length - 1]! * 0.995) * 100) / 100
   })
   const sent = await placeOrder(page, {
@@ -153,14 +153,20 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   // The order line is on the chart, at its price.
   const b = await canvasBox(chart)
   await expect.poll(() => engine(chart, ({ __engine: e }, price) => e.hitTest(100, e.mainScale.toY(price)).kind, px)).toBe('order')
-  const lineY = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), px)
+  // Drags are a share of the pane, not fixed pixels: on a small screen (the CI
+  // runner's is 1024 wide) the pane is only 175 px high, and a line dropped
+  // below it is off the chart, where its × cannot be clicked.
+  const dragDown = async (price: number) => {
+    const [y, dy] = await engine(chart, ({ __engine: e }, p) => [e.mainScale.toY(p), e.mainPane.height * 0.15] as const, price)
+    await page.mouse.move(b.x + 100, b.y + y)
+    await page.mouse.down()
+    await page.mouse.move(b.x + 100, b.y + y + dy, { steps: 8 })
+    await page.mouse.up()
+  }
 
-  // Drag it 40 px down: a confirmation shows the old and new price.
+  // Drag it down: a confirmation shows the old and new price.
   const before = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts.length)) as number
-  await page.mouse.move(b.x + 100, b.y + lineY)
-  await page.mouse.down()
-  await page.mouse.move(b.x + 100, b.y + lineY + 40, { steps: 8 })
-  await page.mouse.up()
+  await dragDown(px)
   const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('BUY 3 AAPL LIMIT')
@@ -177,10 +183,7 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
 
   // A pending change is void when the order changes before it is confirmed (H13):
   // another device moves the order; the dialog goes away and nothing is sent.
-  await page.mouse.move(b.x + 100, b.y + lineY)
-  await page.mouse.down()
-  await page.mouse.move(b.x + 100, b.y + lineY + 40, { steps: 8 })
-  await page.mouse.up()
+  await dragDown(px)
   await expect(page.getByRole('alertdialog', { name: 'Change order price?' }).locator('.frozen-change')).toBeVisible()
   const moved = Math.round((px - 0.01) * 100) / 100
   const other = await page.evaluate(
@@ -194,14 +197,10 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   expect(other).toBe('accepted')
   await expect(page.getByRole('alertdialog', { name: 'Change order price?' })).toHaveCount(0)
   await expect.poll(async () => (await working()).map((o: any) => o.price), { timeout: 10_000 }).toEqual([moved])
-  const lineY2 = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), moved)
 
   // Again, and confirm: the order is replaced at the new price after Touch ID.
   const before2 = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts.length)) as number
-  await page.mouse.move(b.x + 100, b.y + lineY2)
-  await page.mouse.down()
-  await page.mouse.move(b.x + 100, b.y + lineY2 + 40, { steps: 8 })
-  await page.mouse.up()
+  await dragDown(moved)
   await expect(page.getByRole('alertdialog').locator('.frozen-change')).toBeVisible()
   const change = page.getByRole('alertdialog').getByRole('button', { name: /^Change to / })
   const target = Number((await change.textContent())!.replace('Change to ', ''))
@@ -213,14 +212,25 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   expect(before2).toBeGreaterThan(before)
   expect(prompts.at(-1)).toMatch(/^change an order: .*AAPL/)
 
-  // Cancel from the line's ×, confirmed.
-  const newY = await engine(chart, ({ __engine: e }, price) => e.mainScale.toY(price), target)
-  const cancelX = await engine(chart, ({ __engine: e }, yy) => {
-    for (let x = e.plotWidth - 4; x > e.plotWidth - 60; x--) if (e.hitTest(x, yy).kind === 'order-cancel') return x
-    return -1
-  }, newY)
-  expect(cancelX).toBeGreaterThan(0)
-  await page.mouse.click(b.x + cancelX, b.y + newY)
+  // Cancel from the line's ×, confirmed (once the chart shows the replacement).
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  const { id } = (await working())[0]
+  const cancelButton = () =>
+    engine(
+      chart,
+      ({ __engine: e }, o) => {
+        const y = e.mainScale.toY(o.price)
+        for (let x = e.plotWidth - 4; x > e.plotWidth - 60; x--) {
+          const hit = e.hitTest(x, y)
+          if (hit.kind === 'order-cancel' && hit.id === o.id) return { x, y }
+        }
+        return { x: -1, y }
+      },
+      { id, price: target }
+    )
+  await expect.poll(async () => (await cancelButton()).x).toBeGreaterThan(0)
+  const cancelAt = await cancelButton()
+  await page.mouse.click(b.x + cancelAt.x, b.y + cancelAt.y)
   await page.getByRole('alertdialog', { name: 'Cancel order?' }).getByRole('button', { name: 'Cancel order' }).click()
   await expect.poll(async () => (await working()).length, { timeout: 10_000 }).toBe(0)
 })

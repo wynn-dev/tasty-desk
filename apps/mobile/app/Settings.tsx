@@ -22,7 +22,7 @@ export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () =>
         <UI.Sheet.Popup>
           <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ height: 'min(760px, 95vh)' }}>
             <div className="paneHead">
-              <UI.Sheet.Close>
+              <UI.Sheet.Close style={{ background: 'none', border: 0, padding: 0 }}>
                 <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
               </UI.Sheet.Close>
               <UI.Sheet.Title>

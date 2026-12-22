@@ -74,9 +74,9 @@ export function SymbolSearch({
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.92]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ minHeight: 420 }}>
+          <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ height: 'min(760px, 92vh)' }}>
             <div className="paneHead">
-              <UI.Sheet.Close>
+              <UI.Sheet.Close style={{ background: 'none', border: 0, padding: 0 }}>
                 <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
               </UI.Sheet.Close>
               <UI.Sheet.Title>

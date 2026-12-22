@@ -242,10 +242,11 @@ export class AppLock {
     const weaker = weakened(cur, next)
     // A grant that still holds also means `cur` is still the policy.
     if (weaker) (await this.confirm(weaker)).assertValid()
+    // Saved first: a policy that would be gone at the next launch is refused, not shown as set.
+    this.save(next)
     this.settings = next
     this.epoch++
     this.lastAuthAt = 0
-    this.save(next)
     this.emit()
     return this.state()
   }

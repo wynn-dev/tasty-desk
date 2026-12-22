@@ -2267,6 +2267,10 @@ body:has(.app.locked) .modal-backdrop {
   }
 }
 @container panel (max-height: 190px) and (max-width: 260px) {
+  /* a scroll bar that takes up space would push Acknowledge off that line; the wheel still scrolls */
+  .notices {
+    scrollbar-width: none;
+  }
   .inflight-head .if-room {
     display: none;
   }
@@ -2315,6 +2319,7 @@ body:has(.app.locked) .modal-backdrop {
   padding: 2px 0;
 }
 .link-symbol {
+  display: inline-block; /* a name on several lines is one target, also beside its short lines */
   cursor: pointer;
 }
 .link-symbol:hover {

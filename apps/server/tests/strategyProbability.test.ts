@@ -95,6 +95,18 @@ describe('probability of profit in a moving market', () => {
     expect(Math.abs(live(condor)! - condor.reference)).toBeLessThan(0.005)
   })
 
+  // Prices, deltas and the probability must all read the same time left, down to settlement.
+  // Strikes $1 apart, as SPY lists them: with minutes left a delta 5 points away is exactly 0, and says nothing.
+  const settles = Date.parse('2026-12-22T21:00:00Z')
+  const last: [right: 'call' | 'put', minutes: number][] = (['call', 'put'] as const).flatMap((right) => [65, 30, 5, 1, -1].map((m) => [right, m] as [typeof right, number]))
+  it.each(last)('a same-day %s spread, %d minutes before settlement', (right, minutes) => {
+    const start = new Date(settles - minutes * 60_000 - 10_000).toISOString()
+    const r = replay({ ...sameDay, strikes: range(660, 710, 1), start, legs: [['buy', right, 685], ['sell', right, right === 'call' ? 690 : 680]] })
+    expect(now).toBe(settles - minutes * 60_000)
+    expect(r.reference).toBeGreaterThan(0.05)
+    expect(Math.abs(live(r)! - r.reference)).toBeLessThan(0.005)
+  })
+
   it('a scan too old to use does not matter where strikes stream, and is never shown where they do not', () => {
     const r = replay({ ...sameDay, seconds: MAX_IV_AGE_MS / 1000 + 1 })
     expect(Math.abs(live(r)! - r.reference)).toBeLessThan(0.005)

@@ -106,8 +106,8 @@ function erf(x: number) {
 const cdf = (x: number) => 0.5 * (1 + erf(x / Math.SQRT2))
 const pdf = (x: number) => Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI)
 
+/** `T` is years left and must be above 0: `yearsToExpiry` is the one rule for it, and never returns less than 15 minutes. */
 export function blackScholes(S: number, K: number, T: number, sigma: number, call: boolean, r = 0.04) {
-  T = Math.max(T, 1 / 365 / 24)
   const sq = Math.sqrt(T)
   const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * sq)
   const d2 = d1 - sigma * sq
@@ -388,8 +388,7 @@ export class MockMarket {
   /** IV at strike K: skewed smile in standardized moneyness x = ln(K/S)/(σ√T). */
   ivFor(u: Underlying, K: number, T: number, expiration?: string) {
     const atm = this.atmVol(u, T, expiration)
-    const sq = Math.sqrt(Math.max(T, 1 / 365 / 24))
-    const x = Math.log(K / u.price) / (atm * sq)
+    const x = Math.log(K / u.price) / (atm * Math.sqrt(T))
     const index = u.kind === 'future' ? /^\/(ES|NQ|RTY|MES)/.test(u.symbol) : DAILY.has(u.symbol)
     const commodity = u.kind === 'future' && !index
     const skew = commodity ? (u.symbol.startsWith('/GC') ? 0.03 : -0.03) : index ? -0.16 : -0.09
@@ -401,7 +400,7 @@ export class MockMarket {
   optionQuote(ref: OptionRef) {
     const u = this.underlyingByStreamer(ref.underlying)
     if (!u) return undefined
-    const T = Math.max(0, yearsToExpiry(ref.expiration, ref.settlement))
+    const T = yearsToExpiry(ref.expiration, ref.settlement)
     const iv = this.ivFor(u, ref.strike, T, ref.expiration)
     const g = blackScholes(u.price, ref.strike, T, iv, ref.call)
     const tick = g.price < 3 ? 0.01 : 0.05

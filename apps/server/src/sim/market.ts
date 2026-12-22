@@ -5,6 +5,7 @@
 // variance, and a skewed smile in standardized moneyness (puts rich for
 // equities and indexes, flatter for commodities).
 
+import { ROOT_UNDERLYING } from '@tasty-desk/core'
 import { easternDateOf, settlementTime, yearsToExpiry } from '@tasty-desk/core/options'
 
 export interface Underlying {
@@ -334,7 +335,7 @@ export class MockMarket {
   parseOptionStreamer(s: string): OptionRef | undefined {
     let m = /^\.([A-Z0-9][A-Z0-9./]*)(\d{6})([CP])([\d.]+)$/.exec(s)
     if (m) {
-      const root = m[1] === 'SPXW' || m[1] === 'SPXO' ? 'SPX' : m[1]
+      const root = ROOT_UNDERLYING[m[1]] ?? m[1]
       const settlement = m[1] === 'SPX' || m[1] === 'SPXO' ? 'AM' : 'PM'
       return { underlying: root, expiration: `20${m[2].slice(0, 2)}-${m[2].slice(2, 4)}-${m[2].slice(4)}`, call: m[3] === 'C', strike: Number(m[4]), settlement }
     }

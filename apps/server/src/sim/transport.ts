@@ -462,9 +462,11 @@ export class MockTransport implements Transport {
     const today = easternDateOf(now)
     const byRoot = new Map<string, SimExpiration[]>()
     for (const e of simExpirations(symbol, now)) {
-      const list = byRoot.get(e.root) ?? []
+      // OCC roots have no slash: BRK/B is BRKB
+      const root = e.root.replace('/', '')
+      const list = byRoot.get(root) ?? []
       list.push(e)
-      byRoot.set(e.root, list)
+      byRoot.set(root, list)
     }
     return [...byRoot].map(([root, exps]) => ({
       'underlying-symbol': symbol,
@@ -494,7 +496,7 @@ export class MockTransport implements Transport {
   private marketMetrics(symbols: string[]) {
     const now = Date.now()
     return symbols
-      .filter((s) => /^[A-Z][A-Z0-9.]{0,6}$/.test(s))
+      .filter((s) => /^[A-Z][A-Z0-9./]{0,6}$/.test(s))
       .map((symbol) => {
         const u = this.market.equity(symbol)
         const iv30 = this.market.atmVol(u, 30 / 365, easternDateOf(now + 30 * 86_400_000))

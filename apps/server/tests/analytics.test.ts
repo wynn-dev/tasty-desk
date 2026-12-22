@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { underlyingSymbol } from '@tasty-desk/core'
 import type { ChainExpiration, MarketMetrics, OptionChain, VolSurface } from '@tasty-desk/core/types'
 import { PROTOCOL_FEATURES, RpcError } from '@tasty-desk/protocol'
 import { MetricsService } from '../src/analytics/metrics'
@@ -247,12 +248,17 @@ describe('volatility surface', () => {
     await waitFor(() => h.server.surfaces.stats().length === 0, 5000, 'released')
   })
 
-  it('samples a share class (a dot in the option root)', async () => {
+  it.each(['BRK.B 261224C00245000', 'BRKB  261224C00245000', 'BFB   261224C00245000'])('a linked share-class option (%s) gets a live surface of its underlying', async (option) => {
+    const symbol = underlyingSymbol(option)
+    const chain = await t.client.call('chain.get', { underlying: await t.client.call('symbols.resolve', { input: symbol }) })
+    // the options are priced off that underlying, not off one named like the root
+    expect(h.server.session.sim!.market.parseOptionStreamer(chain.expirations[0].strikes[0].callStreamer)?.underlying).toBe(symbol)
+    expect(chain.metrics?.ivIndex).toBeGreaterThan(0)
     const got: VolSurface[] = []
-    const off = t.client.on('surface', (s) => s.symbol === 'BRK.B' && got.push(s))
-    t.client.subscribeSurface('BRK.B')
-    await waitFor(() => got.some((s) => s.state === 'live' && s.expiries.every((e) => e.atmIv! > 0)), 15_000, 'live BRK.B surface')
-    t.client.unsubscribeSurface('BRK.B')
+    const off = t.client.on('surface', (s) => s.symbol === symbol && got.push(s))
+    t.client.subscribeSurface(symbol)
+    await waitFor(() => got.some((s) => s.state === 'live' && s.expiries.every((e) => e.atmIv! > 0)), 15_000, `live ${symbol} surface`)
+    t.client.unsubscribeSurface(symbol)
     off()
   })
 

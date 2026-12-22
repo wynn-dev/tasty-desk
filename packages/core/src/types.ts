@@ -642,6 +642,8 @@ export interface AgentAuditEntry {
 /** What a client may know about agent access. Never includes the token. */
 export interface AgentStatus {
   settings: AgentSettings
+  /** changes whenever `settings` do; send it back with `agent.update` */
+  settingsVersion?: string
   running: boolean
   error?: string
   url: string

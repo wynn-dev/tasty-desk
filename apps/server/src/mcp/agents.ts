@@ -1,4 +1,5 @@
 import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, DevicePermission, InstrumentType } from '@tasty-desk/core/types'
+import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
 import type { ApprovalBroker } from '../approvals'
 import { DEFAULT_AGENT_SETTINGS, ENV_LABEL } from '../config'
 import type { Store } from '../db'
@@ -99,9 +100,19 @@ export class AgentService {
     this.token = t
   }
 
+  private settingsVersion(): string {
+    return new Bun.CryptoHasher('sha256').update(JSON.stringify(this.settings)).digest('hex').slice(0, 16)
+  }
+
+  /** Would this patch, decided on the settings of `version`, loosen newer ones? Reductions always apply. */
+  loosensNewer(patch: Partial<AgentSettings>, version: unknown): boolean {
+    return version !== undefined && version !== this.settingsVersion() && loosensUnapproved(this.settings, patch)
+  }
+
   status(canAdmin = false): AgentStatus {
     return {
       settings: this.settings,
+      settingsVersion: this.settingsVersion(),
       running: this.settings.enabled && !!this.token,
       url: this.url,
       tokenHint: maskToken(this.token),

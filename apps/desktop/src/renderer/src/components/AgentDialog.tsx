@@ -158,7 +158,7 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
                 type="checkbox"
                 name={`perm-${p.id}`}
                 checked={s.permissions[p.id]}
-                onChange={(e) => void update({ permissions: { ...s.permissions, [p.id]: e.target.checked } }).catch(() => {})}
+                onChange={(e) => void update({ permissions: { [p.id]: e.target.checked } as AgentSettings['permissions'] }).catch(() => {})}
               />
               <b>{p.label}</b>
               <span className="muted">{p.description}</span>

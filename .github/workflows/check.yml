@@ -1,0 +1,25 @@
+name: check
+
+# Every pull request runs the same checks as `edge` on main. Nothing is
+# packaged or published here, and the token can only read.
+
+on:
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # The desktop app ships for macOS, and its e2e suite runs there.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checks

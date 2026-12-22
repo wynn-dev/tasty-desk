@@ -28,6 +28,8 @@ export interface IntentContext {
   positionAtReview?: number
   /** cancel: the components being cancelled */
   components?: string[]
+  /** cancel: the unknown cancel this one is sent after, on the owner's explicit request */
+  resendOf?: string
   /** agent: token generation the intent was made under */
   agentGen?: string
 }
@@ -76,6 +78,8 @@ export interface IntentRow {
   /** per-device acknowledgements of an unknown outcome */
   acks?: { by: string; at: number }[]
   alarm?: string
+  /** unknown cancel: start of the last complete recheck that still showed its whole target working */
+  workingSeenAt?: number
 }
 
 interface Raw {
@@ -111,6 +115,7 @@ interface Raw {
   alarm: string | null
   request_fingerprint: string | null
   acks: string | null
+  working_seen_at: number | null
 }
 
 const j = <T>(s: string | null): T | undefined => (s ? (JSON.parse(s) as T) : undefined)
@@ -147,7 +152,8 @@ function fromRaw(r: Raw): IntentRow {
     ackBy: u(r.ack_by),
     ackAt: u(r.ack_at),
     acks: j(r.acks),
-    alarm: u(r.alarm)
+    alarm: u(r.alarm),
+    workingSeenAt: u(r.working_seen_at)
   }
 }
 
@@ -173,6 +179,9 @@ export function outcomeOf(r: Pick<IntentRow, 'review' | 'dispatch' | 'broker'>):
       return r.broker?.status === 'Rejected' ? 'rejected' : 'accepted'
   }
 }
+
+/** May the owner send another cancel after this one? Only while its outcome is unknown and a complete recheck since still showed the target working. */
+export const mayCancelAgain = (r: IntentRow): boolean => r.operation === 'cancel' && outcomeOf(r) === 'unknown' && r.workingSeenAt !== undefined
 
 export function toView(r: IntentRow): OrderIntent {
   return {
@@ -202,6 +211,8 @@ export function toView(r: IntentRow): OrderIntent {
     checks: r.checks,
     acknowledgements: r.acks,
     alarm: r.alarm,
+    resendOf: r.context.resendOf,
+    canCancelAgain: mayCancelAgain(r) || undefined,
     updatedAt: r.updatedAt
   }
 }
@@ -268,14 +279,15 @@ export class IntentStore {
    * The cancel already sent for this one's target, if any (M1: one DELETE per
    * target). Unsent ones never count. One in flight or with an unknown outcome
    * counts until that is resolved, however old; one the broker accepted counts
-   * if it was sent since `acceptedSince`.
+   * if it was sent since `acceptedSince`, and for as long as its target is
+   * reported Cancel Requested.
    */
   sentCancel(r: IntentRow, acceptedSince: number): IntentRow | undefined {
     const raw = this.db
       .query(
         `SELECT * FROM intents WHERE env = ? AND account = ? AND operation = 'cancel' AND id != ?
            AND ${r.targetOrderId ? 'target_order_id = ?' : 'target_complex_id = ?'}
-           AND (dispatch IN ('dispatching', 'unknown') OR (dispatch = 'acknowledged' AND dispatched_at >= ?))
+           AND (dispatch IN ('dispatching', 'unknown') OR (dispatch = 'acknowledged' AND (dispatched_at >= ? OR json_extract(broker, '$.cancelResult') = 'requested')))
          ORDER BY dispatched_at DESC`
       )
       .get(r.env, r.account, r.id, (r.targetOrderId ?? r.targetComplexId)!, acceptedSince) as Raw | null
@@ -351,9 +363,15 @@ export class IntentStore {
     this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ?`).run(...args, id)
   }
 
-  markChecked(id: string, complete: boolean) {
+  /** `workingSeenAt`: undefined keeps it (a failed or partial check proves nothing), null clears it. */
+  markChecked(id: string, complete: boolean, workingSeenAt?: number | null) {
     const now = Date.now()
+    if (workingSeenAt !== undefined) this.setWorkingSeen(id, workingSeenAt)
     this.db.query('UPDATE intents SET last_check_at = ?, last_check_complete = ?, checks = checks + 1, updated_at = ? WHERE id = ?').run(now, complete ? 1 : 0, now, id)
+  }
+
+  setWorkingSeen(id: string, at: number | null) {
+    this.db.query('UPDATE intents SET working_seen_at = ? WHERE id = ?').run(at, id)
   }
 
   /** Record that a device saw the unknown-outcome warning. Per device: nobody else's view changes, nothing is erased. */

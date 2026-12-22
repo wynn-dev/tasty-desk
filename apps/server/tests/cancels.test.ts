@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
+import { mapOrder } from '@tasty-desk/core'
 import { device, fixture, until, type Fixture } from './fakeBroker'
 import { pairClient, startServer, waitFor, type Harness } from './helpers'
 
@@ -168,6 +169,228 @@ describe('the request id of a second cancel', () => {
   })
 })
 
+describe('another cancel after an unknown one', () => {
+  const lost = () => (f.broker.script = () => ({ kind: 'unknown', reason: 'HTTP 503' }))
+  const owner = device('owner')
+  /** An unknown cancel of a working order; `recheck` says whether a complete recheck followed. */
+  async function unknownCancel(recheck = true) {
+    f = fixture()
+    // no scans of its own accord: each test decides what a recheck sees
+    f.engine.reconciler.stop()
+    const o = f.broker.hold('A1')
+    lost()
+    const first = await f.engine.cancel(owner, cancelOf(o, 'one'))
+    expect(first.outcome).toBe('unknown')
+    f.broker.script = null
+    if (recheck) expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+    return { o, first }
+  }
+  const again = (first: { id: string }, clientRequestId: string, who = owner) => f.engine.prepareCancelAgain(who, { accountNumber: 'A1', intentId: first.id, clientRequestId })
+  const send = (i: { id: string }, who = owner) => f.engine.submit(who, { intentId: i.id, accountNumber: 'A1' })
+
+  it('gets the owner out: its own review says what it does, and both settle', async () => {
+    const { o, first } = await unknownCancel()
+    const review = await again(first, 'two')
+    expect(review.outcome).toBe('reviewed')
+    expect(review.resendOf).toBe(first.id)
+    expect(review.summary[0]).toBe(`An earlier cancel (intent ${first.id}) has an unknown outcome. This sends another one.`)
+    expect(cancels()).toBe(1) // nothing is sent before the owner confirms
+    expect((await send(review)).outcome).toBe('accepted')
+    expect(cancels()).toBe(2)
+    Object.assign(o, { status: 'Cancelled', 'updated-at': Date.now() + 1000 })
+    await f.engine.recheck(first.id)
+    await f.engine.recheck(review.id)
+    for (const id of [first.id, review.id]) expect(f.engine.view(id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
+  })
+
+  it('is not offered before a recheck', async () => {
+    const { first } = await unknownCancel(false)
+    expect(first.canCancelAgain).toBeUndefined()
+    await expect(again(first, 'two')).rejects.toThrow(/complete recheck/)
+    expect(cancels()).toBe(1)
+  })
+
+  it('a partial, conflicting or failed recheck does not count', async () => {
+    const { o, first } = await unknownCancel(false)
+    const orders = [mapOrder(o)]
+    const none = { orders: [], complete: true }
+    f.broker.scanScript = () => ({ live: { orders, complete: true }, history: { orders: [], complete: false } })
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
+    f.broker.scanScript = () => ({ live: { orders, complete: false }, history: none })
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
+    f.broker.scanScript = () => {
+      throw new Error('HTTP 503')
+    }
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
+    // complete, but the order is not there, or is on another account
+    f.broker.scanScript = () => ({ live: none, history: none })
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
+    f.broker.scanScript = () => ({ live: { orders: [{ ...orders[0], accountNumber: 'B2' }], complete: true }, history: none })
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
+    await expect(again(first, 'two')).rejects.toThrow(/complete recheck/)
+    expect(cancels()).toBe(1)
+  })
+
+  it('a recheck that began before the cancel became unknown does not count', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const o = f.broker.hold('A1')
+    let answer!: () => void
+    f.broker.script = async () => {
+      await new Promise<void>((r) => (answer = r))
+      return { kind: 'unknown', reason: 'HTTP 503' }
+    }
+    const sending = f.engine.cancel(owner, cancelOf(o, 'one'))
+    await until(() => cancels() === 1)
+    let scanned!: () => void
+    const scan = f.broker.scanOrders.bind(f.broker)
+    f.broker.scanOrders = async (acct) => {
+      await new Promise<void>((r) => (scanned = r))
+      return scan(acct)
+    }
+    const row = f.engine.list({ unresolved: true })[0]
+    const early = f.engine.recheck(row.id)
+    answer()
+    const first = await sending
+    scanned()
+    expect(await early).toMatchObject({ lastCheckComplete: true, outcome: 'unknown' })
+    expect(f.engine.view(first.id)!.canCancelAgain).toBeUndefined()
+    f.broker.scanOrders = scan
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+  })
+
+  it('a plain cancel is still refused, so cancelling everything never sends another', async () => {
+    const { o } = await unknownCancel()
+    const plain = await f.engine.cancel(owner, cancelOf(o, 'two'))
+    expect(plain.outcome).toBe('refused')
+    expect(plain.error).toContain('another cancel can be sent')
+    expect(cancels()).toBe(1)
+  })
+
+  it('an agent can neither review nor send one', async () => {
+    const { o, first } = await unknownCancel()
+    const agent = { ...device('agent'), ref: { kind: 'agent' as const, id: 'agent' }, owns: (r: { principal: { kind: string } }) => r.principal.kind === 'agent' }
+    await expect(again(first, 'two', agent)).rejects.toThrow(/Only a paired device/)
+    const review = await again(first, 'three')
+    await expect(send(review, agent)).rejects.toThrow(/No such order intent/)
+    expect((await f.engine.cancel(agent, cancelOf(o, 'four'))).outcome).toBe('refused')
+    expect(cancels()).toBe(1)
+  })
+
+  it('two devices at once send one', async () => {
+    const { first } = await unknownCancel()
+    const other = device('phone')
+    const [a, b] = await Promise.all([again(first, 'two'), again(first, 'two', other)])
+    const out = await Promise.all([send(a), send(b, other)])
+    expect(out.map((i) => i.outcome).sort()).toEqual(['accepted', 'refused'])
+    expect(cancels()).toBe(2)
+  })
+
+  for (const status of ['Filled', 'Cancel Requested'])
+    it(`nothing is sent when the order is ${status} by the time it would be`, async () => {
+      const { o, first } = await unknownCancel()
+      const review = await again(first, 'two')
+      Object.assign(o, { status, 'updated-at': Date.now() + 1000 })
+      const out = await send(review)
+      expect(out.outcome).toBe('refused')
+      expect(out.error).toContain(status)
+      expect(cancels()).toBe(1)
+    })
+
+  it('nothing is sent when the stream reports the fill while the order is being loaded', async () => {
+    const { o, first } = await unknownCancel()
+    const review = await again(first, 'two')
+    const load = f.broker.getOrder.bind(f.broker)
+    f.broker.getOrder = async (acct, id) => {
+      const stale = await load(acct, id)
+      f.broker.store(acct).observeOrder(mapOrder({ ...o, status: 'Filled', 'updated-at': Date.now() + 1000 }))
+      f.broker.store(acct).observeOrder = () => {}
+      return stale
+    }
+    expect((await send(review)).outcome).toBe('refused')
+    expect(cancels()).toBe(1)
+  })
+
+  it('if it ends unknown too, yet another needs its own recheck', async () => {
+    const { first } = await unknownCancel()
+    const [two, spare] = [await again(first, 'two'), await again(first, 'spare')]
+    lost()
+    expect((await send(two)).outcome).toBe('unknown')
+    f.broker.script = null
+    expect(f.engine.view(first.id)!.canCancelAgain).toBeUndefined()
+    expect((await send(spare)).outcome).toBe('refused')
+    await expect(again(two, 'three')).rejects.toThrow(/complete recheck/)
+    const checked = await f.engine.recheck(two.id)
+    expect(checked.canCancelAgain).toBe(true)
+    // only the latest one can be followed by another
+    expect(f.engine.view(first.id)!.canCancelAgain).toBeUndefined()
+    await expect(again(first, 'four')).rejects.toThrow(/complete recheck/)
+    expect((await send(await again(two, 'five'))).outcome).toBe('accepted')
+    expect(cancels()).toBe(3)
+  })
+
+  it('a complex order: every member must still be working', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const group = { 'complex-order-id': 88 }
+    const a = f.broker.hold('A1', group)
+    const b = f.broker.hold('A1', group)
+    lost()
+    const first = await f.engine.cancel(owner, { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'one' })
+    f.broker.script = null
+    f.broker.scanScript = () => ({ live: { orders: [mapOrder(a)], complete: true }, history: { orders: [], complete: true } })
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
+    f.broker.scanScript = null
+    expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+    const [review, late] = [await again(first, 'two'), await again(first, 'three')]
+    expect((await send(review)).outcome).toBe('accepted')
+    expect(f.broker.transmits.map((t) => t.kind)).toEqual(['cancelComplex', 'cancelComplex'])
+    Object.assign(b, { status: 'Filled', 'updated-at': Date.now() + 1000 })
+    expect((await send(late)).outcome).toBe('refused')
+    expect(cancels()).toBe(2)
+  })
+
+  it('its request id is bound to it', async () => {
+    const { o, first } = await unknownCancel()
+    const review = await again(first, 'two')
+    expect((await again(first, 'two')).id).toBe(review.id)
+    await expect(f.engine.cancel(owner, cancelOf(o, 'two'))).rejects.toThrow(/different request/)
+    await expect(again(first, 'one')).rejects.toThrow(/different request/)
+    expect(cancels()).toBe(1)
+  })
+})
+
+describe('a cancel the broker is still working on', () => {
+  const later = async (o: { id: number }, id: string) => {
+    const now = Date.now
+    Date.now = () => now() + 121_000
+    try {
+      return await f.engine.cancel(device('owner'), cancelOf(o, id))
+    } finally {
+      Date.now = now
+    }
+  }
+
+  it('holds back another one past the review time while it is Cancel Requested', async () => {
+    f = fixture()
+    const o = f.broker.hold('A1')
+    expect((await f.engine.cancel(device('owner'), cancelOf(o, 'one'))).broker?.cancelResult).toBe('requested')
+    expect((await later(o, 'two')).outcome).toBe('refused')
+    expect(cancels()).toBe(1)
+  })
+
+  it('no longer does once the order is back to working', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const o = f.broker.hold('A1')
+    const first = await f.engine.cancel(device('owner'), cancelOf(o, 'one'))
+    Object.assign(o, { status: 'Live', 'updated-at': Date.now() + 1000 })
+    await f.engine.recheck(first.id)
+    expect((await later(o, 'two')).outcome).toBe('accepted')
+    expect(cancels()).toBe(2)
+  })
+})
+
 describe('on the simulator, over two live connections', () => {
   let h: Harness
   afterEach(async () => h?.close())
@@ -187,5 +410,28 @@ describe('on the simulator, over two live connections', () => {
     expect(h.server.session.sim!.mutations.filter((m) => m.method === 'DELETE')).toHaveLength(1)
     expect(out.map((i) => i.outcome).sort()).toEqual(['accepted', 'refused'])
     expect(out.find((i) => i.outcome === 'refused')!.error).toMatch(/already being cancelled.*This request was not sent/)
+  }, 20_000)
+
+  it('a cancel lost on the way: after a recheck a device with modify gets the order cancelled, one without cannot', async () => {
+    h = await startServer()
+    await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const weak = await pairClient(h, ['read', 'preview', 'trade'])
+    const accountNumber = '5WT00001'
+    const order: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+    const placed = await client.submitIntent({ intentId: (await client.call('orders.preview', { accountNumber, operation: 'place', order })).id, accountNumber })
+    const orderId = placed.broker!.orderId!
+    const sim = h.server.session.sim!
+    sim.faults.push({ on: 'cancel', kind: 'fail-before' })
+    const first = await client.cancelOrder({ accountNumber, orderId, clientRequestId: 'one' })
+    expect(first.outcome).toBe('unknown')
+    expect((await client.call('intents.recheck', { intentId: first.id })).canCancelAgain).toBe(true)
+    await expect(weak.client.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'x' })).rejects.toThrow(/"modify" permission/)
+    const review = await client.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'two' })
+    expect((await client.submitIntent({ intentId: review.id, accountNumber })).outcome).toBe('accepted')
+    for (const intentId of [first.id, review.id])
+      await waitFor(async () => (await client.call('intents.get', { intentId })).broker?.cancelResult === 'cancelled', 8000, 'the cancel to settle')
+    expect((await client.call('intents.get', { intentId: first.id })).outcome).toBe('accepted')
+    expect(sim.mutations.filter((m) => m.method === 'DELETE')).toHaveLength(2)
   }, 20_000)
 })

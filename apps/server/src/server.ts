@@ -789,7 +789,7 @@ export class DeskServer {
       })
     }
     const params = obj(msg.params)
-    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.preview'
+    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
     let allowed: boolean
     try {
       allowed = c.can(need)
@@ -1018,6 +1018,12 @@ export class DeskServer {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
+        clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
+      }),
+    'orders.cancelAgain': (c, p) =>
+      this.engine.prepareCancelAgain(this.devicePrincipal(c), {
+        accountNumber: str(p.accountNumber, 'accountNumber', 32),
+        intentId: str(p.intentId, 'intentId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),

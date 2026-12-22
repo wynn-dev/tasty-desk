@@ -820,6 +820,10 @@ export interface OrderIntent {
   acknowledgements?: { by: string; at: number }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */
   alarm?: string
+  /** cancel: the earlier cancel with an unknown outcome that this one was sent after */
+  resendOf?: string
+  /** an unknown cancel: a complete recheck since still shows its target working, so a device may review another one (`orders.cancelAgain`) */
+  canCancelAgain?: boolean
   updatedAt: number
 }
 

@@ -280,6 +280,13 @@ export interface CancelParams {
   clientRequestId: string
 }
 
+export interface CancelAgainParams {
+  accountNumber: string
+  /** the cancel whose outcome is unknown (`canCancelAgain` on it says this is available) */
+  intentId: string
+  clientRequestId: string
+}
+
 /** Every RPC method: params and result types. */
 export interface Methods {
   status: { params: void; result: ConnectionStatus }
@@ -308,6 +315,8 @@ export interface Methods {
   'orders.submit': { params: SubmitParams; result: OrderIntent }
   /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId */
   'orders.cancel': { params: CancelParams; result: OrderIntent }
+  /** review another cancel after an unknown one (nothing is sent until orders.submit) */
+  'orders.cancelAgain': { params: CancelAgainParams; result: OrderIntent }
   'intents.get': { params: { intentId: string }; result: OrderIntent }
   /** recent intents; `unresolved: true` lists every unknown/pending one regardless of age (no recency limit) */
   'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
@@ -378,6 +387,7 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   // trade for place/bracket, modify for replace: checked per intent by the server
   'orders.submit': 'preview',
   'orders.cancel': 'modify',
+  'orders.cancelAgain': 'modify',
   'intents.get': 'read',
   'intents.list': 'read',
   'intents.recheck': 'read',

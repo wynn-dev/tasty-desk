@@ -9,7 +9,7 @@
 import type { ExpirationKind, SurfaceExpiry, VolSurface } from '../types'
 import { normCdf, normInv } from './math'
 import { settlementTime } from './expirations'
-import { SURFACE_FLAG } from './surface'
+import { deltaLabel, SURFACE_FLAG } from './surface'
 import { fitSvi, type SviFit } from './svi'
 
 const YEAR_DAYS = 365
@@ -106,19 +106,58 @@ export function axisValue(axis: SurfaceAxis, p: { strike: number; delta?: number
   return p.delta
 }
 
-/** Horizontal domain, left to right: strikes ascend, so deltas descend (puts left, calls right). */
+const zOf = (callDelta: number) => normInv(Math.min(0.999, Math.max(0.001, callDelta)))
+
+/**
+ * Position of a value along the axis, growing from puts to calls. Strikes and
+ * moneyness are linear; delta is spaced by standard deviations (−N⁻¹), so the
+ * wings get their room instead of piling up at 0 and 1.
+ */
+export const axisPos = (axis: SurfaceAxis, value: number) => (axis === 'delta' ? -zOf(value) : value)
+
+/** Position of a point, undefined when the axis needs something it lacks (a delta, a spot). */
+export function pointPos(axis: SurfaceAxis, p: { strike: number; delta?: number }, spot: number | undefined): number | undefined {
+  const v = axisValue(axis, p, spot)
+  return v === undefined ? undefined : axisPos(axis, v)
+}
+
+/** Axis positions covered by the quotes. */
 export function axisDomain(axis: SurfaceAxis, slices: readonly Slice[]): [number, number] {
-  if (axis === 'delta') return [1, 0]
   let lo = Infinity
   let hi = -Infinity
   for (const s of slices)
     for (const p of s.pts) {
-      const v = axisValue(axis, p, s.spot)!
+      const v = pointPos(axis, p, s.spot)
+      if (v === undefined) continue
       if (v < lo) lo = v
       if (v > hi) hi = v
     }
-  if (!(hi > lo)) return axis === 'strike' ? [lo === Infinity ? 0 : lo - 1, hi === -Infinity ? 1 : hi + 1] : [-0.1, 0.1]
-  return [lo, hi]
+  if (hi > lo) return [lo, hi]
+  if (hi === lo) return [lo - 0.01 * Math.max(1, Math.abs(lo)), hi + 0.01 * Math.max(1, Math.abs(hi))]
+  return axis === 'strike' ? [0, 1] : [-1, 1]
+}
+
+export interface AxisTick {
+  pos: number
+  label: string
+}
+
+const DELTA_TICKS = [0.99, 0.95, 0.9, 0.75, 0.5, 0.25, 0.1, 0.05, 0.01]
+
+/** Round-valued ticks inside a domain of positions. */
+export function axisTicks(axis: SurfaceAxis, [lo, hi]: readonly [number, number], count = 6): AxisTick[] {
+  if (axis === 'delta') return DELTA_TICKS.map((d) => ({ pos: axisPos(axis, d), label: deltaLabel(d) })).filter((t) => t.pos >= lo && t.pos <= hi)
+  const { ticks, step } = niceScale(lo, hi, count)
+  const dec = decimalsOf(axis === 'strike' ? step : step * 100)
+  return ticks
+    .filter((v) => v >= lo - 1e-9 && v <= hi + 1e-9)
+    .map((v) => ({ pos: v, label: axis === 'strike' ? v.toFixed(dec) : v === 0 ? 'Spot' : `${v > 0 ? '+' : '\u2212'}${Math.abs(v * 100).toFixed(dec)}%` }))
+}
+
+/** Decimals a round step needs (0.25 → 2, 5 → 0). */
+export function decimalsOf(step: number): number {
+  for (let d = 0; d < 6; d++) if (Math.abs(step * 10 ** d - Math.round(step * 10 ** d)) < 1e-6) return d
+  return 6
 }
 
 /** Position 0..1 of a value in a domain (either direction). */
@@ -274,7 +313,7 @@ function zPoints(s: Slice): ZPoint[] {
   const out: ZPoint[] = []
   for (const p of s.pts) {
     if (p.delta === undefined) continue
-    const z = normInv(Math.min(0.9999, Math.max(0.0001, p.delta)))
+    const z = zOf(p.delta)
     if (out.length && z >= out[out.length - 1].z) continue
     out.push({ z, strike: p.strike, iv: p.iv, flag: p.flag })
   }
@@ -303,6 +342,15 @@ export function ivAtCallDelta(s: Slice, callDelta: number): { strike: number; iv
 }
 
 // ---------------------------------------------------------------- slices of the other axis
+
+/**
+ * Days until an earnings report moves the price: the open for a report before
+ * it, the close otherwise (also when the time is not known). An expiration
+ * further out than this carries the event.
+ */
+export function earningsDays(date: string, timeOfDay: string | undefined, now: number): number {
+  return (settlementTime(date, /^b/i.test(timeOfDay ?? '') ? 'AM' : 'PM') - now) / 86_400_000
+}
 
 export interface TermPoint {
   key: string

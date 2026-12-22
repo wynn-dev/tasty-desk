@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   axisDomain,
+  axisPos,
+  axisTicks,
   axisValue,
   bsDelta,
   bsPrice,
   buildSheet,
   buildSurface,
+  earningsDays,
   CELL,
   fitSlice,
   fitSvi,
@@ -17,6 +20,7 @@ import {
   ivRange,
   luminance,
   niceScale,
+  pointPos,
   quoteIvs,
   resolveSelection,
   skewByExpiry,
@@ -128,12 +132,27 @@ describe('axis mapping', () => {
     expect(axisValue('delta', p, S)).toBe(p.delta)
     for (const axis of ['strike', 'moneyness', 'delta'] as const) {
       const d = axisDomain(axis, slices)
-      const xs = slices[1].pts.map((q) => unit(axisValue(axis, q, S)!, d))
+      const xs = slices[1].pts.map((q) => unit(pointPos(axis, q, S)!, d))
       for (let i = 1; i < xs.length; i++) expect(xs[i]).toBeGreaterThan(xs[i - 1])
       expect(Math.min(...xs)).toBeGreaterThanOrEqual(0)
       expect(Math.max(...xs)).toBeLessThanOrEqual(1)
     }
     expect(axisDomain('strike', slices)).toEqual([80, 120])
+  })
+  it('spaces deltas by standard deviations and labels round values where they belong', () => {
+    expect(axisPos('delta', 0.5)).toBeCloseTo(0, 6)
+    expect(axisPos('delta', 0.75)).toBeCloseTo(-axisPos('delta', 0.25), 6)
+    expect(axisTicks('delta', [-1, 1.4]).map((t) => t.label)).toEqual(['25Δp', 'ATM', '25Δc', '10Δc'])
+    expect(axisTicks('strike', [80, 120], 4).map((t) => [t.pos, t.label])).toEqual([[80, '80'], [90, '90'], [100, '100'], [110, '110'], [120, '120']])
+    expect(axisTicks('strike', [674.8, 676.1], 5).every((t) => Number(t.label) === t.pos)).toBe(true)
+    expect(axisTicks('moneyness', [-0.1, 0.1], 4).map((t) => t.label)).toEqual(['\u221210%', '\u22125%', 'Spot', '+5%', '+10%'])
+  })
+  it('puts earnings after the close behind that day\'s expiration, and before the open ahead of it', () => {
+    const now = Date.parse('2026-12-22T15:00:00Z')
+    const close = (Date.parse('2027-01-29T21:00:00Z') - now) / 86_400_000
+    expect(earningsDays('2027-01-29', 'AMC', now)).toBeCloseTo(close, 9)
+    expect(earningsDays('2027-01-29', undefined, now)).toBeCloseTo(close, 9)
+    expect(earningsDays('2027-01-29', 'BTO', now)).toBeCloseTo(close - 6.5 / 24, 9)
   })
   it('spaces expirations by log time, with an exact inverse', () => {
     expect(timePos(0)).toBe(0)

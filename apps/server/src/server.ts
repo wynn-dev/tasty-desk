@@ -436,7 +436,7 @@ export class DeskServer {
         if (this.server && (s.readOnly !== this.runtimeMode?.readOnly || s.readOnlyLocked !== this.runtimeMode?.readOnlyLocked || s.env !== this.runtimeMode?.env)) this.writeRuntime()
       },
       account: (s) => this.broadcast('account', s),
-      order: (acct, o) => this.engine.onOrder(acct, o),
+      orders: (acct, orders) => this.engine.onOrders(acct, orders),
       resynced: (acct) => this.engine.onResynced(acct)
     })
   }
@@ -617,6 +617,8 @@ export class DeskServer {
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
     this.startedAt = new Date().toISOString()
     this.writeRuntime()
+    // Before anything of an earlier run is taken up again, or can be sent.
+    if (this.session.env === 'mock') this.engine.intents.forgetSimulator()
     this.engine.start()
     this.timers.push(
       setInterval(() => {
@@ -1175,6 +1177,7 @@ export class DeskServer {
       this.engine.prepareCancelAgain(this.devicePrincipal(c), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         intentId: str(p.intentId, 'intentId', 64),
+        orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),

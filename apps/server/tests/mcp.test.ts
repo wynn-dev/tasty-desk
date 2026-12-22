@@ -445,6 +445,57 @@ describe('preview_order / place_order', () => {
     expect(c.f.broker.transmits.every((t) => t.account === 'A1')).toBe(true)
   })
 
+  it('cancel_order tells the agent what is known of the order, not a failed connection or a bare rejection', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
+    const cancel = (raw: { id: number }, requestId: string) => callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(raw.id), requestId })
+    const live = c.f.broker.hold('A1')
+    c.f.broker.script = () => ({ kind: 'acknowledged', orderId: String(live.id), orders: [] })
+    const answered = json(await cancel(live, 'req-00000005'))
+    expect(answered.outcome).toBe('unknown')
+    expect(answered.note).toMatch(/answered the cancel, but the order does not show/)
+    expect(answered.note).not.toMatch(/connection/)
+    // what the owner may cancel again is not the agent's to see
+    expect((await c.f.engine.recheck(answered.intentId)).cancelAgain).toEqual([{ orders: [String(live.id)] }])
+    for (const [tool, args] of [['get_intent', { intentId: answered.intentId }], ['list_intents', {}]] as const) {
+      const shown = text(await callTool(c.ctx, tool, args))
+      expect(shown).toContain(answered.intentId)
+      expect(shown).not.toContain('cancelAgain')
+    }
+    const filling = c.f.broker.hold('A1')
+    c.f.broker.script = () => {
+      c.f.broker.store('A1').observeOrder({ ...c.f.broker.store('A1').order(String(filling.id))!, status: 'Filled' })
+      return { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' }
+    }
+    expect(text(await cancel(filling, 'req-00000006'))).toMatch(/not cancellable.*result is "filled"/)
+    c.f.broker.script = () => ({ kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' })
+    expect(text(await cancel(c.f.broker.hold('A1'), 'req-00000007'))).toMatch(/may just have filled: call get_intent/)
+    // partly filled and still working, or being cancelled
+    const leg = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '6', action: 'Buy to Open', fills: [] }
+    for (const [status, requestId] of [['Live', 'req-00000008'], ['Cancel Requested', 'req-00000009']]) {
+      const part = c.f.broker.hold('A1', { status, legs: [leg] })
+      expect(text(await cancel(part, requestId))).toContain(`Order ${part.id} is ${status} with 4 of 10 filled`)
+    }
+  })
+
+  it('cancel_order on a group that ended mixed says what each order did, and speaks of a fill only when there is one', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
+    const ends = async (complexOrderId: string, statuses: string[], requestId: string) => {
+      const orders = statuses.map(() => c.f.broker.hold('A1', { 'complex-order-id': complexOrderId, 'complex-order-tag': 'OCO::order' }))
+      c.f.broker.script = () => {
+        orders.forEach((raw, k) => c.f.broker.store('A1').observeOrder({ ...c.f.broker.store('A1').order(String(raw.id))!, status: statuses[k] as 'Filled' }))
+        return { kind: 'acknowledged', orderId: complexOrderId, orders: [] }
+      }
+      const r = json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', complexOrderId, requestId }))
+      return { note: r.note as string, ids: orders.map((o) => String(o.id)) }
+    }
+    const none = await ends('91', ['Cancelled', 'Expired'], 'req-00000010')
+    expect(none.note).toContain(`#${none.ids[0]} Cancelled`)
+    expect(none.note).toContain(`#${none.ids[1]} Expired`)
+    expect(none.note).not.toMatch(/fill/i)
+    const one = await ends('92', ['Cancelled', 'Filled'], 'req-00000011')
+    expect(one.note).toMatch(/filled 1 of 1.*positions/)
+  })
+
   it("an agent's cancel waiting for approval does not hold up the owner's; approved too late, it is not sent", async () => {
     const c = toolContext({ ...placing, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
     const held = c.f.broker.hold('A1')

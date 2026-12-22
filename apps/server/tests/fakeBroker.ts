@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mapOrder, type ExecutableQuote, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
+import { compareVersions, mapOrder, type ExecutableQuote, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
 import type { Account, DryRunResult, Instrument, Order, OrderIntent, Position, ServerAlarm } from '@tasty-desk/core/types'
 import { Store, type AuditRow } from '../src/db'
 import { OrderEngine, type BrokerPort, type EnginePrincipal } from '../src/orders/engine'
@@ -46,8 +46,7 @@ class FakeStore {
     return this.positions.get(symbol) ?? 0
   }
   observeOrder(o: Order) {
-    const prev = this.orders.get(o.id)
-    if (!prev || (o.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) this.orders.set(o.id, o)
+    if (compareVersions(this.orders.get(o.id), o) === 'take') this.orders.set(o.id, o)
   }
   findOrderByExternalId(ext: string) {
     return [...this.orders.values()].filter((o) => o.externalIdentifier === ext)
@@ -123,7 +122,8 @@ export class FakeBroker implements BrokerPort {
       return { kind: 'acknowledged', orderId: String(trig.id), complexOrderId: '77', orders: [mapOrder(trig)] }
     }
     const target = this.held.get(op.account)!.find((o) => String(o.id) === (op.kind === 'cancel' ? op.orderId : ''))
-    if (target) Object.assign(target, { status: 'Cancel Requested', 'updated-at': Date.now() })
+    // never earlier than the order's own last change, which a test may have put a few ms ahead
+    if (target) Object.assign(target, { status: 'Cancel Requested', 'updated-at': Math.max(Date.now(), Number(target['updated-at'] ?? 0) + 1) })
     return { kind: 'acknowledged', orderId: op.kind === 'cancel' ? op.orderId : undefined, orders: target ? [mapOrder(target)] : [] }
   }
 
@@ -155,6 +155,23 @@ export class FakeBroker implements BrokerPort {
     this.store(acct).observeOrder(mapOrder(raw))
     return raw
   }
+}
+
+/** Like core `Brokerage`: every order in an answer is handed over (`onOrders`) before the caller gets the answer. */
+function watched(broker: FakeBroker, seen: (acct: string, orders: Order[]) => void): BrokerPort {
+  const answers = new Set<PropertyKey>(['getOrder', 'getComplexOrder', 'scanOrders', 'transmit'])
+  return new Proxy(broker, {
+    get(b, key) {
+      const v = Reflect.get(b, key)
+      if (typeof v !== 'function') return v
+      if (!answers.has(key)) return v.bind(b)
+      return async (what: string | TransmitOp, ...rest: unknown[]) => {
+        const r = await v.call(b, what, ...rest)
+        seen(typeof what === 'string' ? what : what.account, 'live' in r ? [...r.live.orders, ...r.history.orders] : 'legs' in r ? [r] : (r.orders ?? []))
+        return r
+      }
+    }
+  })
 }
 
 export interface Fixture {
@@ -195,10 +212,11 @@ export function fixture(opts: { ttlMs?: number } = {}): Fixture {
   const gen = { value: 1 }
   const engines: OrderEngine[] = []
   const make = () => {
-    const e = new OrderEngine({
+    const port = watched(broker, (acct, orders) => e.onOrders(acct, orders))
+    const e: OrderEngine = new OrderEngine({
       intents: new IntentStore(store.db),
       env: 'mock',
-      broker: () => ({ port: broker, gen: gen.value }),
+      broker: () => ({ port, gen: gen.value }),
       quotes: { executable: (s, side) => quotes.get(`${s}:${side}`) ?? { reason: 'missing' }, snapshotQuotes: async () => new Map() },
       guardTrading: () => {
         if (readOnly.on) throw new Error('Read-only mode is on.')

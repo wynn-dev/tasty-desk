@@ -563,10 +563,11 @@ function registerIpc() {
   })
   // Another cancel after an unknown one: the server reviews it (nothing is
   // sent), the owner confirms its summary, then it goes through submitIntent.
-  handle(IPC.reviewCancelAgain, async (_e, id: string) => {
+  handle(IPC.reviewCancelAgain, async (_e, id: string, orderId?: string) => {
     const first = intents.get(String(id))
-    if (!first?.canCancelAgain) throw new Error('Another cancel is not possible right now. Recheck the first one.')
-    const i = await call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
+    // one of the server's choices, exactly: the whole group has no orderId
+    if (!first?.cancelAgain?.some((c) => c.orderId === orderId)) throw new Error('Another cancel is not possible right now. Recheck the first one.')
+    const i = await call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, orderId, clientRequestId: crypto.randomUUID() })
     noteIntent(i)
     return i
   })

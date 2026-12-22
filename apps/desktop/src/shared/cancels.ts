@@ -28,13 +28,14 @@ export function unseenCancelResult(i: OrderIntent, deviceId: string | undefined)
 /**
  * The results to show, newest first. A cancel and a later one of the same
  * order(s) this device sent report the same fill, so only the later one is
- * shown; `covers` are all the cancels a notice stands for. A retry from
+ * shown, unless it no longer listed every order of the earlier one; `covers` are all the cancels a notice stands for. A retry from
  * another device hides nothing here: it is not reported on this one.
  */
 export function cancelResults(all: OrderIntent[], deviceId: string | undefined): { intent: OrderIntent; covers: OrderIntent[] }[] {
   const target = (i: OrderIntent) => JSON.stringify([i.env, i.accountNumber, i.targetOrderId, i.targetComplexOrderId])
   const mine = all.filter((i) => i.operation === 'cancel' && endedOtherwise(i) && i.principal.kind === 'device' && i.principal.id === deviceId)
-  const retry = (i: OrderIntent) => mine.find((j) => j.createdAt > i.createdAt && target(j) === target(i))
+  const lists = (j: OrderIntent, i: OrderIntent) => (i.broker?.orders ?? []).every((o) => j.broker?.orders.some((x) => x.id === o.id))
+  const retry = (i: OrderIntent) => mine.find((j) => j.createdAt > i.createdAt && target(j) === target(i) && lists(j, i))
   const unseen = all.filter((i) => unseenCancelResult(i, deviceId))
   const last = (i: OrderIntent): OrderIntent => {
     const next = retry(i)

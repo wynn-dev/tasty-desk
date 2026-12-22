@@ -291,8 +291,10 @@ export interface CancelParams {
 
 export interface CancelAgainParams {
   accountNumber: string
-  /** the cancel whose outcome is unknown (`canCancelAgain` on it says this is available) */
+  /** the cancel whose outcome is unknown (its `cancelAgain` lists what may be asked for) */
   intentId: string
+  /** the `orderId` of the choice, if it has one */
+  orderId?: string
   clientRequestId: string
 }
 

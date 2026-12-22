@@ -1,4 +1,4 @@
-import { closingAction, compareVersions, easternDate, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder } from '@tasty-desk/core'
+import { closingAction, compareVersions, easternDate, executedLeg, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -8,7 +8,6 @@ import type {
   Env,
   Instrument,
   IntentBroker,
-  IntentBrokerOrder,
   IntentDispatch,
   IntentOperation,
   IntentPrincipal,
@@ -22,8 +21,8 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
-import { IntentStore, mayCancelAgain, needsWatching, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
-import { Reconciler, allWorking, fold } from './reconciler'
+import { IntentStore, isWhole, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
+import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
 // devices and agents alike:
@@ -123,6 +122,8 @@ export interface CancelParams {
 export interface CancelAgainParams {
   accountNumber: string
   intentId: string
+  /** only this order of the group the first cancel was for (default: everything of it still open) */
+  orderId?: string
   clientRequestId: string
 }
 
@@ -207,16 +208,6 @@ const stripRaw = (d: DryRunResult): DryRunResult => {
   return rest
 }
 
-function brokerOrder(o: Order, role: IntentBrokerOrder['role']): IntentBrokerOrder {
-  let filled = 0
-  let qty = 0
-  for (const l of o.legs) {
-    qty += l.quantity
-    for (const f of l.fills ?? []) filled += f.quantity
-  }
-  return { id: o.id, status: o.status, role, filledQuantity: filled || undefined, quantity: qty || undefined, rejectReason: o.rejectReason, updatedAt: o.updatedAt }
-}
-
 /** The body tastytrade's replace (PUT) takes: no legs. */
 export function replaceBody(o: OrderRequest, externalIdentifier: string): Record<string, unknown> {
   const body = toApiOrder(o, externalIdentifier)
@@ -227,7 +218,7 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
 interface Facts {
   /** replace: the original order as it is now */
   original?: Order
-  /** another cancel after an unknown one: its targets as they are now */
+  /** cancel of a group, or another one after an unknown one: its orders as they are now */
   targets?: Order[]
 }
 
@@ -247,16 +238,28 @@ function materialOf(o: Order) {
   }
 }
 
+/** The newer of an answer and the account store's version of the order. */
+function newest(port: BrokerPort, o: Order): Order {
+  const cached = port.store(o.accountNumber).order(o.id)
+  return cached && compareVersions(o, cached) === 'take' ? cached : o
+}
+
+/** The open orders of these are exactly the ones a cancel's review listed. */
+function sameOpen(components: string[] | undefined, orders: Order[]): boolean {
+  const open = orders.filter((o) => !isTerminal(o.status))
+  return open.length === components?.length && open.every((o) => components.includes(o.id))
+}
+
 /** Why a cancel is not sent: another one of the same order already was. */
 function alreadyCancelling(sent: IntentRow): string {
   const state =
     sent.dispatch === 'dispatching'
       ? 'an earlier cancel is being sent'
-      : sent.dispatch === 'unknown'
+      : outcomeOf(sent) === 'unknown'
         ? "an earlier cancel's outcome is unknown and is still being checked"
         : 'an earlier cancel was accepted by tastytrade'
   const way =
-    sent.dispatch === 'unknown' ? ' Recheck it: if the order is still working, another cancel can be reviewed where the app offers it. You can always cancel the order at tastytrade.' : ''
+    outcomeOf(sent) === 'unknown' ? ' Recheck it: if the order is still working, another cancel can be reviewed where the app offers it. You can always cancel the order at tastytrade.' : ''
   return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.${way}`
 }
 
@@ -292,7 +295,6 @@ export class OrderEngine {
       broker: () => opts.broker()?.port ?? null,
       publish: (id) => this.publishById(id),
       alarm: (a) => opts.alarm(a),
-      laterCancel: (r) => (this.intents.sentCancel(r, Date.now() - this.ttl)?.dispatchedAt ?? 0) > (r.dispatchedAt ?? 0),
       fastMs: opts.reconcile?.fastMs,
       slowMs: opts.reconcile?.slowMs,
       fastForMs: opts.reconcile?.fastForMs,
@@ -336,7 +338,7 @@ export class OrderEngine {
 
   view(id: string): OrderIntent | undefined {
     const r = this.intents.get(id)
-    return r ? toView(r) : undefined
+    return r ? this.toView(r) : undefined
   }
 
   private publishById(id: string) {
@@ -355,6 +357,12 @@ export class OrderEngine {
 
   private auditActor(p: IntentPrincipal): Pick<AuditRow, 'actor' | 'deviceId'> {
     return p.kind === 'device' ? { actor: 'device', deviceId: p.id } : { actor: 'agent' }
+  }
+
+  /** An order as it is known now: the newer of this answer and what the account stream said, with the most ever seen filled. */
+  private effective(port: BrokerPort, o: Order): Order {
+    const { legs } = this.reconciler.legFills(o.accountNumber, o.id)
+    return withFills(newest(port, o), [...legs].map(([leg, filled]) => ({ leg, filled })))
   }
 
   /** Resolve aliases (e.g. /ES → front month), check types, normalize decimals. */
@@ -407,7 +415,7 @@ export class OrderEngine {
     })
     if (params.clientRequestId) {
       const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
-      if (existing) return toView(existing)
+      if (existing) return this.toView(existing)
     }
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
@@ -470,9 +478,10 @@ export class OrderEngine {
         throw new OrderError('bad_request', `Could not load order ${targetOrderId}: ${(e as Error).message}`)
       }
       port.store(acct.accountNumber).observeOrder(original)
+      original = this.effective(port, original)
       if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
         throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
-      const filled = original.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      const filled = original.legs.map((l) => executedLeg(original.status, l))
       if (filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
         throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
       const c = params.changes
@@ -542,7 +551,7 @@ export class OrderEngine {
       checks: 0
     }
     const stored = this.insertOrJoin(p, row)
-    const v = toView(stored)
+    const v = this.toView(stored)
     if (stored === row) this.opts.publish(v)
     return v
   }
@@ -583,15 +592,16 @@ export class OrderEngine {
   /**
    * Review another cancel of an order whose earlier cancel has an unknown
    * outcome. Never automatic and never an agent's: a device asks for it by
-   * naming that cancel, after a complete recheck since still showed exactly
-   * its target working. `submit` sends it.
+   * naming that cancel, and it must be one of those `cancelsAgain` lists for
+   * it: the whole group, or one named order of it. `submit` sends it.
    */
   async prepareCancelAgain(p: EnginePrincipal, params: CancelAgainParams): Promise<OrderIntent> {
     if (p.ref.kind !== 'device') throw new OrderError('forbidden', 'Only a paired device can send another cancel after an unknown one')
     const first = this.intents.get(params.intentId)
     if (!first || first.env !== this.opts.env || first.operation !== 'cancel') throw new OrderError('not_found', 'No such cancel')
     if (first.account !== params.accountNumber) throw new OrderError('bad_request', `This cancel is for account ${first.account}, not ${params.accountNumber}. Nothing was sent.`)
-    return this.reviewCancel(p, { accountNumber: first.account, orderId: first.targetOrderId, complexOrderId: first.targetComplexId, clientRequestId: params.clientRequestId }, first)
+    const orderId = params.orderId ?? first.targetOrderId
+    return this.reviewCancel(p, { accountNumber: first.account, orderId, complexOrderId: orderId ? undefined : first.targetComplexId, clientRequestId: params.clientRequestId }, first)
   }
 
   async prepareCancel(p: EnginePrincipal, params: CancelParams): Promise<OrderIntent> {
@@ -604,30 +614,32 @@ export class OrderEngine {
     const fingerprint = requestFingerprint(this.opts.env, { account: String(params.accountNumber), operation: 'cancel', ...target, payload: first && { resendOf: first.id } })
     if (params.clientRequestId) {
       const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
-      if (existing) return toView(existing)
+      if (existing) return this.toView(existing)
     }
     // Read-only applies to cancels too, and is answered before anything else.
     const blocked = this.tradingBlocked()
     if (blocked) throw new OrderError('read_only', blocked)
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
-    if (first && !mayCancelAgain(first))
-      throw new OrderError('bad_request', `Another cancel can be sent only while the outcome of the first is unknown and a complete recheck since then still shows its whole target working (intent ${first.id}). Recheck it. Nothing was sent.`)
     const id = crypto.randomUUID()
     const now = Date.now()
-    let loaded: Order[]
     let summary: string[]
     let components: string[]
+    let done: string[] = []
+    let cancelGroup = target.targetComplexId
     let broker: IntentBroker
+    let read: Order[]
     if (params.orderId) {
       let o: Order | undefined
       try {
         o = await port.getOrder(acct.accountNumber, String(params.orderId))
+        read = [o]
         port.store(acct.accountNumber).observeOrder(o)
+        o = newest(port, o) // the stream may be ahead of the answer
       } catch (e) {
         throw new OrderError('bad_request', `Could not load order ${params.orderId}: ${(e as Error).message}`)
       }
-      loaded = [o]
+      cancelGroup = o.complexOrderId
       if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
       components = [o.id]
       summary = [`Cancel order #${o.id} (${o.status})`, ...o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`)]
@@ -639,22 +651,26 @@ export class OrderEngine {
       } catch (e) {
         throw new OrderError('bad_request', `Could not load complex order ${params.complexOrderId}: ${(e as Error).message}`)
       }
-      loaded = group.orders
-      for (const o of loaded) port.store(acct.accountNumber).observeOrder(o)
-      const open = group.orders.filter((o) => !isTerminal(o.status))
+      read = group.orders
+      for (const o of read) port.store(acct.accountNumber).observeOrder(o)
+      const orders = read.map((o) => newest(port, o))
+      const open = orders.filter((o) => !isTerminal(o.status))
       if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
       components = open.map((o) => o.id)
+      done = orders.filter((o) => isTerminal(o.status)).map((o) => o.id)
       summary = [`Cancel complex order ${group.id}: ${open.map((o) => `#${o.id} (${o.status})`).join(', ')}`]
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     summary.push(`Account ${acct.accountNumber}`)
     if (first) {
-      this.checkStillWorking(first.context.components, loaded)
+      // As it is by now: the read above may have shown something newer.
+      const refused = this.notOffered(port, first.id, target.targetOrderId, components, read)
+      if (refused) throw new OrderError('bad_request', refused)
       summary.unshift(`An earlier cancel (intent ${first.id}) has an unknown outcome. This sends another one.`)
     }
     if (params.clientRequestId) {
       const raced = this.existingRequest(p, params.clientRequestId, fingerprint)
-      if (raced) return toView(raced)
+      if (raced) return this.toView(raced)
     }
     const row: IntentRow = {
       id,
@@ -666,7 +682,7 @@ export class OrderEngine {
       fingerprint,
       ...target,
       view: { summary, warnings: [] },
-      context: { components, resendOf: first?.id },
+      context: { components, done, group: cancelGroup, resendOf: first?.id },
       broker,
       brokerageGen: gen,
       review: 'reviewed',
@@ -678,22 +694,41 @@ export class OrderEngine {
     // Every request gets an intent of its own, so its request id is bound to
     // this target. An unsent cancel, whoever prepared it, holds back nobody;
     // the claim lets one through. One already sent is reported right away.
+    broker.orders = broker.orders.map((o) => this.reconciler.known(row.account, o))
     const stored = this.insertOrJoin(p, row)
-    const sent = stored === row ? this.sentCancel(row) : undefined
-    return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : toView(stored)
+    const sent = stored === row && !first ? this.intents.sentCancels(row, Date.now() - this.ttl)[0] : undefined
+    return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : this.toView(stored)
   }
 
-  /** The sent cancel that holds back this one, if any. One sent again passes the unknown cancel it names, and only that one. */
-  private sentCancel(r: IntentRow): IntentRow | undefined {
-    const sent = this.intents.sentCancel(r, Date.now() - this.ttl)
-    const first = r.context.resendOf ? this.intents.get(r.context.resendOf) : undefined
-    if (!first) return sent
-    return sent?.id === first.id && mayCancelAgain(first) ? undefined : (sent ?? first)
+  private toView(r: IntentRow): OrderIntent {
+    return toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl))
   }
 
-  private checkStillWorking(components: string[] | undefined, orders: Order[]) {
-    if (!allWorking(components, orders))
-      throw new OrderError('bad_request', `The order changed since the recheck (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}); no other cancel was sent. Recheck it.`)
+  /**
+   * Why another cancel of exactly these open orders may not follow `firstId`
+   * now, or nothing if it may: it must be one of the stored choices
+   * (`cancelsAgain`), and the broker's answer just fetched for it (`read`) must
+   * show each of these orders working, by itself and with all that is known.
+   * What is stored may lack that answer: a save can fail, a merge can keep another version.
+   */
+  private notOffered(port: BrokerPort, firstId: string, orderId: string | undefined, orders: string[], read: Order[]): string | undefined {
+    const first = this.intents.get(firstId)
+    if (!first) return `The earlier cancel (intent ${firstId}) is gone. Nothing was sent.`
+    const choices = this.intents.cancelsAgain(first, Date.now() - this.ttl)
+    // The one order an earlier cancel was for is its whole target.
+    const named = orderId === first.targetOrderId ? undefined : orderId
+    if (choices.some((c) => c.orderId === named && c.orders.length === orders.length && c.orders.every((id) => orders.includes(id)))) {
+      const stopped = orders.flatMap((id) => {
+        const o = read.find((x) => x.id === id)
+        if (!o) return [`#${id} is missing`]
+        const bad = [o, port.store(first.account).order(id) ?? o].find((v) => !isWorking(v) || isWhole(this.reconciler.known(first.account, brokerOrder(v, 'target'))))
+        return bad ? [`#${id} ${isWorking(bad) ? 'has filled' : `is ${bad.status}`}`] : []
+      })
+      return stopped.length ? `Another cancel can be sent only for orders tastytrade shows working right now: ${stopped.join(', ')}. Nothing was sent. Recheck the earlier cancel (intent ${first.id}).` : undefined
+    }
+    const what = (id?: string) => (id ?? first.targetOrderId ? `order #${id ?? first.targetOrderId}` : `complex order ${first.targetComplexId}`)
+    const now = first.broker?.orders.map((o) => `#${o.id} ${o.status}`).join(', ')
+    return `Another cancel of ${what(named)} can be sent only while the outcome of the earlier one is unknown and the last complete recheck shows every open order of it working, with nothing newer that says otherwise (intent ${first.id}; now ${now}). Nothing was sent. ${choices.length ? `What can be cancelled again: ${choices.map((c) => what(c.orderId)).join(' or ')}.` : 'Recheck it.'}`
   }
 
   /**
@@ -742,10 +777,10 @@ export class OrderEngine {
       throw new OrderError('bad_request', `This intent is for account ${row.account}, not ${params.accountNumber}. Nothing was sent.`)
     if (params.request !== undefined && canonical(params.request) !== canonical(row.request ?? null))
       throw new OrderError('bad_request', 'The order differs from the reviewed one. Nothing was sent; review it again.')
-    if (params.expect) checkExpected(toView(row), params.accountNumber, params.expect)
+    if (params.expect) checkExpected(this.toView(row), params.accountNumber, params.expect)
     // Already decided (sent, refused, expired, denied): the stored state, before
     // any rate limit or expiry check, so retries are free and never resend.
-    if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return toView(row)
+    if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return this.toView(row)
     const kind = row.operation === 'cancel' ? 'cancel' : 'place'
     if (!p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again in a minute.' : 'Rate limit for order actions reached. Try again in a minute.')
     if (Date.now() >= row.expiresAt) {
@@ -775,7 +810,7 @@ export class OrderEngine {
     //    scope, approval, account, connection, expiry, exposure, quote
     //    freshness and premium are all checked together, right now.
     const fresh = this.intents.get(row.id)
-    if (!fresh || fresh.dispatch !== undefined || fresh.review === 'expired' || fresh.review === 'denied') return toView(fresh ?? row)
+    if (!fresh || fresh.dispatch !== undefined || fresh.review === 'expired' || fresh.review === 'denied') return this.toView(fresh ?? row)
     let port: BrokerPort
     try {
       port = this.reauthorize(p, fresh)
@@ -798,15 +833,22 @@ export class OrderEngine {
       return this.refuseRow(fresh, p, (e as Error).message)
     }
     let claimed: boolean
-    let sent = undefined as IntentRow | undefined
+    let held = undefined as string | undefined
+    let passed: IntentRow[] = []
     try {
       claimed = this.intents.claim(fresh.id, Date.now(), () => {
         p.authorize(fresh)
+        if (fresh.operation !== 'cancel') return true
         // One DELETE per target (M1): whoever claims first sends it.
-        if (fresh.operation === 'cancel') sent = this.sentCancel(fresh)
-        // The recheck that allowed this one is used up: yet another needs its own.
-        if (!sent && fresh.context.resendOf) this.intents.setWorkingSeen(fresh.context.resendOf, null)
-        return !sent
+        const ids = fresh.context.components ?? []
+        const sent = this.intents.sentCancels(fresh, Date.now() - this.ttl)
+        held = fresh.context.resendOf ? this.notOffered(port, fresh.context.resendOf, fresh.targetOrderId, ids, facts.targets ?? []) : sent[0] && alreadyCancelling(sent[0])
+        if (held) return false
+        // What the recheck showed of these orders is used up, for every cancel about them: yet another needs its own.
+        passed = sent.filter((c) => c.workingIds?.some((id) => ids.includes(id)))
+        for (const c of passed) this.intents.setWorking(c.id, c.workingIds!.filter((id) => !ids.includes(id)))
+        this.reconciler.cancelling(fresh.account, ids)
+        return true
       })
     } catch (e) {
       if (e instanceof OrderError) {
@@ -816,8 +858,8 @@ export class OrderEngine {
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
-    if (sent) return this.refuseRow(fresh, p, alreadyCancelling(sent))
-    if (!claimed) return toView(this.intents.get(fresh.id) ?? fresh)
+    if (held) return this.refuseRow(fresh, p, held)
+    if (!claimed) return this.toView(this.intents.get(fresh.id) ?? fresh)
 
     // 3. Exactly the stored request, exactly once, started in this same turn.
     let sending: Promise<TransmitResult>
@@ -827,7 +869,7 @@ export class OrderEngine {
       sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
     }
     this.publishSafely(fresh.id)
-    if (fresh.context.resendOf) this.publishSafely(fresh.context.resendOf)
+    for (const c of passed) this.publishSafely(c.id)
     let res: TransmitResult
     try {
       res = await sending
@@ -851,11 +893,9 @@ export class OrderEngine {
     if (r.operation === 'replace' && r.context.original) {
       const o = await port.getOrder(r.account, r.targetOrderId!)
       port.store(r.account).observeOrder(o)
-      // the freshest version we know (the stream may be ahead of the GET)
-      const cached = port.store(r.account).order(o.id)
-      return { original: cached && compareVersions(o, cached) === 'take' ? cached : o }
+      return { original: o }
     }
-    if (r.context.resendOf) {
+    if (r.context.resendOf || r.targetComplexId) {
       const targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
       for (const o of targets) port.store(r.account).observeOrder(o)
       return { targets }
@@ -866,27 +906,22 @@ export class OrderEngine {
   /** Facts about the order itself that must still hold, checked synchronously at the boundary (H7). */
   private finalChecks(r: IntentRow, port: BrokerPort, facts: Facts) {
     if (r.operation === 'replace' && r.context.original) {
-      const o = facts.original
-      if (!o) throw new Error(`Order ${r.targetOrderId} could not be loaded; nothing was sent`)
+      if (!facts.original) throw new Error(`Order ${r.targetOrderId} could not be loaded; nothing was sent`)
+      const o = this.effective(port, facts.original)
       const before = r.context.original
       if (isTerminal(o.status) || !o.editable || !REPLACEABLE.has(o.status))
         throw new Error(`Order ${o.id} is now ${o.status}; the change was not sent. Review it again.`)
-      const filled = o.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      const filled = o.legs.map((l) => executedLeg(o.status, l))
       const remaining = o.legs.map((l) => l.remainingQuantity)
       if (canonical(filled) !== canonical(before.filled) || canonical(remaining) !== canonical(before.remaining))
         throw new Error(`Order ${o.id} filled (partly) since the change was reviewed; nothing was sent. Review it again.`)
       if (before.material && canonical(materialOf(o)) !== canonical(before.material))
         throw new Error(`Order ${o.id} changed since the change was reviewed (price, type, time in force or legs); nothing was sent. Review it again.`)
     }
-    if (r.context.resendOf) {
-      const store = port.store(r.account)
-      this.checkStillWorking(
-        r.context.components,
-        (facts.targets ?? []).map((o) => {
-          const cached = store.order(o.id)
-          return cached && compareVersions(o, cached) === 'take' ? cached : o
-        })
-      )
+    if (r.operation === 'cancel' && facts.targets) {
+      const orders = facts.targets.map((o) => newest(port, o))
+      if (!sameOpen(r.context.components, orders))
+        throw new Error(`${r.targetComplexId ? `The orders of complex order ${r.targetComplexId}` : `Order ${r.targetOrderId}`} changed since the review (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}). Nothing was sent; review it again.`)
     }
     if (r.operation === 'bracket' && r.context.legs?.[0]) {
       const leg = r.context.legs[0]
@@ -903,7 +938,7 @@ export class OrderEngine {
   private refuseRow(row: IntentRow, p: EnginePrincipal, message: string): OrderIntent {
     this.intents.refuse(row.id, message)
     this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${row.operation === 'cancel' ? 'cancel' : 'submit'}`, args: row.id, outcome: 'denied', detail: message })
-    return this.publishById(row.id) ?? toView(row)
+    return this.publishById(row.id) ?? this.toView(row)
   }
 
   private opFor(r: IntentRow): TransmitOp {
@@ -972,58 +1007,70 @@ export class OrderEngine {
         }
       }
       case 'cancel': {
-        const prev = r.broker?.orders ?? []
-        const byId = new Map(res.orders.map((o) => [o.id, o]))
-        const orders = prev.map((x) => (byId.has(x.id) ? brokerOrder(byId.get(x.id)!, 'target') : x))
+        const orders = [...(r.broker?.orders ?? [])]
+        for (const o of res.orders) if (orders.some((x) => x.id === o.id)) putOrder(orders, brokerOrder(o, 'target'))
         const primary = r.targetOrderId ? orders.find((x) => x.id === r.targetOrderId) : undefined
         return { orderId: r.targetOrderId, complexOrderId: r.targetComplexId, status: primary?.status, orders, updatedAt: now }
       }
     }
   }
 
-  /** Persist the dispatch result, then publish. If persisting fails, the caller still gets the broker's answer. */
-  private record(r: IntentRow, who: IntentPrincipal, res: TransmitResult): OrderIntent {
+  /** The broker's answer merged into the intent as it is stored now (`cur`), with what the account store already saw. */
+  private resolve(cur: IntentRow, res: TransmitResult): { dispatch: IntentDispatch; broker?: IntentBroker; error?: string; alarm?: string } {
     let dispatch: IntentDispatch
-    let broker: IntentBroker | undefined = r.broker
+    let broker: IntentBroker | undefined = cur.broker
     let error: string | undefined
     switch (res.kind) {
       case 'acknowledged':
         dispatch = 'acknowledged'
-        broker = this.brokerFor(r, res)
+        broker = this.brokerFor(cur, res)
+        // what is already known of these orders may be newer than the answer
+        for (const o of cur.broker?.orders ?? []) putOrder(broker.orders, o)
         break
       case 'rejected':
         dispatch = 'rejected'
         error = res.message
         break
       case 'unknown':
-        dispatch = 'unknown'
-        error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
+        if (cur.dispatch === 'acknowledged' || cur.dispatch === 'rejected') {
+          // evidence settled it meanwhile
+          dispatch = cur.dispatch
+          error = cur.error
+        } else {
+          dispatch = 'unknown'
+          error = `Outcome unknown (${res.reason}). Checking with tastytrade; it will NOT be resent.`
+        }
         break
       case 'not_sent':
         // Definitely never left the server (e.g. no fresh token at send time).
-        dispatch = 'refused'
-        error = res.reason
-        break
+        return { dispatch: 'refused', broker, error: res.reason }
     }
     // Consume broker evidence already observed (the account stream can beat
     // the HTTP answer, e.g. a Rejected before an older ack, or a fill before a
     // rejected cancel) before anything is persisted or published (H9).
-    if (dispatch !== 'refused') {
-      try {
-        const seen = this.observed(r, broker)
-        if (dispatch !== 'rejected' || seen.length) {
-          const folded = fold({ ...r, dispatch, broker, error }, seen)
-          dispatch = folded.dispatch ?? dispatch
-          broker = folded.broker
-          error = folded.error
-        }
-      } catch (e) {
-        this.opts.log?.(`could not fold observed evidence into ${r.id}: ${(e as Error).message}`)
-      }
+    try {
+      const seen = [...this.observed(cur, broker), ...(res.kind === 'acknowledged' && cur.operation === 'cancel' ? res.orders : [])]
+      if (dispatch === 'rejected' && !seen.length) return { dispatch, broker, error }
+      const folded = this.reconciler.fold({ ...cur, dispatch, broker, error }, seen)
+      return { dispatch: folded.dispatch ?? dispatch, broker: folded.broker, error: folded.error, alarm: folded.alarm }
+    } catch (e) {
+      this.opts.log?.(`could not fold observed evidence into ${cur.id}: ${(e as Error).message}`)
+      return { dispatch, broker, error }
     }
+  }
+
+  /** Persist the dispatch result, then publish. If persisting fails, the caller still gets the broker's answer. */
+  private record(claimed: IntentRow, who: IntentPrincipal, res: TransmitResult): OrderIntent {
+    let r = claimed
+    try {
+      r = this.intents.get(claimed.id) ?? claimed
+    } catch {
+      /* saving fails too, and is retried */
+    }
+    const { dispatch, broker, error, alarm: duplicate } = this.resolve(r, res)
     let alarm: string | undefined
     try {
-      this.intents.finish(r.id, dispatch, broker, error)
+      if (!this.intents.finish(r, dispatch, broker, error)) throw new Error('it changed meanwhile')
     } catch (e) {
       alarm = `tastytrade answered ${dispatch} for intent ${r.id} (account ${r.account}${broker?.orderId ? `, order ${broker.orderId}` : ''}) but the server could not save it: ${(e as Error).message}. Retrying; reconciliation will settle it.`
       try {
@@ -1031,9 +1078,15 @@ export class OrderEngine {
       } catch {
         /* the answer still goes back to the caller */
       }
-      this.retryPersist(r.id, dispatch, broker, error, alarm)
+      this.retryPersist(r.id, res, alarm)
     }
-    const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome: outcomeOf({ review: r.review, dispatch, broker }), dispatchedAt: Date.now(), alarm: alarm ?? r.alarm, updatedAt: Date.now() }
+    try {
+      this.reconciler.raise(r, duplicate)
+    } catch (e) {
+      this.opts.log?.(`could not raise the alarm of ${r.id}: ${(e as Error).message}`)
+    }
+    const outcome = outcomeOf({ operation: r.operation, review: r.review, dispatch, broker })
+    const view: OrderIntent = { ...toView(r), dispatch, broker, error, outcome, dispatchedAt: Date.now(), alarm: duplicate ?? alarm ?? r.alarm, updatedAt: Date.now() }
     // Everything below is bookkeeping after the broker answered: none of it
     // may turn the broker's answer into an error for the caller (M2).
     this.safeAudit({
@@ -1041,14 +1094,12 @@ export class OrderEngine {
       action: `orders.${r.operation === 'cancel' ? 'cancel' : 'submit'}`,
       permission: r.operation === 'place' || r.operation === 'bracket' ? 'trade' : 'modify',
       args: `${r.operation} ${r.account} ${r.id}`,
-      outcome: dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : dispatch === 'refused' ? 'denied' : 'unknown',
+      outcome: outcome === 'unknown' ? 'unknown' : dispatch === 'acknowledged' ? 'ok' : dispatch === 'rejected' ? 'rejected' : dispatch === 'refused' ? 'denied' : 'unknown',
       detail: [broker?.orderId && `order ${broker.orderId}`, broker?.complexOrderId && `complex ${broker.complexOrderId}`, r.externalId, error].filter(Boolean).join(' ')
     })
     try {
       const latest = alarm ? undefined : this.intents.get(r.id)
-      if (latest) {
-        if (needsWatching(latest)) this.reconciler.track(latest)
-      } else this.reconciler.track({ ...r, dispatch, broker, error })
+      this.reconciler.track(latest ?? { ...r, dispatch, broker, error })
     } catch (e) {
       this.opts.log?.(`could not schedule reconciliation of ${r.id}: ${(e as Error).message}`)
       try {
@@ -1077,19 +1128,28 @@ export class OrderEngine {
       const o = id ? store.order(id) : undefined
       if (o) out.set(o.id, o)
     }
+    // A cancel's group may have got another order, or one of its orders a replacement.
+    if (r.operation === 'cancel') for (const o of related(r, store.workingOrders())) out.set(o.id, o)
     return [...out.values()]
   }
 
-  private retryPersist(id: string, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined, alarm: string, attempt = 0) {
+  /** Save the broker's answer later, merged into the intent as it is by then (never the values computed now). */
+  private retryPersist(id: string, res: TransmitResult, alarm: string, attempt = 0) {
     const t = setTimeout(
       () => {
         this.persistRetries.delete(id)
         try {
-          this.intents.finish(id, dispatch, broker, error)
-          this.intents.setAlarm(id, `${alarm} (saved on retry ${attempt + 1})`)
+          const cur = this.intents.get(id)
+          if (!cur) return
+          const { dispatch, broker, error, alarm: duplicate } = this.resolve(cur, res)
+          if (!this.intents.finish(cur, dispatch, broker, error)) throw new Error('it changed meanwhile')
+          if (duplicate) this.reconciler.raise(cur, duplicate)
+          else this.intents.setAlarm(id, `${alarm} (saved on retry ${attempt + 1})`)
+          const saved = this.intents.get(id)
+          if (saved) this.reconciler.track(saved)
           this.publishById(id)
         } catch (e) {
-          if (attempt < 30) this.retryPersist(id, dispatch, broker, error, alarm, attempt + 1)
+          if (attempt < 30) this.retryPersist(id, res, alarm, attempt + 1)
           else this.opts.alarm({ level: 'critical', intentId: id, message: `Still cannot save the result of intent ${id}: ${(e as Error).message}` })
         }
       },
@@ -1106,11 +1166,11 @@ export class OrderEngine {
     // Past its expiry an unsent review can never go out (the claim refuses it).
     // Say so, so a client that lost the answer to a submit learns nothing was sent.
     if (r.dispatch === undefined && Date.now() >= r.expiresAt && this.intents.setReview(id, ['reviewed', 'approved'], 'expired')) return this.publishById(id)!
-    return toView(r)
+    return this.toView(r)
   }
 
   list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean; device?: string } = {}): OrderIntent[] {
-    return this.intents.list(this.opts.env, opts).map(toView)
+    return this.intents.list(this.opts.env, opts).map((r) => this.toView(r))
   }
 
   async recheck(id: string): Promise<OrderIntent> {
@@ -1178,9 +1238,13 @@ export class OrderEngine {
     return this.intents.get(id)
   }
 
-  /** Account stream / ack: every accepted order version. */
+  /** Every order in anything the broker sent, before any check. */
+  onOrders(acct: string, orders: Order[]) {
+    this.reconciler.onOrders(acct, orders)
+  }
+
   onOrder(acct: string, o: Order) {
-    this.reconciler.onOrder(acct, o)
+    this.onOrders(acct, [o])
   }
 
   onResynced(acct: string) {

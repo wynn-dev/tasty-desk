@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { IntentStore } from '../src/orders/intents'
 import { RUNTIME_FILE } from '../src/paths'
-import { startServer, waitFor } from './helpers'
+import { pairClient, startServer, waitFor } from './helpers'
 
 describe('session lifecycle', () => {
   it('a restart during start supersedes it instead of stranding the session (finding #16)', async () => {
@@ -30,6 +32,41 @@ describe('session lifecycle', () => {
       expect(h.config.env).toBe('production')
     } finally {
       await h.close()
+    }
+  })
+
+  it('a new simulator run, whose order numbers start over, forgets what orders of an earlier one filled, and nothing else', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'tdsrv-sim-'))
+    const order = { accountNumber: '5WT00001', operation: 'place' as const, order: { orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 1, priceEffect: 'Debit' as const, legs: [{ instrumentType: 'Equity' as const, symbol: 'AAPL', quantity: 2, action: 'Buy to Open' as const }] } }
+    const run = async (fn: (h: Awaited<ReturnType<typeof startServer>>, orderId: string, filled: () => number | undefined) => Promise<void>) => {
+      const h = await startServer({ dataDir })
+      try {
+        await waitFor(() => h.server.session.brokerage?.isReady, 10_000, 'the simulator')
+        const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+        const p = await client.call('orders.preview', order)
+        const { broker } = await client.submitIntent({ accountNumber: order.accountNumber, intentId: p.id })
+        await fn(h, broker!.orderId!, () => new IntentStore(h.store.db).get(p.id)!.broker!.orders[0].filledQuantity)
+        client.close()
+      } finally {
+        await h.close()
+      }
+    }
+    try {
+      let first = ''
+      await run(async (h, orderId, filled) => {
+        first = orderId
+        h.server.session.sim!.fillNow(Number(orderId))
+        await waitFor(() => filled() === 2, 5000, 'the fill')
+        for (const env of ['production', 'sandbox'] as const) new IntentStore(h.store.db).raiseFill({ env, account: 'A1', orderId, leg: 'Buy to Open AAPL', filled: 3 })
+      })
+      await run(async (h, orderId, filled) => {
+        expect(orderId).toBe(first)
+        expect(filled()).toBeUndefined()
+        expect(new IntentStore(h.store.db).fills('mock', order.accountNumber, orderId)).toEqual([])
+        for (const env of ['production', 'sandbox'] as const) expect(new IntentStore(h.store.db).fills(env, 'A1', orderId)).toMatchObject([{ filled: 3 }])
+      })
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true })
     }
   })
 })

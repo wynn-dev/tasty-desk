@@ -6,7 +6,7 @@ import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtQty } from '../format'
-import { CANCEL_RESULT_TEXT, ENV_NAME, frozenPrice } from '../orders'
+import { CANCEL_RESULT_TEXT, ENV_NAME, cancelResultText, frozenPrice } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -42,7 +42,9 @@ function avgFill(o: Order): string {
 
 const outcomeText = (i: OrderIntent) =>
   i.broker?.cancelResult && i.broker.cancelResult !== 'requested' && i.broker.cancelResult !== 'cancelled'
-    ? CANCEL_RESULT_TEXT[i.broker.cancelResult]
+    ? i.broker.cancelResult === 'mixed'
+      ? cancelResultText(i) // says what each order did
+      : CANCEL_RESULT_TEXT[i.broker.cancelResult]
     : i.outcome === 'accepted'
       ? (i.broker?.status ?? 'accepted')
       : i.outcome === 'unknown'
@@ -252,8 +254,8 @@ const Row = memo(function Row({ o }: { o: Order }) {
 function InFlight({ account }: { account?: string }) {
   const intents = useIntents()
   const [busy, setBusy] = useState<string | null>(null)
-  /** another cancel under review, and the unknown one it follows */
-  const [again, setAgain] = useState<{ first: string; review: OrderIntent } | null>(null)
+  /** another cancel under review, the unknown one it follows, and which of its choices it is */
+  const [again, setAgain] = useState<{ first: string; orderId?: string; review: OrderIntent } | null>(null)
   /** the other cancel, once sent: followed until it settles (an unknown one has its row, a fill its own notice) */
   const [sentId, setSentId] = useState<string | null>(null)
   const [failed, setErr] = useState<string | null>(null)
@@ -262,27 +264,27 @@ function InFlight({ account }: { account?: string }) {
   const [submitting, setSubmitting] = useState(false)
   const readOnly = !!useSettings()?.readOnly
   const open = [...intents.values()]
-    .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.canCancelAgain))))
+    .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.cancelAgain))))
     .sort((a, b) => b.createdAt - a.createdAt)
   const last = sentId ? intents.get(sentId) : undefined
   const err = failed ?? (last && !['accepted', 'pending', 'unknown', 'settled'].includes(last.outcome) ? `Cancel: ${outcomeText(last)}` : null)
   const clearErr = () => (setErr(null), setSentId(null))
   // The offer is withdrawn as soon as the server takes it back (the order changed, or a later recheck could not confirm it).
-  const withdrawn = !!again && !intents.get(again.first)?.canCancelAgain && !sending.current
+  const withdrawn = !!again && !intents.get(again.first)?.cancelAgain?.some((c) => c.orderId === again.orderId) && !sending.current
   useEffect(() => {
     if (!withdrawn) return
     setAgain(null)
     setErr('The order is no longer confirmed as working, so the other cancel was not sent.')
   }, [withdrawn])
   if (!open.length && !again && !err) return null
-  const reviewAgain = async (first: OrderIntent) => {
+  const reviewAgain = async (first: OrderIntent, orderId?: string) => {
     if (busy) return
     setBusy(first.id)
     clearErr()
     try {
-      const review = await tasty.reviewCancelAgain(first.id)
+      const review = await tasty.reviewCancelAgain(first.id, orderId)
       putIntent(review)
-      if (review.outcome === 'reviewed') setAgain({ first: first.id, review })
+      if (review.outcome === 'reviewed') setAgain({ first: first.id, orderId, review })
       else setErr(review.error ?? `Cancel ${review.outcome}`)
     } catch (e) {
       setErr(cleanError(e))
@@ -327,16 +329,16 @@ function InFlight({ account }: { account?: string }) {
           </span>
           {i.outcome === 'unknown' && (
             <>
-              <span className="muted"> · never resent automatically{i.canCancelAgain ? ' · the order is still working' : ''}</span>
+              <span className="muted"> · never resent automatically{i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : 'the order is'} still working` : ''}</span>
               <button className="small" disabled={busy === i.id} onClick={() => act(i.id, () => tasty.recheckIntent(i.id))}>
                 Recheck
               </button>
-              {i.canCancelAgain && (
+              {i.cancelAgain?.map(({ orderId }) => (
                 // stays enabled during its own review: a disabled button loses the focus the dialog gives back
-                <button className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : 'Review another cancel of this order'} onClick={() => void reviewAgain(i)}>
-                  Cancel again…
+                <button key={orderId ?? ''} className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : orderId ? 'Review a cancel of this order only' : 'Review another cancel of this order'} onClick={() => void reviewAgain(i, orderId)}>
+                  {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
                 </button>
-              )}
+              ))}
               {!i.acknowledgedAt && (
                 <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
                   Acknowledge

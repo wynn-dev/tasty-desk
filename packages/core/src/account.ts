@@ -1,10 +1,8 @@
 import type { Account, AccountSnapshot, Balances, Order, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
+import { QTY_EPS, executedLeg, isTerminal } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
-
-export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
-export const isTerminal = (s: string | undefined) => !!s && TERMINAL_STATUSES.has(s)
 
 /** Keep terminal orders this long, and at most this many. */
 const KEEP_TERMINAL_MS = 24 * 3600_000
@@ -37,6 +35,18 @@ const ts = (v: unknown): number | undefined => {
 }
 
 export type OrderSource = 'stream' | 'rest' | 'ack'
+
+/** An order version with the most ever seen filled of each leg (named "action symbol"), where the version itself shows less. */
+export function withFills(o: Order, seen: readonly { leg: string; filled: number }[]): Order {
+  let changed = false
+  const legs = o.legs.map((l) => {
+    const filled = seen.find((f) => f.leg === `${l.action} ${l.symbol}`)?.filled ?? 0
+    if (filled <= executedLeg(o.status, l) + QTY_EPS) return l
+    changed = true
+    return { ...l, remainingQuantity: Math.max(0, l.quantity - filled), filled }
+  })
+  return changed ? { ...o, legs } : o
+}
 
 /**
  * THE order-version merge policy, shared by the account store and intent

@@ -21,7 +21,7 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
-import { IntentStore, mayCancelAgain, needsWatching, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
+import { IntentStore, mayCancelAgain, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
 import { Reconciler, allWorking, brokerOrder, putOrder } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
@@ -667,7 +667,7 @@ export class OrderEngine {
     // Every request gets an intent of its own, so its request id is bound to
     // this target. An unsent cancel, whoever prepared it, holds back nobody;
     // the claim lets one through. One already sent is reported right away.
-    broker.orders = broker.orders.map((o) => ({ ...o, filledQuantity: this.intents.filled(row.env, row.account, o.id) || undefined }))
+    broker.orders = broker.orders.map((o) => ({ ...o, filledQuantity: this.reconciler.filled(row, o.id) || undefined }))
     const stored = this.insertOrJoin(p, row)
     const sent = stored === row ? this.sentCancel(row) : undefined
     return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : toView(stored)
@@ -1054,9 +1054,7 @@ export class OrderEngine {
     })
     try {
       const latest = alarm ? undefined : this.intents.get(r.id)
-      if (latest) {
-        if (needsWatching(latest)) this.reconciler.track(latest)
-      } else this.reconciler.track({ ...r, dispatch, broker, error })
+      this.reconciler.track(latest ?? { ...r, dispatch, broker, error })
     } catch (e) {
       this.opts.log?.(`could not schedule reconciliation of ${r.id}: ${(e as Error).message}`)
       try {

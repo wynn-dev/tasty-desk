@@ -87,7 +87,7 @@ export class Reconciler {
    * that do not fit are picked up again by refill() when there is room.
    */
   track(r: IntentRow) {
-    if (!needsWatching(r)) {
+    if (!this.watch(r)) {
       this.tracked.delete(r.id)
       return
     }
@@ -107,6 +107,11 @@ export class Reconciler {
       if (!unknown) return
     }
     this.tracked.set(r.id, { id: r.id, account: r.account, since: r.dispatchedAt ?? r.createdAt, nextAt: Date.now() + (unknown ? Math.min(this.fastMs, 2000) : this.slowMs), unknown })
+  }
+
+  /** Also while a fill of one of its orders is not saved yet. */
+  private watch(r: IntentRow) {
+    return needsWatching(r) || [...this.unsaved.values()].some((f) => f.account === r.account && r.broker?.orders.some((o) => o.id === f.orderId))
   }
 
   private overflowWarned = false
@@ -187,21 +192,29 @@ export class Reconciler {
 
   private saveFills() {
     if (!this.unsaved.size) return
-    const changed = new Set<string>()
+    const update = (fills: LegFill[]) => {
+      const changed = new Set<string>()
+      for (const f of new Map(fills.map((f) => [`${f.account} ${f.orderId}`, f])).values())
+        for (const r of this.d.intents.about(f.env, f.account, f.orderId)) {
+          const out = this.fold(r, [])
+          if (JSON.stringify(out.broker) !== JSON.stringify(r.broker) && this.d.intents.updateBroker(r, out.broker, undefined, out.error ?? null)) changed.add(r.id)
+        }
+      return changed
+    }
+    const seen = [...this.unsaved.values()]
+    let changed = new Set<string>()
     try {
-      this.d.intents.atomically(() => {
-        const risen = new Map([...this.unsaved.values()].filter((f) => this.d.intents.raiseFill(f)).map((f) => [`${f.account} ${f.orderId}`, f]))
-        for (const f of risen.values())
-          for (const r of this.d.intents.about(f.env, f.account, f.orderId)) {
-            const out = this.fold(r, [])
-            if (this.d.intents.updateBroker(r, out.broker, undefined, out.error ?? null)) changed.add(r.id)
-          }
-      })
+      changed = this.d.intents.atomically(() => update(seen.filter((f) => this.d.intents.raiseFill(f))))
+      this.unsaved.clear()
     } catch (e) {
       this.d.log?.(`could not save fills, trying again: ${(e as Error).message}`)
-      return
+      // The intents carry them meanwhile, also over a restart.
+      try {
+        changed = this.d.intents.atomically(() => update(seen))
+      } catch (e) {
+        this.d.log?.(`could not save fills on their intents either: ${(e as Error).message}`)
+      }
     }
-    this.unsaved.clear()
     for (const id of changed)
       try {
         this.d.publish(id)
@@ -210,9 +223,17 @@ export class Reconciler {
       }
   }
 
+  /** The most of an order ever seen executed: recorded, not saved yet, or stored on the intent itself. */
+  filled(r: IntentRow, orderId: string): number {
+    const legs = new Map(this.d.intents.fills(r.env, r.account, orderId).map((f) => [f.leg, f.filled]))
+    for (const f of this.unsaved.values()) if (f.account === r.account && f.orderId === orderId) legs.set(f.leg, Math.max(f.filled, legs.get(f.leg) ?? 0))
+    const stored = r.broker?.orders.find((o) => o.id === orderId)?.filledQuantity ?? 0
+    return Math.max(stored, [...legs.values()].reduce((a, n) => a + n, 0))
+  }
+
   /** `fold` with everything ever seen filled. */
   fold(r: IntentRow, orders: Order[]): Folded {
-    return fold(r, orders, (id) => this.d.intents.filled(r.env, r.account, id))
+    return fold(r, orders, (id) => this.filled(r, id))
   }
 
   /** An order version from the account stream or a REST answer. */
@@ -316,7 +337,7 @@ export class Reconciler {
         this.d.publish(r.id)
       }
       if (after) t.unknown = isOpen(after)
-      if (after && needsWatching(after)) this.schedule(t, t.unknown)
+      if (after && this.watch(after)) this.schedule(t, t.unknown)
       else this.tracked.delete(t.id)
       if (unknownBefore && !(after && isOpen(after))) this.d.log?.(`reconciled intent ${r.id}: ${after?.dispatch}`)
     }

@@ -1,4 +1,4 @@
-import { classifyInput, occToStreamer, parseOcc } from './symbols'
+import { classifyInput, occToStreamer, underlyingSymbol } from './symbols'
 import type { Instrument, InstrumentType } from './types'
 import { parseTickSizes } from './orders'
 import type { TickSize } from './types'
@@ -73,8 +73,7 @@ export class SymbolResolver {
   resolveTyped(symbol: string, type: InstrumentType): Promise<Instrument> {
     if (type === 'Equity Option') {
       const streamer = occToStreamer(symbol)
-      const occ = parseOcc(symbol)
-      if (streamer && occ) return this.equityOption(symbol, streamer, occ.root)
+      if (streamer) return this.equityOption(symbol, streamer)
     }
     return this.resolve(symbol)
   }
@@ -109,14 +108,16 @@ export class SymbolResolver {
     return p
   }
 
-  private async equityOption(symbol: string, streamerSymbol: string, root: string): Promise<Instrument> {
+  private async equityOption(symbol: string, streamerSymbol: string): Promise<Instrument> {
+    // The contract keeps its own symbol (BRKB, SPXW); only its underlying is looked up (BRK/B, SPX).
+    const underlying = underlyingSymbol(symbol)
     return {
       symbol,
       instrumentType: 'Equity Option',
       streamerSymbol,
-      underlying: root,
+      underlying,
       multiplier: 100,
-      tickSizes: await this.equityOptionTicks(root)
+      tickSizes: await this.equityOptionTicks(underlying)
     }
   }
 
@@ -138,8 +139,7 @@ export class SymbolResolver {
       }
       case 'equity-option': {
         const streamer = occToStreamer(c.symbol)!
-        const occ = parseOcc(c.symbol)!
-        return this.equityOption(c.symbol, streamer, occ.root)
+        return this.equityOption(c.symbol, streamer)
       }
       case 'future': {
         const items = await this.api.futures({ symbol: [c.symbol] })

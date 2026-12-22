@@ -50,7 +50,7 @@ export async function runBench(windows: WindowManager, hub: () => DesktopMarket)
 
   const base = ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL', ...EXTRA]
   const syms: string[] = []
-  for (let i = 0; syms.length < nSyms; i++) syms.push(i < base.length ? base[i] : `Z${String(i).padStart(3, '0')}`)
+  for (let i = 0; syms.length < nSyms; i++) syms.push(i < base.length ? base[i] : `Z${String(i).padStart(3, '0')}X`)
   store.updateSettings({
     watchlists: [{ name: 'Bench', items: syms.map((s) => ({ symbol: s, instrumentType: 'Equity' as const, streamerSymbol: s })) }]
   })

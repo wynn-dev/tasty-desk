@@ -468,7 +468,7 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
 /** Words and actions in the plot's top corner: a line, or more where the pane is too narrow for one. */
 function OnChart({ children, testID }: { children: ReactNode; testID?: string }) {
   return (
-    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 72px)', flexWrap: 'wrap', minHeight: 36, boxSizing: 'border-box', padding: '0 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
+    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 72px)', flexWrap: 'wrap', minHeight: 36, boxSizing: 'border-box', padding: '4px 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
       {children}
     </div>
   )

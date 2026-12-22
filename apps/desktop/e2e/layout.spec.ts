@@ -187,6 +187,12 @@ test('New list… asks for a name; importing twice adds nothing twice', async ()
     await expect(wl.getByRole('status')).toHaveText('Nothing new to import.')
   }
   expect(await names(page)).toEqual(once)
+
+  // Lists an older import saved under one name: a symbol goes into the one shown.
+  await page.evaluate(() => window.tasty.updateSettings({ watchlists: [1, 2].map(() => ({ name: 'Main', items: [] })) }))
+  await pick.selectOption('Main (2)')
+  await pickSymbol(wl, 'AAPL')
+  await expect.poll(() => page.evaluate(async () => (await window.tasty.settings()).watchlists.map((l) => l.items.map((i) => i.symbol)))).toEqual([[], ['AAPL']])
 })
 
 test('no blue in the link groups, and the hints can be read', async () => {

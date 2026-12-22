@@ -1065,6 +1065,8 @@ export class DeskServer {
     },
     'agent.status': (c) => this.agents.status(c.can('admin')),
     'agent.update': (c, p) => {
+      if (this.agents.loosensNewer(obj(p.patch), p.settingsVersion))
+        throw new RpcError(ERR.badRequest, 'Agent settings changed in the meantime, so nothing was changed. Check them and try again.')
       try {
         this.agents.update(obj(p.patch), (write) => this.asAdmin(c, write))
       } catch (e) {

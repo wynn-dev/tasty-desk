@@ -4,6 +4,7 @@ import type { ConnState, Env, ServerLinkStatus } from '@shared/types'
 import { tasty } from '../api'
 import { lockBox, settingsBox, useLock, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
+import { Modal } from './Modal'
 
 const ENV_NAME: Record<Env | 'unknown', string> = { mock: 'Simulator', sandbox: 'Sandbox', production: 'Live (real money)', unknown: 'Unknown (not reported by the server yet)' }
 
@@ -116,8 +117,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
 
   const canTrade = server.permissions.includes('trade')
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal server-dialog">
+    <Modal className="server-dialog" label="Server" onEscape={onClose} onBackdrop={onClose}>
         <h2>Server</h2>
         <p className="muted">
           Tasty Desk runs against your own Tasty Desk server, which holds the tastytrade login and streams to this app.
@@ -256,7 +256,6 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
             </button>
           )}
         </div>
-      </div>
-    </div>
+    </Modal>
   )
 }

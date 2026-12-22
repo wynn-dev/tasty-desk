@@ -3,6 +3,7 @@ import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@sha
 import { tasty } from '../api'
 import { agentBox, useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
+import { Modal } from './Modal'
 
 const INSTRUMENTS: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
 
@@ -97,8 +98,7 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
   const trading = s.permissions['orders:place'] || s.permissions['orders:modify']
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal agent-dialog">
+    <Modal className="agent-dialog" label="Agent access" onEscape={onClose} onBackdrop={onClose}>
         <h2>Agent access</h2>
         <p className="muted">
           Lets AI agents (for example Claude Code) use your Tasty Desk server through MCP. Only programs with the token
@@ -261,7 +261,6 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
             Done
           </button>
         </div>
-      </div>
-    </div>
+    </Modal>
   )
 }

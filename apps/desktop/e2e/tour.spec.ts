@@ -75,7 +75,7 @@ test('tour', async () => {
   await page.waitForTimeout(300)
   await page.screenshot({ path: `${out}/9-server.png` })
   await page.keyboard.press('Escape')
-  await page.locator('.modal').getByRole('button', { name: /^(Close|Cancel)$/ }).click()
+  await expect(page.locator('.modal')).toHaveCount(0)
   await page.locator('.statusbar .agents-btn').click()
   await page.waitForTimeout(300)
   await page.screenshot({ path: `${out}/10-agents.png` })

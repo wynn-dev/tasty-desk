@@ -670,7 +670,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           title={pending.kind === 'replace' ? 'Change order price?' : 'Cancel order?'}
           confirmLabel={pending.kind === 'replace' ? `Change to ${reviewedChange ? fmtExact(frozenPrice(reviewedChange)) : engine.formatPrice(pending.price)}` : 'Cancel order'}
           danger={pending.kind === 'cancel'}
-          busy={busy || (pending.kind === 'replace' && !(review?.for === pending && review.intent))}
+          busy={pending.kind === 'replace' && !(review?.for === pending && review.intent)}
+          sending={busy}
           onConfirm={() => void settle()}
           onCancel={keep}
         >

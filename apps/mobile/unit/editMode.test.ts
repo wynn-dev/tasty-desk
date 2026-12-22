@@ -9,7 +9,7 @@ const NEXT: Record<EditMode, Record<EditAction, EditMode>> = {
 
 /** What a person can tap for each state, as Watchlist.tsx draws it. */
 function ways(mode: EditMode, fits: boolean): EditAction[] {
-  const v = editView(mode, fits, false)
+  const v = editView(mode, 2, fits, false)
   // the sheet covers the pane: only its own DONE is in reach
   if (v.editor === 'sheet') return ['sheetDone']
   return [v.head, ...(v.again ? (['edit'] as const) : [])]
@@ -23,7 +23,7 @@ describe('editing a watchlist', () => {
           const to = editNext(mode, action)
           expect(to).toBe(NEXT[mode][action])
           // the rows are always drawn when they are being edited
-          expect(editView(to, fits, false).editor).toBe(to !== 'rows' ? null : fits ? 'pane' : 'sheet')
+          expect(editView(to, 2, fits, false).editor).toBe(to !== 'rows' ? null : fits ? 'pane' : 'sheet')
           // every button leads somewhere else
           expect(ways(to, fits).length).toBeGreaterThan(0)
           for (const way of ways(to, fits)) expect(editNext(to, way)).not.toBe(to)
@@ -34,9 +34,14 @@ describe('editing a watchlist', () => {
         })
 
   it('opens no sheet over another, and the rows once that is closed', () => {
-    expect(editView('rows', false, true)).toEqual({ editor: null, head: 'done', lists: true, again: false })
-    expect(editView('rows', false, false).editor).toBe('sheet')
-    expect(editView('rows', true, true).editor).toBe('pane')
+    expect(editView('rows', 2, false, true)).toEqual({ editor: null, head: 'done', lists: true, again: false })
+    expect(editView('rows', 2, false, false).editor).toBe('sheet')
+    expect(editView('rows', 2, true, true).editor).toBe('pane')
+  })
+
+  it('offers no rows to edit where the list has none', () => {
+    expect(editView('lists', 1, false, false).again).toBe(true)
+    expect(editView('lists', 0, true, false)).toEqual({ editor: null, head: 'done', lists: true, again: false })
   })
 })
 

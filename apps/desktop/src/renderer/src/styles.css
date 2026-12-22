@@ -528,6 +528,9 @@ table.grid {
 .grid td.wrap {
   white-space: normal;
 }
+.grid .whole {
+  white-space: nowrap;
+}
 .grid td.actions {
   text-align: right;
   width: 1%;

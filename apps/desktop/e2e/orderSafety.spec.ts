@@ -233,16 +233,20 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   a = await launch()
   const { page } = a
   await expectConnected(page)
-  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10)
-  const dates = [day(20), day(40)]
+  const year = new Date().getFullYear() + 1
+  const dates = [`${year}-03-15`, `${year}-04-16`]
   for (const gtcDate of dates) await placeOrder(page, { ...order(1), timeInForce: 'GTD', gtcDate })
   await placeOrder(page, { ...order(1), legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 0.00001, action: 'Buy to Open' }] })
   await showTab(page, 'Orders')
   const rows = panel(page, 'orders').locator('tbody tr')
   await expect(rows).toHaveCount(3)
   await expect(rows.nth(0)).toContainText('Buy to Open 0.00001 AAPL')
-  await expect(rows.nth(1)).toContainText(`GTD ${dates[1]}`)
-  await expect(rows.nth(2)).toContainText(`GTD ${dates[0]}`)
+  await expect(rows.nth(1)).toContainText(`GTD 04/16/${year % 100}`)
+  await expect(rows.nth(2)).toContainText(`GTD 03/15/${year % 100}`)
+  // in the default window the date wraps under GTD, and Cancel stays whole
+  const right = await rows.nth(1).evaluate((el) => el.closest('.dv-groupview')!.getBoundingClientRect().right)
+  const cancel = (await rows.nth(1).getByRole('button', { name: 'Cancel' }).boundingBox())!
+  expect(cancel.x + cancel.width).toBeLessThanOrEqual(right)
 })
 
 const cancelsOf = (page: Launched['page'], orderId: string) =>

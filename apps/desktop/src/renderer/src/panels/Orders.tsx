@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
 import { orderStatusText } from '@tasty-desk/core/orderStatus'
-import { tifWords } from '@tasty-desk/core/orderWords'
 import { isOption, optionLabel } from '@shared/symbols'
 import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { CancelJobResult } from '@shared/ipc'
@@ -203,7 +202,7 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
           </span>
         )}
       </td>
-      <td>{o.timeInForce === 'GTD' ? tifWords(o) : o.timeInForce}</td>
+      <td className="wrap">{o.timeInForce} {o.timeInForce === 'GTD' && <span className="whole">{o.gtcDate?.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$2/$3/$1') ?? '?'}</span>}</td>
       <td className={`status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
         {orderStatusText(o)}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}

@@ -1,8 +1,8 @@
 // The order ticket model: what the user staged -> the exact OrderRequest the
 // server receives, and the words the send button shows. Pure; unit tested.
-import { isBuy, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
+import { closingAction, isBuy, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import { isOption, optionLabel, parseOcc } from '@tasty-desk/core/symbols'
-import type { BracketRequest, Env, Instrument, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
+import type { AgentApproval, BracketRequest, Env, Instrument, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 
 export interface TicketLeg {
   instrument: Instrument
@@ -91,7 +91,8 @@ export function buildBracket(d: TicketDraft, position: PositionLookup): BracketR
     entry: buildOrder(d, position),
     takeProfit: d.bracket.takeProfit,
     stopLoss: d.bracket.stopLoss,
-    exitTif: d.tif === 'Day' || d.tif === 'Ext' ? 'GTC' : d.tif
+    // an exit has no date of its own, so a dated entry's exits are GTC too
+    exitTif: d.tif === 'Day' || d.tif === 'Ext' || d.tif === 'GTD' ? 'GTC' : d.tif
   }
 }
 
@@ -109,7 +110,12 @@ export function validateDraft(d: TicketDraft, position: PositionLookup): string[
   return bracket ? validateBracket(bracket) : validateOrder(buildOrder(d, position))
 }
 
-const nameOf = (symbol: string, type: string) => (isOption(type as InstrumentType) ? optionLabel(symbol) : symbol)
+/** The exact contract. The year is always said: the same month and day exist in several years. */
+function nameOf(symbol: string, type: string): string {
+  if (!isOption(type as InstrumentType)) return symbol
+  const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
+  return yy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yy}`) : symbol
+}
 
 /**
  * The name of an option strategy, and whether it is bought or sold. Only when
@@ -166,37 +172,50 @@ function legsWords(o: OrderRequest): string {
   // No short name says it all (a roll opens one leg and closes the other): name every leg.
   if (!strategy || (closing && closing !== o.legs.length)) return o.legs.map((l) => `${verb(l.action)} ${l.quantity} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
   const ps = o.legs.map((l) => parseOcc(l.symbol)!)
-  const dates = uniq(ps.map((p) => p.expiration)).sort()
-  const years = uniq(dates.map((d) => d.slice(0, 4))).length > 1
-  const exps = dates.map((d) => `${d.slice(5, 7)}/${d.slice(8)}${years ? `/${d.slice(2, 4)}` : ''}`).join('-')
+  const exps = uniq(ps.map((p) => p.expiration)).sort().map((d) => `${d.slice(5, 7)}/${d.slice(8)}/${d.slice(2, 4)}`).join('-')
   const strikes = uniq(ps.map((p) => p.strike).sort((x, y) => x - y).map(String)).join('/')
   const types = uniq(ps.map((p) => p.type)).join('')
   return `${strategy.side === 'buy' ? 'BUY' : 'SELL'}${closing ? ' TO CLOSE' : ''} ${units} ${ps[0].root} ${exps} ${strikes}${types} ${strategy.name}`
 }
 
+type Priced = Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger'>
+
+/** Every price of an order: a stop limit has two, and a spread's net price is paid (DB) or received (CR). */
+function pricesOf(o: Priced, net: boolean): string {
+  const limit = `${o.price ?? '?'}${net ? (o.priceEffect === 'Credit' ? ' CR' : ' DB') : ''}`
+  return o.orderType === 'Market' ? '' : o.orderType === 'Stop' ? `${o.stopTrigger ?? '?'}` : o.orderType === 'Stop Limit' ? `${o.stopTrigger ?? '?'}/${limit}` : limit
+}
+
+/** "LMT 277.95", "STP LMT 95/94.5", "LMT 1.25 CR", "MKT" */
+const priceWords = (o: Priced, net: boolean) => `${typeLabel(o.orderType)} ${pricesOf(o, net)}`.trim()
+
+/** "DAY", "GTC", "GTD 2026-12-24" */
+export const tifWords = (o: { timeInForce: string; gtcDate?: string }) => (o.timeInForce === 'GTD' ? `GTD ${o.gtcDate ?? '?'}` : tifLabel(o.timeInForce))
+
+/** One exit of a bracket, with its own price and time in force. TP and SL mean "close what the entry opens"; an exit that does anything else names its legs. */
+function exitWords(x: OrderRequest, entry: OrderRequest): string {
+  const closes = JSON.stringify(x.legs) === JSON.stringify(entry.legs.map((l) => ({ ...l, action: closingAction(l.action) })))
+  const name = closes && (x.orderType === 'Limit' ? 'TP' : x.orderType === 'Stop' && 'SL')
+  return name ? `${name} ${pricesOf(x, false)} ${tifWords(x)}` : `${legsWords(x)} ${priceWords(x, x.legs.length > 1)} ${tifWords(x)}`
+}
+
 /**
- * An exact order request in words: what the send button says, and what
- * Face ID / Touch ID shows when it is signed.
- * "BUY 1 AAPL · LMT 277.95 · DAY · LIVE"
- * "SELL 2 SPY 12/19 590/600P VERTICAL · LMT 1.25 CR · GTC · SIM"
+ * An exact order in words: what the send button says, and what Face ID /
+ * Touch ID shows when it is signed. Every part with its own price, type and
+ * time in force.
+ * "BUY 1 AAPL · LMT 277.95 · DAY · TP 300 GTC / SL 260 GTC · LIVE"
+ * "SELL 2 SPY 12/19/26 590/600P VERTICAL · LMT 1.25 CR · GTC · SIM"
  */
-function describeRequest(o: OrderRequest, env: ShownEnv, x: { takeProfit?: number; stopLoss?: number } = {}): string {
-  const parts = [legsWords(o)]
-  const t = typeLabel(o.orderType)
-  if (o.orderType === 'Market') parts.push(t)
-  else if (o.orderType === 'Stop') parts.push(`${t} ${o.stopTrigger ?? '?'}`)
-  else if (o.orderType === 'Stop Limit') parts.push(`${t} ${o.stopTrigger ?? '?'}/${o.price ?? '?'}`)
-  else parts.push(`${t} ${o.price ?? '?'}${o.legs.length > 1 ? (o.priceEffect === 'Credit' ? ' CR' : ' DB') : ''}`)
-  if (x.takeProfit !== undefined || x.stopLoss !== undefined) parts.push(`TP ${x.takeProfit ?? '—'} / SL ${x.stopLoss ?? '—'}`)
-  parts.push(o.timeInForce === 'GTD' ? `GTD ${o.gtcDate ?? '?'}` : tifLabel(o.timeInForce))
-  parts.push(envLabel(env))
-  return parts.join(' · ')
+function describeRequest(o: OrderRequest, env: ShownEnv, exits: string[] = []): string {
+  return [legsWords(o), priceWords(o, o.legs.length > 1), tifWords(o), ...(exits.length ? [exits.join(' / ')] : []), envLabel(env)].join(' · ')
 }
 
 /** The draft in words, while it is being edited. */
 export function describeOrder(d: TicketDraft, env: ShownEnv, position: PositionLookup): string {
   if (!d.legs.length) return 'NO ORDER'
-  return describeRequest(buildOrder(d, position), env, d.bracket)
+  const b = buildBracket(d, position)
+  const exits = b ? [{ name: 'TP', price: b.takeProfit }, { name: 'SL', price: b.stopLoss }].filter((x) => x.price !== undefined) : []
+  return describeRequest(buildOrder(d, position), env, exits.map((x) => `${x.name} ${x.price} ${tifWords({ timeInForce: b!.exitTif })}`))
 }
 
 type Json = Record<string, unknown>
@@ -223,11 +242,8 @@ function requestOf(body: Json): OrderRequest {
 export function describeIntent(i: OrderIntent): string {
   if (!i.request) throw new Error('The server did not say what it would send')
   if (i.operation !== 'bracket') return describeRequest(requestOf(i.request), i.env)
-  const exits = (i.request.orders as Json[] | undefined) ?? []
-  return describeRequest(requestOf(i.request['trigger-order'] as Json), i.env, {
-    takeProfit: n(exits.find((o) => o['order-type'] === 'Limit')?.price),
-    stopLoss: n(exits.find((o) => o['order-type'] === 'Stop')?.['stop-trigger'])
-  })
+  const entry = requestOf(i.request['trigger-order'] as Json)
+  return describeRequest(entry, i.env, (i.request.orders as Json[]).map((x) => exitWords(requestOf(x), entry)))
 }
 
 /** A working order's legs in words, with what is left to fill. */
@@ -241,12 +257,28 @@ export const orderPrice = (o: Pick<Order, 'orderType' | 'price' | 'stopTrigger'>
 /** The price a reviewed change will send, exactly as stored. */
 export const intentPrice = (i: OrderIntent) => (i.request ? orderPrice(requestOf(i.request)) : undefined)
 
-/** A stored price change in words: the order it changes, and old and new price. */
+/** A working order in words: "#77 BUY OPEN 4 AAPL · STP LMT 95/94.5 · GTC" */
+export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, o.legs.length > 1)} · ${tifWords(o)}`
+
+/** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · LIMIT · DAY · Live" */
+export const rowWords = (o: Order) => [`#${o.id}`, o.orderType.toUpperCase(), tifWords(o), o.status, ...(o.complexOrderTag ? [o.complexOrderTag] : [])].join(' · ')
+
+/** What "Cancel bracket" ends: the bracket's number and its other working orders. */
+export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexOrderId}${mates.length ? ` with ${mates.map(workingWords).join(' / ')}` : ''}`
+
+/** A stored price change in words: the order it changes, and every price it has and will have. */
 export function describeChange(i: OrderIntent, o: Order): string {
   if (!i.request) throw new Error('The server did not say what it would send')
   const r = requestOf(i.request)
-  return `CHANGE #${o.id} ${orderWords(o)} · ${typeLabel(r.orderType)} ${orderPrice(o) ?? '?'} → ${orderPrice(r) ?? '?'} · ${r.timeInForce === 'GTD' ? `GTD ${r.gtcDate ?? '?'}` : tifLabel(r.timeInForce)} · ${envLabel(i.env)}`
+  const net = o.legs.length > 1
+  return `CHANGE #${o.id} ${orderWords(o)} · ${typeLabel(r.orderType)} ${pricesOf(o, net)} → ${pricesOf(r, net)} · ${tifWords(r)} · ${envLabel(i.env)}`
 }
+
+/** A cancel in words: every working order it ends. */
+export const describeCancel = (orders: Order[], env: ShownEnv, bracket?: string) => `CANCEL ${bracket ? `BRACKET #${bracket}: ` : ''}${orders.map(workingWords).join(' / ')} · ${envLabel(env)}`
+
+/** An agent's request in words: every line the server wrote about the exact intent. */
+export const describeApproval = (a: AgentApproval) => `APPROVE on ${a.env}: ${[a.title, ...a.lines].join(' · ')}`
 
 /** Keep the ratios in lowest terms: prices are per unit, so 1 × (2:4) must be 2 × (1:2). */
 function lowest(d: TicketDraft): TicketDraft {

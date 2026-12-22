@@ -72,6 +72,11 @@ describe('order JSON', () => {
     const short = eq({ priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Sell to Open' }] })
     expect(validateBracket({ entry: short, takeProfit: 90, stopLoss: 105, exitTif: 'GTC' })).toEqual([])
   })
+  it('refuses exits that would need a date they cannot carry', () => {
+    const dated = eq({ timeInForce: 'GTD', gtcDate: '2099-01-15' })
+    expect(validateBracket({ entry: dated, takeProfit: 110, stopLoss: 95, exitTif: 'GTD' })).toEqual(['Bracket exits cannot be GTD: they have no date. Use GTC'])
+    expect(validateBracket({ entry: dated, takeProfit: 110, stopLoss: 95, exitTif: 'GTC' })).toEqual([])
+  })
 })
 
 describe('empty tickets', () => {

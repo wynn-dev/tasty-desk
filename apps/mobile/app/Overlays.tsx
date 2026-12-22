@@ -1,17 +1,19 @@
 // The lock cover (Face ID / Touch ID, never a password) and the agent
 // approval sheet (pushed by the server; approve is signed with the trade key).
-import type { AgentApproval } from '@tasty-desk/core/types'
+import type { AgentApproval, OrderIntent } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { approvals } from '../lib/data'
 import { biometry } from '../lib/device'
 import { haptic } from '../lib/haptics'
+import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
-import { answerApproval } from '../lib/orders'
+import { answerApproval, approvalReview } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
-import type { ShownEnv } from '../lib/ticket'
+import { describeApproval, type ShownEnv } from '../lib/ticket'
 import { EnvTag } from './bits'
+import { Warnings } from './IntentView'
 
 export function LockCover() {
   const s = useStore(lock)
@@ -55,6 +57,15 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
+  // The request does not carry the review's warnings; the stored intent does.
+  // Nothing is approved before they are on screen.
+  const known = useStore(intents, (l) => l.find((i) => i.id === a.intentId))
+  const [loaded, setLoaded] = useState<OrderIntent>()
+  const intent = known ?? loaded
+  const missing = !!a.intentId && !intent
+  useEffect(() => {
+    if (missing) approvalReview(a.intentId!).then(setLoaded, (e: Error) => setError(`Its warnings could not be loaded, so it cannot be approved here: ${e.message}`))
+  }, [missing, a.intentId])
   const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
   const respond = async (approved: boolean) => {
     if (answering.current) return
@@ -62,7 +73,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
     setBusy(true)
     setError(null)
     try {
-      await answerApproval(a, approved)
+      await answerApproval(a, approved, intent)
       if (approved) haptic.success()
       approvals.set((l) => l.filter((x) => x.id !== a.id))
     } catch (e) {
@@ -97,13 +108,14 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
                 </span>
               ))}
             </div>
+            {intent ? <Warnings intent={intent} /> : missing && !error ? <span className="muted">Loading its warnings…</span> : null}
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{error}</span> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} disabled={busy || left === 0} onClick={() => void respond(true)} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} disabled={busy || missing || left === 0} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

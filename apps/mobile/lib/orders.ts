@@ -9,14 +9,14 @@
 // reports the intent (lib/orderFlow.ts, lib/intents.ts).
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { randomBase64Url, type PreviewParams } from '@tasty-desk/protocol'
-import { call, loadIntents, onServer, signingClient } from './conn'
+import { call, conn, loadIntents, onServer, signingClient } from './conn'
 import { account, accountLive, chooseAccount, positionQty } from './data'
 import { confirmTrade } from './device'
 import { putIntents, putLost } from './intents'
 import { createOrderFlow, isLostAnswer, tail, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { ticket } from './state'
-import { buildBracket, buildOrder, describeChange, describeIntent, emptyDraft, orderPrice, orderWords, validateDraft, type TicketDraft } from './ticket'
+import { buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, emptyDraft, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
 const api: OrderApi = {
@@ -155,11 +155,14 @@ async function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** What Face ID / Touch ID shows for a cancel: the exact order and account. */
+/** The other working orders of the bracket this order belongs to: cancelling the bracket ends them too. */
+export const bracketMates = (o: Order, orders: readonly Order[] = []) =>
+  o.complexOrderId ? orders.filter((x) => x.complexOrderId === o.complexOrderId && x.accountNumber === o.accountNumber && x.id !== o.id && isWorking(x)) : []
+
+/** What Face ID / Touch ID shows for a cancel: the exact orders and account. */
 export function cancelWords(o: Order, bracket: boolean): string {
-  const price = orderPrice(o)
-  const what = bracket ? `CANCEL BRACKET #${o.complexOrderId}, with #${o.id}` : `CANCEL #${o.id}`
-  return `${what} ${orderWords(o)}${price === undefined ? '' : ` @ ${price}`} · account ${tail(o.accountNumber)}`
+  const orders = bracket ? [o, ...bracketMates(o, account.get()?.orders)] : [o]
+  return `${describeCancel(orders, conn.get().status?.env, bracket ? o.complexOrderId : undefined)} · account ${tail(o.accountNumber)}`
 }
 
 /** Cancel this order, or the whole bracket it belongs to. Sent once; the intent says what became of it. */
@@ -184,11 +187,20 @@ export const recheck = async (i: OrderIntent) => putIntents(await call('intents.
 /** Seen: stop showing the warning on this phone. The server keeps checking. */
 export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: i.broker?.updatedAt ?? 0 }))
 
-/** Answer an agent's request. Approving signs exactly what was shown and the order behind it; rejecting needs no key. */
-export function answerApproval(a: AgentApproval, approved: boolean): Promise<null> {
-  return once(`approval:${a.id}`, async () =>
-    approved ? signingClient().approveConfirmed(a, confirmTrade, `APPROVE ${a.title}`) : call('approvals.respond', { id: a.id, approved: false })
-  )
+/** The stored order behind an agent's request, with its review's warnings: the request leaves them out, and this phone may never have been sent the review. */
+export const approvalReview = (intentId: string) => call('intents.get', { intentId })
+
+/**
+ * Answer an agent's request. Approving signs exactly what was shown and the
+ * order behind it, so it takes the review that is on screen; rejecting needs
+ * neither that nor a key.
+ */
+export function answerApproval(a: AgentApproval, approved: boolean, shown?: OrderIntent): Promise<null> {
+  return once(`approval:${a.id}`, async () => {
+    if (!approved) return call('approvals.respond', { id: a.id, approved: false })
+    if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
+    return signingClient().approveConfirmed(a, confirmTrade, describeApproval(a))
+  })
 }
 
 const WORKING: readonly string[] = ['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent']

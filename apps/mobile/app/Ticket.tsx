@@ -8,13 +8,11 @@ import { One } from 'one'
 import { useEffect, useRef, useState } from 'react'
 import { conn } from '../lib/conn'
 import { account, positionQty } from '../lib/data'
-import { biometry } from '../lib/device'
-import { exactPx, money, px } from '../lib/format'
-import { tradeGate } from '../lib/gate'
+import { exactPx, px } from '../lib/format'
+import { tradeGate, type Gate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { editTicket, newTicket, review, send, ticketPhase } from '../lib/orders'
-import { tail } from '../lib/orderFlow'
 import { parsePrice, parseQuantity, priceText } from '../lib/priceText'
 import { atPrice, effectOf, pinEffect, withMid } from '../lib/pricing'
 import { useFresh, useQuote } from '../lib/quotes'
@@ -24,7 +22,7 @@ import { useNetPrices, useQuoteSubs, useTicks } from '../lib/subs'
 import { ORDER_TYPES, TIFS, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, withOrderType, type TicketDraft } from '../lib/ticket'
 import { isLost } from '../lib/ticketMachine'
 import { EnvTag, Seg } from './bits'
-import { IntentOutcome, IntentReview } from './IntentView'
+import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 
 export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   const d = useStore(ticket)
@@ -32,7 +30,6 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   const c = useStore(conn)
   const symbol = useStore(ui, (s) => s.symbol)
   const gate = tradeGate(c)
-  const bio = biometry()
   // the number pad has no Done key: Review and Send stay above it
   const keys = useKeyboardHeight()
   const covered = keys ? `max(0px, calc(${keys}px - var(--below, 0px)))` : 0
@@ -42,6 +39,15 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   useEffect(() => {
     if (keys) requestAnimationFrame(showField)
   }, [keys])
+  // What Review answered comes into view from its top, every time: a second
+  // failed review scrolls again. A review ends with Send: with room for both,
+  // both are in view; without, Send is scrolled to.
+  const answer = useRef<HTMLDivElement | null>(null)
+  const inReview = phase.kind === 'reviewed' || phase.kind === 'sending'
+  const answered = inReview ? phase.intent.id : phase.kind === 'failed' ? phase : phase.kind === 'sent' ? 'sent' : undefined
+  useEffect(() => {
+    if (answered) requestAnimationFrame(() => answer.current?.scrollIntoView({ block: 'start' }))
+  }, [answered])
   useQuoteSubs(d.legs.map((l) => l.instrument.streamerSymbol))
   useTicks([symbol]) // BUY and SELL fill in its mid
   const single = d.legs.length === 1
@@ -94,6 +100,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
       <div
         className="col scroll"
         style={{ flex: 1 }}
+        data-testid="ticket-scroll"
         onFocus={(e) => {
           field.current = e.target as HTMLElement
           if (keys) showField()
@@ -177,69 +184,37 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
           {single && d.orderType !== 'Market' ? <Bracket draft={d} disabled={locked} onChange={set} /> : null}
         </div>
 
-        <ReviewPanel />
+        <div ref={answer}>
+          <ReviewPanel gate={gate} />
+        </div>
       </div>
 
-      <div className="col" style={{ padding: 10, gap: 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}>
-        {gate.reason && phase.kind !== 'sent' ? <Why text={gate.reason} /> : null}
-        {phase.kind === 'reviewed' && phase.note ? (
-          <span className="accent" style={{ fontSize: 12 }} data-testid="ticket-note">
-            {phase.note}
-          </span>
-        ) : null}
-        {phase.kind === 'reviewed' ? (
-          <span className="row" style={{ gap: 14, fontSize: 12 }} data-testid="review-line">
-            <span className="up lbl">Reviewed</span>
-            <span>
-              <span className="lbl">BP </span>
-              {money(phase.intent.dryRun?.buyingPowerChange)}
-            </span>
-            <span>
-              <span className="lbl">Fees </span>
-              {money(phase.intent.dryRun?.fees)}
-            </span>
-            {phase.intent.warnings.length ? <span className="accent">{phase.intent.warnings.length} warning(s)</span> : null}
-          </span>
-        ) : null}
-        {phase.kind === 'sent' ? (
-          <button type="button" className="btn" data-testid="ticket-new" onClick={() => newTicket(emptyDraft())}>
-            New order
-          </button>
-        ) : phase.kind === 'reviewed' || phase.kind === 'sending' ? (
-          <button
-            type="button"
-            data-testid="ticket-send"
-            className={`sendBtn ${!gate.canTrade ? 'sendOff' : phase.label.startsWith('BUY') ? 'sendBuy' : 'sendSell'}`}
-            disabled={!gate.canTrade || phase.kind === 'sending'}
-            onClick={() => {
-              haptic.tap('medium')
-              One.Keyboard.dismiss()
-              void send()
-            }}
-          >
-            <span data-testid="ticket-send-text">{phase.label}</span>
-            <span className="sendSub">
-              {phase.kind === 'sending' ? 'Sending…' : gate.canTrade ? `Confirm with ${bio.name} · account ${tail(phase.intent.accountNumber)}` : 'Trading disabled'}
-            </span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn btnPrimary"
-            style={{ height: 48 }}
-            data-testid="ticket-review"
-            disabled={!gate.canPreview || phase.kind === 'reviewing'}
-            onClick={() => {
-              haptic.tap()
-              One.Keyboard.dismiss()
-              void review()
-            }}
-          >
-            {phase.kind === 'reviewing' ? 'Reviewing…' : `Review · ${summary}`}
-          </button>
-        )}
-        {!gate.canPreview && gate.previewReason ? <Why text={gate.previewReason} /> : null}
-      </div>
+      {inReview ? null : (
+        <div className="col" style={{ padding: 10, gap: 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel)' }}>
+          {gate.reason && phase.kind !== 'sent' ? <Why text={gate.reason} /> : null}
+          {phase.kind === 'sent' ? (
+            <button type="button" className="btn" data-testid="ticket-new" onClick={() => newTicket(emptyDraft())}>
+              New order
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btnPrimary"
+              style={{ height: 48 }}
+              data-testid="ticket-review"
+              disabled={!gate.canPreview || phase.kind === 'reviewing'}
+              onClick={() => {
+                haptic.tap()
+                One.Keyboard.dismiss()
+                void review()
+              }}
+            >
+              {phase.kind === 'reviewing' ? 'Reviewing…' : `Review · ${summary}`}
+            </button>
+          )}
+          {!gate.canPreview && gate.previewReason ? <Why text={gate.previewReason} /> : null}
+        </div>
+      )}
     </div>
   )
 }
@@ -432,7 +407,7 @@ function Bracket({ draft, disabled, onChange }: { draft: TicketDraft; disabled: 
   )
 }
 
-function ReviewPanel() {
+function ReviewPanel({ gate }: { gate: Gate }) {
   const p = useStore(ticketPhase)
   if (p.kind === 'editing') return <div className="section"><span className="muted" style={{ fontSize: 12 }}>Review shows the buying-power effect and fees before anything is sent.</span></div>
   if (p.kind === 'reviewing') return <div className="section"><span className="muted">Dry run…</span></div>
@@ -466,6 +441,13 @@ function ReviewPanel() {
       <span className="faint" style={{ fontSize: 11 }}>
         Any change to the ticket cancels this review.
       </span>
+      {p.kind === 'reviewed' && p.note ? (
+        <span className="accent" style={{ fontSize: 12 }} data-testid="ticket-note">
+          {p.note}
+        </span>
+      ) : null}
+      {gate.reason ? <Why text={gate.reason} /> : null}
+      <SendButton phase={p} canSend={gate.canTrade} onSend={() => void send()} testID="ticket-send" />
     </div>
   )
 }

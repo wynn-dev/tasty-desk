@@ -51,4 +51,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     if (l === '1') lockNow()
     else lock.set({ locked: false, prompting: false })
   }
+  // locks later, when what the test opened meanwhile is over the desk
+  const lockIn = Number(p.get('lockin'))
+  if (lockIn > 0) setTimeout(lockNow, lockIn)
 }

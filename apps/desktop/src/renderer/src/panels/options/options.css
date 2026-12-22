@@ -77,7 +77,7 @@
 
 /* Strategy builder, docked under the chain. */
 .sb {
-  flex: none;
+  flex: 0 1 auto;
   max-height: 62%;
   overflow-y: auto;
   border-top: 1px solid var(--line-strong);
@@ -374,5 +374,26 @@
   .sb-body > div + div {
     border-left: none;
     border-top: 1px solid var(--line);
+  }
+}
+
+/* The chain fills its panel, so its height can be asked for too. */
+.panel:has(> .opt-header) {
+  container-type: size;
+}
+/* The builder picks strikes in the chain, so it scrolls before it covers them: five stay in view. */
+.panel:has(> .sb) > .chain-body {
+  min-height: min(144px, 24cqh);
+}
+/* A short panel keeps its height for the strikes: one row, scrolled sideways like the expirations. */
+@container (max-width: 860px) and (max-height: 420px) {
+  .opt-header:not(.future) {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .opt-header:not(.future) .oh-cell:nth-child(n + 6) {
+    border-top: none;
   }
 }

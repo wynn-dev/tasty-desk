@@ -291,8 +291,7 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
                 {legs.map((l, i) => (
                   <tr key={l.symbol}>
                     <td className={`num ${l.side === 'buy' ? 'up' : 'down'}`}>
-                      {l.side === 'buy' ? '+' : '−'}
-                      {qty === undefined ? '—' : l.ratio * qty}
+                      {qty === undefined ? '—' : `${l.side === 'buy' ? '+' : '−'}${l.ratio * qty}`}
                     </td>
                     <td>
                       {needsFar && <span className="muted">{shortDate(l.expiration, today)} </span>}

@@ -143,7 +143,8 @@ test('option chain stages a leg into the linked ticket', async () => {
   await expect(chainCanvas).toBeVisible()
   await expect.poll(() => chainCanvas.evaluate((el: any) => el.__grid?.getRow(3)?.cAsk ?? '')).toMatch(/\d/)
   const box = (await chainCanvas.boundingBox())!
-  const pt = (await chainCanvas.evaluate((el: any) => el.__grid?.cellPoint(3, 'cAsk'))) as { x: number; y: number }
+  // the strike at the money is in view however small the window
+  const pt = (await chainCanvas.evaluate((el: any) => el.__grid?.cellPoint(el.__grid.levels().atm, 'cAsk'))) as { x: number; y: number }
   await page.mouse.click(box.x + pt.x, box.y + pt.y)
   const ticket = panel(page, 'ticket')
   await expect(ticket.locator('.legs')).toContainText(/SPY .*C/)
@@ -173,8 +174,15 @@ test('the strategy builder fills the ticket and sends nothing', async () => {
   await expect(builder.locator('.sb-legs tbody tr td:first-child')).toHaveText(['+3', '−6', '+3'], { timeout: 20_000 })
   // A click on a strike in the chain moves the middle of the butterfly there.
   const canvas = chain.locator('canvas.grid-canvas')
-  const strike = (await canvas.evaluate((el: any) => String(el.__grid.getRow(9).strike))) as string
-  const at = (await canvas.evaluate((el: any) => el.__grid.cellPoint(9, 'strike'))) as { x: number; y: number }
+  // The builder leaves strikes in view to click, also in a small window.
+  const { strike, at, whole } = (await canvas.evaluate((el: any) => {
+    const g = el.__grid
+    const height = el.getBoundingClientRect().height
+    const inView = Array.from({ length: g.rowCount() }, (_, r) => ({ r, at: g.cellPoint(r, 'strike') })).filter(({ at }) => at.y > 45 && at.y + 11 <= height)
+    const row = inView.find(({ r }) => r !== g.levels().atm)!
+    return { strike: String(g.getRow(row.r).strike), at: row.at, whole: inView.length }
+  })) as { strike: string; at: { x: number; y: number }; whole: number }
+  expect(whole).toBeGreaterThanOrEqual(4)
   await canvas.click({ position: at })
   await expect(builder.locator('.sb-legs tbody tr').nth(1)).toContainText(`${strike} Put`)
   await expect(builder.locator('.sb-price')).toContainText('debit')

@@ -27,16 +27,16 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - time in force DAY, GTC, EXT, GTC EXT and GTD;
   - OTOCO brackets.
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
-  - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290 GTC / SL 270 GTC · LIVE`. The Face ID / Touch ID prompt says the same.
+  - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290 GTC / SL 270 GTC · LIVE`. Exits are GTC, also for a DAY or GTD entry. The same words go to the biometric prompt, but Face ID may scan without showing them: the button is where to read them.
   - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.
-  - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. An order inside a bracket offers both "Cancel bracket" and "Cancel". Filled and closed orders from today are listed below.
+  - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel". Filled and closed orders from today are listed below.
   - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button.
   - With more than one account on the login, you pick which one to look at. Orders always name the account they were reviewed for.
   - The account line shows NET LIQ, DAY P/L and BP.
-- **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID; rejecting doesn't.
+- **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID and the review's warnings on screen; rejecting needs neither.
 - **Settings.**
   - Server: address, connection state and read-only, which any device can turn on and only an admin can turn off.
   - This device: name, permissions and trade key.

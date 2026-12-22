@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, describeOrder, dropLeg, emptyDraft, flipLeg, intentPrice, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { bracketWords, buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, describeOrder, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { intentOf } from './intents'
 
 const AAPL: Instrument = { symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' }
@@ -212,6 +212,7 @@ describe('a stored order in words', () => {
     ['roll', { ...roll, limit: 1, priceEffect: 'Credit' }, 'SELL TO CLOSE 1 SPY 12/18/26 600C / BUY 1 SPY 12/18/26 605C · LMT 1 CR · DAY · SIM', longC600],
     ['day entry with two exits', { ...buy, bracket: exits }, 'BUY 1 AAPL · LMT 100 · DAY · TP 110 GTC / SL 95 GTC · SIM'],
     ['extended-hours entry with two exits', { ...buy, tif: 'Ext', bracket: exits }, 'BUY 1 AAPL · LMT 100 · EXT · TP 110 GTC / SL 95 GTC · SIM'],
+    ['dated entry with two exits', { ...buy, tif: 'GTD', gtdDate: '2027-01-15', bracket: exits }, 'BUY 1 AAPL · LMT 100 · GTD 2027-01-15 · TP 110 GTC / SL 95 GTC · SIM'],
     ['stop limit entry with two exits', { ...buy, orderType: 'Stop Limit', stop: 99, tif: 'GTC', bracket: exits }, 'BUY 1 AAPL · STP LMT 99/100 · GTC · TP 110 GTC / SL 95 GTC · SIM'],
     ['entry with a take-profit only', { ...buy, bracket: { takeProfit: 110 } }, 'BUY 1 AAPL · LMT 100 · DAY · TP 110 GTC · SIM'],
     ['entry with a stop-loss only', { ...buy, bracket: { stopLoss: 95 } }, 'BUY 1 AAPL · LMT 100 · DAY · SL 95 GTC · SIM'],
@@ -286,6 +287,15 @@ describe('changes, cancels and requests of agents in words', () => {
     expect(describeCancel([order(), exit('78', { price: 110 }), exit('79', { orderType: 'Stop', price: undefined, stopTrigger: 95 })], 'mock', '9')).toBe(
       'CANCEL BRACKET #9: #77 BUY OPEN 4 AAPL · LMT 100 · DAY / #78 SELL CLOSE 4 AAPL · LMT 110 · GTC / #79 SELL CLOSE 4 AAPL · STP 95 · GTC · SIM'
     )
+  })
+
+  it('a working row names the order and the bracket a swipe would cancel', () => {
+    // two orders alike in everything but their number
+    expect([order({ id: '1000' }), order({ id: '1001' })].map(rowWords)).toEqual(['#1000 · LIMIT · DAY · Live', '#1001 · LIMIT · DAY · Live'])
+    const entry = order({ complexOrderId: '9', complexOrderTag: 'OTOCO' })
+    expect(rowWords(entry)).toBe('#77 · LIMIT · DAY · Live · OTOCO')
+    expect(bracketWords(entry, [])).toBe('Bracket #9')
+    expect(bracketWords(entry, [order({ id: '78', price: 110 })])).toBe('Bracket #9 with #78 BUY OPEN 4 AAPL · LMT 110 · DAY')
   })
 
   it("says every line of an agent's request", () => {

@@ -1,7 +1,7 @@
 import { compareVersions, easternDate, executedLeg, isTerminal } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
-import { isOther, isUnresolved, isWorking, needsWatching, outcomeOf, type IntentRow, type IntentStore, type LegFill } from './intents'
+import { isOther, isUnresolved, isWhole, isWorking, needsWatching, outcomeOf, type IntentRow, type IntentStore, type LegFill } from './intents'
 
 // Settles what the engine could not know at once:
 // - `unknown` (and crash-stranded `dispatching`) intents: look for positive
@@ -62,7 +62,6 @@ export class Reconciler {
 
   start() {
     // What an earlier run could not record: used from here on, and recorded by the first write that succeeds.
-    this.run = this.d.intents.run(this.d.env)
     for (const f of this.d.intents.unsavedFills(this.d.env)) this.keep(f)
     if (!this.timer) this.timer = setInterval(() => this.tick(), Math.max(50, Math.min(1000, this.fastMs)))
   }
@@ -111,20 +110,7 @@ export class Reconciler {
 
   /** Also while a fill of one of its orders is not saved yet. */
   private watch(r: IntentRow) {
-    if (!this.d.intents.current(r)) return false
     return needsWatching(r) || [...this.unsaved.values()].some((f) => f.account === r.account && r.broker?.orders.some((o) => o.id === f.orderId))
-  }
-
-  /** The simulator run this watches (0: a real broker). */
-  private run = 0
-
-  /** A new simulator run numbers its orders from the start again: nothing kept from the earlier one is about them. */
-  private sameRun() {
-    const run = this.d.intents.run(this.d.env)
-    if (run === this.run) return
-    this.run = run
-    this.unsaved.clear()
-    this.tracked.clear()
   }
 
   private overflowWarned = false
@@ -146,7 +132,6 @@ export class Reconciler {
   }
 
   private tick() {
-    this.sameRun()
     this.saveFills()
     const now = Date.now()
     if (now - this.lastRefill > this.slowMs) this.refill()
@@ -200,11 +185,6 @@ export class Reconciler {
    * answer are taken together.
    */
   onOrders(acct: string, orders: Order[]) {
-    try {
-      this.sameRun()
-    } catch (e) {
-      this.d.log?.(`simulator run: ${(e as Error).message}`)
-    }
     for (const o of orders) {
       const legs = new Map<string, number>()
       for (const l of o.legs) legs.set(`${l.action} ${l.symbol}`, (legs.get(`${l.action} ${l.symbol}`) ?? 0) + executedLeg(o.status, l))
@@ -322,7 +302,6 @@ export class Reconciler {
     // History from the earliest submission (US/Eastern), one day of overlap.
     const since = Math.min(...mine.map((t) => t.since))
     // Only a check that begins after a cancel became unknown says anything about it.
-    const startedAt = Date.now()
     const unknownAtStart = new Set(mine.filter((t) => { const r = this.d.intents.get(t.id); return r && outcomeOf(r) === 'unknown' }).map((t) => t.id))
     const startDate = easternDate(since, -1)
     this.unknownSince.set(acct, unknownAtStart)
@@ -351,8 +330,7 @@ export class Reconciler {
       if (hits.length) await this.apply(r.id, hits, true)
       const after = this.d.intents.get(r.id)
       if (after && isUnresolved(after)) {
-        const open = after.operation === 'cancel' && unknownAtStart.has(r.id) && this.offerAnother(after, hits)
-        this.d.intents.markChecked(r.id, complete, complete ? (open ? startedAt : null) : undefined)
+        this.d.intents.markChecked(r.id, complete, complete ? (after.operation === 'cancel' && unknownAtStart.has(r.id) ? this.shownWorking(after, hits) : []) : undefined)
         this.d.publish(r.id)
       }
       if (after) t.unknown = isUnresolved(after)
@@ -362,17 +340,17 @@ export class Reconciler {
     }
   }
 
-  /** A scan shows an order this cancel should have reached working, no later cancel is about it, and nothing heard since says the scan is out of date. */
-  private offerAnother(r: IntentRow, scanned: Order[]): boolean {
-    const known = new Map((r.broker?.orders ?? []).filter((o) => o.role !== 'replacement').map((o) => [o.id, o]))
-    const working = scanned.filter((o) => known.has(o.id) && isWorking(o))
-    return working.every((o) => isWorking(known.get(o.id)!)) && working.some((o) => !this.d.laterCancel(r, o.id))
+  /** The orders this cancel should have reached that a scan shows working, and nothing heard since says otherwise of. None if later cancels are about all of them: those are followed by another. */
+  private shownWorking(r: IntentRow, scanned: Order[]): string[] {
+    const known = new Map((r.broker?.orders ?? []).filter((o) => o.role !== 'replacement' && isWorking(o) && !isWhole(o)).map((o) => [o.id, o]))
+    const ids = scanned.filter((o) => known.has(o.id) && isWorking(o)).map((o) => o.id)
+    return ids.some((id) => !this.d.laterCancel(r, id)) ? ids : []
   }
 
   /** Fold order versions into an intent, persist and publish what changed. */
   private async apply(id: string, orders: Order[], fromScan: boolean) {
     const r = this.d.intents.get(id)
-    if (!r || !this.d.intents.current(r)) return
+    if (!r) return
     const out = this.fold(r, orders)
     this.raise(r, out.alarm)
     this.save(r, out)
@@ -437,7 +415,6 @@ export function groupKnown(r: Pick<IntentRow, 'operation' | 'request'>, b: Inten
 const CANCEL_EVIDENCE = new Set(['Cancel Requested', 'Cancelled'])
 
 const filled = (t: IntentBrokerOrder) => t.status === 'Filled' || (t.filledQuantity ?? 0) > 0
-const whole = (t: IntentBrokerOrder) => t.status === 'Filled' || (!!t.quantity && (t.filledQuantity ?? 0) >= t.quantity)
 
 /**
  * What a cancel achieved, from its targets. Undefined while any of them still
@@ -447,10 +424,10 @@ const whole = (t: IntentBrokerOrder) => t.status === 'Filled' || (!!t.quantity &
  */
 export function cancelResultOf(targets: IntentBrokerOrder[], others: IntentBrokerOrder[] = []): CancelResult | undefined {
   if (!targets.length || others.some((o) => !isTerminal(o.status))) return undefined
-  if (others.some(filled)) return !targets.every((t) => isTerminal(t.status)) ? undefined : [...targets, ...others].every(whole) ? 'filled' : 'mixed'
+  if (others.some(filled)) return !targets.every((t) => isTerminal(t.status)) ? undefined : [...targets, ...others].every(isWhole) ? 'filled' : 'mixed'
   if (targets.every((t) => isTerminal(t.status))) {
     if (targets.every((t) => t.status === 'Cancelled' && !filled(t))) return 'cancelled'
-    if (targets.every(whole)) return 'filled'
+    if (targets.every(isWhole)) return 'filled'
     if (targets.length === 1) return filled(targets[0]) ? 'partial' : 'other'
     return targets.some(filled) ? 'mixed' : targets.some((t) => t.status === 'Cancelled') ? 'mixed' : 'other'
   }
@@ -484,7 +461,7 @@ const UNSEEN_CANCEL = 'tastytrade answered the cancel, but the order does not sh
 export function endedDifferently(orders: IntentBrokerOrder[]): string {
   const each = orders.map((o) => {
     const fill = !filled(o) ? '' : `filled ${o.filledQuantity ?? o.quantity ?? ''}${o.quantity ? ` of ${o.quantity}` : ''}`
-    return `#${o.id} ${whole(o) ? fill : [o.status, fill].filter(Boolean).join(', ')}`
+    return `#${o.id} ${isWhole(o) ? fill : [o.status, fill].filter(Boolean).join(', ')}`
   })
   return `The orders ended differently: ${each.join('; ')}.${orders.some(filled) ? ' Check the positions.' : ''}`
 }

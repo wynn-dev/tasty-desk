@@ -380,7 +380,7 @@ describe('another cancel after an unknown one', () => {
     expect(cancels()).toBe(3)
   })
 
-  it('a complex order: one member still working is enough; what ended since the review is not sent', async () => {
+  it('a complex order: only what the recheck showed working; what ended since the review is not sent', async () => {
     f = fixture()
     f.engine.reconciler.stop()
     const group = { 'complex-order-id': 88 }
@@ -393,7 +393,10 @@ describe('another cancel after an unknown one', () => {
     expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
     f.broker.scanScript = () => ({ live: { orders: [mapOrder(a)], complete: true }, history: { orders: [], complete: true } })
     expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+    // the group's DELETE would reach the other one too
+    await expect(again(first, 'both')).rejects.toThrow(`did not show #${b.id} working`)
     f.broker.scanScript = null
+    await f.engine.recheck(first.id)
     const [review, late] = [await again(first, 'two'), await again(first, 'three')]
     // answered, but the answer shows no order being cancelled
     expect(await send(review)).toMatchObject({ dispatch: 'acknowledged', outcome: 'unknown' })
@@ -405,11 +408,11 @@ describe('another cancel after an unknown one', () => {
 
   for (const status of ['Filled', 'Cancelled', 'Cancel Requested'])
     for (const group of [false, true])
-      it(`the offer ends at once when the stream says ${group ? 'one order of the group' : 'the order'} is ${status}`, async () => {
+      it(`the offer ends at once ${group ? 'for the order of a group that' : 'when'} the stream says ${group ? '' : 'the order '}is ${status}`, async () => {
         f = fixture()
         f.engine.reconciler.stop()
         const raw = f.broker.hold('A1', group ? { 'complex-order-id': 88 } : {})
-        if (group) f.broker.hold('A1', { 'complex-order-id': 88, status: 'Contingent' })
+        const other = group ? f.broker.hold('A1', { 'complex-order-id': 88, status: 'Contingent' }) : undefined
         lost()
         const first = await f.engine.cancel(owner, { accountNumber: 'A1', ...(group ? { complexOrderId: '88' } : { orderId: String(raw.id) }), clientRequestId: 'one' })
         f.broker.script = null
@@ -418,15 +421,18 @@ describe('another cancel after an unknown one', () => {
         Object.assign(raw, { status, 'updated-at': Date.now() + 1000 })
         f.engine.onOrder('A1', mapOrder(raw))
         // told to every client, which closes a review already open
-        expect(f.published.filter((i) => i.id === first.id).at(-1)!.canCancelAgain).toBeUndefined()
-        expect(f.engine.list().find((i) => i.id === first.id)!.canCancelAgain).toBeUndefined()
-        await expect(again(first, 'three')).rejects.toThrow(/Another cancel can be sent only while/)
+        expect(f.published.filter((i) => i.id === first.id).at(-1)!.canCancelAgain).toBe(group ? true : undefined)
+        expect(f.engine.list().find((i) => i.id === first.id)!.canCancelAgain).toBe(group ? true : undefined)
+        const named = (orderId: number, clientRequestId: string) => f.engine.prepareCancelAgain(owner, { accountNumber: 'A1', intentId: first.id, orderId: String(orderId), clientRequestId })
+        await expect(named(raw.id, 'three')).rejects.toThrow(group ? /did not show|already (Filled|Cancelled)|changed since the recheck/ : /Another cancel can be sent only while/)
         expect((await send(review)).outcome).toBe('refused')
         expect(cancels()).toBe(1)
+        // the other one still works, and the recheck showed it
+        if (other) expect((await send(await named(other.id, 'four'))).outcome).not.toBe('refused')
       })
 
   for (const when of ['after the recheck', 'during it'])
-    it(`a complex order: a recheck does not count once a member was Cancel Requested and back to working ${when}`, async () => {
+    it(`a complex order: a recheck does not count for a member that was Cancel Requested and back to working ${when}`, async () => {
       f = fixture()
       f.engine.reconciler.stop()
       const [a, b] = [f.broker.hold('A1', { 'complex-order-id': 88 }), f.broker.hold('A1', { 'complex-order-id': 88 })]
@@ -447,7 +453,7 @@ describe('another cancel after an unknown one', () => {
       const checked = await f.engine.recheck(first.id)
       expect(checked.canCancelAgain).toBe(when === 'during it' ? undefined : true)
       if (when === 'after the recheck') back()
-      await expect(again(first, 'two')).rejects.toThrow(/complete recheck/)
+      await expect(again(first, 'two')).rejects.toThrow(when === 'during it' ? /complete recheck/ : `did not show #${a.id} working`)
       f.broker.scanScript = null
       expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
     })

@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS intents (
   alarm TEXT,
   request_fingerprint TEXT,
   acks TEXT,
-  working_seen_at INTEGER,
+  working_ids TEXT,
   UNIQUE (principal_kind, principal_id, client_request_id)
 );
 CREATE INDEX IF NOT EXISTS intents_open ON intents (env, dispatch);
@@ -245,8 +245,8 @@ export class Store {
     if (!cols.has('request_fingerprint')) this.db.exec('ALTER TABLE intents ADD COLUMN request_fingerprint TEXT')
     // Per-device acknowledgements of an unknown outcome (JSON list); they never hide it from anyone else.
     if (!cols.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
-    // An unknown cancel: when the last complete recheck that still showed its whole target working began.
-    if (!cols.has('working_seen_at')) this.db.exec('ALTER TABLE intents ADD COLUMN working_seen_at INTEGER')
+    // An unknown cancel: the orders the last complete recheck showed working (JSON list), less those that anything since says otherwise of.
+    if (!cols.has('working_ids')) this.db.exec('ALTER TABLE intents ADD COLUMN working_ids TEXT')
   }
 
   /** Run a check and the change it allows under one write lock: no other process can write in between. */

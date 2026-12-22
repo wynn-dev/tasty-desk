@@ -308,7 +308,7 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
     expect((await submit(await again(c.id, b))).outcome).toBe('unknown')
     expect(deletes()).toHaveLength(3)
     // nothing newer than their own rechecks: neither may go again
-    f.engine.intents.setWorkingSeen(one.id, null)
+    f.engine.intents.setWorking(one.id, [])
     await expect(again(c.id)).rejects.toThrow(/Recheck/)
   })
 
@@ -367,6 +367,51 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
           }
         }, 20_000)
 
+  // Which of two open orders a complete recheck showed working, and what is heard of the first one after it.
+  const LATER: Record<string, (raw: any) => void> = {
+    nothing: () => {},
+    'Cancel Requested': (raw) => void heard(change(raw, { status: 'Cancel Requested' })),
+    'Cancel Requested, then Live': (raw) => ['Cancel Requested', 'Live'].forEach((status) => heard(change(raw, { status }))),
+    Filled: (raw) => void heard(change(raw, { status: 'Filled' })),
+    'Filled, while single reads still say Live': (raw) => void heard({ ...raw, status: 'Filled', 'updated-at': raw['updated-at'] + 5 }),
+    Cancelled: (raw) => void heard(change(raw, { status: 'Cancelled' }))
+  }
+  const SHOWN = { both: [0, 1], 'only the first': [0], 'only the second': [1], neither: [] }
+  for (const [shown, idx] of Object.entries(SHOWN))
+    for (const later of Object.keys(LATER))
+      for (const when of ['before the review', 'after it'])
+        for (const named of ['group', 'first', 'second'])
+          it(`the recheck showed ${shown}; then the first is heard: ${later}, ${when}; another cancel of the ${named} needs each open order shown working and nothing since`, async () => {
+            const orders = [member('order'), member('order')]
+            const [a, b] = orders.map((o) => String(o.id))
+            f.broker.script = lost
+            const c = await cancelGroup()
+            f.broker.script = null
+            f.broker.scanScript = () => ({ live: { orders: idx.map((n) => mapOrder(orders[n])), complete: true }, history: { orders: [], complete: true } })
+            await f.engine.recheck(c.id)
+            const ask = () => again(c.id, named === 'group' ? undefined : named === 'first' ? a : b).catch((e: Error) => e)
+            const early = when === 'after it' ? await ask() : undefined
+            LATER[later](orders[0])
+            const review = early ?? (await ask())
+            const out = review instanceof Error ? review.message : await submit(review)
+            const confirmed = idx.map((n) => [a, b][n]).filter((id) => id !== a || later === 'nothing')
+            // the group as single reads show it: one that ended is no target any more (but was one of a review made before)
+            const ended = later === 'Cancelled' || later === 'Filled'
+            const wanted = named === 'first' ? [a] : named === 'second' ? [b] : ended && when === 'before the review' ? [b] : [a, b]
+            const allowed = wanted.every((id) => confirmed.includes(id))
+            if (typeof out === 'string') expect(out).toMatch(/Nothing was sent|already (Filled|Cancelled)|no other cancel was sent/)
+            else expect(out.outcome === 'refused').toBe(!allowed)
+            expect(deletes()).toHaveLength(allowed ? 2 : 1)
+            expect(typeof out === 'string' && allowed).toBe(false)
+            // whatever dropped out, a new complete recheck of the real state puts back
+            if (!allowed && later !== 'Filled, while single reads still say Live') {
+              f.broker.scanScript = null
+              const open = orders.filter((o) => o.status === 'Live').map((o) => String(o.id))
+              expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(open.length ? true : undefined)
+              for (const id of open.slice(0, 1)) expect((await submit(await again(c.id, id))).outcome).toBe('accepted')
+            }
+          })
+
   it('it is checked again right before sending: what ended since is not sent', async () => {
     const [a, b] = group()
     const raw = (id: string) => f.broker.held.get('A1')!.find((o) => String(o.id) === id)
@@ -408,48 +453,60 @@ describe('a mixed result says what each order did', () => {
   })
 })
 
-it('a new simulator run, whose order numbers start over, never touches intents of an earlier one', async () => {
+it('a new simulator run starts without the intents and fills of an earlier one; those of real accounts stay', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'tdsrv-runs-'))
   const account = '5WT00001'
-  const run = async (qty: number, fn: (s: Awaited<ReturnType<typeof startServer>>, client: any, orderId: string) => Promise<void>) => {
+  const run = async (fn: (s: Awaited<ReturnType<typeof startServer>>, client: any) => Promise<void>) => {
     const h = await startServer({ dataDir })
     try {
       await new Promise<void>((r) => h.server.session.on({ status() {}, account() {}, resynced: (a) => a === account && r() }))
       const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
-      const p = await client.call('orders.preview', { accountNumber: account, operation: 'place', order: limitBuy('AAPL', qty) })
-      const { broker } = await client.submitIntent({ accountNumber: account, intentId: p.id })
-      await fn(h, client, broker!.orderId!)
+      await fn(h, client)
       client.close()
     } finally {
       await h.close()
     }
   }
+  const place = (client: any, qty: number) => client.call('orders.preview', { accountNumber: account, operation: 'place', order: limitBuy('AAPL', qty) })
+  const real = (h: Awaited<ReturnType<typeof startServer>>) => h.store.db.query("SELECT * FROM intents WHERE env != 'mock' ORDER BY id").all()
+  const fills = (h: Awaited<ReturnType<typeof startServer>>) => h.store.db.query("SELECT env, order_id, filled FROM order_fills ORDER BY env").all()
   try {
     const old: string[] = []
     let number = ''
     let before: unknown[] = []
-    await run(1, async (h, client, orderId) => {
-      number = orderId
+    await run(async (h, client) => {
+      const sent = await place(client, 1)
+      number = (await client.submitIntent({ accountNumber: account, intentId: sent.id })).broker!.orderId!
       h.server.session.sim!.faults.push({ on: 'cancel', kind: 'fail-before' } as any)
-      const c = await client.cancelOrder({ accountNumber: account, orderId, clientRequestId: 'one' })
-      expect(c.outcome).toBe('unknown')
-      await client.call('intents.recheck', { intentId: c.id })
-      expect(h.server.engine.view(c.id)!.canCancelAgain).toBe(true)
-      old.push(c.id)
-      before = old.map((id) => h.server.engine.view(id)!.broker)
+      const unknown = await client.cancelOrder({ accountNumber: account, orderId: number, clientRequestId: 'one' })
+      expect(unknown.outcome).toBe('unknown')
+      const unsent = await place(client, 1)
+      const { intents } = h.server.engine
+      intents.raiseFill({ env: 'mock', account, orderId: number, leg: 'x', filled: 1 })
+      for (const env of ['production', 'sandbox'] as const) {
+        for (const id of [sent.id, unknown.id, unsent.id]) intents.insert({ ...intents.get(id)!, id: `${env}-${id}`, env, clientRequestId: undefined, externalId: `td-${env}-${id}` })
+        intents.raiseFill({ env, account, orderId: number, leg: 'x', filled: 1 })
+      }
+      old.push(sent.id, unknown.id, unsent.id)
+      before = real(h)
+      expect(before).toHaveLength(6)
     })
-    await run(3, async (h, client, orderId) => {
-      expect(orderId).toBe(number)
+    await run(async (h, client) => {
       const e = h.server.engine
-      await e.recheck(old[0])
-      expect(e.view(old[0])!.canCancelAgain).toBeUndefined()
-      const refused = await client.call('orders.cancelAgain', { accountNumber: account, intentId: old[0], clientRequestId: 'two' }).catch((e: Error) => e.message)
-      expect(refused).toMatch(/another cancel/i)
-      h.server.session.sim!.fillNow(Number(orderId), 0.5)
-      await h.server.session.brokerage!.getOrder(account, orderId)
-      expect(old.map((id) => e.view(id)!.broker)).toEqual(before as any)
-      // the unknown cancel of the old run does not hold back the new order's
-      expect((await client.cancelOrder({ accountNumber: account, orderId, clientRequestId: 'three' })).outcome).toBe('accepted')
+      expect(old.map((id) => e.view(id))).toEqual([undefined, undefined, undefined])
+      expect(await client.call('intents.list', { unresolved: true })).toEqual([])
+      expect(real(h)).toEqual(before)
+      expect(fills(h)).toEqual(['production', 'sandbox'].map((env) => ({ env, order_id: number, filled: 1 })))
+      // a review of the earlier run cannot be sent
+      await expect(client.submitIntent({ accountNumber: account, intentId: old[2] }).catch((x: Error) => x.message)).resolves.toMatch(/No such order intent/)
+      expect(h.server.session.brokerage!.snapshot(account).orders).toEqual([])
+      // and what this run sends is followed
+      const { broker } = await client.submitIntent({ accountNumber: account, intentId: (await place(client, 3)).id })
+      expect(broker!.orderId).toBe(number)
+      h.server.session.sim!.fillNow(Number(number), 0.5)
+      await h.server.session.brokerage!.getOrder(account, number)
+      expect(e.list({}).find((i) => i.broker?.orderId === number)!.broker!.orders[0].filledQuantity).toBeGreaterThan(0)
+      expect((await client.cancelOrder({ accountNumber: account, orderId: number, clientRequestId: 'one' })).outcome).toBe('accepted')
     })
   } finally {
     rmSync(dataDir, { recursive: true, force: true })

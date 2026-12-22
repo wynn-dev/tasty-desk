@@ -9,7 +9,7 @@ import { instrumentOf, watchlists } from '../lib/data'
 import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { moveSymbol, removeSymbol } from '../lib/lists'
-import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, freshTick } from '../lib/quotes'
+import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteClock, freshTick } from '../lib/quotes'
 import { selectSymbol, ui, type CompactTab } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -18,7 +18,8 @@ import { clientRef } from '../lib/conn'
 import { FixedList } from './FixedList'
 import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
 import type { GridPalette } from './grid/textCache'
-import { usePalette, useGridMode } from './theme'
+import { useDark, usePalette, useGridMode } from './theme'
+import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
@@ -78,16 +79,15 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       </div>
       <div className="thead">
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>
-          Symbol {lists.rev < 0 ? '· cached' : ''}
+          {editing ? 'Drag to reorder' : 'Symbol'} {lists.rev < 0 ? '· cached' : ''}
         </span>
-        {!dense ? <span className="th" style={{ width: 64 }} /> : null}
-        <span className="th" style={{ width: 82 }}>
-          Last
-        </span>
-        <span className="th" style={{ width: 74 }}>
-          Chg %
-        </span>
-        {editing ? <span className="th" style={{ width: 96 }} /> : null}
+        {!editing ? (
+          <>
+            {!dense ? <span className="th" style={{ width: 64 }} /> : null}
+            <span className="th" style={{ width: 82 }}>Last</span>
+            <span className="th" style={{ width: 74 }}>Chg %</span>
+          </>
+        ) : null}
       </div>
       {!items.length ? (
         <div className="col" style={{ padding: 24, alignItems: 'center', gap: 10 }}>
@@ -96,7 +96,9 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
             Add a symbol
           </button>
         </div>
-      ) : mode === 'canvas' && !editing ? (
+      ) : editing ? (
+        <Editor key={list!.name} list={list!.name} items={items} selected={selected} />
+      ) : mode === 'canvas' ? (
         <WatchCanvas items={items} rowH={rowH} dense={!!dense} selected={selected} onSelect={select} onEdit={() => setEditing(true)} />
       ) : (
         <FixedList
@@ -104,12 +106,37 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
           rowHeight={rowH}
           keyOf={(i) => i.symbol}
           render={(it) => (
-            <WatchRow item={it} rowH={rowH} dense={!!dense} selected={it.symbol === selected} editing={editing} list={list!.name} onSelect={select} />
+            <WatchRow item={it} rowH={rowH} dense={!!dense} selected={it.symbol === selected} list={list!.name} onSelect={select} />
           )}
         />
       )}
       <SymbolSearch open={search} onClose={() => setSearch(false)} list={list?.name ?? 'Main'} />
     </div>
+  )
+}
+
+function Editor({ list, items, selected }: { list: string; items: WatchItem[]; selected: string }) {
+  const dark = useDark()
+  useQuoteClock()
+  const rows = items.map(({ symbol, streamerSymbol }) => {
+    const quote = getQuote(streamerSymbol)
+    return { symbol, price: px(quote?.last), change: pct(dayChangePct(quote)), fresh: isFresh(streamerSymbol) }
+  })
+  return (
+    <WatchEditor
+      style={{ flex: 1 }}
+      rows={rows}
+      selected={selected}
+      dark={dark}
+      onReorder={(symbol, anchor, after) => {
+        haptic.select()
+        void moveSymbol(list, symbol, anchor, after)
+      }}
+      onRemove={(symbol) => {
+        haptic.tap('medium')
+        void removeSymbol(list, symbol)
+      }}
+    />
   )
 }
 
@@ -137,7 +164,6 @@ const WatchRow = memo(function WatchRow({
   rowH,
   dense,
   selected,
-  editing,
   list,
   onSelect
 }: {
@@ -145,7 +171,6 @@ const WatchRow = memo(function WatchRow({
   rowH: number
   dense: boolean
   selected: boolean
-  editing: boolean
   list: string
   onSelect: (it: WatchItem) => void
 }) {
@@ -173,28 +198,10 @@ const WatchRow = memo(function WatchRow({
       <span className={`c ${cls}`} style={{ width: 74, fontWeight: 600 }}>
         {dense ? pct(dayChangePct(q)) : <PctOrChg q={q} />}
       </span>
-      {editing ? (
-        <div className="row" style={{ width: 96, justifyContent: 'flex-end' }}>
-          <button type="button" className="iconBtn" aria-label={`Move ${item.symbol} up`} onClick={(e) => (e.stopPropagation(), void moveSymbol(list, item.symbol, -1))}>
-            ▲
-          </button>
-          <button type="button" className="iconBtn" aria-label={`Move ${item.symbol} down`} onClick={(e) => (e.stopPropagation(), void moveSymbol(list, item.symbol, 1))}>
-            ▼
-          </button>
-          <button
-            type="button"
-            className="iconBtn down"
-            aria-label={`Remove ${item.symbol}`}
-            onClick={(e) => (e.stopPropagation(), haptic.tap('medium'), void removeSymbol(list, item.symbol))}
-          >
-            ✕
-          </button>
-        </div>
-      ) : null}
     </div>
   )
   // dense (desk) rows use EDIT for removal; swipe actions are for the phone layout
-  if (editing || dense) return row
+  if (dense) return row
   return (
     <UI.Swipeable.Root>
       {row}

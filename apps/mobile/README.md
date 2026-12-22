@@ -11,7 +11,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 ## What it does
 
-- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type; you can add, remove (swipe or EDIT) and reorder.
+- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe to remove, or tap EDIT and drag a row by its handle. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;
@@ -200,7 +200,6 @@ To export and upload, the lead needs:
 
 - **Self-signed certificate pinning.** Needs a Swift URLSession WebSocket module; see the security model above.
 - **Price alerts on the chart.** The engine draws them, but the server has no alerts API yet.
-- **Drag-to-reorder in the watchlist.** Use EDIT and the ▲/▼ buttons.
 - **Live QR scanning on a device is untested.** The simulator has no camera; VisionKit's scanner is guarded off there. The deep-link path (scan with the Camera app, which opens `tastydesk://pair`) was tested.
 - **Hardware numbers.** Startup, CPU and 120 Hz pacing were measured on the simulator only (docs/PERFORMANCE.md).
 - **Initial scroll of the canvas chain.** It should start at the money; the canvas grid's `scrollTo` does not take effect yet, so the chain opens at the lowest strike shown.

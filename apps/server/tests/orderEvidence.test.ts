@@ -512,6 +512,67 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
       expect(failed).toEqual([])
     }, 30_000)
 
+  // What is stored is needed, but never enough: the broker's own answer, read
+  // for the review and again for the sending, must show each named order working.
+  const ANSWER = ['Received', 'Routed', 'In Flight', 'Live', 'Contingent', 'Replace Requested', 'Cancel Requested', 'Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed', 'Live, but all filled', 'missing', 'a failed read']
+  const WORKS = ANSWER.slice(0, 6)
+  const ENDED = ANSWER.slice(7, 13)
+  const SAVE = ['is saved', 'cannot be saved', 'is as old as another status already stored'] as const
+  for (const at of ['review', 'sending'])
+    for (const what of ['a single order', 'a group', 'one order of a group'])
+      for (const save of SAVE)
+        for (const answer of ANSWER)
+          it(`${what}: read for the ${at}, the order is ${answer}, which ${save}: another cancel is sent only for working orders`, async () => {
+            const single = what === 'a single order'
+            const first = single ? f.broker.hold('A1') : member('order')
+            const sibling = single ? undefined : member('order')
+            const id = String(first.id)
+            f.broker.script = lost
+            const c = await cancel(single ? { orderId: id } : { complexOrderId: '88' })
+            if (what === 'one order of a group') change(sibling, { status: 'Cancel Requested' })
+            const asOld = save === SAVE[2]
+            if (asOld) change(first, { status: 'Replace Requested' })
+            const named = what === 'one order of a group' ? id : undefined
+            expect((await f.engine.recheck(c.id)).cancelAgain).toEqual([{ orderId: named, orders: what === 'a group' ? [id, String(sibling!.id)] : [id] }])
+            const early = at === 'sending' ? await again(c.id, named) : undefined
+
+            if (answer === 'missing') f.broker.held.set('A1', f.broker.held.get('A1')!.filter((o) => o !== first))
+            else if (answer === 'a failed read') Object.assign(f.broker, { getOrder: () => Promise.reject(new Error('502')), getComplexOrder: () => Promise.reject(new Error('502')) })
+            else {
+              const filled = answer === 'Live, but all filled'
+              Object.assign(first, { status: filled ? 'Live' : answer, 'updated-at': first['updated-at'] + (asOld ? 0 : 5) })
+              if (filled) first.legs = [{ ...first.legs[0], 'remaining-quantity': '0' }]
+            }
+            const intents = f.engine.intents
+            const update = intents.updateBroker
+            if (save === 'cannot be saved')
+              intents.updateBroker = function (...args) {
+                if (deletes().length === 1) throw new Error('disk I/O error')
+                return update.apply(this, args)
+              }
+            const review = early ?? (await again(c.id, named).catch((e: Error) => e))
+            const out = review instanceof Error ? undefined : await submit(review)
+
+            // reviewed after the first ended (or left), the group is the other order alone, once that is stored
+            const rest = what === 'a group' && at === 'review' && ENDED.includes(answer) && save !== 'cannot be saved'
+            expect(deletes()).toHaveLength(WORKS.includes(answer) || rest ? 2 : 1)
+            if (rest) expect(ids(out!.broker!.orders)).toEqual([String(sibling!.id)])
+            if (deletes().length === 1 && out) expect(out.outcome).toBe('refused')
+          })
+
+  it('an answer that lags behind what was already heard does not send another cancel either', async () => {
+    const raw = f.broker.hold('A1')
+    f.broker.script = lost
+    const c = await cancel({ orderId: String(raw.id) })
+    await f.engine.recheck(c.id)
+    const review = await again(c.id)
+    // the account's own state has the newer one; the intent could not save it
+    f.broker.store('A1').observeOrder(mapOrder({ ...raw, status: 'Cancel Requested', 'updated-at': raw['updated-at'] + 5 }))
+    await expect(again(c.id)).rejects.toThrow(/is Cancel Requested\. Nothing was sent/)
+    expect((await submit(review)).outcome).toBe('refused')
+    expect(deletes()).toHaveLength(1)
+  })
+
   it('it is checked again right before sending: what ended since is not sent', async () => {
     const [a, b] = group()
     const raw = (id: string) => f.broker.held.get('A1')!.find((o) => String(o.id) === id)

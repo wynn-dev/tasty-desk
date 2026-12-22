@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { mapOrder, type ExecutableQuote, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
+import { compareVersions, mapOrder, type ExecutableQuote, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
 import type { Account, DryRunResult, Instrument, Order, OrderIntent, Position, ServerAlarm } from '@tasty-desk/core/types'
 import { Store, type AuditRow } from '../src/db'
 import { OrderEngine, type BrokerPort, type EnginePrincipal } from '../src/orders/engine'
@@ -46,8 +46,7 @@ class FakeStore {
     return this.positions.get(symbol) ?? 0
   }
   observeOrder(o: Order) {
-    const prev = this.orders.get(o.id)
-    if (!prev || (o.updatedAt ?? 0) >= (prev.updatedAt ?? 0)) this.orders.set(o.id, o)
+    if (compareVersions(this.orders.get(o.id), o) === 'take') this.orders.set(o.id, o)
   }
   findOrderByExternalId(ext: string) {
     return [...this.orders.values()].filter((o) => o.externalIdentifier === ext)

@@ -6,6 +6,7 @@ A thin client of your Tasty Desk server (`tdsrv`), built with [One](https://ones
 |---|---|---|
 | <img src="docs/screenshots/outer-watchlist.png" width="220"> | <img src="docs/screenshots/inner-desk.png" width="420"> | <img src="docs/screenshots/half-open-split.png" width="420"> |
 | <img src="docs/screenshots/outer-chart.png" width="220"> | <img src="docs/screenshots/inner-desk-chain.png" width="420"> | <img src="docs/screenshots/outer-account.png" width="220"> |
+| <img src="docs/screenshots/outer-chain.png" width="220"> | <img src="docs/screenshots/inner-desk-surface.png" width="420"> | <img src="docs/screenshots/half-open-surface.png" width="420"> |
 
 The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --simulator`. The data is synthetic.
 
@@ -136,7 +137,7 @@ one test --target ios --device <iPhone simulator udid> \
   --app ".one/native/ios-simulator/Tasty Desk.app" --scheme tastydesk
 ```
 
-The original eight cases passed three runs in a row on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
+All nine cases pass on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
 
 Things to know:
 

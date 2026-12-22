@@ -19,7 +19,7 @@ type Engine = {
   mainScale: { toY(p: number): number; fromY(y: number): number }
   mainPane: { top: number; height: number }
   plotWidth: number
-  getDrawings(): { id: string; type: string; points: { time: number; price: number }[] }[]
+  getDrawings(): { id: string; type: string; text?: string; points: { time: number; price: number }[] }[]
   getIndicators(): { type: string }[]
   hitTest(x: number, y: number): { kind: string; id?: string }
   formatPrice(p: number): string
@@ -45,6 +45,37 @@ async function openChart(page: Page, symbol: string) {
   await expect.poll(() => engine(chart, ({ __engine: e }) => (e.hitTest(0, 0), e.mainPane.height))).toBeGreaterThan(50)
   return chart
 }
+
+test('placing a text note keeps the editor focused for typing', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = await openChart(page, 'SPY')
+  const b = await canvasBox(chart)
+  await chart.getByRole('button', { name: 'Text note' }).click()
+  await page.mouse.click(b.x + b.width * 0.4, b.y + b.height * 0.3)
+  await expect(chart.getByPlaceholder('Note')).toBeFocused()
+  await page.keyboard.type('Watch support')
+  await page.keyboard.press('Enter')
+  await expect(chart.getByPlaceholder('Note')).toHaveCount(0)
+  expect(await engine(chart, ({ __engine: e }) => e.getDrawings().map((d) => d.text))).toEqual(['Watch support'])
+})
+
+test('an invalid indicator length reverts to the applied value on blur', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = await openChart(page, 'SPY')
+  await chart.getByRole('button', { name: 'Indicators' }).click()
+  const menu = page.locator('.ind-menu')
+  await menu.getByRole('button', { name: /Exponential Moving Average/ }).click()
+  await menu.getByLabel('Source').selectOption('hlc3')
+  const length = menu.getByLabel('Length')
+  await length.fill('0')
+  await length.blur()
+  await expect(menu.locator('.ind-head')).toContainText('EMA 21 hlc3')
+  await expect(length).toHaveValue('21')
+})
 
 test('draws with tools and shortcuts, and syncs drawings with another device', async () => {
   a = await launch()
@@ -173,6 +204,7 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   // the reviewed change itself: its exact price, account and environment (H13)
   await expect(dialog.locator('.frozen-change')).toContainText('account 5WT00001')
   await expect(dialog.locator('.frozen-change')).toContainText('SIMULATOR')
+  await expect(dialog.locator('.frozen-change')).toContainText('Reviewed by the simulator')
   const first = Number((await dialog.getByRole('button', { name: /^Change to / }).textContent())!.replace('Change to ', ''))
   expect(first).toBeLessThan(px)
 

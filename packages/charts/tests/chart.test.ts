@@ -32,6 +32,23 @@ describe('ChartEngine rendering', () => {
     chart.updateBar({ ...chart.series.bar(499), close: chart.series.close[499]! + 0.01 })
     expect(chart.frame() & LAYER_MAIN).toBeTruthy()
   })
+  it('a narrow chart wraps its legend instead of running it over the price axis', () => {
+    const { chart, p } = makeChart()
+    chart.addIndicator('bb')
+    for (const width of [1000, 420, 260, 180]) {
+      chart.resize(width, 600)
+      chart.render(p)
+      const texts = p.overlay.ops.flatMap((o) => (o.op === 'text' ? [o] : []))
+      const bb = texts.find((o) => o.text === 'BB 20 2')!
+      const legend = texts.slice(0, texts.indexOf(bb))
+      for (const o of legend) {
+        expect(o.x + o.text.length * o.size * p.overlay.advance, `${o.text} at ${width}`).toBeLessThanOrEqual(chart.plotWidth)
+        expect(o.y).toBeLessThan(bb.y) // the indicator rows move down with it
+      }
+      // Every value is still there.
+      expect(legend.map((o) => o.text)).toEqual(expect.arrayContaining(['SPY', 'O ', 'H ', 'L ', 'C ', 'Vol ']))
+    }
+  })
   it('batches candles into one fill per color', () => {
     const { p } = makeChart()
     const fills = p.main.ops.filter((o) => o.op === 'fill')

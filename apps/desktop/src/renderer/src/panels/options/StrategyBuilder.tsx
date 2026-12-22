@@ -179,7 +179,7 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
       const e = far && legKey(l) === expirationKey(far) ? far : exp
       return { symbol: l.symbol, streamerSymbol: l.streamerSymbol, instrumentType: chain.instrumentType, underlying: e.underlying ?? chain.underlying, tickSizes: e.tickSizes ?? chain.tickSizes, multiplier: multOf(e) }
     }
-    tasty.stage({ id, color: link, replace: true, orderType: 'Limit', legs: legs.map((l) => ({ instrument: instrument(l), side: l.side, ratio: l.ratio * qty })), price, priceEffect: priced?.effect })
+    tasty.stage({ id, color: link, replace: true, legs: legs.map((l) => ({ instrument: instrument(l), side: l.side, ratio: l.ratio * qty })), price, priceEffect: priced?.effect })
     setStaged({ id, key: stageKey, at: price === undefined ? 'without a price' : `at ${fmtExact(price)} ${priced!.effect.toLowerCase()}`, state: 'sent' })
   }
   // Any choice that would stage something else ends the confirmation; the price in it is the one staged.

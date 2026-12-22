@@ -554,8 +554,6 @@ export interface StagedOrder {
   price?: number
   /** what `price` is for a multi-leg order; absent = worked out from live quotes */
   priceEffect?: PriceEffect
-  /** order type this draft needs; absent = the ticket keeps the one it has */
-  orderType?: OrderType
   /** set by a panel that wants to know a ticket took the draft (`stageTaken`) */
   id?: string
   /** replace current legs (true) or append (false) */

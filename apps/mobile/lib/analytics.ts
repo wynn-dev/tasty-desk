@@ -1,13 +1,14 @@
 // Market metrics, volatility surfaces and the selection the chain and the vol
 // views share. Subscriptions follow component lifetimes; the client replays
 // them after a reconnect.
-import type { ChainExpiration, MarketMetrics, VolSurface } from '@tasty-desk/core/types'
+import type { ChainExpiration, MarketMetrics, OptionChain, VolSurface } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
-import { sumActivity, type Activity } from './chain'
+import { sampleStrip, sumActivity, type Activity, type StripSamples } from './chain'
 import { clientRef, conn } from './conn'
 import { metricsStore, surfaceStore } from './optionsData'
-import { getQuote, subscribeSymbol } from './quotes'
+import { getQuote, quoteTick, subscribeSymbol } from './quotes'
 import { createStore, useStore } from './store'
+import { useQuoteSubs } from './subs'
 
 /** undefined: loading. null: the server does not have it (older server). */
 export function useMetrics(symbol: string | undefined): MarketMetrics | undefined | null {
@@ -42,6 +43,8 @@ export interface OptionSelection {
   expiry?: string
   /** strike picked in a vol view; unset: at the money */
   strike?: number
+  /** the heatmap column that was touched: its cell lies between listed strikes, `strike` is the nearest */
+  delta?: number
 }
 
 /** Per underlying, so going back to a symbol finds its expiration again. */
@@ -87,6 +90,29 @@ export function useSpot(streamer: string | undefined, ms = 1000): number | undef
   }, [streamer, ms])
   // a new symbol never shows the old one's price
   return state.streamer === streamer ? state.spot : spotOf(streamer)
+}
+
+/** Prices and IVs for the expiration strip, a second apart at most. Holds the subscriptions they need. */
+export function useStripSamples(chain: OptionChain, metrics: MarketMetrics | undefined, streamer: string): StripSamples {
+  const [state, setState] = useState(() => sampleStrip(chain, metrics, (e) => spotOf(e.underlyingStreamer ?? streamer), getQuote))
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const read = () => {
+      timer = null
+      const next = sampleStrip(chain, metrics, (e) => spotOf(e.underlyingStreamer ?? streamer), getQuote)
+      setState((was) => (JSON.stringify(was) === JSON.stringify(next) ? was : next))
+    }
+    read()
+    const off = quoteTick.subscribe(() => {
+      timer ??= setTimeout(read, 1000)
+    })
+    return () => {
+      off()
+      if (timer) clearTimeout(timer)
+    }
+  }, [chain, metrics, streamer])
+  useQuoteSubs(state.symbols)
+  return state
 }
 
 // ------------------------------------------------------------------ put/call activity

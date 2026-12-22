@@ -7,7 +7,7 @@ import { isOption } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { select, selection, spotOf, useMetrics, useSpot } from '../lib/analytics'
+import { select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
 import { chainWindow, fitColumns, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
@@ -15,7 +15,7 @@ import { haptic } from '../lib/haptics'
 import { STRATEGIES, buildStrategy } from '../lib/options'
 import { editTicket } from '../lib/orders'
 import { withMid } from '../lib/pricing'
-import { getQuote, useQuote } from '../lib/quotes'
+import { useQuote } from '../lib/quotes'
 import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
@@ -119,15 +119,11 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
   const spotSym = exp.underlyingStreamer ?? und.streamerSymbol
   const spot = useSpot(spotSym)
 
-  // the selected expiration's IV from its own options where the metrics have none (futures)
+  // the IV from the options themselves where the metrics have none (futures)
+  const samples = useStripSamples(chain, metrics ?? undefined, und.streamerSymbol)
   const views = useMemo(
-    () =>
-      expirationViews(chain, {
-        metrics: metrics ?? undefined,
-        spot: (e) => spotOf(e.underlyingStreamer ?? und.streamerSymbol),
-        iv: (e) => (e === exp ? atmIv(e, spot) : undefined)
-      }),
-    [chain, metrics, spot, exp, und]
+    () => expirationViews(chain, { metrics: metrics ?? undefined, spot: (e) => samples.spots[expirationKey(e)], iv: (e) => samples.ivs[expirationKey(e)] }),
+    [chain, metrics, samples]
   )
   const view = views.find((v) => v.key === expKey)
 
@@ -151,7 +147,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
     },
     [multi]
   )
-  const onExpiration = useCallback((key: string) => select(und.symbol, { expiry: key }), [und.symbol])
+  const onExpiration = useCallback((key: string) => select(und.symbol, { expiry: key, delta: undefined }), [und.symbol])
 
   return (
     <>
@@ -217,7 +213,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
         ) : null}
       </div>
       {mode === 'vol' ? (
-        <VolView und={und} view={volView} width={width} expKey={expKey} metrics={metrics ?? undefined} />
+        <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} />
       ) : (
         <>
           <div className="thead" style={{ padding: 0 }}>
@@ -242,14 +238,6 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
       <Staged draft={draft} spotSym={spotSym} multiplier={exp.multiplier ?? chain.sharesPerContract} onTrade={onTrade} />
     </>
   )
-}
-
-/** Middle of the call and put IV at the money, while their quotes are loaded. */
-function atmIv(e: ChainExpiration, spot: number | undefined): number | undefined {
-  const at = chainLevels(e.strikes, spot)?.atm
-  if (at === undefined) return undefined
-  const ivs = [getQuote(e.strikes[at].callStreamer)?.iv, getQuote(e.strikes[at].putStreamer)?.iv].filter((v): v is number => v !== undefined && v > 0)
-  return ivs.length ? ivs.reduce((a, b) => a + b, 0) / ivs.length : undefined
 }
 
 function Staged({ draft, spotSym, multiplier, onTrade }: { draft: TicketDraft; spotSym: string; multiplier: number; onTrade?: () => void }) {

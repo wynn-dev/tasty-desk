@@ -7,7 +7,7 @@ import * as UI from 'one/ui'
 import { useValue } from 'one/values'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { spotOf } from '../../lib/analytics'
-import { cellText, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
+import { cellText, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
 import { account } from '../../lib/data'
 import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
@@ -118,22 +118,25 @@ function CanvasChain(p: ChainGridProps) {
     const levels = chainLevels(p.rows, spot, p.view?.move)
     if (!levels || spot === undefined) return
     const cx = sx + sw / 2
-    for (const s of sigmaLabels(levels.sigmas)) {
-      const y = s.at * g.rowHeight - g.top - 0.5
-      if (y < -8 || y > g.height + 8) continue
-      const far = s.name.endsWith('2σ')
-      dash(c, 0, y, g.width, false, far ? pal.faint : pal.muted, far ? 2 : 5, 4)
-      tag(c, sigmaText(s), cx, y, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
-    }
     const y = levels.spot * g.rowHeight - g.top
-    const live = isFresh(p.spotSym)
-    const tone = live ? pal.accent : pal.stale
-    // scrolled past the money: say which way it is
-    if (y < 0 || y > g.height) {
-      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, y < 0 ? 7.5 : g.height - 7.5, tone, pal.panel2, tone, 10.5)
+    // scrolled past the money: its tag waits at the edge and says which way it is
+    const off = y < 0 || y > g.height
+    const priceY = !off ? y : y < 0 ? 7.5 : g.height - 7.5
+    const tone = isFresh(p.spotSym) ? pal.accent : pal.stale
+    if (!off) box(c, 0, y - 1.25, g.width, 1.5, tone)
+    for (const s of sigmaLabels(levels.sigmas)) {
+      const at = s.at * g.rowHeight - g.top - 0.5
+      if (at < -8 || at > g.height + 8) continue
+      const far = s.name.endsWith('2σ')
+      // on the price's own line only the name is needed; beside the price's tag it stands left of the strike column
+      if (s.at !== levels.spot) dash(c, 0, at, g.width, false, far ? pal.faint : pal.muted, far ? 2 : 5, 4)
+      const x = tagsMeet(at, priceY) ? sx - 7 - textWidth(sigmaText(s), 9.5, 600) / 2 : cx
+      tag(c, sigmaText(s), x, at, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
+    }
+    if (off) {
+      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, priceY, tone, pal.panel2, tone, 10.5)
       return
     }
-    box(c, 0, y - 1.25, g.width, 1.5, tone)
     const text = px(spot)
     const w = Math.min(sw, textWidth(text, 10.5, 700) + 8)
     rbox(c, cx - w / 2, y - 7.5, w, 14, 2, tone)
@@ -209,12 +212,12 @@ function TextChain(p: ChainGridProps) {
           {p.rows.map((r) => (
             <ChainRow key={r.call} chain={p.chain} exp={p.exp} row={r} fit={p.fit} below={spot !== undefined && r.strike < spot} above={spot !== undefined && r.strike > spot} spot={spot} t={p.view?.t} ticks={ticks} draft={p.draft} call={marks.get(r.call)} put={marks.get(r.put)} onStage={p.onStage} />
           ))}
+          {levels ? <div className="atmLine" style={{ top: levels.spot * ROW_H - 1 }} data-testid="chain-atm" /> : null}
           {sigmaLabels(levels?.sigmas ?? []).map((s) => (
-            <div key={s.at} className="sigmaLine" style={{ top: s.at * ROW_H - 1 }}>
+            <div key={s.at} className={s.at === levels?.spot ? 'sigmaLine sigmaShared' : 'sigmaLine'} style={{ top: s.at * ROW_H - 1 }}>
               <span className="sigmaTag">{sigmaText(s)}</span>
             </div>
           ))}
-          {levels ? <div className="atmLine" style={{ top: levels.spot * ROW_H - 1 }} data-testid="chain-atm" /> : null}
         </div>
       </UI.Scroll>
     </div>

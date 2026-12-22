@@ -1,0 +1,33 @@
+// What a touch in the volatility views selects, and what they say about an
+// expiration the surface does not have. Pure; unit tested.
+import { expirationKey, ivAtCallDelta, resolveSelection, type Slice, type SlicePoint } from '@tasty-desk/core/options'
+import type { ChainExpiration } from '@tasty-desk/core/types'
+import { expiryDate } from './chain'
+
+/** Heatmap columns: call deltas from put wing to call wing; fewer on a narrow screen. */
+const HEAT_WIDE = [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05]
+const HEAT_MID = [0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
+const HEAT_NARROW = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
+export const heatDeltas = (w: number) => (w >= 600 ? HEAT_WIDE : w >= 400 ? HEAT_MID : HEAT_NARROW)
+
+/** Selection for a touched heatmap cell: the cell itself and the listed strike nearest to it. Without a quoted cell, the expiration alone. */
+export function cellSelection(slice: Slice, delta: number | undefined): { expiry: string; strike?: number; delta?: number } {
+  const cell = delta === undefined ? undefined : ivAtCallDelta(slice, delta)
+  const near = cell && resolveSelection([slice], { expiry: slice.key, strike: cell.strike })?.point
+  return near ? { expiry: slice.key, strike: near.strike, delta } : { expiry: slice.key, delta: undefined }
+}
+
+/** What the heatmap reads out: the touched cell while the heatmap has that column, else the quoted point. */
+export function heatReadout(slice: Slice, point: SlicePoint | undefined, delta: number | undefined, w: number): { delta?: number; iv?: number; cell: boolean } {
+  const cell = delta !== undefined && heatDeltas(w).includes(delta) ? ivAtCallDelta(slice, delta) : undefined
+  return cell ? { delta, iv: cell.iv, cell: true } : { delta: point?.delta, iv: point?.iv, cell: false }
+}
+
+type Named = Pick<ChainExpiration, 'date' | 'root'> & { settlement?: string }
+
+/** The server samples some expirations, one root a date. Says so when the chosen one is not among them and another is shown. */
+export function missingSlice(chosen: Named, shown: Named, today: string): string | undefined {
+  if (expirationKey(chosen) === expirationKey(shown)) return undefined
+  const name = (e: Named) => [expiryDate(e.date, today), ...(chosen.root !== shown.root ? [e.root, e.settlement] : [])].filter(Boolean).join(' ')
+  return `No surface for ${name(chosen)}. Showing ${name(shown)}.`
+}

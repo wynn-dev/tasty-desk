@@ -3,14 +3,16 @@
 // model in core, so the desktop and the phone agree.
 import {
   chainLevels,
+  expirationKey,
   extrinsic,
+  metricsIvFor,
   mid,
   nearestStrikeIndex,
   probItm,
   visibleChainColumns,
   type ChainColumnId
 } from '@tasty-desk/core/options'
-import type { ChainStrike, MarketMetrics, Quote, TickSize } from '@tasty-desk/core/types'
+import type { ChainStrike, MarketMetrics, OptionChain, Quote, TickSize } from '@tasty-desk/core/types'
 
 // ------------------------------------------------------------------ rows
 
@@ -66,6 +68,12 @@ export function opensAgain(was: OpenState, now: Omit<OpenState, 'dragged'>): boo
 export function rowAtCentre(offset: number, rowHeight: number, viewport: number, rows: number): number {
   return Math.max(0, Math.min(rows - 1, Math.floor((offset + viewport / 2) / rowHeight)))
 }
+
+/** Half the height of the tags on the lines, both together: closer than this they cover each other. */
+const TAG_ROOM = 15
+
+/** Does a line's tag need another place than the strike column, where the price's own tag is? */
+export const tagsMeet = (lineY: number, priceY: number): boolean => Math.abs(lineY - priceY) < TAG_ROOM
 
 // ------------------------------------------------------------------ columns
 
@@ -239,6 +247,40 @@ export function sumActivity(strikes: readonly ChainStrike[], quote: (streamer: s
 }
 
 // ------------------------------------------------------------------ expirations
+
+export interface StripSamples {
+  /** price of each expiration's own underlying, by `expirationKey` */
+  spots: Record<string, number>
+  /** at-the-money IV of the expirations the metrics do not cover (futures), by `expirationKey` */
+  ivs: Record<string, number>
+  /** streamer symbols all of this is read from */
+  symbols: string[]
+}
+
+/** What the strip needs from quotes. Like the desktop, a missing IV is read off the at-the-money call. */
+export function sampleStrip(
+  chain: OptionChain,
+  metrics: MarketMetrics | undefined,
+  spotOf: (e: OptionChain['expirations'][number]) => number | undefined,
+  quote: (streamer: string) => Quote | undefined
+): StripSamples {
+  const out: StripSamples = { spots: {}, ivs: {}, symbols: [] }
+  const symbols = new Set<string>()
+  for (const e of chain.expirations) {
+    if (e.underlyingStreamer) symbols.add(e.underlyingStreamer)
+    const key = expirationKey(e)
+    const spot = spotOf(e) ?? e.spot
+    if (spot === undefined) continue
+    out.spots[key] = spot
+    if (!e.strikes.length || (metricsIvFor(metrics ?? chain.metrics, e.date, e.settlement) ?? e.iv) !== undefined) continue
+    const call = e.strikes[nearestStrikeIndex(e.strikes, spot)].callStreamer
+    symbols.add(call)
+    const iv = quote(call)?.iv
+    if (iv !== undefined && iv > 0) out.ivs[key] = iv
+  }
+  out.symbols = [...symbols].sort()
+  return out
+}
 
 /** ±5.21, ±31.4, ±212: an expected move in points, three figures or so. */
 export function moveText(v: number): string {

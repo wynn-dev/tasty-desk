@@ -19,6 +19,7 @@ import {
   type SlicePoint,
   type SviFit
 } from '@tasty-desk/core/options'
+import { heatDeltas } from '../../lib/vol'
 import type { SkContext } from '../grid/CanvasGrid'
 import { box, dash, dashed, dot, label, line, polyline, ring, tag, type Points } from '../grid/ink'
 import type { GridPalette } from '../grid/textCache'
@@ -282,11 +283,6 @@ export interface HeatModel {
   hi: number
 }
 
-/** Call deltas from put wing to call wing; fewer on a narrow screen. */
-const HEAT_WIDE = [0.95, 0.9, 0.85, 0.8, 0.75, 0.7, 0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1, 0.05]
-const HEAT_MID = [0.95, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.05]
-const HEAT_NARROW = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1]
-
 const deltaHead = (d: number) => {
   const v = Math.round(d * 100)
   return v === 50 ? 'ATM' : v > 50 ? `${100 - v}P` : `${v}C`
@@ -295,7 +291,7 @@ const deltaHead = (d: number) => {
 export const HEAT = { left: 58, top: 22, pad: 8 }
 
 export function heatModel(slices: readonly Slice[], at: (s: Slice, callDelta: number) => { iv: number; flag: number } | undefined, date: (s: Slice) => string, w: number): HeatModel | undefined {
-  const deltas = w >= 600 ? HEAT_WIDE : w >= 400 ? HEAT_MID : HEAT_NARROW
+  const deltas = heatDeltas(w)
   const cells = slices.map((s) =>
     deltas.map((d) => {
       const v = at(s, d)

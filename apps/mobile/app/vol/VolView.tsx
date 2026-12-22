@@ -1,19 +1,20 @@
 // The volatility views of the followed symbol, live from the server's surface:
 // smile, term structure, 25-delta skew, heatmap and the 3D surface. They share
 // the chain's expiration; touching a chart moves the selection.
-import { easternDateOf, ivAtCallDelta, resolveSelection, skewByExpiry, termStructure, toSlices, type Scale, type Slice, type SlicePoint } from '@tasty-desk/core/options'
-import type { Instrument, MarketMetrics } from '@tasty-desk/core/types'
+import { easternDateOf, expirationKey, ivAtCallDelta, resolveSelection, skewByExpiry, termStructure, toSlices, type Scale, type Slice, type SlicePoint } from '@tasty-desk/core/options'
+import type { ChainExpiration, Instrument, MarketMetrics } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useValue } from 'one/values'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { select, selection, useSurface } from '../../lib/analytics'
+import { select, selection, useSurface, type OptionSelection } from '../../lib/analytics'
 import { expiryDate, moveText } from '../../lib/chain'
 import { haptic } from '../../lib/haptics'
 import { TEST_HOOKS } from '../../lib/hooks'
 import type { VolViewId } from '../../lib/state'
 import { useStore } from '../../lib/store'
 import { noCanvas } from '../../lib/testing'
+import { cellSelection, heatReadout, missingSlice } from '../../lib/vol'
 import { Empty } from '../bits'
 import type { SkContext } from '../grid/CanvasGrid'
 import { useDark, usePalette } from '../theme'
@@ -32,9 +33,11 @@ export const VOL_VIEWS: { id: VolViewId; label: string }[] = [
 const pc = (v: number | undefined, d = 1) => (v === undefined ? '—' : `${(v * 100).toFixed(d)}%`)
 const pts = (v: number | undefined) => (v === undefined ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}`)
 
-export function VolView({ und, view, width, expKey, metrics }: { und: Instrument; view: VolViewId; width: number; expKey: string; metrics?: MarketMetrics }) {
+export function VolView({ und, view, width, exp, metrics }: { und: Instrument; view: VolViewId; width: number; exp: ChainExpiration; metrics?: MarketMetrics }) {
   const surface = useSurface(und.symbol)
   const strike = useStore(selection, (s) => s[und.symbol]?.strike)
+  const delta = useStore(selection, (s) => s[und.symbol]?.delta)
+  const expKey = expirationKey(exp)
   const slices = useMemo(() => (surface ? toSlices(surface) : []), [surface])
   const today = easternDateOf(Date.now())
   const picked = resolveSelection(slices, { expiry: expKey, strike })
@@ -53,7 +56,9 @@ export function VolView({ und, view, width, expKey, metrics }: { und: Instrument
       </div>
     )
   const { slice, point } = picked
-  const facts = fitting(readout(view, slices, slice, point, metrics), width)
+  const missing = missingSlice(exp, slice, today)
+  const cell = heatReadout(slice, point, missing ? undefined : delta, width)
+  const facts = fitting(readout(view, slices, slice, point, cell, metrics), width)
   return (
     <div className="col grow" data-testid="vol-view">
       <div className="row volRead" data-testid="vol-readout">
@@ -70,7 +75,12 @@ export function VolView({ und, view, width, expKey, metrics }: { und: Instrument
           {surface.state === 'live' ? 'LIVE' : surface.state === 'stale' ? 'STALE' : 'LOADING'}
         </span>
       </div>
-      <VolCanvas symbol={und.symbol} view={view} slices={slices} slice={slice} strike={point?.strike} width={width} metrics={metrics} today={today} />
+      {missing ? (
+        <div className="row volNote" data-testid="vol-missing">
+          {missing}
+        </div>
+      ) : null}
+      <VolCanvas symbol={und.symbol} view={view} slices={slices} slice={slice} chosen={expKey} strike={point?.strike} cell={cell.cell ? cell.delta : undefined} width={width} metrics={metrics} today={today} />
     </div>
   )
 }
@@ -93,7 +103,7 @@ function fitting(facts: Fact[], width: number): Fact[] {
   return out
 }
 
-function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePoint | undefined, metrics?: MarketMetrics): Fact[] {
+function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePoint | undefined, cell: ReturnType<typeof heatReadout>, metrics?: MarketMetrics): Fact[] {
   if (view === 'term') {
     const t = termStructure(slices).find((x) => x.key === s.key)
     return [
@@ -112,16 +122,23 @@ function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePo
       { k: '25Δ call', v: pc(k?.call) }
     ]
   }
-  const delta = p?.delta === undefined ? '—' : p.delta >= 0.5 ? `${Math.round((1 - p.delta) * 100)}Δ put` : `${Math.round(p.delta * 100)}Δ call`
+  const name = (d: number | undefined) => (d === undefined ? '—' : d >= 0.5 ? `${Math.round((1 - d) * 100)}Δ put` : `${Math.round(d * 100)}Δ call`)
+  // a cell lies between listed strikes: its own delta and IV, and the strike it selects
+  if (view === 'heatmap' && cell.cell)
+    return [
+      { k: '', v: name(cell.delta) },
+      { k: 'IV', v: pc(cell.iv) },
+      { k: 'Near strike', v: p ? String(p.strike) : '—' }
+    ]
   return [
     { k: 'Strike', v: p ? String(p.strike) : '—' },
     { k: 'IV', v: pc(p?.iv) },
-    { k: '', v: delta },
+    { k: '', v: name(p?.delta) },
     ...(view === 'smile' && p?.bid !== undefined && p.ask !== undefined ? [{ k: 'Bid–ask', v: `${(p.bid * 100).toFixed(1)}–${(p.ask * 100).toFixed(1)}` }] : [])
   ]
 }
 
-function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice: Slice; strike?: number; width: number; metrics?: MarketMetrics; today: string }) {
+function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice: Slice; chosen: string; strike?: number; cell?: number; width: number; metrics?: MarketMetrics; today: string }) {
   const { view, slices, slice, width: w } = p
   const pal = usePalette()
   const dark = useDark()
@@ -164,8 +181,9 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
   }, [view, slices, slice, w, p.metrics])
   const point = slice.pts.find((x) => x.strike === p.strike)
 
-  const state = useRef({ model, h, w, slices, slice, point })
-  state.current = { model, h, w, slices, slice, point }
+  const { chosen, cell } = p
+  const state = useRef({ model, h, w, slices, slice, point, chosen, cell })
+  state.current = { model, h, w, slices, slice, point, chosen, cell }
   const redraw = useValue(0)
   useEffect(() => {
     redraw.set(redraw.get() + 1)
@@ -174,23 +192,22 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
   const touch = (x: number, y: number) => {
     const s = state.current
     const plot = plotOf(s.w, s.h)
-    let next: { expiry?: string; strike?: number } | undefined
+    let next: OptionSelection | undefined
     if (s.model.view === 'smile' && s.model.m) {
       const k = smileStrikeAt(s.model.m, plot, x)
       const near = resolveSelection([s.slice], { expiry: s.slice.key, strike: k })?.point
-      if (near && near.strike !== s.point?.strike) next = { strike: near.strike }
+      if (near && (near.strike !== s.point?.strike || s.slice.key !== s.chosen)) next = { expiry: s.slice.key, strike: near.strike, delta: undefined }
     } else if ((s.model.view === 'term' || s.model.view === 'skew') && s.model.m) {
       const X = timeX(s.model.m, plot)
       const near = s.model.m.days.reduce((a, b) => (Math.abs(X(b.days) - x) < Math.abs(X(a.days) - x) ? b : a))
-      if (near.key !== s.slice.key) next = { expiry: near.key }
+      if (near.key !== s.chosen) next = { expiry: near.key, delta: undefined }
     } else if (s.model.view === 'heatmap' && s.model.m) {
       const hit = heatGeometry(s.model.m, s.w, s.h).hit(x, y)
       if (hit) {
         const key = s.model.m.rows[hit.r].key
         const to = s.slices.find((q) => q.key === key)
-        const k = to && hit.c >= 0 && x >= HEAT.left ? ivAtCallDelta(to, s.model.m.cols[hit.c].delta)?.strike : undefined
-        const near = to && k !== undefined ? resolveSelection([to], { expiry: key, strike: k })?.point : undefined
-        if (key !== s.slice.key || (near && near.strike !== s.point?.strike)) next = { expiry: key, ...(near ? { strike: near.strike } : null) }
+        const sel = to && cellSelection(to, hit.c >= 0 && x >= HEAT.left ? s.model.m.cols[hit.c].delta : undefined)
+        if (sel && (key !== s.chosen || (sel.delta !== undefined && sel.delta !== s.cell))) next = sel
       }
     }
     if (!next) return
@@ -215,7 +232,7 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
     const m = s.model
     if (m.view === 'smile' && m.m) paintSmile(c, m.m, s.point, s.w, s.h, pal)
     else if ((m.view === 'term' || m.view === 'skew') && m.m) paintTime(c, m.m, s.slice.key, s.w, s.h, pal)
-    else if (m.view === 'heatmap' && m.m) paintHeat(c, m.m, s.slice.key, s.point?.delta, s.w, s.h, pal, dark)
+    else if (m.view === 'heatmap' && m.m) paintHeat(c, m.m, s.slice.key, s.cell ?? s.point?.delta, s.w, s.h, pal, dark)
   }
   return (
     <>

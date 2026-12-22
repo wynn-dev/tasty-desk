@@ -24,6 +24,7 @@ describe('underlying of a symbol', () => {
   it.each([
     ['AAPL  261224C00270000', 'AAPL'],
     ['AAPL1 261224C00270000', 'AAPL'],
+    ['BRKB1 261224C00245000', 'BRK/B'],
     ['SPXW  261224P06000000', 'SPX'],
     ['SPXO  261224P06000000', 'SPX'],
     ['SPX   261218P06000000', 'SPX'],

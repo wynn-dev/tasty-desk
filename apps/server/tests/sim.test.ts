@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import { SymbolResolver, TastyApi } from '@tasty-desk/core'
+import { buildOcc, SymbolResolver, TastyApi } from '@tasty-desk/core'
+import { nextFridays } from '../src/sim/market'
 import { MockTransport } from '../src/sim/transport'
 
 // Finding #24: the simulator's Stop Limit honours the limit after the trigger,
@@ -85,5 +86,29 @@ describe('simulator option underlyings', () => {
     sim.fillNow(r.data.order.id)
     expect((await api.positions(A)).find((p) => p.symbol === symbol)?.underlying).toBe(underlying)
     expect((await new SymbolResolver(api).resolve(symbol)).underlying).toBe(underlying)
+  })
+  // AAPL1 is Apple's contract after a corporate action, not a stock.
+  it.each([
+    ['AAPL1', 'AAPL'],
+    ['BRKB1', 'BRK/B']
+  ])('an adjusted contract (%s) has no stock or chain of its own and is quoted, ordered and held on %s', async (root, underlying) => {
+    const api = new TastyApi(sim)
+    const resolver = new SymbolResolver(api)
+    await expect(resolver.resolve(root)).rejects.toThrow(`Unknown symbol ${root}`)
+    expect((await api.equityChain(root)).expirations).toEqual([])
+    expect(await api.marketMetrics([root])).toEqual([])
+    expect(sim.market.underlyingByStreamer(root)).toBeUndefined()
+
+    const spot = sim.market.equity(underlying)
+    const symbol = buildOcc({ root, expiration: nextFridays(3)[2], type: 'C', strike: Math.round(spot.price) })
+    const option = await resolver.resolve(symbol)
+    expect(option).toMatchObject({ symbol, underlying })
+    expect(sim.market.optionQuote(sim.market.parseOptionStreamer(option.streamerSymbol)!)?.u).toBe(spot)
+    const r = await sim.request('POST', `/accounts/${A}/orders`, {
+      body: { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: [{ 'instrument-type': 'Equity Option', symbol, quantity: '1', action: 'Buy to Open' }] }
+    })
+    expect(r.data.order['underlying-symbol']).toBe(underlying)
+    sim.fillNow(r.data.order.id)
+    expect((await api.positions(A)).find((p) => p.symbol === symbol)?.underlying).toBe(underlying)
   })
 })

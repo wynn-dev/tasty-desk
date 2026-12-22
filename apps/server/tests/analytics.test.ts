@@ -62,10 +62,10 @@ describe('market metrics', () => {
     const c = newClient(h.url, paired.signer, paired.deviceId)
     const got = new Set<string>()
     c.on('metrics', (m) => got.add(m.symbol))
-    c.subscribeMetrics(Array.from({ length: 100 }, (_, i) => `SYM${i}`))
+    c.subscribeMetrics(Array.from({ length: 100 }, (_, i) => `SYM${i}X`))
     c.subscribeMetrics(['AAPL'])
     c.connect()
-    await waitFor(() => got.has('AAPL') && got.has('SYM0'), 5000, 'metrics of both requests')
+    await waitFor(() => got.has('AAPL') && got.has('SYM0X'), 5000, 'metrics of both requests')
     c.close()
   })
 

@@ -176,7 +176,8 @@ export interface TastyApi {
   /** Recent intents (all devices and agents), newest first. */
   intents(): Promise<OrderIntent[]>
   recheckIntent(intentId: string): Promise<OrderIntent>
-  acknowledgeIntent(intentId: string): Promise<OrderIntent>
+  /** `seen`: the `broker.updatedAt` that was on screen (0 without one); anything newer is shown again. */
+  acknowledgeIntent(intentId: string, seen: number): Promise<OrderIntent>
 
   remoteWatchlists(): Promise<Watchlist[]>
 

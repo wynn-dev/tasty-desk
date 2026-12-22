@@ -168,6 +168,23 @@ export class Reconciler {
     }
   }
 
+  /** Read a rejected cancel's targets once: it often means they just finished, and the stream may not have said so yet. */
+  async readTargets(r: IntentRow) {
+    const port = this.d.broker()
+    if (!port) return
+    const store = port.store(r.account)
+    let orders: Order[] = []
+    try {
+      orders = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
+      for (const o of orders) store.observeOrder(o)
+    } catch (e) {
+      this.d.log?.(`could not read the targets of ${r.id}: ${(e as Error).message}`)
+    }
+    // The stream may have been ahead of the answer.
+    const known = (r.broker?.orders ?? []).flatMap((b) => store.order(b.id) ?? [])
+    await this.apply(r.id, [...orders, ...known], false)
+  }
+
   private relevant(r: IntentRow, o: Order): boolean {
     if (r.externalId && o.externalIdentifier === r.externalId) return true
     if (r.broker?.complexOrderId && o.complexOrderId === r.broker.complexOrderId) return true
@@ -308,7 +325,7 @@ export function cancelResultOf(targets: IntentBrokerOrder[]): CancelResult | und
 }
 
 /** Exactly these orders are open, and none of them is being cancelled. */
-export function allWorking(ids: string[] | undefined, orders: Order[]): boolean {
+export function allWorking(ids: string[] | undefined, orders: { id: string; status: string }[]): boolean {
   const open = orders.filter((o) => !isTerminal(o.status))
   return !!ids?.length && open.length === ids.length && ids.every((id) => open.some((o) => o.id === id && o.status !== 'Cancel Requested'))
 }
@@ -402,6 +419,7 @@ export function fold(r: IntentRow, orders: Order[]): Folded {
   broker.status = primary?.status ?? broker.status
   broker.rejectReason = primary?.rejectReason ?? broker.rejectReason
   const strip = (b: IntentBroker | undefined) => JSON.stringify(b ? { ...b, updatedAt: undefined } : null)
-  if (strip(broker) !== strip(r.broker)) broker.updatedAt = Date.now()
+  // Every change gets a version of its own: a device acknowledges the one it was shown.
+  if (strip(broker) !== strip(r.broker)) broker.updatedAt = Math.max(Date.now(), (r.broker?.updatedAt ?? 0) + 1)
   return { broker, dispatch, error, alarm }
 }

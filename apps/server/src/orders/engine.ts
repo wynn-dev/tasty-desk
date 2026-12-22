@@ -1006,14 +1006,17 @@ export class OrderEngine {
         break
     }
     // Consume broker evidence already observed (the account stream can beat
-    // the HTTP answer, e.g. a Rejected before an older ack) before anything
-    // is persisted or published (H9).
-    if (dispatch !== 'rejected' && dispatch !== 'refused') {
+    // the HTTP answer, e.g. a Rejected before an older ack, or a fill before a
+    // rejected cancel) before anything is persisted or published (H9).
+    if (dispatch !== 'refused') {
       try {
-        const folded = fold({ ...r, dispatch, broker, error }, this.observed(r, broker))
-        dispatch = folded.dispatch ?? dispatch
-        broker = folded.broker
-        error = folded.error
+        const seen = this.observed(r, broker)
+        if (dispatch !== 'rejected' || seen.length) {
+          const folded = fold({ ...r, dispatch, broker, error }, seen)
+          dispatch = folded.dispatch ?? dispatch
+          broker = folded.broker
+          error = folded.error
+        }
       } catch (e) {
         this.opts.log?.(`could not fold observed evidence into ${r.id}: ${(e as Error).message}`)
       }
@@ -1059,6 +1062,7 @@ export class OrderEngine {
     } catch (e) {
       this.opts.log?.(`could not publish ${r.id}: ${(e as Error).message}`)
     }
+    if (r.operation === 'cancel' && dispatch === 'rejected' && !broker?.cancelResult) this.reconciler.readTargets(r).catch((e) => this.opts.log?.(`could not update ${r.id}: ${(e as Error).message}`))
     return view
   }
 
@@ -1113,10 +1117,11 @@ export class OrderEngine {
     return this.view(id)!
   }
 
-  acknowledge(id: string, by: string): OrderIntent {
+  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. */
+  acknowledge(id: string, by: string, seen?: number): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
-    this.intents.acknowledge(id, by)
+    this.intents.acknowledge(id, by, seen)
     return this.publishById(id)!
   }
 

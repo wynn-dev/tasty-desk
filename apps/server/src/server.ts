@@ -1039,7 +1039,8 @@ export class DeskServer {
       }),
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId)
+      if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined)
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },

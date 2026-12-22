@@ -7,9 +7,9 @@ import {
   type IDockviewHeaderActionsProps,
   type IDockviewPanelProps
 } from 'dockview-react'
-import { cancelResults } from '@shared/cancels'
+import { cancelResults, shownVersion } from '@shared/cancels'
 import type { DesktopInit } from '@shared/desktop'
-import type { PanelKind, PanelSeed } from '@shared/types'
+import type { OrderIntent, PanelKind, PanelSeed } from '@shared/types'
 import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
@@ -55,17 +55,17 @@ function CancelResults() {
   const deviceId = useStatus()?.server?.deviceId
   const found = cancelResults([...useIntents().values()], deviceId)
   // Every cancel the notice stands for, or an earlier one would bring it back after a restart.
-  const dismiss = (ids: string[]) => void Promise.all(ids.map((id) => tasty.acknowledgeIntent(id))).catch(() => {})
+  const dismiss = (shown: OrderIntent[]) => void Promise.all(shown.map((i) => tasty.acknowledgeIntent(i.id, shownVersion(i)))).catch(() => {})
   if (!found.length) return null
   return (
     <div className="alarm-bar cancel-results">
-      {found.map(({ intent: i, ids }) => (
+      {found.map(({ intent: i, covers }) => (
         <div key={i.id} className="alarm alarm-warning" data-intent={i.id}>
           <span>
             <b>Cancel result</b> {i.accountNumber}: {cancelResultText(i)} · {i.summary.slice(1, -1).join(', ') || i.summary[0]}
             {i.error ? ` · ${i.error}` : ''}
           </span>
-          <button className="small ghost" onClick={() => dismiss(ids)}>
+          <button className="small ghost" onClick={() => dismiss(covers)}>
             Dismiss
           </button>
         </div>

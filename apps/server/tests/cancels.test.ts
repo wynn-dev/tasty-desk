@@ -358,6 +358,28 @@ describe('another cancel after an unknown one', () => {
     expect(cancels()).toBe(2)
   })
 
+  for (const status of ['Filled', 'Cancelled', 'Cancel Requested'])
+    for (const group of [false, true])
+      it(`the offer ends at once when the stream says ${group ? 'one order of the group' : 'the order'} is ${status}`, async () => {
+        f = fixture()
+        f.engine.reconciler.stop()
+        const raw = f.broker.hold('A1', group ? { 'complex-order-id': 88 } : {})
+        if (group) f.broker.hold('A1', { 'complex-order-id': 88, status: 'Contingent' })
+        lost()
+        const first = await f.engine.cancel(owner, { accountNumber: 'A1', ...(group ? { complexOrderId: '88' } : { orderId: String(raw.id) }), clientRequestId: 'one' })
+        f.broker.script = null
+        expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+        const review = await again(first, 'two')
+        Object.assign(raw, { status, 'updated-at': Date.now() + 1000 })
+        f.engine.onOrder('A1', mapOrder(raw))
+        // told to every client, which closes a review already open
+        expect(f.published.filter((i) => i.id === first.id).at(-1)!.canCancelAgain).toBeUndefined()
+        expect(f.engine.list().find((i) => i.id === first.id)!.canCancelAgain).toBeUndefined()
+        await expect(again(first, 'three')).rejects.toThrow(/Another cancel can be sent only while/)
+        expect((await send(review)).outcome).toBe('refused')
+        expect(cancels()).toBe(1)
+      })
+
   it('its request id is bound to it', async () => {
     const { o, first } = await unknownCancel()
     const review = await again(first, 'two')
@@ -423,9 +445,135 @@ describe('a cancel that ended with a fill', () => {
     expect(list('phone')).toEqual([])
     f.engine.acknowledge(c.id, 'phone')
     expect(list('owner')).toEqual([c.id])
-    await until(() => Date.now() > (f.engine.view(c.id)!.broker!.updatedAt ?? 0))
-    f.engine.acknowledge(c.id, 'owner')
+    f.engine.acknowledge(c.id, 'owner', f.engine.view(c.id)!.broker!.updatedAt)
     expect(list('owner')).toEqual([])
+  })
+
+  /** The unknown cancel of one order, or of a group of two, whose DELETE was lost. */
+  const lostCancel = async (group: boolean) => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const held = group ? [f.broker.hold('A1', { 'complex-order-id': 88 }), f.broker.hold('A1', { 'complex-order-id': 88 })] : [f.broker.hold('A1')]
+    f.broker.script = () => ({ kind: 'unknown', reason: 'offline' })
+    const shown = await f.engine.cancel(device('owner'), { accountNumber: 'A1', ...(group ? { complexOrderId: '88' } : { orderId: String(held[0].id) }), clientRequestId: 'one' })
+    f.broker.script = null
+    expect(shown.outcome).toBe('unknown')
+    return { held, shown }
+  }
+  // the rule each client applies to the acknowledgement it reads (the list keeps a cancel whose answer is unknown either way)
+  const unseen = () =>
+    f.engine
+      .list({ unresolved: true, device: 'owner' })
+      .filter((i) => i.broker?.cancelResult && !((i.acknowledgements?.find((a) => a.by === 'owner')?.seen ?? 0) >= i.broker.updatedAt!))
+      .map((i) => i.id)
+  const fill = (raw: any) => f.engine.onOrder('A1', mapOrder(Object.assign(raw, { status: 'Filled', 'updated-at': Date.now() + 1000 })))
+  const version = (id: string) => f.engine.view(id)!.broker?.updatedAt ?? 0
+
+  for (const group of [false, true])
+    it(`an acknowledgement covers only the version it was shown, so a fill that beat it stays unseen (${group ? 'a group' : 'one order'})`, async () => {
+      const { held, shown } = await lostCancel(group)
+      const seen = version(shown.id)
+      for (const o of held) fill(o)
+      expect(f.engine.view(shown.id)).toMatchObject({ outcome: 'settled', broker: { cancelResult: 'filled' } })
+      // the click on the warning arrives after the fill, from a client that names what it showed and from one that does not
+      expect(f.engine.acknowledge(shown.id, 'owner', seen).acknowledgements).toMatchObject([{ by: 'owner', seen }])
+      expect(unseen()).toEqual([shown.id])
+      f.engine.acknowledge(shown.id, 'owner')
+      expect(unseen()).toEqual([shown.id])
+      // the result itself, once shown, is dismissed for good: also by a click that names more, or a late older one
+      f.engine.acknowledge(shown.id, 'owner', Number.MAX_SAFE_INTEGER)
+      expect(unseen()).toEqual([])
+      expect(f.engine.view(shown.id)!.acknowledgements![0].seen).toBe(version(shown.id))
+      f.engine.acknowledge(shown.id, 'owner', seen)
+      expect(unseen()).toEqual([])
+    })
+
+  it('two changes in the same millisecond are two versions', async () => {
+    const { held, shown } = await lostCancel(false)
+    const now = Date.now
+    const at = now() + 5
+    Date.now = () => at
+    try {
+      f.engine.onOrder('A1', mapOrder({ ...held[0], status: 'Cancel Requested', 'updated-at': at + 1 }))
+      f.engine.acknowledge(shown.id, 'owner', version(shown.id))
+      f.engine.onOrder('A1', mapOrder({ ...held[0], status: 'Filled', 'updated-at': at + 2 }))
+    } finally {
+      Date.now = now
+    }
+    expect(unseen()).toEqual([shown.id])
+  })
+})
+
+describe('a cancel the broker rejects still says what became of its order', () => {
+  const rejected = { kind: 'rejected' as const, status: 422, errors: [], message: 'Order is not cancellable' }
+  const refused = { outcome: 'rejected', error: 'Order is not cancellable' }
+  const list = () => f.engine.list({ unresolved: true, device: 'owner' }).map((i) => i.id)
+  const move = (raw: any, status: string) => mapOrder(Object.assign(raw, { status, 'updated-at': Number(raw['updated-at']) + 5 }))
+
+  it('a fill just before it, told by the stream or only by a look at the order', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    for (const streamed of [true, false]) {
+      const o = f.broker.hold('A1')
+      f.broker.script = () => {
+        const filled = move(o, 'Filled')
+        if (streamed) f.broker.store('A1').observeOrder(filled)
+        return rejected
+      }
+      const c = await f.engine.cancel(device('owner'), cancelOf(o, `c${streamed}`))
+      expect(c).toMatchObject(refused)
+      await until(() => f.engine.view(c.id)?.broker?.cancelResult === 'filled', 1000, 'the fill')
+      expect(f.engine.view(c.id)).toMatchObject(refused)
+      expect(list()).toContain(c.id)
+    }
+  })
+
+  it('when that look fails, a recheck finds it, and so does the server by itself after a restart', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    f.broker.getOrder = async (_acct, id) => {
+      if (looks-- > 0) return mapOrder([o, p].find((x) => String(x.id) === id))
+      throw new Error('HTTP 503')
+    }
+    let looks = 2 // the reviews
+    const [o, p] = [f.broker.hold('A1'), f.broker.hold('A1')]
+    const reviews = [await f.engine.prepareCancel(device('owner'), cancelOf(o, 'one')), await f.engine.prepareCancel(device('owner'), cancelOf(p, 'two'))]
+    f.broker.script = () => rejected
+    for (const r of reviews) expect(await f.engine.submit(device('owner'), { intentId: r.id, accountNumber: 'A1' })).toMatchObject(refused)
+    const [c, d] = reviews.map((r) => r.id)
+    move(o, 'Filled')
+    expect(await f.engine.recheck(c)).toMatchObject({ ...refused, broker: { cancelResult: 'filled' } })
+    f.engine.stop()
+    move(p, 'Filled')
+    const e = f.restart()
+    await until(() => e.view(d)?.broker?.cancelResult === 'filled', 3000, 'the fill after the restart')
+    expect(e.view(d)).toMatchObject(refused)
+  })
+
+  it('a group is followed until every order in it is done', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const [a, b] = [f.broker.hold('A1', { 'complex-order-id': 88 }), f.broker.hold('A1', { 'complex-order-id': 88 })]
+    f.broker.script = () => (move(a, 'Filled'), rejected)
+    const c = await f.engine.cancel(device('owner'), { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'one' })
+    await until(() => f.engine.view(c.id)?.broker?.orders.some((o) => o.status === 'Filled'), 1000, 'the fill')
+    expect(list()).toEqual([]) // one is still working: no result yet
+    f.engine.onOrder('A1', move(b, 'Cancelled'))
+    expect(f.engine.view(c.id)).toMatchObject({ ...refused, broker: { cancelResult: 'mixed' } })
+    expect(list()).toEqual([c.id])
+  })
+
+  it('an order it left working needs no notice, and can be cancelled as usual', async () => {
+    f = fixture()
+    f.engine.reconciler.stop()
+    const o = f.broker.hold('A1')
+    f.broker.script = () => rejected
+    const c = await f.engine.cancel(device('owner'), cancelOf(o, 'one'))
+    f.broker.script = null
+    await f.engine.recheck(c.id)
+    expect(f.engine.view(c.id)).toMatchObject({ ...refused, broker: { status: 'Live' } })
+    expect(list()).toEqual([])
+    expect((await f.engine.cancel(device('owner'), cancelOf(o, 'two'))).outcome).toBe('accepted')
   })
 })
 
@@ -495,5 +643,28 @@ describe('on the simulator, over two live connections', () => {
     expect(deletes()).toBe(2)
     // everything but a cancel still needs preview
     await expect(closer.submitIntent({ intentId: (await reviewOrder()).id, accountNumber })).rejects.toThrow(/"preview" permission/)
+  }, 20_000)
+
+  it('another cancel rejected because the order just filled: the device that sent it is told of the fill, until it has seen it', async () => {
+    h = await startServer()
+    await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const phone = (await pairClient(h, ['read', 'modify'])).client
+    const accountNumber = '5WT00001'
+    const order: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+    const placed = await client.submitIntent({ intentId: (await client.call('orders.preview', { accountNumber, operation: 'place', order })).id, accountNumber })
+    h.server.session.sim!.faults.push({ on: 'cancel', kind: 'fail-before' }, { on: 'cancel', kind: 'fill-first' })
+    const first = await phone.cancelOrder({ accountNumber, orderId: placed.broker!.orderId!, clientRequestId: 'one' })
+    await client.call('intents.recheck', { intentId: first.id })
+    const review = await client.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'two' })
+    expect(await client.submitIntent({ intentId: review.id, accountNumber })).toMatchObject({ outcome: 'rejected', error: 'Order is not cancellable' })
+    const listed = async () => (await client.call('intents.list', { unresolved: true })).find((i) => i.id === review.id)
+    await waitFor(async () => (await listed())?.broker?.cancelResult === 'filled', 8000, 'the fill')
+    expect(await listed()).toMatchObject({ outcome: 'rejected', error: 'Order is not cancellable' })
+    await expect(client.call('intents.acknowledge', { intentId: review.id, seen: 'now' as never })).rejects.toThrow(/seen must be a number/)
+    await client.call('intents.acknowledge', { intentId: review.id })
+    expect(await listed()).toBeDefined()
+    await client.call('intents.acknowledge', { intentId: review.id, seen: (await listed())!.broker!.updatedAt })
+    expect(await listed()).toBeUndefined()
   }, 20_000)
 })

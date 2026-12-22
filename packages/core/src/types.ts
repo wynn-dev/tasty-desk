@@ -811,13 +811,13 @@ export interface OrderIntent {
   lastCheckComplete?: boolean
   checks?: number
   /**
-   * The unknown-outcome warning was acknowledged on THIS device (clients set
-   * it from `acknowledgements`); the server never hides or erases it.
+   * What is known now was acknowledged on THIS device (clients set it from
+   * `acknowledgements`); the server never hides or erases it.
    */
   acknowledgedAt?: number
   acknowledgedBy?: string
-  /** every device that acknowledged the warning, and when */
-  acknowledgements?: { by: string; at: number }[]
+  /** every device that acknowledged the warning or result, when, and the `broker.updatedAt` it was shown (0 without one): anything newer is unseen again */
+  acknowledgements?: { by: string; at: number; seen?: number }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */
   alarm?: string
   /** cancel: the earlier cancel with an unknown outcome that this one was sent after */

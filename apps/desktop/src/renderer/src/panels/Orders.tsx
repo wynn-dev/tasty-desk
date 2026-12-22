@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import { shownVersion } from '@shared/cancels'
 import { isOption, optionLabel } from '@shared/symbols'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
@@ -333,7 +334,7 @@ function InFlight({ account }: { account?: string }) {
                 </button>
               )}
               {!i.acknowledgedAt && (
-                <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id))}>
+                <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
                   Acknowledge
                 </button>
               )}

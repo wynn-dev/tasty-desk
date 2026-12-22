@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
-import { unseenCancelResult } from '@shared/cancels'
+import { acknowledgement, unseenCancelResult } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelJob, type CancelJobResult } from '@shared/ipc'
 import type {
   AccountSnapshot,
@@ -111,7 +111,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   // Acknowledging an unknown outcome is per device: only this device's own
   // acknowledgement hides the warning here; the server never erases it.
   const me = link?.client?.deviceId
-  const ack = me ? raw.acknowledgements?.find((a) => a.by === me) : undefined
+  const ack = acknowledgement(raw, me)
   const i: OrderIntent = { ...raw, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by }
   const prev = intents.get(i.id)
   if (prev && prev.updatedAt > i.updatedAt) return prev
@@ -555,8 +555,8 @@ function registerIpc() {
     const i = await call('intents.recheck', { intentId: String(id) })
     return noteIntent(i)
   })
-  handle(IPC.acknowledgeIntent, async (_e, id: string) => {
-    const i = await call('intents.acknowledge', { intentId: String(id) })
+  handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number) => {
+    const i = await call('intents.acknowledge', { intentId: String(id), seen: Number(seen) })
     return noteIntent(i)
   })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))

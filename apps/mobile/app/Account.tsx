@@ -19,7 +19,7 @@ import { getQuote, useQuoteClock } from '../lib/quotes'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { orderPrice, orderWords, tifWords, workingWords } from '../lib/ticket'
+import { bracketWords, orderPrice, orderWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { Empty, KV } from './bits'
 import { ChangePrice } from './ChangePrice'
@@ -291,12 +291,11 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             <div className="col" style={{ flex: `1 1 ${pt(170)}`, gap: 1, paddingTop: 6, paddingBottom: 6 }}>
               <span style={{ fontSize: pt(12.5), fontWeight: 600 }}>{orderWords(o)}</span>
               <span className="faint" style={{ fontSize: pt(10.5) }}>
-                {o.orderType.toUpperCase()} · {tifWords(o)} · {o.status}
-                {o.complexOrderTag ? ` · ${o.complexOrderTag}` : ''}
+                {rowWords(o)}
               </span>
-              {mates.length ? (
+              {o.complexOrderId ? (
                 <span className="faint" style={{ fontSize: pt(10.5) }}>
-                  Bracket with {mates.map(workingWords).join(' / ')}
+                  {bracketWords(o, mates)}
                 </span>
               ) : null}
               <CancelState order={o} />

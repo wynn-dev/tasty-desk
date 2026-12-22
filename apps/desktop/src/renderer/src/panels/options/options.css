@@ -1,0 +1,372 @@
+/* Options header: one line of readings, wrapping into rows when narrow. */
+.opt-header {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.oh-cell {
+  flex: 1 0 auto;
+  min-width: 62px;
+  padding: 4px 8px 5px;
+  /* the last divider of each row falls under the clipped edge */
+  border-right: 1px solid var(--line);
+  margin-right: -1px;
+  white-space: nowrap;
+}
+.oh-label {
+  display: block;
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--muted);
+}
+.oh-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 16px;
+}
+.oh-value b {
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.oh-value b.oh-na {
+  font-weight: 400;
+  color: var(--muted);
+}
+.oh-value em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+}
+.oh-gauge {
+  display: block;
+  position: relative;
+  height: 1px;
+  margin-top: 2px;
+  background: var(--line-strong);
+}
+.oh-gauge i {
+  position: absolute;
+  top: -2px;
+  width: 2px;
+  height: 5px;
+  margin-left: -1px;
+  background: var(--text);
+}
+.oh-none {
+  flex: 1 1 260px;
+  padding: 0 8px;
+  align-self: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+.opt-header.future .oh-cell {
+  flex-grow: 0;
+}
+.oh-none + .oh-cell {
+  border-left: 1px solid var(--line);
+}
+.oh-none b {
+  color: var(--text);
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+/* Strategy builder, docked under the chain. */
+.sb {
+  flex: none;
+  max-height: 62%;
+  overflow-y: auto;
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel);
+  font-variant-numeric: tabular-nums;
+}
+.sb-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 27px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.sb-tabs button {
+  flex: none;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0 9px;
+  color: var(--muted);
+}
+.sb-tabs button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--text);
+}
+.sb-tabs button.on {
+  color: var(--text-strong);
+  box-shadow: inset 0 -1px 0 var(--accent);
+}
+.sb-tabs .icon {
+  position: sticky;
+  right: 0;
+  background: var(--panel);
+}
+.sb-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.sb-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.sb-field > span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.sb-field input {
+  width: 40px;
+  padding: 2px 5px;
+}
+.sb-field select {
+  padding: 2px 4px;
+}
+.sb-presets button {
+  padding: 2px 6px;
+}
+.sb-step {
+  display: inline-flex;
+  align-items: center;
+}
+.sb-step button {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 5px;
+  color: var(--muted);
+}
+.sb-step button:first-child {
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+.sb-step button:last-of-type {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+.sb-step b {
+  min-width: 30px;
+  height: 21px;
+  line-height: 19px;
+  padding: 0 6px;
+  text-align: center;
+  font-weight: 600;
+  border: 1px solid var(--line-strong);
+  border-width: 1px 0;
+}
+.sb-step em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 6px;
+}
+.sb-body {
+  display: grid;
+  grid-template-columns: minmax(250px, 1.2fr) minmax(200px, 1fr) minmax(180px, 1.1fr);
+}
+.sb-body > div {
+  padding: 7px 8px;
+  min-width: 0;
+}
+.sb-body > div + div {
+  border-left: 1px solid var(--line);
+}
+.sb h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+.sb h3 span {
+  margin-left: 8px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.sb table.grid th {
+  position: static;
+  padding: 1px 6px 2px;
+  font-size: 10px;
+}
+.sb table.grid th:first-child,
+.sb table.grid td:first-child {
+  width: 34px;
+  padding-left: 0;
+}
+.sb table.grid b {
+  font-weight: 600;
+}
+.sb-msg {
+  padding: 14px 0;
+  color: var(--muted);
+}
+.sb-msg.warn {
+  color: var(--warn);
+}
+.sb-price {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.sb-price .seg {
+  align-self: center;
+  margin-right: 4px;
+}
+.sb-price b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.sb-total {
+  margin-left: auto;
+}
+.sb-figs {
+  margin: 6px 0 0;
+}
+.sb-figs > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 19px;
+  border-top: 1px solid #1b1b1b;
+}
+.sb-figs dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.sb-figs dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text-strong);
+}
+.sb-figs i {
+  font-style: normal;
+  color: var(--muted);
+}
+.sb-chart {
+  height: 104px;
+  cursor: crosshair;
+}
+.sb-chart svg {
+  display: block;
+}
+.sb-chart .gain {
+  fill: var(--up);
+  opacity: 0.14;
+}
+.sb-chart .loss {
+  fill: var(--down);
+  opacity: 0.14;
+}
+.sb-chart .line {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.sb-chart .zero {
+  stroke: var(--line-strong);
+}
+.sb-chart .spot {
+  stroke: var(--accent);
+  opacity: 0.75;
+}
+.sb-chart .be {
+  stroke: var(--text);
+}
+.sb-chart .cross {
+  stroke: var(--faint);
+}
+.sb-chart .dot {
+  fill: var(--text-strong);
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+.sb-chart text {
+  fill: var(--muted);
+  font-size: 10.5px;
+}
+.sb-chart text.read {
+  fill: var(--text-strong);
+}
+.sb-why {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.sb-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--line);
+  position: sticky;
+  bottom: 0;
+  background: var(--panel);
+}
+.sb-note {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.sb-foot button.primary {
+  flex: none;
+  padding: 4px 14px;
+}
+
+/* Two even rows: volatility above, events, liquidity and flow below. */
+@container (max-width: 860px) {
+  .opt-header:not(.future) {
+    display: grid;
+    grid-template-columns: repeat(5, auto);
+  }
+  .opt-header:not(.future) .oh-cell:nth-child(n + 6) {
+    border-top: 1px solid var(--line);
+  }
+}
+@container (max-width: 440px) {
+  .oh-cell {
+    min-width: 0;
+    padding: 4px 6px 5px;
+  }
+  /* the expiration is the one lit in the strip below */
+  .oh-exp {
+    display: none;
+  }
+}
+
+@container (max-width: 760px) {
+  .sb-body {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  }
+  .sb-body > .sb-plot {
+    display: none;
+  }
+}
+@container (max-width: 520px) {
+  .sb-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sb-body > div + div {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+}

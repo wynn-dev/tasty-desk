@@ -151,6 +151,51 @@ test('option chain stages a leg into the linked ticket', async () => {
   await expect(ticket.locator('.review.ok')).toBeVisible()
 })
 
+test('the strategy builder fills the ticket and sends nothing', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, '/ES')
+  await expect(chain.locator('.opt-header')).toContainText('Futures have no IV rank')
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  const builder = chain.getByRole('region', { name: 'Strategy builder' })
+  await builder.getByRole('tab', { name: 'Butterfly' }).click()
+  // The strategy stays when the underlying changes; its strikes do not.
+  await pickSymbol(chain, 'SPY')
+  await expect(builder.locator('.sb-legs')).toContainText('SPY')
+  await pickSymbol(chain, '/ES')
+  await expect(builder.locator('.sb-legs')).toContainText('/ES')
+  await expect(builder.getByRole('tab', { name: 'Butterfly' })).toHaveAttribute('aria-selected', 'true')
+  await builder.getByLabel('Quantity').fill('3')
+  await expect(builder.locator('.sb-legs tbody tr td:first-child')).toHaveText(['+3', '−6', '+3'], { timeout: 20_000 })
+  // A click on a strike in the chain moves the middle of the butterfly there.
+  const canvas = chain.locator('canvas.grid-canvas')
+  const strike = (await canvas.evaluate((el: any) => String(el.__grid.getRow(9).strike))) as string
+  const at = (await canvas.evaluate((el: any) => el.__grid.cellPoint(9, 'strike'))) as { x: number; y: number }
+  await canvas.click({ position: at })
+  await expect(builder.locator('.sb-legs tbody tr').nth(1)).toContainText(`${strike} Put`)
+  await expect(builder.locator('.sb-price')).toContainText('debit')
+  const orders = () => page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.length)
+  const before = await orders()
+  await builder.getByRole('button', { name: 'Stage 3-leg ticket' }).click()
+
+  const ticket = panel(page, 'ticket')
+  await expect(ticket.locator('.legs tbody tr')).toHaveCount(3)
+  // Three units of 1-2-1, not one of 3-6-3; bought for a debit, in the $50 contract.
+  expect(await ticket.locator('.legs tbody input').evaluateAll((els: any[]) => els.map((e) => e.value))).toEqual(['1', '2', '1'])
+  await expect(ticket.locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('3')
+  const price = Number(await ticket.locator('.price-row input').inputValue())
+  expect(price).toBeGreaterThan(0)
+  await expect(ticket.locator('.seg button.on', { hasText: 'Debit' })).toBeVisible()
+  await expect(ticket).toContainText((price * 3 * 50).toLocaleString('en-US', { style: 'currency', currency: 'USD' }))
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review.ok')).toBeVisible()
+  expect(await orders()).toBe(before)
+})
+
 test('a read-only server blocks sending and cancelling', async () => {
   a = await launch({ readOnly: true })
   const { page } = a

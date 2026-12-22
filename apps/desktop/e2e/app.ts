@@ -1,5 +1,7 @@
 import { _electron as electron, expect, type ElectronApplication, type Page } from '@playwright/test'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { TastyDeskClient, generateDeviceKey, softwareSigner } from '@tasty-desk/protocol'
@@ -121,4 +123,16 @@ export async function placeOrder(page: Page, order: Record<string, unknown>) {
       return { ok: false, error: (e as Error).message }
     }
   }, order)
+}
+
+/** Run the built app without driving it, until it exits by itself (benchmark mode). */
+export function runApp(home: string, extra: Record<string, string>): Promise<{ code: number | null; output: string }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, TASTY_DESK_HOME: home, ...extra }
+  delete env.ELECTRON_RUN_AS_NODE
+  // Outside Electron, the package's export is the path of its binary.
+  const child = spawn(createRequire(import.meta.url)('electron') as unknown as string, [join(ROOT, 'out/main/index.js')], { cwd: ROOT, env, timeout: 40_000 })
+  let output = ''
+  child.stdout.on('data', (d) => (output += d))
+  child.stderr.on('data', (d) => (output += d))
+  return new Promise((res) => child.on('exit', (code) => res({ code, output })))
 }

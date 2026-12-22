@@ -607,7 +607,7 @@ describe("a cancel's targets are the orders its review listed", () => {
     const c = await cancelGroup()
     const added = member('order', 'Live')
     expect((await f.engine.recheck(c.id)).canCancelAgain).toBe(true)
-    expect(view(c.id).broker!.orders).toHaveLength(2)
+    expect(view(c.id).broker!.orders.map((o) => o.role)).toEqual(['target', 'target', 'member'])
     const again = await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: c.id, clientRequestId: 'again' })
     for (const o of [...exits, added]) expect(again.summary.join()).toContain(`#${o.id}`)
     member('order', 'Live')
@@ -615,7 +615,7 @@ describe("a cancel's targets are the orders its review listed", () => {
     expect(f.broker.transmits).toHaveLength(1)
   })
 
-  it('an exit changed after the review counts as it ended itself; the order that replaced it is no target', async () => {
+  it('an exit changed after the review: while the order that replaced it works, the group is not cancelled', async () => {
     f = fixture()
     noScans()
     const exits = [member('order', 'Live'), member('order', 'Live')]
@@ -626,8 +626,11 @@ describe("a cancel's targets are the orders its review listed", () => {
     stream(replacement, {})
     expect(view(c.id)).toMatchObject({ outcome: 'unknown' })
     stream(exits[1], { status: 'Cancelled' })
+    expect(view(c.id)).toMatchObject({ outcome: 'unknown', error: expect.stringContaining(`#${replacement.id}`) })
+    expect(view(c.id).broker!.cancelResult).toBeUndefined()
+    expect(view(c.id).broker!.orders.filter((o) => o.role === 'target').map((o) => o.id)).toEqual(exits.map((e) => String(e.id)))
+    stream(replacement, { status: 'Cancelled' })
     expect(view(c.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
-    expect(view(c.id).broker!.orders.map((o) => o.id)).toEqual(exits.map((e) => String(e.id)))
   })
 })
 

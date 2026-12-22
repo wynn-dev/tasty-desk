@@ -380,7 +380,7 @@ describe('another cancel after an unknown one', () => {
     expect(cancels()).toBe(3)
   })
 
-  it('a complex order: every member must still be working', async () => {
+  it('a complex order: one member still working is enough; what ended since the review is not sent', async () => {
     f = fixture()
     f.engine.reconciler.stop()
     const group = { 'complex-order-id': 88 }
@@ -389,10 +389,11 @@ describe('another cancel after an unknown one', () => {
     lost()
     const first = await f.engine.cancel(owner, { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'one' })
     f.broker.script = null
-    f.broker.scanScript = () => ({ live: { orders: [mapOrder(a)], complete: true }, history: { orders: [], complete: true } })
+    f.broker.scanScript = () => ({ live: { orders: [], complete: true }, history: { orders: [], complete: true } })
     expect((await f.engine.recheck(first.id)).canCancelAgain).toBeUndefined()
-    f.broker.scanScript = null
+    f.broker.scanScript = () => ({ live: { orders: [mapOrder(a)], complete: true }, history: { orders: [], complete: true } })
     expect((await f.engine.recheck(first.id)).canCancelAgain).toBe(true)
+    f.broker.scanScript = null
     const [review, late] = [await again(first, 'two'), await again(first, 'three')]
     // answered, but the answer shows no order being cancelled
     expect(await send(review)).toMatchObject({ dispatch: 'acknowledged', outcome: 'unknown' })

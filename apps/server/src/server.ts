@@ -437,7 +437,6 @@ export class DeskServer {
       },
       account: (s) => this.broadcast('account', s),
       orders: (acct, orders) => this.engine.onOrders(acct, orders),
-      order: (acct, o) => this.engine.onOrder(acct, o),
       resynced: (acct) => this.engine.onResynced(acct)
     })
   }
@@ -1176,6 +1175,7 @@ export class DeskServer {
       this.engine.prepareCancelAgain(this.devicePrincipal(c), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         intentId: str(p.intentId, 'intentId', 64),
+        orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),

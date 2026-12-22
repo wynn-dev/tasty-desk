@@ -35,7 +35,7 @@ export const CANCEL_RESULT_TEXT: Record<string, string> = {
   cancelled: 'cancelled',
   filled: 'FILLED before the cancel took effect',
   partial: 'partly filled, rest cancelled',
-  mixed: 'group ended mixed (some filled, some cancelled): check positions',
+  mixed: 'the orders ended differently',
   other: 'ended without a confirmed cancel (expired, rejected or removed)'
 }
 
@@ -43,5 +43,6 @@ export const CANCEL_RESULT_TEXT: Record<string, string> = {
 export function cancelResultText(i: OrderIntent): string {
   const orders = (i.broker?.orders ?? []).map((o) => `#${o.id} ${o.filledQuantity ? `filled ${o.filledQuantity}${o.quantity ? ` of ${o.quantity}` : ''} (${o.status})` : o.status}`)
   const result = i.broker?.cancelResult
-  return [result && (CANCEL_RESULT_TEXT[result] ?? result), ...orders].filter(Boolean).join(' · ')
+  const check = result === 'mixed' && i.broker?.orders.some((o) => o.filledQuantity) && 'check positions'
+  return [result && (CANCEL_RESULT_TEXT[result] ?? result), ...orders, check].filter(Boolean).join(' · ')
 }

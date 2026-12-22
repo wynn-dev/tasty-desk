@@ -217,6 +217,8 @@ export interface OrderLeg {
   quantity: number
   action: LegAction
   remainingQuantity?: number
+  /** the most of it ever seen filled, when this version shows less */
+  filled?: number
   fills?: { price: number; quantity: number; time?: string }[]
 }
 
@@ -236,6 +238,8 @@ export interface Order {
   editable: boolean
   complexOrderId?: string
   complexOrderTag?: string
+  /** the order this one took the place of */
+  replacesOrderId?: string
   externalIdentifier?: string
   receivedAt?: string
   updatedAt?: number
@@ -757,13 +761,15 @@ export type IntentDispatch = 'dispatching' | 'acknowledged' | 'rejected' | 'refu
  * - refused: the server refused to send it (nothing was sent)
  * - expired / denied: never sent
  * - unknown: sent, outcome not known yet; reconciling, never resent. Also a
- *   cancel tastytrade answered without showing the order being cancelled
+ *   cancel tastytrade answered without showing the order being cancelled, and
+ *   a cancel after which another order of the group still works
  */
 /**
  * `settled`: a cancel whose request had an unknown outcome, but whose
  * target(s) are all done (filled before the cancel, mixed, expired): the
  * order's fate is known (see `broker.cancelResult`); whether tastytrade
- * acted on the cancel request is unknown and no longer matters.
+ * acted on the cancel request is unknown and no longer matters. Also an
+ * acknowledged one after which an order it did not list filled.
  */
 export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown' | 'settled'
 
@@ -774,8 +780,9 @@ export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | '
  * cancel was prepared:
  * requested: every target still open is Cancel Requested (some may have filled, see `filledQuantity`) · cancelled: every target cancelled ·
  * filled: filled before the cancel took effect · partial: partly filled, rest cancelled ·
- * mixed: a group whose components ended differently (some filled, some cancelled) ·
- * other: expired, rejected or removed
+ * mixed: the orders ended differently (`orders` says how each did; not necessarily with a fill) ·
+ * other: expired, rejected or removed.
+ * Absent while any order of the group, reviewed or not, still works
  */
 export type CancelResult = 'requested' | 'cancelled' | 'filled' | 'partial' | 'mixed' | 'other'
 
@@ -788,7 +795,8 @@ export interface IntentPrincipal {
 export interface IntentBrokerOrder {
   id: string
   status: string
-  role?: 'order' | 'trigger' | 'exit' | 'original' | 'replacement' | 'target'
+  /** a cancel lists what its review listed (target), and what else there is since: member (in the same group), replacement (took the place of one of them outside the group; this cancel does not reach it) */
+  role?: 'order' | 'trigger' | 'exit' | 'original' | 'replacement' | 'target' | 'member'
   filledQuantity?: number
   /** what each leg filled, only while the server's record of fills cannot be saved (kept here so a restart does not lose it) */
   unsavedFills?: { leg: string; filled: number }[]
@@ -857,7 +865,7 @@ export interface OrderIntent {
   alarm?: string
   /** cancel: the earlier cancel with an unknown outcome that this one was sent after */
   resendOf?: string
-  /** an unknown cancel: a complete recheck since still shows its target working, so a device may review another one (`orders.cancelAgain`) */
+  /** an unknown cancel: a complete recheck since still shows an order of it working, so a device may review another one (`orders.cancelAgain`) */
   canCancelAgain?: boolean
   updatedAt: number
 }

@@ -196,6 +196,72 @@ test('the strategy builder fills the ticket and sends nothing', async () => {
   expect(await orders()).toBe(before)
 })
 
+test('the strategy builder confirms only what a ticket took', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const ticket = panel(page, 'ticket')
+  const type = ticket.locator('label', { hasText: 'Order type' }).locator('select')
+  const link = async (from: string, to: string) => {
+    await chain.getByLabel(`Link group ${from}`).click()
+    await chain.locator('.link-menu').getByLabel(to, { exact: true }).click()
+  }
+  await pickSymbol(chain, 'SPY')
+  await type.selectOption('Market')
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  const builder = chain.getByRole('region', { name: 'Strategy builder' })
+  const note = builder.locator('.sb-note')
+
+  // Both inner strikes at the money: no condor, and no width to claim.
+  await builder.getByRole('tab', { name: 'Iron condor' }).click()
+  await builder.locator('.sb-presets').getByRole('button', { name: '50' }).click()
+  await expect(builder.locator('.sb-legs')).toContainText('must be below', { timeout: 20_000 })
+  await expect(builder.locator('.sb-controls')).not.toContainText('NaN')
+
+  // A single leg staged at a price is a limit order, whatever the ticket was set to.
+  await builder.getByRole('tab', { name: 'Single' }).click()
+  await expect(builder.locator('.sb-price')).toContainText('debit')
+  await builder.getByRole('button', { name: 'Stage ticket' }).click()
+  await expect(note).toContainText(/Staged at [\d.]+ debit/)
+  await expect(type).toHaveValue('Limit')
+  expect(`Staged at ${await ticket.locator('.price-row input').inputValue()} debit`).toBe((await note.innerText()).split('. ')[0])
+
+  // An invalid size stays on screen and cannot be staged as its valid prefix.
+  await builder.getByRole('tab', { name: 'Vertical' }).click()
+  const stage = builder.getByRole('button', { name: 'Stage 2-leg ticket' })
+  await expect(builder.locator('.sb-price')).toContainText('credit', { timeout: 20_000 })
+  const size = builder.getByLabel('Quantity')
+  for (const bad of ['12000', '', '0']) {
+    await size.fill(bad)
+    await size.blur()
+    await expect(size).toHaveValue(bad)
+    await expect(note).toContainText('Quantity must be a whole number')
+    await expect(stage).toBeDisabled()
+  }
+  await size.fill('2')
+
+  // Nobody listens on green: say so, and leave the red ticket alone.
+  await link('red', 'green')
+  await pickSymbol(chain, 'SPY')
+  await expect(stage).toBeEnabled({ timeout: 20_000 })
+  await stage.click()
+  await expect(note).toContainText('No open ticket is linked to green')
+  await expect(ticket.locator('.legs tbody tr')).toHaveCount(0)
+  await link('green', 'red')
+  await expect(stage).toBeEnabled({ timeout: 20_000 })
+  await expect(builder.locator('.sb-price')).toContainText('credit')
+  await stage.click()
+  await expect(note).toContainText(/Staged at [\d.]+ credit/)
+  await expect(ticket.locator('.legs tbody tr')).toHaveCount(2)
+
+  // Another basis is another draft: the confirmation goes.
+  await builder.getByRole('button', { name: 'Natural' }).click()
+  await expect(note).toContainText('Staging fills the ticket')
+})
+
 test('a read-only server blocks sending and cancelling', async () => {
   a = await launch({ readOnly: true })
   const { page } = a

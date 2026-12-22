@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { bsDelta } from '../src/shared/options'
 import type { ChainExpiration } from '../src/shared/types'
-import { defaultFar, farExpirations, legsOf, place, strikeByDelta, widthPoints, type BuilderChoice } from '../src/renderer/src/panels/options/builder'
+import { defaultFar, farExpirations, legsOf, place, strikeByDelta, whole, widthPoints, type BuilderChoice } from '../src/renderer/src/panels/options/builder'
 
 const expiration = (date: string, extra: Partial<ChainExpiration> = {}): ChainExpiration => ({
   date,
@@ -52,6 +52,17 @@ describe('placing a strategy', () => {
     expect(pts(choice({}))).toEqual({ width: 5 })
     expect(pts(choice({ by: 'strike', kind: 'ironCondor', width: 8, wing: 2 }))).toEqual({ width: 8, wing: 2 })
     expect(pts(choice({ by: 'strike', kind: 'butterfly', width: 3 }))).toEqual({ width: 3 })
+  })
+})
+
+describe('what is typed or not placed yet', () => {
+  it('has no width without legs', () => {
+    for (const kind of ['vertical', 'strangle', 'ironCondor', 'butterfly'] as const) expect(widthPoints(kind, [])).toEqual({})
+  })
+
+  it('a quantity is a whole number in range or nothing, never its valid prefix', () => {
+    expect(whole('1200', 1, 9999)).toBe(1200)
+    for (const t of ['', ' ', '0', '12000', '1.5', '-3', '1e3', 'x']) expect(whole(t, 1, 9999)).toBeUndefined()
   })
 })
 

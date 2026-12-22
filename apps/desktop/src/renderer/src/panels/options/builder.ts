@@ -107,6 +107,7 @@ export function legsOf(c: BuilderChoice, p: Placement, exp: ChainExpiration, far
 
 /** Points between the strikes a width or wing stepper controls. */
 export function widthPoints(kind: StrategyKind, legs: readonly StrategyLeg[]): { width?: number; wing?: number } {
+  if (!legs.length) return {}
   const k = legs.map((l) => l.strike)
   switch (kind) {
     case 'vertical':
@@ -120,6 +121,12 @@ export function widthPoints(kind: StrategyKind, legs: readonly StrategyLeg[]): {
     default:
       return {}
   }
+}
+
+/** A whole number as typed, or undefined when it is not one from `min` to `max`. */
+export function whole(text: string, min: number, max: number): number | undefined {
+  const v = /^\s*\d+\s*$/.test(text) ? Number(text) : NaN
+  return v >= min && v <= max ? v : undefined
 }
 
 export const legKey = (l: Pick<StrategyLeg, 'expiration' | 'root'>) => expirationKey({ date: l.expiration, root: l.root })

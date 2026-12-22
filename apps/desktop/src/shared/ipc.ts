@@ -75,6 +75,7 @@ export const SEND = {
   linkSet: 'link:set',
   linkPick: 'link:pick',
   stage: 'link:stage',
+  stageTaken: 'link:stageTaken',
   rendererPerf: 'perf:renderer',
   mark: 'perf:mark',
   lockNow: 'lock:now',
@@ -95,6 +96,7 @@ export const EVT = {
   link: 'link:update',
   linkPick: 'link:picked',
   stage: 'link:staged',
+  stageTaken: 'link:stagedTaken',
   settings: 'settings:update',
   addPanel: 'win:addPanel',
   agentStatus: 'agent:statusUpdate',
@@ -186,6 +188,8 @@ export interface TastyApi {
   /** Tell the other windows a newer symbol was asked for in this link group. */
   pickLink(color: LinkColor): void
   stage(order: StagedOrder): void
+  /** a ticket took the staged order with this id */
+  stageTaken(id: string): void
 
   subscribeQuotes(symbols: string[]): void
   unsubscribeQuotes(symbols: string[]): void
@@ -223,6 +227,7 @@ export interface TastyApi {
   on(evt: 'link', cb: (p: LinkState) => void): () => void
   on(evt: 'linkPick', cb: (color: LinkColor) => void): () => void
   on(evt: 'stage', cb: (p: StagedOrder) => void): () => void
+  on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void

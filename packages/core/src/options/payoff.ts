@@ -75,8 +75,9 @@ export function breakevens(legs: readonly PayoffLeg[], net: number): number[] {
   return out
 }
 
-export function strategyRisk(legs: readonly PayoffLeg[], net: number): StrategyRisk {
-  if (!sameExpiration(legs)) return mixedRisk(legs, net)
+/** `american`: the options are known to be exercisable at any time (`OptionChain.american`); only a calendar's limits depend on it. */
+export function strategyRisk(legs: readonly PayoffLeg[], net: number, american = false): StrategyRisk {
+  if (!sameExpiration(legs)) return mixedRisk(legs, net, american)
   const ys = corners(legs).map((x) => payoffAt(legs, net, x))
   const slope = upsideSlope(legs)
   const best = Math.max(...ys)
@@ -92,21 +93,24 @@ export function strategyRisk(legs: readonly PayoffLeg[], net: number): StrategyR
   }
 }
 
-function mixedRisk(legs: readonly PayoffLeg[], net: number): StrategyRisk {
+function mixedRisk(legs: readonly PayoffLeg[], net: number, american: boolean): StrategyRisk {
   const why = 'Depends on what the later option is still worth when the first one expires, so on its volatility then'
   const undef: Bound = { kind: 'undefined', why }
   const out: StrategyRisk = { maxProfit: undef, maxLoss: undef, why }
   const [a, b] = [...legs].sort((x, y) => (x.expiration < y.expiration ? -1 : 1))
   const calendar = legs.length === 2 && a.right === b.right && a.strike === b.strike && a.ratio === b.ratio && a.side !== b.side
   if (!calendar) return out
-  // The later option is worth at least the earlier one at the first expiration,
-  // so the spread itself never goes below zero: the buyer risks the debit and
-  // the seller can keep the credit, no more. (Exact for American exercise; deep
-  // in-the-money European index puts can slip a few cents below that.)
+  // An American option is always worth at least its exercise value, so at the
+  // first expiration the spread itself is never below zero: the buyer risks the
+  // debit and the seller can keep the credit, no more. A European one can trade
+  // below it (a deep put by the interest on its strike), so neither is a limit.
+  const early: Bound = { kind: 'undefined', why: 'Not limited to the price paid or received: unless it can be exercised early, the later option can be worth less than its exercise value when the first one expires' }
   if (b.side === 'buy') {
-    if (net > EPS) out.maxLoss = { kind: 'amount', points: net, why: 'The debit paid, if both legs are closed at the first expiration' }
+    if (!american) out.maxLoss = early
+    else if (net > EPS) out.maxLoss = { kind: 'amount', points: net, why: 'The debit paid, if both legs are closed at the first expiration' }
   } else {
-    if (net < -EPS) out.maxProfit = { kind: 'amount', points: -net, why: 'The credit received, if both legs are closed at the first expiration' }
+    if (!american) out.maxProfit = early
+    else if (net < -EPS) out.maxProfit = { kind: 'amount', points: -net, why: 'The credit received, if both legs are closed at the first expiration' }
     out.maxLoss =
       b.right === 'call'
         ? { kind: 'unlimited', why: 'The short later call is uncovered once the first one expires' }

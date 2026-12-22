@@ -274,6 +274,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       onStage((o) => {
         if (o.color !== params.link) return
         if (o.color === 'none' && !document.hasFocus()) return
+        if (o.id) tasty.stageTaken(o.id)
         setNotice(null)
         // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
         if (o.replace || closeSrc || lookup) {

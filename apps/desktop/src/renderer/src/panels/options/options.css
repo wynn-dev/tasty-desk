@@ -135,6 +135,9 @@
   width: 40px;
   padding: 2px 5px;
 }
+.sb-field input[aria-invalid='true'] {
+  border-color: var(--warn);
+}
 .sb-field select {
   padding: 2px 4px;
 }
@@ -326,6 +329,9 @@
   min-width: 0;
   font-size: 11px;
   color: var(--muted);
+}
+.sb-note.warn {
+  color: var(--warn);
 }
 .sb-foot button.primary {
   flex: none;

@@ -751,7 +751,7 @@ export class MockTransport implements Transport {
       return r({
         items: arr('symbol').filter((s) => !isAdjustedRoot(s)).map((s) => {
           const u = this.market.equity(s.toUpperCase())
-          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS }
+          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS, 'is-index': u.symbol === 'SPX' }
         })
       })
     }

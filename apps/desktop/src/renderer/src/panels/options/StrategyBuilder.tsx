@@ -7,7 +7,7 @@ import { tasty } from '../../api'
 import { Icon, Seg } from '../../components/common'
 import { fmtExact, fmtMoney, fmtPrice } from '../../format'
 import { getLiveQuote, getQuote, useQuoteSubscriptions, useThrottledQuotes } from '../../store/quotes'
-import { defaultFar, farExpirations, legKey, legsOf, liveT, NEEDS_RIGHT, PAIR, place, usualDelta, usualSide, widthPoints, type BuilderChoice, type Placement } from './builder'
+import { defaultFar, farExpirations, legKey, legsOf, liveT, NEEDS_RIGHT, PAIR, place, usualDelta, usualSide, whole, widthPoints, type BuilderChoice, type Placement } from './builder'
 import { shortDate } from './OptionsHeader'
 import { PayoffChart } from './PayoffChart'
 import { smileOf, useExpirationScan, useSettled } from './scan'
@@ -20,6 +20,7 @@ const PRESETS = [10, 16, 20, 30, 40, 50]
 const DEFAULT_WIDTH: Partial<Record<StrategyKind, number>> = { vertical: 2, strangle: 4, ironCondor: 4, butterfly: 4 }
 const START: BuilderChoice = { kind: 'vertical', side: 'sell', right: 'put', by: 'delta', delta: usualDelta('vertical', 'sell'), width: DEFAULT_WIDTH.vertical!, wing: 2 }
 const NONE: StrategyLeg[] = []
+const MAX_QTY = 9999
 
 export interface StrategyBuilderProps {
   chain: OptionChain
@@ -54,27 +55,21 @@ function Stepper({ label, value, note, onStep, canStep = true }: { label: string
   )
 }
 
-/** A whole number typed freely: the last valid value applies, the field tidies up on leaving. */
-function NumberField({ label, value, min, max, onChange }: { label: string; value: number; min: number; max: number; onChange: (v: number) => void }) {
-  const [text, setText] = useState<string | null>(null)
+/** A whole number typed freely. What it is worth is up to `whole`; a wrong one stays on screen, marked. */
+function NumberField({ label, text, min, max, onText }: { label: string; text: string; min: number; max: number; onText: (text: string) => void }) {
   return (
     <input
       className="num"
       inputMode="numeric"
       aria-label={label}
-      value={text ?? String(value)}
+      aria-invalid={whole(text, min, max) === undefined}
+      value={text}
       onFocus={(e) => e.target.select()}
-      onChange={(e) => {
-        setText(e.target.value)
-        const v = Number(e.target.value)
-        if (e.target.value.trim() && Number.isInteger(v) && v >= min && v <= max) onChange(v)
-      }}
-      onBlur={() => setText(null)}
+      onChange={(e) => onText(e.target.value)}
       onKeyDown={(e) => {
         if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
         e.preventDefault()
-        setText(null)
-        onChange(Math.min(max, Math.max(min, value + (e.key === 'ArrowUp' ? 1 : -1))))
+        onText(String(Math.min(max, Math.max(min, Math.round(Number(text) || 0) + (e.key === 'ArrowUp' ? 1 : -1)))))
       }}
     />
   )
@@ -85,11 +80,16 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
   // The kind and widths carry over to the next chain; a strike or a date belongs to the one it was picked in.
   const [c, setC] = useState<BuilderChoice>(() => ({ ...(last.current ?? START), strike: undefined, farKey: undefined }))
   last.current = c
-  const [qty, setQty] = useState(1)
+  const [qtyText, setQtyText] = useState('1')
+  const qty = whole(qtyText, 1, MAX_QTY)
+  const [deltaText, setDeltaText] = useState(() => String(c.delta))
   const [at, setAt] = useState<'mid' | 'natural'>('mid')
   const [again, setAgain] = useState(0)
-  const [staged, setStaged] = useState('')
-  const set = (p: Partial<BuilderChoice>) => setC((x) => ({ ...x, ...p }))
+  const [staged, setStaged] = useState<{ id: string; key: string; at: string; state: 'sent' | 'taken' | 'lost' }>()
+  const set = (p: Partial<BuilderChoice>) => {
+    setC((x) => ({ ...x, ...p }))
+    if (p.delta !== undefined) setDeltaText(String(p.delta))
+  }
 
   useEffect(() => {
     if (anchor) set({ by: 'strike', strike: anchor.strike })
@@ -145,12 +145,12 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
   const multOf = (e: ChainExpiration | undefined) => e?.multiplier ?? (futureOption ? undefined : chain.sharesPerContract)
   const common = commonMultiplier(far ? [multOf(exp), multOf(far)] : [multOf(exp)])
   const mult = 'multiplier' in common ? common.multiplier : undefined
-  const money = (points: number) => (mult === undefined ? `${fmtPrice(points)} pts` : fmtMoney(premiumDollars(points, qty, mult)))
+  const money = (points: number) => (mult === undefined ? `${fmtPrice(points)} pts` : qty === undefined ? '—' : fmtMoney(premiumDollars(points, qty, mult)))
 
   // ---- what it can make and lose
   const smile = useMemo(() => smileOf(exp, scan, spot), [exp, scan])
   const together = legs.length > 0 && sameExpiration(legs)
-  const risk = net === undefined ? undefined : strategyRisk(legs, net)
+  const risk = net === undefined ? undefined : strategyRisk(legs, net, chain.american)
   const pop = net === undefined || !together ? undefined : probabilityOfProfit(legs, net, (x) => probAbove(smile, x))
   const range = spot !== undefined && exp.iv ? spot * exp.iv * Math.sqrt(liveT(exp)) : (exp.expectedMove ?? 0)
 
@@ -163,22 +163,37 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
   const stepWidth = (field: 'width' | 'wing') => (d: 1 | -1) => set({ [field]: Math.max(1, c[field] + d) })
   const idx = placement ? strikeIndex(exp.strikes, placement.strike) : -1
 
+  const badInput =
+    c.by === 'delta' && whole(deltaText, 1, 99) === undefined ? 'Delta must be a whole number from 1 to 99.' : qty === undefined ? `Quantity must be a whole number from 1 to ${MAX_QTY.toLocaleString('en-US')}.` : undefined
+
   const pickKind = (kind: StrategyKind) => {
-    setStaged('')
+    setStaged(undefined)
     // Each kind opens on the side it is usually traded; the last one's side means nothing here.
     const side = usualSide(kind)
     set({ kind, side, delta: usualDelta(kind, side), width: DEFAULT_WIDTH[kind] ?? c.width })
   }
   const stage = () => {
-    if (!legs.length) return
+    if (!legs.length || badInput || qty === undefined) return
+    const id = crypto.randomUUID()
     const instrument = (l: StrategyLeg): Instrument => {
       const e = far && legKey(l) === expirationKey(far) ? far : exp
       return { symbol: l.symbol, streamerSymbol: l.streamerSymbol, instrumentType: chain.instrumentType, underlying: e.underlying ?? chain.underlying, tickSizes: e.tickSizes ?? chain.tickSizes, multiplier: multOf(e) }
     }
-    tasty.stage({ color: link, replace: true, legs: legs.map((l) => ({ instrument: instrument(l), side: l.side, ratio: l.ratio * qty })), price, priceEffect: priced?.effect })
-    setStaged(stageKey)
+    tasty.stage({ id, color: link, replace: true, orderType: 'Limit', legs: legs.map((l) => ({ instrument: instrument(l), side: l.side, ratio: l.ratio * qty })), price, priceEffect: priced?.effect })
+    setStaged({ id, key: stageKey, at: price === undefined ? 'without a price' : `at ${fmtExact(price)} ${priced!.effect.toLowerCase()}`, state: 'sent' })
   }
-  const stageKey = `${syms.join()} ${legs.map((l) => l.side + l.ratio).join()} ${qty}`
+  // Any choice that would stage something else ends the confirmation; the price in it is the one staged.
+  const stageKey = `${syms.join()} ${legs.map((l) => l.side + l.ratio).join()} ${qty} ${at} ${link}`
+  useEffect(() => tasty.on('stageTaken', (id) => setStaged((s) => (s?.id === id ? { ...s, state: 'taken' } : s))), [])
+  useEffect(() => {
+    if (!staged) return
+    const t = setTimeout(() => setStaged((s) => (s?.id === staged.id && s.state === 'sent' ? { ...s, state: 'lost' } : s)), 1000)
+    return () => clearTimeout(t)
+  }, [staged?.id])
+  const sent = legs.length && staged?.key === stageKey ? staged : undefined
+  const warning =
+    badInput ??
+    (sent?.state === 'lost' ? `${link === 'none' ? 'No unlinked ticket is open in this window' : `No open ticket is linked to ${link}`}. Open or link one, then stage it again.` : undefined)
 
   return (
     <section className="sb" aria-label="Strategy builder">
@@ -204,10 +219,20 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
         {c.by === 'delta' ? (
           <div className="sb-field">
             <span>{PAIR.has(c.kind) ? 'Δ each side' : 'Δ'}</span>
-            <NumberField label="Delta" value={c.delta} min={1} max={99} onChange={(delta) => set({ delta })} />
+            <NumberField
+              label="Delta"
+              text={deltaText}
+              min={1}
+              max={99}
+              onText={(text) => {
+                const delta = whole(text, 1, 99)
+                if (delta !== undefined) set({ delta })
+                setDeltaText(text)
+              }}
+            />
             <div className="seg sb-presets">
               {PRESETS.map((d) => (
-                <button key={d} className={d === c.delta ? 'on' : ''} title={d === c.delta ? 'Pick the strikes again at the current deltas' : undefined} onClick={() => (d === c.delta ? setAgain((n) => n + 1) : set({ delta: d }))}>
+                <button key={d} className={d === c.delta ? 'on' : ''} title={d === c.delta ? 'Pick the strikes again at the current deltas' : undefined} onClick={() => (set({ delta: d }), d === c.delta && setAgain((n) => n + 1))}>
                   {d}
                 </button>
               ))}
@@ -237,7 +262,7 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
         )}
         <label className="sb-field">
           <span>Qty</span>
-          <NumberField label="Quantity" value={qty} min={1} max={9999} onChange={setQty} />
+          <NumberField label="Quantity" text={qtyText} min={1} max={MAX_QTY} onText={setQtyText} />
         </label>
       </div>
 
@@ -267,7 +292,7 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
                   <tr key={l.symbol}>
                     <td className={`num ${l.side === 'buy' ? 'up' : 'down'}`}>
                       {l.side === 'buy' ? '+' : '−'}
-                      {l.ratio * qty}
+                      {qty === undefined ? '—' : l.ratio * qty}
                     </td>
                     <td>
                       {needsFar && <span className="muted">{shortDate(l.expiration, today)} </span>}
@@ -313,22 +338,25 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
           {together && net !== undefined && risk?.breakevens ? (
             <PayoffChart legs={legs} net={net} breakevens={risk.breakevens} spot={spot} range={range} money={money} />
           ) : legs.length && !together ? (
-            <p className="sb-why">The legs expire on different dates. What this makes depends on the later option's volatility when the first one expires, so there is no profit line to draw.</p>
+            <p className="sb-why">The legs expire on different dates. What this makes depends on the later option's volatility when the first one expires, so there is no profit line to draw.{c.side === 'buy' && !chain.american && ' These options may not be exercisable early, so the loss can be more than the debit.'}</p>
           ) : null}
         </div>
       </div>
 
       <div className="sb-foot">
-        <span className="sb-note">
-          {staged === stageKey && legs.length
-            ? 'In the linked ticket. Review and confirm it there.'
-            : legs.length && price === undefined
-              ? 'A leg has no two-sided quote. Set the price in the ticket.'
-              : mult === undefined && legs.length
-                ? 'The contract multiplier is not known, so figures are in points.'
-                : 'At expiration, before fees. Staging fills the ticket and sends nothing.'}
+        <span className={`sb-note${warning ? ' warn' : ''}`} role="status">
+          {warning ??
+            (sent
+              ? sent.state === 'taken'
+                ? `Staged ${sent.at}. Review and confirm it in the ticket.`
+                : 'Staging…'
+              : legs.length && price === undefined
+                ? 'A leg has no two-sided quote. Set the price in the ticket.'
+                : mult === undefined && legs.length
+                  ? 'The contract multiplier is not known, so figures are in points.'
+                  : 'At expiration, before fees. Staging fills the ticket and sends nothing.')}
         </span>
-        <button className="primary" disabled={!legs.length} onClick={stage}>
+        <button className="primary" disabled={!legs.length || !!badInput} onClick={stage}>
           {legs.length > 1 ? `Stage ${legs.length}-leg ticket` : 'Stage ticket'}
         </button>
       </div>

@@ -134,7 +134,7 @@ describe('strategies across two expirations', () => {
     side === 'long' ? [leg(`-1${right}100`), leg(`+1${right}100`, '2027-02-19')] : [leg(`+1${right}100`), leg(`-1${right}100`, '2027-02-19')]
 
   it('long calendar 100: far 6.10, near 4.00 = 2.10 debit', () => {
-    const r = strategyRisk(cal('long', 'C'), 2.1)
+    const r = strategyRisk(cal('long', 'C'), 2.1, true)
     expect(r.maxLoss).toMatchObject(amount(2.1))
     expect(r.maxProfit.kind).toBe('undefined')
     expect(r.breakevens).toBeUndefined()
@@ -143,16 +143,27 @@ describe('strategies across two expirations', () => {
   })
 
   it('short calendars leave the later option uncovered', () => {
-    const call = strategyRisk(cal('short', 'C'), -2.1)
+    const call = strategyRisk(cal('short', 'C'), -2.1, true)
     expect(call.maxProfit).toMatchObject(amount(2.1))
     expect(call.maxLoss.kind).toBe('unlimited')
     expect(strategyRisk(cal('short', 'P'), -2.1).maxLoss.kind).toBe('undefined')
   })
 
+  it('does not cap a calendar at its price unless early exercise is certain', () => {
+    // 6850 put calendar for 51.15, first settlement at 5500, 35 days and 4% left on the later put, deep in the money:
+    // worth about 6850·e^(−0.04·35/365) − 5500 = 1323.8 against 1350 owed, so the loss is about 51.15 + 26 = 77, not 51.15.
+    const t = 35 / 365
+    expect(6850 * Math.exp(-0.04 * t) - 5500 - 1350).toBeLessThan(-26)
+    for (const r of ['C', 'P'] as const) {
+      expect(strategyRisk(cal('long', r), 51.15).maxLoss).toMatchObject({ kind: 'undefined', why: expect.stringContaining('exercised early') })
+      expect(strategyRisk(cal('short', r), -51.15).maxProfit.kind).toBe('undefined')
+    }
+  })
+
   it('claims nothing for a diagonal, or a calendar quoted at a credit', () => {
     const diag = strategyRisk([leg('-1C105'), leg('+1C100', '2027-02-19')], 4)
     expect([diag.maxProfit.kind, diag.maxLoss.kind]).toEqual(['undefined', 'undefined'])
-    expect(strategyRisk(cal('long', 'C'), -0.2).maxLoss.kind).toBe('undefined')
+    expect(strategyRisk(cal('long', 'C'), -0.2, true).maxLoss.kind).toBe('undefined')
   })
 
   it('the same date on two roots (SPX at the open, SPXW at the close) is two expirations', () => {

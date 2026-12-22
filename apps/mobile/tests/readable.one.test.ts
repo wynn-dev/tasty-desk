@@ -1,6 +1,6 @@
 import { expect, test } from 'one/test'
 import { DUO_POSES } from '../lib/testing'
-import { exists, fixture, refixture, until } from './support/app'
+import { exists, fixture, refixture, shows, until } from './support/app'
 import { testServer } from './support/server'
 
 // Every pose at every text size, screen by screen: no text cut off, under the
@@ -66,3 +66,31 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[])
     },
     { targets: ['ios'] }
   )
+
+test(
+  'readable: a selected drawing in the narrowest chart',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', audit: '1', pose: 'upright', pair: s.pairLink() })
+    await until(app, exists(app, 'sash-side'), 'desk')
+    const sash = { locator: app.getByTestId('sash-side') }
+    await app.drag(sash, { ...sash, x: -200 }, { durationMs: 600 })
+    await app.getByRole('button', { name: 'Drawing tools' }).tap()
+    await until(app, shows(app, 'Horizontal line'), 'the tools')
+    await app.clock.advance(800)
+    await app.getByText('Horizontal line').tap()
+    await app.clock.advance(800)
+    await app.getByTestId('chart-plot').tap()
+    await until(app, exists(app, 'drawing-selected'), 'the line selected')
+    const bad: string[] = []
+    for (const text of SIZES) {
+      await refixture(app, { text })
+      const found = await audit(app)
+      if (found !== 'readable') bad.push(`${text}: ${found}`)
+    }
+    expect(bad).toEqual([])
+    await app.getByTestId('drawing-remove').tap()
+    await until(app, async () => !(await exists(app, 'drawing-selected')()), 'the line removed')
+  },
+  { targets: ['ios'] }
+)

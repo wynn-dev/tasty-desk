@@ -15,23 +15,23 @@ export function editNext(mode: EditMode, action: EditAction): EditMode {
 }
 
 export interface EditView {
-  /** where the rows are edited */
+  /** where the rows are edited; nowhere while the list has none */
   editor: 'pane' | 'sheet' | null
   /** what the button in the pane's head does */
   head: 'edit' | 'done'
   /** New list, Rename and Delete list */
   lists: boolean
-  /** "Edit rows", beneath them */
+  /** "Edit rows", beside them; an empty list has none */
   again: boolean
 }
 
-/** `fits`: the rows' names stand whole in the pane; `covered`: another sheet is open, and none opens over it. */
-export function editView(mode: EditMode, fits: boolean, covered: boolean): EditView {
+/** `rows`: how many the list has; `fits`: their names stand whole in the pane; `covered`: another sheet is open, and none opens over it. */
+export function editView(mode: EditMode, rows: number, fits: boolean, covered: boolean): EditView {
   return {
-    editor: mode !== 'rows' ? null : fits ? 'pane' : covered ? null : 'sheet',
+    editor: mode !== 'rows' || !rows ? null : fits ? 'pane' : covered ? null : 'sheet',
     head: mode === 'off' ? 'edit' : 'done',
     lists: mode !== 'off',
-    again: mode === 'lists'
+    again: mode === 'lists' && rows > 0
   }
 }
 

@@ -93,7 +93,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const rowH = fit.row * fit.zoom
   const edit = useMemo(() => editNames(items.map((i) => i.symbol), EDIT.room(w)), [items, w])
   // too narrow to tell two contracts apart: the rows are edited in a sheet, never over another
-  const view = editView(mode, !w || edit.fits, !!sheet || search)
+  const view = editView(mode, items.length, !w || edit.fits, !!sheet || search)
   const inPane = view.editor === 'pane'
   const inSheet = view.editor === 'sheet'
   const editor = view.editor && list ? <Editor key={`${refused} ${list.name}`} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
@@ -135,14 +135,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
           +
         </button>
       </div>
-      {view.lists ? <ManageLists current={list} onOpen={setSheet} /> : null}
-      {view.again ? (
-        <div className="row bar" style={{ flex: 'none', padding: '6px 10px', borderBottom: '1px solid var(--line)' }}>
-          <button type="button" className="btn btnSm" data-testid="watch-edit-rows" onClick={() => act('edit')}>
-            Edit rows
-          </button>
-        </div>
-      ) : null}
+      {view.lists ? <ManageLists current={list} onOpen={setSheet} onRows={view.again ? () => act('edit') : undefined} /> : null}
       {inSheet ? null : notice}
       <div className="thead" style={{ padding: `0 ${6 * fit.zoom}px`, '--fs': String(Math.min(barText(text), fit.zoom)) }}>
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>

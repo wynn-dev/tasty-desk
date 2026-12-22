@@ -17,6 +17,7 @@ test(
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     await app.getByTestId('ticket-send').tap()
     await until(app, () => shows(app, `Sent · order ${s.intents()[0].orderId}`)(), 'sent')
+    expect(/ · account …\w{4}$/.test((await app.getByTestId('ticket-result-order').text()).trim())).toBe(true)
     const placed = s.intents()[0]
     expect(placed.operation === 'place' && placed.dispatch === 'acknowledged').toBe(true)
 

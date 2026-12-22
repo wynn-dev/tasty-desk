@@ -78,7 +78,7 @@ server → {"t":"res","id":7,"ok":true,"result":{…}}
 server → {"t":"res","id":7,"ok":false,"error":{"code":"forbidden","message":"…"}}
 ```
 
-Omit `id` for fire-and-forget calls; the server then sends no response. Clients do not retry calls in general. `orders.submit` is the exception, because it is idempotent on the server (keyed by `intentId`). If the connection drops before the answer, the reference client reconnects and sends the **same** call again; the server answers with the stored outcome and never dispatches twice. The phone app (§2a) sends `orders.submit` once: its signature is only valid on the connection it was made for. After a lost answer it asks `intents.get` until the server says what happened.
+Omit `id` for fire-and-forget calls; the server then sends no response. Clients do not retry calls in general. `orders.submit` is the exception, because it is idempotent on the server (keyed by `intentId`). If the connection drops before the answer, the reference client reconnects and sends the **same** call again; the server answers with the stored outcome and never dispatches twice. The phone app (§2a) sends `orders.submit` once: its signature is only valid on the connection it was made for. After a lost answer it asks `intents.get` until the server says what happened. It saves the intent's id before it sends, so it asks this also after it was closed, paired again (as another device: `intents.get` answers any device that may read) or connected to another server in between.
 
 Quote subscriptions carry at most `MAX_SUBSCRIPTION_BATCH` (1,000) symbols per request; larger sets (including the replay after a reconnect) go out as several acknowledged requests. Each connection's quote interest is a set: re-sending a symbol does not count twice.
 

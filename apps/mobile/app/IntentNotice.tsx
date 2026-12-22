@@ -4,18 +4,18 @@
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { useState } from 'react'
 import { conn } from '../lib/conn'
-import { account } from '../lib/data'
 import { tradeGate } from '../lib/gate'
 import { isOpen } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { acknowledge, recheck, type CancelTarget } from '../lib/orders'
+import { acknowledge, letGo, noRecord, recheck, type CancelTarget } from '../lib/orders'
+import type { SentAction } from '../lib/sent'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
+import { envLabel } from '../lib/ticket'
 import { IntentOutcome, Summary } from './IntentView'
 
 export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderIntent; testID: string; onCancel: (t: CancelTarget) => void }) {
   const c = useStore(conn)
-  const accountNumber = useStore(account, (a) => a?.accountNumber)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const act = async (fn: (i: OrderIntent) => Promise<void>) => {
@@ -35,7 +35,7 @@ export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderInt
     <div className="section" style={{ gap: 6 }} data-testid={testID}>
       <span className="lbl accent">
         {i.operation === 'cancel' ? 'Cancel' : i.operation === 'replace' ? 'Price change' : 'Order'}
-        {i.accountNumber !== accountNumber ? ` · account ${tail(i.accountNumber)}` : ''}
+        {` · account ${tail(i.accountNumber)}`}
       </span>
       <Summary intent={i} />
       <IntentOutcome intent={i} />
@@ -69,6 +69,26 @@ export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderInt
         ) : null}
       </div>
       {error ? <span className="down">{error}</span> : null}
+    </div>
+  )
+}
+
+/** Sent before the app was closed or left this server, which has not said yet what became of it. This phone knows no more than when it went out. */
+export function UnansweredNotice({ sent: a }: { sent: SentAction }) {
+  const lost = useStore(noRecord, (l) => l.includes(a.id))
+  return (
+    <div className="section" style={{ gap: 6 }} data-testid={`sent-${a.id}`}>
+      <span className="lbl accent">
+        Order action · sent {new Date(a.sentAt).toLocaleString()} · {envLabel(a.env)}
+      </span>
+      <span className="accent" style={{ fontSize: pt(12.5), fontWeight: 600 }}>
+        {lost ? 'Outcome unknown. The server has no record of it: check your orders and positions.' : 'Outcome unknown until the server answers. It is never resent.'}
+      </span>
+      {lost ? (
+        <button type="button" className="btn btnSm" style={{ alignSelf: 'flex-start' }} onClick={() => letGo(a.id)} data-testid={`sent-${a.id}-hide`}>
+          Hide on this iPhone
+        </button>
+      ) : null}
     </div>
   )
 }

@@ -8,6 +8,7 @@ import type { LayoutInput } from './layout'
 import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
 import { stored, writeJson } from './persist'
+import { sent } from './sent'
 import { settings, ui, type CompactTab, type SideTab, type VolViewId } from './state'
 import { auditing, DUO_POSES, layoutOverride, noCanvas } from './testing'
 import { forcedText } from './textScale'
@@ -28,6 +29,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     lock.set({ locked: false, prompting: false })
     await unpair()
     for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
+    sent.set([])
     newTicket(emptyDraft())
     ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))

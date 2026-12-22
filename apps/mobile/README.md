@@ -42,8 +42,10 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - A cancel is reviewed first: the server lists every open order it ends (side, remaining quantity, price, stop, time in force), and Face ID / Touch ID signs that list. If one of them only has less left to fill by then, it still goes out, and the result says how much filled. If anything else changed, or a bracket's entry got its first fill, so that there is now a position the cancel would leave without its exits, nothing is sent and the new list is shown.
   - Filled and closed orders from today are listed below.
   - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button. The app never repeats a cancel by itself: once a check shows its orders still working, the server offers another one, which is reviewed and signed like the first.
+  - A price change is confirmed in the server's words too: the order as the server has it now, and what it becomes. This phone's own copy of the order is not shown once the change is reviewed.
+  - What you sent is not forgotten when the app is closed, paired again or away at another server. When it is back it asks that server for each one: unknown until it answers, "Never went out" if the server never sent it, and a fill or a rejection stays until you hide it. It never sends one again.
   - A cancel that did not simply cancel (partly filled, rejected, or a bracket whose orders ended differently) stays there too, until you hide it on this iPhone. Hiding covers what was shown: it comes back when the server learns more, or when the outcome turns out to be another.
-  - With more than one account on the login, you pick which one to look at. Orders always name the account they were reviewed for.
+  - With more than one account on the login, you pick which one to look at. Orders and their results always name the account they were reviewed for, whichever one is selected.
   - Each position shows its day and open P/L. In a narrow pane or at large text they share a column, and mark, average and greeks go first.
   - The account line shows NET LIQ, DAY P/L, option and stock BP and the account, as many as fit, in that order. P/L moves with the quotes.
 - **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID and the review's warnings on screen; rejecting needs neither. A phone without a trade key says so first, offers to turn it on, and can leave the request to another device: closing the sheet does not reject it.
@@ -99,6 +101,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - Any edit drops the review, and so does a change to the account that would make it a different order.
   - Only a passing review can be sent, and only once. The app never repeats a send.
   - If the answer is lost, the outcome is shown as unknown. The app asks the server until it knows; what it shows then comes from the server's intent events.
+  - Right before a signed action leaves, its id is saved (`lib/sent.ts`) with the server, live or simulator, the device this phone was then, and the time. Nothing of the order is saved, and no key. On every connection the app asks that server for its ids (`intents.get`). One goes when its result is known and was either as asked or hidden. A cancel that cancelled stays 30 days, because tastytrade can report a fill late. At most 100 are kept; the oldest settled ones go first.
 - **Not supported yet:** servers with **self-signed certificates** (pinned fingerprint in the pairing link). The system WebSocket cannot pin a certificate. Use a CA certificate (`tailscale cert`, Let's Encrypt) or the tailnet / LAN address over HTTP (allowed by `NSAllowsLocalNetworking`, and by an exception for Tailscale's 100.64.0.0/10). The app refuses such a link with that explanation. The fix is a small URLSession WebSocket module in Swift.
 
 ## Develop

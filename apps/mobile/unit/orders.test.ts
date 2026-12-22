@@ -2,8 +2,11 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { applyAccounts } from '../lib/data'
+import { account, applyAccounts, chooseAccount } from '../lib/data'
+import { signedWords } from '../lib/orderFlow'
 import { answerApproval, approvalReview, cancelPhase, changePhase, editCancel, editTicket, newTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
+import { emptyDraft } from '../lib/ticket'
+import type { Sent } from '../lib/ticketMachine'
 import { intentOf } from './intents'
 
 const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
@@ -11,7 +14,7 @@ const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
   /** what the server says to a send, first to last; accepted when there is nothing here */
   answers: [] as object[],
   call: vi.fn(),
-  listeners: new Map<string, () => void>(),
+  listeners: [] as [name: string, fn: () => void][],
   client: { pendingIntents: [] as string[], refreshIntent: vi.fn(async () => {}) }
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
@@ -24,7 +27,8 @@ vi.mock('../lib/conn', () => {
   }
   return {
     call,
-    onServer: (name: string, fn: () => void) => listeners.set(name, fn),
+    onServer: (name: string, fn: () => void) => listeners.push([name, fn]),
+    conn: { get: () => ({ state: 'ready', device: { id: 'dev_1' } }) },
     getClient: () => client,
     signingClient: () => ({ submitConfirmed: sign, approveConfirmed: sign })
   }
@@ -54,14 +58,16 @@ beforeEach(() => {
   applyAccounts([{ accountNumber: 'SIM0001', accounts: [], positions: [], orders: [entry, profit, loss, ...others] } as unknown as AccountSnapshot], undefined)
 })
 
+const ready = () => listeners.forEach(([name, fn]) => name === 'ready' && fn())
+
 it('refreshes the displayed result by id even when a new client has no history', () => {
   const intent = intentOf({ outcome: 'accepted' })
   ticketPhase.set({ kind: 'sent', intent, label: 'Buy JPM' })
-  listeners.get('ready')!()
+  ready()
   expect(client.refreshIntent).toHaveBeenCalledWith(intent.id)
   // The SDK already reads the orders it is tracking.
   client.pendingIntents = [intent.id]
-  listeners.get('ready')!()
+  ready()
   expect(client.refreshIntent).toHaveBeenCalledTimes(1)
   client.pendingIntents = []
   ticketPhase.set({ kind: 'editing' })
@@ -107,6 +113,30 @@ it('a bracket: the entry and both exits, each with its own price and time in for
   expect(ticketPhase.get()).toMatchObject({ kind: 'reviewed', label: words })
   await send()
   expect(prompts).toEqual([`${words} · account …0001`])
+})
+
+it.each<[string, Partial<OrderIntent>]>([
+  ['sent', {}],
+  ['unknown', { outcome: 'unknown' }],
+  ['rejected', { outcome: 'rejected', error: 'No buying power' }],
+  ['filled', { broker: { orderId: '7', status: 'Filled', updatedAt: 5000, orders: [] } }]
+])('a ticket that was %s names the account it was sent for, whichever is selected', async (_, answer) => {
+  const request = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: [{ 'instrument-type': 'Equity', symbol: 'JPM', quantity: 1, action: 'Buy to Open' }] }
+  call.mockReset().mockImplementation(async (method: string) => (method === 'orders.preview' ? intentOf({ request }) : null))
+  editTicket(() => ({ ...emptyDraft(), legs: [{ instrument: { symbol: 'JPM', instrumentType: 'Equity', streamerSymbol: 'JPM' }, side: 'buy', ratio: 1 }], limit: 1 }))
+  await review()
+  answers.push(answer)
+  await send()
+  const others = ['SIM0001', 'SIM0002'].map((accountNumber) => ({ accountNumber, accounts: [], positions: [], orders: [] }) as unknown as AccountSnapshot)
+  applyAccounts(others, undefined)
+  chooseAccount('SIM0002')
+  await Promise.resolve()
+  expect(account.get()!.accountNumber).toBe('SIM0002')
+  const p = ticketPhase.get()
+  expect(p).toMatchObject({ kind: 'sent', intent: answer })
+  expect(signedWords(p as Sent)).toMatch(/ · account …0001$/)
+  newTicket()
+  chooseAccount('SIM0001')
 })
 
 it("a change: only what the server's review says, whatever this phone's copy of the order says", async () => {

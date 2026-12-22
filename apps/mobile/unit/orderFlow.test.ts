@@ -5,6 +5,8 @@ import { outcomeOf } from '../lib/intents'
 import { createOrderFlow, isLostAnswer } from '../lib/orderFlow'
 import { intentOf } from './intents'
 
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
+
 const params: PreviewParams = { accountNumber: 'SIM0001', operation: 'place', clientRequestId: 'r1' }
 const label = () => 'BUY 1 AAPL · LMT 1 · DAY · SIM'
 

@@ -12,6 +12,7 @@ import { exactPx, px } from '../lib/format'
 import { tradeGate, type Gate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
+import { signedWords, tail } from '../lib/orderFlow'
 import { editTicket, newTicket, review, send, ticketPhase } from '../lib/orders'
 import { parsePrice, parseQuantity, priceText } from '../lib/priceText'
 import { atPrice, effectOf, pinEffect, withMid } from '../lib/pricing'
@@ -415,7 +416,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
   if (p.kind === 'failed')
     return (
       <div className="section" data-testid="ticket-review-result">
-        <span className="lbl down">Not sent</span>
+        <span className="lbl down">Not sent{p.intent ? ` · account ${tail(p.intent.accountNumber)}` : ''}</span>
         {p.messages.map((m, i) => (
           <span key={i} className="down" style={{ fontSize: pt(12) }}>
             {m}
@@ -426,7 +427,9 @@ function ReviewPanel({ gate }: { gate: Gate }) {
   if (p.kind === 'sent')
     return (
       <div className="section" data-testid="ticket-result">
-        <span className="strong">{p.label}</span>
+        <span className="strong" data-testid="ticket-result-order">
+          {signedWords(p)}
+        </span>
         <IntentOutcome intent={p.intent} testID="ticket-outcome" />
         {isLost(p) && p.note ? (
           <span className="muted" style={{ fontSize: pt(12) }}>

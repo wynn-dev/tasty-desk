@@ -41,7 +41,9 @@ describe('editing a watchlist', () => {
 
   it('offers no rows to edit where the list has none', () => {
     expect(editView('lists', 1, false, false).again).toBe(true)
-    expect(editView('lists', 0, true, false)).toEqual({ editor: null, head: 'done', lists: true, again: false })
+    // EDIT on an empty list, or its last symbol just removed: no "Drag to reorder", in the pane or in a sheet
+    for (const mode of ['lists', 'rows'] as const)
+      for (const fits of [true, false]) expect(editView(mode, 0, fits, false)).toEqual({ editor: null, head: 'done', lists: true, again: false })
   })
 })
 

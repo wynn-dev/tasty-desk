@@ -13,6 +13,9 @@ const phone = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   state: 'active' as string,
   listeners: new Set<(s: string) => void>(),
+  /** the iPhone's own light or dark, and who hears of a change */
+  scheme: 'dark',
+  schemeListeners: new Set<() => void>(),
   /** what canEvaluatePolicy says: 0 is ready, else the LAError code */
   error: 0,
   prompts: 0,
@@ -30,7 +33,8 @@ const phone = vi.hoisted(() => ({
 }))
 
 vi.mock('one', () => ({
-  getSystemScheme: () => 'dark',
+  getSystemScheme: () => phone.scheme,
+  onUserSchemeChange: (l: () => void) => (phone.schemeListeners.add(l), l(), () => phone.schemeListeners.delete(l)),
   One: {
     Storage: {
       getItem: (k: string) => phone.storage.get(k) ?? null,
@@ -355,6 +359,17 @@ describe('away', () => {
     app.changeSettings({ lockAfterMinutes: 0 })
     await settle()
     expect(phone.shown.coverAway).toBe(false)
+  })
+
+  it('is light or dark as the iPhone is by then, when Appearance is System', async () => {
+    const app = await open()
+    app.settings.set((s) => ({ ...s, appearance: 'system' }))
+    for (const scheme of ['light', 'dark']) {
+      phone.scheme = scheme
+      for (const l of phone.schemeListeners) l()
+      await settle()
+      expect(phone.shown.dark).toBe(scheme === 'dark')
+    }
   })
 
   it('asks for Face ID once it is active, not while it is in the background', async () => {

@@ -16,14 +16,12 @@ export interface Check {
   detail: string
 }
 
-function modeOf(p: string) {
-  return statSync(p).mode & 0o777
-}
-
-function permCheck(name: string, p: string, want: 'file' | 'dir'): Check {
+function permCheck(name: string, p: string, want: 'file' | 'dir', systemMode?: number): Check {
   if (!existsSync(p)) return { level: 'fail', name, detail: `${p} does not exist` }
-  const m = modeOf(p)
-  if (m & 0o077) return { level: 'warn', name, detail: `${p} is mode ${m.toString(8)}; run chmod ${want === 'dir' ? 700 : 600} ${JSON.stringify(p)}` }
+  const stat = statSync(p)
+  const m = stat.mode & 0o777
+  const systemConfig = stat.uid === 0 && m === systemMode
+  if ((m & 0o077) && !systemConfig) return { level: 'warn', name, detail: `${p} is mode ${m.toString(8)}; run chmod ${want === 'dir' ? 700 : 600} ${JSON.stringify(p)}` }
   return { level: 'ok', name, detail: `${p} (mode ${m.toString(8)})` }
 }
 
@@ -38,8 +36,8 @@ export async function runDoctor(configDir: string, opts: { network?: boolean } =
     out.push({ level: 'fail', name: 'config', detail: (e as Error).message })
     return out
   }
-  out.push(permCheck('config dir', configDir, 'dir'))
-  out.push(permCheck('config file', configPath(configDir), 'file'))
+  out.push(permCheck('config dir', configDir, 'dir', 0o710))
+  out.push(permCheck('config file', configPath(configDir), 'file', 0o640))
   out.push(permCheck('data dir', cfg.dataDir, 'dir'))
   if (existsSync(join(cfg.dataDir, DB_FILE))) out.push(permCheck('database', join(cfg.dataDir, DB_FILE), 'file'))
   try {

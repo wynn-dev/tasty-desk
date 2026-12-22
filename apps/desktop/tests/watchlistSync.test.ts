@@ -15,6 +15,7 @@ class Server {
   sets = 0
   set(lists: Watchlist[], baseRev = this.data.rev, from?: Client) {
     if (baseRev !== this.data.rev) throw new RpcError(ERR.conflict, 'changed on another device')
+    if (lists.some((l) => l.items.length > 500)) throw new RpcError(ERR.badRequest, 'A watchlist holds at most 500 symbols')
     this.data = structuredClone({ lists, rev: this.data.rev + 1 })
     for (const c of this.clients) if (c !== from) c.emit('watchlists', this.data)
     return this.data
@@ -60,10 +61,10 @@ class Client {
 function desktop(server: Server, initial: { cached?: Watchlist[]; own?: Watchlist[] } = {}) {
   const client = new Client(server)
   const notify = vi.fn()
-  const ownSaved = vi.fn()
-  const sync = new WatchlistSync(initial, { notify, ownSaved, retryMs: 1 })
+  const keepOwn = vi.fn()
+  const sync = new WatchlistSync(initial, { notify, keepOwn, retryMs: 1 })
   sync.attach(client as never)
-  return { client, sync, notify, ownSaved, lists: () => sync.view().lists }
+  return { client, sync, notify, keepOwn, lists: () => sync.view().lists }
 }
 
 describe('the desktop shows the lists of the server', () => {
@@ -165,21 +166,21 @@ describe('the lists a desktop had of its own', () => {
   it('go to a server that has none', async () => {
     const server = new Server()
     const own = [list('Mine', 'NVDA'), list('Mine', 'AMD')]
-    const { client, lists, ownSaved } = desktop(server, { own })
+    const { client, lists, keepOwn } = desktop(server, { own })
     // shown before there is a server, twins apart
     expect(lists()).toEqual([list('Mine', 'NVDA'), list('Mine (2)', 'AMD')])
     await client.up()
     expect(server.data).toEqual({ lists: lists(), rev: 1 })
-    expect(ownSaved).toHaveBeenCalledTimes(1)
+    expect(keepOwn).toHaveBeenCalledTimes(1)
   })
 
   it('join the lists of a server that has some, once', async () => {
     const server = new Server()
     server.set([list('Main', 'TLT', 'SPY')])
-    const { client, sync, lists, ownSaved } = desktop(server, { own: [list('Main', 'SPY', 'QQQ'), list('Mine', 'NVDA')] })
+    const { client, sync, lists, keepOwn } = desktop(server, { own: [list('Main', 'SPY', 'QQQ'), list('Mine', 'NVDA')] })
     await client.up()
     expect(server.data.lists).toEqual([list('Main', 'TLT', 'SPY', 'QQQ'), list('Mine', 'NVDA')])
-    expect(ownSaved).toHaveBeenCalledTimes(1)
+    expect(keepOwn).toHaveBeenCalledTimes(1)
     // removed afterwards, here and on the phone: gone for good
     await sync.edit({ op: 'delete', list: 'Mine' })
     server.set([list('Main', 'TLT')])
@@ -187,36 +188,83 @@ describe('the lists a desktop had of its own', () => {
     await client.up()
     expect(lists()).toEqual([list('Main', 'TLT')])
     expect(server.data.lists).toEqual([list('Main', 'TLT')])
-    expect(ownSaved).toHaveBeenCalledTimes(1)
+    expect(keepOwn).toHaveBeenCalledTimes(1)
   })
 
   it('that the server refuses stay shown, say why, and go with the next edit that makes them fit', async () => {
     const server = new Server()
     server.set([list('Main', 'SPY')])
-    const { client, sync, lists, ownSaved } = desktop(server, { own: [list('Mine', 'NVDA'), list('Bad')] })
+    const { client, sync, lists, keepOwn } = desktop(server, { own: [list('Mine', 'NVDA'), list('Bad')] })
     client.before = (m) => {
       if (m === 'watchlists.set' && sync.view().lists.length > 2) throw new RpcError(ERR.badRequest, 'too many lists')
     }
     await client.up()
     expect(sync.view().problem).toMatch(/too many lists/)
     expect(lists()).toHaveLength(3)
-    expect(ownSaved).not.toHaveBeenCalled()
+    expect(keepOwn).not.toHaveBeenCalled()
     await sync.edit({ op: 'delete', list: 'Bad' })
     expect(server.data.lists).toEqual([list('Main', 'SPY'), list('Mine', 'NVDA')])
     expect(sync.view().problem).toBeUndefined()
-    expect(ownSaved).toHaveBeenCalledTimes(1)
+    expect(keepOwn).toHaveBeenCalledTimes(1)
+  })
+
+  it('that do not fit with the server’s can be trimmed one symbol at a time, and join once they fit', async () => {
+    const server = new Server()
+    const theirs = Array.from({ length: 498 }, (_, i) => `S${i}`)
+    server.set([list('Main', ...theirs)])
+    const { client, sync, lists, keepOwn } = desktop(server, { own: [list('main', 'SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT')] })
+    await client.up()
+    expect(lists()[0]!.items).toHaveLength(503)
+    expect(sync.view().problem).toMatch(/at most 500/)
+
+    // one only this computer has: kept back here, for the next start too
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'SPY' })
+    expect(lists()[0]!.items).toHaveLength(502)
+    expect(server.data.lists[0]!.items).toHaveLength(498)
+    expect(keepOwn).toHaveBeenLastCalledWith([list('main', 'QQQ', 'IWM', 'AAPL', 'MSFT')])
+    // one of the server's, and an edit that has nothing to do with it
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'S0' })
+    await sync.edit({ op: 'create', list: 'New' })
+    expect(server.data.lists.map((l) => [l.name, l.items.length])).toEqual([['Main', 497], ['New', 0]])
+    expect(sync.view().problem).toMatch(/at most 500/)
+
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'QQQ' })
+    expect(server.data.lists[0]).toEqual(list('Main', ...theirs.slice(1), 'IWM', 'AAPL', 'MSFT'))
+    expect(lists()).toEqual(server.data.lists)
+    expect(sync.view().problem).toBeUndefined()
+    expect(keepOwn).toHaveBeenLastCalledWith(undefined)
   })
 
   it('are kept while the connection drops under the upload', async () => {
     const server = new Server()
-    const { client, ownSaved } = desktop(server, { own: [list('Mine', 'NVDA')] })
+    const { client, keepOwn } = desktop(server, { own: [list('Mine', 'NVDA')] })
     client.before = (m) => m === 'watchlists.set' && client.down()
     await client.up()
-    expect(ownSaved).not.toHaveBeenCalled()
+    expect(keepOwn).not.toHaveBeenCalled()
     client.before = undefined
     await client.up()
     expect(server.data.lists).toEqual([list('Mine', 'NVDA')])
-    expect(ownSaved).toHaveBeenCalledTimes(1)
+    expect(keepOwn).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('pairing with another server', () => {
+  it('never takes the lists of the one before to it', async () => {
+    const one = new Server()
+    one.set([list('Only on A', 'AMD')])
+    const { client, sync, lists } = desktop(one)
+    await client.up()
+    expect(lists()).toEqual([list('Only on A', 'AMD')])
+
+    const two = new Server()
+    const next = new Client(two)
+    client.down()
+    sync.attach(next as never)
+    // the app learns that the server is another one as it connects
+    next.on('ready', () => sync.reset())
+    await next.up()
+    expect(two.data.lists.map((l) => l.name)).toEqual(['Main'])
+    expect(lists()).toEqual(two.data.lists)
   })
 })
 

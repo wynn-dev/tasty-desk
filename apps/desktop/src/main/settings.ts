@@ -105,9 +105,9 @@ class Store {
     return this.state.ownLists
   }
 
-  /** A server has them: never merged again, so what is removed there stays removed. */
-  dropOwnLists() {
-    this.state.ownLists = undefined
+  /** Undefined once a server has them: never merged again, so what is removed there stays removed. */
+  keepOwnLists(own: Watchlist[] | undefined) {
+    this.state.ownLists = own
     this.flush()
   }
 

@@ -54,8 +54,6 @@ export class StartupCache {
         const d = JSON.parse(readFileSync(path, 'utf8')) as CacheFile
         // URL-only caches from older versions may already contain another server's data.
         if (d?.v === 1 && d.serverId && d.serverId === store.server?.serverId) this.data = { ...empty(), ...d }
-        // The lists are the owner's, not a server's: they go to the next one if it has none.
-        else if (d?.v === 1) this.data.watchlists = d.watchlists
       }
     } catch (e) {
       console.error('[cache] unreadable, ignoring', (e as Error).message)

@@ -239,7 +239,7 @@ const watchlists = new WatchlistSync(
       broadcast(EVT.watchlists, v)
       cache.touch()
     },
-    ownSaved: () => store.dropOwnLists()
+    keepOwn: (own) => store.keepOwnLists(own)
   }
 )
 
@@ -280,6 +280,7 @@ function resetDesk() {
   market.reset()
   analytics.reset()
   userState.reset()
+  watchlists.reset()
   cache.reset()
   for (const w of BrowserWindow.getAllWindows()) {
     if (w.isDestroyed()) continue

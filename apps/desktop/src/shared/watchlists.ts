@@ -96,6 +96,13 @@ export function applyEdit(lists: Watchlist[], e: WatchlistEdit): Watchlist[] {
   }
 }
 
+/** This computer's own lists after `e`: what is removed goes from them too; the rest is for the server's lists alone. */
+export function editOwn(own: Watchlist[], e: WatchlistEdit): Watchlist[] {
+  if (e.op === 'delete') return own.filter((l) => !same(l.name, e.list))
+  if (e.op === 'remove') return own.map((l) => (same(l.name, e.list) ? { ...l, items: l.items.filter((i) => i.symbol !== e.symbol) } : l))
+  return own
+}
+
 /** The new name of the list that was called `name`: the one that appeared with its symbols as it went. Undefined when it was deleted. */
 export function renamedTo(before: Watchlist[], after: Watchlist[], name: string): string | undefined {
   const was = before.find((l) => l.name === name)

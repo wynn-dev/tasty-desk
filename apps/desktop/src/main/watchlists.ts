@@ -1,6 +1,6 @@
 import { ERR, type RpcError, type TastyDeskClient } from '@tasty-desk/protocol'
 import type { SyncedWatchlists, Watchlist } from '@shared/types'
-import { applyEdit, mergeOwn, withUniqueNames, type WatchlistEdit, type WatchlistsView } from '@shared/watchlists'
+import { applyEdit, editOwn, mergeOwn, withUniqueNames, type WatchlistEdit, type WatchlistsView } from '@shared/watchlists'
 
 /** What a desktop shows, and gives a server without any lists, when it never had lists. */
 const DEFAULT_LISTS: Watchlist[] = [
@@ -38,10 +38,10 @@ export class WatchlistSync {
 
   constructor(
     initial: { cached?: Watchlist[]; own?: Watchlist[] },
-    private opts: { notify: (v: WatchlistsView) => void; ownSaved: () => void; retryMs?: number }
+    private opts: { notify: (v: WatchlistsView) => void; keepOwn: (own: Watchlist[] | undefined) => void; retryMs?: number }
   ) {
     this.own = initial.own && withUniqueNames(initial.own)
-    this.saved = { lists: initial.cached ?? (this.own ? [] : DEFAULT_LISTS), rev: -1 }
+    this.saved = this.unread(initial.cached)
     this.last = JSON.stringify(this.view())
   }
 
@@ -68,7 +68,14 @@ export class WatchlistSync {
     if (c.state === 'ready') void this.read(c)
   }
 
-  /** The lists stay: they are shown until a server says otherwise, and go to one that has none. */
+  /** Another server: the lists of the one before are not shown there, nor sent to it. */
+  reset() {
+    this.saved = this.unread()
+    this.problem = undefined
+    this.changed()
+  }
+
+  /** The last lists stay readable. */
   detach() {
     for (const off of this.offs) off()
     this.offs = []
@@ -101,6 +108,11 @@ export class WatchlistSync {
     if (this.client?.state !== 'ready') return 'Offline: lists can be changed once the server is connected.'
     if (!this.client.features.includes('watchlists')) return 'This server does not keep watchlists. Update it to change them.'
     return undefined
+  }
+
+  /** What is shown until the server's lists are read. */
+  private unread(cached?: Watchlist[]): SyncedWatchlists {
+    return { lists: cached ?? (this.own ? [] : DEFAULT_LISTS), rev: -1 }
   }
 
   private base(): Watchlist[] {
@@ -152,11 +164,17 @@ export class WatchlistSync {
     })
   }
 
-  /** Write the lists with `e` made on them; with no edit, the ones the server does not have yet. */
+  /**
+   * Write the lists with `e` made on them; with no edit, the ones the server
+   * does not have yet. When the server refuses them with this computer's own
+   * (too many symbols), `e` is made on the two apart, so the lists can be
+   * trimmed until they fit together.
+   */
   private async write(c: Client, e?: WatchlistEdit): Promise<void> {
+    let apart = false
     for (let attempt = 0; attempt < 5; attempt++) {
       if (c !== this.client) throw new Error('the server connection changed.')
-      const base = this.base()
+      const base = apart ? this.saved.lists : this.base()
       const lists = e ? applyEdit(base, e) : base
       try {
         if (lists !== this.saved.lists || this.saved.rev <= 0) {
@@ -164,14 +182,19 @@ export class WatchlistSync {
           if (c !== this.client) return
           this.take(w)
         }
-        this.problem = undefined
+        if (!apart) this.problem = undefined
         if (this.own) {
-          this.own = undefined
-          this.opts.ownSaved()
+          this.own = apart && e ? editOwn(this.own, e) : undefined
+          this.opts.keepOwn(this.own)
         }
         return
       } catch (err) {
-        if ((err as RpcError).code !== ERR.conflict) throw err
+        const { code } = err as RpcError
+        if (code === ERR.badRequest && e && this.own && !apart) {
+          apart = true
+          continue
+        }
+        if (code !== ERR.conflict) throw err
         const w = await c.call('watchlists.get')
         if (c === this.client) this.take(w)
       }

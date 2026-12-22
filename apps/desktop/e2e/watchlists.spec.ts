@@ -101,6 +101,51 @@ test('the lists an older desktop kept join the server’s once', async () => {
   expect(await onServer()).toEqual(['Main: TLT'])
 })
 
+test('an old Main that does not fit with the server’s can be trimmed until it does', async () => {
+  server = await startSimServer()
+  phone = await pairPhone(server)
+  await phone.call('watchlists.set', { lists: [list('Main', ...Array.from({ length: 495 }, (_, i) => `S${i}`))], baseRev: 0 })
+  const home = mkdtempSync(join(tmpdir(), 'tasty-desk-e2e-'))
+  const old = ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL']
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ settings: { watchlists: [list('Main', ...old)] } }))
+  a = await launch({ server, home, env: { TASTY_DESK_PAIR: server.pair('all').link } })
+  const { page } = a
+  await expectConnected(page)
+  await expect(wl(page).getByRole('status')).toContainText('at most 500 symbols')
+  const count = async () => (await shown(page)).length
+  await expect.poll(count).toBe(505)
+  const remove = (symbol: string) => page.evaluate((s) => window.tasty.editWatchlists({ op: 'remove', list: 'Main', symbol: s }), symbol)
+  await remove('SPY')
+  await remove('QQQ')
+  await expect.poll(count).toBe(503)
+  for (const s of ['S0', 'S1', 'S2']) await remove(s)
+  await expect.poll(count).toBe(500)
+  await expect(wl(page).getByRole('status')).toHaveCount(0)
+  expect((await phone.call('watchlists.get')).lists[0]!.items.map((i) => i.symbol)).toEqual(await shown(page))
+})
+
+test('pairing with another server leaves the lists of the first one behind', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(async () => {
+    await window.tasty.editWatchlists({ op: 'create', list: 'Only on A' })
+    await window.tasty.editWatchlists({ op: 'delete', list: 'Main' })
+  })
+  await expect.poll(() => names(page)).toEqual(['Only on A', 'New list…'])
+
+  server = await startSimServer()
+  phone = await pairPhone(server)
+  await page.locator('.statusbar .env').click()
+  const modal = page.locator('.server-dialog')
+  await modal.getByRole('button', { name: /Pair again/ }).click()
+  await modal.locator('input[name="pair-input"]').fill(server.pair('all').link)
+  await modal.getByRole('button', { name: 'Pair', exact: true }).click()
+  await expect(page.locator('.statusbar .env')).toHaveAttribute('title', `Server: ${server.url}`)
+  await expect.poll(async () => (await phone!.call('watchlists.get')).lists.map((l) => l.name)).toEqual(['Main'])
+  await expect.poll(() => names(page)).toEqual(['Main', 'New list…'])
+})
+
 test('without the server the last lists are shown, and say they cannot be changed', async () => {
   a = await launch()
   phone = await pairPhone(a.server)

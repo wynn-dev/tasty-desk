@@ -37,9 +37,15 @@ export function fmtExact(v: number | undefined): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8, useGrouping: false })
 }
 
-/** An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did. */
+/**
+ * An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did.
+ * A price every fill had is shown exactly; an average of several is rounded to 4 decimals.
+ */
 export function fmtFill(o: Order): string {
-  return executedOf(o) > 0 ? (fillPrice(o)?.toFixed(2) ?? '—') : ''
+  if (executedOf(o) <= 0) return ''
+  const p = fillPrice(o)
+  const averaged = o.legs.some((l) => l.fills?.some((f) => f.price !== l.fills![0].price))
+  return p === undefined ? '—' : fmtExact(Number(p.toFixed(averaged ? 4 : 8)))
 }
 
 /** Decimals to show `v` with: at least 2, and at most `max` when it has more (sub-cent prices, 1/32 ticks, averages). */

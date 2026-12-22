@@ -17,7 +17,7 @@ import type {
 } from '@shared/types'
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
+import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET } from '../format'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
@@ -864,7 +864,7 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
         </div>
         <div className="muted">
           Account {intent.accountNumber} · ref {intent.externalIdentifier}
-          {intent.lastCheckAt ? ` · last checked ${new Date(intent.lastCheckAt).toLocaleTimeString([], { hour12: false })}${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
+          {intent.lastCheckAt ? ` · last checked ${fmtTimeET(intent.lastCheckAt)} ET${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
         </div>
         <button
           className="small"

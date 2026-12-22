@@ -27,6 +27,12 @@ describe('M20: the Fill column', () => {
     expect(fmtFill(filled([100]))).toBe('—')
     expect(fmtFill(filled([], 'Live'))).toBe('')
   })
+
+  it('keeps the decimals of a fill, and rounds an average of several prices to 4', () => {
+    expect(fmtFill(filled([0.0123, 0.0123]))).toBe('0.0123')
+    expect(fmtFill(filled([110.015625, 110.015625]))).toBe('110.015625')
+    expect(fmtFill(filled([110.015625, 110.03125]))).toBe('110.0234')
+  })
 })
 
 describe('P3: tables keep the decimals a price has', () => {

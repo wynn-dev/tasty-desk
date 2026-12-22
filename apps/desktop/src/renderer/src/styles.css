@@ -2236,6 +2236,20 @@ body:has(.app.locked) .modal-backdrop {
   max-height: 30vh;
   overflow: auto;
 }
+.price-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 2px 0;
+}
+.link-symbol {
+  cursor: pointer;
+}
+.link-symbol:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .alarm-bar {
   border-bottom: 1px solid var(--down);
 }

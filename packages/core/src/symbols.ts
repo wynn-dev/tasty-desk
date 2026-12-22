@@ -89,6 +89,18 @@ export function instrumentTypeOfSymbol(symbol: string): InstrumentType {
   }
 }
 
+/** Option roots that are not the underlying's own symbol: index series (`SPXW` is on SPX) and share classes. */
+const ROOT_UNDERLYING: Record<string, string> = { SPXW: 'SPX', SPXO: 'SPX', NDXP: 'NDX', RUTW: 'RUT', VIXW: 'VIX', BRKB: 'BRK/B', BFB: 'BF/B' }
+
+/** What a symbol's options are written on: an option's underlying, anything else itself. */
+export function underlyingSymbol(symbol: string): string {
+  const root = parseOcc(symbol)?.root
+  // a digit marks a contract adjusted for a corporate action (AAPL1)
+  if (root) return ROOT_UNDERLYING[root] ?? root.replace(/\d$/, '')
+  const future = /^\.(\/\S+)/.exec(symbol)
+  return future ? future[1] : symbol
+}
+
 export function isOption(t: InstrumentType): boolean {
   return t === 'Equity Option' || t === 'Future Option'
 }

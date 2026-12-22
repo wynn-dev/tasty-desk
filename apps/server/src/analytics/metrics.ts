@@ -131,7 +131,8 @@ export class MetricsService {
     if (this.queue.size) this.flushTimer = setTimeout(() => this.flush(), 0)
     if (!batch.length) return
     this.calls++
-    this.fetch(batch.map(([s]) => s)).then(
+    // async: a fetch that throws at once (brokerage not ready) must also settle the waiters
+    ;(async () => await this.fetch(batch.map(([s]) => s)))().then(
       (list) => {
         const by = new Map(list.map((m) => [m.symbol.toUpperCase(), m]))
         for (const [s, ws] of batch) {

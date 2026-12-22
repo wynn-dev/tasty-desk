@@ -42,6 +42,13 @@ test('H10: an unknown outcome behind 101 newer reviews still shows after a resta
     return list.find((i: any) => i.id === id)?.outcome
   }, unknownId)
   expect(still).toBe('unknown')
+  // A direct IPC reply can arrive after the event for the same intent.
+  // Both must carry this device's acknowledgement.
+  const rechecked = await a.page.evaluate((id) => window.tasty.recheckIntent(id), unknownId)
+  const device = await a.page.evaluate(() => window.tasty.server())
+  expect(rechecked.acknowledgedAt).toBeGreaterThan(0)
+  expect(rechecked.acknowledgedBy).toBe(device.deviceId)
+  await expect(row).toHaveCount(0)
   await a.close()
   await server.stop()
 })

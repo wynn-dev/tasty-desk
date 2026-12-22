@@ -131,6 +131,8 @@ export function pickStrikes(e: ChainExpiration, spot: number, iv: number, t: num
   )
 }
 
+const INITIAL_CHECK_MS = 250
+
 class SurfaceJob {
   readonly subs = new Set<SurfaceSubscriber>()
   plan: Plan | null = null
@@ -140,6 +142,7 @@ class SurfaceJob {
   last: VolSurface
   lastKey = ''
   timer: ReturnType<typeof setInterval> | null = null
+  initialCheck: ReturnType<typeof setInterval> | null = null
   lingerTimer: ReturnType<typeof setTimeout> | null = null
   planning: Promise<void> | null = null
   plannedAt = 0
@@ -216,6 +219,7 @@ export class SurfaceService {
   private release(job: SurfaceJob) {
     job.stopped = true
     if (job.timer) clearInterval(job.timer)
+    if (job.initialCheck) clearInterval(job.initialCheck)
     if (job.lingerTimer) clearTimeout(job.lingerTimer)
     job.timer = job.lingerTimer = null
     if (job.plan) this.deps.hub.releaseHeadless(job.plan.symbols)
@@ -280,6 +284,21 @@ export class SurfaceService {
       job.plannedAt = Date.now()
       if (job.state === 'error') job.state = 'loading'
       job.error = undefined
+      // New subscriptions get snapshots, but contracts shared with an open
+      // chain update individually. Publish early only once all are fresh.
+      // The first publish (including a normal tick) stops these checks.
+      if (!job.seq && this.o.intervalMs > INITIAL_CHECK_MS) {
+        job.initialCheck = setInterval(() => {
+          if (!hub.isConnected) return
+          const ready = symbols.every((s) => {
+            const q = hub.peek(s)
+            if (spotSyms.includes(s)) return quoteSpot(q) !== undefined
+            return (hub.greeksTime(s) ?? 0) >= job.plannedAt &&
+              q?.iv !== undefined && q.delta !== undefined && q.bid !== undefined && q.ask !== undefined
+          })
+          if (ready) this.rebuild(job)
+        }, INITIAL_CHECK_MS)
+      }
       this.deps.log?.(`surface ${job.symbol}: ${planned.length} expirations, ${options} options`)
     } catch (e) {
       job.plannedAt = Date.now()
@@ -324,6 +343,10 @@ export class SurfaceService {
   }
 
   private publish(job: SurfaceJob, force = false) {
+    if (job.initialCheck) {
+      clearInterval(job.initialCheck)
+      job.initialCheck = null
+    }
     const s = job.last
     // Only the content counts as a change (not asOf).
     const key = `${job.state}|${job.error ?? ''}|${JSON.stringify(s.grid)}|${s.expiries.map((e) => `${e.ivs.join(',')}:${e.bidIvs?.join(',') ?? ''}:${e.askIvs?.join(',') ?? ''}:${e.straddle ?? ''}`).join(';')}|${s.spot ?? ''}`

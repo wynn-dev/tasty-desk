@@ -3,9 +3,11 @@ import { EVT, applyQuoteMask, candleKey } from '@shared/ipc'
 import type { Candle, CandleUpdate, Quote, QuoteBatch, TimeSaleUpdate } from '@shared/types'
 import { QuoteFanout } from '@tasty-desk/core'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
+import { onDocumentEnd } from './document'
 
 interface WindowInterest {
   wc: WebContents
+  dispose: () => void
   /** set-based: a window re-sending its subscriptions (after a session change) never double counts */
   quotes: Set<string>
   candles: Map<string, number>
@@ -182,9 +184,8 @@ export class DesktopMarket {
   private interest(wc: WebContents): WindowInterest {
     let w = this.windows.get(wc.id)
     if (!w) {
-      w = { wc, quotes: new Set(), candles: new Map(), ts: new Map() }
+      w = { wc, dispose: onDocumentEnd(wc, (id) => this.dropWindow(id)), quotes: new Set(), candles: new Map(), ts: new Map() }
       this.windows.set(wc.id, w)
-      wc.once('destroyed', () => this.dropWindow(wc.id))
     }
     return w
   }
@@ -288,6 +289,7 @@ export class DesktopMarket {
 
   private dropWindow(id: number) {
     const w = this.windows.get(id)
+    w?.dispose()
     this.windows.delete(id)
     const { removed } = this.fan.drop(id)
     if (removed.length) this.client?.unsubscribeQuotes(removed)

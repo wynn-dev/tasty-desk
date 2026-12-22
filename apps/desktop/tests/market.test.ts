@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { EVT, QF_ASK, QF_BID, applyQuoteMask, encodeQuote } from '@shared/ipc'
 import type { CandleUpdate, Quote, QuoteBatch } from '@shared/types'
@@ -7,14 +8,16 @@ import { DesktopMarket } from '../src/main/market'
 /** A stand-in for Electron's WebContents. */
 function fakeWindow(id: number) {
   const sent: [string, unknown][] = []
-  let destroyed: (() => void) | null = null
+  const events = new EventEmitter()
   return {
     id,
     sent,
     isDestroyed: () => false,
     send: (ch: string, p: unknown) => sent.push([ch, p]),
-    once: (_e: string, cb: () => void) => (destroyed = cb),
-    destroy: () => destroyed?.()
+    once: events.once.bind(events),
+    off: events.off.bind(events),
+    events,
+    destroy: () => events.emit('destroyed')
   }
 }
 
@@ -41,6 +44,8 @@ function fakeClient() {
     },
     subscribeMetrics: vi.fn(),
     subscribeSurface: vi.fn(),
+    unsubscribeSurface: vi.fn(),
+    unsubscribeMetrics: vi.fn(),
     unsubscribeCandles: vi.fn(),
     subscribeTimeSales: vi.fn(),
     unsubscribeTimeSales: vi.fn()
@@ -233,4 +238,57 @@ it('keeps analytics through reconnects but drops subscriptions and values on a s
   a.emit('metrics', { symbol: 'QQQ' })
   reconnected.emit('surface', { symbol: 'QQQ' })
   expect(w.sent).toEqual([])
+})
+
+it('a reload releases the old document’s feeds and the new document gets its own subscriptions', () => {
+  const market = new DesktopMarket()
+  const analytics = new DesktopAnalytics()
+  const client = fakeClient()
+  market.attach(client as never)
+  analytics.attach(client as never)
+  const w = fakeWindow(1)
+  for (const event of ['did-navigate', 'render-process-gone', 'destroyed']) {
+    market.subscribeQuotes(w as never, ['SPY'])
+    market.subscribeCandles(w as never, 'SPY', '1m', 0, false)
+    market.subscribeTimeSales(w as never, 'SPY')
+    analytics.subscribeMetrics(w as never, ['SPY'])
+    analytics.subscribeSurface(w as never, 'SPY')
+    expect(market.subscriptionCount).toBe(3)
+    w.events.emit(event)
+    expect(market.subscriptionCount).toBe(0)
+    expect(w.events.eventNames()).toEqual([])
+  }
+  expect(client.candleSubs).toHaveLength(3)
+  expect(client.unsubscribeTimeSales).toHaveBeenCalledTimes(3)
+  expect(client.unsubscribeSurface).toHaveBeenCalledTimes(3)
+  expect(client.unsubscribeMetrics).toHaveBeenCalledTimes(3)
+})
+
+it('shares current analytics, then forgets them and ignores late events once the last window closes', () => {
+  const analytics = new DesktopAnalytics()
+  const client = fakeClient()
+  analytics.attach(client as never)
+  const watch = (id: number) => {
+    const w = fakeWindow(id)
+    analytics.subscribeMetrics(w as never, ['SPY'])
+    analytics.subscribeSurface(w as never, 'SPY')
+    return w
+  }
+  const push = () => {
+    client.emit('metrics', { symbol: 'SPY' })
+    client.emit('surface', { symbol: 'SPY' })
+  }
+  const first = watch(1)
+  push()
+  const second = watch(2)
+  first.destroy()
+  expect(second.sent).toHaveLength(2)
+  expect(client.unsubscribeSurface).not.toHaveBeenCalled()
+  second.destroy()
+  const next = watch(3)
+  expect(next.sent).toEqual([])
+  analytics.unsubscribeMetrics(next as never, ['SPY'])
+  analytics.unsubscribeSurface(next as never, 'SPY')
+  push()
+  expect(watch(4).sent).toEqual([])
 })

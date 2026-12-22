@@ -47,6 +47,9 @@ const startup: StartupTimes = { launchedAt: process.getCreationTime?.() ?? Date.
 // Snappier UI on macOS: keep the GPU compositor busy-free and avoid
 // renderer throttling for windows on secondary monitors.
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
+// Let Chromium suspend animation frames in hidden windows. Quote flushes and
+// deadlines still need their timers to run at full speed on every monitor.
+app.commandLine.appendSwitch('disable-background-timer-throttling')
 // e2e windows often sit behind other windows; keep them painting so tests see real frames.
 if (testHooksEnabled()) app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
 app.setName('Tasty Desk')

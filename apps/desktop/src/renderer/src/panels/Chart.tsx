@@ -16,10 +16,12 @@ import {
   type SeriesType,
   type SymbolChartState
 } from '@tasty-desk/charts'
+import { nameOf } from '@shared/symbols'
 import { chartStateKey } from '@tasty-desk/core/symbols'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
 import { endedOtherwise } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
+import { cancelTerms, intentTerms } from '@shared/terms'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
@@ -140,7 +142,7 @@ type Pending = { kind: 'replace'; order: Order; price: number; from?: number } |
 
 const orderTitle = (o: Order) => {
   const l = o.legs[0]
-  return l ? `${/^Buy/.test(l.action) ? 'BUY' : 'SELL'} ${fmtQty(l.remainingQuantity ?? l.quantity)} ${l.symbol} ${o.orderType.toUpperCase()}` : o.id
+  return l ? `${/^Buy/.test(l.action) ? 'BUY' : 'SELL'} ${fmtQty(l.remainingQuantity ?? l.quantity)} ${nameOf(l.symbol, l.instrumentType)} ${o.orderType.toUpperCase()}` : o.id
 }
 
 export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
@@ -470,7 +472,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     }
   }, [pending])
 
-  const settle = async () => {
+  const settle = async (terms: string) => {
     const p = pending
     if (!p || !engine || busy) return
     setBusy(true)
@@ -478,7 +480,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       if (p.kind === 'replace') {
         const it = review?.for === p ? review.intent : undefined
         if (!it) return
-        const r = await tasty.submitIntent({ intentId: it.id, accountNumber: it.accountNumber })
+        const r = await tasty.submitIntent({ intentId: it.id, accountNumber: it.accountNumber }, terms)
         putIntent(r)
         if (r.outcome === 'accepted' || r.outcome === 'pending') setNotice({ ok: true, text: `Order change sent: ${engine.formatPrice(p.price)}` })
         else {
@@ -486,7 +488,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           engine.setOrders(linesRef.current)
         }
       } else {
-        const r = await tasty.cancelOrder({ accountNumber: p.order.accountNumber, orderId: p.order.id })
+        const r = await tasty.cancelOrder({ accountNumber: p.order.accountNumber, orderId: p.order.id }, terms)
         putIntent(r)
         setNotice(
           endedOtherwise(r)
@@ -684,7 +686,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           danger={pending.kind === 'cancel'}
           busy={pending.kind === 'replace' && !(review?.for === pending && review.intent)}
           sending={busy}
-          onConfirm={() => void settle()}
+          terms={reviewedChange ? intentTerms(reviewedChange, orders) : cancelTerms([{ accountNumber: pending.order.accountNumber, orderId: pending.order.id }], orders)}
+          onConfirm={(terms) => void settle(terms)}
           onCancel={keep}
         >
           <p className="confirm-order">

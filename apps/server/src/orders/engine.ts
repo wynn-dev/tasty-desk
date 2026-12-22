@@ -1,4 +1,4 @@
-import { closingAction, compareVersions, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, orderTerms, QTY_EPS, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { asSent, bracketAsSent, closingAction, compareVersions, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, orderTerms, QTY_EPS, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -172,8 +172,6 @@ export interface EngineOptions {
   reconcile?: { fastMs?: number; slowMs?: number; fastForMs?: number }
   log?(line: string): void
 }
-
-const num8 = (x: number) => Number(x.toFixed(8))
 
 export function describeOrder(o: OrderRequest): string[] {
   const lines = o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol} (${l.instrumentType})`)
@@ -395,18 +393,11 @@ export class OrderEngine {
         throw new OrderError('bad_request', `Unknown symbol ${l.symbol}: ${(e as Error).message}`)
       }
       if (inst.instrumentType !== l.instrumentType) throw new OrderError('bad_request', `${l.symbol} is a ${inst.instrumentType}, not a ${l.instrumentType}`)
-      out.push({ instrumentType: inst.instrumentType, symbol: inst.symbol, quantity: num8(l.quantity), action: l.action })
-      legs.push({ symbol: inst.symbol, instrumentType: inst.instrumentType, streamerSymbol: inst.streamerSymbol, multiplier: inst.multiplier, action: l.action, quantity: num8(l.quantity) })
+      out.push({ instrumentType: inst.instrumentType, symbol: inst.symbol, quantity: l.quantity, action: l.action })
+      legs.push({ symbol: inst.symbol, instrumentType: inst.instrumentType, streamerSymbol: inst.streamerSymbol, multiplier: inst.multiplier, action: l.action, quantity: l.quantity })
     }
-    const order: OrderRequest = {
-      orderType: o.orderType,
-      timeInForce: o.timeInForce,
-      gtcDate: o.timeInForce === 'GTD' ? o.gtcDate : undefined,
-      price: o.orderType === 'Limit' || o.orderType === 'Stop Limit' ? num8(o.price!) : undefined,
-      priceEffect: o.orderType === 'Limit' || o.orderType === 'Stop Limit' ? o.priceEffect : undefined,
-      stopTrigger: o.orderType === 'Stop' || o.orderType === 'Stop Limit' ? num8(o.stopTrigger!) : undefined,
-      legs: out
-    }
+    const order = asSent({ ...o, legs: out })
+    order.legs.forEach((l, i) => (legs[i].quantity = l.quantity))
     return { order, legs }
   }
 
@@ -467,7 +458,7 @@ export class OrderEngine {
       const errs = validateBracket(params.bracket)
       if (errs.length) throw new OrderError('bad_request', errs.join('; '))
       const f = await this.freezeOrder(port, params.bracket.entry)
-      const b: BracketRequest = { ...params.bracket, entry: f.order, takeProfit: params.bracket.takeProfit !== undefined ? num8(params.bracket.takeProfit) : undefined, stopLoss: params.bracket.stopLoss !== undefined ? num8(params.bracket.stopLoss) : undefined }
+      const b = bracketAsSent({ ...params.bracket, entry: f.order })
       const leg = f.order.legs[0]
       const unsynced = port.accountUnavailable?.(acct.accountNumber)
       if (unsynced) throw new OrderError('not_connected', `${unsynced}; a bracket needs the account's positions and orders. Try again shortly.`)

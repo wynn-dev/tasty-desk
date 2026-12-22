@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
+import { approvalTerms } from '@shared/terms'
 import type { AgentApproval } from '@shared/types'
 import { tasty } from '../api'
 import { useLock } from '../store/app'
+import { ActButton } from './ActButton'
 import { cleanError } from './common'
 import { Modal, settleFocus } from './Modal'
 
@@ -68,11 +70,11 @@ function ApprovalCard({ request, waiting, onAnswered }: { request: AgentApproval
     onAnswered()
     void tasty.respondApproval(request.id, false)
   }
-  const approve = async () => {
+  const approve = async (terms: string) => {
     setAnswering(true)
     setErr(null)
     try {
-      await tasty.respondApproval(request.id, true)
+      await tasty.respondApproval(request.id, true, terms)
       onAnswered()
     } catch (e) {
       setErr(cleanError(e))
@@ -99,9 +101,9 @@ function ApprovalCard({ request, waiting, onAnswered }: { request: AgentApproval
         <button className="danger" data-safe disabled={answering} onClick={reject}>
           Reject
         </button>
-        <button className="primary" disabled={answering} onClick={() => void approve()}>
+        <ActButton className="primary" disabled={answering} terms={approvalTerms(request)} onAct={(terms) => void approve(terms)}>
           {answering ? 'Waiting…' : 'Approve'}
-        </button>
+        </ActButton>
       </div>
     </Modal>
   )

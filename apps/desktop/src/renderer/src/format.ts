@@ -37,9 +37,15 @@ export function fmtExact(v: number | undefined): string {
   return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8, useGrouping: false })
 }
 
-/** An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did. */
+/**
+ * An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did.
+ * A price every fill had is shown exactly; an average of several is rounded to 4 decimals.
+ */
 export function fmtFill(o: Order): string {
-  return executedOf(o) > 0 ? (fillPrice(o)?.toFixed(2) ?? '—') : ''
+  if (executedOf(o) <= 0) return ''
+  const p = fillPrice(o)
+  const averaged = o.legs.some((l) => l.fills?.some((f) => f.price !== l.fills![0].price))
+  return p === undefined ? '—' : fmtExact(Number(p.toFixed(averaged ? 4 : 8)))
 }
 
 /** Decimals to show `v` with: at least 2, and at most `max` when it has more (sub-cent prices, 1/32 ticks, averages). */
@@ -72,9 +78,10 @@ export function fmtInt(v: number | undefined): string {
   return fmtFixed(v, 0)
 }
 
+/** A quantity with all the decimals an order can have (8): a small one never reads as 0. */
 export function fmtQty(v: number): string {
   if (Number.isInteger(v)) return String(v)
-  return fmtFixed(v, 4).replace(/\.?0+$/, '')
+  return fmtFixed(v, 8).replace(/\.?0+$/, '')
 }
 
 export const signClass = (v: number | undefined) => (v === undefined || !Number.isFinite(v) || v === 0 ? '' : v > 0 ? 'up' : 'down')

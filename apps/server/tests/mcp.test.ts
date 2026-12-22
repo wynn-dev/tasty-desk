@@ -280,6 +280,19 @@ describe('preview_order / place_order', () => {
     expect(c.f.broker.transmits).toHaveLength(0)
   })
 
+  it('refuses a quantity or price too small to send, and says why', async () => {
+    const c = toolContext(placing)
+    for (const [order, why] of [
+      [limit(100, 0.000000001), /Quantity for AAPL is too small/],
+      [limit(0.000000001), /Limit price is too small/]
+    ] as const) {
+      const r = await callTool(c.ctx, 'preview_order', { accountNumber: 'A1', order })
+      expect(r.isError).toBe(true)
+      expect(text(r)).toMatch(why)
+    }
+    expect(c.f.broker.dryRuns).toHaveLength(0)
+  })
+
   it('refuses above the premium cap without asking', async () => {
     const c = toolContext(placing)
     const id = await previewId(c, limit(200, 10))

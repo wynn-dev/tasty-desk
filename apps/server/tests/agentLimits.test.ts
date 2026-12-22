@@ -667,7 +667,7 @@ describe('what an approval shows', () => {
     ['a stop-limit', [{ 'order-type': 'Stop Limit', price: '12.32', 'stop-trigger': '12.34', 'time-in-force': 'GTC' }], ['Buy to Open 1 AAPL · Stop Limit $12.32 debit, trigger $12.34, GTC · Live']],
     ['a market order', [{ 'order-type': 'Market', price: undefined, 'price-effect': undefined, status: 'Received' }], ['Buy to Open 1 AAPL · Market, Day · Received']],
     ['a GTD order', [{ 'time-in-force': 'GTD', 'gtc-date': '2030-01-15' }], ['Buy to Open 1 AAPL · Limit $1.00 debit, GTD until 2030-01-15 · Live']],
-    ['several legs', [{ 'price-effect': 'Credit', legs: [leg('Buy to Open', '2', '2', 'AAPL  300118C00100000', 'Equity Option'), leg('Sell to Open', '2', '2', 'AAPL  300118C00110000', 'Equity Option')] }], ['Buy to Open 2 AAPL  300118C00100000 / Sell to Open 2 AAPL  300118C00110000 · Limit $1.00 credit, Day · Live']],
+    ['several legs', [{ 'price-effect': 'Credit', legs: [leg('Buy to Open', '2', '2', 'AAPL  300118C00100000', 'Equity Option'), leg('Sell to Open', '2', '2', 'AAPL  300118C00110000', 'Equity Option')] }], ['Buy to Open 2 AAPL 01/18/30 100C / Sell to Open 2 AAPL 01/18/30 110C · Limit $1.00 credit, Day · Live']],
     ['a partly filled order', [{ legs: [leg('Buy to Open', '10', '4')] }], ['Buy to Open 4 of 10 AAPL remaining · Limit $1.00 debit, Day · Live']],
     ['a price tastytrade left out', [{ price: undefined }], ['Buy to Open 1 AAPL · Limit (price unknown) debit, Day · Live']],
     [

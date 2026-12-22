@@ -23,6 +23,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
+import { approvalTerms, cancelTerms, CHANGED, intentTerms } from '@shared/terms'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -123,8 +124,11 @@ function noteAccount(s: AccountSnapshot, live = true) {
 
 const ownWorkingOrder = (i: OrderIntent) => workingOrder(i) && i.principal.kind === 'device' && i.principal.id === link?.client?.deviceId
 
-/** Keep working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
-const unresolved = (i: OrderIntent) => ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
+/** A review that can still be sent. */
+const sendable = (i: OrderIntent) => i.outcome === 'reviewed' && Date.now() < i.expiresAt
+
+/** Keep reviews that can be sent, working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
+const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
 
 /** Store an intent and show it; returns what is shown. */
 function noteIntent(raw: OrderIntent): OrderIntent {
@@ -404,7 +408,7 @@ async function runCancel(c: TastyDeskClient, t: CancelTarget, grant: OrderGrant)
 }
 
 /** The batch each window is confirming: exactly these targets are cancelled, once. */
-const cancelPlans = new Map<number, { id: string; client: TastyDeskClient; targets: CancelTarget[] }>()
+const cancelPlans = new Map<number, { id: string; client: TastyDeskClient; targets: CancelTarget[]; terms: string }>()
 
 function client() {
   const c = link.client
@@ -632,37 +636,44 @@ function registerIpc() {
 
   // Orders (protocol v2): preview into a server-stored intent, then submit
   // that intent. Every call names its account; nothing is rebuilt here.
-  handle(IPC.preview, async (_e, p: PreviewParams) => {
-    // `submit: true` (simulator/sandbox quick send) sends at once: same gate as a submit.
-    if (p?.submit) {
-      const c = client()
-      const clientRequestId = p.clientRequestId ?? crypto.randomUUID()
-      await authorize(`quick:${clientRequestId}`, `send an order on ${p.accountNumber}`)
-      const action = sending(c, { id: localId(clientRequestId), clientRequestId, accountNumber: p.accountNumber, operation: p.operation ?? 'place', summary: [`Order on ${p.accountNumber}`] })
-      try {
-        return noteFrom(c, await c.call('orders.preview', { ...p, clientRequestId }))
-      } catch (e) {
-        return lost(c, e, byRequest(c, clientRequestId), action)
-      }
-    }
-    const i = await call('orders.preview', p)
-    noteIntent(i)
-    return i
+  handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
+    const i = noteIntent(await call('orders.preview', p))
+    // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
+    const send = submit && i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i, []) === said
+    return send ? submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said) : i
   })
-  handle(IPC.submitIntent, async (_e, p: SubmitParams) => {
+  const allOrders = () => [...accounts.values()].flatMap((a) => a.orders)
+  /** What the button stood for when it was pressed must be what goes out now. (Every button says it; only a script may leave it out.) */
+  const assertSaid = (said: string | undefined, now: string) => {
+    if (said !== undefined && said !== now) throw new Error(CHANGED)
+  }
+  /** The review to send, asked from the server if it is not at hand. */
+  const review = async (id: string): Promise<OrderIntent> => {
+    const at = intents.get(id)
+    if (at) return at
+    const c = client()
+    try {
+      return noteFrom(c, await c.call('intents.get', { intentId: id }))
+    } catch (e) {
+      throw new Error((e as RpcError).code === ERR.notFound ? 'The server has no record of this review. Nothing was sent. Review it again.' : 'This review could not be checked with the server. Nothing was sent. Try again.')
+    }
+  }
+  const submitIntent = async (p: SubmitParams, said?: string) => {
     const c = client()
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
-    const known = intents.get(target.intentId)
+    const known = await review(target.intentId)
+    if (c !== link.client) throw new Error('The server connection changed.')
+    assertSaid(said, intentTerms(known, allOrders()))
     // Same gate as every order action: refused while locked, Touch ID per
     // policy, and the grant is for THIS intent only.
-    const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, intents))
+    const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
     grant.assertValid()
     const action = sending(c, {
       id: target.intentId,
       accountNumber: target.accountNumber,
-      operation: known?.operation ?? 'place',
-      summary: known?.summary ?? [`Order on ${target.accountNumber}`],
-      target: { accountNumber: target.accountNumber, orderId: known?.targetOrderId, complexOrderId: known?.targetComplexOrderId }
+      operation: known.operation,
+      summary: known.summary,
+      target: { accountNumber: target.accountNumber, orderId: known.targetOrderId, complexOrderId: known.targetComplexOrderId }
     })
     try {
       // The SDK retries with the same intent id across reconnects (never sends
@@ -671,10 +682,12 @@ function registerIpc() {
     } catch (e) {
       return lost(c, e, intents.get(target.intentId) ?? known, action)
     }
-  })
-  handle(IPC.cancelOrder, async (_e, p: CancelTarget) => {
+  }
+  handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => submitIntent(p, said))
+  handle(IPC.cancelOrder, async (_e, p: CancelTarget, said?: string) => {
     const c = client()
     const [t] = cancelTargets([p])
+    assertSaid(said, cancelTerms([t], allOrders()))
     if (cancelsInFlight.has(cancelKey(t))) throw new Error('This order is already being cancelled.')
     return runCancel(c, t, await authorize(`cancel:${cancelKey(t)}`, cancelPrompt([t], accounts)))
   })
@@ -682,9 +695,9 @@ function registerIpc() {
   handle(IPC.planCancels, (e, raw: unknown): CancelPlan => {
     const targets = cancelTargets(raw)
     if (!targets.length) throw new Error('Nothing to cancel.')
-    const plan = { id: crypto.randomUUID(), client: client(), targets }
+    const plan = { id: crypto.randomUUID(), client: client(), targets, terms: cancelTerms(targets, allOrders()) }
     cancelPlans.set(e.sender.id, plan)
-    return { id: plan.id, ...describeCancels(targets, accounts) }
+    return { id: plan.id, terms: plan.terms, ...describeCancels(targets, accounts) }
   })
   // Step 2: the confirmed plan, once. One prompt with the same list, one grant for exactly that batch.
   handle(IPC.cancelOrders, async (e, planId: string): Promise<CancelJobResult[]> => {
@@ -692,6 +705,7 @@ function registerIpc() {
     if (!plan || plan.id !== planId) throw new Error('This list of cancels is out of date. Nothing was sent; try again.')
     cancelPlans.delete(e.sender.id)
     const { client: c, targets } = plan
+    assertSaid(plan.terms, cancelTerms(targets, allOrders()))
     const out: CancelJobResult[] = targets.map((t) => ({ label: describeTarget(t, accounts) }))
     const grant = await authorize(`cancel-batch:${targets.map(cancelKey).sort().join(',')}`, cancelPrompt(targets, accounts))
     let next = 0
@@ -750,11 +764,12 @@ function registerIpc() {
     const { token, url } = await call('agent.token')
     clipboard.writeText(kind === 'token' ? token : `claude mcp add --transport http tasty-desk ${url} --header "Authorization: Bearer ${token}"`)
   })
-  handle(IPC.agentRespond, async (_e, id: string, approved: boolean) => {
+  handle(IPC.agentRespond, async (_e, id: string, approved: boolean, said?: string) => {
     // Approving an agent's order is placing it.
     if (approved === true) {
       const a = approvals.get(String(id))
       if (!a) throw new Error('This request is no longer waiting for an answer.')
+      assertSaid(said, approvalTerms(a))
       await authorize(`approval:${a.id}`, `approve an agent's order action: ${a.title}: ${a.lines.join('; ')}`)
     }
     await call('approvals.respond', { id: String(id), approved: approved === true })

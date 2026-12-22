@@ -129,3 +129,10 @@ export function optionLabel(symbol: string): string {
   if (m) return `${m[1]} ${m[3].slice(2, 4)}/${m[3].slice(4)} ${m[5]}${m[4]} (${m[2]})`
   return symbol
 }
+
+/** The exact contract: how an instrument is named wherever something can be done with it. The year is always said: the same month and day exist in several years. */
+export function nameOf(symbol: string, type: string): string {
+  if (!isOption(type as InstrumentType)) return symbol
+  const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
+  return yy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yy}`) : symbol
+}

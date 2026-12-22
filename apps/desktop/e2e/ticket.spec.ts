@@ -128,14 +128,14 @@ test('16: a staged close never turns into an order in another symbol', async () 
   await t.type.selectOption('Stop')
   await t.stop.fill('250')
   await t.tif.selectOption('GTC')
-  await expect(t.review).toContainText('SELL 100 AAPL')
+  await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   // the linked symbol changes
   await pickSymbol(panel(page, 'chart'), 'SPY')
   await expect(t.ticket.locator('.legs')).toContainText('SPY')
   await expect(t.qty).toHaveValue('1')
   await expect(t.type).toHaveValue('Limit')
   await expect(t.tif).toHaveValue('Day')
-  await expect(t.review).toContainText('BUY 1 SPY')
+  await expect(t.review).toContainText('BUY TO CLOSE 1 SPY')
   await expect(t.ticket.locator('.ticket-notice')).toContainText('AAPL')
   // and the stop is gone, not hidden
   await t.type.selectOption('Stop')
@@ -158,7 +158,7 @@ test('16: a stop, bracket or time in force set for one symbol is not on the next
   await t.qty.fill('40')
   // Close on another symbol: its own size and side, and nothing of the MSFT draft
   await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
-  await expect(t.review).toContainText('SELL 100 AAPL')
+  await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   await expect(t.type).toHaveValue('Limit')
   await expect(t.tif).toHaveValue('Day')
   // a leg added to the close is its own order, not 100 contracts
@@ -174,7 +174,7 @@ test('16: a stop, bracket or time in force set for one symbol is not on the next
 async function sendClose(page: Page, limit: string) {
   const t = ticketOf(page)
   await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
-  await expect(t.review).toContainText('SELL 100 AAPL')
+  await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   await t.price.fill(limit)
   await t.price.press('Enter')
   await expect(t.ticket.locator('.review-frozen')).toContainText('Sell to Close 100 AAPL')
@@ -191,7 +191,7 @@ test('16: a filled close stays sent and never becomes an opening order', async (
   const t = await sendClose(page, '1')
   await expect(panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ })).toHaveCount(0, { timeout: 15_000 })
   await page.waitForTimeout(500)
-  await expect(t.ticket.getByRole('button', { name: 'New order' })).toContainText('SELL 100 AAPL')
+  await expect(t.ticket.getByRole('button', { name: 'New order' })).toContainText('SELL TO CLOSE 100 AAPL')
   await t.price.press('Enter')
   await page.waitForTimeout(500)
   await t.price.press('Control+Enter')
@@ -226,17 +226,17 @@ test('10: changing a leg ratio or side drops the net price and its debit or cred
   const mid = t.ticket.getByRole('button', { name: 'Mid', exact: true })
   await expect(t.price).not.toHaveAttribute('placeholder', '0.00')
   await mid.click()
-  await expect(t.review).toContainText('DEBIT')
+  await expect(t.review).toContainText(' DB · ')
   // 1×20: a credit at any strikes and expiration the simulator's date gives
   await rows.nth(1).locator('input').fill('20')
   await expect(t.price).toHaveValue('')
-  await expect(t.review).toContainText('CREDIT')
+  await expect(t.review).toContainText(' CR · ')
   await t.review.click()
   await expect(t.ticket.locator('.review-frozen')).toContainText(/Limit \$[\d.,]+ credit/)
   // the other side of the long leg: nothing left of the reviewed price
   await rows.nth(1).locator('select').selectOption('Buy to Open')
   await expect(t.price).toHaveValue('')
-  await expect(t.review).toContainText('DEBIT')
+  await expect(t.review).toContainText(' DB · ')
 })
 
 /** The main process answers symbol lookups only when the test releases them, in the order the test wants. */
@@ -262,7 +262,7 @@ test('16: Sell, size and price chosen during a symbol lookup are on the new symb
   const release = await holdLookups(page, ['NVDA'])
   // a closing order for AAPL: Sell 100, GTC
   await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
-  await expect(t.review).toContainText('SELL 100 AAPL')
+  await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   await t.tif.selectOption('GTC')
   await pickSymbol(t.ticket, 'NVDA')
   await t.ticket.locator('.side-toggle .sell').click()
@@ -314,7 +314,7 @@ test('16: of two symbol lookups only the newest counts, also when the older one 
   await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
   await release('SPY')
   await page.waitForTimeout(500)
-  await expect(t.review).toContainText('SELL 100 AAPL')
+  await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   await expect(t.ticket.locator('.symbol-input input')).toHaveValue('AAPL')
 })
 
@@ -356,4 +356,35 @@ test('16: after a symbol lookup that fails, the ticket says so and nothing can b
   await expect(t.ticket.locator('.error-box')).toHaveCount(0)
   await expect(t.review).toContainText('BUY 1 NVDA')
   await expect(t.review).toBeEnabled()
+})
+
+test('the button says all of what goes out, exits and expiry included, before and after the review and on Quick send', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pickSymbol(t.ticket, 'AAPL')
+  await t.type.selectOption('Stop Limit')
+  await t.stop.fill('900')
+  await t.price.fill('901.25')
+  await t.tif.selectOption('GTD')
+  await t.ticket.locator('label', { hasText: 'Good until' }).locator('input').fill('2099-12-31')
+  const says = (exits: string) => `BUY 1 AAPL · STP LMT 900/901.25 · GTD 2099-12-31 · ${exits} · SIM · 5WT00001`
+  await t.ticket.getByRole('checkbox', { name: /Attach take-profit/ }).check()
+  await expect(t.review).toContainText(says('TP ? GTC / SL ? GTC'))
+  await t.ticket.locator('label', { hasText: 'Take profit' }).locator('input').fill('950.5')
+  await t.ticket.locator('label', { hasText: 'Stop loss' }).locator('input').fill('800')
+  const words = says('TP 950.5 GTC / SL 800 GTC')
+  await expect(t.review).toContainText(words)
+  await t.review.click()
+  await expect(t.send).toContainText(words)
+  // whole, and in view without a scroll
+  const seen = await t.send.evaluate((el) => {
+    const [b, v] = [el.getBoundingClientRect(), el.closest('.ticket-body')!.getBoundingClientRect()]
+    return { inView: b.top >= v.top && b.bottom <= v.bottom + 0.5, cut: [el, ...el.querySelectorAll('*')].some((x) => x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 0) }
+  })
+  expect(seen).toEqual({ inView: true, cut: false })
+
+  await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+  await t.ticket.getByRole('button', { name: 'Edit order' }).click()
+  await expect(t.send).toContainText(words)
+  await expect(t.review).toHaveCount(0)
 })

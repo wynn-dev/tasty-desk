@@ -528,6 +528,9 @@ table.grid {
 .grid td.wrap {
   white-space: normal;
 }
+.grid .whole {
+  white-space: nowrap;
+}
 .grid td.actions {
   text-align: right;
   width: 1%;
@@ -2213,18 +2216,82 @@ body:has(.app.locked) .modal-backdrop {
   border-radius: 3px;
   font: 11px/1.45 var(--mono, ui-monospace, monospace);
 }
-.outcome-unknown button,
-.inflight button {
-  margin-left: 6px;
-}
-.inflight {
-  padding: 4px 8px 0;
+/* What a panel says above its rows never takes their place: under half of what the toolbar leaves, the rest scrolls. */
+.notices {
+  flex: none;
+  max-height: calc((100cqh - 31px) * 0.45);
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
   font-size: 12px;
 }
-.inflight-row {
-  padding: 4px 0;
+.outcome-unknown button,
+.inflight .error-box button {
+  margin-left: 6px;
 }
-.inline-confirm {
+.inflight-row {
+  padding: 4px 8px;
+}
+.inflight-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+}
+.inflight-head b {
+  margin-right: 4px;
+}
+/* a low panel: the notice is its one line of buttons, and the rows need the room of the column names */
+@container panel (max-height: 190px) {
+  .notices > *,
+  .inflight > * {
+    margin-top: 2px;
+    margin-bottom: 2px;
+  }
+  .notices .warn-box,
+  .notices .error-box {
+    padding: 2px 6px;
+  }
+  .notices:not(:empty) ~ .scroll .grid th {
+    position: static;
+  }
+}
+/* the lowest a panel gets: a row itself shows, not only the column names */
+@container panel (max-height: 110px) {
+  .notices:not(:empty) ~ .scroll .orders thead {
+    display: none;
+  }
+}
+@container panel (max-height: 190px) and (max-width: 260px) {
+  .inflight-head .if-room {
+    display: none;
+  }
+  .inflight-head b {
+    margin-right: 0;
+    text-transform: capitalize;
+  }
+  .inflight-head button.small {
+    padding-inline: 5px;
+  }
+}
+/* "it changed while you pressed": over the button and over dialogs */
+.press-again {
+  position: fixed;
+  z-index: 4000;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 9px;
+  background: var(--panel-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+  color: var(--text-strong);
+  font-size: 11.5px;
+  line-height: 1.35;
+  pointer-events: none;
+}
+.inline-confirm,
+.change-actions {
   display: inline-flex;
   gap: 4px;
 }
@@ -2235,6 +2302,20 @@ body:has(.app.locked) .modal-backdrop {
 .cancel-results {
   max-height: 30vh;
   overflow: auto;
+}
+.price-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 2px 0;
+}
+.link-symbol {
+  cursor: pointer;
+}
+.link-symbol:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .alarm-bar {
   border-bottom: 1px solid var(--down);

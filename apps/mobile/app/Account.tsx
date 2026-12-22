@@ -1,7 +1,7 @@
 // Account line, positions (grouped by underlying, P/L day/open, greeks) and
 // orders (alarms and unresolved actions first, working with swipe-to-cancel and
 // change-price, then filled today).
-import { optionLabel } from '@tasty-desk/core/symbols'
+import { nameOf } from '@tasty-desk/core/symbols'
 import { orderStatus } from '@tasty-desk/core/orderStatus'
 import type { Order, OrderIntent, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
@@ -100,7 +100,7 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                     <Row
                       key={v.p.key}
                       text={text}
-                      name={`${v.p.quantity > 0 ? '+' : ''}${signedQty(v.p.quantity)} ${v.p.instrumentType.includes('Option') ? optionLabel(v.p.symbol) : v.p.symbol}`}
+                      name={`${v.p.quantity > 0 ? '+' : ''}${signedQty(v.p.quantity)} ${nameOf(v.p.symbol, v.p.instrumentType)}`}
                       short={v.p.quantity < 0}
                       average={v.p.averageOpenPrice}
                       mark={v.mark}

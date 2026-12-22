@@ -124,6 +124,8 @@ export type DesktopCandleUpdate = CandleUpdate & { stale?: boolean }
 /** What a batch of cancels will hit, written by main from the exact targets. Confirming its id cancels those and nothing else. */
 export interface CancelPlan {
   id: string
+  /** what it cancels in full (shared/terms.ts): once that reads differently, the plan is refused */
+  terms: string
   /** one group per account, one line per order or bracket */
   groups: { title: string; lines: string[] }[]
 }
@@ -171,15 +173,23 @@ export interface TastyApi {
   accountSnapshot(): Promise<AccountSnapshot>
   selectAccount(accountNumber: string): Promise<void>
 
-  /** Dry-run into a server-stored intent: the exact request that would be sent. */
-  preview(p: PreviewParams): Promise<OrderIntent>
-  /** Send exactly that intent, at most once (retried with the same id if the link drops). */
-  submitIntent(p: SubmitParams): Promise<OrderIntent>
+  /**
+   * Dry-run into a server-stored intent: the exact request that would be sent.
+   * With `submit` (quick send) it is sent too, but only if it reads exactly as
+   * `said`, the words on the button; else it comes back reviewed, not sent.
+   */
+  preview(p: PreviewParams, said?: string): Promise<OrderIntent>
+  /**
+   * Send exactly that intent, at most once (retried with the same id if the link drops).
+   * Here and below `said` is what the button stood for when it was pressed
+   * (shared/terms.ts): if main reads anything else now, nothing is sent.
+   */
+  submitIntent(p: SubmitParams, said: string): Promise<OrderIntent>
   /** Cancel an order or a complex order (main adds the idempotency key). */
-  cancelOrder(p: CancelTarget): Promise<OrderIntent>
+  cancelOrder(p: CancelTarget, said: string): Promise<OrderIntent>
   /** Cancel All or a bracket, step 1: the exact list to confirm. Sends nothing. */
   planCancels(targets: CancelTarget[]): Promise<CancelPlan>
-  /** Step 2: ONE authorization prompt with the same list, then one cancel each (at most 4 at a time). A plan works once. */
+  /** Step 2: ONE authorization prompt with the same list, then one cancel each (at most 4 at a time). A plan works once, and only while its orders are as listed. */
   cancelOrders(planId: string): Promise<CancelJobResult[]>
   /** Review another cancel after an unknown one (one of its `cancelAgain`). Sends nothing: show its summary, then submitIntent. */
   reviewCancelAgain(intentId: string, orderId?: string): Promise<OrderIntent>
@@ -215,7 +225,7 @@ export interface TastyApi {
   regenerateAgentToken(): Promise<AgentStatus>
   /** Main fetches the token from the server (admin devices only) and writes it, or the Claude Code command, to the clipboard. */
   copyAgent(kind: 'token' | 'command'): Promise<void>
-  respondApproval(id: string, approved: boolean): Promise<void>
+  respondApproval(id: string, approved: boolean, said?: string): Promise<void>
 
   perf(): Promise<PerfStats>
   reportRendererPerf(stats: { fps: number; longTasks: number; patchApplyMs: number }): void

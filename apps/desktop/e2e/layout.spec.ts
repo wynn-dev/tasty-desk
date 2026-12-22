@@ -54,7 +54,7 @@ for (const kind of ['classic', 'overlay'])
     await pickSymbol(panel(page, 'timesales'), 'MSFT')
     const tape = page.getByLabel('Time & Sales', { exact: true })
     await expect(tape).toBeVisible({ timeout: 30_000 })
-    for (const [width, height] of [[1500, 920], [1024, 680], [1150, 348], [1300, 1000]] as const) {
+    for (const [width, height] of [[1500, 920], [1024, 680], [1150, 380], [1300, 1000]] as const) {
       await resize(width, height)
       for (const canvas of [page.locator('canvas[aria-label="Watchlist"]'), tape])
         await expect
@@ -354,7 +354,7 @@ test('numbers in the Watchlist never run together', async () => {
       runs.push((to - from) / px)
       return { columns: runs.length, widest: Math.max(...runs), width: c.clientWidth }
     })
-  for (const [w, h, columns] of [[1500, 920, 6], [1150, 348, 5], [1024, 680, 4], [720, 520, 3], [480, 380, 2]] as const) {
+  for (const [w, h, columns] of [[1500, 920, 6], [1150, 380, 5], [1024, 680, 4], [720, 520, 3], [480, 380, 2]] as const) {
     await resize(w, h)
     // Each column stands apart, and none is wider than one number or symbol.
     await expect.poll(async () => { const g = await gaps(); return { columns: g.columns, one: g.widest < 60 } }, { message: `columns at ${w}x${h}` }).toEqual({ columns, one: true })

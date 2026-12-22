@@ -2224,7 +2224,8 @@ body:has(.app.locked) .modal-backdrop {
 .inflight-row {
   padding: 4px 8px;
 }
-.inline-confirm {
+.inline-confirm,
+.change-actions {
   display: inline-flex;
   gap: 4px;
 }

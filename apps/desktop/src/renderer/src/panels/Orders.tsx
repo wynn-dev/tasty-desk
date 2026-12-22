@@ -231,7 +231,7 @@ const Row = memo(function Row({ o, link, onCancelBracket }: { o: Order; link: Li
         <td colSpan={8}>
           <div className="price-change">
             <span className={err ? 'down' : 'muted'}>{err ?? `New ${priceName}. The order stays as it is until a reviewed change is sent.`}</span>
-            <span className="inline-confirm">
+            <span className="change-actions">
               <button className="small primary" disabled={busy} onClick={() => void reviewChange()}>
                 {busy ? 'Checking…' : 'Review'}
               </button>

@@ -1,0 +1,148 @@
+/* Vol Surface panel */
+.vs-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.vs-main {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+.vs-rail {
+  width: clamp(260px, 30%, 380px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+}
+.vs-rail > div {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.vs-rail > div + div {
+  border-top: 1px solid var(--line);
+}
+.vs-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  outline: none;
+  touch-action: none;
+}
+.vs-canvas:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.vs-canvas.orbit {
+  cursor: grab;
+}
+.vs-canvas.dragging {
+  cursor: grabbing;
+}
+.vs-note {
+  position: absolute;
+  inset: 0;
+  background: var(--panel);
+}
+.vs-note > .empty {
+  height: 100%;
+}
+
+/* the exact point: selected, or the one under the pointer */
+.vs-read {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  border-bottom: 1px solid var(--line);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+.vs-read > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 0 10px;
+  min-width: 58px;
+  white-space: nowrap;
+  border-right: 1px solid var(--line);
+}
+.vs-read > div.wide {
+  min-width: 128px;
+}
+.vs-read > div.pair {
+  min-width: 92px;
+}
+.vs-read span {
+  font-size: 9.5px;
+  line-height: 13px;
+  color: var(--muted);
+}
+.vs-read b {
+  font-weight: 600;
+  line-height: 15px;
+  color: var(--text-strong);
+}
+.vs-read .kind {
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 5px;
+}
+.vs-read.sel .wide {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.vs-read.hover .wide {
+  box-shadow: inset 2px 0 0 var(--text);
+}
+.vs-read .last {
+  border-right: none;
+}
+.vs-read button {
+  margin: auto 8px auto auto;
+}
+
+.vs-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 23px;
+  padding: 0 8px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.vs-foot .key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.vs-foot svg {
+  flex: none;
+}
+.vs-foot .spacer {
+  flex: 1;
+}
+.vs-foot .warn {
+  color: var(--text);
+}
+@container (max-width: 640px) {
+  .vs-read > div {
+    padding: 0 7px;
+    min-width: 46px;
+  }
+  .vs-read > div.wide {
+    min-width: 108px;
+  }
+  .vs-read > div.opt,
+  .vs-foot .opt {
+    display: none;
+  }
+}

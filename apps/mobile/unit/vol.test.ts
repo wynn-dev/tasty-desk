@@ -65,7 +65,7 @@ describe('heatmap', () => {
           }
           const point = resolveSelection([slice], sel)!.point
           expect(sel).toEqual({ expiry: slice.key, strike: point!.strike, delta: d })
-          expect(heatReadout(slice, point, sel.delta, 390)).toEqual({ delta: d, iv: cell.iv, cell: true })
+          expect(heatReadout(slice, point, sel.delta, 390)).toEqual({ delta: d, iv: cell.iv, strike: point!.strike, cell: true })
         }
   })
 
@@ -73,7 +73,20 @@ describe('heatmap', () => {
     const [slice] = await slicesOf('NVDA')
     const point = slice.pts[0]
     expect(heatDeltas(390)).not.toContain(0.25)
-    expect(heatReadout(slice, point, 0.25, 390)).toEqual({ delta: point.delta, iv: point.iv, cell: false })
+    expect(heatReadout(slice, point, 0.25, 390)).toEqual({ delta: point.delta, iv: point.iv, strike: point.strike, cell: false })
+  })
+
+  it('names the strike nearest to the cell now, after the price has moved', async () => {
+    const [before] = await slicesOf('NVDA')
+    const sel = cellSelection(before, 0.4)
+    sim.market.equity('NVDA').price -= 5
+    const [now] = await slicesOf('NVDA')
+    const saved = resolveSelection([now], sel)!.point!
+    const read = heatReadout(now, saved, sel.delta, 390)
+    expect(saved.strike).toBe(sel.strike)
+    expect(read.strike).toBeLessThan(saved.strike)
+    // and touching the cell again selects it
+    expect(cellSelection(now, 0.4).strike).toBe(read.strike)
   })
 })
 

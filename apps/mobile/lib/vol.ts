@@ -17,10 +17,10 @@ export function cellSelection(slice: Slice, delta: number | undefined): { expiry
   return near ? { expiry: slice.key, strike: near.strike, delta } : { expiry: slice.key, delta: undefined }
 }
 
-/** What the heatmap reads out: the touched cell while the heatmap has that column, else the quoted point. */
-export function heatReadout(slice: Slice, point: SlicePoint | undefined, delta: number | undefined, w: number): { delta?: number; iv?: number; cell: boolean } {
+/** What the heatmap reads out: the touched cell while the heatmap has that column, with the strike nearest to it now, else the quoted point. */
+export function heatReadout(slice: Slice, point: SlicePoint | undefined, delta: number | undefined, w: number): { delta?: number; iv?: number; strike?: number; cell: boolean } {
   const cell = delta !== undefined && heatDeltas(w).includes(delta) ? ivAtCallDelta(slice, delta) : undefined
-  return cell ? { delta, iv: cell.iv, cell: true } : { delta: point?.delta, iv: point?.iv, cell: false }
+  return cell ? { delta, iv: cell.iv, strike: cellSelection(slice, delta).strike, cell: true } : { delta: point?.delta, iv: point?.iv, strike: point?.strike, cell: false }
 }
 
 type Named = Pick<ChainExpiration, 'date' | 'root'> & { settlement?: string }

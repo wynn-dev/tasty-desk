@@ -123,12 +123,12 @@ function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePo
     ]
   }
   const name = (d: number | undefined) => (d === undefined ? '—' : d >= 0.5 ? `${Math.round((1 - d) * 100)}Δ put` : `${Math.round(d * 100)}Δ call`)
-  // a cell lies between listed strikes: its own delta and IV, and the strike it selects
+  // a cell lies between listed strikes: its own delta and IV, and the strike a touch selects now
   if (view === 'heatmap' && cell.cell)
     return [
       { k: '', v: name(cell.delta) },
       { k: 'IV', v: pc(cell.iv) },
-      { k: 'Near strike', v: p ? String(p.strike) : '—' }
+      { k: 'Near strike', v: cell.strike === undefined ? '—' : String(cell.strike) }
     ]
   return [
     { k: 'Strike', v: p ? String(p.strike) : '—' },
@@ -207,7 +207,7 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
         const key = s.model.m.rows[hit.r].key
         const to = s.slices.find((q) => q.key === key)
         const sel = to && cellSelection(to, hit.c >= 0 && x >= HEAT.left ? s.model.m.cols[hit.c].delta : undefined)
-        if (sel && (key !== s.chosen || (sel.delta !== undefined && sel.delta !== s.cell))) next = sel
+        if (sel && (key !== s.chosen || (sel.delta !== undefined && (sel.delta !== s.cell || sel.strike !== s.point?.strike)))) next = sel
       }
     }
     if (!next) return

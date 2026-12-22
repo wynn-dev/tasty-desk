@@ -38,10 +38,6 @@ public struct WatchEditor: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(row.symbol)
         .accessibilityValue("\(index + 1) of \(rows.count), \(row.price), \(row.change)")
-        .accessibilityActions {
-          if index > 0 { Button("Move up") { move(index, to: index - 1) } }
-          if index + 1 < rows.count { Button("Move down") { move(index, to: index + 1) } }
-        }
       }
       .onMove { indices, destination in
         guard let source = indices.first else { return }

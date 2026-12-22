@@ -83,19 +83,14 @@ export class ServerLink {
 
   private async getSigner(): Promise<DeviceSigner> {
     if (this.signer) return this.signer
-    let key = await store.loadDeviceKey()
-    if (!key) {
-      key = await generateDeviceKey()
-      await store.saveDeviceKey(key)
-    }
-    this.signer = await softwareSigner(key.privateKeyPkcs8, key.publicKey)
-    return this.signer
+    const key = await store.loadDeviceKey() ?? await generateDeviceKey()
+    return softwareSigner(key.privateKeyPkcs8, key.publicKey)
   }
 
-  private makeClient(url: string, fingerprint: string | undefined, deviceId?: string) {
+  private makeClient(url: string, fingerprint: string | undefined, signer: DeviceSigner, deviceId?: string) {
     const c = new TastyDeskClient({
       url,
-      signer: this.signer!,
+      signer,
       deviceId,
       client: { name: 'Tasty Desk', version: app.getVersion(), platform: process.platform },
       createSocket: (u) => pinnedSocket(u, fingerprint),
@@ -129,10 +124,11 @@ export class ServerLink {
   async start() {
     const rec = store.server
     if (!rec) return this.onChange()
-    await this.getSigner()
+    const signer = await this.getSigner()
     if (store.server !== rec) return
+    this.signer = signer
     this.client?.close()
-    this.client = this.makeClient(rec.url, rec.fingerprint, rec.deviceId)
+    this.client = this.makeClient(rec.url, rec.fingerprint, signer, rec.deviceId)
     this.client.connect()
     this.onChange()
   }
@@ -156,18 +152,28 @@ export class ServerLink {
     if (!code || !isPairingCodeShape(code)) throw new Error('Enter the pairing code from `tdsrv pair` (like 7KQ2M-9XD4P).')
     url = normalizeServerUrl(url)
     if (fingerprint && fingerprint.length !== 64) throw new Error('The certificate fingerprint must be a SHA-256 (64 hex digits).')
-    await this.getSigner()
     const prev = this.client
+    // A pairing code registers a new device. Prepare its key before spending
+    // the code, but keep the current pairing usable until the server accepts it.
+    const key = await generateDeviceKey()
+    const signer = await softwareSigner(key.privateKeyPkcs8, key.publicKey)
+    const encrypted = await store.encryptDeviceKey(key)
+    if (this.client !== prev) throw new Error('The server connection changed.')
+    const previousServer = store.server
     prev?.close()
-    const c = this.makeClient(url, fingerprint)
+    const c = this.makeClient(url, fingerprint, signer)
     this.client = c
     try {
       await c.pair(code, input.name?.trim() || deviceName())
+      if (this.client !== c) throw new Error('Pairing cancelled')
+      store.saveDeviceKey(encrypted)
+      this.signer = signer
     } catch (e) {
       if (this.client !== c) throw e
       c.close()
       this.client = null
       // Back to the previous server, if there was one.
+      store.setServer(previousServer)
       if (store.server) void this.start()
       this.onChange()
       throw e

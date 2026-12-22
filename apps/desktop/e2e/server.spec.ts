@@ -186,14 +186,20 @@ test('the same server at a new address keeps the cached desk before connecting',
 })
 
 test('Pair again on the same server uses only the new code’s grants and survives restart', async () => {
-  const { home, server, page } = await launchSelected()
-  const original = await page.evaluate(() => window.tasty.server())
-  expect(original.permissions).toEqual(['read', 'preview'])
-  await page.locator('.statusbar .env').click()
+  a = await launch({ permissions: false })
+  const { home, server, page } = a
   const modal = page.locator('.server-dialog')
-  await modal.getByRole('button', { name: /Pair again/ }).click()
   const input = modal.locator('input[name="pair-input"]')
   const pair = modal.getByRole('button', { name: 'Pair', exact: true })
+  await input.fill(server.pair('read,preview').link)
+  await pair.click()
+  await expect(modal.locator('.ok-box')).toContainText('Paired')
+  const original = await page.evaluate(() => window.tasty.server())
+  expect(original.permissions).toEqual(['read', 'preview'])
+  await modal.getByRole('button', { name: /Pair again/ }).click()
+  await expect(modal).toContainText('creates a new device')
+  await expect(modal.locator('.ok-box')).toBeHidden()
+  await expect(modal.locator('input[name="server-url"]')).toHaveValue(server.url)
   const key = () => readFileSync(join(home, 'device-key.bin'))
   const originalKey = key()
   await input.fill('AAAAA-AAAAA')
@@ -221,8 +227,9 @@ test('Pair again on the same server uses only the new code’s grants and surviv
     const restricted = await a.page.evaluate((link) => window.tasty.pairServer({ link }), server.pair('read,preview').link)
     expect(restricted.permissions).toEqual(['read', 'preview'])
     expect(restricted.deviceId).not.toBe(next.deviceId)
-    const devices = JSON.parse(server.cli(['devices', 'list', '--json']))
-    expect(devices.find((d: { id: string }) => d.id === next.deviceId).revokedAt).toBeTruthy()
+    const devices = JSON.parse(server.cli(['devices', 'list', '--json'])) as { id: string; revokedAt?: number; permissions: string[] }[]
+    expect(devices.find((d) => d.id === original.deviceId)?.permissions).toEqual(original.permissions)
+    expect(devices.find((d) => d.id === next.deviceId)?.revokedAt).toBeTruthy()
   } finally {
     await server.stop()
   }

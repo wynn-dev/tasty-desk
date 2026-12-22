@@ -140,7 +140,13 @@ class Store {
   flush() {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
-    atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
+    try {
+      atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
+    } catch (e) {
+      // Uncaught, Electron shows a box that holds up everything, a quit included, until someone clicks it.
+      // The state stays in memory: the next change, or quitting, writes it again.
+      console.error('state.json not saved', e)
+    }
   }
 
   // ------------------------------------------------------- device key

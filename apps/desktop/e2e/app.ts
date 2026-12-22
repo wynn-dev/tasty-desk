@@ -75,6 +75,10 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
 /** Have the main process note each step of its quit, and every 5 s that it is still running. */
 async function recordQuit(app: ElectronApplication, file: string) {
   await app.evaluate(({ app, BrowserWindow }, file) => {
+    // Playwright's quit comes in through the debugger, which can cut into running code, such as a save
+    // between its write and its rename. A real quit cannot, so it waits for its turn here too.
+    const quit = app.quit.bind(app)
+    app.quit = () => void setImmediate(quit)
     const { appendFileSync } = process.getBuiltinModule('node:fs')
     const note = (step: string) => {
       try {

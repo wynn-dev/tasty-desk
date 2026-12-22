@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
 // Everything here runs against a simulator server (tdsrv start, env simulator): no network, no account.
@@ -210,4 +212,31 @@ test('pops a panel into a second window and restores both after restart', async 
   await expectConnected(a.page)
   await a.close()
   await server.stop()
+})
+
+test('a save that fails never blocks the app or its quit, and is written later', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const { home, server } = a
+  const saved = () => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).settings.flushIntervalMs
+  const block = join(home, 'state.json.tmp') // a folder where the save writes its file
+
+  mkdirSync(block)
+  let log = ''
+  a.app.process().stderr!.on('data', (d) => (log += d))
+  await a.page.evaluate(() => window.tasty.updateSettings({ flushIntervalMs: 50 }))
+  await expect.poll(() => log).toContain('state.json not saved')
+  rmdirSync(block)
+  await a.close({ keepHome: true, keepServer: true })
+  expect(saved()).toBe(50)
+
+  // Still failing when the app quits: it exits, and the last good file stays.
+  a = await launch({ home, server })
+  await expectConnected(a.page)
+  mkdirSync(block)
+  await a.page.evaluate(() => window.tasty.updateSettings({ flushIntervalMs: 60 }))
+  await a.close({ keepHome: true })
+  expect(saved()).toBe(50)
+  await server.stop()
+  rmSync(home, { recursive: true, force: true })
 })

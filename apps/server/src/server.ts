@@ -779,7 +779,7 @@ export class DeskServer {
       if (id === undefined) return
       c.send(ok ? { t: 'res', id, ok: true, result: result ?? null } : { t: 'res', id, ok: false, error })
     }
-    const need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
+    let need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
     const handler = need ? this.handlers[method] : undefined
     if (!need || !handler) {
       const legacy = LEGACY_ORDER_METHODS.has(method)
@@ -792,6 +792,8 @@ export class DeskServer {
     const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
     let allowed: boolean
     try {
+      // Sending a reviewed cancel takes what reviewing it took; the engine checks owner and permission again.
+      if (method === 'orders.submit' && typeof params.intentId === 'string' && this.engine.row(params.intentId)?.operation === 'cancel') need = 'modify'
       allowed = c.can(need)
     } catch (e) {
       return reply(false, undefined, { code: ERR.internal, message: `Could not read this device's permissions, so nothing was done: ${(e as Error).message}` })

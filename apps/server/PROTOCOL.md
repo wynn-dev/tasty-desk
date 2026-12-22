@@ -103,7 +103,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `candles.unsub` | `{symbol, period, rth}` | read |
 | `ts.sub` / `ts.unsub` | `{symbol}` | read |
 | `orders.preview` | `{accountNumber, operation?: place\|bracket\|replace, order? \| bracket? \| (orderId, changes)?, clientRequestId?, submit?}` → `OrderIntent` | preview |
-| `orders.submit` | `{intentId, accountNumber, request?}` → `OrderIntent` | trade (place, bracket) / modify (replace), checked per intent |
+| `orders.submit` | `{intentId, accountNumber, request?}` → `OrderIntent` | preview + trade (place, bracket) / preview + modify (replace) / modify (cancel), checked per intent |
 | `orders.cancel` | `{accountNumber, orderId? \| complexOrderId?, clientRequestId}` → `OrderIntent` | modify |
 | `orders.cancelAgain` | `{accountNumber, intentId, clientRequestId}` → `OrderIntent` (`reviewed`; sent by `orders.submit`): another cancel after the one `intentId` names, whose outcome is unknown | modify |
 | `intents.get` | `{intentId}` | read |

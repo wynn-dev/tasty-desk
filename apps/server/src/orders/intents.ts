@@ -371,7 +371,7 @@ export class IntentStore {
   }
 
   setWorkingSeen(id: string, at: number | null) {
-    this.db.query('UPDATE intents SET working_seen_at = ? WHERE id = ?').run(at, id)
+    this.db.query('UPDATE intents SET working_seen_at = ?, updated_at = ? WHERE id = ?').run(at, Date.now(), id)
   }
 
   /** Record that a device saw the unknown-outcome warning. Per device: nobody else's view changes, nothing is erased. */

@@ -103,6 +103,8 @@ describe('one cancel reaches the broker', () => {
     const mine = await f.engine.cancel(device('owner'), cancelOf(o, 'two'))
     expect(mine.outcome).toBe('refused')
     expect(mine.error).toContain('outcome is unknown')
+    expect(mine.error).toContain('This request was not sent. Recheck it:')
+    expect(mine.error).toContain('You can always cancel the order at tastytrade.')
     expect(cancels()).toBe(1)
   })
 
@@ -195,7 +197,13 @@ describe('another cancel after an unknown one', () => {
     expect(review.resendOf).toBe(first.id)
     expect(review.summary[0]).toBe(`An earlier cancel (intent ${first.id}) has an unknown outcome. This sends another one.`)
     expect(cancels()).toBe(1) // nothing is sent before the owner confirms
+    const offered = f.engine.view(first.id)!
+    await until(() => Date.now() > offered.updatedAt)
     expect((await send(review)).outcome).toBe('accepted')
+    // used up, in a newer version: clients drop older ones
+    const used = f.engine.view(first.id)!
+    expect(used.canCancelAgain).toBeUndefined()
+    expect(used.updatedAt).toBeGreaterThan(offered.updatedAt)
     expect(cancels()).toBe(2)
     Object.assign(o, { status: 'Cancelled', 'updated-at': Date.now() + 1000 })
     await f.engine.recheck(first.id)
@@ -263,7 +271,7 @@ describe('another cancel after an unknown one', () => {
     const { o } = await unknownCancel()
     const plain = await f.engine.cancel(owner, cancelOf(o, 'two'))
     expect(plain.outcome).toBe('refused')
-    expect(plain.error).toContain('another cancel can be sent')
+    expect(plain.error).toContain('another cancel can be reviewed')
     expect(cancels()).toBe(1)
   })
 
@@ -433,5 +441,29 @@ describe('on the simulator, over two live connections', () => {
       await waitFor(async () => (await client.call('intents.get', { intentId })).broker?.cancelResult === 'cancelled', 8000, 'the cancel to settle')
     expect((await client.call('intents.get', { intentId: first.id })).outcome).toBe('accepted')
     expect(sim.mutations.filter((m) => m.method === 'DELETE')).toHaveLength(2)
+  }, 20_000)
+
+  it('modify is all it takes: a device without preview reviews and sends another cancel, but no order', async () => {
+    h = await startServer()
+    await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+    const trader = (await pairClient(h, ['read', 'preview', 'trade'])).client
+    const closer = (await pairClient(h, ['read', 'modify'])).client
+    const accountNumber = '5WT00001'
+    const order: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+    const reviewOrder = () => trader.call('orders.preview', { accountNumber, operation: 'place', order })
+    const placed = await trader.submitIntent({ intentId: (await reviewOrder()).id, accountNumber })
+    const sim = h.server.session.sim!
+    const deletes = () => sim.mutations.filter((m) => m.method === 'DELETE').length
+    sim.faults.push({ on: 'cancel', kind: 'fail-before' })
+    const first = await closer.cancelOrder({ accountNumber, orderId: placed.broker!.orderId!, clientRequestId: 'one' })
+    expect((await closer.call('intents.recheck', { intentId: first.id })).canCancelAgain).toBe(true)
+    const review = await closer.call('orders.cancelAgain', { accountNumber, intentId: first.id, clientRequestId: 'two' })
+    // the trader lacks modify, and the review is not theirs
+    await expect(trader.submitIntent({ intentId: review.id, accountNumber })).rejects.toThrow()
+    expect(deletes()).toBe(1)
+    expect((await closer.submitIntent({ intentId: review.id, accountNumber })).outcome).toBe('accepted')
+    expect(deletes()).toBe(2)
+    // everything but a cancel still needs preview
+    await expect(closer.submitIntent({ intentId: (await reviewOrder()).id, accountNumber })).rejects.toThrow(/"preview" permission/)
   }, 20_000)
 })

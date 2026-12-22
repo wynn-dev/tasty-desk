@@ -253,9 +253,11 @@ function alreadyCancelling(sent: IntentRow): string {
     sent.dispatch === 'dispatching'
       ? 'an earlier cancel is being sent'
       : sent.dispatch === 'unknown'
-        ? "an earlier cancel's outcome is unknown and is still being checked. If a complete recheck still shows it working, another cancel can be sent from a paired device"
+        ? "an earlier cancel's outcome is unknown and is still being checked"
         : 'an earlier cancel was accepted by tastytrade'
-  return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.`
+  const way =
+    sent.dispatch === 'unknown' ? ' Recheck it: if the order is still working, another cancel can be reviewed where the app offers it. You can always cancel the order at tastytrade.' : ''
+  return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.${way}`
 }
 
 /** The intent is exactly the operation, account and target the caller asked for, or nothing is sent. */

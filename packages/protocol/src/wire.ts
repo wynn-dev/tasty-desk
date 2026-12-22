@@ -384,7 +384,7 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'ts.sub': 'read',
   'ts.unsub': 'read',
   'orders.preview': 'preview',
-  // trade for place/bracket, modify for replace: checked per intent by the server
+  // plus trade for place/bracket, modify for replace; a reviewed cancel needs only modify: checked per intent by the server
   'orders.submit': 'preview',
   'orders.cancel': 'modify',
   'orders.cancelAgain': 'modify',

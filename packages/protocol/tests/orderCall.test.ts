@@ -135,6 +135,15 @@ describe('order calls after a lost answer', () => {
     expect(e.code).toBe(ERR.readOnly)
   })
 
+  it('keeps the reason of a server that goes on answering that it cannot send yet', async () => {
+    const message = 'Account A is not loaded again yet; nothing was sent'
+    const s = fakeServer(Array.from({ length: 10 }, () => ({ error: { code: ERR.notConnected, message } })))
+    const e = await failure((await connect(s, 300)).submitIntent(submit))
+    expect(e.code).toBe(ERR.notConnected)
+    expect(e.message).toBe(message)
+    expect(s.seen.length).toBeGreaterThan(1)
+  })
+
   it('says not connected, not unknown, when no attempt ever left this device', async () => {
     const s = fakeServer([])
     const client = await connect(s, 300)

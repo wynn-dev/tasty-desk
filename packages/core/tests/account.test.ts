@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AccountStore, compareOrder } from '../src/account'
-import { TastyApi } from '../src/api/tasty'
+import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage, classifyAck, mapDryRun } from '../src/brokerage'
 import type { Transport } from '../src/api/http'
 import type { Order } from '../src/types'
@@ -87,7 +87,7 @@ describe('AccountStore resync (finding #8)', () => {
   it('an HTTP acknowledgement does not overwrite newer stream state', () => {
     const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
     store.apply({ type: 'Order', data: rawOrder(9, 'Filled', 500) })
-    store.upsertOrder(rawOrder(9, 'Received', 400))
+    store.upsertOrder(mapOrder(rawOrder(9, 'Received', 400)))
     expect(store.order('9')?.status).toBe('Filled')
     store.dispose()
   })

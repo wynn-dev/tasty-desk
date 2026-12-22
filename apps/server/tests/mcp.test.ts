@@ -1,6 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
-import type { AgentAuditEntry, AgentSettings, OrderRequest, Quote } from '@tasty-desk/core/types'
+import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
 import { callTool, listTools, type AgentEngine, type ApprovalAsk, type ToolContext, type TradingSession } from '../src/mcp/tools'
@@ -229,6 +229,17 @@ describe('tool permissions', () => {
     expect(names({ ...none, 'orders:place': true })).toEqual(['place_order'])
     expect(names({ ...none, 'orders:modify': true }).sort()).toEqual(['cancel_order', 'preview_replace', 'replace_order'])
     for (const t of listTools(DEFAULTS.permissions)) expect(t.inputSchema.type).toBe('object')
+  })
+
+  it('M20: get_orders says for which leg the fill prices are partial', async () => {
+    const c = toolContext()
+    const leg = (symbol: string, prices: number[]) => ({ instrumentType: 'Equity' as const, symbol, action: 'Buy to Open' as const, quantity: 2, remainingQuantity: 0, fills: prices.map((price) => ({ price, quantity: 1 })) })
+    const order = { id: '1', accountNumber: 'A1', status: 'Filled', orderType: 'Limit', timeInForce: 'Day', legs: [leg('AAPL', [100]), leg('MSFT', [1, 3])], cancellable: false, editable: false } as Order
+    c.ctx.session().todayOrders = async () => [order]
+    const [aapl, msft] = json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))[0].legs
+    expect(aapl.fillsNote).toMatch(/^Partial fill prices: the fills listed cover 1 of the 2 filled/)
+    expect(aapl.fills).toEqual([{ price: 100, quantity: 1 }])
+    expect(msft.fillsNote).toBeUndefined()
   })
 
   it('re-checks on call and audits the denial', async () => {

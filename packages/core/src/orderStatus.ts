@@ -1,4 +1,5 @@
-import type { OrderLeg } from './types'
+import { signedNet } from './pricing'
+import type { OrderLeg, PriceEffect } from './types'
 
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 export const isTerminal = (s: string | undefined) => !!s && TERMINAL_STATUSES.has(s)
@@ -23,6 +24,30 @@ export function executedLeg(status: string, l: OrderLeg): number {
   // An order that ended with nothing remaining may have dropped the rest instead of filling it.
   const useRemaining = l.remainingQuantity !== undefined && (l.remainingQuantity > 0 || !isTerminal(status))
   return Math.max(known, useRemaining ? l.quantity - l.remainingQuantity! : 0)
+}
+
+/** Do a leg's listed fills add up to what it executed? tastytrade's last report can list fewer than are on record. */
+export const fillsCover = (status: string, l: OrderLeg) => filledOf(l) >= executedLeg(status, l) - QTY_EPS
+
+/**
+ * The price an order filled at, undefined when it is not known. One leg: the
+ * average of its fills, which must cover all it executed. Several legs: the net
+ * of one spread, as in the order's own limit price, and only when whole spreads
+ * executed (every leg the same part of its quantity), in one unit (no stock with
+ * options), on the side the order names. The clients show the number without
+ * debit or credit, so a net on the other side, or of a market order, is not shown.
+ */
+export function fillPrice(o: { status: string; legs: OrderLeg[]; priceEffect?: PriceEffect }): number | undefined {
+  const averages = o.legs.map((l) => {
+    const quantity = filledOf(l)
+    if (quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
+    return l.fills!.reduce((a, f) => a + f.price * f.quantity, 0) / quantity
+  })
+  if (o.legs.length <= 1) return averages[0]
+  const part = (l: OrderLeg) => filledOf(l) / l.quantity
+  const whole = o.legs.every((l) => l.instrumentType === o.legs[0].instrumentType && Math.abs(part(l) - part(o.legs[0])) <= QTY_EPS)
+  const net = whole ? signedNet(o.legs, averages) : undefined
+  return net?.effect === o.priceEffect ? net?.magnitude : undefined
 }
 
 export function executedOf(v: OrderVersion): number {

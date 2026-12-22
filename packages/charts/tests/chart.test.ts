@@ -237,7 +237,7 @@ describe('interaction', () => {
     chart.setOrders([{ id: 'o1', price, quantity: 2, side: 'buy', label: 'LMT' }])
     chart.render(p)
     const y = chart.mainScale.toY(price)
-    expect(chart.hitTest(300, y)).toEqual({ kind: 'order', id: 'o1' })
+    expect(chart.hitTest(300, y)).toEqual({ kind: 'order', id: 'o1', ids: ['o1'] })
     chart.handleGesture(down(300, y))
     chart.handleGesture(move(300, y - 40))
     chart.render(p)
@@ -291,16 +291,91 @@ describe('interaction', () => {
     chart.setPriceSnap(null)
     expect(dragTo(chart, p, 3.1, 2.94).reported).toBe(2.9)
   })
-  it('order cancel button calls back', () => {
-    const onOrderCancel = vi.fn()
-    const { chart, p } = makeChart({ onOrderCancel })
-    const price = chart.series.close[499]! + 1
-    chart.setOrders([{ id: 'o2', price, quantity: 1, side: 'sell', label: 'LMT' }])
-    chart.render(p)
-    const hit = p.main.ops.find((o) => o.op === 'text' && o.text === '×')
-    expect(hit).toBeTruthy()
-    if (hit?.op === 'text') chart.handleGesture(down(hit.x, hit.y))
-    expect(onOrderCancel).toHaveBeenCalledWith('o2')
+  describe('orders at one price', () => {
+    /** Orders drawn `at` px from one another, painted in this order (the last on top), and where each × is drawn. */
+    const stacked = (lines: { id: string; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
+      const onOrderCancel = vi.fn()
+      const onOrderDrag = vi.fn()
+      const { chart, p } = makeChart({ onOrderCancel, onOrderDrag })
+      const y = chart.mainScale.toY(chart.series.close[499]! - 1)
+      const set = (list: typeof lines) => {
+        chart.setOrders(list.map(({ at = 0, ...o }) => ({ price: chart.mainScale.fromY(y + at), quantity: 1, side: 'buy', label: 'LMT', ...o })))
+        chart.render(p)
+      }
+      set(lines)
+      const cross = p.main.ops.flatMap((o) => (o.op === 'text' && o.text === '×' ? [{ x: o.x, y: o.y }] : []))
+      const click = (from: { x: number; y: number }, to = from) => {
+        chart.handleGesture(down(from.x, from.y))
+        chart.handleGesture(up(to.x, to.y))
+      }
+      const drag = (from: number, pointer: 'mouse' | 'touch' = 'mouse') => {
+        chart.handleGesture(down(300, y + from, pointer))
+        chart.handleGesture(move(300, y + from - 40, pointer))
+        chart.handleGesture(up(300, y + from - 40, pointer))
+      }
+      return { chart, p, set, cross, click, drag, onOrderCancel, onOrderDrag }
+    }
+    it('the × names every order there, the one painted on top first', () => {
+      const { cross, click, onOrderCancel } = stacked([{ id: 'day' }, { id: 'gtc' }])
+      click(cross[1]!)
+      expect(onOrderCancel.mock.calls).toEqual([[['gtc', 'day']]])
+    })
+    it('a × painted alone names its own order, wherever its line was before', () => {
+      const { set, p, click, onOrderCancel } = stacked([{ id: 'a' }, { id: 'b' }])
+      set([{ id: 'b' }, { id: 'a', at: 60 }])
+      const at = p.main.ops.flatMap((o) => (o.op === 'text' && o.text === '×' ? [{ x: o.x, y: o.y }] : []))
+      click(at[0]!)
+      click(at[1]!)
+      expect(onOrderCancel.mock.calls).toEqual([[['b']], [['a']]])
+    })
+    it('a × hidden under the label of an order that has none cancels nothing', () => {
+      const { cross, click, onOrderCancel } = stacked([{ id: 'under' }, { id: 'top', cancellable: false }])
+      click(cross[0]!)
+      expect(onOrderCancel).not.toHaveBeenCalled()
+    })
+    it('the × acts on release, and only on the order it was pressed on', () => {
+      const { chart, set, cross, click, onOrderCancel } = stacked([{ id: 'a' }, { id: 'b', at: 60 }])
+      chart.handleGesture(down(cross[0]!.x, cross[0]!.y))
+      expect(onOrderCancel).not.toHaveBeenCalled()
+      chart.handleGesture(up(cross[0]!.x, cross[0]!.y))
+      expect(onOrderCancel.mock.calls).toEqual([[['a']]])
+      onOrderCancel.mockClear()
+      // let go beside it, or on another one
+      click(cross[0]!, { x: 300, y: cross[0]!.y })
+      click(cross[0]!, cross[1])
+      // the pointer is taken away, or a second finger makes it a pinch
+      chart.handleGesture(down(cross[0]!.x, cross[0]!.y))
+      chart.handleGesture({ type: 'pointer-leave' })
+      chart.handleGesture(up(cross[0]!.x, cross[0]!.y))
+      chart.handleGesture(down(cross[0]!.x, cross[0]!.y, 'touch'))
+      chart.handleGesture({ type: 'pinch', phase: 'start', scale: 1, focalX: 300, focalY: 200 })
+      chart.handleGesture(up(cross[0]!.x, cross[0]!.y, 'touch'))
+      // the order moved, ended, or another came to the same price meanwhile
+      for (const next of [[{ id: 'a', at: 30 }], [{ id: 'b', at: 60 }], [{ id: 'a' }, { id: 'c' }]]) {
+        set([{ id: 'a' }, { id: 'b', at: 60 }])
+        chart.handleGesture(down(cross[0]!.x, cross[0]!.y))
+        set(next)
+        chart.handleGesture(up(cross[0]!.x, cross[0]!.y))
+      }
+      expect(onOrderCancel).not.toHaveBeenCalled()
+    })
+    it.each(['mouse', 'touch'] as const)('%s: a drag names every order drawn there, the one on top first', (pointer) => {
+      const { chart, drag, onOrderDrag } = stacked([{ id: 'day' }, { id: 'gtc' }, { id: 'far', at: 60 }])
+      drag(0, pointer)
+      expect(onOrderDrag.mock.calls.map((c) => [c[0], c[2]])).toEqual([['gtc', ['gtc', 'day']]])
+      // until the app answers, the line on top is drawn where it was dropped
+      expect(chart.hitTest(300, chart.mainScale.toY(onOrderDrag.mock.calls[0]![1]))).toMatchObject({ kind: 'order', id: 'gtc' })
+    })
+    it.each(['mouse', 'touch'] as const)('%s: two lines apart are told apart by which is nearer', (pointer) => {
+      const { drag, onOrderDrag } = stacked([{ id: 'a' }, { id: 'b', at: 4 }])
+      drag(1, pointer)
+      expect(onOrderDrag.mock.calls.map((c) => [c[0], c[2]])).toEqual([['a', ['a']]])
+    })
+    it.each(['mouse', 'touch'] as const)('%s: an order that may not be moved is not dragged by the one hidden under it', (pointer) => {
+      const { drag, onOrderDrag } = stacked([{ id: 'under' }, { id: 'top', draggable: false }])
+      drag(0, pointer)
+      expect(onOrderDrag).not.toHaveBeenCalled()
+    })
   })
   it('touch: long-press shows the crosshair, tap hides it', () => {
     const { chart } = makeChart()

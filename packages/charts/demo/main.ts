@@ -56,9 +56,9 @@ const dom = createDomChart(host, {
       chart.setOrders(orders)
     }, 120)
   },
-  onOrderCancel(id) {
-    lastEvent = `cancel ${id} (app callback)`
-    orders = orders.filter((o) => o.id !== id)
+  onOrderCancel(ids) {
+    lastEvent = `cancel ${ids[0]} (app callback)`
+    orders = orders.filter((o) => o.id !== ids[0])
     chart.setOrders(orders)
   },
   onAlertDrag(id, price) {

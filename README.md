@@ -180,7 +180,7 @@ New devices get `read` and `preview`. `admin` does not imply `trade`.
 - **Notarized releases** (recommended): download the `.dmg` for your Mac from the latest versioned [release](../../releases) (`arm64` = Apple Silicon, `x64` = Intel). They are signed with a Developer ID and notarized by Apple, so they open without warnings.
 - **Edge builds** are rebuilt on every push to `main` ([edge](../../releases/tag/edge)). They only have an ad-hoc signature, so macOS quarantines them after download: right-click → **Open** the first time, or run `xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"`.
 
-Maintainers build a notarized release with `apps/desktop/scripts/release-mac.sh` (Developer ID certificate in the keychain plus an App Store Connect API key; see the script header).
+On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of the latest green `origin/main`. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them.
 
 On first start it opens the **Server** dialog. It needs a server; there is no direct-to-tastytrade mode any more.
 

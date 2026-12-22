@@ -620,3 +620,59 @@ describe('everything that can change is decided again under the write lock', () 
     expect(f.engine.get(me, id).outcome).toBe('pending')
   })
 })
+
+describe('what an approval shows', () => {
+  const leg = (action: string, quantity: string, left = quantity, symbol = 'AAPL', type = 'Equity') => ({ 'instrument-type': type, symbol, quantity, 'remaining-quantity': left, action, fills: [] })
+  const exit = (tag: string, over: object) => ({ 'complex-order-id': 88, 'complex-order-tag': tag, 'time-in-force': 'GTC', 'price-effect': 'Credit', legs: [leg('Sell to Close', '10')], ...over })
+  const stop = { 'order-type': 'Stop', price: undefined, 'price-effect': undefined, 'stop-trigger': '95.0' }
+  /** the orders tastytrade holds (the first is cancelled, or its whole group), and the line of each open one after its id */
+  const targets: [string, Record<string, unknown>[], string[]][] = [
+    ['a limit', [{ price: '12.345' }], ['Buy to Open 1 AAPL · Limit $12.345 debit, Day · Live']],
+    ['a stop', [{ ...stop, legs: [leg('Sell to Close', '10')] }], ['Sell to Close 10 AAPL · Stop, trigger $95.00, Day · Live']],
+    ['a stop-limit', [{ 'order-type': 'Stop Limit', price: '12.32', 'stop-trigger': '12.34', 'time-in-force': 'GTC' }], ['Buy to Open 1 AAPL · Stop Limit $12.32 debit, trigger $12.34, GTC · Live']],
+    ['a market order', [{ 'order-type': 'Market', price: undefined, 'price-effect': undefined, status: 'Received' }], ['Buy to Open 1 AAPL · Market, Day · Received']],
+    ['a GTD order', [{ 'time-in-force': 'GTD', 'gtc-date': '2030-01-15' }], ['Buy to Open 1 AAPL · Limit $1.00 debit, GTD until 2030-01-15 · Live']],
+    ['several legs', [{ 'price-effect': 'Credit', legs: [leg('Buy to Open', '2', '2', 'AAPL  300118C00100000', 'Equity Option'), leg('Sell to Open', '2', '2', 'AAPL  300118C00110000', 'Equity Option')] }], ['Buy to Open 2 AAPL  300118C00100000 / Sell to Open 2 AAPL  300118C00110000 · Limit $1.00 credit, Day · Live']],
+    ['a partly filled order', [{ legs: [leg('Buy to Open', '10', '4')] }], ['Buy to Open 4 of 10 AAPL remaining · Limit $1.00 debit, Day · Live']],
+    ['a price tastytrade left out', [{ price: undefined }], ['Buy to Open 1 AAPL · Limit (price unknown) debit, Day · Live']],
+    [
+      'a bracket not entered yet',
+      [exit('OTOCO::trigger-order', { 'time-in-force': 'Day', 'price-effect': 'Debit', legs: [leg('Buy to Open', '10')] }), exit('OTOCO::order', { price: '110', status: 'Contingent' }), exit('OTOCO::order', { ...stop, status: 'Contingent' })],
+      ['entry of OTOCO 88: Buy to Open 10 AAPL · Limit $1.00 debit, Day · Live', 'take profit of OTOCO 88: Sell to Close 10 AAPL · Limit $110.00 credit, GTC · Contingent', 'stop loss of OTOCO 88: Sell to Close 10 AAPL · Stop, trigger $95.00, GTC · Contingent']
+    ],
+    [
+      'an OCO, one of it filled in part',
+      [exit('OCO::order', { price: '110', legs: [leg('Sell to Close', '10', '7')] }), exit('OCO::order', { ...stop, 'order-type': 'Stop Limit', price: '94.5' })],
+      ['take profit of OCO 88: Sell to Close 7 of 10 AAPL remaining · Limit $110.00 credit, GTC · Live', 'stop loss of OCO 88: Sell to Close 10 AAPL · Stop Limit $94.50, trigger $95.00, GTC · Live']
+    ],
+    [
+      'futures exits, the entry filled',
+      [exit('OTOCO::trigger-order', { ...FUTURE, status: 'Filled' }), exit('OTOCO::order', { ...FUTURE, price: '5000' }), exit('OTOCO::order', { ...FUTURE, ...stop })],
+      ['take profit of OTOCO 88: Sell 1 /ESZ6 · Limit $5,000.00 credit, GTC · Live', 'stop loss of OTOCO 88: Sell 1 /ESZ6 · Stop, trigger $95.00, GTC · Live']
+    ]
+  ]
+  for (const [name, held, words] of targets)
+    it(`a cancel of ${name} says all of it, to a device and to who approves it for an agent`, async () => {
+      setup({ requireApproval: true, allowedInstrumentTypes: ['Equity', 'Equity Option', 'Future'] })
+      const raws = held.map((o) => f.broker.hold('A1', o))
+      const open = raws.filter((o) => o.status !== 'Filled')
+      const lines = open.map((o, i) => `#${o.id} ${words[i]}`)
+      const group = held.length > 1
+      const summary = [group ? `Cancel complex order 88: ${open.length} open orders` : `Cancel order #${raws[0].id}`, ...lines, 'Account A1']
+      const target = { accountNumber: 'A1', ...(group ? { complexOrderId: '88' } : { orderId: String(raws[0].id) }) }
+      expect((await f.engine.prepareCancel(device('phone'), target)).summary).toEqual(summary)
+      const r = await call('cancel_order', { ...target, requestId: `req-${String(++key).padStart(8, '0')}` })
+      expect(r.text).not.toContain('rejected')
+      expect(asked[0].lines).toEqual(summary)
+      // one order of the group says what it is there, too
+      if (group) expect((await f.engine.prepareCancel(device('phone'), { accountNumber: 'A1', orderId: String(open[0].id) })).summary).toEqual([`Cancel order #${open[0].id}`, lines[0], 'Account A1'])
+    })
+
+  it("the review's warnings are among the lines that are approved", async () => {
+    setup({ requireApproval: true })
+    f.broker.dryRunResult = { ...f.broker.dryRunResult, warnings: [{ code: 'tif_next_valid_sesssion', message: 'Your order will begin working during next valid session.' }] }
+    const i = await preview()
+    await call('place_order', { accountNumber: 'A1', intentId: i.intentId })
+    expect(asked[0].lines).toContain('Warning: Your order will begin working during next valid session.')
+  })
+})

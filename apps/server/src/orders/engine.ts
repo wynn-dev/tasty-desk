@@ -1,4 +1,4 @@
-import { closingAction, compareVersions, easternDate, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { closingAction, compareVersions, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isTerminal, orderStatus, orderStatusText, orderTerms, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -170,20 +170,11 @@ export interface EngineOptions {
   log?(line: string): void
 }
 
-/**
- * A price exactly as frozen in the request (at least 2 decimals, up to the
- * 8 the request keeps): what a trader authorizes must never be rounded (H14).
- */
-export const exactPrice = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`
 const num8 = (x: number) => Number(x.toFixed(8))
 
 export function describeOrder(o: OrderRequest): string[] {
   const lines = o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol} (${l.instrumentType})`)
-  let px: string = o.orderType
-  if (o.orderType === 'Limit') px += ` ${exactPrice(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}`
-  if (o.orderType === 'Stop') px += `, trigger ${exactPrice(o.stopTrigger ?? 0)}`
-  if (o.orderType === 'Stop Limit') px += ` ${exactPrice(o.price ?? 0)} ${(o.priceEffect ?? '').toLowerCase()}, trigger ${exactPrice(o.stopTrigger ?? 0)}`
-  lines.push(`${px}, ${o.timeInForce}${o.gtcDate ? ` until ${o.gtcDate}` : ''}`)
+  lines.push(orderTerms(o))
   return lines
 }
 
@@ -665,7 +656,7 @@ export class OrderEngine {
       if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
       components = [o.id]
       targetTypes = legTypes([o, ...siblings])
-      summary = [`Cancel order #${o.id} (${o.status})`, ...o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`)]
+      summary = [`Cancel order #${o.id}`, describeOpenOrder(o)]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
     } else {
       let group: { id: string; orders: Order[] }
@@ -682,7 +673,7 @@ export class OrderEngine {
       components = open.map((o) => o.id)
       done = orders.filter((o) => isTerminal(o.status)).map((o) => o.id)
       targetTypes = legTypes(open)
-      summary = [`Cancel complex order ${group.id}: ${open.map((o) => `#${o.id} (${o.status})`).join(', ')}`]
+      summary = [`Cancel complex order ${group.id}: ${open.length} open order${open.length > 1 ? 's' : ''}`, ...open.map(describeOpenOrder)]
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     summary.push(`Account ${acct.accountNumber}`)

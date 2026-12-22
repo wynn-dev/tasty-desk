@@ -1,6 +1,6 @@
 import { app, powerMonitor, systemPreferences } from 'electron'
 import type { LockSettings, LockState } from '@shared/desktop'
-import type { OrderIntent, OrderRequest } from '@shared/types'
+import type { OrderIntent } from '@shared/types'
 
 export const DEFAULT_LOCK: LockSettings = { enabled: true, idleMinutes: 5, orderAuth: 'every' }
 
@@ -289,13 +289,6 @@ function safeCanPromptTouchID() {
 /** Test builds only: an authenticator the e2e suite drives (never in a packaged app). */
 export function testHooksEnabled() {
   return process.env.TASTY_DESK_TEST_HOOKS === '1' && !app.isPackaged
-}
-
-/** "buy 100 AAPL limit 190.5": what the order does, for the Touch ID prompt. */
-export function describeOrder(o: Pick<OrderRequest, 'legs' | 'orderType' | 'price' | 'stopTrigger'>): string {
-  const legs = (o.legs ?? []).map((l) => `${String(l.action).replace(/ to (Open|Close)$/, '').toLowerCase()} ${l.quantity} ${l.symbol}`).join(', ')
-  const px = o.orderType === 'Market' ? 'at market' : [o.price !== undefined && `limit ${o.price}`, o.stopTrigger !== undefined && `stop ${o.stopTrigger}`].filter(Boolean).join(' ')
-  return `${legs} ${px}`.trim()
 }
 
 /** macOS shows: "Tasty Desk" is trying to <prompt>. */

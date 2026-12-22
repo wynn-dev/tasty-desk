@@ -321,6 +321,7 @@ async function sendIntent(
     const lines = [...intent.summary]
     if (intent.operation !== 'cancel') lines.push(`Net premium about ${money(value)}`)
     if (intent.dryRun?.buyingPowerChange !== undefined) lines.push(`Buying power effect ${money(intent.dryRun.buyingPowerChange)}`)
+    lines.push(...intent.warnings.map((w) => `Warning: ${w.message}`))
     const ok = await e.approveOnce(row, () =>
       ctx.approve(
         {

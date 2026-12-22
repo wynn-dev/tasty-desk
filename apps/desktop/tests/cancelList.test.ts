@@ -40,6 +40,13 @@ describe('what a cancel will hit (finding 11)', () => {
     expect(groups[0].lines[0]).not.toContain('#22')
   })
 
+  it("gives each order in full, in the words of the server's own cancel review", () => {
+    const gtd = new Map([['A1', { orders: [order('9', 'AMD', { orderType: 'Stop Limit', price: 94.5, priceEffect: 'Credit', stopTrigger: 95, timeInForce: 'GTD', gtcDate: '2030-01-15', legs: [{ instrumentType: 'Equity', symbol: 'AMD', quantity: 10, remainingQuantity: 4, action: 'Sell to Close' }] })] } as any]])
+    expect(cancelPrompt(cancelTargets([{ accountNumber: 'A1', orderId: '9' }]), gtd)).toBe(
+      'cancel 1 order on A1: #9 Sell to Close 4 of 10 AMD remaining · Stop Limit $94.50 credit, trigger $95.00, GTD until 2030-01-15 · Live'
+    )
+  })
+
   it('drops none of a large batch, and says when an order is not in the list', () => {
     const t = cancelTargets(Array.from({ length: 501 }, (_, i) => ({ accountNumber: 'A1', orderId: String(1000 + i) })))
     const { groups } = describeCancels(t, accounts)

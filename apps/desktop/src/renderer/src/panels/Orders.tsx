@@ -368,7 +368,7 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
         // what to do comes first: it stays in view where the panel leaves this block one line
         <div key={i.id} className={`inflight-row ${i.outcome === 'unknown' ? 'warn-box' : ''}`} data-intent={i.id}>
           <div className="inflight-head">
-            <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b>
+            <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? <><span className="if-room">Outcome </span>unknown</> : 'Sending'}</b>
             {i.outcome === 'unknown' && (
               <>
                 {!i.gone && (

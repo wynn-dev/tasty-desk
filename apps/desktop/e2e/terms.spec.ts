@@ -1,0 +1,368 @@
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, tryPlaceOrder, type Launched, type LaunchOptions } from './app'
+
+// A button that sends takes its terms when it is pressed. If they are others at
+// the release, nothing goes out and it asks for a new press. Here a phone on the
+// same server changes them in between. And: what stands beside a button is one
+// exact contract, within reach, with values that can be sent, and says truly
+// whether it went out.
+
+let a: Launched
+test.afterEach(async () => {
+  await a?.close()
+  delete process.env.TDSRV_SIM_FAULTS
+  delete process.env.TDSRV_SIM_RECONCILE
+})
+
+const ACCT = '5WT00001'
+const order = (symbol: string, o: Record<string, unknown> = {}) => ({ orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }], ...o })
+
+async function open({ quick = false, prompts = false, ...opts }: LaunchOptions & { quick?: boolean; prompts?: boolean } = {}): Promise<Page> {
+  a = await launch(opts)
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(
+    async ([quick, prompts]) => {
+      const t = (window as any).tasty
+      if (!prompts) await t.updateLock({ orderAuth: 'unlock' })
+      if (quick) await t.updateSettings({ confirmOrders: false })
+    },
+    [quick, prompts]
+  )
+  // the one check of this unlock
+  if (!prompts) await tryPlaceOrder(page, order('NVDA'))
+  return page
+}
+
+/** Everything that went out from this server besides the first NVDA order, oldest first. */
+const sent = (page: Page) =>
+  page.evaluate(async () =>
+    (await (window as any).tasty.intents())
+      .filter((i: any) => i.dispatch !== undefined && !/NVDA/.test(i.summary.join()))
+      .map((i: any) => `${i.operation} ${i.request?.legs?.map((l: any) => `${l.action} ${l.quantity} ${l.symbol}`).join() ?? i.targetComplexOrderId ?? i.targetOrderId}`)
+      .reverse()
+  )
+
+async function phoneSends(o: Record<string, unknown>) {
+  const p = await pairPhone(a.server, 'all')
+  try {
+    const i = await p.preview({ accountNumber: ACCT, order: o as any, clientRequestId: crypto.randomUUID() })
+    expect((await p.submitIntent({ accountNumber: ACCT, intentId: i.id })).outcome).toBe('accepted')
+  } finally {
+    p.close()
+  }
+}
+const phoneSellsAapl = (quantity: number) => phoneSends({ orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Close' }] })
+
+/** The mouse goes down on the button and up again where it went down, with `change` in between. */
+async function pressed(page: Page, button: Locator, change: () => Promise<unknown>) {
+  await button.scrollIntoViewIfNeeded()
+  const b = (await button.boundingBox())!
+  await page.mouse.move(b.x + b.width / 2, b.y + Math.min(12, b.height / 2))
+  await page.mouse.down()
+  await change()
+  await page.mouse.up()
+}
+
+async function asksAgain(page: Page, before: string[]) {
+  await expect(page.locator('.press-again')).toHaveText('It changed while you pressed. Nothing was sent. Check it and press again.')
+  await page.waitForTimeout(400)
+  expect(await sent(page)).toEqual(before)
+}
+
+async function sellAapl(page: Page) {
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.locator('.legs').waitFor()
+  await ticket.locator('.side-toggle .sell').click()
+  await ticket.locator('.price-row input').fill('1')
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await expect(send).toContainText('SELL TO CLOSE 1 AAPL')
+  return { ticket, send, opening: () => expect(send).toContainText('SELL 1 AAPL') }
+}
+
+test('quick send: a press on Sell to Close never opens a short, by mouse or Space; a new press sends what it says', async () => {
+  const page = await open({ quick: true })
+  const { ticket, send, opening } = await sellAapl(page)
+  await pressed(page, send, async () => {
+    await phoneSellsAapl(100)
+    await opening()
+  })
+  const before = ['place Sell to Close 100 AAPL']
+  await asksAgain(page, before)
+  await page.screenshot({ path: test.info().outputPath('press-again.png') })
+  await ticket.getByRole('spinbutton', { name: 'Quantity' }).fill('2')
+  await expect(page.locator('.press-again')).toHaveCount(1)
+  // Space presses on the way down and clicks on the way up
+  await send.focus()
+  await page.keyboard.down('Space')
+  await expect(page.locator('.press-again')).toHaveCount(0)
+  await phoneSends(order('AAPL', { legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 5, action: 'Buy to Open' }], orderType: 'Market', price: undefined, priceEffect: undefined }))
+  await expect(send).toContainText('SELL TO CLOSE 2 AAPL')
+  await page.keyboard.up('Space')
+  before.push('place Buy to Open 5 AAPL')
+  await asksAgain(page, before)
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  expect(await sent(page)).toEqual([...before, 'place Sell to Close 2 AAPL'])
+})
+
+test('quick send: Space held still, Enter and a click without a pointer (VoiceOver) send what the button says', async () => {
+  const page = await open({ quick: true })
+  const { ticket, send } = await sellAapl(page)
+  const out: string[] = []
+  for (const [n, go] of [
+    [2, () => send.press('Space', { delay: 60 })],
+    [3, () => send.press('Enter')],
+    [4, () => send.evaluate((b: HTMLButtonElement) => b.click())]
+  ] as const) {
+    await ticket.getByRole('spinbutton', { name: 'Quantity' }).fill(String(n))
+    await expect(send).toContainText(`SELL TO CLOSE ${n} AAPL`)
+    await go()
+    await expect(ticket.locator('.ok-box')).toBeVisible()
+    out.push(`place Sell to Close ${n} AAPL`)
+    expect(await sent(page)).toEqual(out)
+    await page.waitForTimeout(50)
+  }
+})
+
+test('quick send: an automatic price that moves during the press is not sent', async () => {
+  const page = await open({ quick: true })
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await expect(send).toContainText(/BUY 1 MSFT · LMT \d/)
+  await expect(send).toBeEnabled()
+  await pressed(page, send, async () => {
+    const was = await send.textContent()
+    await expect(send).not.toHaveText(was!, { timeout: 20_000 })
+  })
+  await asksAgain(page, [])
+})
+
+test('Cancel all, Cancel bracket and Close ask again when what they stood for changed during the press', async () => {
+  const page = await open()
+  const entry = order('MSFT')
+  await page.evaluate(async (entry) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', operation: 'bracket', bracket: { entry, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' }, clientRequestId: crypto.randomUUID() })
+    await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })
+  }, entry)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  const rows = orders.locator('tbody tr')
+  await expect(rows.filter({ hasText: 'MSFT' })).toHaveCount(3)
+  const dialog = page.getByRole('alertdialog')
+  const count = await rows.count()
+  await pressed(page, orders.getByRole('button', { name: 'Cancel all' }), async () => {
+    await phoneSends(order('AMD'))
+    await expect(rows).toHaveCount(count + 1)
+  })
+  const before = await sent(page)
+  await asksAgain(page, before)
+  await expect(dialog).toHaveCount(0)
+  // the phone ends the exit below the one whose button is pressed, so the button stays where it is
+  const row = rows.filter({ hasText: 'MSFT' }).first()
+  const other = (await row.textContent())!.includes('Stop') ? 'Limit' : 'Stop'
+  const exit = await page.evaluate(async (type) => (await (window as any).tasty.accountSnapshot()).orders.find((o: any) => o.legs[0].symbol === 'MSFT' && o.legs[0].action === 'Sell to Close' && o.orderType === type), other)
+  await pressed(page, row.getByRole('button', { name: 'Cancel bracket' }), async () => {
+    const p = await pairPhone(a.server, 'all')
+    await p.cancelOrder({ accountNumber: ACCT, orderId: exit.id, clientRequestId: crypto.randomUUID() })
+    p.close()
+    await expect(rows.filter({ hasText: 'MSFT' })).toHaveCount(2)
+  })
+  await expect(page.locator('.press-again')).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+
+  await showTab(page, 'Positions')
+  const aapl = panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first()
+  await pressed(page, aapl.getByRole('button', { name: 'Close' }), async () => {
+    await phoneSellsAapl(40)
+    await expect(aapl).toContainText('60')
+  })
+  await expect(page.locator('.press-again')).toBeVisible()
+  await expect(panel(page, 'ticket')).not.toContainText('SELL TO CLOSE')
+  await aapl.getByRole('button', { name: 'Close' }).click()
+  await expect(panel(page, 'ticket')).toContainText('SELL TO CLOSE 60 AAPL')
+})
+
+test('a list of cancels whose bracket changed is not sent: the dialog shows it as it is now, and asks again', async () => {
+  const page = await open()
+  const [entry, complex, stop] = await page.evaluate(async (entry) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', operation: 'bracket', bracket: { entry, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' }, clientRequestId: crypto.randomUUID() })
+    await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })
+    for (;;) {
+      const mine = (await t.accountSnapshot()).orders.filter((o: any) => o.legs[0].symbol === 'MSFT')
+      if (mine.length === 3) return [mine.find((o: any) => /Buy/.test(o.legs[0].action)).id, mine[0].complexOrderId, mine.find((o: any) => o.orderType === 'Stop').id]
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }, order('MSFT'))
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: 'Cancel bracket' }).first().click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.locator('.cancel-list')).toContainText(`#${stop}`)
+  const p = await pairPhone(a.server, 'all')
+  await p.cancelOrder({ accountNumber: ACCT, orderId: stop, clientRequestId: crypto.randomUUID() })
+  p.close()
+  await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(2)
+  const before = await sent(page)
+  await dialog.getByRole('button', { name: 'Cancel orders' }).click()
+  await expect(dialog.locator('.error-box')).toHaveText('It changed while you pressed. Nothing was sent. Check it and press again.')
+  await expect(dialog.locator('.cancel-list')).not.toContainText(`#${stop}`)
+  await expect(dialog.locator('.cancel-list')).toContainText(`#${entry}`)
+  expect(await sent(page)).toEqual(before)
+  await dialog.getByRole('button', { name: 'Cancel orders' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => sent(page)).toEqual([...before, `cancel ${complex}`])
+})
+
+test('main sends an order, a change or a cancel only if it reads what the button said', async () => {
+  const page = await open()
+  const { intent } = await placeOrder(page, order('MSFT'))
+  const before = await sent(page)
+  const answers = await page.evaluate(
+    async ([order, id]) => {
+      const t = (window as any).tasty
+      const accountNumber = '5WT00001'
+      const no = (p: Promise<unknown>) => p.then(() => 'sent', (e: Error) => e.message)
+      const place = await t.preview({ accountNumber, order, clientRequestId: crypto.randomUUID() })
+      const change = await t.preview({ accountNumber, operation: 'replace', orderId: id, changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.5, priceEffect: 'Debit' }, clientRequestId: crypto.randomUUID() })
+      return [
+        await no(t.submitIntent({ intentId: place.id, accountNumber }, 'SELL TO CLOSE 1 MSFT')),
+        await no(t.submitIntent({ intentId: change.id, accountNumber }, 'CHANGE')),
+        await no(t.submitIntent({ intentId: 'none', accountNumber }, 'anything')),
+        await no(t.cancelOrder({ accountNumber, orderId: id }, 'another order'))
+      ]
+    },
+    [order('MSFT'), intent.broker.orderId] as const
+  )
+  for (const x of answers) expect(x).toContain('Nothing was sent')
+  expect(await sent(page)).toEqual(before)
+})
+
+test('options that differ only in their year read differently wherever something can be done with them', async () => {
+  const page = await open()
+  const years = ['271215', '281215']
+  const option = (yy: string, o = {}) => order('', { legs: [{ instrumentType: 'Equity Option', symbol: `SPY   ${yy}C00900000`, quantity: 1, action: 'Buy to Open' }], ...o })
+  for (const y of years) await placeOrder(page, option(y, { price: 0.01 }))
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  const rows = orders.locator('tbody tr', { hasText: 'SPY' })
+  await expect(rows).toHaveCount(2)
+  for (const y of ['27', '28']) await expect(rows.filter({ hasText: `Buy to Open 1 SPY 12/15/${y} 900C` })).toHaveCount(1)
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  for (const y of ['27', '28']) await expect(page.locator('.cancel-list')).toContainText(`SPY 12/15/${y} 900C`)
+  await page.getByRole('button', { name: 'Keep' }).click()
+  // no position or ticket leg without its year
+  await showTab(page, 'Positions')
+  const names = await panel(page, 'positions').locator('tbody td.sym').allTextContents()
+  const opts = names.filter((n) => / /.test(n))
+  expect(opts.length).toBeGreaterThan(0)
+  for (const n of opts) expect(n).toMatch(/ \d\d\/\d\d\/\d\d /)
+})
+
+for (const unknown of [1, 3])
+  test(`Orders at its lowest: with ${unknown} unknown outcome${unknown > 1 ? 's' : ''}, a row with its Cancel, Recheck and Acknowledge can all be reached`, async () => {
+    process.env.TDSRV_SIM_FAULTS = JSON.stringify(Array.from({ length: unknown }, () => ({ on: 'submit', kind: 'fail-before' })))
+    process.env.TDSRV_SIM_RECONCILE = '600000,600000'
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    for (let n = 0; n < unknown; n++) expect((await tryPlaceOrder(page, order('MSFT'))).outcome).toBe('unknown')
+    await placeOrder(page, order('AMD'))
+    await placeOrder(page, order('AAPL'))
+    await showTab(page, 'Orders')
+    const orders = panel(page, 'orders')
+    const notices = orders.locator('.inflight-row')
+    await expect(notices).toHaveCount(unknown)
+    await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(720, 480))
+    await page.waitForFunction(() => window.innerWidth === 720)
+    const group = page.locator('.dv-groupview', { has: page.locator('[data-panel="orders"]') })
+    const reachable = async (where: string) => {
+      const room = await orders.evaluate((p) => {
+        const row = p.querySelector('.orders tbody tr')!.getBoundingClientRect().height
+        return [p.querySelector('.scroll')!.clientHeight, row, p.querySelector('.notices')!.clientHeight]
+      })
+      expect(room[0], `${where}: ${room}`).toBeGreaterThanOrEqual(Math.min(room[1]!, 24))
+      expect(room[2], where).toBeGreaterThanOrEqual(24)
+      for (const row of await orders.locator('.orders tbody tr').all()) await row.getByRole('button', { name: 'Cancel', exact: true }).click({ trial: true, timeout: 3000 })
+      for (const n of await notices.all()) for (const name of ['Recheck', 'Acknowledge']) await n.getByRole('button', { name }).click({ trial: true, timeout: 3000 })
+      await notices.first().evaluate((n) => n.closest('.notices')!.scrollTo(0, 0))
+      await orders.locator('.scroll').evaluate((s) => s.scrollTo(0, 0))
+      await page.screenshot({ path: test.info().outputPath(`${where}.png`) })
+      // both buttons are on the one line that shows first
+      for (const name of ['Recheck', 'Acknowledge']) await expect(notices.first().getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+      // with the wheel, not only by script
+      const n = (await orders.locator('.notices').boundingBox())!
+      await page.mouse.move(n.x + 20, n.y + n.height / 2)
+      await page.mouse.wheel(0, 2000)
+      await expect.poll(() => orders.locator('.notices').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+    }
+    await reachable('720x480')
+    const g = (await group.boundingBox())!
+    await page.mouse.move(g.x + g.width / 2, g.y)
+    await page.mouse.down()
+    await page.mouse.move(g.x + g.width / 2, g.y + 500, { steps: 6 })
+    await page.mouse.up()
+    await expect.poll(() => group.evaluate((el) => el.clientHeight)).toBe(120)
+    await reachable('divider-stop')
+    // and they work there
+    await notices.first().getByRole('button', { name: 'Acknowledge' }).click()
+    await expect(notices).toHaveCount(unknown - 1)
+  })
+
+test('a quantity or price too small to send cannot be reviewed or sent, and the ticket says why', async () => {
+  const page = await open()
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  const [qty, price] = [ticket.getByRole('spinbutton', { name: 'Quantity' }), ticket.locator('.price-row input')]
+  await price.fill('1')
+  const action = ticket.locator('.ticket-actions button')
+  for (const quick of [false, true]) {
+    await page.evaluate((q) => (window as any).tasty.updateSettings({ confirmOrders: !q }), quick)
+    await expect(action).toContainText(quick ? 'Send' : 'Review')
+    await qty.fill('0.000000001')
+    await expect(action).toBeDisabled()
+    await expect(action).toContainText('Quantity for MSFT is too small: the smallest is 0.00000001')
+    await qty.press('Enter')
+    await qty.fill('1')
+    await price.fill('0.000000001')
+    await expect(action).toBeDisabled()
+    await expect(action).toContainText('Limit price is too small')
+    await price.press('Enter')
+    await price.fill('1')
+    await expect(action).toBeEnabled()
+  }
+  await page.waitForTimeout(300)
+  await expect(ticket.locator('.review-frozen, .review')).toHaveCount(0)
+  expect(await sent(page)).toEqual([])
+})
+
+test('New order says whether the order before it was sent: sent, not sent, or not known', async () => {
+  // the first order of this server is lost, the second goes out
+  process.env.TDSRV_SIM_FAULTS = JSON.stringify([{ on: 'submit', kind: 'fail-before' }])
+  process.env.TDSRV_SIM_RECONCILE = '600000,600000'
+  const page = await open({ quick: true, prompts: true })
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  const again = ticket.getByRole('button', { name: 'New order' })
+  const then = 'Start a new one (the fields stay as they are).'
+  // refused by Touch ID: nothing left this Mac
+  await a.app.evaluate(() => void ((globalThis as any).__tastyTest.auth = 'deny'))
+  await send.click()
+  await expect(ticket.locator('.review.bad')).toContainText('Touch ID')
+  await expect(again).toHaveAttribute('title', `This order was not sent. ${then}`)
+  await again.click()
+  await a.app.evaluate(() => void ((globalThis as any).__tastyTest.auth = 'allow'))
+  await send.click()
+  await expect(ticket.locator('.outcome-unknown')).toBeVisible()
+  await expect(again).toHaveAttribute('title', `It is not known whether this order was sent. ${then}`)
+  await again.click()
+  await send.click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  await expect(again).toHaveAttribute('title', `This order was sent. ${then}`)
+})

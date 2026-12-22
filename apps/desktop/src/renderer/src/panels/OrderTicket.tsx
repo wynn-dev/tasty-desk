@@ -177,9 +177,9 @@ const OUTCOME_TEXT: Record<string, string> = {
   reviewed: 'Reviewed'
 }
 
-/** Whether a latched order went out. No intent: it failed before anything was sent. */
-function sentText(i: OrderIntent | undefined): string {
-  switch (i?.outcome) {
+/** Whether a latched order went out, from its record. */
+function sentText(i: OrderIntent): string {
+  switch (i.outcome) {
     case 'accepted':
     case 'settled':
       return 'This order was sent.'
@@ -429,6 +429,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
+
+  /** The latched order's record: a quick send that failed has only the id it was asked with. */
+  const latchedIntent = current ?? (latched && quickOp.current?.key === key ? [...intents.values()].find((i) => i.clientRequestId === quickOp.current?.id) : undefined)
+  // without any record it was refused before it was even reviewed; a record that cannot be found says nothing
+  const wasSent = latchedIntent ? sentText(latchedIntent) : phase.kind === 'outcome' && phase.intentId ? 'It is not known whether this order was sent.' : 'This order was not sent.'
 
   /** `said`: quick send, from its button only, with what it said when it was pressed. Anything else reviews. */
   const doReview = async (said?: string) => {
@@ -833,7 +838,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <div className="ticket-actions">
             {latched ? (
-              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title={`${sentText(current)} Start a new one (the fields stay as they are).`}>
+              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title={`${wasSent} Start a new one (the fields stay as they are).`}>
                 New order
                 <small>{describe()}</small>
               </button>

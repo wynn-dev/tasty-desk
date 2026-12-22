@@ -2252,8 +2252,26 @@ body:has(.app.locked) .modal-backdrop {
   .notices .error-box {
     padding: 2px 6px;
   }
-  .notices ~ .scroll .grid th {
+  .notices:not(:empty) ~ .scroll .grid th {
     position: static;
+  }
+}
+/* the lowest a panel gets: a row itself shows, not only the column names */
+@container panel (max-height: 110px) {
+  .notices:not(:empty) ~ .scroll .orders thead {
+    display: none;
+  }
+}
+@container panel (max-height: 190px) and (max-width: 260px) {
+  .inflight-head .if-room {
+    display: none;
+  }
+  .inflight-head b {
+    margin-right: 0;
+    text-transform: capitalize;
+  }
+  .inflight-head button.small {
+    padding-inline: 5px;
   }
 }
 /* "it changed while you pressed": over the button and over dialogs */

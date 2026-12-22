@@ -154,6 +154,7 @@ async function findSymbols(q: string): Promise<Hit[]> {
  */
 export function SymbolInput({
   onResolve,
+  onLookup,
   placeholder = 'Symbol',
   initial,
   selection,
@@ -161,6 +162,11 @@ export function SymbolInput({
   autoFocus
 }: {
   onResolve: (inst: Instrument) => void
+  /**
+   * An Enter is being looked up. What it returns is called when `onResolve` will
+   * not follow: with the reason, or without one after a newer pick in the link group.
+   */
+  onLookup?: (symbol: string) => (why?: string) => void
   placeholder?: string
   /** the panel's symbol, for a picker that sets it (and with it the link group's) */
   initial?: string
@@ -220,6 +226,7 @@ export function SymbolInput({
     if (!v) return
     const my = ++submitSeq.current
     const newest = startPick(link)
+    const failed = onLookup?.(v)
     const dropped = () => {
       if (keepAll) return false
       if (my !== submitSeq.current) return true
@@ -235,11 +242,12 @@ export function SymbolInput({
     setErr(null)
     try {
       const inst = await tasty.resolve(v)
-      if (dropped()) return
+      if (dropped()) return failed?.(newest() ? 'something newer was typed' : undefined)
       setText((t) => (t === v ? inst.symbol : t))
       onResolve(inst)
     } catch (e) {
       if (!dropped()) setErr(cleanError(e))
+      failed?.(newest() ? cleanError(e) : undefined)
     } finally {
       if (my === submitSeq.current) setBusy(false)
     }

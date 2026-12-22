@@ -166,3 +166,191 @@ test('16: a stop, bracket or time in force set for one symbol is not on the next
   await pickSymbol(t.ticket, 'NVDA')
   await expect(t.review).toContainText('BUY 1 NVDA')
 })
+
+/** Close AAPL at a limit and send it from the keyboard. */
+async function sendClose(page: Page, limit: string) {
+  const t = ticketOf(page)
+  await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
+  await expect(t.review).toContainText('SELL 100 AAPL')
+  await t.price.fill(limit)
+  await t.price.press('Enter')
+  await expect(t.ticket.locator('.review-frozen')).toContainText('Sell to Close 100 AAPL')
+  await t.price.press('Control+Enter')
+  await expect(t.ticket.getByRole('button', { name: 'New order' })).toBeVisible()
+  return t
+}
+const sentOrders = (page: Page) =>
+  page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.dispatch !== undefined).map((i: any) => i.summary[0]) as string[])
+
+test('16: a filled close stays sent and never becomes an opening order', async () => {
+  const page = await open()
+  const before = (await sentOrders(page)).length
+  const t = await sendClose(page, '1')
+  await expect(panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ })).toHaveCount(0, { timeout: 15_000 })
+  await page.waitForTimeout(500)
+  await expect(t.ticket.getByRole('button', { name: 'New order' })).toContainText('SELL 100 AAPL')
+  await t.price.press('Enter')
+  await page.waitForTimeout(500)
+  await t.price.press('Control+Enter')
+  await page.waitForTimeout(500)
+  expect((await sentOrders(page)).length).toBe(before + 1)
+  // the position is gone, and so is its closing order
+  await t.ticket.getByRole('button', { name: 'New order' }).click()
+  await expect(t.ticket.locator('.ticket-notice')).toContainText('The position changed')
+  await expect(t.review).toHaveCount(0)
+})
+
+test('16: an option added after a close was sent does not take the position size', async () => {
+  const page = await open()
+  const t = await sendClose(page, '10000')
+  await stageCalls(page, [{ strike: 0, side: 'buy' }], false)
+  await expect(t.ticket.locator('.legs').first()).toContainText('SPY')
+  // on the unfixed ticket the stock is still a leg here: take it off
+  const remove = t.ticket.getByRole('button', { name: 'Remove leg' })
+  if (await remove.count()) await remove.first().click()
+  await expect(t.qty).toHaveValue('1')
+  await t.price.fill('1')
+  await t.review.click()
+  await expect(t.ticket.locator('.review-frozen')).toContainText(/Buy to Open 1 SPY/)
+})
+
+test('10: changing a leg ratio or side drops the net price and its debit or credit', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await stageCalls(page, [{ strike: 0, side: 'buy' }, { strike: 1, side: 'sell' }])
+  const rows = t.ticket.locator('table.legs tbody tr')
+  await expect(rows).toHaveCount(2)
+  const mid = t.ticket.getByRole('button', { name: 'Mid', exact: true })
+  await expect(t.price).not.toHaveAttribute('placeholder', '0.00')
+  await mid.click()
+  await expect(t.review).toContainText('DEBIT')
+  // 1×20: a credit at any strikes and expiration the simulator's date gives
+  await rows.nth(1).locator('input').fill('20')
+  await expect(t.price).toHaveValue('')
+  await expect(t.review).toContainText('CREDIT')
+  await t.review.click()
+  await expect(t.ticket.locator('.review-frozen')).toContainText(/Limit \$[\d.,]+ credit/)
+  // the other side of the long leg: nothing left of the reviewed price
+  await rows.nth(1).locator('select').selectOption('Buy to Open')
+  await expect(t.price).toHaveValue('')
+  await expect(t.review).toContainText('DEBIT')
+})
+
+/** The main process answers symbol lookups only when the test releases them, in the order the test wants. */
+async function holdLookups(page: Page, symbols: string[]) {
+  const found = await page.evaluate((list) => Promise.all(list.map((s) => (window as any).tasty.resolve(s))), symbols)
+  await a.app.evaluate(({ ipcMain }, found) => {
+    const held: Record<string, (() => void)[]> = ((globalThis as any).__held = {})
+    ipcMain.removeHandler('sym:resolve')
+    ipcMain.handle('sym:resolve', (_e, s: string) => new Promise((ok, no) => (held[s] ??= []).push(() => {
+      const inst = found.find((i: any) => i.symbol === s)
+      inst ? ok(inst) : no(new Error(`Unknown symbol ${s}`))
+    })))
+  }, found)
+  return async (symbol: string) => {
+    await expect.poll(() => a.app.evaluate((_e, s) => (globalThis as any).__held[s]?.length ?? 0, symbol)).toBeGreaterThan(0)
+    await a.app.evaluate((_e, s) => (globalThis as any).__held[s].splice(0).forEach((f: () => void) => f()), symbol)
+  }
+}
+
+test('16: Sell, size and price chosen during a symbol lookup are on the new symbol, and nothing older is', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const release = await holdLookups(page, ['NVDA'])
+  // a closing order for AAPL: Sell 100, GTC
+  await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
+  await expect(t.review).toContainText('SELL 100 AAPL')
+  await t.tif.selectOption('GTC')
+  await pickSymbol(t.ticket, 'NVDA')
+  await t.ticket.locator('.side-toggle .sell').click()
+  await release('NVDA')
+  await expect(t.review).toContainText('SELL 1 NVDA · LMT')
+  await expect(t.tif).toHaveValue('Day')
+
+  await pickSymbol(t.ticket, 'NVDA')
+  await t.ticket.locator('.side-toggle .sell').click()
+  await t.qty.fill('7')
+  await t.price.fill('1.25')
+  // nothing can be reviewed before the symbol is known, not even with a price typed
+  await expect(t.review).toBeDisabled()
+  await expect(t.review).toContainText('Looking up NVDA')
+  await t.price.press('Enter')
+  await release('NVDA')
+  await expect(t.review).toContainText('SELL 7 NVDA · LMT 1.25')
+  await t.review.click()
+  await expect(t.ticket.locator('.review-frozen')).toContainText(/Sell to (Open|Close) 7 NVDA/)
+})
+
+test('16: of two symbol lookups only the newest counts, also when the older one answers last', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pickSymbol(t.ticket, 'AAPL')
+  await expect(t.review).toContainText(/BUY 1 AAPL · LMT \d/)
+  const release = await holdLookups(page, ['NVDA', 'SPY'])
+  await pickSymbol(t.ticket, 'NVDA')
+  await pickSymbol(t.ticket, 'SPY')
+  await t.ticket.locator('.side-toggle .sell').click()
+  await t.qty.fill('7')
+  await t.price.fill('123.45')
+  await release('SPY')
+  await expect(t.review).toContainText('SELL 7 SPY · LMT 123.45')
+  await release('NVDA')
+  await page.waitForTimeout(500) // nothing may happen
+  await expect(t.review).toContainText('SELL 7 SPY · LMT 123.45')
+  await expect(t.ticket.locator('.symbol-input input')).toHaveValue('SPY')
+  await t.review.click()
+  await expect(t.ticket.locator('.review-frozen')).toContainText(/Sell to (Open|Close) 7 SPY/)
+
+  // the older one answers first: still nothing of it
+  await pickSymbol(t.ticket, 'NVDA')
+  await pickSymbol(t.ticket, 'SPY')
+  await release('NVDA')
+  await page.waitForTimeout(500)
+  await expect(t.review).toContainText('Looking up SPY')
+  // an order staged meanwhile is newer than the lookup
+  await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
+  await release('SPY')
+  await page.waitForTimeout(500)
+  await expect(t.review).toContainText('SELL 100 AAPL')
+  await expect(t.ticket.locator('.symbol-input input')).toHaveValue('AAPL')
+})
+
+test('16: the price shown during a symbol lookup is the price reviewed; the old quote cannot fill it', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pickSymbol(t.ticket, 'AAPL')
+  await expect(t.review).toContainText(/BUY 1 AAPL · LMT \d/)
+  const release = await holdLookups(page, ['NVDA'])
+  await pickSymbol(t.ticket, 'NVDA')
+  await t.price.fill('999.99')
+  const bid = t.ticket.getByRole('button', { name: 'Bid', exact: true })
+  await bid.click({ force: true })
+  const shown = await t.price.inputValue()
+  await release('NVDA')
+  await expect(t.ticket.locator('.symbol-input .spinner')).toHaveCount(0)
+  await expect(t.review).toContainText(`BUY 1 NVDA · LMT ${shown}`)
+
+  await pickSymbol(t.ticket, 'NVDA')
+  for (const name of ['Bid', 'Mid', 'Ask', 'Down one tick', 'Up one tick']) await expect(t.ticket.getByRole('button', { name, exact: true })).toBeDisabled()
+  await expect(t.price).toHaveValue('')
+  await release('NVDA')
+  await expect(bid).toBeEnabled()
+})
+
+test('16: after a symbol lookup that fails, the ticket says so and nothing can be reviewed', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pickSymbol(t.ticket, 'AAPL')
+  await expect(t.review).toContainText(/BUY 1 AAPL · LMT \d/)
+  const release = await holdLookups(page, ['NVDA'])
+  await pickSymbol(t.ticket, 'QQQQQ')
+  await t.price.fill('5')
+  await release('QQQQQ')
+  await expect(t.ticket.locator('.error-box')).toContainText('QQQQQ was not loaded: Unknown symbol QQQQQ')
+  await expect(t.review).toBeDisabled()
+  await pickSymbol(t.ticket, 'NVDA')
+  await release('NVDA')
+  await expect(t.ticket.locator('.error-box')).toHaveCount(0)
+  await expect(t.review).toContainText('BUY 1 NVDA')
+  await expect(t.review).toBeEnabled()
+})

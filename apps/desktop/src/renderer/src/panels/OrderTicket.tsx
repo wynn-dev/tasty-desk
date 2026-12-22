@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor } from '@shared/orders'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { isOption, optionLabel } from '@shared/symbols'
@@ -193,6 +194,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const dataLive = useFreshness().live
   /** a draft staged from a position (Close): dropped when that position changes or goes stale */
   const [closeSrc, setCloseSrc] = useState<{ positionKey: string; quantity: number } | null>(null)
+  /** counts the drafts started, so the symbol picker knows when a newer one is shown */
+  const [drafts, setDrafts] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
@@ -218,14 +221,24 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     setQty(quantity)
     setLegs(next)
     setCloseSrc(null)
+    setDrafts((n) => n + 1)
   }
 
   const single = legs.length === 1
+  /**
+   * The ticket's newest symbol lookup. Its draft starts at once with a stand-in
+   * instrument, so what is chosen meanwhile is simply in the draft. The answer
+   * replaces exactly that stand-in: if the draft is another one by now, nothing.
+   */
+  const [asked, setAsked] = useState<{ standIn: Instrument; picker: { initial: string; selection: string }; error?: string; newerPick?: boolean } | null>(null)
+  const standIn = useRef<Instrument | null>(null)
+  /** set while the draft has no instrument yet (or the lookup failed): no quote, no review */
+  const lookup = asked && legs[0]?.instrument === asked.standIn ? asked : undefined
   const staged = legs[0]?.instrument
   // Panels like Positions/Watchlist stage bare instruments; fetch the full one
   // (tick table, multiplier) so prices snap to valid increments.
   const [full, setFull] = useState<Instrument | undefined>()
-  const needsLookup = !!staged && !staged.tickSizes && !staged.tickSize
+  const needsLookup = !!staged && !lookup && !staged.tickSizes && !staged.tickSize
   useEffect(() => {
     if (!staged || !needsLookup) return
     let live = true
@@ -245,14 +258,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
   useEffect(() => setTitle(first ? `Ticket · ${first.symbol}${legs.length > 1 ? ` +${legs.length - 1}` : ''}` : 'Order Ticket'), [first?.symbol, legs.length, setTitle])
 
-  // Follow the link group for single-instrument tickets.
+  // Follow the link group for single-instrument tickets, also when it picked its own symbol again during a lookup here.
   useEffect(() => {
     if (!linked || legs.length > 1) return
-    if (legs[0]?.instrument.symbol === linked.symbol) return
-    if (closeSrc) setNotice(`The linked symbol changed to ${linked.symbol}: the closing order for ${legs[0]?.instrument.symbol} was cleared.`)
+    if (!lookup && legs[0]?.instrument.symbol === linked.symbol) return
+    if (closeSrc && !(phase.kind === 'outcome' && phase.sent)) setNotice(`The linked symbol changed to ${linked.symbol}: the closing order for ${legs[0]?.instrument.symbol} was cleared.`)
     startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linked?.symbol])
+  }, [linked?.symbol, !!lookup?.newerPick])
 
   // Accept orders staged by other panels in the same link color.
   useEffect(
@@ -261,8 +274,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         if (o.color !== params.link) return
         if (o.color === 'none' && !document.hasFocus()) return
         setNotice(null)
-        // A leg added to a staged close starts a new order: the position's size is not the new leg's.
-        if (o.replace || closeSrc) {
+        // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
+        if (o.replace || closeSrc || lookup) {
           startDraft(o.legs.map((l) => ({ instrument: l.instrument, side: l.side, ratio: 1 })), o.replace ? (o.legs[0]?.ratio ?? 1) : 1)
           if (o.replace && o.price !== undefined) setPrice(priceText(o.price))
           if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
@@ -279,14 +292,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           return next.slice(0, 4)
         })
       }),
-    [params.link, closeSrc]
+    [params.link, closeSrc, lookup]
   )
 
   // A staged close is only good while its position is exactly what it was and live (H3).
   useEffect(() => {
     if (!closeSrc) return
-    // Once the close is on its way, its outcome is what matters: stop guarding the draft.
-    if (phase.kind === 'sending' || (phase.kind === 'outcome' && phase.sent)) return setCloseSrc(null)
+    // Once the close is on its way, its outcome is what matters. "New order" or an edit makes it a draft again, guarded as before.
+    if (phase.kind === 'sending' || (phase.kind === 'outcome' && phase.sent)) return
     const pos = account.positions.find((p) => p.key === closeSrc.positionKey)
     if (dataLive && pos && pos.quantity === closeSrc.quantity) return
     startDraft([])
@@ -373,13 +386,16 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
   const missingPrice = priced && !(limitPrice !== undefined && Number.isFinite(limitPrice) && limitPrice >= 0)
-  const waitHint = !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : undefined
+  const waitHint = lookup ? (lookup.error ? 'No symbol to order' : `Looking up ${lookup.standIn.symbol}…`) : !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : undefined
+
+  /** What is sent keeps its actions: its own fill changes the position, and "Sell to Close" must not turn into a new "Sell to Open" draft. */
+  const freezeActions = () => setLegs(legs.map((l, i) => ({ ...l, action: apiLegs[i].action })))
 
   /** A sent draft (any outcome, unknown included) stays latched until "New order" or an edit. */
   const latched = phase.kind === 'outcome' && !!phase.sent && phase.key === key
 
   const doReview = async () => {
-    if (!legs.length || !acct || busy || latched || !dataLive || reviewLock.current || sendLock.current) return
+    if (!legs.length || lookup || !acct || busy || latched || !dataLive || reviewLock.current || sendLock.current) return
     reviewLock.current = true
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
@@ -391,7 +407,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     const send = quickSend
     // Quick send has its own stable operation id per frozen draft: a retry returns the same intent.
     if (send && quickOp.current?.key !== frozenKey) quickOp.current = { key: frozenKey, id: crypto.randomUUID() }
-    if (send) sendLock.current = true
+    if (send) {
+      sendLock.current = true
+      freezeActions()
+    }
     try {
       const intent = await tasty.preview({
         accountNumber: acct,
@@ -419,6 +438,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     sendLock.current = true
     const intent = reviewed
     const sentKey = key
+    freezeActions()
     setPhase({ kind: 'sending', key: sentKey, intent })
     try {
       // Exactly the reviewed intent, on its own account. Never rebuilt here.
@@ -442,6 +462,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
   const flipSide = (side: 'buy' | 'sell') => {
     setLegs((ls) => ls.map((l, i) => (i === 0 ? { ...l, side, action: undefined } : l)))
+  }
+
+  /** The net price and its debit/credit belong to these ratios and sides: changing one starts without a price. */
+  const changeLeg = (i: number, next: TicketLeg) => {
+    if (next.ratio !== legs[i].ratio || next.side !== legs[i].side) clearPrices()
+    setLegs(legs.map((l, j) => (j === i ? next : l)))
   }
 
   /** The leg left alone has no ratio field: its ratio moves into the quantity, so what is shown is what is sent. */
@@ -473,7 +499,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const posQty = first ? positionQty(first.symbol) : 0
   const units = spreadUnits(request().legs)
   const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (isOption(l.instrument.instrumentType) ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
-  const est = limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
+  const est = !lookup && limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
 
   const sideWord = single ? (legs[0]?.side === 'sell' ? 'SELL' : 'BUY') : priceEffect === 'Credit' ? 'CREDIT' : 'DEBIT'
   const symLabel = first ? (isOption(first.instrumentType) ? optionLabel(first.symbol) : first.symbol) : ''
@@ -495,18 +521,29 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }, [reviewed])
   const expiresIn = reviewed ? Math.max(0, Math.round((reviewed.expiresAt - now) / 1000)) : 0
 
+  // The picker stays as it was during a lookup: a change here tells it that something newer is shown.
+  const picker = lookup?.picker ?? { initial: single ? (first?.symbol ?? '') : '', selection: [drafts, linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join() }
+
   return (
     <div className="panel ticket" onKeyDown={onKey}>
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <SymbolInput
-          initial={single ? first?.symbol ?? '' : ''}
-          selection={[linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join()}
+          {...picker}
           placeholder="Symbol"
-          onResolve={(inst) => {
+          onLookup={(symbol) => {
+            const mine: Instrument = { symbol, streamerSymbol: '', instrumentType: 'Equity' }
+            standIn.current = mine
             setNotice(null)
+            startDraft([{ instrument: mine, side: 'buy', ratio: 1 }])
+            setAsked({ standIn: mine, picker })
+            return (error) => setAsked((l) => (l?.standIn === mine ? { ...l, error: error ?? 'another panel picked a symbol', newerPick: !error } : l))
+          }}
+          onResolve={(inst) => {
+            const mine = standIn.current
+            // The draft first: the link would otherwise start its own.
+            flushSync(() => setLegs((ls) => ls.map((l) => (l.instrument === mine ? { ...l, instrument: inst } : l))))
             if (params.link !== 'none') setLinked(params.link, inst)
-            startDraft([{ instrument: inst, side: 'buy', ratio: 1 }])
           }}
         />
         <span className="spacer" />
@@ -517,7 +554,21 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
       ) : (
         <div className="ticket-body scroll">
-          {single ? <QuoteStrip leg={legs[0]} position={posQty} /> : null}
+          {lookup ? (
+            <div className="quote-strip">
+              <div className="qs-name">
+                <b>{lookup.standIn.symbol}</b>
+                <span className={lookup.error ? 'down' : 'muted'}>{lookup.error ? 'Not loaded' : 'Looking up…'}</span>
+              </div>
+            </div>
+          ) : single ? (
+            <QuoteStrip leg={legs[0]} position={posQty} />
+          ) : null}
+          {lookup?.error && (
+            <div className="error-box">
+              {lookup.standIn.symbol} was not loaded: {lookup.error}. Enter a symbol to start an order.
+            </div>
+          )}
 
           {single ? (
             <div className="side-toggle">
@@ -546,7 +597,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                     key={l.instrument.symbol}
                     leg={l}
                     single={false}
-                    onChange={(nl) => setLegs((ls) => ls.map((x, j) => (j === i ? nl : x)))}
+                    onChange={(nl) => changeLeg(i, nl)}
                     onRemove={() => removeLeg(i)}
                   />
                 ))}
@@ -612,16 +663,17 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   Limit price{!single && ' (net per spread unit)'} <em className="faint">tick {tick}</em>
                 </span>
                 <div className="price-row">
-                  <button className="step" title="Down one tick" aria-label="Down one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
+                  <button className="step" title="Down one tick" aria-label="Down one tick" disabled={!!lookup} onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
                     <Icon name="minus" />
                   </button>
                   <input className="num" value={price} placeholder={autoPrice !== undefined ? String(autoPrice) : '0.00'} onKeyDown={onFieldKey} onChange={(e) => setPrice(e.target.value)} />
-                  <button className="step" title="Up one tick" aria-label="Up one tick" onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>
+                  <button className="step" title="Up one tick" aria-label="Up one tick" disabled={!!lookup} onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>
                     <Icon name="plus" />
                   </button>
                   <div className="seg chips">
-                    <button onClick={() => setFromSide('bid')}>Bid</button>
+                    <button disabled={!!lookup} onClick={() => setFromSide('bid')}>Bid</button>
                     <button
+                      disabled={!!lookup}
                       onClick={() => {
                         if (autoPrice === undefined) return
                         setPrice(String(autoPrice))
@@ -630,7 +682,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                     >
                       Mid
                     </button>
-                    <button onClick={() => setFromSide('ask')}>Ask</button>
+                    <button disabled={!!lookup} onClick={() => setFromSide('ask')}>Ask</button>
                   </div>
                 </div>
               </label>
@@ -728,7 +780,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           <div className="ticket-actions">
             {readOnly ? (
               <>
-                <button className="primary" disabled={busy || qty <= 0 || missingPrice || !dataLive} onClick={() => void doReview()}>
+                <button className="primary" disabled={busy || qty <= 0 || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
                   {busy ? 'Checking…' : 'Review'}
                   <small>{waitHint ?? describe()}</small>
                 </button>
@@ -752,7 +804,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 <small>{describe()}</small>
               </button>
             ) : (
-              <button className="primary" disabled={busy || qty <= 0 || !acct || missingPrice || !dataLive} onClick={() => void doReview()}>
+              <button className="primary" disabled={busy || qty <= 0 || !acct || missingPrice || !dataLive || !!lookup} onClick={() => void doReview()}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{waitHint ?? describe()}</small>
               </button>

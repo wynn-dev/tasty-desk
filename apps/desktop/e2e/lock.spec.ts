@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { mkdirSync, rmdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { expectConnected, launch, panel, placeOrder, runApp, type Launched, type TestHooks } from './app'
 
 // App lock with a scripted Touch ID (TASTY_DESK_TEST_HOOKS, unpackaged builds only).
@@ -81,6 +83,43 @@ test('locks at launch, hides the account, unlocks with Touch ID and asks again f
   await expectConnected(a.page)
   await expect(a.page.locator('.lock-screen')).toHaveCount(0)
   expect(await hooks(a, (t) => t.prompts.length)).toBe(0)
+  await a.close()
+  await server.stop()
+})
+
+test('a lock setting that cannot be saved is refused, not shown as on', async () => {
+  a = await launch()
+  const { home, server } = a
+  const enabled = () => a.page.locator('.modal input[name="lock-enabled"]')
+  const open = async () => {
+    await expectConnected(a.page)
+    await a.page.locator('.statusbar .env').click()
+  }
+  const inForce = () => a.page.evaluate(() => (window as any).tasty.init().then((i: any) => i.boot.lock.settings.enabled))
+  await open()
+  await enabled().click()
+  await expect.poll(inForce).toBe(false)
+  await a.close({ keepHome: true, keepServer: true })
+
+  // Turning it on again while state.json cannot be written: an error, and the box goes back to off.
+  a = await launch({ home, server })
+  await open()
+  const block = join(home, 'state.json.tmp')
+  mkdirSync(block)
+  await enabled().click()
+  await expect(a.page.locator('.modal .error-box')).toContainText('could not be saved')
+  await expect(enabled()).not.toBeChecked()
+  expect(await inForce()).toBe(false)
+
+  // Once it can be saved it is on, and the next launch is locked.
+  rmdirSync(block)
+  await enabled().click()
+  await expect.poll(inForce).toBe(true)
+  await expect(a.page.locator('.modal .error-box')).toHaveCount(0)
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ home, server, auth: 'wait' })
+  await expect(a.page.locator('.lock-screen')).toBeVisible()
+  await expect(a.page.locator('.desk')).toBeHidden()
   await a.close()
   await server.stop()
 })

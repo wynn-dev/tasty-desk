@@ -445,6 +445,31 @@ describe('preview_order / place_order', () => {
     expect(c.f.broker.transmits.every((t) => t.account === 'A1')).toBe(true)
   })
 
+  it('cancel_order tells the agent what is known of the order, not a failed connection or a bare rejection', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
+    const cancel = (raw: { id: number }, requestId: string) => callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', orderId: String(raw.id), requestId })
+    const live = c.f.broker.hold('A1')
+    c.f.broker.script = () => ({ kind: 'acknowledged', orderId: String(live.id), orders: [] })
+    const answered = json(await cancel(live, 'req-00000005'))
+    expect(answered.outcome).toBe('unknown')
+    expect(answered.note).toMatch(/answered the cancel, but the order does not show/)
+    expect(answered.note).not.toMatch(/connection/)
+    const filling = c.f.broker.hold('A1')
+    c.f.broker.script = () => {
+      c.f.broker.store('A1').observeOrder({ ...c.f.broker.store('A1').order(String(filling.id))!, status: 'Filled' })
+      return { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' }
+    }
+    expect(text(await cancel(filling, 'req-00000006'))).toMatch(/not cancellable.*result is "filled"/)
+    c.f.broker.script = () => ({ kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' })
+    expect(text(await cancel(c.f.broker.hold('A1'), 'req-00000007'))).toMatch(/may just have filled: call get_intent/)
+    // partly filled and still working, or being cancelled
+    const leg = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '6', action: 'Buy to Open', fills: [] }
+    for (const [status, requestId] of [['Live', 'req-00000008'], ['Cancel Requested', 'req-00000009']]) {
+      const part = c.f.broker.hold('A1', { status, legs: [leg] })
+      expect(text(await cancel(part, requestId))).toContain(`Order ${part.id} is ${status} with 4 of 10 filled`)
+    }
+  })
+
   it("an agent's cancel waiting for approval does not hold up the owner's; approved too late, it is not sent", async () => {
     const c = toolContext({ ...placing, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
     const held = c.f.broker.hold('A1')

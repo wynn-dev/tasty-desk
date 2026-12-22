@@ -249,20 +249,31 @@ function checkLimits(ctx: ToolContext, intentId: string): number {
 
 const FAILED = new Set(['refused', 'rejected', 'expired', 'denied'])
 
+/** A rejected cancel often means the order just finished: say what is known of it. */
+function rejectedCancel(i: OrderIntent): string {
+  if (i.operation !== 'cancel' || i.outcome !== 'rejected') return ''
+  const result = i.broker?.cancelResult
+  const fills = (i.broker?.orders ?? []).filter((o) => o.filledQuantity).map((o) => `Order ${o.id} is ${o.status} with ${o.filledQuantity} of ${o.quantity ?? '?'} filled`)
+  const known = [...(result ? [`The order's result is "${result}"`] : []), ...fills]
+  return known.length ? `. ${known.join('. ')}. Check positions; get_intent shows the latest.` : '. The order may just have filled: call get_intent and check positions.'
+}
+
 function finish(i: OrderIntent) {
-  if (FAILED.has(i.outcome)) throw new ToolError(`${i.outcome}: ${i.error ?? 'not sent'} (intent ${i.id})`, i.outcome === 'denied' ? 'rejected' : i.outcome === 'refused' ? 'denied' : 'error')
+  if (FAILED.has(i.outcome)) throw new ToolError(`${i.outcome}: ${i.error ?? 'not sent'} (intent ${i.id})${rejectedCancel(i)}`, i.outcome === 'denied' ? 'rejected' : i.outcome === 'refused' ? 'denied' : 'error')
   return {
     ...intentView(i),
     note:
-      i.outcome === 'unknown'
-        ? 'The outcome is UNKNOWN (the connection to tastytrade failed mid-request). It was NOT resent and will not be. Call get_intent to follow it; do not place it again.'
-        : i.outcome === 'pending'
-          ? 'Being sent. Call get_intent for the result. Calling again with the same intentId never sends twice.'
-          : i.outcome === 'settled'
-            ? `The cancel's outcome was unknown, but the order is done: ${i.broker?.cancelResult === 'filled' ? 'it FILLED before the cancel took effect' : `result "${i.broker?.cancelResult}"`}. Check positions.`
-            : i.broker?.cancelResult === 'filled' || i.broker?.cancelResult === 'partial' || i.broker?.cancelResult === 'mixed'
-              ? `The cancel was acknowledged, but the order ${i.broker.cancelResult === 'filled' ? 'filled before it took effect' : 'partly filled'}. Check positions.`
-              : undefined
+      i.outcome === 'unknown' && i.dispatch === 'acknowledged'
+        ? 'The outcome is UNKNOWN: tastytrade answered the cancel, but the order does not show as being cancelled. It may still be working or fill. Call get_intent to follow it.'
+        : i.outcome === 'unknown'
+          ? 'The outcome is UNKNOWN (the connection to tastytrade failed mid-request). It was NOT resent and will not be. Call get_intent to follow it; do not place it again.'
+          : i.outcome === 'pending'
+            ? 'Being sent. Call get_intent for the result. Calling again with the same intentId never sends twice.'
+            : i.outcome === 'settled'
+              ? `The cancel's outcome was unknown, but the order is done: ${i.broker?.cancelResult === 'filled' ? 'it FILLED before the cancel took effect' : `result "${i.broker?.cancelResult}"`}. Check positions.`
+              : i.broker?.cancelResult === 'filled' || i.broker?.cancelResult === 'partial' || i.broker?.cancelResult === 'mixed'
+                ? `The cancel was acknowledged, but the order ${i.broker.cancelResult === 'filled' ? 'filled before it took effect' : 'partly filled'}. Check positions.`
+                : undefined
   }
 }
 

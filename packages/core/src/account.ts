@@ -1,4 +1,4 @@
-import type { Account, AccountSnapshot, Balances, Order, OrderStatus, Position } from './types'
+import type { Account, AccountSnapshot, Balances, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
@@ -37,6 +37,16 @@ const ts = (v: unknown): number | undefined => {
 }
 
 export type OrderSource = 'stream' | 'rest' | 'ack'
+
+const filledOf = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0)
+
+/** The quantity of a leg known to have executed, from its fills or its remaining quantity. */
+export function executedLeg(status: string, l: OrderLeg): number {
+  if (status === 'Filled') return Math.max(l.quantity, filledOf(l))
+  // An order that ended with nothing remaining may have dropped the rest instead of filling it.
+  const useRemaining = l.remainingQuantity !== undefined && (l.remainingQuantity > 0 || !isTerminal(status))
+  return Math.max(filledOf(l), useRemaining ? l.quantity - l.remainingQuantity! : 0)
+}
 
 /**
  * THE order-version merge policy, shared by the account store and intent

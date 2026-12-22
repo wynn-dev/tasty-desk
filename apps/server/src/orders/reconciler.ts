@@ -1,7 +1,7 @@
-import { compareVersions, easternDate, isTerminal } from '@tasty-desk/core'
+import { compareVersions, easternDate, executedLeg, isTerminal } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
-import { needsWatching, type IntentRow, type IntentStore } from './intents'
+import { needsWatching, outcomeOf, stillWorking, type IntentRow, type IntentStore, type LegFill } from './intents'
 
 // Settles what the engine could not know at once:
 // - `unknown` (and crash-stranded `dispatching`) intents: look for positive
@@ -37,16 +37,21 @@ interface Tracked {
   account: string
   since: number
   nextAt: number
-  /** unknown/dispatching: always admitted, never evicted */
+  /** outcome unknown or still being sent: always admitted, never evicted */
   unknown: boolean
 }
 
 const MAX_TRACKED = 1000
 
+/** Outcome not known yet (being sent, no answer, or a cancel answered without evidence). */
+const isOpen = (r: IntentRow) => r.dispatch === 'dispatching' || outcomeOf(r) === 'unknown'
+
 export class Reconciler {
   private tracked = new Map<string, Tracked>()
   private scans = new Map<string, Promise<void>>()
   private rescan = new Set<string>()
+  /** per account being scanned: the cancels that were unknown, and never seen being cancelled or done, ever since the scan began */
+  private unknownSince = new Map<string, Set<string>>()
   private timer: ReturnType<typeof setInterval> | null = null
   private fastMs: number
   private slowMs: number
@@ -86,7 +91,7 @@ export class Reconciler {
       this.tracked.delete(r.id)
       return
     }
-    const unknown = r.dispatch === 'unknown' || r.dispatch === 'dispatching'
+    const unknown = isOpen(r)
     const cur = this.tracked.get(r.id)
     if (cur) {
       cur.unknown = unknown
@@ -113,7 +118,7 @@ export class Reconciler {
     if (this.tracked.size >= MAX_TRACKED) return
     try {
       for (const r of this.d.intents.open(this.d.env, { limit: MAX_TRACKED * 2 })) {
-        if (this.tracked.size >= MAX_TRACKED && r.dispatch === 'acknowledged') break
+        if (this.tracked.size >= MAX_TRACKED && !isOpen(r)) continue
         this.track(r)
       }
       if (this.tracked.size < MAX_TRACKED) this.overflowWarned = false
@@ -123,6 +128,7 @@ export class Reconciler {
   }
 
   private tick() {
+    this.saveFills()
     const now = Date.now()
     if (now - this.lastRefill > this.slowMs) this.refill()
     const due = new Set<string>()
@@ -159,13 +165,70 @@ export class Reconciler {
     if ([...this.tracked.values()].some((t) => t.account === acct)) void this.scan(acct)
   }
 
+  /** Fills seen and not saved yet (normally none: only while the database refuses writes). */
+  private unsaved = new Map<string, LegFill>()
+
+  /**
+   * Every order in anything the broker sent, before any version comparison.
+   * The one place that records what executed; each intent that lists the
+   * order is brought up to date with it, finished ones too.
+   */
+  onOrders(acct: string, orders: Order[]) {
+    for (const o of orders) {
+      const legs = new Map<string, number>()
+      for (const l of o.legs) legs.set(`${l.action} ${l.symbol}`, (legs.get(`${l.action} ${l.symbol}`) ?? 0) + executedLeg(o.status, l))
+      for (const [leg, filled] of legs) {
+        const key = JSON.stringify([acct, o.id, leg])
+        if (filled > (this.unsaved.get(key)?.filled ?? 0)) this.unsaved.set(key, { env: this.d.env, account: acct, orderId: o.id, leg, filled })
+      }
+    }
+    this.saveFills()
+  }
+
+  private saveFills() {
+    if (!this.unsaved.size) return
+    const changed = new Set<string>()
+    try {
+      this.d.intents.atomically(() => {
+        const risen = new Map([...this.unsaved.values()].filter((f) => this.d.intents.raiseFill(f)).map((f) => [`${f.account} ${f.orderId}`, f]))
+        for (const f of risen.values())
+          for (const r of this.d.intents.about(f.env, f.account, f.orderId)) {
+            const out = this.fold(r, [])
+            if (this.d.intents.updateBroker(r, out.broker, undefined, out.error ?? null)) changed.add(r.id)
+          }
+      })
+    } catch (e) {
+      this.d.log?.(`could not save fills, trying again: ${(e as Error).message}`)
+      return
+    }
+    this.unsaved.clear()
+    for (const id of changed)
+      try {
+        this.d.publish(id)
+      } catch (e) {
+        this.d.log?.(`publish ${id}: ${(e as Error).message}`)
+      }
+  }
+
+  /** `fold` with everything ever seen filled. */
+  fold(r: IntentRow, orders: Order[]): Folded {
+    return fold(r, orders, (id) => this.d.intents.filled(r.env, r.account, id))
+  }
+
   /** An order version from the account stream or a REST answer. */
   onOrder(acct: string, o: Order) {
+    this.onOrders(acct, [o])
     for (const t of this.tracked.values()) {
       if (t.account !== acct) continue
       const r = this.d.intents.get(t.id)
       if (r && this.relevant(r, o)) this.apply(r.id, [o], false)
     }
+    // One of ours that is no longer watched: a second order with its
+    // identifier must still raise the alarm, however late it shows up.
+    const id = o.externalIdentifier?.startsWith('td-') ? o.externalIdentifier.slice(3) : undefined
+    if (!id || this.tracked.has(id)) return
+    const r = this.d.intents.get(id)
+    if (r && r.env === this.d.env && r.account === acct && (r.dispatch === 'acknowledged' || r.dispatch === 'rejected') && this.relevant(r, o)) this.apply(r.id, [o], false)
   }
 
   /** Read a rejected cancel's targets once: it often means they just finished, and the stream may not have said so yet. */
@@ -220,8 +283,9 @@ export class Reconciler {
     const since = Math.min(...mine.map((t) => t.since))
     // Only a check that begins after a cancel became unknown says anything about it.
     const startedAt = Date.now()
-    const unknownAtStart = new Set(mine.filter((t) => this.d.intents.get(t.id)?.dispatch === 'unknown').map((t) => t.id))
+    const unknownAtStart = new Set(mine.filter((t) => { const r = this.d.intents.get(t.id); return r && outcomeOf(r) === 'unknown' }).map((t) => t.id))
     const startDate = easternDate(since, -1)
+    this.unknownSince.set(acct, unknownAtStart)
     const { live, history } = await port.scanOrders(acct, startDate)
     const byId = new Map<string, Order>()
     let conflicted = false
@@ -243,18 +307,18 @@ export class Reconciler {
         continue
       }
       const hits = all.filter((o) => this.relevant(r, o))
-      const unknownBefore = r.dispatch === 'unknown' || r.dispatch === 'dispatching'
+      const unknownBefore = isOpen(r)
       if (hits.length) await this.apply(r.id, hits, true)
       const after = this.d.intents.get(r.id)
-      if (after && (after.dispatch === 'unknown' || after.dispatch === 'dispatching')) {
+      if (after && isOpen(after)) {
         const open = after.operation === 'cancel' && unknownAtStart.has(r.id) && !this.d.laterCancel(after) && targetWorking(after, hits)
         this.d.intents.markChecked(r.id, complete, complete ? (open ? startedAt : null) : undefined)
         this.d.publish(r.id)
       }
-      if (after) t.unknown = after.dispatch === 'unknown' || after.dispatch === 'dispatching'
+      if (after) t.unknown = isOpen(after)
       if (after && needsWatching(after)) this.schedule(t, t.unknown)
       else this.tracked.delete(t.id)
-      if (unknownBefore && after?.dispatch !== 'unknown') this.d.log?.(`reconciled intent ${r.id}: ${after?.dispatch}`)
+      if (unknownBefore && !(after && isOpen(after))) this.d.log?.(`reconciled intent ${r.id}: ${after?.dispatch}`)
     }
   }
 
@@ -262,36 +326,49 @@ export class Reconciler {
   private async apply(id: string, orders: Order[], fromScan: boolean) {
     const r = this.d.intents.get(id)
     if (!r) return
-    const port = this.d.broker()
-    const out = fold(r, orders)
-    if (out.alarm && out.alarm !== r.alarm) {
-      this.d.intents.setAlarm(r.id, out.alarm)
-      this.d.alarm({ level: 'critical', intentId: r.id, accountNumber: r.account, message: out.alarm })
-    }
-    // A bracket is followed until its whole group is known: fetch it.
-    if (r.operation === 'bracket' && out.broker.complexOrderId && port && fromScan && !groupKnown(r, out.broker)) {
-      try {
-        const g = await port.getComplexOrder(r.account, out.broker.complexOrderId)
-        const more = fold({ ...r, broker: out.broker, dispatch: out.dispatch }, g.orders)
-        out.broker = more.broker
-      } catch {
-        /* next scan */
-      }
-    }
+    const out = this.fold(r, orders)
+    this.raise(r, out.alarm)
     this.save(r, out)
+    // A bracket is followed until its whole group is known: fetch it.
+    const port = this.d.broker()
+    if (r.operation === 'bracket' && out.broker.complexOrderId && port && fromScan && !groupKnown(r, out.broker)) {
+      let group: Order[]
+      try {
+        group = (await port.getComplexOrder(r.account, out.broker.complexOrderId)).orders
+      } catch {
+        return // next scan
+      }
+      // From the row as it is now: the stream may have moved it on meanwhile.
+      await this.apply(id, group, false)
+    }
+  }
+
+  /** Store and send an alarm about an intent, once. */
+  raise(r: IntentRow, alarm: string | undefined) {
+    if (!alarm || alarm === r.alarm) return
+    try {
+      this.d.intents.setAlarm(r.id, alarm)
+    } catch (e) {
+      this.d.log?.(`could not save the alarm of ${r.id}: ${(e as Error).message}`)
+    }
+    this.d.alarm({ level: 'critical', intentId: r.id, accountNumber: r.account, message: alarm })
   }
 
   private save(r: IntentRow, out: Folded) {
     if (JSON.stringify(out.broker) === JSON.stringify(r.broker) && out.dispatch === r.dispatch && out.error === r.error) return
     try {
-      this.d.intents.updateBroker(r.id, out.broker, out.dispatch !== r.dispatch ? out.dispatch : undefined, out.error !== r.error ? (out.error ?? null) : undefined)
+      if (!this.d.intents.updateBroker(r, out.broker, out.dispatch !== r.dispatch ? out.dispatch : undefined, out.error !== r.error ? (out.error ?? null) : undefined)) {
+        this.d.log?.(`intent ${r.id} changed while it was being updated; the next check settles it`)
+        return
+      }
     } catch (e) {
       this.d.alarm({ level: 'critical', intentId: r.id, message: `Could not save the broker state of intent ${r.id}: ${(e as Error).message}` })
       return
     }
     this.d.publish(r.id)
     const after = this.d.intents.get(r.id)
-    if (after && !needsWatching(after)) this.tracked.delete(r.id)
+    if (after && !stillWorking(after)) this.unknownSince.get(r.account)?.delete(r.id)
+    if (after) this.track(after)
   }
 }
 
@@ -311,17 +388,18 @@ export function groupKnown(r: Pick<IntentRow, 'operation' | 'request'>, b: Inten
 
 const CANCEL_EVIDENCE = new Set(['Cancel Requested', 'Cancelled'])
 
-/** What a cancel achieved, from its targets (undefined while they still work and none is cancelling). */
+/** What a cancel achieved, from its targets (undefined while any of them still works and is not cancelling). */
 export function cancelResultOf(targets: IntentBrokerOrder[]): CancelResult | undefined {
   if (!targets.length) return undefined
   const filled = (t: IntentBrokerOrder) => t.status === 'Filled' || (t.filledQuantity ?? 0) > 0
+  const whole = (t: IntentBrokerOrder) => t.status === 'Filled' || (!!t.quantity && (t.filledQuantity ?? 0) >= t.quantity)
   if (targets.every((t) => isTerminal(t.status))) {
     if (targets.every((t) => t.status === 'Cancelled' && !filled(t))) return 'cancelled'
-    if (targets.every((t) => t.status === 'Filled')) return 'filled'
+    if (targets.every(whole)) return 'filled'
     if (targets.length === 1) return filled(targets[0]) ? 'partial' : 'other'
     return targets.some(filled) ? 'mixed' : targets.some((t) => t.status === 'Cancelled') ? 'mixed' : 'other'
   }
-  return targets.some((t) => t.status === 'Cancel Requested') ? 'requested' : undefined
+  return targets.every((t) => isTerminal(t.status) || t.status === 'Cancel Requested') ? 'requested' : undefined
 }
 
 /** Exactly these orders are open, and none of them is being cancelled. */
@@ -340,49 +418,61 @@ function targetWorking(r: IntentRow, scanned: Order[]): boolean {
 const SETTLED_TEXT: Record<CancelResult, string> = {
   requested: '',
   cancelled: '',
-  filled: 'The order filled before the cancel took effect. Whether the cancel request reached tastytrade is unknown; it no longer matters.',
-  partial: 'The order partly filled; the rest is done. Whether the cancel request reached tastytrade is unknown.',
-  mixed: 'The orders in this group ended differently (some filled, some cancelled). Check the positions. Whether the cancel request reached tastytrade is unknown.',
+  filled: 'The order filled before the cancel took effect. Whether tastytrade acted on the cancel request is unknown; it no longer matters.',
+  partial: 'The order partly filled; the rest is done. Whether tastytrade acted on the cancel request is unknown.',
+  mixed: 'The orders in this group ended differently (some filled, some cancelled). Check the positions. Whether tastytrade acted on the cancel request is unknown.',
   other: 'The order ended (expired, rejected or removed) without our cancel being confirmed.'
+}
+
+const UNSEEN_CANCEL = 'tastytrade answered the cancel, but the order does not show as being cancelled. Checking; it will NOT be resent.'
+
+export function brokerOrder(o: Order, role: IntentBrokerOrder['role']): IntentBrokerOrder {
+  const quantity = o.legs.reduce((a, l) => a + l.quantity, 0)
+  const filled = o.legs.reduce((a, l) => a + executedLeg(o.status, l), 0)
+  return { id: o.id, status: o.status, role, filledQuantity: filled || undefined, quantity: quantity || undefined, rejectReason: o.rejectReason, updatedAt: o.updatedAt }
+}
+
+/** Merge one order version into a list by the shared policy (compareVersions). */
+export function putOrder(orders: IntentBrokerOrder[], next: IntentBrokerOrder) {
+  const i = orders.findIndex((x) => x.id === next.id)
+  if (i < 0) {
+    orders.push(next)
+    return
+  }
+  const prev = orders[i]
+  if (compareVersions(prev, next) === 'take') orders[i] = { ...next, role: prev.role ?? next.role, filledQuantity: next.filledQuantity ?? prev.filledQuantity, quantity: next.quantity ?? prev.quantity }
 }
 
 /**
  * Pure: fold order versions into an intent's broker state.
  * - Every version merges by the shared monotonic policy (compareVersions).
+ * - Quantities are the most ever seen executed (`filled`), whichever version won.
  * - Placement/replace/bracket with an unknown outcome: an order carrying our
  *   external identifier is positive evidence (Rejected → rejected, anything
- *   else → acknowledged). Several distinct ones raise an alarm.
+ *   else → acknowledged). Several distinct ones, seen together or one by one,
+ *   raise an alarm; the exits of our own bracket are not counted.
  * - Cancel: the cancel attempt is kept apart from the resulting exposure.
  *   An unknown cancel becomes acknowledged only on affirmative evidence:
  *   Cancel Requested / Cancelled of the target (for a group: of EVERY
  *   component). A target that filled (or a group that ended mixed) settles
  *   the exposure but not the attempt: dispatch stays unknown, outcome
- *   `settled`, with `cancelResult` saying what happened.
+ *   `settled`, with `cancelResult` saying what happened. An acknowledged
+ *   cancel without a `cancelResult` has no evidence yet: outcome `unknown`.
+ *   Targets are the orders that were open when the cancel was prepared.
  * - When an unknown outcome is resolved or settled, the stale "checking"
  *   message is replaced.
  */
-export function fold(r: IntentRow, orders: Order[]): Folded {
-  const broker: IntentBroker = r.broker ? { ...r.broker, orders: [...r.broker.orders] } : { orders: [] }
+export function fold(r: IntentRow, orders: Order[], filled: (orderId: string) => number): Folded {
+  const known = (o: IntentBrokerOrder) => ({ ...o, filledQuantity: Math.max(o.filledQuantity ?? 0, filled(o.id)) || undefined })
+  const broker: IntentBroker = r.broker ? { ...r.broker, orders: r.broker.orders.map(known) } : { orders: [] }
   let error = r.error
   let alarm: string | undefined
-  const put = (o: Order, role: IntentBrokerOrder['role']) => {
-    const i = broker.orders.findIndex((x) => x.id === o.id)
-    const prev = i >= 0 ? broker.orders[i] : undefined
-    if (compareVersions(prev, o) !== 'take') return
-    let filled = 0
-    let qty = 0
-    for (const l of o.legs) {
-      qty += l.quantity
-      for (const f of l.fills ?? []) filled += f.quantity
-    }
-    const next: IntentBrokerOrder = { id: o.id, status: o.status, role: prev?.role ?? role, filledQuantity: filled || prev?.filledQuantity || undefined, quantity: qty || prev?.quantity || undefined, rejectReason: o.rejectReason, updatedAt: o.updatedAt }
-    if (i >= 0) broker.orders[i] = next
-    else broker.orders.push(next)
-  }
+  const put = (o: Order, role: IntentBrokerOrder['role']) => putOrder(broker.orders, known(brokerOrder(o, role)))
   const unknown = r.dispatch === 'unknown' || r.dispatch === 'dispatching'
   let dispatch = r.dispatch
   if (r.operation === 'cancel') {
-    for (const o of orders) if (o.id === r.targetOrderId || r.context.components?.includes(o.id) || (r.targetComplexId && o.complexOrderId === r.targetComplexId)) put(o, 'target')
+    const components = r.context.components
+    for (const o of orders) if (o.id === r.targetOrderId || (components ? components.includes(o.id) : r.targetComplexId && o.complexOrderId === r.targetComplexId)) put(o, 'target')
     const targets = broker.orders.filter((x) => x.role === 'target')
     broker.cancelResult = cancelResultOf(targets)
     if (unknown && targets.length) {
@@ -392,16 +482,20 @@ export function fold(r: IntentRow, orders: Order[]): Folded {
         error = undefined
       } else if (broker.cancelResult && broker.cancelResult !== 'requested') error = SETTLED_TEXT[broker.cancelResult]
     }
+    if (dispatch === 'acknowledged') error = broker.cancelResult ? undefined : UNSEEN_CANCEL
   } else {
     const mine = r.externalId ? orders.filter((o) => o.externalIdentifier === r.externalId) : []
-    const distinct = new Set(mine.filter((o) => !(r.operation === 'bracket' && o.complexOrderTag && !/trigger/i.test(o.complexOrderTag))).map((o) => o.id))
-    if (distinct.size > 1) alarm = `${distinct.size} orders carry the external identifier of intent ${r.id} (${[...distinct].join(', ')}). Check the account.`
     for (const o of mine) {
-      const role: IntentBrokerOrder['role'] = r.operation === 'bracket' ? 'trigger' : r.operation === 'replace' ? 'replacement' : 'order'
-      put(o, role)
-      if (!broker.orderId) broker.orderId = o.id
-      if (o.complexOrderId && r.operation === 'bracket') broker.complexOrderId = o.complexOrderId
+      const group = broker.complexOrderId
+      const sameGroup = !!group && o.complexOrderId === group
+      const tagged = !!o.complexOrderTag && !/trigger/i.test(o.complexOrderTag)
+      const exit = r.operation === 'bracket' && (tagged ? sameGroup || !group : sameGroup && !!broker.orderId && o.id !== broker.orderId)
+      put(o, exit ? 'exit' : r.operation === 'bracket' ? 'trigger' : r.operation === 'replace' ? 'replacement' : 'order')
+      if (!broker.orderId && !exit) broker.orderId = o.id
+      if (o.complexOrderId && r.operation === 'bracket') broker.complexOrderId ??= o.complexOrderId
     }
+    const same = broker.orders.filter((x) => x.role === 'order' || x.role === 'trigger' || x.role === 'replacement')
+    if (same.length > 1) alarm = `${same.length} orders carry the external identifier of intent ${r.id} (${same.map((x) => x.id).join(', ')}). Check the account.`
     for (const o of orders) {
       if (mine.includes(o)) continue
       if (r.operation === 'replace' && o.id === r.targetOrderId) put(o, 'original')

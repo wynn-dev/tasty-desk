@@ -278,3 +278,76 @@ describe('response validation is endpoint-specific and correlated (H11)', () => 
     expect(classifyAck(cx, { data: { id: 3, 'trigger-order': { ...rawOrder(7, 'Cancel Requested', 1), 'complex-order-id': 3 }, orders: [] } }).kind).toBe('acknowledged')
   })
 })
+
+describe('every order the broker sends is handed over before anything judges it', () => {
+  class Socket {
+    static last: Socket
+    readyState = 0
+    onopen: ((e: unknown) => void) | null = null
+    onmessage: ((e: { data: string }) => void) | null = null
+    onerror = null
+    onclose = null
+    constructor() {
+      Socket.last = this
+    }
+    send() {}
+    close() {}
+  }
+
+  it('lists, single reads, groups, answers to POST, PUT and DELETE, and stream messages; never a dry-run or another account', async () => {
+    const order = (id: number, acct = 'A1') => rawOrder(id, 'Live', id, acct)
+    const group = { id: 9, 'trigger-order': order(20), orders: [order(21), order(22, 'B2')] }
+    const t = scripted({
+      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }),
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => ({ data: { items: [] } }),
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [order(50)] } }),
+      // the same order twice: the list is refused, what it showed still counts
+      'GET /accounts/A1/orders': () => ({ data: { items: [order(11), order(11), null, order(12, 'B2')] } }),
+      'GET /accounts/A1/orders/13': () => ({ data: order(13) }),
+      'GET /accounts/A1/complex-orders/9': () => ({ data: group }),
+      'POST /accounts/A1/orders': () => ({ data: { order: order(14) } }),
+      'POST /accounts/A1/orders/dry-run': () => ({ data: { order: order(99) } }),
+      'POST /accounts/A1/complex-orders': () => ({ data: { 'complex-order': group } }),
+      'POST /accounts/A1/complex-orders/dry-run': () => ({ data: { 'complex-order': group } }),
+      // answers that are not the order asked about, so the outcome is unknown
+      'PUT /accounts/A1/orders/15': () => ({ data: order(15) }),
+      'DELETE /accounts/A1/orders/16': () => ({ data: order(17) }),
+      'DELETE /accounts/A1/complex-orders/9': () => ({ data: group })
+    })
+    let seen: string[] = []
+    const accepted: string[] = []
+    const b = new Brokerage({
+      env: 'mock',
+      transport: t,
+      streamerUrl: 'ws://fake',
+      onStatus: () => {},
+      onAccount: () => {},
+      onOrders: (acct, orders) => seen.push(...orders.map((o) => `${acct} ${o.id} ${o.updatedAt}`)),
+      onOrder: (_a, o) => accepted.push(o.id),
+      streamer: { createSocket: () => new Socket() as unknown as WebSocket }
+    })
+    const during = async (fn: () => unknown) => {
+      seen = []
+      await Promise.resolve(fn()).catch(() => {})
+      return seen
+    }
+    const both = ['A1 20 20', 'A1 21 21']
+    expect(await during(() => b.start())).toEqual(['A1 50 50'])
+    expect(await during(() => b.todayOrders('A1'))).toEqual(['A1 11 11', 'A1 11 11'])
+    expect(await during(() => b.getOrder('A1', '13'))).toEqual(['A1 13 13'])
+    expect(await during(() => b.getComplexOrder('A1', '9'))).toEqual(both)
+    expect(await during(() => b.transmit({ kind: 'place', account: 'A1', body: {} }))).toEqual(['A1 14 14'])
+    expect(await during(() => b.transmit({ kind: 'bracket', account: 'A1', body: {} }))).toEqual(both)
+    expect(await during(() => b.transmit({ kind: 'replace', account: 'A1', orderId: '15', body: {} }))).toEqual(['A1 15 15'])
+    expect(await during(() => b.transmit({ kind: 'cancel', account: 'A1', orderId: '16' }))).toEqual(['A1 17 17'])
+    expect(await during(() => b.transmit({ kind: 'cancelComplex', account: 'A1', complexOrderId: '9' }))).toEqual(both)
+    expect(await during(() => b.dryRun('A1', 'place', {}))).toEqual([])
+    expect(await during(() => b.dryRun('A1', 'bracket', {}))).toEqual([])
+    // a stream version older than the one the store holds
+    accepted.length = 0
+    expect(await during(() => Socket.last.onmessage!({ data: JSON.stringify({ type: 'Order', data: rawOrder(50, 'Live', 40) }) }))).toEqual(['A1 50 40'])
+    expect(accepted).toEqual([])
+    b.stop()
+  })
+})

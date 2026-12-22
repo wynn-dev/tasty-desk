@@ -9,7 +9,7 @@ import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtQty } from '../format'
-import { batchStatus, ENV_NAME, frozenPrice, UNSAVED_TEXT } from '../orders'
+import { batchStatus, ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -349,14 +349,12 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
               )}
             </>
           )}
-          {i.unsaved && <div className="warn">This {UNSAVED_TEXT}.</div>}
           {actErrs[i.id] && <div className="down">{actErrs[i.id]}</div>}
         </div>
       ))}
       {late.map((i) => (
         <div key={i.id} className="error-box" data-intent={i.id}>
           {i.summary[0]} did not go through: {cancelFailure(i)}
-          {i.unsaved && ` · This ${UNSAVED_TEXT}.`}
           {actErrs[i.id] && ` · ${actErrs[i.id]}`}
           <button className="small ghost" onClick={() => act(i.id, 'Dismiss', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
             Dismiss

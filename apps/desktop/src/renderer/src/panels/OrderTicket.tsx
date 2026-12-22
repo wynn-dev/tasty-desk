@@ -18,7 +18,6 @@ import type {
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { UNSAVED_TEXT } from '../orders'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
@@ -837,14 +836,8 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
   const id = intent.broker?.orderId
   const text = `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
   if (intent.gone) return <div className="warn-box">{intent.error}</div>
-  const unsaved = intent.unsaved && <div className="warn">This {UNSAVED_TEXT}.</div>
   if (o === 'accepted' || o === 'pending')
-    return (
-      <div className="ok-box">
-        {text}
-        {unsaved}
-      </div>
-    )
+    return <div className="ok-box">{text}</div>
   if (o === 'unknown')
     return (
       <div className="warn-box outcome-unknown">
@@ -855,7 +848,6 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
           Account {intent.accountNumber} · ref {intent.externalIdentifier}
           {intent.lastCheckAt ? ` · last checked ${new Date(intent.lastCheckAt).toLocaleTimeString([], { hour12: false })}${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
         </div>
-        {unsaved}
         {failed && <div className="down">{failed}</div>}
         <button
           className="small"

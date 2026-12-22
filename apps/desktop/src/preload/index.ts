@@ -19,6 +19,7 @@ const events: Record<string, string> = {
   lock: EVT.lock,
   userState: EVT.userState,
   freshness: EVT.freshness,
+  unsaved: EVT.unsaved,
   intent: EVT.intent,
   alarm: EVT.alarm,
   metrics: EVT.metrics,

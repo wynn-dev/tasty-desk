@@ -1005,6 +1005,7 @@ test('a cancel repeated after the simulator restarted does not cancel an order o
   proxy.cut()
   await server.restart()
   const phone = await pairPhone(server, 'read,preview,trade,modify')
+  await expect.poll(() => phone.status?.api).toBe('connected')
   const review = await phone.call('orders.preview', { accountNumber: '5WT00001', operation: 'place', order: order(1, 'MSFT') as any, clientRequestId: crypto.randomUUID() })
   const { broker } = await phone.submitIntent({ accountNumber: '5WT00001', intentId: review.id })
   // the desktop comes back by itself, and asks again with the same request id
@@ -1074,27 +1075,64 @@ test('a live or sandbox order the server does not know stays unknown; Recheck an
   await server.stop()
 })
 
-test('a cancel goes out also when it cannot be saved; its row and result say so until it is saved', async () => {
-  const { page, id, orders, unknown, loseAnswer, back, restart, stop } = await behindProxy()
+// The state file cannot be written (a folder is where the save puts its file). Each action, however its answer
+// comes, waits for nothing; the notice is there while it waits, over the dialog too, until a save works.
+const actions: Record<string, (page: Launched['page'], orders: ReturnType<typeof panel>) => Promise<() => Promise<void>>> = {
+  cancel: async (_page, orders) => () => orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click(),
+  'Cancel All': async (page, orders) => () => cancelAll(page, orders),
+  send: async (page) => {
+    const { ticket } = await reviewedTicket(page)
+    return () => ticket.getByRole('button', { name: /^Send/ }).click()
+  }
+}
+for (const [action, prepare] of Object.entries(actions))
+  for (const answer of ['requests dropped', 'answers dropped', 'answered'] as const)
+    test(`${action}, ${answer}, that cannot be saved: said once above everything until a save works`, async () => {
+      const { page, id, orders, unknown, proxy, back, stop } = await behindProxy()
+      const state = join(a.home, 'state.json')
+      const notice = page.locator('.unsaved-notice')
+      const sent = () => JSON.parse(readFileSync(state, 'utf8')).server.sent?.length ?? 0
+      await expect.poll(sent).toBe(0) // the setup's own order is saved, seen and dropped
+      const act = await prepare(page, orders)
+      mkdirSync(`${state}.tmp`)
+      if (answer !== 'answered') proxy.lose(answer === 'answers dropped' ? 'answers' : 'requests')
+      await act()
+      await expect(notice).toHaveText('Not saved An order action could not be saved on this Mac. If you quit now, Tasty Desk loses track of it. Check Orders, and free up disk space.')
+      // what is painted there is the notice, also while the dialog waits
+      if (action === 'Cancel All' && answer !== 'answered') await expect(page.getByRole('alertdialog')).toContainText('Waiting…')
+      expect(await notice.evaluate((n) => n.contains(document.elementFromPoint(innerWidth / 2, n.getBoundingClientRect().height / 2)))).toBe(true)
+      if (answer === 'answered') {
+        // it went out all the same; its result is known, and the notice stays
+        if (action === 'send') await expect(panel(page, 'ticket').locator('.ok-box')).toBeVisible()
+        else await expect(orders.locator('tbody tr')).toHaveCount(0)
+      } else {
+        proxy.cut()
+        await page.evaluate(() => void (window as any).tasty.reconnectServer())
+        if (action === 'send') await expect(panel(page, 'ticket')).toContainText(/outcome unknown/i)
+        else await expect(unknown).toContainText(`#${id}`)
+      }
+      await page.waitForTimeout(2500) // longer than one retry
+      await expect(notice).toHaveCount(1)
+      expect(sent()).toBe(0)
+      rmdirSync(`${state}.tmp`)
+      await expect(notice).toHaveCount(0)
+      expect(sent()).toBe(answer === 'answered' ? 0 : 1)
+      if (answer !== 'answered') await back()
+      await stop()
+    })
+
+test('a window opened while an order action is not saved shows the notice too, and so does the lock screen', async () => {
+  const { page, orders, stop } = await behindProxy()
   const state = join(a.home, 'state.json')
-  const saved = () => JSON.parse(readFileSync(state, 'utf8')).server.sent?.filter((x: any) => x.operation === 'cancel').length ?? 0
-  const text = 'could not be saved on this Mac and will not be shown after quitting'
-  mkdirSync(`${state}.tmp`) // a folder where the save writes its file
-  await loseAnswer(() => cancelAll(page, orders))
-  await expect(unknown).toContainText(text)
-  await expect(orders.locator('.error-box')).toContainText('1 cancel outcome(s) unknown')
-  await expect(orders.locator('.error-box')).toContainText(text)
-  expect(saved()).toBe(0)
-  // it can be saved again: written without another action, and the text goes
+  mkdirSync(`${state}.tmp`)
+  await cancelAll(page, orders)
+  await expect(page.locator('.unsaved-notice')).toBeVisible()
+  const [second] = await Promise.all([a.app.waitForEvent('window'), page.evaluate(() => (window as any).tasty.newWindow())])
+  await expect(second.locator('.unsaved-notice')).toBeVisible()
+  await hooks(a, (t) => t.lockNow())
+  await expect(page.locator('.lock-screen')).toBeVisible()
+  expect(await page.locator('.unsaved-notice').evaluate((n) => n.contains(document.elementFromPoint(innerWidth / 2, n.getBoundingClientRect().height / 2)))).toBe(true)
   rmdirSync(`${state}.tmp`)
-  await expect.poll(saved).toBe(1)
-  await expect(orders).not.toContainText(text)
-  await expect(unknown).toContainText(`#${id}`)
-  const now = await restart()
-  await expect(now.unknown).toContainText(`#${id}`)
-  await back()
-  await expect(now.unknown).toHaveCount(0)
-  await expect(now.orders.locator('tbody tr')).toHaveCount(0)
-  expect(await cancelsOf(now.page, id)).toBe(1)
+  for (const w of [page, second]) await expect(w.locator('.unsaved-notice')).toHaveCount(0)
   await stop()
 })

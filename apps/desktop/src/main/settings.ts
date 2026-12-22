@@ -76,10 +76,9 @@ function atomicWrite(path: string, data: string | Buffer) {
 class Store {
   private state: StateFile
   private saveTimer: NodeJS.Timeout | null = null
-  /** sends of this run that could not be written yet */
-  private unsaved = new Set<string>()
-  /** those sends are on disk now */
-  onSentSaved = () => {}
+  /** an order action could not be written before it went out, and nothing was saved since */
+  unsaved = false
+  onUnsaved = (_unsaved: boolean) => {}
 
   constructor() {
     const path = join(dir(), 'state.json')
@@ -121,21 +120,21 @@ class Store {
     return readSent(this.state.server?.sent)
   }
 
-  /** Written to disk before the action goes out. If that fails the action still goes out (never hold back a cancel for it), and `isUnsaved` says so until it is written. */
+  /** Written to disk before the action goes out. If that fails the action still goes out (never hold back a cancel for it), and `unsaved` says so until a save works. */
   addSent(a: SentAction) {
     const rec = this.state.server
     if (!rec) return
     rec.sent = [...this.sent.filter((x) => x.id !== a.id), a]
-    this.unsaved.add(a.id)
-    this.flush()
+    this.flush(true)
   }
 
-  isUnsaved(id: string) {
-    return this.unsaved.has(id)
+  private setUnsaved(v: boolean) {
+    if (v === this.unsaved) return
+    this.unsaved = v
+    this.onUnsaved(v)
   }
 
   dropSent(id: string) {
-    this.unsaved.delete(id)
     const rec = this.state.server
     if (!rec?.sent?.some((x) => x.id === id)) return
     rec.sent = this.sent.filter((x) => x.id !== id)
@@ -177,7 +176,7 @@ class Store {
     this.saveTimer = setTimeout(() => this.flush(), ms)
   }
 
-  flush() {
+  flush(sending = false) {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
     try {
@@ -186,15 +185,14 @@ class Store {
       // Uncaught, Electron shows a box that holds up everything, a quit included, until someone clicks it.
       // The state stays in memory: the next change, or quitting, writes it again.
       console.error('state.json not saved', e)
-      if (this.unsaved.size) this.scheduleSave(2000)
+      if (sending) this.setUnsaved(true)
+      if (this.unsaved) this.scheduleSave(2000)
     }
   }
 
   private write() {
     atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
-    if (!this.unsaved.size) return
-    this.unsaved.clear()
-    this.onSentSaved()
+    this.setUnsaved(false)
   }
 
   // ------------------------------------------------------- device key

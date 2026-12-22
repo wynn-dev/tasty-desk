@@ -107,6 +107,7 @@ export const EVT = {
   lock: 'lock:update',
   userState: 'ustate:update',
   freshness: 'fresh:update',
+  unsaved: 'state:unsaved',
   intent: 'intent:update',
   alarm: 'server:alarm',
   metrics: 'an:metrics',
@@ -239,6 +240,7 @@ export interface TastyApi {
   on(evt: 'lock', cb: (p: LockState) => void): () => void
   on(evt: 'userState', cb: (p: UserStateEntry) => void): () => void
   on(evt: 'freshness', cb: (p: Freshness) => void): () => void
+  on(evt: 'unsaved', cb: (unsaved: boolean) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
   on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void

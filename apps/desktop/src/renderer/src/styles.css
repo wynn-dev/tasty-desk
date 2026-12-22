@@ -1989,6 +1989,19 @@ body:has(.app.locked) .modal-backdrop {
 .alarm-warning {
   color: var(--warn);
 }
+/* over dialogs and the lock screen; it stands where the title bar was, so the same room for the traffic lights */
+.unsaved-notice {
+  position: relative;
+  z-index: 6000;
+  flex: none;
+  min-height: 30px;
+  padding: 7px 12px 6px 80px;
+  background: #3a1518;
+  border-bottom: 1px solid var(--down);
+  color: #ffc2c6;
+  font-size: 12px;
+  -webkit-app-region: drag;
+}
 .agent-cap-note {
   font-size: 11px;
 }

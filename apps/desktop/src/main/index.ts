@@ -127,7 +127,6 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const before = prev ?? lostSend
   const i: OrderIntent = { ...withLostAnswer(before, raw), acknowledgedAt: ack?.at, acknowledgedBy: ack?.by, wasUnknown: (mine && (before?.wasUnknown || before?.outcome === 'unknown')) || undefined }
   if (mine && resultSeen(i)) forgetSent(i)
-  i.unsaved = store.isUnsaved(i.id) || (!!i.clientRequestId && store.isUnsaved(localId(i.clientRequestId))) || undefined
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
@@ -161,14 +160,7 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
   return next
 }
 
-// Writing them down worked after all: the warning goes.
-store.onSentSaved = () => {
-  for (const i of [...intents.values()])
-    if (i.unsaved) {
-      intents.set(i.id, { ...i, unsaved: undefined })
-      broadcast(EVT.intent, intents.get(i.id))
-    }
-}
+store.onUnsaved = (unsaved) => broadcast(EVT.unsaved, unsaved)
 
 /** What the server says about an intent, by the id it gave it. */
 async function ask(c: TastyDeskClient, id: string, method: 'intents.get' | 'intents.recheck' | 'intents.acknowledge', seen?: number): Promise<OrderIntent> {
@@ -537,6 +529,7 @@ function bootState(): BootState {
     userState: userState.all(),
     freshness,
     lock: lock.state(),
+    unsaved: store.unsaved,
     testHooks: testHooksEnabled()
   }
 }

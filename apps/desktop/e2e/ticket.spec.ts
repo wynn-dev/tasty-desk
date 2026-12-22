@@ -382,7 +382,6 @@ test('the button says all of what goes out, exits and expiry included, before an
     return { inView: b.top >= v.top && b.bottom <= v.bottom + 0.5, cut: [el, ...el.querySelectorAll('*')].some((x) => x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 0) }
   })
   expect(seen).toEqual({ inView: true, cut: false })
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/ticket-bracket.png` })
 
   await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
   await t.ticket.getByRole('button', { name: 'Edit order' }).click()

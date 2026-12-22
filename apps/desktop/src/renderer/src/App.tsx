@@ -195,16 +195,13 @@ export function App({ init }: { init: DesktopInit }) {
   const lock = useLock()
   const fresh = useFreshness()
   const locked = !!lock?.locked
-  const [showConn, setShowConn] = useState(false)
+  const [connectionDialog, setConnectionDialog] = useState<'initial' | 'prompt' | 'manual' | 'closed'>('initial')
   const [showAgents, setShowAgents] = useState(false)
-  const prompted = useRef(false)
 
   useEffect(() => {
-    if (status?.server?.state === 'unpaired' && !prompted.current) {
-      prompted.current = true
-      setShowConn(true)
-    }
-  }, [status])
+    if (status?.server?.state === 'unpaired' && connectionDialog === 'initial') setConnectionDialog('prompt')
+    if (status?.server?.state === 'connected' && connectionDialog === 'prompt') setConnectionDialog('closed')
+  }, [status?.server?.state, connectionDialog])
 
   useEffect(
     () =>
@@ -252,8 +249,10 @@ export function App({ init }: { init: DesktopInit }) {
         <div className="workspace">
           <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
         </div>
-        <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
-        {showConn && <ServerDialog onClose={() => setShowConn(false)} />}
+        <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
+        {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (
+          <ServerDialog onPair={() => setConnectionDialog('manual')} onClose={() => setConnectionDialog('closed')} />
+        )}
         {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
         <AgentApprovalPrompt />
       </div>

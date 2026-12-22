@@ -12,6 +12,7 @@ import { DEFAULT_PORT, defaultConfig, ensureDir, loadConfig, saveConfig, toCoreE
 import { Store } from './db'
 import { runDoctor } from './doctor'
 import { checkListen } from './listen'
+import { agentTokenBlob, agentTokenMayBeKnownTo, newAgentToken } from './mcp/token'
 import { CONFIG_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
 import { ask, confirm, isInteractive } from './prompt'
 import { terminalQr } from './qr'
@@ -44,7 +45,8 @@ const BOOLEAN = new Set([
   'no-qr',
   'help',
   'offline',
-  'replace'
+  'replace',
+  'regenerate-agent-token'
 ])
 
 export function parseArgs(argv: string[]): Args {
@@ -108,6 +110,7 @@ Devices
   devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all)
   devices deny ID PERM...      remove permissions
   devices revoke ID            revoke now (live connections drop at once)
+                               --regenerate-agent-token  also replace the agent (MCP) token it may know
   devices trade-key-reset ID   forget the device's Face ID / Touch ID trade key (it registers a new one)
 
 Info
@@ -351,6 +354,33 @@ async function cmdPair(a: Args) {
   if (!runtimeInfo(cfg)) out('\nNote: the server is not running; start it before pairing.')
 }
 
+/**
+ * Revoking a device does not change the agent token it could have copied. Say
+ * so and offer a new one; never replace it unasked, as that cuts off the
+ * owner's own agents.
+ */
+async function offerNewAgentToken(a: Args, store: Store, deviceId: string) {
+  const asked = has(a, 'regenerate-agent-token')
+  const known = agentTokenMayBeKnownTo(store).some((d) => d.id === deviceId)
+  if (asked && !agentTokenBlob(store)) return out('There is no agent token to replace.')
+  if (!asked && !known) return
+  if (known) {
+    out('')
+    out('This device may still know the agent token: it could copy it, and revoking the device does not change it.')
+    out('Whoever has that token can use your agent access, within the limits you set for agents.')
+  }
+  if (!asked) {
+    const yes = !has(a, 'yes') && (await confirm('Make a new agent token now? Your own agents stop working until you give them the new one.'))
+    if (!yes) {
+      out(`The agent token was not changed. To replace it: tdsrv devices revoke ${deviceId} --regenerate-agent-token`)
+      return out('or, in the app, Agents → Regenerate. Your own agents then need the new token.')
+    }
+  }
+  newAgentToken(store, loadMasterKey(configDirOf(a)).box)
+  store.audit({ actor: 'cli', action: 'agent.regenerateToken', outcome: 'ok' })
+  out('Made a new agent token; the old one no longer works. Copy the new one from Agents in the app and give it to your agents.')
+}
+
 async function cmdDevices(a: Args) {
   const sub = a._[1] ?? 'list'
   const cfg = loadConfig(configDirOf(a))
@@ -370,11 +400,15 @@ async function cmdDevices(a: Args) {
     if (!id) throw new UsageError(`Usage: tdsrv devices ${sub} <device-id>${sub === 'revoke' || sub === 'trade-key-reset' ? '' : ' <permission...>'}`)
     const d = store.resolveDevice(id)
     if (sub === 'revoke') {
-      if (d.revokedAt) return out(`${d.id} was already revoked.`)
+      if (d.revokedAt) {
+        out(`${d.id} was already revoked.`)
+        return await offerNewAgentToken(a, store, d.id)
+      }
       if (isInteractive() && !has(a, 'yes') && !(await confirm(`Revoke ${d.id} "${d.name}"? It disconnects now and must pair again.`))) return out('Cancelled.')
       store.revokeDevice(d.id)
       store.audit({ actor: 'cli', action: 'devices.revoke', args: d.id, outcome: 'ok' })
-      return out(`Revoked ${d.id}. A running server drops its connections within a second.`)
+      out(`Revoked ${d.id}. A running server drops its connections within a second.`)
+      return await offerNewAgentToken(a, store, d.id)
     }
     if (sub === 'trade-key-reset') {
       if (!d.tradeKeyPublic) return out(`${d.id} has no trade key.`)

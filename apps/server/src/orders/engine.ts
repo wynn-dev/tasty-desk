@@ -73,7 +73,7 @@ export interface EnginePrincipal {
   ref: IntentPrincipal
   /** rate limit; cancels draw from their own bucket */
   take(kind: 'place' | 'cancel'): boolean
-  /** throw to refuse dispatching this intent right now (fresh permissions, settings, approval) */
+  /** throw to refuse dispatching this intent right now (fresh permissions, settings, approval, action rate); see `decide` */
   authorize(row: IntentRow): void
   /** may this principal see and submit this intent */
   owns(row: IntentRow): boolean
@@ -131,7 +131,7 @@ export interface CancelAgainParams {
 export interface SubmitHooks {
   /** async, before anything else (may hit the network) */
   beforeDispatch?(row: IntentRow): Promise<void>
-  /** synchronous, at the final dispatch boundary right before the claim (premium, quote freshness): throw to refuse */
+  /** synchronous, part of `decide` (premium, quote freshness): throw to refuse */
   finalCheck?(row: IntentRow): void
 }
 
@@ -180,6 +180,9 @@ export function describeOrder(o: OrderRequest): string[] {
   lines.push(`${px}, ${o.timeInForce}${o.gtcDate ? ` until ${o.gtcDate}` : ''}`)
   return lines
 }
+
+/** An order id as the broker writes it: 01000 names order 1000. Applied where a request comes in. */
+export const plainId = (id: string) => id.replace(/^0+(?=\d+$)/, '')
 
 /** JSON with sorted keys, for comparing a client-supplied payload with the frozen one. */
 export function canonical(v: unknown): string {
@@ -248,6 +251,11 @@ function newest(port: BrokerPort, o: Order): Order {
 function sameOpen(components: string[] | undefined, orders: Order[]): boolean {
   const open = orders.filter((o) => !isTerminal(o.status))
   return open.length === components?.length && open.every((o) => components.includes(o.id))
+}
+
+/** Every leg's instrument type; 'unknown' for a leg without one and for an order without legs. */
+function legTypes(orders: Order[]): string[] {
+  return orders.flatMap((o) => (o.legs.length ? o.legs.map((l) => l.instrumentType || 'unknown') : ['unknown']))
 }
 
 /** Why a cancel is not sent: another one of the same order already was. */
@@ -627,13 +635,17 @@ export class OrderEngine {
     let components: string[]
     let done: string[] = []
     let cancelGroup = target.targetComplexId
+    let targetTypes: string[]
     let broker: IntentBroker
     let read: Order[]
     if (params.orderId) {
       let o: Order | undefined
+      let siblings: Order[] = []
       try {
         o = await port.getOrder(acct.accountNumber, String(params.orderId))
         read = [o]
+        // What tastytrade then does to the rest of its group is not known: an agent must be allowed every type in it.
+        if (p.ref.kind === 'agent' && o.complexOrderId) siblings = (await port.getComplexOrder(acct.accountNumber, o.complexOrderId)).orders.filter((x) => !isTerminal(x.status))
         port.store(acct.accountNumber).observeOrder(o)
         o = newest(port, o) // the stream may be ahead of the answer
       } catch (e) {
@@ -642,6 +654,7 @@ export class OrderEngine {
       cancelGroup = o.complexOrderId
       if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
       components = [o.id]
+      targetTypes = legTypes([o, ...siblings])
       summary = [`Cancel order #${o.id} (${o.status})`, ...o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`)]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
     } else {
@@ -658,6 +671,7 @@ export class OrderEngine {
       if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
       components = open.map((o) => o.id)
       done = orders.filter((o) => isTerminal(o.status)).map((o) => o.id)
+      targetTypes = legTypes(open)
       summary = [`Cancel complex order ${group.id}: ${open.map((o) => `#${o.id} (${o.status})`).join(', ')}`]
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
@@ -682,7 +696,7 @@ export class OrderEngine {
       fingerprint,
       ...target,
       view: { summary, warnings: [] },
-      context: { components, done, group: cancelGroup, resendOf: first?.id },
+      context: { components, targetTypes, done, group: cancelGroup, resendOf: first?.id },
       broker,
       brokerageGen: gen,
       review: 'reviewed',
@@ -783,10 +797,7 @@ export class OrderEngine {
     if (row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied') return this.toView(row)
     const kind = row.operation === 'cancel' ? 'cancel' : 'place'
     if (!p.take(kind)) throw new OrderError('rate_limited', kind === 'cancel' ? 'Rate limit for cancels reached. Try again in a minute.' : 'Rate limit for order actions reached. Try again in a minute.')
-    if (Date.now() >= row.expiresAt) {
-      this.intents.setReview(row.id, ['reviewed', 'approved'], 'expired')
-      return this.publishById(row.id)!
-    }
+    if (Date.now() >= row.expiresAt) return this.get(null, row.id)
 
     // 1. Everything that awaits, first: hooks, the OAuth token for the
     //    mutation, broker lookups (H5).
@@ -806,38 +817,32 @@ export class OrderEngine {
       return this.refuseRow(row, p, (e as Error).message)
     }
 
-    // 2. The final dispatch boundary, synchronous from here to the send:
-    //    scope, approval, account, connection, expiry, exposure, quote
-    //    freshness and premium are all checked together, right now.
-    const fresh = this.intents.get(row.id)
-    if (!fresh || fresh.dispatch !== undefined || fresh.review === 'expired' || fresh.review === 'denied') return this.toView(fresh ?? row)
+    // 2. The final dispatch boundary, synchronous from here to the send. This
+    //    first decision is only an early refusal: the one in the claim counts.
+    let fresh: IntentRow
     let port: BrokerPort
     try {
-      port = this.reauthorize(p, fresh)
+      const go = this.decide(p, row.id, facts, hooks)
+      if (!go) return this.get(null, row.id)
+      ;({ row: fresh, port } = go)
     } catch (e) {
-      // Who may send (permissions, read-only, connection, account authority,
-      // an unsynchronized account): refuse this call but keep the review, so it
-      // can be sent once that is fixed (until it expires). Facts about the
-      // order itself refuse it for good.
-      if (e instanceof OrderError && (e.code === 'read_only' || e.code === 'forbidden' || e.code === 'not_connected')) {
-        this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
-        throw e
-      }
-      return this.refuseRow(fresh, p, (e as Error).message)
-    }
-    try {
-      this.finalChecks(fresh, port, facts)
-      hooks.finalCheck?.(fresh)
-    } catch (e) {
-      if (e instanceof OrderError && (e.code === 'forbidden' || e.code === 'read_only' || e.code === 'not_connected')) throw e
-      return this.refuseRow(fresh, p, (e as Error).message)
+      return this.refuseSend(row, p, e as Error)
     }
     let claimed: boolean
     let held = undefined as string | undefined
+    let refusal: Error | undefined
     let passed: IntentRow[] = []
     try {
-      claimed = this.intents.claim(fresh.id, Date.now(), () => {
-        p.authorize(fresh)
+      claimed = this.intents.claim(fresh.id, () => {
+        // Getting the write lock can take seconds: whatever changed meanwhile counts.
+        try {
+          const go = this.decide(p, row.id, facts, hooks)
+          if (!go) return false
+          ;({ row: fresh, port } = go)
+        } catch (e) {
+          refusal = e as Error
+          return false
+        }
         if (fresh.operation !== 'cancel') return true
         // One DELETE per target (M1): whoever claims first sends it.
         const ids = fresh.context.components ?? []
@@ -851,15 +856,13 @@ export class OrderEngine {
         return true
       })
     } catch (e) {
-      if (e instanceof OrderError) {
-        this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
-        throw e
-      }
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
+    if (refusal) return this.refuseSend(fresh, p, refusal)
     if (held) return this.refuseRow(fresh, p, held)
-    if (!claimed) return this.toView(this.intents.get(fresh.id) ?? fresh)
+    // Expired, or decided by another call: what is stored now says which.
+    if (!claimed) return this.get(null, fresh.id)
 
     // 3. Exactly the stored request, exactly once, started in this same turn.
     let sending: Promise<TransmitResult>
@@ -877,6 +880,33 @@ export class OrderEngine {
       res = { kind: 'unknown', reason: (e as Error).message }
     }
     return this.record(fresh, p.ref, res)
+  }
+
+  /**
+   * The one decision whether an intent may be sent right now, from fresh reads:
+   * everything that time, settings, quotes or another process can change.
+   * Synchronous and without network. Throws to refuse. Undefined when there is
+   * nothing left to decide (sent, refused, denied, expired): `get` says which.
+   */
+  private decide(p: EnginePrincipal, id: string, facts: Facts, hooks: SubmitHooks): { row: IntentRow; port: BrokerPort } | undefined {
+    const row = this.intents.get(id)
+    if (!row || row.dispatch !== undefined || row.review === 'expired' || row.review === 'denied' || Date.now() >= row.expiresAt) return undefined
+    const port = this.reauthorize(p, row)
+    this.finalChecks(row, port, facts)
+    hooks.finalCheck?.(row)
+    return { row, port }
+  }
+
+  /**
+   * `decide` refused. Who may send, and how often (permissions, read-only,
+   * connection, account authority, an unsynchronized account, the action
+   * limit): refuse this call but keep the review, so it can be sent once that
+   * is fixed (until it expires). Facts about the order itself refuse it for good.
+   */
+  private refuseSend(row: IntentRow, p: EnginePrincipal, e: Error): OrderIntent {
+    if (!(e instanceof OrderError) || !['read_only', 'forbidden', 'not_connected', 'rate_limited'].includes(e.code)) return this.refuseRow(row, p, e.message)
+    this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${row.operation === 'cancel' ? 'cancel' : 'submit'}`, args: row.id, outcome: 'denied', detail: e.message })
+    throw e
   }
 
   private publishSafely(id: string) {
@@ -954,7 +984,7 @@ export class OrderEngine {
     }
   }
 
-  /** Everything that must still hold, checked synchronously right before the claim. */
+  /** Who may send, and on which connection and account (part of `decide`). */
   private reauthorize(p: EnginePrincipal, r: IntentRow): BrokerPort {
     try {
       p.authorize(r)
@@ -975,7 +1005,6 @@ export class OrderEngine {
     if (!acct.canTrade) throw new OrderError('forbidden', `This login cannot trade account ${r.account} (authority: ${acct.authorityLevel ?? 'unknown'}); nothing was sent`)
     const unsynced = b.port.accountUnavailable?.(r.account)
     if (unsynced) throw new OrderError('not_connected', `${unsynced}; nothing was sent. Try again once it is.`)
-    if (Date.now() >= r.expiresAt) throw new OrderError('bad_request', 'The review expired; nothing was sent')
     return b.port
   }
 
@@ -1166,7 +1195,8 @@ export class OrderEngine {
     // Past its expiry an unsent review can never go out (the claim refuses it).
     // Say so, so a client that lost the answer to a submit learns nothing was sent.
     if (r.dispatch === undefined && Date.now() >= r.expiresAt && this.intents.setReview(id, ['reviewed', 'approved'], 'expired')) return this.publishById(id)!
-    return this.toView(r)
+    // Read again: another process may have sent or expired it since.
+    return this.toView(this.intents.get(id) ?? r)
   }
 
   list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean; device?: string } = {}): OrderIntent[] {
@@ -1195,8 +1225,9 @@ export class OrderEngine {
    * multiplier. Market orders need a fresh executable side (ask to buy, bid
    * to sell); otherwise this refuses. This is a premium cap, not a risk
    * bound: it does not bound short-option or stop/market execution risk.
+   * `exits` is the same value for each exit order of a bracket.
    */
-  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number } | { error: string } {
+  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number; exits?: number[] } | { error: string } {
     const r = this.intents.get(intentId)
     if (!r) return { error: 'No such intent' }
     if (r.operation === 'cancel') return { premium: 0, price: 0, units: 0, multiplier: 0 }
@@ -1220,7 +1251,16 @@ export class OrderEngine {
       price = signedNet([{ action, quantity: legs[0].quantity }], [q.price])?.magnitude
     }
     if (price === undefined || !Number.isFinite(price)) return { error: 'Cannot determine a price for this order, so its value cannot be checked' }
-    return { premium: premiumDollars(price, u.units, m.multiplier), price, units: u.units, multiplier: m.multiplier }
+    const value = { premium: premiumDollars(price, u.units, m.multiplier), price, units: u.units, multiplier: m.multiplier }
+    if (r.operation !== 'bracket') return value
+    // Exits close the entry's symbol, so its multiplier holds for them too.
+    const exits = ((r.request?.orders ?? []) as Record<string, unknown>[]).map((x) => {
+      const units = spreadUnits(((x.legs ?? []) as { quantity: unknown }[]).map((l) => ({ quantity: Number(l.quantity) })))
+      const at = x['order-type'] === 'Limit' ? Number(x.price) : x['order-type'] === 'Stop' ? Number(x['stop-trigger']) : NaN
+      return 'error' in units ? NaN : premiumDollars(at, units.units, m.multiplier)
+    })
+    if (!exits.length || !exits.every(Number.isFinite)) return { error: 'Cannot determine a price for every exit of this bracket, so its value cannot be checked' }
+    return { ...value, exits }
   }
 
   /** Why trading is blocked right now (read-only), for an early answer; dispatch re-checks anyway. */

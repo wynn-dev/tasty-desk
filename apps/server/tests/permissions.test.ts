@@ -370,14 +370,12 @@ describe('an admin change the database could not commit', () => {
 
   it('agent access turned on: no token exists until it is stored', async () => {
     const a = await pairClient(h, [...ALL])
-    const agents = h.server.agents as unknown as { token: string | null }
-    const before = agents.token
-    agents.token = null
+    h.store.deleteSecret('mcp_token')
     try {
       await uncommitted(() => a.client.call('agent.update', { patch: { enabled: true } }))
-      expect(agents.token).toBeNull()
+      expect(h.store.getSecret('mcp_token')).toBeUndefined()
+      expect((await a.client.call('agent.status')).tokenHint).toBeUndefined()
     } finally {
-      agents.token = before
       a.client.close()
     }
   })

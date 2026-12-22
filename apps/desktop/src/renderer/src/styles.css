@@ -1657,6 +1657,9 @@ body:has(.app.locked) .modal-backdrop {
 .agent-dialog .ok-box {
   margin: 0;
 }
+.agent-dialog .agent-token-known p {
+  margin: 0 0 6px;
+}
 .agent-state,
 .agent-token,
 .agent-limits,

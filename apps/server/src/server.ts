@@ -72,9 +72,10 @@ import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
 import { AgentService } from './mcp/agents'
 import { checkHost, loopbackHosts } from './mcp/security'
+import { agentTokenSeenBy } from './mcp/token'
 import { bracketSchema, orderPowers, orderSchema, replaceChangesSchema } from './mcp/tools'
 import { IntentStore, type IntentRow } from './orders/intents'
-import { OrderEngine, OrderError, type EnginePrincipal } from './orders/engine'
+import { OrderEngine, OrderError, plainId, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
 import { KeyedRateLimiter } from './ratelimit'
 import type { SecretBox } from './secrets'
@@ -831,6 +832,7 @@ export class DeskServer {
     const sr = store.rev('secrets_rev')
     if (sr !== this.secretsRev) {
       this.secretsRev = sr
+      this.pushAgentStatus() // the CLI may have made a new agent token
       const blob = store.getSecret(`${CREDENTIALS_SECRET}:${this.session.env}`)
       if (blob !== this.credBlob) {
         this.credBlob = blob
@@ -864,10 +866,11 @@ export class DeskServer {
         c.device = fresh
         c.push('device', publicDevice(fresh, true))
         this.approvals.update(c)
-        if (c.can('read')) c.push('agentStatus', this.agents.status(c.can('admin')))
       }
     }
     this.devicesRev = rev
+    // canAdmin may have changed, or a revoked device may know the agent token.
+    this.pushAgentStatus()
   }
 
   private broadcast<E extends EventName>(name: E, data: EventMap[E], except?: Conn) {
@@ -1147,7 +1150,7 @@ export class DeskServer {
       const principal = this.devicePrincipal(c)
       const params =
         op === 'replace' || (op === undefined && p.orderId !== undefined)
-          ? { accountNumber, operation: 'replace' as const, orderId: str(p.orderId, 'orderId', 64), changes: parseChanges(p.changes), clientRequestId }
+          ? { accountNumber, operation: 'replace' as const, orderId: plainId(str(p.orderId, 'orderId', 64)), changes: parseChanges(p.changes), clientRequestId }
           : op === 'bracket' || (op === undefined && p.bracket !== undefined)
             ? { accountNumber, operation: 'bracket' as const, bracket: parseBracket(p.bracket), clientRequestId }
             : { accountNumber, operation: 'place' as const, order: parseOrder(p.order), clientRequestId }
@@ -1169,8 +1172,8 @@ export class DeskServer {
       // only an intent that is exactly that cancel (C1).
       this.engine.cancel(this.devicePrincipal(c, confirmed?.key), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
-        orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
-        complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
+        orderId: p.orderId === undefined ? undefined : plainId(str(p.orderId, 'orderId', 64)),
+        complexOrderId: p.complexOrderId === undefined ? undefined : plainId(str(p.complexOrderId, 'complexOrderId', 64)),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
     'orders.cancelAgain': (c, p) =>
@@ -1253,12 +1256,15 @@ export class DeskServer {
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.regenerateToken', outcome: 'ok' })
       return this.agents.status(true)
     },
-    'agent.token': (c, p, confirmed) => {
-      this.checkHandover(c, 'agent.token', p, confirmed)
-      const out = this.agents.revealToken()
-      this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.token', outcome: 'ok', detail: 'token revealed to device' })
-      return out
-    },
+    'agent.token': (c, p, confirmed) =>
+      // Not handed out unless it is on record who has it.
+      this.asAdmin(c, () => {
+        this.checkHandover(c, 'agent.token', p, confirmed)
+        const out = this.agents.revealToken()
+        agentTokenSeenBy(this.opts.store, c.deviceId)
+        this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.token', outcome: 'ok', detail: 'token revealed to device' })
+        return out
+      }),
     'approvals.respond': (c, p) => {
       if (typeof p.approved !== 'boolean') throw new RpcError(ERR.badRequest, 'approved must be true or false')
       try {

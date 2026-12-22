@@ -1,4 +1,5 @@
 import type { InstrumentType } from '@tasty-desk/core/types'
+import type { IntentRow } from '../orders/intents'
 
 // Safety guards for agent orders. Pure so they can be unit tested. The
 // premium itself is computed by the order engine with the shared pricing
@@ -21,6 +22,16 @@ export function checkInstrumentTypes(types: InstrumentType[], allowed: Instrumen
   const bad = [...new Set(types.filter((t) => !allowed.includes(t)))]
   if (!bad.length) return null
   return `Agents may not trade ${bad.join(', ')} (allowed: ${allowed.length ? allowed.join(', ') : 'none'})`
+}
+
+/**
+ * The instrument types an intent touches: its own legs, or for a cancel every
+ * leg of every order it would cancel. A type that is not known is refused.
+ */
+export function checkIntentInstruments(row: IntentRow, allowed: InstrumentType[]): string | null {
+  const types: (string | undefined)[] = (row.operation === 'cancel' ? row.context.targetTypes : row.context.legs?.map((l) => l.instrumentType)) ?? []
+  if (!types.length || types.some((t) => !t || t === 'unknown')) return 'This order has an unknown instrument type, so agents may not act on it'
+  return checkInstrumentTypes(types as InstrumentType[], allowed)
 }
 
 /** Rolling one-minute window. Every attempt counts, including refused ones. */

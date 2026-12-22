@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, showTab, type Launched } from './app'
+import { expectConnected, launch, pairPhone, panel, showTab, type Launched } from './app'
 
 // Agent access (MCP) now lives on the server (/mcp on the same listener). The
 // app configures it (admin devices only) and shows the approval prompts. The
@@ -206,6 +206,26 @@ test('agents cannot trade when the server is forced read-only', async () => {
   await expect(page.locator('.approval')).toHaveCount(0)
   // Reads still work.
   expect((await mcp.call('get_balances', { accountNumber: ACCT })).isError).toBe(false)
+})
+
+test('revoking an admin device says it may know the agent token, and changes it only when asked', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const dialog = await enableAgents(page)
+  const tok = await token(a)
+  const mcp = client(`${a.server.url}/mcp`, tok)
+  const notice = dialog.locator('.agent-token-known')
+  const phone = await pairPhone(a.server, 'read,admin')
+  await expect(notice).toHaveCount(0)
+  a.server.cli(['devices', 'revoke', phone.device!.id, '--yes'])
+  phone.close()
+  // The open dialog hears it; the owner's agents keep working until they choose.
+  await expect(notice).toContainText('e2e phone was revoked but may still know the agent token')
+  expect((await mcp.post('tools/list', {})).status).toBe(200)
+  await notice.getByRole('button', { name: 'Regenerate token' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect.poll(async () => (await mcp.post('tools/list', {})).status).toBe(401)
 })
 
 test('a device without admin sees agent settings but cannot change them', async () => {

@@ -65,18 +65,18 @@ test('small windows keep the account, connection, Agents and Lock, and never cut
   for (const [w, h] of [[1024, 680], [720, 520], [480, 380], [320, 200]] as const) {
     await resize(w, h)
     const bar = page.locator('.statusbar')
-    for (const l of [bar.locator('.env'), bar.getByLabel('Account', { exact: true }), page.locator('.agents-btn'), page.getByRole('button', { name: 'Lock Tasty Desk' }), page.locator('.titlebar .acct')])
+    for (const l of [bar.locator('.env'), bar.locator('.acct-select'), page.locator('.agents-btn'), page.getByRole('button', { name: 'Lock Tasty Desk' }), page.locator('.titlebar .acct')])
       expect(await reachable(l), `${await l.getAttribute('class')} at ${w}x${h}`).toBe(true)
     for (const dot of await bar.locator('.conn i').all()) expect(await reachable(dot), `connection dot at ${w}`).toBe(true)
     if (w >= 480) for (const b of await panel(page, 'chart').locator('.toolbar .seg').first().locator('button').all()) expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
     // Each number in the top strip is whole or not there at all.
-    const cut = await page.locator('.titlebar .kvs').evaluate((box) => {
-      const b = box.getBoundingClientRect()
-      return [...box.children].filter((k) => {
+    const cut = await page.locator('.titlebar .kv').evaluateAll((all) =>
+      all.filter((k) => {
         const r = k.getBoundingClientRect()
+        const b = k.parentElement!.getBoundingClientRect()
         return r.top < b.bottom && (r.left < b.left - 0.5 || r.right > b.right + 0.5)
       }).length
-    })
+    )
     expect(cut, `cut numbers at ${w}`).toBe(0)
     if (w >= 480) await expect(page.locator('.titlebar .kv').first()).toBeInViewport({ ratio: 1 })
   }
@@ -109,25 +109,40 @@ test('menus stay inside a small window', async () => {
   }
 })
 
-test('CHG and % never run together in a narrow Watchlist', async () => {
+test('numbers in the Watchlist never run together', async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
-  const cols = () => page.locator('canvas[aria-label="Watchlist"]').evaluate((c: any) => c.__grid.columns() as { id: string; x: number; w: number }[])
-  for (const [w, h] of [[1150, 348], [720, 520], [480, 380]] as const) {
+  const canvas = page.locator('canvas[aria-label="Watchlist"]')
+  // What is drawn: a gap between two columns is a strip with no text in any row.
+  const gaps = () =>
+    canvas.evaluate((c: HTMLCanvasElement) => {
+      const px = c.width / c.clientWidth
+      const top = Math.round(26 * px)
+      const d = c.getContext('2d')!.getImageData(0, top, c.width, c.height - top).data
+      const lit = (x: number) => {
+        for (let i = x * 4; i < d.length; i += c.width * 4) if (Math.max(d[i]!, d[i + 1]!, d[i + 2]!) > 100) return true
+        return false
+      }
+      const runs: number[] = []
+      let from = -1
+      let to = -1
+      for (let x = Math.round(3 * px); x < c.width; x++) {
+        if (!lit(x)) continue
+        if (from < 0) from = x
+        else if (x - to > 7 * px) {
+          runs.push((to - from) / px)
+          from = x
+        }
+        to = x
+      }
+      runs.push((to - from) / px)
+      return { columns: runs.length, widest: Math.max(...runs), width: c.clientWidth }
+    })
+  for (const [w, h, columns] of [[1500, 920, 6], [1150, 348, 5], [1024, 680, 4], [720, 520, 3], [480, 380, 2]] as const) {
     await resize(w, h)
-    // The columns fill the grid once the dock has settled at its new width.
-    let width = 0
-    await expect
-      .poll(async () => {
-        width = await page.locator('canvas[aria-label="Watchlist"]').evaluate((c) => c.clientWidth)
-        const last = (await cols()).at(-1)!
-        return Math.abs(last.x + last.w - width) <= 1
-      })
-      .toBe(true)
-    // "+0.90%" at 12px is about 47px: with its gutter a column needs 55 at the very least.
-    for (const c of await cols()) if (c.id !== 'act' && c.id !== 'sym') expect(c.w, `${c.id} at ${width}px`).toBeGreaterThanOrEqual(c.id === 'pct' ? 55 : 44)
-    expect((await cols()).map((c) => c.id)).toContain('last')
+    // Each column stands apart, and none is wider than one number or symbol.
+    await expect.poll(async () => { const g = await gaps(); return { columns: g.columns, one: g.widest < 60 } }, { message: `columns at ${w}x${h}` }).toEqual({ columns, one: true })
   }
 })
 
@@ -178,14 +193,15 @@ test('no blue in the link groups, and the hints can be read', async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
-  const orders = panel(page, 'watchlist')
-  await orders.locator('.link-picker > button').click()
+  const wl = panel(page, 'watchlist')
+  await wl.locator('.link-picker > button').click()
   // The stored id is still "blue", so saved desks keep their groups.
-  await orders.locator('.link-menu').getByRole('button', { name: 'white' }).click()
-  const dot = orders.getByRole('button', { name: 'Link group white' })
+  await wl.locator('.link-menu .link-blue').click()
+  const dot = wl.locator('.link-picker > button')
   await expect(dot).toHaveClass(/link-blue/)
   const [r, g, b] = await dot.evaluate((el) => getComputedStyle(el).backgroundColor.match(/\d+/g)!.map(Number))
   expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!)).toBeLessThan(10)
+  await expect(dot).toHaveAccessibleName('Link group white')
 
   const contrast = await page.locator('.empty').first().evaluate((el) => {
     const lum = (css: string) => {

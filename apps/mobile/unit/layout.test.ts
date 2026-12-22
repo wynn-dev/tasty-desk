@@ -1,57 +1,120 @@
 import { describe, expect, it } from 'vitest'
-import { chooseLayout, clampSplit, type LayoutInput } from '../lib/layout'
+import { BAR, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
+import { DUO_POSES } from '../lib/testing'
 
-// Values read from the iPhone Duo simulator (iOS 27.2) in each pose.
-const camera = { x: 867, y: 0, width: 84, height: 124 }
-const island = { x: 382, y: 0, width: 84, height: 174 }
-const closed: LayoutInput = { width: 466, height: 678, horizontal: 'compact', hinge: { status: 'closed' }, segments: [{ x: 0, y: 0, width: 466, height: 678 }], occlusions: [island] }
-const flat: LayoutInput = { width: 951, height: 669, horizontal: 'regular', hinge: { status: 'fullyOpen' }, segments: [{ x: 0, y: 0, width: 951, height: 669 }], occlusions: [camera] }
-const half: LayoutInput = {
-  ...flat,
-  hinge: { status: 'partiallyOpen' },
-  segments: [
-    { x: 0, y: 0, width: 455.5, height: 669 },
-    { x: 495.5, y: 0, width: 455.5, height: 669 }
-  ]
-}
+const { closed, closedLeft, closedRight, flat, upright, book, tabletop, iphone, iphoneSide } = DUO_POSES
+const ipad: LayoutInput = { ...flat, width: 820, height: 1180, hinge: null, occlusions: [], segments: [{ x: 0, y: 0, width: 820, height: 1180 }], insets: { top: 24, right: 0, bottom: 20, left: 0 } }
 
-describe('Duo layouts', () => {
-  it('uses the compact tab layout on the outer screen and on a normal iPhone', () => {
-    expect(chooseLayout(closed)).toEqual({ mode: 'compact', occlusion: island })
-    expect(chooseLayout({ ...closed, width: 402, height: 874, hinge: null, occlusions: [] })).toEqual({ mode: 'compact', occlusion: null })
+describe('which layout', () => {
+  it('uses tabs on the outer screen and on an iPhone, either way up', () => {
+    for (const p of [closed, closedLeft, closedRight, iphone, iphoneSide]) expect(chooseLayout(p)).toEqual({ mode: 'compact' })
   })
 
-  it("keeps nothing clear on an ordinary iPhone, whose occlusion is the whole status bar", () => {
-    const bar = { x: 0, y: 0, width: 402, height: 54 }
-    expect(chooseLayout({ ...closed, width: 402, height: 874, hinge: null, occlusions: [bar] })).toEqual({ mode: 'compact', occlusion: null })
-  })
-
-  it('opens flat into a three-pane desk that keeps clear of the camera', () => {
-    expect(chooseLayout(flat)).toEqual({ mode: 'desk', columns: 3, occlusion: camera })
-  })
-
-  it('splits across the fold when half open (book), and stacks when the fold is horizontal (tabletop)', () => {
-    expect(chooseLayout(half)).toMatchObject({ mode: 'split', axis: 'row', first: half.segments[0], second: half.segments[1] })
-    const tabletop: LayoutInput = {
-      ...half,
-      width: 669,
-      height: 951,
-      segments: [
-        { x: 0, y: 0, width: 669, height: 455.5 },
-        { x: 0, y: 495.5, width: 669, height: 455.5 }
-      ]
-    }
+  it('opens flat into three panes, two when upright, and splits across a half-open fold', () => {
+    expect(chooseLayout(flat)).toEqual({ mode: 'desk', columns: 3 })
+    expect(chooseLayout(upright)).toEqual({ mode: 'desk', columns: 2 })
+    expect(chooseLayout(book)).toEqual({ mode: 'split', axis: 'row', first: book.segments[0], second: book.segments[1] })
     expect(chooseLayout(tabletop)).toMatchObject({ mode: 'split', axis: 'column' })
   })
 
   it('gives an iPad two or three panes', () => {
-    expect(chooseLayout({ ...flat, width: 820, height: 1180, hinge: null, occlusions: [] })).toEqual({ mode: 'desk', columns: 2, occlusion: null })
-    expect(chooseLayout({ ...flat, width: 1180, height: 820, hinge: null, occlusions: [] })).toMatchObject({ mode: 'desk', columns: 3 })
+    expect(chooseLayout(ipad)).toEqual({ mode: 'desk', columns: 2 })
+    expect(chooseLayout({ ...ipad, width: 1180, height: 820 })).toEqual({ mode: 'desk', columns: 3 })
+  })
+})
+
+describe('free space', () => {
+  it('takes a status bar as wide as the window as a top edge, not as a corner', () => {
+    expect(spaceIn(iphone)).toEqual({ top: 62, right: 0, bottom: 34, left: 0, tl: null, tr: null, bl: null, br: null })
   })
 
-  it('clamps the draggable split', () => {
-    expect(clampSplit(0.05, 951, 200)).toBeCloseTo(200 / 951)
-    expect(clampSplit(0.99, 951, 200)).toBeCloseTo(1 - 200 / 951)
-    expect(clampSplit(0.4, 300, 200)).toBe(0.5)
+  it('goes round the housing, and leaves the rest of that edge free', () => {
+    expect(spaceIn(closed)).toEqual({ top: 0, right: 0, bottom: 34, left: 0, tl: null, tr: { width: 90, height: 174 }, bl: null, br: null })
+    expect(spaceIn(flat)).toMatchObject({ top: 0, right: 0, tr: { width: 90, height: 124 } })
+    expect(spaceIn(upright)).toMatchObject({ top: 0, right: 0, tr: { width: 150, height: 82 } })
+    expect(spaceIn(closedLeft)).toMatchObject({ top: 0, left: 0, tl: { width: 90, height: 82 }, tr: null })
+    expect(spaceIn(closedRight)).toMatchObject({ right: 0, tr: null, br: { width: 90, height: 82 } })
+  })
+
+  it('keeps an iPhone on its side clear of the island on both sides', () => {
+    expect(spaceIn(iphoneSide)).toMatchObject({ top: 0, left: 62, right: 62, tl: null, tr: null })
+  })
+
+  it('is per pane: only the one the housing reaches into goes round it', () => {
+    const [a, b] = book.segments
+    expect(spaceIn(book, a)).toMatchObject({ top: 0, bottom: 34, tr: null })
+    expect(spaceIn(book, b)).toMatchObject({ tr: { width: 90, height: 124 } })
+    const [up, down] = tabletop.segments
+    expect(spaceIn(tabletop, up)).toMatchObject({ bottom: 0, tr: { width: 150, height: 82 } })
+    expect(spaceIn(tabletop, down)).toEqual({ top: 0, right: 0, bottom: 34, left: 0, tl: null, tr: null, bl: null, br: null })
+    // the side pane under the desk's bar
+    expect(spaceIn(flat, { x: 620, y: BAR, width: 331, height: 627 })).toMatchObject({ tr: { width: 90, height: 82 } })
+    expect(spaceIn(flat, { x: 0, y: BAR, width: 240, height: 627 }).tr).toBeNull()
+  })
+
+  it('no pane anywhere draws over what covers the window', () => {
+    for (const [name, p] of Object.entries(DUO_POSES)) {
+      const l = chooseLayout(p)
+      const panes = l.mode === 'split' ? [l.first, l.second] : [{ x: 0, y: 0, width: p.width, height: p.height }]
+      for (const pane of panes) {
+        const s = spaceIn(p, pane)
+        // the first row, beside the corners, and everything under the pane's top
+        const first = { x: pane.x + s.left + (s.tl?.width ?? 0), y: pane.y + s.top, width: besideCorners(pane.width, s), height: Math.max(1, cornerHeight(s)) }
+        const rest = { x: pane.x + s.left, y: first.y + first.height, width: pane.width - s.left - s.right, height: pane.height - s.top - first.height - s.bottom }
+        const bars = p.occlusions.filter((o) => o.y < p.height / 2)
+        for (const o of bars)
+          for (const r of [first, rest]) {
+            const over = r.x < o.x + o.width && o.x < r.x + r.width && r.y < o.y + o.height && o.y < r.y + r.height
+            expect(over, `${name}: ${JSON.stringify({ r, o })}`).toBe(false)
+          }
+        expect(first.width, name).toBeGreaterThanOrEqual(360)
+      }
+    }
+  })
+})
+
+describe('desk', () => {
+  it('gives the bar two rows where the housing is two rows deep', () => {
+    expect(deskBar(spaceIn(flat))).toEqual({ height: BAR, rows: 1 })
+    expect(deskBar(spaceIn(upright))).toEqual({ height: 82, rows: 2 })
+    expect(deskBar(spaceIn(tabletop, tabletop.segments[0]))).toEqual({ height: 82, rows: 2 })
+    expect(deskBar(spaceIn(ipad))).toEqual({ height: BAR, rows: 1 })
+  })
+
+  const sizes: [number, 2 | 3][] = [
+    [600, 2],
+    [669, 2],
+    [820, 2],
+    [880, 3],
+    [951, 3],
+    [1180, 3],
+    [1366, 3]
+  ]
+  const splits: DeskSplit[] = [DESK_SPLIT, { three: [0, 0], two: 0 }, { three: [1, 1], two: 1 }, { three: [0.8, 0.2], two: 0.3 }, { three: [0.25, 0.95], two: 0.9 }]
+
+  it('fills the width exactly and keeps every pane usable, whatever split was stored', () => {
+    for (const [width, columns] of sizes)
+      for (const split of splits) {
+        const w = deskWidths(width, columns, split)
+        expect(w.watch + w.chart + w.side + SASH * (columns - 1)).toBe(width)
+        if (columns === 3) expect(w.watch).toBeGreaterThanOrEqual(PANE_MIN.watch)
+        expect(w.chart).toBeGreaterThanOrEqual(PANE_MIN.chart)
+        expect(w.side).toBeGreaterThanOrEqual(PANE_MIN.side)
+      }
+  })
+
+  it('drags one sash and leaves the other where it stands', () => {
+    const before = deskWidths(951, 3, DESK_SPLIT)
+    const a = deskWidths(951, 3, dragSash(951, 3, DESK_SPLIT, 'watch', 30))
+    expect(a).toEqual({ watch: before.watch + 30, chart: before.chart - 30, side: before.side })
+    const b = deskWidths(951, 3, dragSash(951, 3, DESK_SPLIT, 'side', 2000))
+    expect(b).toEqual({ watch: before.watch, chart: 951 - 2 * SASH - before.watch - PANE_MIN.side, side: PANE_MIN.side })
+  })
+
+  it('two panes resized to the end do not squeeze the three', () => {
+    const three = deskWidths(951, 3, DESK_SPLIT)
+    const moved = dragSash(669, 2, dragSash(669, 2, DESK_SPLIT, 'side', -900), 'side', 40)
+    expect(deskWidths(669, 2, moved).chart).toBe(PANE_MIN.chart + 40)
+    expect(deskWidths(951, 3, moved)).toEqual(three)
   })
 })

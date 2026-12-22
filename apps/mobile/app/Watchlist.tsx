@@ -39,20 +39,27 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const list = lists.lists.find((l) => l.name === current) ?? lists.lists[0]
   const items = list?.items ?? []
   const [editing, setEditing] = useState(false)
+  // DONE in the editor's sheet closes that alone: the pane still has the lists' own buttons
+  const [sheetDone, setSheetDone] = useState(false)
   const [search, setSearch] = useState(false)
   const [sheet, setSheet] = useState<ListSheetOf | null>(null)
   const mode = useGridMode()
   const client = useStore(clientRef)
   const locked = listsLocked(useStore(conn), lists.rev)
   const lockedFor = useSettled(locked)
-  // why the last edit did not stick
+  // why an edit did not stick: until it is dismissed or an edit is saved
   const [failed, setFailed] = useState<string | null>(null)
+  // iOS's list keeps a drop that was refused before it had settled, and removes by position: it starts afresh
+  const [refused, setRefused] = useState(0)
   const run = useCallback((edit: Promise<void>) => {
-    setFailed(null)
-    edit.catch((e: Error) => {
-      haptic.error()
-      setFailed(e.message)
-    })
+    edit.then(
+      () => setFailed(null),
+      (e: Error) => {
+        haptic.error()
+        setFailed(e.message)
+        setRefused((n) => n + 1)
+      }
+    )
   }, [])
   const remove = useCallback(
     (symbol: string) => {
@@ -64,6 +71,9 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   useEffect(() => {
     if (locked) setEditing(false)
   }, [locked])
+  useEffect(() => {
+    if (!editing) setSheetDone(false)
+  }, [editing])
   const streamers = useMemo(() => items.map((i) => i.streamerSymbol), [items])
   useQuoteSubs(streamers)
   useEffect(() => {
@@ -86,10 +96,21 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const fit = useMemo(() => watchFit(w, text, !!dense), [w, text, dense])
   const rowH = fit.row * fit.zoom
   const edit = useMemo(() => editNames(items.map((i) => i.symbol), EDIT.room(w)), [items, w])
-  // too narrow to tell two contracts apart: the editor takes a sheet, as wide as the window
-  const inSheet = editing && w > 0 && !edit.fits
-  const inPane = editing && !inSheet
-  const editor = editing && list ? <Editor key={list.name} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
+  // too narrow to tell two contracts apart: the editor takes a sheet, never over another
+  const inPane = editing && (!w || edit.fits)
+  const inSheet = editing && !inPane && !sheetDone && !sheet && !search
+  const editor = editing && list ? <Editor key={`${refused} ${list.name}`} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
+  // drawn once, where the editor is
+  const notice = failed ?? lockedFor ? (
+    <div className="banner" data-testid="watch-notice">
+      <span className={failed ? 'down grow' : 'grow'}>{failed ?? lockedFor}</span>
+      {failed ? (
+        <button type="button" className="iconBtn" aria-label="Dismiss" onClick={() => setFailed(null)}>
+          ✕
+        </button>
+      ) : null}
+    </div>
+  ) : null
   return (
     <div ref={box} className="panel grow" data-testid={testID}>
       <div className="paneHead">
@@ -114,17 +135,8 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
           +
         </button>
       </div>
-      {inPane ? <ManageLists current={list} onOpen={setSheet} /> : null}
-      {failed ?? lockedFor ? (
-        <div className="banner" data-testid="watch-notice">
-          <span className={failed ? 'down grow' : 'grow'}>{failed ?? lockedFor}</span>
-          {failed ? (
-            <button type="button" className="iconBtn" aria-label="Dismiss" onClick={() => setFailed(null)}>
-              ✕
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      {editing ? <ManageLists current={list} onOpen={setSheet} /> : null}
+      {inSheet ? null : notice}
       <div className="thead" style={{ padding: `0 ${6 * fit.zoom}px`, '--fs': String(Math.min(barText(text), fit.zoom)) }}>
         <span className="th" style={{ flex: 1, textAlign: 'left' }}>
           {inPane ? 'Drag to reorder' : 'Symbol'} {lists.rev < 0 ? '· cached' : ''}
@@ -166,7 +178,7 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
         />
         </div>
       )}
-      <TallSheet open={inSheet} title={`Edit ${list?.name ?? ''}`} share={0.95} onClose={() => setEditing(false)} top={<ManageLists current={list} onOpen={setSheet} />} testID="watch-edit-sheet" closeID="watch-edit-done">
+      <TallSheet open={inSheet} title={`Edit ${list?.name ?? ''}`} share={0.95} onClose={() => setSheetDone(true)} top={notice} testID="watch-edit-sheet" closeID="watch-edit-done">
         {inSheet ? editor : null}
       </TallSheet>
       <ListSheet sheet={sheet} lists={lists.lists} onClose={() => setSheet(null)} />

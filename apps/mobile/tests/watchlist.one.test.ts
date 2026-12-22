@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { expect, test } from 'one/test'
 import type { SyncedWatchlists } from '@tasty-desk/core/types'
-import { exists, fixture, until } from './support/app'
+import { exists, fixture, shows, until } from './support/app'
 import { testServer } from './support/server'
 
 // Live quotes stream into the watchlist; adding a symbol syncs to the server.
@@ -53,6 +53,46 @@ test(
     await app.drag(handle(first), handle(original[1]!), { durationMs: 900 })
     await until(app, async () => saved()[0] === first, 'upward drop on server')
     expect(saved()).toEqual(original)
+  },
+  { targets: ['ios'] }
+)
+
+// The flat Duo's list is too narrow for two contracts of one root: they are edited in a sheet.
+test(
+  'watchlist: an edit from the sheet that is not saved says why in the sheet, until one is',
+  async () => {
+    const server = await testServer()
+    const db = join(server.config, 'data', 'simulator', 'tdsrv.db')
+    const sql = (q: string) => execFileSync('sqlite3', [db, q], { encoding: 'utf8' })
+    const symbols = ['SPXW  261223C06850000', 'SPXW  261224C06850000']
+    const lists = [{ name: 'Main', items: symbols.map((symbol) => ({ symbol, instrumentType: 'Equity Option', streamerSymbol: `.SPXW${symbol.slice(6, 13)}6850` })) }]
+    sql(`insert or replace into kv (key, value) values ('watchlists', '${JSON.stringify({ lists, rev: 50 })}')`)
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', pair: server.pairLink(['read']) })
+    const saved = () => (JSON.parse(sql("select value from kv where key='watchlists'")) as SyncedWatchlists).lists[0]!.items.map((i) => i.symbol)
+    const handle = (day: number) => ({ locator: app.getByRole('button', { name: `Reorder SPXW 12/${day}/26 6850C` }) })
+
+    await app.getByTestId('watch-edit').tap()
+    await until(app, exists(app, 'watch-edit-done'), 'the editor in its sheet')
+    await app.clock.advance(800)
+    sql("create trigger refuse before insert on kv when new.key = 'watchlists' begin select raise(abort, 'disk full'); end")
+    await app.drag(handle(23), handle(24), { durationMs: 900 })
+    await until(app, exists(app, 'watch-notice'), 'why it was not saved')
+    expect(await app.getByTestId('watch-notice').count()).toBe(1)
+    expect(await app.getByTestId('watch-edit-done').count()).toBe(1)
+    expect(saved()).toEqual(symbols)
+
+    sql('drop trigger refuse')
+    await app.clock.advance(800)
+    // the rows are back as the server has them: the same drag works again
+    await app.drag(handle(23), handle(24), { durationMs: 900 })
+    await until(app, async () => saved()[0] === symbols[1], 'the next drop on the server')
+    await until(app, async () => (await app.getByTestId('watch-notice').count()) === 0, 'the notice gone')
+
+    await app.getByTestId('watch-edit-done').tap()
+    await until(app, async () => (await app.getByTestId('watch-edit-done').count()) === 0, 'the sheet closed')
+    await app.clock.advance(800)
+    await app.getByTestId('list-rename').tap()
+    await until(app, shows(app, 'Rename Main'), 'Rename, from the pane')
   },
   { targets: ['ios'] }
 )

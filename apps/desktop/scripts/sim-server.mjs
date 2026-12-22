@@ -21,7 +21,7 @@ function cli(configDir, args, env = {}) {
  */
 export async function startSimServer(opts = {}) {
   const configDir = mkdtempSync(join(tmpdir(), 'tdsrv-sim-'))
-  cli(configDir, ['init', '--env', 'simulator', '--port', '0', '--yes', ...(opts.initArgs ?? [])])
+  cli(configDir, ['init', '--env', 'simulator', '--port', '0', '--data', join(configDir, 'data'), '--yes', ...(opts.initArgs ?? [])])
   opts.setup?.((args) => cli(configDir, args))
   const spawnServer = (extra = []) =>
     spawn('bun', [CLI, 'start', '--config', configDir, ...(opts.readOnly ? ['--read-only'] : []), ...(opts.startArgs ?? []), ...extra], {

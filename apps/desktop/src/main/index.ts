@@ -72,6 +72,8 @@ function shown(): AccountSnapshot {
 const fromCache = new Set<string>()
 /** accounts with an authoritative, loaded snapshot on the current connection */
 const liveAccounts = new Set<string>()
+/** Last loaded snapshot per account, retained across disconnects. */
+const refreshedAt = new Map<string, number>()
 
 /**
  * `live` = from the server (not the startup cache). The first authoritative
@@ -87,11 +89,15 @@ function noteAccount(s: AccountSnapshot, live = true) {
   if (!live) {
     if (prev) return
     fromCache.add(acct)
+    if (cached.savedAt) refreshedAt.set(acct, cached.savedAt)
   } else {
     const sameEpoch = !!prev && !fromCache.has(acct) && prev.epoch === s.epoch
     if (sameEpoch && (prev!.seq ?? 0) > (s.seq ?? 0)) return
     fromCache.delete(acct)
-    if (s.loaded !== false) liveAccounts.add(acct)
+    if (s.loaded !== false) {
+      liveAccounts.add(acct)
+      refreshedAt.set(acct, Date.now())
+    }
   }
   accounts.set(acct, s)
   if (!selected) selected = acct
@@ -135,6 +141,7 @@ const cache = new StartupCache(() => ({
     return e && e !== 'unknown' ? e : cache.data.env
   })(),
   account: accounts.size ? shown() : undefined,
+  savedAt: selected ? refreshedAt.get(selected) ?? 0 : 0,
   ...market.cacheSnapshot(),
   userState: userState.all(),
   pendingUserState: userState.pendingKeys(),
@@ -156,13 +163,12 @@ const userState = new UserStateSync(
 // ------------------------------------------------------------------ freshness
 
 let freshness: Freshness = { live: false, asOf: cached.savedAt || undefined }
-let lastLiveAt = 0
 
 function updateFreshness() {
   const live = !!link?.ready && !!selected && liveAccounts.has(selected) && !fromCache.has(selected)
-  if (live) lastLiveAt = Date.now()
-  if (live === freshness.live) return
-  freshness = live ? { live: true } : { live: false, asOf: lastLiveAt || freshness.asOf || undefined }
+  const asOf = !live && selected ? refreshedAt.get(selected) : undefined
+  if (live === freshness.live && asOf === freshness.asOf) return
+  freshness = { live, asOf }
   broadcast(EVT.freshness, freshness)
 }
 
@@ -186,7 +192,7 @@ function resetDesk() {
   liveAccounts.clear()
   fromCache.clear()
   freshness = { live: false }
-  lastLiveAt = 0
+  refreshedAt.clear()
   linkState = {}
   market.reset()
   userState.reset()

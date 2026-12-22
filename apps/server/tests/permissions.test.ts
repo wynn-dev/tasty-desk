@@ -1,0 +1,229 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { join } from 'node:path'
+import type { AgentApproval, OrderRequest } from '@tasty-desk/core/types'
+import { CLOSE, type RpcError } from '@tasty-desk/protocol'
+import { newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+
+// A permission change or a revocation always takes effect on live
+// connections, whatever else changes the device list at the same time. The
+// store poll is off here (one hour) and run by hand, so each race is exact.
+
+const A1 = '5WT00001'
+const ALL = ['read', 'preview', 'trade', 'modify', 'admin'] as const
+const CLI = join(import.meta.dir, '../src/cli.ts')
+const order = (price = 1): OrderRequest => ({
+  orderType: 'Limit',
+  timeInForce: 'Day',
+  price,
+  priceEffect: 'Debit',
+  legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }]
+})
+
+let h: Harness
+beforeAll(async () => {
+  h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 1000 } }, { devicePollMs: 3600_000 })
+  await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+})
+afterAll(async () => h?.close())
+
+const poll = () => (h.server as unknown as { syncFromStore(): void }).syncFromStore()
+const sent = () => h.server.session.sim!.mutations.length
+const refused = (p: Promise<unknown>) => p.then(() => 'allowed', (e: RpcError) => e.code)
+/** `tdsrv devices ...` in a process of its own, like the owner at a shell. */
+function cli(...args: string[]) {
+  const r = Bun.spawnSync([process.execPath, CLI, 'devices', ...args, '--yes', '--config', h.configDir])
+  if (r.exitCode !== 0) throw new Error(r.stderr.toString())
+}
+const closeCode = (t: TestClient) => {
+  const seen: { code?: number } = {}
+  t.client.on('state', (s) => (seen.code = s.closeCode ?? seen.code))
+  return seen
+}
+
+const lower: [string, (id: string) => void][] = [
+  ['in this process', (id) => void h.store.setPermissions(id, ['read', 'preview'])],
+  ['by the CLI in another process', (id) => cli('deny', id, 'trade', 'modify', 'admin')]
+]
+const revoke: [string, (id: string) => void][] = [
+  ['in this process', (id) => void h.store.revokeDevice(id)],
+  ['by the CLI in another process', (id) => cli('revoke', id)]
+]
+
+describe('a change racing a new pairing', () => {
+  for (const [how, change] of lower)
+    it(`a downgrade ${how} takes admin away and is announced`, async () => {
+      const a = await pairClient(h, [...ALL])
+      change(a.deviceId)
+      const b = await pairClient(h)
+      poll()
+      expect((await a.client.call('device.me')).permissions).toEqual(['read', 'preview'])
+      expect(await refused(a.client.call('devices.list'))).toBe('forbidden')
+      await waitFor(() => a.client.device?.permissions.join() === 'read,preview', 2000, 'the device event')
+      a.client.close()
+      b.client.close()
+    })
+
+  for (const [how, change] of revoke)
+    it(`a revocation ${how} drops the live connection`, async () => {
+      const a = await pairClient(h, [...ALL])
+      const seen = closeCode(a)
+      change(a.deviceId)
+      const b = await pairClient(h)
+      poll()
+      await waitFor(() => a.client.state === 'failed', 2000, 'the revoked connection to drop')
+      expect(seen.code).toBe(CLOSE.revoked)
+      b.client.close()
+    })
+
+  it('a revocation while the device is signing in never lets it in', async () => {
+    const a = await pairClient(h, [...ALL])
+    a.client.close()
+    // Revoke right after the server read the record, before the signature is verified.
+    const real = h.store.device.bind(h.store)
+    h.store.device = (id) => {
+      const d = real(id)
+      if (id === a.deviceId) {
+        h.store.device = real
+        h.store.revokeDevice(id)
+        poll()
+      }
+      return d
+    }
+    const again = newClient(h.url, a.signer, a.deviceId)
+    const states: string[] = []
+    again.on('state', (s) => states.push(s.state))
+    again.connect()
+    try {
+      await waitFor(() => again.state === 'failed' || again.state === 'ready', 3000, 'an answer')
+      expect(states).not.toContain('ready')
+    } finally {
+      h.store.device = real
+      again.close()
+    }
+  })
+})
+
+describe('no waiting for the poll: the stored record decides at the moment of the action', () => {
+  it('turning read-only off, granting, revoking and the agent token need admin right now', async () => {
+    const a = await pairClient(h, [...ALL])
+    const b = await pairClient(h)
+    await a.client.call('server.setReadOnly', { readOnly: true })
+    h.store.setPermissions(a.deviceId, ['read', 'preview'])
+    expect(await refused(a.client.call('server.setReadOnly', { readOnly: false }))).toBe('forbidden')
+    expect(await refused(a.client.call('devices.grant', { deviceId: a.deviceId, permissions: [...ALL] }))).toBe('forbidden')
+    expect(await refused(a.client.call('devices.revoke', { deviceId: b.deviceId }))).toBe('forbidden')
+    expect(await refused(a.client.call('agent.update', { patch: { enabled: true } }))).toBe('forbidden')
+    expect(await refused(a.client.call('agent.token'))).toBe('forbidden')
+    expect(h.server.session.readOnly).toBe(true)
+    expect(h.store.device(a.deviceId)?.permissions).toEqual(['read', 'preview'])
+    h.store.setKv('readOnly', false)
+    a.client.close()
+    b.client.close()
+  })
+
+  it('a device that just lost trade cannot approve an agent order', async () => {
+    const a = await pairClient(h, [...ALL])
+    const asked: AgentApproval[] = []
+    a.client.on('approval', (x) => asked.push(x))
+    const answer = h.server.approvals.request({ title: 'x', lines: [], permission: 'trade', intentId: 'i', accountNumber: A1, operation: 'place' }, 'SIMULATOR')
+    const req = await waitFor(() => asked[0], 2000, 'the approval')
+    h.store.setPermissions(a.deviceId, ['read', 'preview'])
+    expect(await refused(a.client.call('approvals.respond', { id: req.id, approved: true }))).toBe('forbidden')
+    poll()
+    expect((await answer).approved).toBe(false)
+    a.client.close()
+  })
+
+  it('without read, account and order events stop at once and market data ends', async () => {
+    const a = await pairClient(h, [...ALL])
+    const b = await pairClient(h, [...ALL])
+    const events: string[] = []
+    const seen = closeCode(a)
+    let quotes = 0
+    a.client.on('intent', (v) => events.push(v.id))
+    a.client.on('quotes', () => quotes++)
+    a.client.subscribeQuotes(['AAPL', 'SPY'])
+    await waitFor(() => quotes > 0, 5000, 'quotes')
+    h.store.setPermissions(a.deviceId, [])
+    await b.client.preview({ accountNumber: A1, order: order() })
+    expect(await refused(a.client.call('device.me'))).toBe('forbidden') // everything sent before this has arrived
+    expect(events).toEqual([])
+    poll()
+    await waitFor(() => seen.code === CLOSE.shutdown, 2000, 'the connection to restart')
+    await waitFor(() => a.client.state === 'ready', 5000, 'the reconnect')
+    quotes = 0
+    await new Promise((r) => setTimeout(r, 500))
+    expect(quotes).toBe(0)
+    // Given back: the connection restarts again and its subscriptions resume.
+    h.store.setPermissions(a.deviceId, ['read'])
+    poll()
+    await waitFor(() => quotes > 0, 8000, 'quotes again')
+    a.client.close()
+    b.client.close()
+  })
+})
+
+describe('a database that cannot be read', () => {
+  it('allows no action, but alarms still reach the devices', async () => {
+    const a = await pairClient(h, [...ALL])
+    const alarms: string[] = []
+    a.client.on('alarm', (x) => alarms.push(x.message))
+    const real = h.store.device.bind(h.store)
+    h.store.device = () => {
+      throw new Error('disk I/O error')
+    }
+    try {
+      h.server.raiseAlarm({ level: 'critical', message: 'the disk is failing' })
+      await waitFor(() => alarms.includes('the disk is failing'), 2000, 'the alarm')
+      const before = sent()
+      expect(await refused(a.client.cancelOrder({ accountNumber: A1, orderId: '1', clientRequestId: crypto.randomUUID() }))).toBe('internal')
+      expect(sent()).toBe(before)
+    } finally {
+      h.store.device = real
+    }
+    a.client.close()
+  })
+})
+
+describe('a permission removed between review and send', () => {
+  /** Run `change` at the last possible moment: every check passed, the claim is next. */
+  function beforeClaim(change: () => void) {
+    const intents = h.server.engine.intents
+    const real = intents.claim.bind(intents)
+    intents.claim = (...args) => {
+      intents.claim = real
+      change()
+      return real(...args)
+    }
+  }
+
+  for (const [how, change] of [...lower.map(([n, f]) => [`lowered ${n}`, f] as const), ...revoke.map(([n, f]) => [`revoked ${n}`, f] as const)])
+    it(`${how}: a place, a change and a cancel at the point of dispatch send nothing`, async () => {
+      const owner = await pairClient(h, [...ALL])
+      const placed = await owner.client.preview({ accountNumber: A1, order: order() })
+      const orderId = (await owner.client.submitIntent({ intentId: placed.id, accountNumber: A1 })).broker!.orderId!
+      await waitFor(async () => (await owner.client.call('account.snapshot', { accountNumber: A1 })).orders.find((o) => o.id === orderId && o.status === 'Live'), 5000, 'a live order')
+
+      const actions: ((t: TestClient) => Promise<() => Promise<unknown>>)[] = [
+        async (t) => {
+          const i = await t.client.preview({ accountNumber: A1, order: order() })
+          return () => t.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+        },
+        async (t) => {
+          const i = await t.client.preview({ accountNumber: A1, orderId, operation: 'replace', changes: { orderType: 'Limit', timeInForce: 'Day', price: 2, priceEffect: 'Debit' } })
+          return () => t.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+        },
+        async (t) => () => t.client.cancelOrder({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
+      ]
+      for (const prepare of actions) {
+        const t = await pairClient(h, [...ALL])
+        const send = await prepare(t)
+        const before = sent()
+        beforeClaim(() => change(t.deviceId))
+        expect(await refused(send())).toBe('forbidden')
+        expect(sent()).toBe(before)
+        t.client.close()
+      }
+      owner.client.close()
+    }, 30_000)
+})

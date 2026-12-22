@@ -124,6 +124,7 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   private static seq = 0
   readonly connId = ++Conn.seq
   readonly nonce = randomBase64Url(32)
+  /** who this is, as last announced to the client; what it MAY do comes from permissions() */
   device: DeviceRecord | null = null
   authing = false
   lastRx = Date.now()
@@ -136,19 +137,35 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
 
   constructor(
     readonly ws: ServerWebSocket<SockData>,
-    readonly ip: string
+    readonly ip: string,
+    private lookup: (deviceId: string) => DeviceRecord | undefined
   ) {}
 
   get deviceId() {
     return this.device?.id ?? ''
   }
 
-  permissions() {
-    return this.device?.permissions ?? []
+  /** Always the stored record, never a copy: a change by any process counts from the next check. */
+  permissions(): readonly DevicePermission[] {
+    const d = this.device && this.lookup(this.device.id)
+    return d && !d.revokedAt ? d.permissions : []
   }
 
   can(p: Parameters<typeof hasPermission>[1]) {
     return hasPermission(this.permissions(), p)
+  }
+
+  /**
+   * May this connection be told about accounts and orders? If the store cannot
+   * be read, the last known answer: that is when alarms must still go out.
+   * For events only, never to allow an action.
+   */
+  hears() {
+    try {
+      return this.can('read')
+    } catch {
+      return hasPermission(this.device?.permissions ?? [], 'read')
+    }
   }
 
   send(msg: ServerMsg) {
@@ -575,7 +592,7 @@ export class DeskServer {
   // ------------------------------------------------------------ websocket
 
   private onOpen(ws: ServerWebSocket<SockData>) {
-    const c = new Conn(ws, ws.data.ip)
+    const c = new Conn(ws, ws.data.ip, (id) => this.opts.store.device(id))
     ws.data.conn = c
     this.conns.set(c.connId, c)
     c.authTimer = setTimeout(() => !c.device && c.kick(CLOSE.authFailed, 'Authentication timed out'), AUTH_TIMEOUT_MS)
@@ -644,6 +661,11 @@ export class DeskServer {
     let out: AuthOutcome
     try {
       out = msg.t === 'auth' ? await authenticate(ctx, msg) : await pair(ctx, msg)
+      if (out.ok) {
+        // The signature check awaited: the device may have been changed or revoked since it was read.
+        const now = this.opts.store.device(out.device.id)
+        out = now && !now.revokedAt ? { ...out, device: now } : { ok: false, code: 'revoked', message: 'This device was revoked on the server. Pair it again.' }
+      }
     } catch (e) {
       this.log(`auth error: ${(e as Error).message}`)
       return c.kick(CLOSE.internal, 'Authentication failed')
@@ -665,7 +687,6 @@ export class DeskServer {
     if (out.paired) {
       this.opts.store.audit({ actor: 'device', deviceId: out.device.id, action: 'device.paired', args: out.device.name, outcome: 'ok', detail: `permissions ${out.device.permissions.join(',')} from ${c.ip}` })
       this.log(`Paired device ${out.device.id} "${out.device.name}" (${out.device.permissions.join(', ')})`)
-      this.devicesRev = this.opts.store.rev('devices_rev')
     }
     c.send({
       t: 'ready',
@@ -694,11 +715,7 @@ export class DeskServer {
   /** Pick up changes the CLI made: revoked devices, new permissions, new credentials. */
   private syncFromStore() {
     const store = this.opts.store
-    const dr = store.rev('devices_rev')
-    if (dr !== this.devicesRev) {
-      this.devicesRev = dr
-      this.syncDevices()
-    }
+    if (store.rev('devices_rev') !== this.devicesRev) this.syncDevices()
     const sr = store.rev('secrets_rev')
     if (sr !== this.secretsRev) {
       this.secretsRev = sr
@@ -711,14 +728,24 @@ export class DeskServer {
     }
   }
 
-  /** Revoked devices are dropped at once; permission changes apply to live connections. */
+  /**
+   * Revoked devices are dropped at once; live connections hear about permission
+   * changes. The only place that advances devicesRev: marking a revision as seen
+   * anywhere else would skip changes another process made up to it.
+   */
   syncDevices() {
+    const rev = this.opts.store.rev('devices_rev')
     for (const c of this.conns.values()) {
       if (!c.device) continue
       const fresh = this.opts.store.device(c.device.id)
       if (!fresh || fresh.revokedAt) {
         this.log(`Dropping revoked device ${c.device.id}`)
         c.kick(CLOSE.revoked, 'This device was revoked on the server')
+        continue
+      }
+      if (hasPermission(fresh.permissions, 'read') !== hasPermission(c.device.permissions, 'read')) {
+        // Ends (or, on reconnect, replays) its market data subscriptions and jobs too.
+        c.kick(CLOSE.shutdown, 'The read permission of this device changed')
         continue
       }
       if (fresh.permissions.join() !== c.device.permissions.join() || fresh.name !== c.device.name) {
@@ -729,14 +756,15 @@ export class DeskServer {
         c.push('agentStatus', this.agents.status(c.can('admin')))
       }
     }
+    this.devicesRev = rev
   }
 
   private broadcast<E extends EventName>(name: E, data: EventMap[E], except?: Conn) {
-    for (const c of this.conns.values()) if (c.device && c !== except) c.push(name, data)
+    for (const c of this.conns.values()) if (c !== except && c.hears()) c.push(name, data)
   }
 
   private pushAgentStatus() {
-    for (const c of this.conns.values()) if (c.device) c.push('agentStatus', this.agents.status(c.can('admin')))
+    for (const c of this.conns.values()) if (c.can('read')) c.push('agentStatus', this.agents.status(c.can('admin')))
   }
 
   // ------------------------------------------------------------ RPC
@@ -759,7 +787,13 @@ export class DeskServer {
     }
     const params = obj(msg.params)
     const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.preview'
-    if (!c.can(need)) {
+    let allowed: boolean
+    try {
+      allowed = c.can(need)
+    } catch (e) {
+      return reply(false, undefined, { code: ERR.internal, message: `Could not read this device's permissions, so nothing was done: ${(e as Error).message}` })
+    }
+    if (!allowed) {
       const message = `This device does not have the "${need}" permission. On the server run: tdsrv devices grant ${c.deviceId} ${need}`
       if (isOrder) this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
       return reply(false, undefined, { code: ERR.forbidden, message })
@@ -844,7 +878,7 @@ export class DeskServer {
 
   private readonly handlers: Partial<Record<MethodName, Handler>> = {
     status: () => this.session.status,
-    'device.me': (c) => publicDevice(c.device!, true),
+    'device.me': (c) => publicDevice(this.opts.store.device(c.deviceId) ?? c.device!, true),
     'symbols.resolve': (_c, p) => this.brokerage().resolve(str(p.input, 'input', 128)),
     'symbols.search': (_c, p) => this.brokerage().search(str(p.query, 'query', 64)),
     'chain.get': (_c, p) => {
@@ -1005,7 +1039,6 @@ export class DeskServer {
       const perms = Array.isArray(p.permissions) ? parsePermissionList(p.permissions as string[]) : []
       const out = this.opts.store.setPermissions(d.id, perms)
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'devices.grant', args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
-      this.devicesRev = this.opts.store.rev('devices_rev')
       this.syncDevices()
       return publicDevice(out)
     },
@@ -1013,7 +1046,6 @@ export class DeskServer {
       const d = this.opts.store.resolveDevice(str(p.deviceId, 'deviceId', 64))
       const out = this.opts.store.revokeDevice(d.id)
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'devices.revoke', args: d.id, outcome: 'ok' })
-      this.devicesRev = this.opts.store.rev('devices_rev')
       queueMicrotask(() => this.syncDevices())
       return publicDevice(out)
     },

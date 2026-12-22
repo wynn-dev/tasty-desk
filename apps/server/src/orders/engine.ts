@@ -742,8 +742,12 @@ export class OrderEngine {
     }
     let claimed: boolean
     try {
-      claimed = this.intents.claim(fresh.id, Date.now())
+      claimed = this.intents.claim(fresh.id, Date.now(), () => p.authorize(fresh))
     } catch (e) {
+      if (e instanceof OrderError) {
+        this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${fresh.operation === 'cancel' ? 'cancel' : 'submit'}`, args: fresh.id, outcome: 'denied', detail: e.message })
+        throw e
+      }
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }

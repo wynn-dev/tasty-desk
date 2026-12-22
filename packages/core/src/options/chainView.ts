@@ -3,7 +3,7 @@
 // expected-move levels, and the owner's marks on strikes. Pure (no DOM, no
 // Electron), shared by the desktop and iPhone chains.
 
-import { isTerminal } from '../account'
+import { isTerminal } from '../orderStatus'
 import type { ChainExpiration, ExpirationKind, MarketMetrics, OptionChain, Order, Position } from '../types'
 import { daysBetween, easternDateOf, eventBeforeExpiry, expirationKind, metricsIvFor, nearestStrikeIndex, yearsToExpiry } from './expirations'
 import { expectedMove } from './math'

@@ -457,10 +457,6 @@ function setupLink() {
         if (isLocal(i.id)) void findRecord(c, i)
         else if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || (ownWorkingOrder(i) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
-      void call('agent.status').then(
-        (a) => broadcast(EVT.agentStatus, a),
-        () => {}
-      )
       pushStatus()
     })
     c.on('account', (a) => c === link.client && noteAccount(a))

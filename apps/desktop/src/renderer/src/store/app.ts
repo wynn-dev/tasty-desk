@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { Freshness, LockState } from '@shared/desktop'
-import type { AccountSnapshot, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import { tasty } from '../api'
 import { resubscribeAll, seedQuotes } from './quotes'
 import { applyUserState } from './userState'
@@ -63,6 +63,47 @@ export const testHooks = () => hooks
 let lastSession = 0
 let serverWasUp = false
 
+// Keep edits visible across server pushes and replies to earlier saves.
+// Only the fields still being saved override the confirmed status.
+let confirmedAgent: AgentStatus | null = null
+const agentEdits = new Set<Partial<AgentSettings>>()
+function showAgent(status = confirmedAgent) {
+  confirmedAgent = status
+  if (!status) return
+  let settings = status.settings
+  for (const patch of agentEdits) {
+    settings = { ...settings, ...patch, permissions: { ...settings.permissions, ...patch.permissions } }
+  }
+  agentBox.set({ ...status, settings })
+}
+
+let agentRead = 0
+function refreshAgent() {
+  const read = ++agentRead
+  const before = confirmedAgent
+  void tasty.agentStatus().then((a) => {
+    if (read === agentRead && confirmedAgent === before) showAgent(a)
+  }, () => {})
+}
+
+export async function updateAgent(patch: Partial<AgentSettings>) {
+  const before = confirmedAgent
+  ++agentRead // Discard any status read started before this edit.
+  agentEdits.add(patch)
+  showAgent()
+  try {
+    const next = await tasty.updateAgent(patch)
+    // The server also pushes changes. Its newer status takes precedence.
+    if (confirmedAgent === before) confirmedAgent = next
+  } catch (e) {
+    refreshAgent()
+    throw e
+  } finally {
+    agentEdits.delete(patch)
+    showAgent()
+  }
+}
+
 export async function initAppStores() {
   // Subscribe before requesting the snapshot. Replay updates received while
   // the reply is in flight before rendering the first frame.
@@ -75,7 +116,7 @@ export async function initAppStores() {
   const onStatus = (s: ConnectionStatus) => {
     // Agent settings come from the server: refresh them whenever the link comes up.
     const up = s.server?.state === 'connected'
-    if (up && !serverWasUp) void tasty.agentStatus().then((a) => agentBox.set(a), () => {})
+    if (up && !serverWasUp) refreshAgent()
     serverWasUp = up
     if (lastSession && s.sessionId !== lastSession) {
       resubscribeAll()
@@ -89,7 +130,7 @@ export async function initAppStores() {
   tasty.on('account', afterSnapshot((a) => accountBox.set(a)))
   tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
   tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
-  tasty.on('agentStatus', afterSnapshot((a) => agentBox.set(a)))
+  tasty.on('agentStatus', afterSnapshot(showAgent))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
@@ -111,7 +152,7 @@ export async function initAppStores() {
   lockBox.set(boot.lock)
   freshnessBox.set(boot.freshness)
   unsavedBox.set(boot.unsaved)
-  if (boot.agent) agentBox.set(boot.agent)
+  if (boot.agent) showAgent(boot.agent)
   seedQuotes(boot.quotes)
   for (const entry of boot.userState) applyUserState(entry)
   for (const apply of pending) apply()
@@ -121,7 +162,7 @@ export async function initAppStores() {
     void tasty.intents().then((list) => {
       for (const i of list) putIntent(i)
     }, () => {})
-    if (!boot.agent && !agentBox.get()) void tasty.agentStatus().then((a) => !agentBox.get() && agentBox.set(a), () => {})
+    if (!boot.agent && !agentBox.get()) refreshAgent()
   }, 0)
   return init
 }

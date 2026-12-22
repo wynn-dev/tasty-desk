@@ -190,12 +190,14 @@ export async function pairPhone(server: SimServer, permissions = 'read,preview')
  * error, intent }`; refusals (read-only, locked, permissions) come back as
  * `ok: false` with the message.
  */
-export async function placeOrder(page: Page, order: Record<string, unknown>) {
+export async function tryPlaceOrder(page: Page, order: Record<string, unknown>) {
+  // Even a test expecting a locked submission needs a live account for preview.
+  await expect.poll(() => page.evaluate(async () => (await window.tasty.init()).boot.freshness.live)).toBe(true)
   return page.evaluate(async (o) => {
     const t = (window as any).tasty
     try {
       const snap = await t.accountSnapshot()
-      const accountNumber = snap.accountNumber ?? snap.selected ?? snap.accounts?.[0]?.accountNumber
+      const accountNumber = snap.accountNumber ?? snap.selected
       const intent = await t.preview({ accountNumber, order: o, clientRequestId: crypto.randomUUID() })
       if (intent.outcome !== 'reviewed') return { ok: false, outcome: intent.outcome, error: intent.error ?? 'not reviewed', intent }
       const r = await t.submitIntent({ intentId: intent.id, accountNumber })
@@ -204,6 +206,13 @@ export async function placeOrder(page: Page, order: Record<string, unknown>) {
       return { ok: false, error: (e as Error).message }
     }
   }, order)
+}
+
+/** Fail setup with the server's message if the order was refused. */
+export async function placeOrder(page: Page, order: Record<string, unknown>) {
+  const result = await tryPlaceOrder(page, order)
+  expect(result.ok, result.error ?? result.outcome).toBe(true)
+  return result
 }
 
 /** Run the built app without driving it, until it exits by itself (benchmark mode). */

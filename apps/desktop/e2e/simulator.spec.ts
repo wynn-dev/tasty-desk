@@ -398,6 +398,18 @@ test('the options header and the builder price are readable at every panel width
   await expect(chain.locator('.sb-total')).toContainText(/\$\d+,\d{3},\d{3}/, { timeout: 20_000 })
   expect(await cutOff('.sb-legs h3, .sb-legs td', '.sb-legs')).toEqual([])
   expect(await cutOff('.sb-price, .sb-figs dt, .sb-figs dd', '.sb-risk')).toEqual([])
+
+  // A far leg in a later year shows the year as well, at a strike that far date lists.
+  await chain.getByRole('button', { name: 'Strike', exact: true }).click()
+  const far = chain.locator('.sb-field select')
+  await far.selectOption({ index: (await far.locator('option').count()) - 1 })
+  await expect(async () => {
+    if (!(await chain.locator('.sb-legs table').count())) await chain.getByLabel('Strike up').click()
+    await expect(chain.locator('.sb-legs tbody tr')).toHaveCount(2, { timeout: 200 })
+  }).toPass({ timeout: 20_000 })
+  await expect(chain.locator('.sb-legs tbody tr').last()).toContainText(/’\d\d .*\d+\.\d\d × \d+\.\d\d/, { timeout: 20_000 })
+  expect(await cutOff('.sb-legs h3, .sb-legs td', '.sb-legs')).toEqual([])
+  expect(await cutOff('.sb-price, .sb-figs dt, .sb-figs dd', '.sb-risk')).toEqual([])
 })
 
 test('a read-only server blocks sending and cancelling', async () => {

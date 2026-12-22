@@ -372,6 +372,13 @@
   .oh-exp {
     display: none;
   }
+  /* a leg too long for the panel breaks after its date, so its quote stays in view */
+  .sb-legs td:nth-child(2) {
+    white-space: normal;
+  }
+  .sb-legs td:nth-child(2) span {
+    white-space: nowrap;
+  }
 }
 
 @container (max-width: 340px) {

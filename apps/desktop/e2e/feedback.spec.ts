@@ -410,3 +410,37 @@ test('D9: a change with an unknown outcome closes its editor, which would say th
     await server.stop()
   }
 })
+
+test('D13: a failed Dismiss of a late failure says so and keeps the notice', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  const proxy = await dropProxy(server)
+  const cut = (page: Page) => (proxy.cut(), page.evaluate(() => void (window as any).tasty.reconnectServer()))
+  try {
+    const page = await open({ server, permissions: false, env: proxy.env() })
+    const id: string = (await placeOrder(page, order())).intent.broker.orderId
+    const orders = await ordersPanel(page)
+    // another device's cancel is unknown, so this one is refused, and the refusal is lost on its way
+    const phone = await pairPhone(server, 'read,preview,trade,modify')
+    await phone.cancelOrder({ accountNumber: ACCT, orderId: id, clientRequestId: crypto.randomUUID() })
+    proxy.lose('answers')
+    await orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+    await page.waitForTimeout(700)
+    await cut(page)
+    await expect(orders.locator('.inflight-row')).toHaveCount(2)
+    proxy.restore()
+    await page.evaluate(() => void (window as any).tasty.reconnectServer())
+    const notice = orders.locator('.error-box')
+    await expect(notice).toContainText('did not go through: refused')
+    await cut(page)
+    await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/)
+    await notice.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(notice).toContainText('Dismiss failed')
+    await expect(notice).toContainText('did not go through: refused')
+    await expect(notice).not.toContainText('still unknown')
+    phone.close()
+  } finally {
+    await a.close()
+    await proxy.stop()
+    await server.stop()
+  }
+})

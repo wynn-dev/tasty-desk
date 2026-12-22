@@ -5,7 +5,7 @@ import type { Position, Quote } from '@shared/types'
 import { tasty } from '../api'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
 import { fmtMoney, fmtPrice, fmtQty, fmtSigned, signClass } from '../format'
-import { setLinked, useAccount, useFreshness } from '../store/app'
+import { setLinked, startPick, useAccount, useFreshness } from '../store/app'
 import { getQuote, subscribeQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
@@ -172,11 +172,13 @@ export function Positions({ params, update }: PanelProps) {
   }, [positions])
   useQuoteSubscriptions(positions.map((p) => p.streamerSymbol ?? ''))
 
-  const select = (p: Position) =>
+  const select = (p: Position) => {
+    const newest = startPick(params.link)
     void tasty
       .resolve(p.underlying)
-      .then((u) => setLinked(params.link, u))
+      .then((u) => newest() && setLinked(params.link, u))
       .catch(() => {})
+  }
 
   const close = (p: Position) => {
     if (!live) return

@@ -1,0 +1,321 @@
+import { expect, test } from '@playwright/test'
+import { expectConnected, launch, panel, type Launched } from './app'
+
+// Enter in the symbol picker takes the highlighted row and nothing else.
+// Lookups are scripted in the main process, so late and unknown answers are exact.
+
+let a: Launched
+test.afterEach(async () => {
+  await a?.close()
+})
+
+/**
+ * Known symbols are AAP, AAPL, F, FDX, MSFT, /ESZ6 (also as /ES) and one option;
+ * anything else is unknown. Answers for a text listed in `held` wait for release().
+ */
+async function start(held: { search?: string[]; resolve?: string[] } = {}) {
+  a = await launch()
+  const { app, page } = a
+  await expectConnected(page)
+  await app.evaluate(({ ipcMain }, held) => {
+    const names: Record<string, string> = { AAPL: 'Apple Inc.', AAP: 'Advance Auto Parts', FDX: 'FedEx', F: 'Ford Motor', MSFT: 'Microsoft Corp.', '/ES': 'E-mini S&P 500' }
+    const extra: Record<string, string> = { '/ESZ6': 'Future', 'AAPL  261218C00200000': 'Equity Option' }
+    const t = { searched: [] as string[], waiting: {} as Record<string, () => void> }
+    ;(globalThis as any).__picker = t
+    const hold = (kind: 'search' | 'resolve', q: string) =>
+      held[kind]?.includes(q) ? new Promise<void>((r) => (t.waiting[`${kind} ${q}`] = r)) : undefined
+    ipcMain.removeHandler('sym:search')
+    ipcMain.handle('sym:search', async (_e, q: string) => {
+      t.searched.push(q)
+      await hold('search', q)
+      // Like a broker's search: by relevance, not exact first, and AAP is missing altogether.
+      return Object.entries(names)
+        .filter(([s, d]) => s !== 'AAP' && s !== 'F' && (s.startsWith(q) || d.toUpperCase().includes(q)))
+        .map(([symbol, description]) => ({ symbol, description }))
+        .concat(q === 'F' ? [{ symbol: 'F', description: 'Ford Motor' }] : [])
+    })
+    ipcMain.removeHandler('sym:resolve')
+    ipcMain.handle('sym:resolve', async (_e, input: string) => {
+      await hold('resolve', input)
+      const s = input === '/ES' ? '/ESZ6' : input
+      if (!names[s] && !extra[s]) throw new Error(`Unknown symbol ${s}`)
+      return { symbol: s, instrumentType: extra[s] ?? 'Equity', streamerSymbol: s, description: names[s] ?? '' }
+    })
+  }, held)
+  const at = (kind: string) => {
+    const p = panel(page, kind)
+    return { input: p.locator('.symbol-input input').first(), hits: p.locator('.search-hits .hit'), hi: p.locator('.search-hits .hit.hi'), legs: p.locator('.legs'), alert: p.getByRole('alert') }
+  }
+  /** Let one held answer through, once the app has asked for it. */
+  const release = async (key: string) => {
+    await expect.poll(() => app.evaluate((_e, k) => k in (globalThis as any).__picker.waiting, key)).toBe(true)
+    await app.evaluate((_e, k) => (globalThis as any).__picker.waiting[k](), key)
+  }
+  return { page, ticket: at('ticket'), chart: at('chart'), watchlist: at('watchlist'), release }
+}
+
+test('a text that is itself a symbol is the first, highlighted row, and Enter takes it', async () => {
+  const { ticket, chart } = await start()
+  // The search does not even list AAP; the list still starts with it, under its own name.
+  await ticket.input.fill('AAP')
+  await expect(ticket.hits).toHaveText(['AAP Advance Auto Parts', 'AAPL Apple Inc.'])
+  await expect(ticket.hi).toHaveText('AAP Advance Auto Parts')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('AAP')
+  await expect(ticket.legs).not.toContainText('AAPL')
+  // The search lists F last.
+  await chart.input.fill('F')
+  await expect(chart.hits.first()).toHaveText('F Ford Motor')
+  await expect(chart.hi).toHaveText('F Ford Motor')
+  await chart.input.press('Enter')
+  await expect(chart.input).toHaveValue('F')
+})
+
+test('Enter takes the highlighted first row when the text is not a symbol', async () => {
+  const { ticket } = await start()
+  await ticket.input.fill('APPLE')
+  await expect(ticket.hi).toHaveText('AAPL Apple Inc.')
+  await ticket.input.press('Enter')
+  await expect(ticket.input).toHaveValue('AAPL')
+  await expect(ticket.legs).toContainText('AAPL')
+})
+
+test('Enter before the results resolves exactly the typed text, and the late results stay away', async () => {
+  const { page, ticket, release } = await start({ search: ['AAP'] })
+  await ticket.input.fill('AAP')
+  await expect.poll(() => a.app.evaluate(() => (globalThis as any).__picker.searched)).toContain('AAP')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('AAP')
+  await release('search AAP')
+  await page.waitForTimeout(500)
+  await expect(ticket.hits).toHaveCount(0)
+  await expect(ticket.input).toHaveValue('AAP')
+  await expect(ticket.legs).not.toContainText('AAPL')
+})
+
+test('type and Enter at once: a symbol is staged, an unknown text says so and stages nothing', async () => {
+  const { page, ticket } = await start()
+  await ticket.input.fill('APPL')
+  await ticket.input.press('Enter')
+  await expect(ticket.alert).toHaveText('Unknown symbol APPL')
+  await page.waitForTimeout(500)
+  await expect(ticket.hits).toHaveCount(0)
+  await expect(ticket.legs).toHaveCount(0)
+  await ticket.input.fill('MSFT')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.alert).toHaveCount(0)
+})
+
+test('results for an older text are dropped, on screen and on arrival', async () => {
+  const { page, ticket, release } = await start({ search: ['AA', 'FD'] })
+  await ticket.input.fill('AAPL')
+  await expect(ticket.hits).toHaveCount(1)
+  // Rows for AAPL are gone as soon as the text is something else.
+  await ticket.input.fill('AA')
+  await expect(ticket.hits).toHaveCount(0)
+  await release('search AA')
+  await expect(ticket.hi).toHaveText('AAPL Apple Inc.')
+  await ticket.input.fill('FD')
+  await expect.poll(() => a.app.evaluate(() => (globalThis as any).__picker.searched)).toContain('FD')
+  await ticket.input.fill('MSFT')
+  await expect(ticket.hits).toHaveText(['MSFT Microsoft Corp.'])
+  await release('search FD')
+  await page.waitForTimeout(300)
+  await expect(ticket.hits).toHaveText(['MSFT Microsoft Corp.'])
+})
+
+test('a slow answer to an earlier Enter never replaces a later symbol', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAP'] })
+  await ticket.input.fill('AAP')
+  await ticket.input.press('Enter')
+  await ticket.input.fill('MSFT')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+  await release('resolve AAP')
+  await page.waitForTimeout(300)
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.input).toHaveValue('MSFT')
+})
+
+test('arrow keys, mouse and Escape', async () => {
+  const { page, ticket, watchlist } = await start()
+  // A list that opens under a resting pointer keeps its first row highlighted.
+  const box = (await ticket.input.boundingBox())!
+  await page.mouse.move(box.x + 20, box.y + box.height + 35)
+  await ticket.input.fill('AAP')
+  await expect(ticket.hits).toHaveCount(2)
+  const second = (await ticket.hits.nth(1).boundingBox())!
+  expect(box.y + box.height + 35).toBeGreaterThan(second.y)
+  expect(box.y + box.height + 35).toBeLessThan(second.y + second.height)
+  await page.waitForTimeout(300)
+  await expect(ticket.hi).toHaveText('AAP Advance Auto Parts')
+  // Moving it moves the one highlight; so do the arrows.
+  await page.mouse.move(second.x + 40, second.y + second.height / 2)
+  await expect(ticket.hi).toHaveText('AAPL Apple Inc.')
+  await ticket.input.press('ArrowUp')
+  await expect(ticket.hi).toHaveText('AAP Advance Auto Parts')
+  await ticket.input.press('ArrowDown')
+  await expect(ticket.hi).toHaveText('AAPL Apple Inc.')
+  // Escape closes the list; Enter is then the text again.
+  await ticket.input.press('Escape')
+  await expect(ticket.hits).toHaveCount(0)
+  await ticket.input.press('Enter')
+  await expect(ticket.input).toHaveValue('AAP')
+  await expect(ticket.legs).toContainText('AAP')
+  await expect(ticket.legs).not.toContainText('AAPL')
+  // A click takes the clicked row, here into the watchlist.
+  await watchlist.input.fill('FED')
+  await watchlist.hits.filter({ hasText: 'FDX' }).click()
+  await expect(watchlist.input).toHaveValue('FDX')
+  await expect(watchlist.hits).toHaveCount(0)
+})
+
+test('futures and option symbols', async () => {
+  const { ticket } = await start()
+  await ticket.input.fill('/ES')
+  await expect(ticket.hi).toHaveText('/ES E-mini S&P 500')
+  await ticket.input.press('Enter')
+  await expect(ticket.input).toHaveValue('/ESZ6')
+  // Not in the search results, yet a valid symbol.
+  await ticket.input.fill('')
+  await ticket.input.fill('/ESZ6')
+  await expect(ticket.hi).toContainText('/ESZ6')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('/ESZ6')
+  await ticket.input.fill('AAPL  261218C00200000')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('200')
+})
+
+test('a slow Enter never replaces a newer pick in a linked panel', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['AAPL'] })
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  await chart.input.fill('MSFT')
+  await chart.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(chart.input).toHaveValue('MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.legs).not.toContainText('AAPL')
+})
+
+test('a slow Enter never replaces a newer text and its highlighted row', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAP'] })
+  await ticket.input.fill('AAP')
+  await ticket.input.press('Enter')
+  await ticket.input.fill('MSFT')
+  await expect(ticket.hi).toHaveText('MSFT Microsoft Corp.')
+  await release('resolve AAP')
+  await page.waitForTimeout(300)
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(ticket.hi).toHaveText('MSFT Microsoft Corp.')
+  await expect(ticket.legs).toHaveCount(0)
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+})
+
+test('a slow Enter never replaces a spread staged into the ticket meanwhile', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAPL'] })
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  // As the chain stages it: both legs at once, so the ticket's symbol field stays empty.
+  await page.evaluate(() => {
+    const leg = (symbol: string, side: 'buy' | 'sell') => ({ instrument: { symbol, instrumentType: 'Equity' as const, streamerSymbol: symbol }, side })
+    ;(window as any).tasty.stage({ color: 'red', legs: [leg('MSFT', 'buy'), leg('FDX', 'sell')], replace: true })
+  })
+  await expect(ticket.legs).toContainText('FDX')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.legs).toContainText('FDX')
+  await expect(ticket.legs).not.toContainText('AAPL')
+})
+
+test('every symbol entered in the watchlist is added, whichever lookup answers first', async () => {
+  const { page, watchlist, release } = await start({ resolve: ['AAP', 'F', 'NOPE'] })
+  const added = () => page.evaluate(async () => (await (window as any).tasty.settings()).watchlists[0].items.map((i: any) => i.symbol).slice(-3))
+  for (const s of ['AAP', 'F', 'NOPE', 'FDX']) {
+    await watchlist.input.fill(s)
+    await watchlist.input.press('Enter')
+  }
+  await expect.poll(added).toContain('FDX')
+  // Both answers arrive together, after a later one.
+  await a.app.evaluate(() => {
+    const { waiting } = (globalThis as any).__picker
+    waiting['resolve AAP']()
+    waiting['resolve F']()
+  })
+  await expect.poll(added).toEqual(['FDX', 'AAP', 'F'])
+  await expect(watchlist.input).toHaveValue('FDX')
+  // One that cannot be added still says so.
+  await release('resolve NOPE')
+  await expect(watchlist.alert).toHaveText('Unknown symbol NOPE')
+})
+
+test('two slow Enters in linked panels: the later one wins, whichever answers first', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['AAPL', 'MSFT'] })
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  await chart.input.fill('MSFT')
+  await chart.input.press('Enter')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.legs).toHaveCount(0)
+  await expect(chart.input).toHaveValue('MSFT')
+  await release('resolve MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(chart.input).toHaveValue('MSFT')
+})
+
+test('picking the symbol a linked group already shows also drops a slow Enter', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['FDX'] })
+  await chart.input.fill('AAPL')
+  await chart.input.press('Enter')
+  await expect(ticket.legs).toContainText('AAPL')
+  await ticket.input.fill('FDX')
+  await ticket.input.press('Enter')
+  await chart.input.fill('AAPL')
+  await chart.input.press('Enter')
+  await page.waitForTimeout(300)
+  await release('resolve FDX')
+  await expect(ticket.input).toHaveValue('AAPL')
+  await expect(chart.input).toHaveValue('AAPL')
+  await expect(ticket.legs).toContainText('AAPL')
+  await expect(ticket.legs).not.toContainText('FDX')
+})
+
+test('the later pick also wins across windows', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAPL', 'MSFT'] })
+  const popped = a.app.waitForEvent('window')
+  await page.locator('.dv-groupview').filter({ has: page.locator('[data-panel="chart"]') }).locator('.dv-actions button[title^="Move to a new window"]').first().click()
+  const w2 = await popped
+  const chart = panel(w2, 'chart').locator('.symbol-input input').first()
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  await chart.fill('MSFT')
+  await chart.press('Enter')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.legs).toHaveCount(0)
+  await expect(chart).toHaveValue('MSFT')
+  await release('resolve MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(chart).toHaveValue('MSFT')
+})
+
+test('a slow click on a position never replaces a later Enter', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAPL'] })
+  await panel(page, 'positions').locator('tbody tr', { hasText: 'AAPL' }).first().locator('td').first().click()
+  await ticket.input.fill('MSFT')
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+})

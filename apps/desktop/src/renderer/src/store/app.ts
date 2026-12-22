@@ -90,6 +90,7 @@ export async function initAppStores() {
   tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
   tasty.on('agentStatus', afterSnapshot((a) => agentBox.set(a)))
   tasty.on('intent', (i) => putIntent(i))
+  tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
   tasty.on('lock', afterSnapshot((l) => lockBox.set(l)))
   tasty.on('freshness', afterSnapshot((f) => freshnessBox.set(f)))
@@ -136,8 +137,24 @@ export function useLinked(color: LinkColor): Instrument | undefined {
   return color === 'none' ? undefined : l[color]
 }
 
+const picks: Partial<Record<LinkColor, number>> = {}
+const countPick = (color: LinkColor) => (picks[color] = (picks[color] ?? 0) + 1)
+
+/**
+ * Call when a symbol is asked for in a link group, before looking it up. The
+ * returned check says whether it is still the newest pick there, in any panel
+ * or window: answers may come in any order, only the newest pick is applied.
+ */
+export function startPick(color: LinkColor): () => boolean {
+  if (color === 'none') return () => true
+  const mine = countPick(color)
+  tasty.pickLink(color)
+  return () => picks[color] === mine
+}
+
 export function setLinked(color: LinkColor, inst: Instrument) {
   if (color === 'none') return
+  startPick(color)
   linkBox.set({ ...linkBox.get(), [color]: inst })
   tasty.setLink(color, inst)
 }

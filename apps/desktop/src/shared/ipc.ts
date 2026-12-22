@@ -72,6 +72,7 @@ export const SEND = {
   tsSub: 'md:tsSub',
   tsUnsub: 'md:tsUnsub',
   linkSet: 'link:set',
+  linkPick: 'link:pick',
   stage: 'link:stage',
   rendererPerf: 'perf:renderer',
   mark: 'perf:mark',
@@ -91,6 +92,7 @@ export const EVT = {
   account: 'acct:update',
   status: 'status:update',
   link: 'link:update',
+  linkPick: 'link:picked',
   stage: 'link:staged',
   settings: 'settings:update',
   addPanel: 'win:addPanel',
@@ -177,6 +179,8 @@ export interface TastyApi {
 
   linkState(): Promise<LinkState>
   setLink(color: LinkColor, instrument: Instrument): void
+  /** Tell the other windows a newer symbol was asked for in this link group. */
+  pickLink(color: LinkColor): void
   stage(order: StagedOrder): void
 
   subscribeQuotes(symbols: string[]): void
@@ -213,6 +217,7 @@ export interface TastyApi {
   on(evt: 'account', cb: (p: AccountSnapshot) => void): () => void
   on(evt: 'status', cb: (p: ConnectionStatus) => void): () => void
   on(evt: 'link', cb: (p: LinkState) => void): () => void
+  on(evt: 'linkPick', cb: (color: LinkColor) => void): () => void
   on(evt: 'stage', cb: (p: StagedOrder) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void

@@ -577,6 +577,9 @@ function registerIpc() {
     broadcast(EVT.link, linkState)
     cache.touch()
   })
+  ipcMain.on(SEND.linkPick, (e, color: LinkColor) => {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && w.webContents !== e.sender) w.webContents.send(EVT.linkPick, color)
+  })
   ipcMain.on(SEND.stage, (e, order: StagedOrder) => {
     if (reloading.has(e.sender)) return
     // Staged orders go to the sender's window first (ticket in same window),

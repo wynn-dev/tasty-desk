@@ -48,6 +48,7 @@ export const IPC = {
   submitIntent: 'order:submitIntent',
   cancelOrder: 'order:cancel',
   cancelOrders: 'order:cancelMany',
+  reviewCancelAgain: 'order:reviewCancelAgain',
   intents: 'intent:list',
   recheckIntent: 'intent:recheck',
   acknowledgeIntent: 'intent:acknowledge',
@@ -170,6 +171,8 @@ export interface TastyApi {
   cancelOrder(p: { accountNumber: string; orderId?: string; complexOrderId?: string }): Promise<OrderIntent>
   /** Cancel All: ONE authorization prompt listing every order, then one cancel each (at most 4 at a time). */
   cancelOrders(jobs: CancelJob[]): Promise<CancelJobResult[]>
+  /** Review another cancel after an unknown one (`canCancelAgain`). Sends nothing: show its summary, then submitIntent. */
+  reviewCancelAgain(intentId: string): Promise<OrderIntent>
   /** Recent intents (all devices and agents), newest first. */
   intents(): Promise<OrderIntent[]>
   recheckIntent(intentId: string): Promise<OrderIntent>

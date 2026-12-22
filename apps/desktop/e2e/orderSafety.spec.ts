@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
 
 // Regression tests for the order-safety re-review (desktop side), against a
 // simulator server. TDSRV_SIM_FAULTS injects broker faults (simulator only).
@@ -281,4 +281,101 @@ test('H14: the ticket shows and sends the exact limit price, not a rounded one',
   await expect(ticket.locator('.review-frozen')).toContainText('$1.23456789')
   await expect(ticket.locator('.review-frozen')).toContainText('Effective price 1.23456789')
   await expect(ticket.getByRole('button', { name: /^Send/ })).toContainText('LMT 1.23456789')
+})
+
+/** An order whose cancel was lost on the way (nothing reached the broker) and is not rechecked by itself. */
+async function lostCancel(auth?: 'wait') {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  a = await launch({ server, auth })
+  const { page } = a
+  if (auth) {
+    await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(1)
+    await hooks(a, (t) => (t.settle!(true), (t.auth = 'allow')))
+  }
+  await expectConnected(page)
+  const id: string = (await placeOrder(page, order(1, 'AAPL'))).intent.broker.orderId
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+  await row.getByRole('button', { name: 'Cancel', exact: true }).click()
+  const unknown = orders.locator('.inflight-row', { hasText: 'Outcome unknown' })
+  await expect(unknown).toBeVisible()
+  const again = unknown.getByRole('button', { name: 'Cancel again…' })
+  return { server, page, id, orders, row, unknown, again, dialog: page.getByRole('alertdialog') }
+}
+
+/** Cancels of this order that were sent, and how many of them were "another one". */
+const sentCancels = (page: Launched['page'], orderId: string) =>
+  page.evaluate(async (id) => {
+    const list = (await (window as any).tasty.intents()).filter((i: any) => i.operation === 'cancel' && i.targetOrderId === id && i.dispatch !== undefined && i.dispatch !== 'refused')
+    return { sent: list.length, again: list.filter((i: any) => i.resendOf).length }
+  }, orderId)
+
+test('after a lost cancel, a recheck offers another one; it is reviewed, confirmed and sent exactly once', async () => {
+  const { server, page, id, orders, row, unknown, again, dialog } = await lostCancel('wait')
+  // no offer before a recheck, and a plain Cancel is still refused
+  await expect(again).toHaveCount(0)
+  await row.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(row).toContainText('refused')
+  expect(await sentCancels(page, id)).toEqual({ sent: 1, again: 0 })
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  await expect(again).toBeVisible()
+  // acknowledging the warning does not take the only way to cancel away
+  await unknown.getByRole('button', { name: 'Acknowledge' }).click()
+  await expect(unknown.getByRole('button', { name: 'Acknowledge' })).toHaveCount(0)
+  await expect(again).toBeVisible()
+
+  // the review shows every line of the server's summary, and backing out sends nothing
+  await again.click()
+  await expect(dialog).toBeVisible()
+  const summary: string[] = await page.evaluate(async () => (await (window as any).tasty.intents()).find((i: any) => i.resendOf).summary)
+  expect(summary[0]).toContain('unknown outcome')
+  for (const l of summary) await expect(dialog).toContainText(l)
+  await expect(dialog).toContainText('SIMULATOR')
+  await dialog.getByRole('button', { name: 'Keep' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(await sentCancels(page, id)).toEqual({ sent: 1, again: 0 })
+
+  // the same unlock as a cancel, once, for exactly that review; a declined one sends nothing
+  await hooks(a, (t) => (t.auth = 'wait'))
+  const n0 = await hooks(a, (t) => t.prompts.length)
+  await again.click()
+  await dialog.getByRole('button', { name: 'Send another cancel' }).click()
+  await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(n0 + 1)
+  expect(await hooks(a, (t) => t.prompts.at(-1)!)).toBe(`cancel an order: ${summary.join(', ')}`)
+  await hooks(a, (t) => t.settle!(false))
+  await expect(orders.locator('.inflight .error-box')).toContainText('Touch ID was cancelled')
+  expect(await sentCancels(page, id)).toEqual({ sent: 1, again: 0 })
+  await again.click()
+  await dialog.getByRole('button', { name: 'Send another cancel' }).dblclick()
+  await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(n0 + 2)
+  await hooks(a, (t) => t.settle!(true))
+  await expect(dialog).toHaveCount(0)
+  await expect(orders.locator('tbody tr')).toHaveCount(0)
+  await expect(unknown).toHaveCount(0)
+  await page.waitForTimeout(500)
+  expect(await hooks(a, (t) => t.prompts.length)).toBe(n0 + 2)
+  expect(await sentCancels(page, id)).toEqual({ sent: 2, again: 1 })
+  await a.close()
+  await server.stop()
+})
+
+test('the offer of another cancel is withdrawn, with its open review, when another device cancels the order', async () => {
+  const { server, page, id, unknown, again, dialog } = await lostCancel()
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  await again.click()
+  await expect(dialog).toBeVisible()
+  const phone = await pairPhone(server, 'read,preview,trade,modify')
+  const first = (await phone.call('intents.list', { unresolved: true })).find((i) => i.canCancelAgain)!
+  const review = await phone.call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
+  expect((await phone.submitIntent({ intentId: review.id, accountNumber: review.accountNumber })).outcome).toBe('accepted')
+  await expect(dialog).toHaveCount(0)
+  await expect(again).toHaveCount(0)
+  await expect(panel(page, 'orders')).toContainText('the other cancel was not sent')
+  // the phone's is the only other one that went out
+  expect(await sentCancels(page, id)).toEqual({ sent: 2, again: 1 })
+  phone.close()
+  await a.close()
+  await server.stop()
 })

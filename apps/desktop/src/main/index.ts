@@ -539,6 +539,15 @@ function registerIpc() {
     await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker))
     return out
   })
+  // Another cancel after an unknown one: the server reviews it (nothing is
+  // sent), the owner confirms its summary, then it goes through submitIntent.
+  handle(IPC.reviewCancelAgain, async (_e, id: string) => {
+    const first = intents.get(String(id))
+    if (!first?.canCancelAgain) throw new Error('Another cancel is not possible right now. Recheck the first one.')
+    const i = await call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
+    noteIntent(i)
+    return i
+  })
   handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
   handle(IPC.recheckIntent, async (_e, id: string) => {
     const i = await call('intents.recheck', { intentId: String(id) })

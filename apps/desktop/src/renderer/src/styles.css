@@ -737,6 +737,10 @@ td.clickable:hover {
   }
 }
 @container panel (max-height: 250px) and (max-width: 200px) {
+  /* a scroll bar that takes up space would push the date off that line */
+  .toolbar:has(.exp-pick) {
+    scrollbar-width: none;
+  }
   .toolbar:has(.exp-pick) .symbol-input {
     flex-basis: 40px;
   }

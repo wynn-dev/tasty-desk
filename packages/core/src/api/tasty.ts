@@ -371,7 +371,12 @@ export class TastyApi {
   }
 
   async equityChain(symbol: string): Promise<OptionChain> {
-    const r = await this.t.request('GET', `/option-chains/${enc(symbol)}/nested`)
+    const [r, equities] = await Promise.all([
+      this.t.request('GET', `/option-chains/${enc(symbol)}/nested`),
+      this.equities([symbol]).catch(() => [])
+    ])
+    // Options on shares and ETFs are American style; index options mostly are not, so only a definite "not an index" counts.
+    const american = equities.find((e) => e.symbol === symbol)?.['is-index'] === false
     const items: any[] = r.data?.items ?? []
     // Prefer the standard chain; merge others (e.g. SPXW alongside SPX) into one view.
     const expirations: ChainExpiration[] = []
@@ -385,7 +390,7 @@ export class TastyApi {
       expirations.push(...mapExpirations(it.expirations, () => ({ root: it['root-symbol'], chainType: it['option-chain-type'] })))
     }
     expirations.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.root ?? '').localeCompare(b.root ?? '')))
-    return { underlying: symbol, instrumentType: 'Equity Option', sharesPerContract: shares, tickSizes, expirations }
+    return { underlying: symbol, instrumentType: 'Equity Option', sharesPerContract: shares, ...(american ? { american } : {}), tickSizes, expirations }
   }
 
   async futuresChain(product: string): Promise<OptionChain> {

@@ -10,6 +10,7 @@ const events: Record<string, string> = {
   link: EVT.link,
   linkPick: EVT.linkPick,
   stage: EVT.stage,
+  stageTaken: EVT.stageTaken,
   settings: EVT.settings,
   addPanel: EVT.addPanel,
   agentStatus: EVT.agentStatus,
@@ -69,6 +70,7 @@ const api: TastyApi = {
   setLink: (color, inst) => ipcRenderer.send(SEND.linkSet, color, inst),
   pickLink: (color) => ipcRenderer.send(SEND.linkPick, color),
   stage: (order) => ipcRenderer.send(SEND.stage, order),
+  stageTaken: (id) => ipcRenderer.send(SEND.stageTaken, id),
 
   subscribeQuotes: (s) => ipcRenderer.send(SEND.quoteSub, s),
   unsubscribeQuotes: (s) => ipcRenderer.send(SEND.quoteUnsub, s),

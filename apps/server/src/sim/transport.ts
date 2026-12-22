@@ -591,7 +591,7 @@ export class MockTransport implements Transport {
         })
       }
     })
-    return { futures: futs.map((f) => ({ symbol: f.symbol, 'expiration-date': f.exp, 'active-month': f.active })), 'option-chains': optionChains }
+    return { futures: futs.map((f) => this.futureJson(f)), 'option-chains': optionChains }
   }
 
   private futureJson(f: ReturnType<MockMarket['futuresFor']>[number]) {
@@ -748,7 +748,7 @@ export class MockTransport implements Transport {
       return r({
         items: arr('symbol').filter((s) => !isAdjustedRoot(s)).map((s) => {
           const u = this.market.equity(s.toUpperCase())
-          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS }
+          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS, 'is-index': u.symbol === 'SPX' }
         })
       })
     }

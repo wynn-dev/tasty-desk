@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { QF_ASK, QF_BID, QF_LAST, encodeQuote } from '@shared/ipc'
+import { QF_ASK, QF_BID, QF_IV, QF_LAST, encodeQuote } from '@shared/ipc'
 import type { Quote, QuoteBatch } from '@shared/types'
 import { strictMid } from '@tasty-desk/core/pricing'
 
@@ -24,7 +24,7 @@ beforeEach(async () => {
 
 function batch(q: Quote, reset = false): QuoteBatch {
   const buf = new Float64Array(16)
-  const mask = ('bid' in q ? QF_BID : 0) | ('ask' in q ? QF_ASK : 0) | ('last' in q ? QF_LAST : 0)
+  const mask = ('bid' in q ? QF_BID : 0) | ('ask' in q ? QF_ASK : 0) | ('last' in q ? QF_LAST : 0) | ('iv' in q ? QF_IV : 0)
   const n = encodeQuote(buf, 0, 1, mask, q)
   return { reset, defs: [[1, 'AAPL']], ts: 1, data: buf.slice(0, n) }
 }
@@ -75,5 +75,16 @@ describe('quotes that may price an order', () => {
     store.retain(['AAPL'])
     await Promise.resolve()
     expect(strictMid(store.getLiveQuote('AAPL'))).toBeUndefined()
+  })
+
+  it('a volatility sent again on a new look at the contract is old until its bid or ask arrives', () => {
+    store.retain(['AAPL'])
+    push(batch({ iv: 0.2 }, true))
+    expect(store.getQuote('AAPL')?.iv).toBe(0.2)
+    expect(store.getLiveIv('AAPL')).toBeUndefined()
+    push(batch({ ask: 20.1, iv: 0.3 }))
+    expect(store.getLiveIv('AAPL')).toBe(0.3)
+    store.resubscribeAll()
+    expect(store.getLiveIv('AAPL')).toBeUndefined()
   })
 })

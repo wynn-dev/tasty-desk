@@ -143,12 +143,209 @@ test('option chain stages a leg into the linked ticket', async () => {
   await expect(chainCanvas).toBeVisible()
   await expect.poll(() => chainCanvas.evaluate((el: any) => el.__grid?.getRow(3)?.cAsk ?? '')).toMatch(/\d/)
   const box = (await chainCanvas.boundingBox())!
-  const pt = (await chainCanvas.evaluate((el: any) => el.__grid?.cellPoint(3, 'cAsk'))) as { x: number; y: number }
+  // the strike at the money is in view however small the window
+  const pt = (await chainCanvas.evaluate((el: any) => el.__grid?.cellPoint(el.__grid.levels().atm, 'cAsk'))) as { x: number; y: number }
   await page.mouse.click(box.x + pt.x, box.y + pt.y)
   const ticket = panel(page, 'ticket')
   await expect(ticket.locator('.legs')).toContainText(/SPY .*C/)
   await ticket.getByRole('button', { name: 'Review' }).click()
   await expect(ticket.locator('.review.ok')).toBeVisible()
+})
+
+test('the strategy builder fills the ticket and sends nothing', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, '/ES')
+  await expect(chain.locator('.opt-header')).toContainText('Futures have no IV rank')
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  const builder = chain.getByRole('region', { name: 'Strategy builder' })
+  await builder.getByRole('tab', { name: 'Butterfly' }).click()
+  // The strategy stays when the underlying changes; its strikes do not.
+  await pickSymbol(chain, 'SPY')
+  await expect(builder.locator('.sb-legs')).toContainText('SPY')
+  await pickSymbol(chain, '/ES')
+  await expect(builder.locator('.sb-legs')).toContainText('/ES')
+  await expect(builder.getByRole('tab', { name: 'Butterfly' })).toHaveAttribute('aria-selected', 'true')
+  await builder.getByLabel('Quantity').fill('3')
+  await expect(builder.locator('.sb-legs tbody tr td:first-child')).toHaveText(['+3', '−6', '+3'], { timeout: 20_000 })
+  // A click on a strike in the chain moves the middle of the butterfly there.
+  const canvas = chain.locator('canvas.grid-canvas')
+  // The builder leaves strikes in view to click, also in a small window.
+  const { strike, at, whole } = (await canvas.evaluate((el: any) => {
+    const g = el.__grid
+    const height = el.getBoundingClientRect().height
+    const inView = Array.from({ length: g.rowCount() }, (_, r) => ({ r, at: g.cellPoint(r, 'strike') })).filter(({ at }) => at.y > 45 && at.y + 11 <= height)
+    const row = inView.find(({ r }) => r !== g.levels().atm)!
+    return { strike: String(g.getRow(row.r).strike), at: row.at, whole: inView.length }
+  })) as { strike: string; at: { x: number; y: number }; whole: number }
+  expect(whole).toBeGreaterThanOrEqual(4)
+  await canvas.click({ position: at })
+  await expect(builder.locator('.sb-legs tbody tr').nth(1)).toContainText(`${strike} Put`)
+  await expect(builder.locator('.sb-price')).toContainText('debit')
+  const orders = () => page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.length)
+  const before = await orders()
+  await builder.getByRole('button', { name: 'Stage 3-leg ticket' }).click()
+
+  const ticket = panel(page, 'ticket')
+  await expect(ticket.locator('.legs tbody tr')).toHaveCount(3)
+  // Three units of 1-2-1, not one of 3-6-3; bought for a debit, in the $50 contract.
+  expect(await ticket.locator('.legs tbody input').evaluateAll((els: any[]) => els.map((e) => e.value))).toEqual(['1', '2', '1'])
+  await expect(ticket.locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('3')
+  const price = Number(await ticket.locator('.price-row input').inputValue())
+  expect(price).toBeGreaterThan(0)
+  await expect(ticket.locator('.seg button.on', { hasText: 'Debit' })).toBeVisible()
+  await expect(ticket).toContainText((price * 3 * 50).toLocaleString('en-US', { style: 'currency', currency: 'USD' }))
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.locator('.review.ok')).toBeVisible()
+  expect(await orders()).toBe(before)
+})
+
+test('the strategy builder confirms only what a ticket took', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const ticket = panel(page, 'ticket')
+  const type = ticket.locator('label', { hasText: 'Order type' }).locator('select')
+  const link = async (from: string, to: string) => {
+    await chain.getByLabel(`Link group ${from}`).click()
+    await chain.locator('.link-menu').getByLabel(to, { exact: true }).click()
+  }
+  await pickSymbol(chain, 'SPY')
+  await type.selectOption('Market')
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  const builder = chain.getByRole('region', { name: 'Strategy builder' })
+  const note = builder.locator('.sb-note')
+
+  // Both inner strikes at the money: no condor, and no width to claim.
+  await builder.getByRole('tab', { name: 'Iron condor' }).click()
+  await builder.locator('.sb-presets').getByRole('button', { name: '50' }).click()
+  await expect(builder.locator('.sb-legs')).toContainText('must be below', { timeout: 20_000 })
+  await expect(builder.locator('.sb-controls')).not.toContainText('NaN')
+
+  // A single leg staged at a price is a limit order, whatever the ticket was set to.
+  await builder.getByRole('tab', { name: 'Single' }).click()
+  await expect(builder.locator('.sb-price')).toContainText('debit')
+  // Its breakeven lies between strikes that are not legs: they stream for the probability too.
+  await expect(builder.locator('.sb-figs > div', { hasText: 'Prob. of profit' }).locator('dd')).toHaveText(/^[1-9]\d?%$/)
+  await builder.getByRole('button', { name: 'Stage ticket' }).click()
+  await expect(note).toContainText(/Staged at [\d.]+ debit/)
+  await expect(type).toHaveValue('Limit')
+  // The ticket's field drops the note's trailing zeros: 2.5 is 2.50.
+  const said = Number(/Staged at ([\d.]+) debit/.exec(await note.innerText())?.[1])
+  expect(Number(await ticket.locator('.price-row input').inputValue())).toBe(said)
+
+  // An invalid size stays on screen and cannot be staged as its valid prefix.
+  await builder.getByRole('tab', { name: 'Vertical' }).click()
+  const stage = builder.getByRole('button', { name: 'Stage 2-leg ticket' })
+  await expect(builder.locator('.sb-price')).toContainText('credit', { timeout: 20_000 })
+  const size = builder.getByLabel('Quantity')
+  for (const bad of ['12000', '', '0']) {
+    await size.fill(bad)
+    await size.blur()
+    await expect(size).toHaveValue(bad)
+    await expect(note).toContainText('Quantity must be a whole number')
+    await expect(stage).toBeDisabled()
+  }
+  await size.fill('2')
+
+  // Nobody listens on green: say so, and leave the red ticket alone.
+  await link('red', 'green')
+  await pickSymbol(chain, 'SPY')
+  await expect(stage).toBeEnabled({ timeout: 20_000 })
+  await stage.click()
+  await expect(note).toContainText('No open ticket is linked to green')
+  await expect(ticket.locator('.legs tbody tr')).toHaveCount(0)
+  await link('green', 'red')
+  await expect(stage).toBeEnabled({ timeout: 20_000 })
+  await expect(builder.locator('.sb-price')).toContainText('credit')
+  await stage.click()
+  await expect(note).toContainText(/Staged at [\d.]+ credit/)
+  await expect(ticket.locator('.legs tbody tr')).toHaveCount(2)
+
+  // Another basis is another draft: the confirmation goes.
+  await builder.getByRole('button', { name: 'Natural' }).click()
+  await expect(note).toContainText('Staging fills the ticket')
+})
+
+test('the strategy builder stays usable at every panel size, and gives the chain back', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const canvas = chain.locator('canvas.grid-canvas')
+  await pickSymbol(chain, 'SPY')
+  await expect(canvas).toBeVisible()
+  const strikesFrom = () => canvas.evaluate((el: any) => el.__grid.visibleRows()[0])
+  const resize = (w: number, h: number) =>
+    chain.locator('.panel').evaluate((p, [w, h]) => void (p.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:${h}px`), [w, h])
+  const [fullW, fullH] = await page.evaluate(() => [innerWidth, innerHeight])
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  await expect(chain.locator('.sb-legs tbody tr')).toHaveCount(2, { timeout: 20_000 })
+
+  // The two sizes from the review, CI's chain panel, then everything from 300 x 180 up to the window.
+  const sizes = [[400, 260], [720, 220], [430, 624]]
+  for (const w of [300, 400, 550, 720, 860, fullW]) for (let h = 180; h < fullH; h += 20) sizes.push([w, h])
+  sizes.push([fullW, fullH])
+  const seen = { covered: 0, shared: 0, loose: 0 }
+  for (const [w, h] of sizes) {
+    await resize(w, h)
+    const r = await chain.locator('.panel').evaluate(async (p) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+      const q = (s: string) => p.querySelector<HTMLElement>(s)!
+      // Scrolled to, as a person would, then hit in the middle.
+      const hit = (s: string) => {
+        const el = q(s)
+        el.scrollIntoView({ block: 'center', inline: 'nearest' })
+        const b = el.getBoundingClientRect()
+        const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
+        return at !== null && el.contains(at)
+      }
+      const sb = q('.sb').getBoundingClientRect()
+      const body = q('.chain-body')
+      return {
+        tab: hit('.sb-tabs button:nth-child(3)'),
+        control: hit('.sb-field input[aria-label="Quantity"]'),
+        leg: hit('.sb-legs tbody tr'),
+        stage: hit('.sb-foot button.primary'),
+        inside: sb.bottom <= p.getBoundingClientRect().bottom + 0.5,
+        covered: getComputedStyle(body).visibility === 'hidden',
+        fillsBody: Math.abs(sb.height - q('.chain-main').clientHeight) < 1,
+        strikes: body.clientHeight,
+        sticky: getComputedStyle(q('.sb-foot')).position === 'sticky',
+        fits: sb.height >= q('.sb-tabs').offsetHeight + q('.sb-legs tbody tr').offsetHeight + q('.sb-foot').offsetHeight
+      }
+    })
+    const size = `${w} x ${h}: ${JSON.stringify(r)}`
+    expect(r.tab && r.control && r.leg && r.stage && r.inside, size).toBe(true)
+    expect(r.covered ? r.fillsBody : r.strikes >= 144, size).toBe(true)
+    expect(r.fits || !r.sticky, size).toBe(true)
+    seen[r.covered ? (r.sticky ? 'covered' : 'loose') : 'shared']++
+  }
+  for (const n of Object.values(seen)) expect(n, JSON.stringify(seen)).toBeGreaterThan(0)
+
+  // A real click on a tab in a short panel; closing the builder brings back the strikes scrolled to.
+  await resize(400, 260)
+  await chain.getByRole('button', { name: 'Close strategy builder' }).click()
+  await canvas.hover()
+  await page.mouse.wheel(0, -88)
+  await expect.poll(strikesFrom).toBeLessThan(10)
+  const before = await strikesFrom()
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  await chain.getByRole('tab', { name: 'Straddle' }).click()
+  await expect(chain.getByRole('tab', { name: 'Straddle' })).toHaveAttribute('aria-selected', 'true')
+  await expect(canvas).toBeHidden()
+  await chain.getByRole('button', { name: 'Close strategy builder' }).click()
+  await expect(canvas).toBeVisible()
+  expect(await strikesFrom()).toBe(before)
 })
 
 test('a read-only server blocks sending and cancelling', async () => {

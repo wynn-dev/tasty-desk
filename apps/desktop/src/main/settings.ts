@@ -114,9 +114,17 @@ class Store {
     return this.state.lock
   }
 
+  /** On disk when this returns; throws, with nothing changed, when it cannot be saved. */
   setLock(lock: LockSettings) {
+    const before = this.state.lock
     this.state.lock = lock
-    this.scheduleSave()
+    try {
+      this.write()
+    } catch (e) {
+      this.state.lock = before
+      console.error('app lock settings not saved', e)
+      throw new Error(`Not changed: the setting could not be saved (${(e as NodeJS.ErrnoException).code ?? 'unknown error'}).`)
+    }
   }
 
   private flushSoon() {
@@ -140,6 +148,16 @@ class Store {
   flush() {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
+    try {
+      this.write()
+    } catch (e) {
+      // Uncaught, Electron shows a box that holds up everything, a quit included, until someone clicks it.
+      // The state stays in memory: the next change, or quitting, writes it again.
+      console.error('state.json not saved', e)
+    }
+  }
+
+  private write() {
     atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
   }
 

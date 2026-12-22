@@ -12,7 +12,7 @@ import { useChainColumns } from '../store/chainColumns'
 import { getLiveQuote, getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import { ChainGrid, type Right } from './chain/ChainGrid'
 import { ColumnPicker } from './chain/ColumnPicker'
-import { Expirations } from './chain/Expirations'
+import { ExpirationPick, Expirations } from './chain/Expirations'
 import { OptionsHeader } from './options/OptionsHeader'
 import type { BuilderChoice } from './options/builder'
 import { StrategyBuilder } from './options/StrategyBuilder'
@@ -279,6 +279,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
             if (params.link !== 'none') setLinked(params.link, inst)
           }}
         />
+        {chain && <ExpirationPick views={views} selected={expKey} onSelect={selectExpiration} />}
         <SpotQuote sym={underSym} label={ownFuture ?? ''} />
         <span className="spacer" />
         <Seg

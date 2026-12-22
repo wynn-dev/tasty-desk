@@ -762,3 +762,120 @@ test('a spread shows every leg whole, with its price and Remove, in any window',
       .toEqual({ cells: 12, cut: [], over: [] })
   }
 })
+
+/** The group `kind` is in, by its place, so it is still found once another panel is in front. */
+const spot = async (page: Page, kind: string) => {
+  const n = await group(page, kind).evaluate((g) => [...document.querySelectorAll('.dv-groupview')].indexOf(g))
+  return page.locator('.dv-groupview').nth(n)
+}
+
+test('a chain in a low group says which expiration it shows, and changes it', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(DESK[0]!, DESK[1]!)
+  const g = await spot(page, 'positions')
+  await g.getByRole('button', { name: 'Add panel' }).click()
+  await g.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const pick = chain.getByLabel('Expiration')
+  const canvas = chain.locator('canvas.grid-canvas')
+  const check = async (symbol: string, where: string) => {
+    await pickSymbol(chain, symbol)
+    await expect(canvas).toBeVisible()
+    await expect(chain.locator('.exp-strip')).toBeHidden()
+    // Only SPX settles in the morning: its dates have replaced the last symbol's.
+    await expect.poll(async () => (await pick.locator('option', { hasText: ' AM' }).count()) > 0).toBe(symbol === 'SPX')
+    // The latest one has the longest name there is: a year, and for SPX the morning settlement.
+    const last = await pick.locator('option').last().getAttribute('value')
+    for (const key of [await pick.locator('option').first().getAttribute('value'), last]) {
+      await pick.selectOption(key)
+      await expect(chain.locator('.exp-strip button.on')).toHaveCount(1)
+      expect(await chain.locator('.exp-strip button').evaluateAll((all) => all.findIndex((b) => b.className === 'on'))).toBe(key === last ? (await pick.locator('option').count()) - 1 : 0)
+      const at = await pick.evaluate((el: HTMLSelectElement) => {
+        const [r, t] = [el.getBoundingClientRect(), el.closest('.toolbar')!.getBoundingClientRect()]
+        const ctx = document.createElement('canvas').getContext('2d')!
+        ctx.font = getComputedStyle(el).font
+        return { inside: r.left >= t.left && r.right <= t.right && r.top >= t.top && r.bottom <= t.bottom, whole: ctx.measureText(el.selectedOptions[0]!.text).width <= el.clientWidth, dates: new Set([...el.options].map((o) => o.text)).size === el.options.length }
+      })
+      expect(at, `${symbol} ${where}`).toEqual({ inside: true, whole: true, dates: true })
+    }
+  }
+  await check('SPY', 'as the desk opens')
+  await divider(page, 'watchlist', 'right', 700)
+  await divider(page, 'chain', 'top', 500)
+  await expect.poll(() => g.evaluate((el) => [el.clientWidth, el.clientHeight])).toEqual([160, 120])
+  await check('SPX', 'at 160x120')
+  // With more height, the strip has the choice and the toolbar does not.
+  await divider(page, 'chain', 'top', -500)
+  await expect(chain.locator('.exp-strip')).toBeVisible()
+  await expect(pick).toBeHidden()
+})
+
+test('a chain made narrower in one drag keeps its strikes whole, until it is scrolled by hand', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(DESK[0]!, DESK[1]!)
+  const g = await spot(page, 'watchlist')
+  await g.getByRole('button', { name: 'Add panel' }).click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'SPX')
+  const canvas = chain.locator('canvas.grid-canvas')
+  await expect(canvas).toBeVisible()
+  const strike = () =>
+    canvas.evaluate(async (el: any) => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+      const view = el.closest('.grid-scroll')
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.font = 'bold 12px ' + getComputedStyle(el).fontFamily
+      const atm = el.__grid.levels().atm
+      const half = ctx.measureText(el.__grid.getRow(atm).strike.toLocaleString('en-US')).width / 2
+      const x = el.__grid.cellPoint(atm, 'strike').x - view.scrollLeft
+      return { whole: x - half >= 0 && x + half <= view.clientWidth, width: view.clientWidth, left: Math.round(view.scrollLeft) }
+    })
+  const r = (await g.boundingBox())!
+  const y = r.y + 130
+  await page.mouse.move(r.x + r.width, y)
+  await page.mouse.down()
+  for (const x of [190, 178, 170, 150, 200, 165, 150]) {
+    await page.mouse.move(x, y)
+    expect((await strike()).whole, `at ${x}`).toBe(true)
+  }
+  await page.mouse.up()
+  // Scrolled to the calls by hand, it stays there while the divider moves.
+  await canvas.evaluate((el) => { el.closest('.grid-scroll')!.scrollLeft = 3 })
+  await divider(page, 'chain', 'right', 8)
+  expect((await strike()).left).toBe(3)
+})
+
+test('a Smile in a low dock shows the state of the chosen quote and the way back to the money', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(DESK[0]!, DESK[1]!)
+  const g = await spot(page, 'positions')
+  await divider(page, 'positions', 'top', -500)
+  await g.getByRole('button', { name: 'Add panel' }).click()
+  await g.locator('.add-menu').getByText('Vol Surface').click()
+  const surface = panel(page, 'surface')
+  await pickSymbol(surface, 'SPY')
+  await surface.getByRole('button', { name: 'Smile', exact: true }).click()
+  const state = surface.locator('.vs-read .last b')
+  const atm = surface.locator('.vs-read').getByRole('button', { name: 'ATM' })
+  const choose = async () => {
+    await surface.locator('.vs-main canvas').focus()
+    await page.keyboard.press('ArrowRight')
+  }
+  await expect(state).toHaveText('Live quote', { timeout: 30_000 })
+  // As high as it goes, as low, and as low and narrow.
+  for (const move of [async () => {}, () => divider(page, 'surface', 'top', 500), () => divider(page, 'watchlist', 'right', 700)]) {
+    await move()
+    await choose()
+    for (const l of [state, atm]) await expect.poll(() => reachable(l)).toBe(true)
+    expect(await state.evaluate((el) => el.getBoundingClientRect().right <= el.closest('.panel')!.getBoundingClientRect().right)).toBe(true)
+    await atm.click()
+    await expect(atm).toBeHidden()
+  }
+})

@@ -242,7 +242,7 @@ textarea {
   flex-direction: column;
   height: 100%;
   background: var(--panel);
-  container-type: size;
+  container: panel / size;
 }
 /* Drop secondary columns instead of clipping when a panel is narrow. */
 @container (max-width: 640px) {
@@ -711,6 +711,40 @@ td.clickable:hover {
 .exp-strip .num {
   color: var(--text);
   text-align: right;
+}
+/* a panel too short for the strip has the date in its toolbar */
+.exp-pick {
+  display: none;
+  field-sizing: content;
+  flex: none;
+}
+@container panel (max-height: 250px) {
+  .exp-pick {
+    display: block;
+  }
+  .chain-main > .exp-strip {
+    display: none;
+  }
+}
+/* on the first line of it, however long: the symbol makes room */
+@container panel (max-height: 250px) and (max-width: 270px) {
+  .toolbar:has(.exp-pick) .symbol-input {
+    flex: 1 1 64px;
+    max-width: 110px;
+  }
+  .toolbar:has(.exp-pick) .symbol-input input {
+    width: 100%;
+  }
+}
+@container panel (max-height: 250px) and (max-width: 200px) {
+  .toolbar:has(.exp-pick) .symbol-input {
+    flex-basis: 40px;
+  }
+  .exp-pick {
+    padding: 3px 2px;
+    font-size: 11px;
+    appearance: none;
+  }
 }
 .col-menu {
   position: fixed;

@@ -23,6 +23,21 @@ function describe(v: ExpirationView): string {
   return out.join('\n')
 }
 
+/** The same choice on one line, for a panel too short for the strip. */
+export function ExpirationPick({ views, selected, onSelect }: { views: ExpirationView[]; selected?: string; onSelect: (key: string) => void }) {
+  const names = views.map((v) => label(v.date) + (v.settlement === 'AM' ? ' AM' : ''))
+  const on = views.find((v) => v.key === selected)
+  return (
+    <select className="exp-pick" aria-label="Expiration" title={on && describe(on)} value={selected} onChange={(e) => onSelect(e.target.value)}>
+      {views.map((v, i) => (
+        <option key={v.key} value={v.key}>
+          {names.filter((n) => n === names[i]).length > 1 ? [names[i], v.root].filter(Boolean).join(' ') : names[i]}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 export const Expirations = memo(function Expirations({ views, selected, onSelect }: { views: ExpirationView[]; selected?: string; onSelect: (key: string) => void }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {

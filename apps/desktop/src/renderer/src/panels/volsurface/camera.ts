@@ -54,7 +54,8 @@ export function makeCamera(pose: Pose, half: Vec3, w: number, h: number, pad: { 
         }
   }
   const boxW = Math.max(40, w - pad.left - pad.right)
-  const boxH = Math.max(40, h - pad.top - pad.bottom)
+  // Where that leaves next to nothing, it takes the room of the labels below it.
+  const boxH = Math.max(20, Math.min(40, h - pad.top - 8), h - pad.top - pad.bottom)
   const fit = Math.min(boxW / (2 * wide), boxH / (up + down))
   return {
     ...cam,

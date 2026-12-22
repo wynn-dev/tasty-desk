@@ -166,6 +166,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   live.current = props
   const redraw = useRef<() => void>(() => {})
   /** where the reader is: kept when the strike window moves, dropped with the expiration */
+  /** where the grid put its own sideways scroll; anywhere else, the reader did */
+  const autoLeft = useRef(0)
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
 
   // Marks, legs and the σ move only repaint: they never rebuild the grid.
@@ -183,6 +185,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const n = strikes.length
     const strikeDecimals = Math.min(5, strikes.reduce((d, s) => Math.max(d, (String(s.strike).split('.')[1] ?? '').length), 0))
     const strikeText = strikes.map((s) => fmtPrice(s.strike, strikeDecimals))
+    /** from the middle of a strike to past its last digit */
+    const strikeHalf = Math.max(16, 4 + 3.5 * Math.max(0, ...strikeText.map((s) => s.length)))
 
     // Flashes: [call bid, call ask, put bid, put ask] per row
     const flashPrev = new Float64Array(n * 4).fill(NaN)
@@ -621,6 +625,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
 
     // ---- size, scroll, pointer ----
     const relayout = () => {
+      const at = scrollEl.scrollLeft
+      const auto = !at || Math.abs(at - Math.min(autoLeft.current, scrollEl.scrollWidth - scrollEl.clientWidth)) < 1
       const top = Math.max(spot ?? 0, live.current.spotHint ?? 0)
       const priceW = 20 + 7 * (String(Math.round(top / 8 || 1)).length + decimals)
       room = markRoom()
@@ -633,6 +639,11 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         canvas.style.height = `${h}px`
       }
       layout = layoutColumns(w, live.current.columns, priceW, room)
+      // Too narrow for both sides: show the strikes whole, until the reader scrolls elsewhere.
+      if (auto) {
+        autoLeft.current = Math.max(0, Math.min(w, layout.strikeX + layout.strikeW / 2 + strikeHalf) - panelW)
+        if (autoLeft.current || at) scrollEl.scrollLeft = autoLeft.current
+      }
       slots = layout.calls.length + layout.puts.length
       drawnInput = new Float64Array(n * slots).fill(NaN)
       drawnText = new Array<string>(n * slots)
@@ -657,8 +668,6 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       dpr = nd
       atlas = tryGetNumericAtlas(dpr, theme)
       relayout()
-      // Too narrow for both sides: open where the strikes, four digits wide, are whole.
-      if (!scrollEl.scrollLeft) scrollEl.scrollLeft = layout.strikeX + layout.strikeW / 2 + 16 - panelW
       centre()
     }
 

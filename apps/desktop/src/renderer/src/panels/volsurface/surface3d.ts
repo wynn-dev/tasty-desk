@@ -301,7 +301,7 @@ export class Surface3D implements View {
     this.room(ctx, cam, g, turning)
     if (!this.hold.draw(ctx, g.scene, cam, w, h)) text(ctx, 'Restoring the graphics context…', w / 2, h / 2, c.muted, 'center')
     this.axes(ctx, cam, g, w, h, turning, roomy)
-    if (!turning) this.marks(ctx, cam, g, w)
+    if (!turning) this.marks(ctx, cam, g, w, h)
     if (w > 420 && h > 240) {
       const m = this.m
       const at = (m.hover && m.at(m.hover)?.point) ?? m.selected()?.point
@@ -481,7 +481,7 @@ export class Surface3D implements View {
   }
 
   /** The selected point, and the hovered one with lines down to the axes it is read from. */
-  private marks(ctx: CanvasRenderingContext2D, cam: Camera, g: Geometry, w: number) {
+  private marks(ctx: CanvasRenderingContext2D, cam: Camera, g: Geometry, w: number, h: number) {
     const c = ink()
     const m = this.m
     const [hx, hy, hz] = this.half
@@ -517,12 +517,12 @@ export class Surface3D implements View {
     if (on && sel?.point) {
       drop(on, 'rgba(224, 163, 54, 0.5)')
       const [x, y] = ring(on, c.accent)
-      if (!over) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
+      if (!over) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
     }
     if (over && hover) {
       drop(over, 'rgba(255, 255, 255, 0.55)')
       const [x, y] = ring(over, c.bright)
-      tag(ctx, `${dateText(hover.slice.date, hover.slice.dte)}  ${strikeText(hover.point.strike)}  ${pct(hover.point.iv)}%`, x, y - 19, { fg: '#111111', bg: '#f0f0f0', x0: 4, x1: w - 4 })
+      tag(ctx, `${dateText(hover.slice.date, hover.slice.dte)}  ${strikeText(hover.point.strike)}  ${pct(hover.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: '#f0f0f0', x0: 4, x1: w - 4 })
     }
   }
 }

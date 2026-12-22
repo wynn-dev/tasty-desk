@@ -444,10 +444,9 @@
     scrollbar-width: none;
   }
 }
-/* The smallest group has room for the strikes and nothing else. */
+/* The smallest group has room for the strikes and nothing else; the date is in the toolbar. */
 @container (max-height: 190px) {
-  .chain-main > .opt-header,
-  .chain-main > .exp-strip {
+  .chain-main > .opt-header {
     display: none;
   }
   .chain-body .grid-scroll {

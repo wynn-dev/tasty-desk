@@ -1,6 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterLostAnswer, localId, notSent, readSent, resultSeen, standIn, withLostAnswer } from '../src/main/uncertain'
+import { afterLostAnswer, forgotten, localId, notSent, readSent, resultSeen, standIn, withLostAnswer } from '../src/main/uncertain'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
 const intent = (extra: object = {}) => ({ ...action, principal: { kind: 'device', id: 'me' }, createdAt: 0, expiresAt: 1000, warnings: [], review: 'reviewed', outcome: 'reviewed', updatedAt: 5, ...extra }) as any
@@ -48,5 +48,15 @@ describe('an order action whose answer was lost (finding 13)', () => {
   it('is replaced by what the server says later', () => {
     const unknown = afterLostAnswer(intent(), action, 'lost')
     for (const outcome of ['accepted', 'rejected', 'pending', 'refused']) expect(withLostAnswer(unknown, intent({ outcome }), 900).outcome).toBe(outcome)
+  })
+
+  it('only a restarted simulator settles an intent the server does not know; on a live or sandbox account it stays unknown', () => {
+    const no = new RpcError(ERR.notFound, 'No such order intent')
+    const unknown = (env: string) => intent({ env, outcome: 'unknown' })
+    expect(forgotten(unknown('mock'), 'mock', no)).toMatchObject({ gone: true, error: 'The simulator was restarted; this order no longer exists.' })
+    for (const env of ['production', 'sandbox']) for (const server of ['mock', env]) expect(forgotten(unknown(env), server, no)).toBeUndefined()
+    // a server that is no longer on the simulator, or an answer that is not about the record
+    for (const server of ['production', 'sandbox', 'unknown', undefined]) expect(forgotten(unknown('mock'), server, no)).toBeUndefined()
+    for (const e of [new RpcError(ERR.connectionLost, ''), new RpcError(ERR.internal, ''), new Error('')]) expect(forgotten(unknown('mock'), 'mock', e)).toBeUndefined()
   })
 })

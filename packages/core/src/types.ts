@@ -883,6 +883,10 @@ export interface OrderIntent {
   wasUnknown?: boolean
   /** set by the desktop on its stand-in for a send whose answer was lost: the server's record of it */
   replacedBy?: string
+  /** set by the desktop: this device's own action is not on its disk (saving failed), so a restart would lose it */
+  unsaved?: boolean
+  /** set by the desktop: an intent of a simulator that was restarted since; no server has it any more */
+  gone?: boolean
   /** every device that acknowledged the warning or result, when, and the `broker.updatedAt` it was shown (0 without one): anything newer is unseen again */
   acknowledgements?: { by: string; at: number; seen?: number }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */

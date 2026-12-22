@@ -18,6 +18,7 @@ import type {
 import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
+import { UNSAVED_TEXT } from '../orders'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
@@ -830,11 +831,20 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 /** The outcome of a sent intent, live from server events; unknown outcomes can be rechecked. */
 export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: string }) {
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
   if (error || !intent) return <div className="error-box">{error ?? 'Failed'}</div>
   const o = intent.outcome
   const id = intent.broker?.orderId
   const text = `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
-  if (o === 'accepted' || o === 'pending') return <div className="ok-box">{text}</div>
+  if (intent.gone) return <div className="warn-box">{intent.error}</div>
+  const unsaved = intent.unsaved && <div className="warn">This {UNSAVED_TEXT}.</div>
+  if (o === 'accepted' || o === 'pending')
+    return (
+      <div className="ok-box">
+        {text}
+        {unsaved}
+      </div>
+    )
   if (o === 'unknown')
     return (
       <div className="warn-box outcome-unknown">
@@ -845,14 +855,17 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
           Account {intent.accountNumber} · ref {intent.externalIdentifier}
           {intent.lastCheckAt ? ` · last checked ${new Date(intent.lastCheckAt).toLocaleTimeString([], { hour12: false })}${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
         </div>
+        {unsaved}
+        {failed && <div className="down">{failed}</div>}
         <button
           className="small"
           disabled={busy}
           onClick={() => {
             setBusy(true)
+            setFailed(null)
             void tasty
               .recheckIntent(intent.id)
-              .then(putIntent, () => {})
+              .then(putIntent, (e) => setFailed(`Recheck failed: ${cleanError(e)}`))
               .finally(() => setBusy(false))
           }}
         >

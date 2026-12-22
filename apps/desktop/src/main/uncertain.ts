@@ -74,6 +74,16 @@ const LOCAL = 'local-'
 export const localId = (clientRequestId: string) => `${LOCAL}${clientRequestId}`
 export const isLocal = (id: string) => id.startsWith(LOCAL)
 
+/**
+ * What to show when the server answers that it has no intent with an id it
+ * gave out itself. Only the simulator forgets them, when it is restarted:
+ * nothing is left to wait for. On a real account this proves nothing.
+ */
+export function forgotten(i: OrderIntent, serverEnv: string | undefined, e: unknown): Partial<OrderIntent> | undefined {
+  if (!(e instanceof RpcError) || e.code !== ERR.notFound || i.env !== 'mock' || serverEnv !== 'mock') return undefined
+  return { gone: true, outcome: 'unknown', error: 'The simulator was restarted; this order no longer exists.', cancelAgain: undefined, acknowledgedAt: undefined }
+}
+
 /** The result of a send is known, and if it failed after it was shown as unknown, the owner has seen that. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !unseenFailure(i)
 

@@ -31,7 +31,7 @@ import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, isLocal, localId, notSent, resultSeen, standIn, withLostAnswer, type SentAction } from './uncertain'
+import { afterLostAnswer, forgotten, isLocal, localId, notSent, resultSeen, standIn, withLostAnswer, type SentAction } from './uncertain'
 import { UserStateSync } from './userState'
 import { WindowManager } from './windows'
 
@@ -126,6 +126,8 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const lostSend = mine && raw.clientRequestId && !isLocal(raw.id) ? intents.get(localId(raw.clientRequestId)) : undefined
   const before = prev ?? lostSend
   const i: OrderIntent = { ...withLostAnswer(before, raw), acknowledgedAt: ack?.at, acknowledgedBy: ack?.by, wasUnknown: (mine && (before?.wasUnknown || before?.outcome === 'unknown')) || undefined }
+  if (mine && resultSeen(i)) forgetSent(i)
+  i.unsaved = store.isUnsaved(i.id) || (!!i.clientRequestId && store.isUnsaved(localId(i.clientRequestId))) || undefined
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
@@ -140,7 +142,6 @@ function noteIntent(raw: OrderIntent): OrderIntent {
     intents.delete(lostSend.id)
     broadcast(EVT.intent, { ...lostSend, acknowledgedAt: Date.now(), replacedBy: i.id, updatedAt: Number.MAX_SAFE_INTEGER })
   }
-  if (mine && resultSeen(i)) forgetSent(i)
   return i
 }
 
@@ -158,6 +159,27 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
     broadcast(EVT.intent, next)
   }
   return next
+}
+
+// Writing them down worked after all: the warning goes.
+store.onSentSaved = () => {
+  for (const i of [...intents.values()])
+    if (i.unsaved) {
+      intents.set(i.id, { ...i, unsaved: undefined })
+      broadcast(EVT.intent, intents.get(i.id))
+    }
+}
+
+/** What the server says about an intent, by the id it gave it. */
+async function ask(c: TastyDeskClient, id: string, method: 'intents.get' | 'intents.recheck' | 'intents.acknowledge', seen?: number): Promise<OrderIntent> {
+  try {
+    return noteFrom(c, await c.call(method, method === 'intents.acknowledge' ? { intentId: id, seen } : { intentId: id }))
+  } catch (e) {
+    const i = intents.get(id)
+    const gone = i && sameServer(c) && forgotten(i, link.connectionStatus().env, e)
+    if (!gone) throw new Error((e as Error).message)
+    return noteStandIn(i, gone)
+  }
 }
 
 /** Ask the server for its record of a send whose answer was lost, by the request id it was sent with. */
@@ -438,10 +460,7 @@ function setupLink() {
       for (const i of [...intents.values()])
         if (isLocal(i.id)) void findRecord(c, i)
         else if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)))
-          void c.call('intents.get', { intentId: i.id }).then(
-            (r) => noteFrom(c, r),
-            () => {}
-          )
+          void ask(c, i.id, 'intents.get').catch(() => {})
       void call('agent.status').then(
         (a) => broadcast(EVT.agentStatus, a),
         () => {}
@@ -664,6 +683,8 @@ function registerIpc() {
       }
     }
     await Promise.all(Array.from({ length: Math.min(4, targets.length) }, worker))
+    // as they are now: the first may have changed while the last was sent
+    for (const r of out) if (r.intent) r.intent = intents.get(r.intent.id) ?? r.intent
     return out
   })
   // Another cancel after an unknown one: the server reviews it (nothing is
@@ -678,16 +699,16 @@ function registerIpc() {
   handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
   handle(IPC.recheckIntent, async (_e, id: string) => {
     const local = isLocal(String(id)) ? intents.get(String(id)) : undefined
-    return local ? findRecord(client(), local) : noteIntent(await call('intents.recheck', { intentId: String(id) }))
+    return local ? findRecord(client(), local) : ask(client(), String(id), 'intents.recheck')
   })
   handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number) => {
-    const local = isLocal(String(id)) ? intents.get(String(id)) : undefined
-    if (!local) return noteIntent(await call('intents.acknowledge', { intentId: String(id), seen: Number(seen) }))
+    const i = intents.get(String(id))
+    if (!i || !(isLocal(i.id) || i.gone)) return ask(client(), String(id), 'intents.acknowledge', Number(seen))
     // Unknown: only hidden, its record is still looked for. The server has no record of it: known, and now seen.
-    const hidden = noteStandIn(local, { acknowledgedAt: Date.now() })
-    if (local.lastCheckComplete) {
-      intents.delete(local.id)
-      forgetSent(local)
+    const hidden = noteStandIn(i, { acknowledgedAt: Date.now() })
+    if (i.gone || i.lastCheckComplete) {
+      intents.delete(i.id)
+      forgetSent(i)
     }
     return hidden
   })

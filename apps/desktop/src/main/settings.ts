@@ -76,6 +76,10 @@ function atomicWrite(path: string, data: string | Buffer) {
 class Store {
   private state: StateFile
   private saveTimer: NodeJS.Timeout | null = null
+  /** sends of this run that could not be written yet */
+  private unsaved = new Set<string>()
+  /** those sends are on disk now */
+  onSentSaved = () => {}
 
   constructor() {
     const path = join(dir(), 'state.json')
@@ -117,20 +121,21 @@ class Store {
     return readSent(this.state.server?.sent)
   }
 
-  /** Written to disk before the action goes out. */
+  /** Written to disk before the action goes out. If that fails the action still goes out (never hold back a cancel for it), and `isUnsaved` says so until it is written. */
   addSent(a: SentAction) {
     const rec = this.state.server
     if (!rec) return
     rec.sent = [...this.sent.filter((x) => x.id !== a.id), a]
-    try {
-      this.flush()
-    } catch (e) {
-      // Never hold back a cancel for it: this app still follows the action while it runs.
-      console.error('could not store an action being sent', e)
-    }
+    this.unsaved.add(a.id)
+    this.flush()
+  }
+
+  isUnsaved(id: string) {
+    return this.unsaved.has(id)
   }
 
   dropSent(id: string) {
+    this.unsaved.delete(id)
     const rec = this.state.server
     if (!rec?.sent?.some((x) => x.id === id)) return
     rec.sent = this.sent.filter((x) => x.id !== id)
@@ -167,9 +172,9 @@ class Store {
     this.scheduleSave()
   }
 
-  scheduleSave() {
+  scheduleSave(ms = 500) {
     if (this.saveTimer) return
-    this.saveTimer = setTimeout(() => this.flush(), 500)
+    this.saveTimer = setTimeout(() => this.flush(), ms)
   }
 
   flush() {
@@ -181,11 +186,15 @@ class Store {
       // Uncaught, Electron shows a box that holds up everything, a quit included, until someone clicks it.
       // The state stays in memory: the next change, or quitting, writes it again.
       console.error('state.json not saved', e)
+      if (this.unsaved.size) this.scheduleSave(2000)
     }
   }
 
   private write() {
     atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
+    if (!this.unsaved.size) return
+    this.unsaved.clear()
+    this.onSentSaved()
   }
 
   // ------------------------------------------------------- device key

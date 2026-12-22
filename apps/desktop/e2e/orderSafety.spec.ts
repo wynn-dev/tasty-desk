@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
 import { dropProxy } from './dropProxy'
@@ -993,4 +995,106 @@ test('a cancel whose answer is lost is unknown, and the server record replaces i
   await a.close()
   await proxy.stop()
   await server.stop()
+})
+
+test('a cancel repeated after the simulator restarted does not cancel an order of its new book', async () => {
+  const { server, page, orders, unknown, proxy, stop } = await behindProxy()
+  proxy.lose('answers')
+  await cancelAll(page, orders)
+  await page.waitForTimeout(700)
+  proxy.cut()
+  await server.restart()
+  const phone = await pairPhone(server, 'read,preview,trade,modify')
+  const review = await phone.call('orders.preview', { accountNumber: '5WT00001', operation: 'place', order: order(1, 'MSFT') as any, clientRequestId: crypto.randomUUID() })
+  const { broker } = await phone.submitIntent({ accountNumber: '5WT00001', intentId: review.id })
+  // the desktop comes back by itself, and asks again with the same request id
+  proxy.restore()
+  await expectConnected(page)
+  await expect(unknown).toContainText('Order not found')
+  await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toContainText('Live')
+  expect(await cancelsOf(page, broker!.orderId!)).toBe(0)
+  phone.close()
+  await stop()
+})
+
+/** An order sent from the ticket whose outcome is unknown, and the app closed; `open` starts it again as the same device. */
+async function unknownOrder() {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  a = await launch({ server })
+  const { home } = a
+  const { ticket } = await reviewedTicket(a.page)
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket).toContainText(/outcome unknown/i)
+  await a.close({ keepHome: true, keepServer: true })
+  const open = async () => {
+    a = await launch({ server, home })
+    await expectConnected(a.page)
+    await showTab(a.page, 'Orders')
+    return panel(a.page, 'orders').locator('.inflight-row')
+  }
+  return { server, state: join(home, 'state.json'), open }
+}
+
+test('an unknown order of a simulator that was restarted says it no longer exists, and Acknowledge removes it', async () => {
+  const { server, open } = await unknownOrder()
+  await server.restart()
+  let row = await open()
+  await expect(row).toContainText('The simulator was restarted; this order no longer exists.')
+  await expect(row).not.toContainText('Outcome unknown')
+  await row.getByRole('button', { name: 'Acknowledge' }).click()
+  await expect(row).toHaveCount(0)
+  await a.close({ keepHome: true, keepServer: true })
+  row = await open()
+  await a.page.waitForTimeout(500)
+  await expect(row).toHaveCount(0)
+  await a.close()
+  await server.stop()
+})
+
+test('a live or sandbox order the server does not know stays unknown; Recheck and Acknowledge say why', async () => {
+  const { server, state, open } = await unknownOrder()
+  const saved = JSON.parse(readFileSync(state, 'utf8'))
+  const [sent] = saved.server.sent
+  saved.server.sent = ['production', 'sandbox'].map((env) => ({ ...sent, id: `gone-${env}`, env }))
+  writeFileSync(state, JSON.stringify(saved))
+  await open()
+  for (const env of ['production', 'sandbox']) {
+    const row = a.page.locator(`.inflight-row[data-intent="gone-${env}"]`)
+    for (const name of ['Recheck', 'Acknowledge']) {
+      await row.getByRole('button', { name }).click()
+      await expect(row).toContainText(`${name} failed: No such order intent`)
+      await expect(row).toContainText('Outcome unknown')
+    }
+  }
+  await a.close({ keepHome: true, keepServer: true })
+  expect(JSON.parse(readFileSync(state, 'utf8')).server.sent).toHaveLength(2)
+  await open()
+  await expect(a.page.locator('.inflight-row[data-intent^="gone-"]', { hasText: 'Outcome unknown' })).toHaveCount(2)
+  await a.close()
+  await server.stop()
+})
+
+test('a cancel goes out also when it cannot be saved; its row and result say so until it is saved', async () => {
+  const { page, id, orders, unknown, loseAnswer, back, restart, stop } = await behindProxy()
+  const state = join(a.home, 'state.json')
+  const saved = () => JSON.parse(readFileSync(state, 'utf8')).server.sent?.filter((x: any) => x.operation === 'cancel').length ?? 0
+  const text = 'could not be saved on this Mac and will not be shown after quitting'
+  mkdirSync(`${state}.tmp`) // a folder where the save writes its file
+  await loseAnswer(() => cancelAll(page, orders))
+  await expect(unknown).toContainText(text)
+  await expect(orders.locator('.error-box')).toContainText('1 cancel outcome(s) unknown')
+  await expect(orders.locator('.error-box')).toContainText(text)
+  expect(saved()).toBe(0)
+  // it can be saved again: written without another action, and the text goes
+  rmdirSync(`${state}.tmp`)
+  await expect.poll(saved).toBe(1)
+  await expect(orders).not.toContainText(text)
+  await expect(unknown).toContainText(`#${id}`)
+  const now = await restart()
+  await expect(now.unknown).toContainText(`#${id}`)
+  await back()
+  await expect(now.unknown).toHaveCount(0)
+  await expect(now.orders.locator('tbody tr')).toHaveCount(0)
+  expect(await cancelsOf(now.page, id)).toBe(1)
+  await stop()
 })

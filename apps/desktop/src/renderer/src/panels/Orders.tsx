@@ -9,7 +9,7 @@ import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtQty } from '../format'
-import { batchStatus, ENV_NAME, frozenPrice } from '../orders'
+import { batchStatus, ENV_NAME, frozenPrice, UNSAVED_TEXT } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -248,6 +248,8 @@ const Row = memo(function Row({ o, onCancelBracket }: { o: Order; onCancelBracke
 function InFlight({ account, reported }: { account?: string; reported: Set<string | undefined> }) {
   const intents = useIntents()
   const [busy, setBusy] = useState<string | null>(null)
+  /** per intent: why its last button did nothing */
+  const [actErrs, setActErrs] = useState<Record<string, string | undefined>>({})
   /** another cancel under review, the unknown one it follows, and which of its choices it is */
   const [again, setAgain] = useState<{ first: string; orderId?: string; review: OrderIntent } | null>(null)
   /** per account: the other cancel, once sent (followed until it settles: an unknown one has its row, a fill its own notice), or why there was none */
@@ -307,17 +309,19 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
       setBusy(null)
     }
   }
-  const act = (id: string, fn: () => Promise<OrderIntent>) => {
+  const act = (id: string, what: string, fn: () => Promise<OrderIntent>) => {
     setBusy(id)
+    const failed = (why?: string) => setActErrs((all) => ({ ...all, [id]: why }))
+    failed()
     void fn()
-      .then(putIntent, () => {})
+      .then(putIntent, (e) => failed(`${what} failed: ${cleanError(e)}`))
       .finally(() => setBusy(null))
   }
   return (
     <div className="inflight">
       {open.map((i) => (
         <div key={i.id} className={`inflight-row ${i.outcome === 'unknown' ? 'warn-box' : ''}`} data-intent={i.id}>
-          <b>{i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b> {i.operation} · {i.summary[0]}
+          <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b> {i.operation} · {i.summary[0]}
           <span className="muted">
             {' '}
             · account {i.accountNumber} · ref {i.externalIdentifier ?? i.id}
@@ -325,11 +329,13 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
           </span>
           {i.outcome === 'unknown' && (
             <>
-              <span className="muted"> · never resent automatically{i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working` : ''}</span>
+              {!i.gone && <span className="muted"> · never resent automatically{i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working` : ''}</span>}
               {i.error && <div className="muted">{i.error}</div>}
-              <button className="small" disabled={busy === i.id} onClick={() => act(i.id, () => tasty.recheckIntent(i.id))}>
-                Recheck
-              </button>
+              {!i.gone && (
+                <button className="small" disabled={busy === i.id} onClick={() => act(i.id, 'Recheck', () => tasty.recheckIntent(i.id))}>
+                  Recheck
+                </button>
+              )}
               {i.cancelAgain?.map(({ orderId }) => (
                 // stays enabled during its own review: a disabled button loses the focus the dialog gives back
                 <button key={orderId ?? ''} className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working'} onClick={() => void reviewAgain(i, orderId)}>
@@ -337,18 +343,22 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
                 </button>
               ))}
               {!i.acknowledgedAt && (
-                <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
+                <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
                   Acknowledge
                 </button>
               )}
             </>
           )}
+          {i.unsaved && <div className="warn">This {UNSAVED_TEXT}.</div>}
+          {actErrs[i.id] && <div className="down">{actErrs[i.id]}</div>}
         </div>
       ))}
       {late.map((i) => (
         <div key={i.id} className="error-box" data-intent={i.id}>
           {i.summary[0]} did not go through: {cancelFailure(i)}
-          <button className="small ghost" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
+          {i.unsaved && ` · This ${UNSAVED_TEXT}.`}
+          {actErrs[i.id] && ` · ${actErrs[i.id]}`}
+          <button className="small ghost" onClick={() => act(i.id, 'Dismiss', () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
             Dismiss
           </button>
         </div>

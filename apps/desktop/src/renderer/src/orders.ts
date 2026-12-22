@@ -40,6 +40,9 @@ export const CANCEL_RESULT_TEXT: Record<string, string> = {
   other: 'ended without a confirmed cancel (expired, rejected or removed)'
 }
 
+/** A send that would be lost with a restart, because this device could not write it down. */
+export const UNSAVED_TEXT = 'could not be saved on this Mac and will not be shown after quitting'
+
 /** What happened to the orders of a cancel: "partly filled, rest cancelled · #1000 filled 5 of 10 (Cancelled)". */
 export function cancelResultText(i: OrderIntent): string {
   const orders = (i.broker?.orders ?? []).map((o) => `#${o.id} ${o.filledQuantity ? `filled ${o.filledQuantity}${o.quantity ? ` of ${o.quantity}` : ''} (${o.status})` : o.status}`)
@@ -57,21 +60,24 @@ export function batchStatus(results: CancelJobResult[], intents: ReadonlyMap<str
   const failed: string[] = []
   const unknown: string[] = []
   let waiting = 0
+  let unsaved = 0
   for (const r of results) {
     const i = r.intent && (followed(intents, r.intent.id) ?? r.intent)
     if (!i) {
       failed.push(`${r.label}: ${r.error ?? 'not sent'}`)
       continue
     }
+    if (i.unsaved && !i.acknowledgedAt) unsaved++
     const why = cancelFailure(i)
     if (why) failed.push(`${r.label}: ${why}`)
     else if (i.outcome === 'unknown') {
-      if (!i.acknowledgedAt) unknown.push(r.label)
+      if (!i.acknowledgedAt && !i.gone) unknown.push(r.label)
     } else if (cancelWaiting(i)) waiting++
   }
   return [
     failed.length && `${failed.length} of ${results.length} cancel(s) did not go through: ${failed.join('; ')}`,
     unknown.length && `${unknown.length} cancel outcome(s) unknown (never resent automatically): ${unknown.join('; ')}`,
-    waiting && `${waiting} cancel(s) requested, not confirmed yet`
+    waiting && `${waiting} cancel(s) requested, not confirmed yet`,
+    unsaved && `${unsaved} of ${results.length} ${UNSAVED_TEXT}`
   ].filter((x): x is string => !!x)
 }

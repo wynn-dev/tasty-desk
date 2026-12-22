@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
 import { DB_FILE } from '../src/paths'
+import { pairClient, startServer, waitFor } from './helpers'
 
 // Databases as earlier versions left them. The tables are written out here on
 // purpose: they must not follow the current schema.
@@ -33,6 +34,15 @@ CREATE TABLE intents (
 );
 INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, external_id, request, view, brokerage_gen, review, dispatch, created_at, expires_at, dispatched_at, updated_at)
 VALUES ('i-unknown', 'mock', 'A1', 'place', 'device', 'dev_desk', 'td-i-unknown', '{"price":"1.0"}', '{"summary":["BUY 1 AAPL"],"warnings":[]}', 1, 'reviewed', 'unknown', 1000, 2000, 1500, 1600);
+`
+
+/** What the versions between the first with order intents and main at a0c39b2 (22 December 2026) added. */
+const A0C39B2 = `
+ALTER TABLE intents ADD COLUMN request_fingerprint TEXT;
+ALTER TABLE intents ADD COLUMN acks TEXT;
+ALTER TABLE intents ADD COLUMN working_seen_at INTEGER;
+ALTER TABLE devices ADD COLUMN trade_key TEXT;
+ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0;
 `
 
 let dir: string
@@ -85,6 +95,32 @@ describe('upgrading a database', () => {
       expect(row).toMatchObject({ id: 'i-unknown', account: 'A1', dispatch: 'unknown', externalId: 'td-i-unknown', request: { price: '1.0' } })
     })
   })
+
+  it('from before the simulator kept its order numbers: none it can have used comes back, and an old cancel is refused', async () => {
+    old(DEVICES, INTENTS, A0C39B2)
+    const h = await startServer({ dataDir: dir })
+    try {
+      await waitFor(() => h.server.session.brokerage?.isReady, 10_000, 'the simulator')
+      const accountNumber = '5WT00001'
+      const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+      const entry = (symbol: string) => ({ orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 1, priceEffect: 'Debit' as const, legs: [{ instrumentType: 'Equity' as const, symbol, quantity: 1, action: 'Buy to Open' as const }] })
+      const send = async (p: { id: string }) => (await client.submitIntent({ accountNumber, intentId: p.id })).broker!
+      const one = await send(await client.call('orders.preview', { accountNumber, operation: 'place', order: entry('MSFT') }))
+      const group = await send(await client.call('orders.preview', { accountNumber, operation: 'bracket', bracket: { entry: entry('AAPL'), takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' } }))
+      expect(Number(one.orderId)).toBeGreaterThanOrEqual(1_000_000)
+      expect(Number(group.complexOrderId)).toBeGreaterThanOrEqual(1_000_000)
+      for (const target of [{ orderId: '1000' }, { complexOrderId: '50' }]) await expect(client.cancelOrder({ accountNumber, ...target, clientRequestId: crypto.randomUUID() })).rejects.toThrow(/not found/i)
+      expect(h.server.session.sim!.mutations.filter((m) => m.method === 'DELETE')).toEqual([])
+      client.close()
+    } finally {
+      await h.close()
+    }
+    // and it goes on from there after a restart; a new database starts where it always did
+    open((s) => expect(s.next('sim_order')).toBeGreaterThan(1_000_000))
+    rmSync(dir, { recursive: true, force: true })
+    open((s) => expect([s.next('sim_order'), s.next('sim_complex')]).toEqual([1000, 50]))
+    open((s) => expect([s.next('sim_order'), s.next('sim_complex')]).toEqual([1001, 51]))
+  }, 20_000)
 
   it('from the iPhone test server, keeping its trade keys', () => {
     old(DEVICES, "ALTER TABLE devices ADD COLUMN trade_key TEXT; UPDATE devices SET trade_key = 'tk-phone' WHERE id = 'dev_desk';")

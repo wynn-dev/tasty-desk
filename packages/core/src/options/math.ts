@@ -109,3 +109,29 @@ export function mid(bid: number | undefined, ask: number | undefined): number | 
   if (bid === undefined || ask === undefined || !Number.isFinite(bid) || !Number.isFinite(ask) || ask < bid || ask <= 0) return undefined
   return (bid + ask) / 2
 }
+
+/** Black-Scholes vega per 1.00 of volatility (per vol point: divide by 100). */
+export function bsVega(S: number, K: number, t: number, iv: number, r = 0, q = 0): number {
+  if (t <= 0 || iv <= 0) return 0
+  return S * Math.exp(-q * t) * normPdf(bsD1(S, K, t, iv, r, q)) * Math.sqrt(t)
+}
+
+/** Volatility that prices an option at `price` (bisection-guarded Newton); undefined at or below intrinsic value. */
+export function impliedVol(price: number, S: number, K: number, t: number, call: boolean): number | undefined {
+  if (!(price > 0) || !(S > 0) || !(K > 0) || !(t > 0)) return undefined
+  let lo = 1e-4
+  let hi = 10
+  if (price <= bsPrice(S, K, t, lo, call) || price >= bsPrice(S, K, t, hi, call)) return undefined
+  let v = Math.min(2, Math.max(0.05, (price / S) * Math.sqrt((2 * Math.PI) / t)))
+  for (let i = 0; i < 60; i++) {
+    const diff = bsPrice(S, K, t, v, call) - price
+    if (diff > 0) hi = v
+    else lo = v
+    const vega = bsVega(S, K, t, v)
+    const next = vega > 1e-10 ? v - diff / vega : NaN
+    const step = next > lo && next < hi ? next : (lo + hi) / 2
+    if (Math.abs(step - v) < 1e-7) return step
+    v = step
+  }
+  return v
+}

@@ -38,6 +38,7 @@ const keyInfo = (k: DeviceSigner) => ({ publicKey: k.publicKey, secureEnclave: t
 
 mock.module('one', () => ({
   getSystemScheme: () => 'dark',
+  onUserSchemeChange: () => () => {},
   One: {
     Storage: {
       getItem: (k: string) => ios.storage.get(k) ?? null,

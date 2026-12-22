@@ -32,6 +32,8 @@ export interface IntentContext {
   effects?: (LegEffect & { executed: number; taken: number })[]
   /** replace: the original order as reviewed */
   original?: { status: string; updatedAt?: number; filled: number[]; remaining: (number | undefined)[]; legs: { symbol: string; quantity: number; action: string }[]; material?: unknown }
+  /** replace: the order is the entry of a bracket, and so is the one that takes its place */
+  entry?: boolean
   /** cancel: the components being cancelled */
   components?: string[]
   /** cancel reviewed before it is sent: what the review said of each of those orders (their status aside), and of the filled entries whose exits they are */

@@ -1,5 +1,5 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
-import type { CancelTarget } from '@shared/cancels'
+import { unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
@@ -11,8 +11,10 @@ const REFUSALS = new Set<string>([ERR.forbidden, ERR.readOnly, ERR.rateLimited, 
 /** A definite refusal before anything was sent (also: this app's own lock and Touch ID checks). */
 export const notSent = (e: unknown) => !(e instanceof RpcError) || REFUSALS.has(e.code)
 
-export interface LostAction {
+/** A send as it went out: kept on disk until its result is known and seen, so a restart does not lose it. */
+export interface SentAction {
   id: string
+  sentAt: number
   /** the request id it was sent with, unless `id` is already the server's */
   clientRequestId?: string
   accountNumber: string
@@ -23,9 +25,8 @@ export interface LostAction {
   target?: CancelTarget
 }
 
-/** An intent this app has no record of, for an action whose answer was lost. */
-function blank(a: LostAction): OrderIntent {
-  const now = Date.now()
+/** The stand-in for a send this app has no answer to: unknown until the server shows what happened. */
+export function standIn(a: SentAction, error = 'The app closed before the server answered, so the outcome is unknown. It is never sent again by itself.'): OrderIntent {
   return {
     id: a.id,
     accountNumber: a.accountNumber,
@@ -33,14 +34,15 @@ function blank(a: LostAction): OrderIntent {
     operation: a.operation,
     principal: { kind: 'device', id: a.deviceId },
     clientRequestId: a.clientRequestId,
-    createdAt: now,
-    expiresAt: now,
+    createdAt: a.sentAt,
+    expiresAt: a.sentAt,
     targetOrderId: a.target?.orderId,
     targetComplexOrderId: a.target?.complexOrderId,
     summary: a.summary,
     warnings: [],
     review: 'reviewed',
     outcome: 'unknown',
+    error,
     // the oldest possible version: whatever the server says later replaces it
     updatedAt: 0
   }
@@ -51,9 +53,9 @@ function blank(a: LostAction): OrderIntent {
  * settles it, else unknown. It keeps the version (`updatedAt`) it was made
  * from, so the server's next word on this intent replaces it.
  */
-export function afterLostAnswer(known: OrderIntent | undefined, action: LostAction, error: string): OrderIntent {
+export function afterLostAnswer(known: OrderIntent | undefined, action: SentAction, error: string): OrderIntent {
   if (known && known.outcome !== 'reviewed' && known.outcome !== 'pending') return known
-  return { ...(known ?? blank(action)), dispatch: 'unknown', outcome: 'unknown', error }
+  return { ...(known ?? standIn(action)), dispatch: 'unknown', outcome: 'unknown', error }
 }
 
 /**
@@ -71,3 +73,12 @@ const LOCAL = 'local-'
 /** The id of the stand-in for a send whose answer, and so the server's intent id, was lost: made from the one id both sides know. */
 export const localId = (clientRequestId: string) => `${LOCAL}${clientRequestId}`
 export const isLocal = (id: string) => id.startsWith(LOCAL)
+
+/** The result of a send is known, and if it failed after it was shown as unknown, the owner has seen that. */
+export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !unseenFailure(i)
+
+/** The stored sends that can be read; anything else is left out. */
+export const readSent = (raw: unknown): SentAction[] =>
+  (Array.isArray(raw) ? raw : []).filter(
+    (a) => a && [a.id, a.accountNumber, a.operation, a.env, a.deviceId].every((x) => typeof x === 'string') && Number.isFinite(a.sentAt) && Array.isArray(a.summary) && typeof a.summary[0] === 'string' && (!isLocal(a.id) || a.id === localId(a.clientRequestId))
+  )

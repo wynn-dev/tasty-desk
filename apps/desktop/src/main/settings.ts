@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import type { LockSettings } from '@shared/desktop'
 import type { Settings } from '@shared/types'
+import { readSent, type SentAction } from './uncertain'
 
 export interface WindowRecord {
   id: string
@@ -26,6 +27,8 @@ export interface ServerRecord {
   /** SHA-256 of a pinned self-signed certificate (hex) */
   fingerprint?: string
   name?: string
+  /** order actions sent to this server, as this device, whose result is not known and seen yet; gone with the pairing */
+  sent?: SentAction[]
 }
 
 interface StateFile {
@@ -108,6 +111,30 @@ class Store {
   setServer(rec: ServerRecord | undefined) {
     this.state.server = rec
     this.flushSoon()
+  }
+
+  get sent(): SentAction[] {
+    return readSent(this.state.server?.sent)
+  }
+
+  /** Written to disk before the action goes out. */
+  addSent(a: SentAction) {
+    const rec = this.state.server
+    if (!rec) return
+    rec.sent = [...this.sent.filter((x) => x.id !== a.id), a]
+    try {
+      this.flush()
+    } catch (e) {
+      // Never hold back a cancel for it: this app still follows the action while it runs.
+      console.error('could not store an action being sent', e)
+    }
+  }
+
+  dropSent(id: string) {
+    const rec = this.state.server
+    if (!rec?.sent?.some((x) => x.id === id)) return
+    rec.sent = this.sent.filter((x) => x.id !== id)
+    this.scheduleSave()
   }
 
   get lock(): LockSettings | undefined {

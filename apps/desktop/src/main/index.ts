@@ -31,7 +31,7 @@ import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, isLocal, localId, notSent, withLostAnswer, type LostAction } from './uncertain'
+import { afterLostAnswer, isLocal, localId, notSent, resultSeen, standIn, withLostAnswer, type SentAction } from './uncertain'
 import { UserStateSync } from './userState'
 import { WindowManager } from './windows'
 
@@ -123,8 +123,8 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   if (prev && prev.updatedAt > raw.updatedAt) return prev
   // The server's record of a send whose answer was lost: its request id says which.
   const mine = !!me && raw.principal.kind === 'device' && raw.principal.id === me
-  const standIn = mine && raw.clientRequestId && !isLocal(raw.id) ? intents.get(localId(raw.clientRequestId)) : undefined
-  const before = prev ?? standIn
+  const lostSend = mine && raw.clientRequestId && !isLocal(raw.id) ? intents.get(localId(raw.clientRequestId)) : undefined
+  const before = prev ?? lostSend
   const i: OrderIntent = { ...withLostAnswer(before, raw), acknowledgedAt: ack?.at, acknowledgedBy: ack?.by, wasUnknown: (mine && (before?.wasUnknown || before?.outcome === 'unknown')) || undefined }
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
@@ -135,12 +135,19 @@ function noteIntent(raw: OrderIntent): OrderIntent {
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
-  if (standIn) {
+  if (lostSend) {
     // Whoever holds the stand-in's id follows it to the record; no late answer about the stand-in undoes that.
-    intents.delete(standIn.id)
-    broadcast(EVT.intent, { ...standIn, acknowledgedAt: Date.now(), replacedBy: i.id, updatedAt: Number.MAX_SAFE_INTEGER })
+    intents.delete(lostSend.id)
+    broadcast(EVT.intent, { ...lostSend, acknowledgedAt: Date.now(), replacedBy: i.id, updatedAt: Number.MAX_SAFE_INTEGER })
   }
+  if (mine && resultSeen(i)) forgetSent(i)
   return i
+}
+
+/** The result of a send is known and seen: nothing to look for after a restart. */
+function forgetSent(i: Pick<OrderIntent, 'id' | 'clientRequestId'>) {
+  store.dropSent(i.id)
+  if (i.clientRequestId) store.dropSent(localId(i.clientRequestId))
 }
 
 /** The next version of a stand-in, shown everywhere. */
@@ -162,7 +169,8 @@ async function findRecord(c: TastyDeskClient, i: OrderIntent): Promise<OrderInte
     const cur = intents.get(i.id) ?? i
     if ((e as RpcError).code !== ERR.notFound) return noteStandIn(cur, { lastCheckAt: Date.now(), lastCheckComplete: false })
     const error = `The server has no record of this ${i.operation === 'cancel' ? 'cancel. If the order is still working, cancel it again.' : 'order. Check Orders before you send it again.'}`
-    return noteStandIn(cur, { lastCheckAt: Date.now(), lastCheckComplete: true, error })
+    // This is a result of its own: shown also when the unknown row was dismissed before.
+    return noteStandIn(cur, { lastCheckAt: Date.now(), lastCheckComplete: true, error, acknowledgedAt: undefined })
   }
 }
 
@@ -312,11 +320,21 @@ const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIn
  * After an order action failed: a definite refusal is an error (nothing was
  * sent); anything else may have gone out, so its intent is shown as unknown.
  */
-function lost(c: TastyDeskClient, e: unknown, known: OrderIntent | undefined, action: Omit<LostAction, 'env' | 'deviceId'>): OrderIntent {
+function lost(c: TastyDeskClient, e: unknown, known: OrderIntent | undefined, action: SentAction): OrderIntent {
   const message = (e as Error).message
-  if (notSent(e)) throw new Error(message)
+  if (notSent(e)) {
+    forgetSent(action)
+    throw new Error(message)
+  }
+  return noteFrom(c, afterLostAnswer(known, action, message))
+}
+
+/** An order action about to go out through `c`: written down first, so its result is still looked for after a restart. */
+function sending(c: TastyDeskClient, a: Omit<SentAction, 'env' | 'deviceId' | 'sentAt'>): SentAction {
   const env = link.connectionStatus().env
-  return noteFrom(c, afterLostAnswer(known, { ...action, env: env === 'unknown' ? 'production' : env, deviceId: c.deviceId ?? '' }, message))
+  const action = { ...a, sentAt: Date.now(), env: env === 'unknown' ? 'production' : env, deviceId: c.deviceId ?? '' }
+  if (sameServer(c)) store.addSent(action)
+  return action
 }
 
 /** This device's intent sent with that request id, if the server has told us of it. */
@@ -331,9 +349,12 @@ async function runCancel(c: TastyDeskClient, t: CancelTarget, grant: OrderGrant)
   try {
     grant.assertValid()
     if (!sameServer(c)) throw new Error('This app was paired with another server meanwhile. The cancel was not sent.')
-    return noteFrom(c, await c.cancelOrder({ ...t, clientRequestId }, { beforeRetry: () => grant.assertValid() }))
-  } catch (e) {
-    return lost(c, e, byRequest(c, clientRequestId), { id: localId(clientRequestId), clientRequestId, accountNumber: t.accountNumber, operation: 'cancel', target: t, summary: [`Cancel ${describeTarget(t, accounts)}`, `Account ${t.accountNumber}`] })
+    const action = sending(c, { id: localId(clientRequestId), clientRequestId, accountNumber: t.accountNumber, operation: 'cancel', target: t, summary: [`Cancel ${describeTarget(t, accounts)}`, `Account ${t.accountNumber}`] })
+    try {
+      return noteFrom(c, await c.cancelOrder({ ...t, clientRequestId }, { beforeRetry: () => grant.assertValid() }))
+    } catch (e) {
+      return lost(c, e, byRequest(c, clientRequestId), action)
+    }
   } finally {
     cancelsInFlight.delete(k)
   }
@@ -350,6 +371,8 @@ function client() {
 
 function setupLink() {
   link = new ServerLink(pushStatus, resetDesk)
+  // Sends of an earlier run whose result nobody has seen: unknown again, and looked up on `ready`. Never sent again.
+  for (const a of store.sent) intents.set(a.id, standIn(a))
   link.onClient((c) => {
     // Wake → live: the first quotes from a connection made after the wake.
     const born = Date.now()
@@ -573,10 +596,11 @@ function registerIpc() {
       const c = client()
       const clientRequestId = p.clientRequestId ?? crypto.randomUUID()
       await authorize(`quick:${clientRequestId}`, `send an order on ${p.accountNumber}`)
+      const action = sending(c, { id: localId(clientRequestId), clientRequestId, accountNumber: p.accountNumber, operation: p.operation ?? 'place', summary: [`Order on ${p.accountNumber}`] })
       try {
         return noteFrom(c, await c.call('orders.preview', { ...p, clientRequestId }))
       } catch (e) {
-        return lost(c, e, byRequest(c, clientRequestId), { id: localId(clientRequestId), clientRequestId, accountNumber: p.accountNumber, operation: p.operation ?? 'place', summary: [`Order on ${p.accountNumber}`] })
+        return lost(c, e, byRequest(c, clientRequestId), action)
       }
     }
     const i = await call('orders.preview', p)
@@ -590,13 +614,20 @@ function registerIpc() {
     // Same gate as every order action: refused while locked, Touch ID per
     // policy, and the grant is for THIS intent only.
     const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, intents))
+    grant.assertValid()
+    const action = sending(c, {
+      id: target.intentId,
+      accountNumber: target.accountNumber,
+      operation: known?.operation ?? 'place',
+      summary: known?.summary ?? [`Order on ${target.accountNumber}`],
+      target: { accountNumber: target.accountNumber, orderId: known?.targetOrderId, complexOrderId: known?.targetComplexOrderId }
+    })
     try {
       // The SDK retries with the same intent id across reconnects (never sends
       // twice), and only while the grant holds (locking stops it).
-      grant.assertValid()
       return noteFrom(c, await c.submitIntent(target, { beforeRetry: () => grant.assertValid() }))
     } catch (e) {
-      return lost(c, e, intents.get(target.intentId) ?? known, { id: target.intentId, accountNumber: target.accountNumber, operation: 'place', summary: [`Order on ${target.accountNumber}`] })
+      return lost(c, e, intents.get(target.intentId) ?? known, action)
     }
   })
   handle(IPC.cancelOrder, async (_e, p: CancelTarget) => {
@@ -651,8 +682,14 @@ function registerIpc() {
   })
   handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number) => {
     const local = isLocal(String(id)) ? intents.get(String(id)) : undefined
-    // a stand-in is only hidden: its record is still looked for
-    return local ? noteStandIn(local, { acknowledgedAt: Date.now() }) : noteIntent(await call('intents.acknowledge', { intentId: String(id), seen: Number(seen) }))
+    if (!local) return noteIntent(await call('intents.acknowledge', { intentId: String(id), seen: Number(seen) }))
+    // Unknown: only hidden, its record is still looked for. The server has no record of it: known, and now seen.
+    const hidden = noteStandIn(local, { acknowledgedAt: Date.now() })
+    if (local.lastCheckComplete) {
+      intents.delete(local.id)
+      forgetSent(local)
+    }
+    return hidden
   })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
 

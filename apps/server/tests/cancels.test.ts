@@ -720,6 +720,9 @@ describe('on the simulator, over two live connections', () => {
     expect((await find(a)).id).toBe(mine.id)
     for (const no of [() => find(b), () => find(a, '5WT00002'), () => find(a, accountNumber, 'other')]) await expect(no()).rejects.toMatchObject({ code: 'not_found' })
     await expect(find(blind)).rejects.toThrow(/"read" permission/)
+    // sent before the server was switched to another environment: there still is a record
+    h.store.db.query("UPDATE intents SET env = 'sandbox' WHERE id = ?").run(mine.id)
+    expect(await find(a)).toMatchObject({ id: mine.id, env: 'sandbox' })
   }, 20_000)
 
   it('modify is all it takes: a device without preview reviews and sends another cancel, but no order', async () => {

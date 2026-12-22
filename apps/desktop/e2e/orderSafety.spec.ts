@@ -745,8 +745,18 @@ async function behindProxy(faults: object[] = [], quantity = 1) {
     },
     async back() {
       proxy.restore()
-      await page.evaluate(() => void (window as any).tasty.reconnectServer())
-      await expectConnected(page)
+      await a.page.evaluate(() => void (window as any).tasty.reconnectServer())
+      await expectConnected(a.page)
+    },
+    proxy,
+    /** quit the app and open it again, as the same device */
+    async restart() {
+      const { home } = a
+      await a.close({ keepHome: true, keepServer: true })
+      a = await launch({ server, home })
+      await showTab(a.page, 'Orders')
+      const again = panel(a.page, 'orders')
+      return { page: a.page, orders: again, unknown: again.locator('.inflight-row', { hasText: 'Outcome unknown' }) }
     },
     async stop() {
       await a.close()
@@ -800,6 +810,82 @@ test('Cancel All shows a refusal whose answer was lost, only on the account it w
   await select('5WT00001')
   await expect(result).toContainText('1 of 1 cancel(s) did not go through')
   phone.close()
+  await stop()
+})
+
+/** Cancel all, confirmed in the dialog. */
+async function cancelAll(page: Launched['page'], orders: ReturnType<typeof panel>) {
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel orders' }).click()
+}
+
+test('after a restart, Cancel All whose lost answer was a refusal still says so, until dismissed', async () => {
+  const { server, page, id, orders, unknown, loseAnswer, back, restart, stop } = await behindProxy([{ on: 'cancel', kind: 'fail-before' }])
+  const phone = await phoneHoldsCancel(server, id)
+  await expect(unknown).toHaveCount(1)
+  await loseAnswer(() => cancelAll(page, orders))
+  await expect(orders.locator('.error-box')).toContainText('1 cancel outcome(s) unknown')
+  let now = await restart()
+  // the server is still away: the same unknown row as before
+  await expect(now.unknown).toContainText(`#${id}`)
+  await back()
+  const failed = now.orders.locator('.error-box')
+  await expect(failed).toContainText('did not go through: refused')
+  await expect(now.unknown).toHaveCount(1) // the phone's
+  // known, but not seen yet
+  now = await restart()
+  await expectConnected(now.page)
+  await expect(now.orders.locator('.error-box')).toContainText('did not go through: refused')
+  await now.orders.locator('.error-box').getByRole('button', { name: 'Dismiss' }).click()
+  await expect(now.orders.locator('.error-box')).toHaveCount(0)
+  now = await restart()
+  await expectConnected(now.page)
+  await expect(now.unknown).toHaveCount(1)
+  await expect(now.orders.locator('.error-box')).toHaveCount(0)
+  phone.close()
+  await stop()
+})
+
+test('after a restart, Cancel All that never reached the server says there is no record, until dismissed; it is not sent again', async () => {
+  const { page, id, orders, proxy, back, restart, stop } = await behindProxy()
+  proxy.lose('requests')
+  await cancelAll(page, orders)
+  await page.waitForTimeout(700)
+  proxy.cut()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  await expect(orders.locator('.error-box')).toContainText('1 cancel outcome(s) unknown')
+  let now = await restart()
+  await back()
+  await expect(now.unknown).toContainText(`#${id}`)
+  await expect(now.unknown).toContainText('The server has no record of this cancel.')
+  expect(await cancelsOf(now.page, id)).toBe(0)
+  await expect(now.orders.locator('tbody tr')).toHaveCount(1)
+  await now.unknown.getByRole('button', { name: 'Acknowledge' }).click()
+  await expect(now.unknown).toHaveCount(0)
+  now = await restart()
+  await expectConnected(now.page)
+  await now.page.waitForTimeout(500)
+  await expect(now.orders.locator('.inflight-row')).toHaveCount(0)
+  expect(await now.page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.operation === 'cancel').length)).toBe(0)
+  await stop()
+})
+
+test('quitting while an order is being sent: unknown at the next launch, then what the server recorded; sent once', async () => {
+  const { page, proxy, back, restart, stop } = await behindProxy()
+  const { ticket } = await reviewedTicket(page)
+  proxy.lose('answers')
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await page.waitForTimeout(700)
+  proxy.cut()
+  const now = await restart()
+  await expect(now.unknown).toHaveCount(1)
+  await expect(now.unknown).toContainText('place')
+  await expect(now.unknown).toContainText('MSFT')
+  await back()
+  await expect(now.unknown).toHaveCount(0)
+  await now.orders.getByRole('button', { name: /^Working/ }).click()
+  await expect(now.orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(1)
+  expect(await dispatched(now.page, 'MSFT')).toEqual({ sent: 1, reviews: 1 })
   await stop()
 })
 

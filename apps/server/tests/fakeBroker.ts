@@ -42,6 +42,9 @@ class FakeStore {
   workingOrders(): Order[] {
     return [...this.orders.values()].filter((o) => !['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status))
   }
+  snapshot() {
+    return { orders: [...this.orders.values()] }
+  }
   quantityOf(symbol: string) {
     return this.positions.get(symbol) ?? 0
   }

@@ -57,6 +57,8 @@ export interface BrokerPort {
     readonly generation?: number
     findOrderByExternalId(ext: string): Order[]
     order(id: string): Order | undefined
+    /** every order listed, also those that are done */
+    snapshot(): { orders: Order[] }
     /** the record of what an order executed (knownFills) grew: show it again */
     fillsGrew(orderId: string): void
   }
@@ -251,24 +253,38 @@ function newest(port: BrokerPort, o: Order): Order {
 }
 
 /**
+ * All that an open order's line in a cancel's review means, for a send to
+ * compare: the line itself and its exact terms. Only what moves by itself is
+ * taken out: how much of it filled, and how far a working order got
+ * (Received, Routed, Live). One that waits for another order (Contingent), or
+ * is being cancelled or replaced, is not that same working order.
+ */
+function meaningOf(o: Order) {
+  const now = orderStatus(o)
+  const status = (REPLACEABLE.has(now) || now === 'Filled' ? 'Live' : now) as Order['status']
+  const whole = { ...o, status, legs: o.legs.map((l) => ({ ...l, fills: [], filled: undefined, remainingQuantity: undefined })) }
+  return { line: describeOpenOrder(whole), types: legTypes([o]), ...materialOf(o) }
+}
+
+/**
  * What a cancel's review says of these orders: a line for each open one, and
  * one for each filled entry whose exits are among them, as the position it
  * made is then without them (whether they work yet is in their own lines).
- * `listed` is the same for a send to compare, without the orders' status:
- * tastytrade moves that by itself (Received, Live), and it does not change
- * what is cancelled.
+ * An exit cancelled alone comes with its group's `entry`. `listed` is the same
+ * for a send to compare.
  */
-function cancelReview(orders: Order[]): { open: Order[]; lines: string[]; listed: NonNullable<IntentContext['listed']> } {
+function cancelReview(orders: Order[], entry?: Order[]): { open: Order[]; lines: string[]; listed: NonNullable<IntentContext['listed']> } {
   const open = orders.filter((o) => !isDone(o))
-  const filled = open.every(isEntry) ? [] : orders.filter((o) => isEntry(o) && executedOf(o) > QTY_EPS)
-  const entries = filled.map((o) => {
+  const exits = !open.every(isEntry)
+  const entries = (entry ?? orders.filter(isEntry)).map((o) => {
     const { filledQuantity, quantity } = brokerOrder(o, 'target')
-    return { id: o.id, line: `The entry #${o.id} filled ${filledQuantity} of ${quantity}: after this cancel that position is without these exits` }
+    const line = `The entry #${o.id} filled ${filledQuantity} of ${quantity}: after this cancel that position is without ${entry ? 'this exit' : 'these exits'}`
+    return { id: o.id, line: exits && executedOf(o) > QTY_EPS ? line : undefined }
   })
   return {
     open,
-    lines: [...open.map(describeOpenOrder), ...entries.map((x) => x.line)],
-    listed: { orders: open.map((o) => ({ id: o.id, material: materialOf(o), filled: o.legs.map((l) => executedLeg(o.status, l)) })), entries }
+    lines: [...open.map(describeOpenOrder), ...entries.flatMap((x) => x.line ?? [])],
+    listed: { orders: open.map((o) => ({ id: o.id, meaning: meaningOf(o), filled: o.legs.map((l) => executedLeg(o.status, l)) })), entries }
   }
 }
 
@@ -698,7 +714,7 @@ export class OrderEngine {
       }
       cancelGroup = o.complexOrderId
       if (isDone(o)) throw new OrderError('bad_request', `Order ${o.id} is already ${orderStatus(o)}`)
-      review = cancelReview([o])
+      review = cancelReview([o], this.entriesOf(port, acct.accountNumber, cancelGroup))
       targetTypes = legTypes([o, ...siblings])
       summary = [`Cancel order #${o.id}`, ...review.lines]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
@@ -1194,6 +1210,11 @@ export class OrderEngine {
     }
   }
 
+  /** The entry of a group as the account knows it, done or not: for an exit that is cancelled alone. */
+  private entriesOf(port: BrokerPort, account: string, group: string | undefined): Order[] {
+    return group ? port.store(account).snapshot().orders.filter((o) => o.complexOrderId === group && isEntry(o)) : []
+  }
+
   /**
    * A reviewed cancel goes out only if its review, made again from what is
    * known now, says the same, or that a listed order has less left to fill
@@ -1203,22 +1224,29 @@ export class OrderEngine {
    * speak of, which would then be without its exits.
    */
   private stillAsReviewed(r: IntentRow, was: NonNullable<IntentContext['listed']>, orders: Order[], answered: Order[], port: BrokerPort) {
+    const store = port.store(r.account)
     // `orders` are the group as it was just read; the stream may have told of one more since.
-    const joined = r.targetComplexId ? port.store(r.account).workingOrders().filter((o) => o.complexOrderId === r.targetComplexId && !orders.some((x) => x.id === o.id)) : []
+    const joined = r.targetComplexId ? store.workingOrders().filter((o) => o.complexOrderId === r.targetComplexId && !orders.some((x) => x.id === o.id)) : []
     const known = [...orders, ...joined.map((o) => this.effective(port, o))]
-    const now = cancelReview(known)
+    // The entry of an exit cancelled alone is not in the answer: as the account knows it.
+    const now = cancelReview(known, r.targetComplexId ? undefined : this.entriesOf(port, r.account, r.context.group))
     const listed = (id: string) => was.orders.find((x) => x.id === id)
     const sameOrLess = (o: Order) => {
       const before = listed(o.id)
-      const same = [o, ...answered.filter((x) => x.id === o.id)].every((x) => canonical(materialOf(x)) === canonical(before?.material))
-      return same && o.legs.every((l, i) => executedLeg(o.status, l) >= before!.filled[i] - QTY_EPS) && (!isDone(o) || orderStatus(o) === 'Filled')
+      const same = [o, ...answered.filter((x) => x.id === o.id)].every((x) => canonical(meaningOf(x)) === canonical(before?.meaning))
+      return same && o.legs.every((l, i) => executedLeg(o.status, l) >= before!.filled[i] - QTY_EPS)
     }
+    const sameEntry = (x: { id: string; line?: string }) => x.line === was.entries.find((y) => y.id === x.id)?.line || (!!listed(x.id) && was.entries.some((y) => y.id === x.id && y.line))
     const changed = [
-      ...now.listed.entries.filter((x) => !was.entries.some((y) => y.line === x.line || (y.id === x.id && listed(x.id)))).map((x) => x.line),
+      ...now.listed.entries.filter((x) => !sameEntry(x)).map((x) => x.line ?? `The entry #${x.id} is not filled`),
       ...known.filter((o) => (listed(o.id) || !isDone(o)) && !sameOrLess(o)).map((o) => (isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
-      ...was.orders.filter((x) => !orders.some((o) => o.id === x.id)).map((x) => `#${x.id} not found at tastytrade`)
+      ...was.orders.filter((x) => !orders.some((o) => o.id === x.id)).map((x) => `#${x.id} not found at tastytrade`),
+      ...was.entries.filter((x) => x.line && !now.listed.entries.some((y) => y.id === x.id)).map((x) => `The entry #${x.id} not found`)
     ]
     if (!changed.length && !now.open.length) changed.push(...known.map((o) => `#${o.id} is ${orderStatusText(o)}`))
+    // Our own cancel of them changes them too: say that.
+    const [sent] = changed.length && !r.context.resendOf ? this.intents.sentCancels(r, Date.now() - this.ttl) : []
+    if (sent) throw new Error(alreadyCancelling(sent))
     if (changed.length) throw new Error(`Changed since the review: ${changed.join('; ')}. Nothing was sent; review it again.`)
   }
 

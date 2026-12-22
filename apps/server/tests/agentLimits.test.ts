@@ -701,7 +701,7 @@ describe('what an approval shows', () => {
       expect(r.text).not.toContain('rejected')
       expect(asked[0].lines).toEqual(summary)
       // one order of the group says what it is there, too
-      if (group) expect((await f.engine.prepareCancel(device('phone'), { accountNumber: 'A1', orderId: String(open[0].id) })).summary).toEqual([`Cancel order #${open[0].id}`, lines[0], 'Account A1'])
+      if (group) expect((await f.engine.prepareCancel(device('phone'), { accountNumber: 'A1', orderId: String(open[0].id) })).summary).toEqual([`Cancel order #${open[0].id}`, lines[0], ...entered.map((l) => l.replace('these exits', 'this exit')), 'Account A1'])
     })
 
   it("the review's warnings are among the lines that are approved", async () => {

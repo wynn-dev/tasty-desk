@@ -36,8 +36,8 @@ export interface IntentContext {
   entry?: boolean
   /** cancel: the components being cancelled */
   components?: string[]
-  /** cancel reviewed before it is sent: what the review said of each of those orders (their status aside), and of the filled entries whose exits they are */
-  listed?: { orders: { id: string; material: unknown; filled: number[] }[]; entries: { id: string; line: string }[] }
+  /** cancel reviewed before it is sent: what the review said of each of those orders, and of the entries whose exits they are (`line` once filled) */
+  listed?: { orders: { id: string; meaning: unknown; filled: number[] }[]; entries: { id: string; line?: string }[] }
   /** cancel of a group: its orders that were already done at review */
   done?: string[]
   /** cancel: the complex order its target is, or belongs to */

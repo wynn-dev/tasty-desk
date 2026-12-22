@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
-import { mapOrder } from '@tasty-desk/core'
+import { isTerminal, mapOrder } from '@tasty-desk/core'
 import { acknowledgement, cancelResultText, shownVersion } from '@tasty-desk/core/cancels'
 import { device, fixture, rawOrder, until, type Fixture } from './fakeBroker'
 import { cancelOrder, pairClient, startServer, waitFor, type Harness } from './helpers'
@@ -617,13 +617,17 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
   const leg = (quantity: number, remaining = quantity, action = 'Buy to Open') => ({ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: String(quantity), 'remaining-quantity': String(remaining), action, fills: [] })
   const exit = { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', status: 'Contingent' }
   const stop = { ...exit, 'order-type': 'Stop', price: undefined, 'stop-trigger': '0.5', 'time-in-force': 'GTC', legs: [leg(10, 10, 'Sell to Close')] }
+  /** A bracket at the broker; its stop is what moves. */
+  const held = () => {
+    f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs: [leg(10)] })
+    f.broker.hold('A1', { ...exit, price: '2.0', legs: [leg(10, 10, 'Sell to Close')] })
+    return f.broker.hold('A1', stop)
+  }
+  const one = (raw: { id: number }) => ({ orderId: String(raw.id) })
   const targets = {
-    'one order': () => ({ moved: f.broker.hold('A1', { legs: [leg(10)] }), of: (raw: { id: number }) => ({ orderId: String(raw.id) }) }),
-    'a bracket': () => {
-      f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs: [leg(10)] })
-      f.broker.hold('A1', { ...exit, price: '2.0', legs: [leg(10, 10, 'Sell to Close')] })
-      return { moved: f.broker.hold('A1', stop), of: () => ({ complexOrderId: '88' }) }
-    }
+    'one order': () => ({ moved: f.broker.hold('A1', { legs: [leg(10)] }), of: one }),
+    'one exit of a bracket': () => ({ moved: held(), of: one }),
+    'a bracket': () => ({ moved: held(), of: () => ({ complexOrderId: '88' }) })
   }
   /** At the broker, and told by the stream unless a test leaves that out. */
   const change = (raw: any, over: Record<string, unknown>, streamed = true) => {
@@ -634,7 +638,7 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
   const reaches = () => {
     f.broker.script = (op, b) => {
       if (op.kind !== 'cancelComplex') return b.accept(op)
-      const open = b.held.get('A1')!.filter((o) => String(o['complex-order-id']) === op.complexOrderId && ['Received', 'Live', 'Contingent'].includes(o.status))
+      const open = b.held.get('A1')!.filter((o) => String(o['complex-order-id']) === op.complexOrderId && !isTerminal(o.status))
       for (const o of open) change(o, { status: 'Cancel Requested' })
       return { kind: 'acknowledged', complexOrderId: op.complexOrderId, orders: open.map(mapOrder) }
     }
@@ -648,6 +652,15 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     ['another time in force', (o, s) => change(o, { 'time-in-force': 'Ext' }, s), /Ext/],
     ['another quantity', (o, s) => change(o, { legs: [leg(12, 12, o.legs[0].action)] }, s), /12 AAPL/],
     ['another side', (o, s) => change(o, { legs: [leg(10, 10, 'Sell Short')] }, s), /Sell Short/],
+    ['another date', (o, s) => change(o, { 'time-in-force': 'GTD', 'gtc-date': '2027-01-15' }, s), /GTD until 2027-01-15/],
+    ['another contract', (o, s) => change(o, { legs: [{ ...leg(10, 10, o.legs[0].action), symbol: 'MSFT' }] }, s), /10 MSFT/],
+    ['a leg more', (o, s) => change(o, { legs: [...o.legs, { ...leg(1), symbol: 'MSFT' }] }, s), / \/ Buy to Open 1 MSFT/],
+    ['credit for debit', (o, s) => change(o, { 'order-type': 'Limit', price: '1.0', 'price-effect': 'Credit' }, s), /\$1\.00 credit/],
+    ['another role in its group, or the first one known', (o, s) => change(o, { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order' }, s), /entry of OTOCO 88/],
+    ['another kind of group', (o, s) => change(o, { 'complex-order-id': 88, 'complex-order-tag': 'OCO::order' }, s), /of OCO 88/],
+    ['it waits for another order, or no longer does', (o, s) => change(o, { status: o.status === 'Contingent' ? 'Live' : 'Contingent' }, s), /Live|Contingent/],
+    ['somebody else is cancelling it', (o, s) => change(o, { status: 'Cancel Requested' }, s), /Cancel Requested/],
+    ['it is being replaced', (o, s) => change(o, { status: 'Replace Requested' }, s), /Replace Requested/],
     ['another price, and a part of it filled', (o, s) => change(o, { 'order-type': 'Limit', price: '1.25', 'price-effect': 'Debit', legs: [leg(10, 6, o.legs[0].action)] }, s), /6 of 10 AAPL remaining.*\$1\.25 debit/]
   ]
   /** Less left to fill: nothing the owner did not already allow. */
@@ -684,14 +697,15 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
   for (const [name, target] of Object.entries(targets))
     for (const [what, happens] of less)
       for (const streamed of [true, false])
-        it(`${name}: ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: ${name === 'one order' && what !== 'a part of it filled' ? 'nothing is left to cancel' : 'sent for what still works'}`, async () => {
+        it(`${name}: ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: ${name !== 'a bracket' && what !== 'a part of it filled' ? 'nothing is left to cancel' : 'sent for what still works'}`, async () => {
           f = fixture()
           reaches()
           const { moved, of } = target()
+          change(moved, { status: 'Live' })
           const review = await prepare(of(moved))
           happens(moved, streamed)
           const out = await send(review)
-          const over = name === 'one order' && what !== 'a part of it filled'
+          const over = name !== 'a bracket' && what !== 'a part of it filled'
           expect(out.outcome).toBe(over ? 'refused' : 'accepted')
           if (over) expect(out.error).toMatch(/ Filled\b.*[Nn]othing was sent/)
           expect(cancels()).toBe(over ? 0 : 1)
@@ -726,6 +740,51 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
       expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review.*8 of 12 AAPL.*Nothing was sent/i) })
       expect(cancels()).toBe(0)
     })
+
+  // The exit's own status may say so later than the entry's fill.
+  for (const [what, n, entryIs] of [
+    ['fills', 10, { status: 'Filled', legs: [leg(10, 0)] }],
+    ['fills in part', 4, { status: 'Live', legs: [leg(10, 6)] }]
+  ] as const)
+    it(`one exit of a bracket, whose entry ${what} while the cancel is being allowed: not sent, and the next review says so`, async () => {
+      f = fixture()
+      const { moved, of } = targets['one exit of a bracket']()
+      const entry = f.broker.held.get('A1')![0]
+      const review = await prepare(of(moved))
+      expect(review.summary.join()).not.toMatch(/The entry/)
+      change(entry, entryIs)
+      expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(`The entry #${entry.id} filled ${n} of 10`) })
+      expect(cancels()).toBe(0)
+      const fresh = await prepare(of(moved))
+      expect(fresh.summary).toContain(`The entry #${entry.id} filled ${n} of 10: after this cancel that position is without this exit`)
+      expect((await send(fresh)).outcome).toBe('accepted')
+      expect(cancels()).toBe(1)
+    })
+
+  it('one exit of a bracket, whose entry fills further than the review said: not sent', async () => {
+    f = fixture()
+    const { moved, of } = targets['one exit of a bracket']()
+    const entry = f.broker.held.get('A1')![0]
+    change(entry, { legs: [leg(10, 8)] })
+    const review = await prepare(of(moved))
+    expect(review.summary.join()).toMatch(/filled 2 of 10/)
+    change(entry, { legs: [leg(10, 6)] })
+    expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining('filled 4 of 10') })
+    expect(cancels()).toBe(0)
+  })
+
+  for (const name of Object.keys(targets) as (keyof typeof targets)[])
+    for (const next of ['Received', 'Routed', 'In Flight', 'Live'])
+      it(`${name}: a working order that is ${next} by now is the same order: sent`, async () => {
+        f = fixture()
+        reaches()
+        const { moved, of } = targets[name]()
+        change(moved, { status: 'Received' })
+        const review = await prepare(of(moved))
+        change(moved, { status: next })
+        expect((await send(review)).outcome).toBe('accepted')
+        expect(cancels()).toBe(1)
+      })
 
   it('a bracket: one of its orders is missing from the last look: not sent', async () => {
     f = fixture()
@@ -882,18 +941,6 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     })
 
   for (const [name, target] of Object.entries(targets)) {
-    it(`${name}: goes out when nothing but its status moved on, once`, async () => {
-      f = fixture()
-      reaches()
-      const { moved, of } = target()
-      change(moved, { status: 'Received' })
-      const review = await prepare(of(moved))
-      change(moved, { status: 'Live' })
-      expect((await send(review)).outcome).toBe('accepted')
-      expect((await send(review)).outcome).toBe('accepted')
-      expect(cancels()).toBe(1)
-    })
-
     it(`${name}: is not sent when the last look fails`, async () => {
       f = fixture()
       const { moved, of } = target()

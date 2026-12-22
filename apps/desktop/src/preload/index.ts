@@ -58,9 +58,10 @@ const api: TastyApi = {
   submitIntent: (p) => invoke(IPC.submitIntent, p),
   cancelOrder: (p) => invoke(IPC.cancelOrder, p),
   cancelOrders: (jobs) => invoke(IPC.cancelOrders, jobs),
+  reviewCancelAgain: (id) => invoke(IPC.reviewCancelAgain, id),
   intents: () => invoke(IPC.intents),
   recheckIntent: (id) => invoke(IPC.recheckIntent, id),
-  acknowledgeIntent: (id) => invoke(IPC.acknowledgeIntent, id),
+  acknowledgeIntent: (id, seen) => invoke(IPC.acknowledgeIntent, id, seen),
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
 

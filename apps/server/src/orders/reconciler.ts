@@ -21,6 +21,8 @@ export interface ReconcilerDeps {
   broker(): BrokerPort | null
   publish(id: string): void
   alarm(a: Omit<ServerAlarm, 'time'>): void
+  /** another cancel of the same target was sent after this one and still counts */
+  laterCancel(r: IntentRow): boolean
   /** poll interval while the outcome is fresh (default 5 s) */
   fastMs?: number
   /** then (default 60 s) */
@@ -166,6 +168,23 @@ export class Reconciler {
     }
   }
 
+  /** Read a rejected cancel's targets once: it often means they just finished, and the stream may not have said so yet. */
+  async readTargets(r: IntentRow) {
+    const port = this.d.broker()
+    if (!port) return
+    const store = port.store(r.account)
+    let orders: Order[] = []
+    try {
+      orders = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
+      for (const o of orders) store.observeOrder(o)
+    } catch (e) {
+      this.d.log?.(`could not read the targets of ${r.id}: ${(e as Error).message}`)
+    }
+    // The stream may have been ahead of the answer.
+    const known = (r.broker?.orders ?? []).flatMap((b) => store.order(b.id) ?? [])
+    await this.apply(r.id, [...orders, ...known], false)
+  }
+
   private relevant(r: IntentRow, o: Order): boolean {
     if (r.externalId && o.externalIdentifier === r.externalId) return true
     if (r.broker?.complexOrderId && o.complexOrderId === r.broker.complexOrderId) return true
@@ -199,6 +218,9 @@ export class Reconciler {
     }
     // History from the earliest submission (US/Eastern), one day of overlap.
     const since = Math.min(...mine.map((t) => t.since))
+    // Only a check that begins after a cancel became unknown says anything about it.
+    const startedAt = Date.now()
+    const unknownAtStart = new Set(mine.filter((t) => this.d.intents.get(t.id)?.dispatch === 'unknown').map((t) => t.id))
     const startDate = easternDate(since, -1)
     const { live, history } = await port.scanOrders(acct, startDate)
     const byId = new Map<string, Order>()
@@ -225,7 +247,8 @@ export class Reconciler {
       if (hits.length) await this.apply(r.id, hits, true)
       const after = this.d.intents.get(r.id)
       if (after && (after.dispatch === 'unknown' || after.dispatch === 'dispatching')) {
-        this.d.intents.markChecked(r.id, complete)
+        const open = after.operation === 'cancel' && unknownAtStart.has(r.id) && !this.d.laterCancel(after) && targetWorking(after, hits)
+        this.d.intents.markChecked(r.id, complete, complete ? (open ? startedAt : null) : undefined)
         this.d.publish(r.id)
       }
       if (after) t.unknown = after.dispatch === 'unknown' || after.dispatch === 'dispatching'
@@ -299,6 +322,19 @@ export function cancelResultOf(targets: IntentBrokerOrder[]): CancelResult | und
     return targets.some(filled) ? 'mixed' : targets.some((t) => t.status === 'Cancelled') ? 'mixed' : 'other'
   }
   return targets.some((t) => t.status === 'Cancel Requested') ? 'requested' : undefined
+}
+
+/** Exactly these orders are open, and none of them is being cancelled. */
+export function allWorking(ids: string[] | undefined, orders: { id: string; status: string }[]): boolean {
+  const open = orders.filter((o) => !isTerminal(o.status))
+  return !!ids?.length && open.length === ids.length && ids.every((id) => open.some((o) => o.id === id && o.status !== 'Cancel Requested'))
+}
+
+/** A scan shows the exact target of a cancel (account, id, every group member) working, and nothing newer says otherwise. */
+function targetWorking(r: IntentRow, scanned: Order[]): boolean {
+  const target = scanned.filter((o) => o.accountNumber === r.account && (r.targetComplexId ? o.complexOrderId === r.targetComplexId : o.id === r.targetOrderId))
+  const known = r.broker?.orders.filter((o) => o.role === 'target') ?? []
+  return allWorking(r.context.components, target) && !known.some((o) => isTerminal(o.status) || o.status === 'Cancel Requested')
 }
 
 const SETTLED_TEXT: Record<CancelResult, string> = {
@@ -383,6 +419,7 @@ export function fold(r: IntentRow, orders: Order[]): Folded {
   broker.status = primary?.status ?? broker.status
   broker.rejectReason = primary?.rejectReason ?? broker.rejectReason
   const strip = (b: IntentBroker | undefined) => JSON.stringify(b ? { ...b, updatedAt: undefined } : null)
-  if (strip(broker) !== strip(r.broker)) broker.updatedAt = Date.now()
+  // Every change gets a version of its own: a device acknowledges the one it was shown.
+  if (strip(broker) !== strip(r.broker)) broker.updatedAt = Math.max(Date.now(), (r.broker?.updatedAt ?? 0) + 1)
   return { broker, dispatch, error, alarm }
 }

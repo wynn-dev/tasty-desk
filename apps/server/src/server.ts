@@ -779,7 +779,7 @@ export class DeskServer {
       if (id === undefined) return
       c.send(ok ? { t: 'res', id, ok: true, result: result ?? null } : { t: 'res', id, ok: false, error })
     }
-    const need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
+    let need = Object.hasOwn(METHOD_PERMISSION, method) ? METHOD_PERMISSION[method] : undefined
     const handler = need ? this.handlers[method] : undefined
     if (!need || !handler) {
       const legacy = LEGACY_ORDER_METHODS.has(method)
@@ -789,9 +789,11 @@ export class DeskServer {
       })
     }
     const params = obj(msg.params)
-    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.preview'
+    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
     let allowed: boolean
     try {
+      // Sending a reviewed cancel takes what reviewing it took; the engine checks owner and permission again.
+      if (method === 'orders.submit' && typeof params.intentId === 'string' && this.engine.row(params.intentId)?.operation === 'cancel') need = 'modify'
       allowed = c.can(need)
     } catch (e) {
       return reply(false, undefined, { code: ERR.internal, message: `Could not read this device's permissions, so nothing was done: ${(e as Error).message}` })
@@ -1020,17 +1022,25 @@ export class DeskServer {
         complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
+    'orders.cancelAgain': (c, p) =>
+      this.engine.prepareCancelAgain(this.devicePrincipal(c), {
+        accountNumber: str(p.accountNumber, 'accountNumber', 32),
+        intentId: str(p.intentId, 'intentId', 64),
+        clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
+      }),
     'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),
-    'intents.list': (_c, p) =>
+    'intents.list': (c, p) =>
       this.engine.list({
         account: p.accountNumber === undefined ? undefined : str(p.accountNumber, 'accountNumber', 32),
         limit: Number.isInteger(p.limit) ? (p.limit as number) : undefined,
         since: Number.isFinite(p.since) ? (p.since as number) : undefined,
-        unresolved: p.unresolved === true
+        unresolved: p.unresolved === true,
+        device: c.deviceId
       }),
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId)
+      if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined)
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },

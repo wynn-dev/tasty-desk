@@ -90,13 +90,13 @@ describe('M1: concurrent cancels', () => {
     }
     const [a, b] = await Promise.all([
       f.engine.cancel(me, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'one' }),
-      f.engine.cancel(me, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'two' }).catch((e: Error) => e)
+      f.engine.cancel(me, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'two' })
     ])
     expect(f.broker.transmits.filter((t) => t.kind === 'cancel')).toHaveLength(1)
-    expect(a.outcome).toBe('accepted')
-    // the second either joins the first or is told one is already in flight
-    if (b instanceof Error) expect(b.message).toMatch(/already being cancelled|already/)
-    else expect(b.id).toBe(a.id)
+    const [won, lost] = a.outcome === 'accepted' ? [a, b] : [b, a]
+    expect(won.outcome).toBe('accepted')
+    expect(lost.outcome).toBe('refused')
+    expect(lost.error).toMatch(/already being cancelled/)
   })
 })
 

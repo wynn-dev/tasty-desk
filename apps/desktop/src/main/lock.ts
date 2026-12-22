@@ -305,7 +305,7 @@ export function orderPrompt(method: string, params: unknown, orders: Order[], in
       // Show exactly what the server will send: the frozen, reviewed request.
       const it = p.intentId ? intents.get(p.intentId) : undefined
       if (!it) return `send a reviewed order on ${p.accountNumber ?? 'your account'}`
-      const what = it.operation === 'replace' ? 'change an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
+      const what = it.operation === 'replace' ? 'change an order' : it.operation === 'cancel' ? 'cancel an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
       // The server's summary already names the account and environment.
       return `${what}: ${it.summary.join(', ')}`
     }

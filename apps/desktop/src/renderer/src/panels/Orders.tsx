@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react'
+import { shownVersion } from '@shared/cancels'
 import { isOption, optionLabel } from '@shared/symbols'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
+import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtQty } from '../format'
 import { CANCEL_RESULT_TEXT, ENV_NAME, frozenPrice } from '../orders'
@@ -242,14 +244,67 @@ const Row = memo(function Row({ o }: { o: Order }) {
   )
 })
 
-/** Order actions sent but not settled (pending, or unknown and being reconciled), plus unacknowledged unknowns. */
+/**
+ * Order actions sent but not settled: pending, or unknown and not acknowledged.
+ * An unknown cancel whose order a recheck still shows working stays even when
+ * acknowledged: this is the only place another cancel can be sent from.
+ */
 function InFlight({ account }: { account?: string }) {
   const intents = useIntents()
   const [busy, setBusy] = useState<string | null>(null)
+  /** another cancel under review, and the unknown one it follows */
+  const [again, setAgain] = useState<{ first: string; review: OrderIntent } | null>(null)
+  /** the other cancel, once sent: followed until it settles (an unknown one has its row, a fill its own notice) */
+  const [sentId, setSentId] = useState<string | null>(null)
+  const [failed, setErr] = useState<string | null>(null)
+  const sending = useRef(false)
+  const readOnly = !!useSettings()?.readOnly
   const open = [...intents.values()]
-    .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && !i.acknowledgedAt)))
+    .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.canCancelAgain))))
     .sort((a, b) => b.createdAt - a.createdAt)
-  if (!open.length) return null
+  const last = sentId ? intents.get(sentId) : undefined
+  const err = failed ?? (last && !['accepted', 'pending', 'unknown', 'settled'].includes(last.outcome) ? `Cancel: ${outcomeText(last)}` : null)
+  const clearErr = () => (setErr(null), setSentId(null))
+  // The offer is withdrawn as soon as the server takes it back (the order changed, or a later recheck could not confirm it).
+  const withdrawn = !!again && !intents.get(again.first)?.canCancelAgain && !sending.current
+  useEffect(() => {
+    if (!withdrawn) return
+    setAgain(null)
+    setErr('The order is no longer confirmed as working, so the other cancel was not sent.')
+  }, [withdrawn])
+  if (!open.length && !again && !err) return null
+  const reviewAgain = async (first: OrderIntent) => {
+    if (busy) return
+    setBusy(first.id)
+    clearErr()
+    try {
+      const review = await tasty.reviewCancelAgain(first.id)
+      putIntent(review)
+      if (review.outcome === 'reviewed') setAgain({ first: first.id, review })
+      else setErr(review.error ?? `Cancel ${review.outcome}`)
+    } catch (e) {
+      setErr(cleanError(e))
+    } finally {
+      setBusy(null)
+    }
+  }
+  // Exactly the reviewed cancel, once, through the same gate as any reviewed order.
+  const sendAgain = async () => {
+    if (!again || sending.current) return
+    sending.current = true
+    setBusy(again.first)
+    try {
+      const r = await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber })
+      putIntent(r)
+      setSentId(r.id)
+    } catch (e) {
+      setErr(cleanError(e))
+    } finally {
+      sending.current = false
+      setAgain(null)
+      setBusy(null)
+    }
+  }
   const act = (id: string, fn: () => Promise<OrderIntent>) => {
     setBusy(id)
     void fn()
@@ -268,17 +323,41 @@ function InFlight({ account }: { account?: string }) {
           </span>
           {i.outcome === 'unknown' && (
             <>
-              <span className="muted"> · never resent automatically</span>
+              <span className="muted"> · never resent automatically{i.canCancelAgain ? ' · the order is still working' : ''}</span>
               <button className="small" disabled={busy === i.id} onClick={() => act(i.id, () => tasty.recheckIntent(i.id))}>
                 Recheck
               </button>
-              <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id))}>
-                Acknowledge
-              </button>
+              {i.canCancelAgain && (
+                // stays enabled during its own review: a disabled button loses the focus the dialog gives back
+                <button className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : 'Review another cancel of this order'} onClick={() => void reviewAgain(i)}>
+                  Cancel again…
+                </button>
+              )}
+              {!i.acknowledgedAt && (
+                <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, () => tasty.acknowledgeIntent(i.id, shownVersion(i)))}>
+                  Acknowledge
+                </button>
+              )}
             </>
           )}
         </div>
       ))}
+      {err && (
+        <div className="error-box">
+          {err}
+          <button className="small ghost" onClick={clearErr}>
+            Dismiss
+          </button>
+        </div>
+      )}
+      {again && (
+        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger busy={busy === again.first} onConfirm={() => void sendAgain()} onCancel={() => !sending.current && setAgain(null)}>
+          {again.review.summary.map((l, n) => (
+            <p key={n}>{l}</p>
+          ))}
+          <p>{ENV_NAME[again.review.env] ?? again.review.env}</p>
+        </Confirm>
+      )}
     </div>
   )
 }

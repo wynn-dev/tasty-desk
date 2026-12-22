@@ -1444,6 +1444,23 @@ td.status-contingent {
   gap: 10px;
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
 }
+/* the box itself takes the focus when no button should */
+.modal,
+.modal-backdrop,
+.lock-screen {
+  outline: none;
+}
+/* always show which answer Enter would give */
+[role='alertdialog'] .modal-actions button:focus {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
+}
+.modal-actions[inert] button {
+  opacity: 0.5;
+}
+body:has(.app.locked) .modal-backdrop {
+  visibility: hidden;
+}
 .modal h2 {
   margin: 0;
   font-size: 14px;
@@ -1800,6 +1817,7 @@ td.status-contingent {
 }
 .lock-row .muted {
   min-width: 70px;
+}
 
 /* ---------------------------------------------------------------- order safety */
 
@@ -1824,6 +1842,10 @@ td.status-contingent {
 .inline-confirm {
   display: inline-flex;
   gap: 4px;
+}
+.cancel-results {
+  max-height: 30vh;
+  overflow: auto;
 }
 .alarm-bar {
   border-bottom: 1px solid var(--down);

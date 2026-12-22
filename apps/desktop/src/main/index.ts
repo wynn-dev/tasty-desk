@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
+import { acknowledgement, unseenCancelResult } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelJob, type CancelJobResult } from '@shared/ipc'
 import type {
   AccountSnapshot,
@@ -103,17 +104,17 @@ function noteAccount(s: AccountSnapshot, live = true) {
   }
 }
 
-/** Unresolved intents (unknown or in flight) are never evicted from the desk's list (H10). */
-const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
+/** Unresolved intents (unknown or in flight) and cancel results nobody has seen are never evicted from the desk's list (H10). */
+const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending' || unseenCancelResult(i, link?.client?.deviceId)
 
-function noteIntent(raw: OrderIntent) {
+function noteIntent(raw: OrderIntent): OrderIntent {
   // Acknowledging an unknown outcome is per device: only this device's own
   // acknowledgement hides the warning here; the server never erases it.
   const me = link?.client?.deviceId
-  const ack = me ? raw.acknowledgements?.find((a) => a.by === me) : undefined
+  const ack = acknowledgement(raw, me)
   const i: OrderIntent = { ...raw, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by }
   const prev = intents.get(i.id)
-  if (prev && prev.updatedAt > i.updatedAt) return
+  if (prev && prev.updatedAt > i.updatedAt) return prev
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
@@ -123,6 +124,7 @@ function noteIntent(raw: OrderIntent) {
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
+  return i
 }
 
 let linkState: LinkState = {}
@@ -539,16 +541,23 @@ function registerIpc() {
     await Promise.all(Array.from({ length: Math.min(4, list.length) }, worker))
     return out
   })
-  handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
-  handle(IPC.recheckIntent, async (_e, id: string) => {
-    const i = await call('intents.recheck', { intentId: String(id) })
+  // Another cancel after an unknown one: the server reviews it (nothing is
+  // sent), the owner confirms its summary, then it goes through submitIntent.
+  handle(IPC.reviewCancelAgain, async (_e, id: string) => {
+    const first = intents.get(String(id))
+    if (!first?.canCancelAgain) throw new Error('Another cancel is not possible right now. Recheck the first one.')
+    const i = await call('orders.cancelAgain', { accountNumber: first.accountNumber, intentId: first.id, clientRequestId: crypto.randomUUID() })
     noteIntent(i)
     return i
   })
-  handle(IPC.acknowledgeIntent, async (_e, id: string) => {
-    const i = await call('intents.acknowledge', { intentId: String(id) })
-    noteIntent(i)
-    return i
+  handle(IPC.intents, () => [...intents.values()].sort((a, b) => b.createdAt - a.createdAt))
+  handle(IPC.recheckIntent, async (_e, id: string) => {
+    const i = await call('intents.recheck', { intentId: String(id) })
+    return noteIntent(i)
+  })
+  handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number) => {
+    const i = await call('intents.acknowledge', { intentId: String(id), seen: Number(seen) })
+    return noteIntent(i)
   })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
 

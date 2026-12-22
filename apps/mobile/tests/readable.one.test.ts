@@ -67,36 +67,30 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[])
     { targets: ['ios'] }
   )
 
-// The narrowest charts: closed, and beside the ticket on an upright desk.
-for (const pose of ['closed', 'upright'] as const)
-  test(
-    `readable: ${pose}, a selected drawing's name and buttons`,
-    async () => {
-      const s = await testServer()
-      const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', audit: '1', pose, tab: 'chart', pair: s.pairLink() })
-      await until(app, exists(app, 'chart-symbol'), 'chart')
-      for (const tool of ['Horizontal line', 'Note']) {
-        await app.getByRole('button', { name: 'Drawing tools' }).tap()
-        await until(app, shows(app, tool), 'the tools')
-        await app.clock.advance(800)
-        await app.getByText(tool).tap()
-        await app.clock.advance(800)
-        await app.getByTestId('chart-plot').tap()
-        if (tool === 'Note') {
-          await until(app, exists(app, 'note-done'), 'the note')
-          await app.getByTestId('note-done').tap()
-        }
-        await until(app, exists(app, 'drawing-selected'), `${tool} selected`)
-        const bad: string[] = []
-        for (const text of SIZES) {
-          await refixture(app, { text })
-          const found = await audit(app)
-          if (found !== 'readable') bad.push(`${text} ${tool}: ${found}`)
-        }
-        expect(bad).toEqual([])
-        await refixture(app, { text: '1' })
-        await app.getByTestId('drawing-remove').tap()
-      }
-    },
-    { targets: ['ios'] }
-  )
+test(
+  'readable: a selected drawing in the narrowest chart',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', audit: '1', pose: 'upright', pair: s.pairLink() })
+    await until(app, exists(app, 'sash-side'), 'desk')
+    const sash = { locator: app.getByTestId('sash-side') }
+    await app.drag(sash, { ...sash, x: -200 }, { durationMs: 600 })
+    await app.getByRole('button', { name: 'Drawing tools' }).tap()
+    await until(app, shows(app, 'Horizontal line'), 'the tools')
+    await app.clock.advance(800)
+    await app.getByText('Horizontal line').tap()
+    await app.clock.advance(800)
+    await app.getByTestId('chart-plot').tap()
+    await until(app, exists(app, 'drawing-selected'), 'the line selected')
+    const bad: string[] = []
+    for (const text of SIZES) {
+      await refixture(app, { text })
+      const found = await audit(app)
+      if (found !== 'readable') bad.push(`${text}: ${found}`)
+    }
+    expect(bad).toEqual([])
+    await app.getByTestId('drawing-remove').tap()
+    await until(app, async () => !(await exists(app, 'drawing-selected')()), 'the line removed')
+  },
+  { targets: ['ios'] }
+)

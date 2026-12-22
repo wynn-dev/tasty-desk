@@ -17,7 +17,8 @@ export default {
   },
   native: {
     app: {
-      userInterfaceStyle: 'dark',
+      // Settings > Display > System follows the iPhone; the launch screen stays dark, as the app is by default
+      userInterfaceStyle: 'automatic',
       // every orientation: the Duo's tabletop posture puts the fold horizontal
       orientation: 'default',
       splash: { source: './assets/splash.png', backgroundColor: '#121212', width: 72 },

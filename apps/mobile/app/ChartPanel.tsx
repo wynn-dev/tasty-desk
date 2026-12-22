@@ -265,6 +265,11 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
 
   useEffect(() => {
     engine.setDrawingTool(tool, false)
+    // with the canvas left out nothing else lays the chart out, and a tap would land nowhere
+    if (TEST_HOOKS && still && tool) {
+      engine.resize(size.w, size.h)
+      engine.frame()
+    }
   }, [engine, tool])
 
   const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures), [engine]))

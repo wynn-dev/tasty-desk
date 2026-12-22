@@ -113,7 +113,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 |---|---|
 | `pairing` | A wrong code is refused. A pairing link pairs the device (Secure Enclave key), turns on the trade key and goes live. The server lists the device with the right permissions and a trade key. |
 | `lock` | A failed biometric check keeps the cover up, and no password field ever appears; a passing check unlocks. |
-| `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. |
+| `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. Dragging the first symbol down three rows and back updates the server's saved order. |
 | `ticket` | Bid, mid and ask follow the market. Review first, then the exact send text. An edit drops the review. The send is signed with the trade key (the server's audit log says so), and there is exactly one submit. |
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
 | `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe: three server intents, each signed once with the trade key and sent once. |
@@ -130,7 +130,7 @@ one test --target ios --device <iPhone simulator udid> \
   --app ".one/native/ios-simulator/Tasty Desk.app" --scheme tastydesk
 ```
 
-Result on the iPhone 18 Pro simulator (iOS 27.2): **8 of 8 pass**, three runs in a row (about 50 s each).
+The original eight cases passed three runs in a row on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
 
 Things to know:
 

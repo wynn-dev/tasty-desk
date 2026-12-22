@@ -201,6 +201,6 @@ To export and upload, the lead needs:
 - **Self-signed certificate pinning.** Needs a Swift URLSession WebSocket module; see the security model above.
 - **Price alerts on the chart.** The engine draws them, but the server has no alerts API yet.
 - **Live QR scanning on a device is untested.** The simulator has no camera; VisionKit's scanner is guarded off there. The deep-link path (scan with the Camera app, which opens `tastydesk://pair`) was tested.
-- **Hardware numbers.** Startup, CPU and 120 Hz pacing were measured on the simulator only (docs/PERFORMANCE.md).
+- **Hardware numbers.** Startup and CPU were measured on a 60 Hz simulator. Testing 120 Hz gesture pacing still needs a phone (docs/PERFORMANCE.md).
 - **Initial scroll of the canvas chain.** It should start at the money; the canvas grid's `scrollTo` does not take effect yet, so the chain opens at the lowest strike shown.
 - **Second open() in a test.** The iOS runner allows one `open()` per test, so later fixture changes go through a hidden control in test builds (`FixtureControl` in `app/App.tsx`).

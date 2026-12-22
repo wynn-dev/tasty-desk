@@ -91,7 +91,8 @@ export function buildBracket(d: TicketDraft, position: PositionLookup): BracketR
     entry: buildOrder(d, position),
     takeProfit: d.bracket.takeProfit,
     stopLoss: d.bracket.stopLoss,
-    exitTif: d.tif === 'Day' || d.tif === 'Ext' ? 'GTC' : d.tif
+    // an exit has no date of its own, so a dated entry's exits are GTC too
+    exitTif: d.tif === 'Day' || d.tif === 'Ext' || d.tif === 'GTD' ? 'GTC' : d.tif
   }
 }
 
@@ -258,6 +259,12 @@ export const intentPrice = (i: OrderIntent) => (i.request ? orderPrice(requestOf
 
 /** A working order in words: "#77 BUY OPEN 4 AAPL · STP LMT 95/94.5 · GTC" */
 export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, o.legs.length > 1)} · ${tifWords(o)}`
+
+/** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · LIMIT · DAY · Live" */
+export const rowWords = (o: Order) => [`#${o.id}`, o.orderType.toUpperCase(), tifWords(o), o.status, ...(o.complexOrderTag ? [o.complexOrderTag] : [])].join(' · ')
+
+/** What "Cancel bracket" ends: the bracket's number and its other working orders. */
+export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexOrderId}${mates.length ? ` with ${mates.map(workingWords).join(' / ')}` : ''}`
 
 /** A stored price change in words: the order it changes, and every price it has and will have. */
 export function describeChange(i: OrderIntent, o: Order): string {

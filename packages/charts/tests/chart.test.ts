@@ -40,7 +40,7 @@ describe('ChartEngine rendering', () => {
       chart.render(p)
       const texts = p.overlay.ops.flatMap((o) => (o.op === 'text' ? [o] : []))
       const bb = texts.find((o) => o.text === 'BB 20 2')!
-      const legend = texts.slice(0, texts.indexOf(bb))
+      const legend = texts.slice(texts.findIndex((o) => o.text === 'SPY'), texts.indexOf(bb)) // before it: the price tag, on the axis
       for (const o of legend) {
         expect(o.x + o.text.length * o.size * p.overlay.advance, `${o.text} at ${width}`).toBeLessThanOrEqual(chart.plotWidth)
         expect(o.y).toBeLessThan(bb.y) // the indicator rows move down with it

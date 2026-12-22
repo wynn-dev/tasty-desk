@@ -9,7 +9,16 @@ import { pairClient, startServer, waitFor, type Harness } from './helpers'
 // broker gets at most one.
 
 let f: Fixture
-afterEach(() => f?.close())
+const realNow = Date.now
+afterEach(() => {
+  Date.now = realNow
+  f?.close()
+})
+/** Let time pass without waiting for it, so a slow machine cannot end a review early. */
+const pass = (ms: number) => {
+  const now = Date.now
+  Date.now = () => now() + ms
+}
 
 const cancels = () => f.broker.transmits.filter((t) => t.kind === 'cancel' || t.kind === 'cancelComplex').length
 const cancelOf = (raw: { id: number }, clientRequestId: string) => ({ accountNumber: 'A1', orderId: String(raw.id), clientRequestId })
@@ -109,11 +118,12 @@ describe('one cancel reaches the broker', () => {
   })
 
   it('an unknown outcome never ages out, not even over a restart', async () => {
-    f = fixture({ ttlMs: 50 })
+    f = fixture()
     const o = f.broker.hold('A1')
     f.broker.script = () => ({ kind: 'unknown', reason: 'HTTP 503' })
     const first = await f.engine.cancel(device('owner'), cancelOf(o, 'one'))
-    await Bun.sleep(100)
+    expect(first.outcome).toBe('unknown')
+    pass(600_000)
     expect((await f.engine.cancel(device('owner'), cancelOf(o, 'two'))).outcome).toBe('refused')
     f.engine.stop()
     const late = await f.restart().cancel(device('owner'), cancelOf(o, 'three'))
@@ -134,14 +144,14 @@ describe('one cancel reaches the broker', () => {
 
   for (const who of ['first', 'owner'])
     it(`a cancel sent late in its review still holds back ${who === 'first' ? 'its own' : "another device's"} next one`, async () => {
-      f = fixture({ ttlMs: 400 })
+      f = fixture()
       const o = f.broker.hold('A1')
       const release = slowBroker()
       const i = await f.engine.prepareCancel(device('first'), cancelOf(o, 'one'))
-      await Bun.sleep(300)
+      pass(100_000)
       const sending = f.engine.submit(device('first'), { intentId: i.id, accountNumber: 'A1' })
       await until(() => cancels() === 1)
-      await Bun.sleep(150) // the review is over; the DELETE is still on its way
+      pass(30_000) // the review is over; the DELETE is still on its way
       const next = f.engine.cancel(device(who), cancelOf(o, 'two'))
       await Bun.sleep(20)
       release()

@@ -253,23 +253,29 @@ function InFlight({ account }: { account?: string }) {
   const [busy, setBusy] = useState<string | null>(null)
   /** another cancel under review, and the unknown one it follows */
   const [again, setAgain] = useState<{ first: string; review: OrderIntent } | null>(null)
-  const [err, setErr] = useState<string | null>(null)
+  /** the other cancel, once sent: followed until it settles (an unknown one has its row, a fill its own notice) */
+  const [sentId, setSentId] = useState<string | null>(null)
+  const [failed, setErr] = useState<string | null>(null)
   const sending = useRef(false)
   const readOnly = !!useSettings()?.readOnly
   const open = [...intents.values()]
     .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.canCancelAgain))))
     .sort((a, b) => b.createdAt - a.createdAt)
-  // The offer is withdrawn as soon as the server takes it back (the order filled, changed or is being cancelled).
+  const last = sentId ? intents.get(sentId) : undefined
+  const err = failed ?? (last && !['accepted', 'pending', 'unknown', 'settled'].includes(last.outcome) ? `Cancel: ${outcomeText(last)}` : null)
+  const clearErr = () => (setErr(null), setSentId(null))
+  // The offer is withdrawn as soon as the server takes it back (the order changed, or a later recheck could not confirm it).
   const withdrawn = !!again && !intents.get(again.first)?.canCancelAgain && !sending.current
   useEffect(() => {
     if (!withdrawn) return
     setAgain(null)
-    setErr('The order changed meanwhile, so the other cancel was not sent.')
+    setErr('The order is no longer confirmed as working, so the other cancel was not sent.')
   }, [withdrawn])
   if (!open.length && !again && !err) return null
   const reviewAgain = async (first: OrderIntent) => {
+    if (busy) return
     setBusy(first.id)
-    setErr(null)
+    clearErr()
     try {
       const review = await tasty.reviewCancelAgain(first.id)
       putIntent(review)
@@ -289,7 +295,7 @@ function InFlight({ account }: { account?: string }) {
     try {
       const r = await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber })
       putIntent(r)
-      if (r.outcome !== 'accepted' && r.outcome !== 'pending') setErr(`Cancel: ${outcomeText(r)}`)
+      setSentId(r.id)
     } catch (e) {
       setErr(cleanError(e))
     } finally {
@@ -321,7 +327,8 @@ function InFlight({ account }: { account?: string }) {
                 Recheck
               </button>
               {i.canCancelAgain && (
-                <button className="small danger" disabled={readOnly || !!busy} title={readOnly ? 'Read-only mode' : 'Review another cancel of this order'} onClick={() => void reviewAgain(i)}>
+                // stays enabled during its own review: a disabled button loses the focus the dialog gives back
+                <button className="small danger" disabled={readOnly || (!!busy && busy !== i.id)} title={readOnly ? 'Read-only mode' : 'Review another cancel of this order'} onClick={() => void reviewAgain(i)}>
                   Cancel again…
                 </button>
               )}
@@ -337,7 +344,7 @@ function InFlight({ account }: { account?: string }) {
       {err && (
         <div className="error-box">
           {err}
-          <button className="small ghost" onClick={() => setErr(null)}>
+          <button className="small ghost" onClick={clearErr}>
             Dismiss
           </button>
         </div>

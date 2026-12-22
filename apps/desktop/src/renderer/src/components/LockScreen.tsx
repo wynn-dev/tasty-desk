@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
 import { useLock, useStatus } from '../store/app'
+import { Layer } from './Modal'
 
 const REASON: Record<string, string> = {
   launch: 'Unlock to show your account.',
@@ -39,7 +40,7 @@ export function LockScreen() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
-        unlock()
+        if (!e.repeat) unlock()
       }
     }
     window.addEventListener('keydown', onKey)
@@ -51,14 +52,14 @@ export function LockScreen() {
   const up = server?.state === 'connected'
   const method = lock.touchId ? 'Touch ID' : 'your Mac password'
   return (
-    <div className="lock-screen" role="dialog" aria-modal="true" aria-label="Tasty Desk is locked">
+    <Layer rank={2} className="lock-screen" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Tasty Desk is locked">
       <div className="lock-card">
         <svg className="lock-glyph" width="28" height="28" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1} aria-hidden="true">
           <path d="M4 7.5h8v6H4zM5.75 7.5V5.25a2.25 2.25 0 0 1 4.5 0V7.5M8 10v1.5" />
         </svg>
         <h1>Tasty Desk is locked</h1>
         <p className="muted">{REASON[lock.reason ?? 'manual'] ?? REASON.manual}</p>
-        <button className="primary lock-unlock" autoFocus disabled={lock.authenticating} onClick={unlock}>
+        <button className="primary lock-unlock" data-safe disabled={lock.authenticating} onClick={unlock}>
           {lock.authenticating ? `Waiting for ${method}…` : `Unlock with ${method}`}
         </button>
         {lock.error && <p className="lock-error">{lock.error}</p>}
@@ -70,6 +71,6 @@ export function LockScreen() {
         </span>
         <span className="clock">{fmtTimeET(now)} ET</span>
       </div>
-    </div>
+    </Layer>
   )
 }

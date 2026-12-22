@@ -284,8 +284,8 @@ test('H14: the ticket shows and sends the exact limit price, not a rounded one',
 })
 
 /** An order whose cancel was lost on the way (nothing reached the broker) and is not rechecked by itself. */
-async function lostCancel(auth?: 'wait') {
-  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+async function lostCancel(auth?: 'wait', { quantity = 1, next = [] as object[] } = {}) {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fail-before' }, ...next]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   a = await launch({ server, auth })
   const { page } = a
   if (auth) {
@@ -293,7 +293,9 @@ async function lostCancel(auth?: 'wait') {
     await hooks(a, (t) => (t.settle!(true), (t.auth = 'allow')))
   }
   await expectConnected(page)
-  const id: string = (await placeOrder(page, order(1, 'AAPL'))).intent.broker.orderId
+  const o = order(1, 'AAPL')
+  o.legs[0].quantity = quantity
+  const id: string = (await placeOrder(page, o)).intent.broker.orderId
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
   await orders.getByRole('button', { name: /^Working/ }).click()
@@ -376,6 +378,79 @@ test('the offer of another cancel is withdrawn, with its open review, when anoth
   // the phone's is the only other one that went out
   expect(await sentCancels(page, id)).toEqual({ sent: 2, again: 1 })
   phone.close()
+  await a.close()
+  await server.stop()
+})
+
+test('the review of another cancel: a key acts only on the focused button, and Enter on Keep sends nothing', async () => {
+  const { server, page, id, orders, unknown, again, dialog } = await lostCancel()
+  // no further prompt would stop a cancel that a key sent by mistake
+  await page.evaluate(() => (window as any).tasty.updateLock({ orderAuth: 'unlock' }))
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  const keep = dialog.getByRole('button', { name: 'Keep' })
+  const send = dialog.getByRole('button', { name: 'Send another cancel' })
+  const nothingSent = async (how: string) => {
+    await expect(dialog, how).toHaveCount(0)
+    await page.waitForTimeout(500)
+    expect(await sentCancels(page, id), how).toEqual({ sent: 1, again: 0 })
+    // focus is back where it was
+    await expect(again, how).toBeFocused()
+  }
+  const open = async () => {
+    await again.click()
+    await expect(keep).toBeFocused()
+  }
+  for (const key of ['Enter', 'Space', 'Escape']) {
+    await open()
+    await page.keyboard.press(key)
+    await nothingSent(`${key} on Keep`)
+  }
+  await open()
+  await page.keyboard.press('Tab')
+  await expect(send).toBeFocused()
+  await page.keyboard.press('Escape')
+  await nothingSent('Escape on Send another cancel')
+  await open()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  await expect(keep).toBeFocused()
+  await page.keyboard.press('Enter')
+  await nothingSent('Tab, Shift+Tab, then Enter on Keep')
+  // Tab never reaches the desk behind it, and Enter opening it is not also an answer, even held down
+  await again.focus()
+  await page.keyboard.down('Enter')
+  await expect(keep).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(dialog).toBeVisible()
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press('Tab')
+    expect(await page.evaluate(() => !!document.activeElement?.closest('.desk'))).toBe(false)
+  }
+  // on the button that sends, Enter sends it, once
+  await send.focus()
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(orders.locator('tbody tr')).toHaveCount(0)
+  expect(await sentCancels(page, id)).toEqual({ sent: 2, again: 1 })
+  await a.close()
+  await server.stop()
+})
+
+test('shares that fill before the other cancel takes effect are reported once, with the number filled, until dismissed', async () => {
+  const { server, page, id, orders, unknown, again, dialog } = await lostCancel(undefined, { quantity: 2, next: [{ on: 'cancel', kind: 'fill-first' }] })
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  await again.click()
+  await dialog.getByRole('button', { name: 'Send another cancel' }).click()
+  await expect(orders).toContainText('No working orders')
+  const result = page.locator('.cancel-results .alarm')
+  await expect(result).toHaveCount(1)
+  await expect(result).toContainText('partly filled, rest cancelled')
+  await expect(result).toContainText(`#${id} filled 1 of 2`)
+  await page.reload()
+  await expect(result).toContainText('filled 1 of 2')
+  await result.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(result).toHaveCount(0)
   await a.close()
   await server.stop()
 })

@@ -339,6 +339,97 @@ for (const unknown of [1, 3])
     await expect(notices).toHaveCount(unknown - 1)
   })
 
+test('a row of Orders keeps its Cancel whole at the right edge at any width, and its quantity and price can be read', async () => {
+  test.slow()
+  const page = await open()
+  await placeOrder(page, order('', { legs: [{ instrumentType: 'Equity Option', symbol: 'SPY   271215C00900000', quantity: 12, action: 'Buy to Open' }], price: 0.01 }))
+  await page.evaluate(async (entry) => {
+    const t = (window as any).tasty
+    const accountNumber = '5WT00001'
+    const i = await t.preview({ accountNumber, operation: 'bracket', bracket: { entry, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' }, clientRequestId: crypto.randomUUID() })
+    await t.submitIntent({ intentId: i.id, accountNumber })
+  }, order('MSFT'))
+  // two that differ only by their price, and a price as long as they get
+  await placeOrder(page, order('AAPL', { price: 123.45 }))
+  await placeOrder(page, order('AAPL', { price: 129.99 }))
+  for (const stopTrigger of [12345.67, 12345.69]) await placeOrder(page, order('AAPL', { orderType: 'Stop Limit', stopTrigger, price: 12340.25 }))
+  // and a quantity and a price with all their decimals
+  await placeOrder(page, order('GOOGL', { legs: [{ instrumentType: 'Equity', symbol: 'GOOGL', quantity: 10.12345678, action: 'Buy to Open' }], price: 1 }))
+  await placeOrder(page, order('AAPL', { price: 123.45678912 }))
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await expect(orders.getByRole('button', { name: 'Cancel bracket' })).toHaveCount(3)
+  const group = page.locator('.dv-groupview', { has: page.locator('[data-panel="orders"]') })
+  const win = await a.app.browserWindow(page)
+  for (const [window, height] of [[1500, 920], [1024, 677], [720, 480]] as const) {
+    await win.evaluate((w, s) => w.setSize(s[0]!, s[1]!), [window, height])
+    await page.waitForFunction((w) => innerWidth === w, window)
+    // the dock lays out its panels in the frame after the one that sees the new size
+    await page.evaluate(async () => {
+      for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r))
+    })
+    for (const width of window === 1500 ? [640, 600, 560, 520, 500, 460, 442, 441] : window === 1024 ? [438, 340, 303, 262, 240, 207, 160] : [200, 160]) {
+      // by the divider at its left
+      const g = (await group.boundingBox())!
+      await page.mouse.move(g.x, g.y + g.height / 2)
+      await page.mouse.down()
+      await page.mouse.move(g.x + g.width - width, g.y + g.height / 2, { steps: 5 })
+      await page.mouse.up()
+      await expect.poll(() => group.evaluate((el, w) => Math.abs(el.clientWidth - w) <= 1, width), { message: `${width} wide` }).toBe(true)
+      const wrong = await orders.locator('.scroll').evaluate((box) => {
+        const out: string[] = []
+        const b = box.getBoundingClientRect()
+        const right = b.left + box.clientWidth
+        for (const row of box.querySelectorAll('tbody tr')) {
+          const name = row.querySelector('.sym')!.textContent
+          box.scrollLeft = 0
+          row.scrollIntoView({ block: 'end' })
+          const buttons = [...row.querySelectorAll('.actions button')]
+          for (const el of buttons) {
+            // each corner and the middle of the button is the button's own
+            el.scrollIntoView({ block: 'end', inline: 'nearest' })
+            if (box.scrollLeft) out.push(`${name}: scrolled sideways for ${el.textContent}`)
+            box.scrollLeft = 0
+            const r = el.getBoundingClientRect()
+            if (r.right > right || r.left < b.left) out.push(`${name}: ${el.textContent} ends ${r.right - right} past the edge`)
+            for (const [x, y] of [[r.left + 3, r.top + 3], [r.right - 3, r.top + 3], [r.left + 3, r.bottom - 3], [r.right - 3, r.bottom - 3], [(r.left + r.right) / 2, (r.top + r.bottom) / 2]])
+              if (!el.contains(document.elementFromPoint(x!, y!))) out.push(`${name}: ${el.textContent} is covered`)
+            if (r.width < 40 || r.height < 16) out.push(`${name}: ${el.textContent} is ${r.width}x${r.height}`)
+          }
+          // the whole name and price show beside them, without a scroll: two orders can differ by a price's last digit
+          for (const cell of [row.children[1]!, row.children[3]!]) {
+            cell.scrollIntoView({ block: 'end', inline: 'nearest' })
+            box.scrollLeft = 0
+            const words = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+            let shown = ''
+            while (words.nextNode()) {
+              const node = words.currentNode as Text
+              for (let i = 0; i < node.length; i++) {
+                const c = document.createRange()
+                c.setStart(node, i)
+                c.setEnd(node, i + 1)
+                const r = c.getBoundingClientRect()
+                if (node.data[i] === ' ' || [r.left + 1, r.right - 1].every((x) => cell.contains(document.elementFromPoint(x, (r.top + r.bottom) / 2)))) shown += node.data[i]
+              }
+            }
+            if (!shown || shown !== cell.textContent) out.push(`${cell.textContent} shows as ${shown}`)
+          }
+        }
+        box.scrollLeft = 0
+        box.scrollTop = 0
+        return out
+      })
+      await page.screenshot({ path: test.info().outputPath(`${window}-${width}.png`) })
+      expect.soft(wrong, `window ${window}, panel ${width}`).toEqual([])
+    }
+  }
+  // what a Cancel is for can be read on the button too
+  await expect(orders.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Cancel', exact: true })).toHaveAttribute('title', 'Cancel Buy to Open 12 SPY 12/15/27 900C, 0.01 db')
+  // and it cancels from there
+  await orders.locator('tbody tr', { hasText: 'SPY' }).getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(orders.locator('tbody tr', { hasText: 'SPY' })).toHaveCount(0)
+})
+
 test('a quantity or price too small to send cannot be reviewed or sent, and the ticket says why', async () => {
   const page = await open()
   const ticket = panel(page, 'ticket')

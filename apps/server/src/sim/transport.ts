@@ -672,7 +672,8 @@ export class MockTransport implements Transport {
       }
       if (method === 'POST' && tail === 'complex-orders/dry-run') {
         const res = this.dryRun(acct, body['trigger-order'])
-        return r({ ...res.data, 'complex-order': body })
+        const { order, ...rest } = res.data
+        return r({ ...rest, 'complex-order': { ...body, 'account-number': acct, 'trigger-order': order, orders: body.orders.map((o: any) => ({ ...o, 'account-number': acct })) } })
       }
       if (seg[3] === 'complex-orders' && seg[4]) {
         const group = mine().filter((o) => String(o['complex-order-id']) === seg[4])

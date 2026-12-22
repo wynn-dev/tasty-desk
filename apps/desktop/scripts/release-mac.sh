@@ -1,40 +1,124 @@
 #!/usr/bin/env bash
 # Build, sign with Developer ID, notarize and staple the macOS app (arm64 + x64).
 #
-# Needs, on the release Mac only (never in the repo):
-#   - a "Developer ID Application" certificate in the login keychain
-#   - an App Store Connect API key (.p8) with at least the Developer role
-#
-#   APPLE_API_KEY=/path/AuthKey_XXXX.p8 APPLE_API_KEY_ID=XXXX APPLE_API_ISSUER=<issuer uuid> \
-#   CSC_NAME="Your Company (TEAMID)" scripts/release-mac.sh
+# Run from a clean checkout of origin/main with APPLE_API_ISSUER and either:
+#   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, APPLE_ASC_KEY_BUNDLE_B64
+#   (base64 of AuthKey_<id>.p8 filename, newline, then the private key), or
+#   CSC_NAME (login keychain), APPLE_API_KEY (.p8 path), APPLE_API_KEY_ID.
+set +x
 set -euo pipefail
-: "${APPLE_API_KEY:?path to the .p8 key}" "${APPLE_API_KEY_ID:?key id}" "${APPLE_API_ISSUER:?issuer id}" "${CSC_NAME:?Developer ID identity, e.g. Acme Inc (TEAMID)}"
-[ -f "$APPLE_API_KEY" ] || { echo "key file not found: $APPLE_API_KEY" >&2; exit 1; }
+export -n MACOS_CERT_P12_BASE64 MACOS_CERT_PASSWORD APPLE_ASC_KEY_BUNDLE_B64
+
+fail() { echo "$*" >&2; exit 1; }
+[[ $# == 0 ]] || fail 'Release builds take no arguments.'
+root=$(git rev-parse --show-toplevel)
+cd "$root/apps/desktop"
+changes=$(git status --porcelain --untracked-files=all)
+[[ -z $changes ]] || fail 'Release requires a clean working tree.'
+git fetch --quiet origin refs/heads/main
+commit=$(git rev-parse --verify HEAD)
+[[ $commit == "$(git rev-parse --verify FETCH_HEAD)" ]] || fail 'Release requires the tip of origin/main.'
+version=$(node -p 'require("./package.json").version')
+echo "Building Tasty Desk $version from $commit"
+
+: "${APPLE_API_ISSUER:?issuer id}"
+if [[ -n ${MACOS_CERT_P12_BASE64-}${MACOS_CERT_PASSWORD-}${APPLE_ASC_KEY_BUNDLE_B64-} ]]; then
+  : "${MACOS_CERT_P12_BASE64:?certificate}" "${MACOS_CERT_PASSWORD:?certificate password}" "${APPLE_ASC_KEY_BUNDLE_B64:?API key bundle}"
+else
+  : "${APPLE_API_KEY:?path to the .p8 key}" "${APPLE_API_KEY_ID:?key id}" "${CSC_NAME:?Developer ID identity, e.g. Acme Inc (TEAMID)}"
+  [[ -f $APPLE_API_KEY ]] || fail 'API key file not found.'
+fi
+
+private=$(mktemp -d)
+cleanup() {
+  local status=$?
+  trap - EXIT HUP INT TERM
+  if [[ -f $private/signing.keychain-db ]]; then
+    security delete-keychain "$private/signing.keychain-db" || status=1
+    security list-keychains -d user -s "${keychains[@]}" || status=1
+  fi
+  rm -rf "$private" || status=1
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+if ! command -v pnpm >/dev/null; then
+  corepack enable --install-directory "$private" pnpm
+  export PATH="$private:$PATH"
+fi
+pnpm --filter tasty-desk... install --frozen-lockfile
+pnpm build
+
+sign=(codesign --force --timestamp)
+if [[ -n ${MACOS_CERT_P12_BASE64-} ]]; then
+  old_umask=$(umask)
+  umask 077
+  export CSC_KEYCHAIN="$private/signing.keychain-db"
+  sign+=(--keychain "$CSC_KEYCHAIN")
+
+  printf '%s' "$APPLE_ASC_KEY_BUNDLE_B64" | base64 -D > "$private/bundle"
+  IFS= read -r filename < "$private/bundle"
+  [[ $filename =~ ^AuthKey_([[:alnum:]]+)\.p8$ ]] || fail 'Invalid API key bundle filename.'
+  APPLE_API_KEY_ID=${BASH_REMATCH[1]}
+  APPLE_API_KEY="$private/key.p8"
+  tail -n +2 "$private/bundle" > "$APPLE_API_KEY"
+  printf '%s' "$MACOS_CERT_PASSWORD" > "$private/password"
+  printf '%s' "$MACOS_CERT_P12_BASE64" | base64 -D > "$private/id.p12"
+  unset MACOS_CERT_PASSWORD MACOS_CERT_P12_BASE64 APPLE_ASC_KEY_BUNDLE_B64
+  /usr/bin/openssl pkcs12 -in "$private/id.p12" -passin "file:$private/password" -nodes -out "$private/id.pem"
+
+  security list-keychains -d user > "$private/search-list"
+  keychains=()
+  while IFS= read -r path; do
+    keychains+=("$path")
+  done < <(sed -E 's/^[[:space:]]*"(.*)"$/\1/' "$private/search-list")
+  [[ ${#keychains[@]} -gt 0 ]] || fail 'Cannot read the user keychain search list.'
+  password=$(openssl rand -hex 32)
+  printf 'create-keychain -p %s "%s"\n' "$password" "$CSC_KEYCHAIN" | security -i >/dev/null 2>&1 || fail 'Cannot create signing keychain.'
+  security set-keychain-settings -lut 7200 "$CSC_KEYCHAIN"
+  security list-keychains -d user -s "$CSC_KEYCHAIN" "${keychains[@]}"
+  security import "$private/id.pem" -k "$CSC_KEYCHAIN" -f pemseq -T /usr/bin/codesign
+  rm -f "$private"/{bundle,password,id.p12,id.pem}
+  printf 'set-key-partition-list -S apple-tool:,apple: -s -k %s "%s"\n' "$password" "$CSC_KEYCHAIN" | security -i >/dev/null 2>&1 || fail 'Cannot grant codesign access.'
+  unset password
+  CSC_NAME=$(security find-identity -v -p codesigning "$CSC_KEYCHAIN" | sed -n 's/.*"Developer ID Application: \(.*\)"$/\1/p')
+  [[ -n $CSC_NAME && $CSC_NAME != *$'\n'* ]] || fail 'Expected one valid Developer ID Application identity.'
+  umask "$old_umask"
+fi
+
 export APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER CSC_NAME
 export CSC_IDENTITY_AUTO_DISCOVERY=true
-cd "$(dirname "$0")/.."   # apps/desktop
-
-pnpm build
 pnpm exec electron-builder --mac --publish never \
+  -c.forceCodeSigning=true \
   -c.mac.identity="$CSC_NAME" \
   -c.mac.hardenedRuntime=true \
   -c.mac.gatekeeperAssess=false \
   -c.mac.entitlements=build/entitlements.mac.plist \
   -c.mac.entitlementsInherit=build/entitlements.mac.plist \
-  -c.mac.notarize=true "$@"
+  -c.mac.notarize=true
 
 # The apps inside are stapled; sign and notarize the disk images too so the
 # download itself passes Gatekeeper.
-for dmg in dist/*.dmg; do
+for arch in arm64 x64; do
+  base="dist/Tasty-Desk-$version-$arch"
+  dmg="$base.dmg"
+  [[ -f $dmg && -f $base.zip ]] || fail "Missing $arch artifacts for $version."
   echo "== $dmg"
-  codesign --force --sign "Developer ID Application: $CSC_NAME" --timestamp "$dmg"
+  "${sign[@]}" --sign "Developer ID Application: $CSC_NAME" "$dmg"
   xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
   xcrun stapler staple "$dmg"
+  codesign --verify --strict "$dmg"
+  xcrun stapler validate "$dmg"
   spctl -a -t open --context context:primary-signature -vv "$dmg"
-done
 
-for app in dist/mac*/*.app; do
-  echo "== $app"
+  echo "== $base.zip"
+  ditto -x -k "$base.zip" "$private/$arch"
+  app="$private/$arch/Tasty Desk.app"
+  plist="$app/Contents/Info.plist"
+  [[ $(plutil -extract CFBundleShortVersionString raw "$plist") == "$version" ]] || fail 'App version mismatch.'
+  [[ $(plutil -extract CFBundleDisplayName raw "$plist") == 'Tasty Desk' ]] || fail 'App name mismatch.'
+  [[ $(lipo -archs "$app/Contents/MacOS/Tasty Desk") == "${arch/x64/x86_64}" ]] || fail 'App architecture mismatch.'
   codesign --verify --deep --strict "$app"
   xcrun stapler validate "$app"
   spctl --assess --type execute -vv "$app"

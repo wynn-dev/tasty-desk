@@ -763,6 +763,11 @@ export class DeskServer {
       const acct = p.accountNumber === undefined ? this.defaultAccount(c) : str(p.accountNumber, 'accountNumber', 32)
       const b = this.session.brokerage
       if (acct && b?.isReady && !b.account(acct)) throw new RpcError(ERR.forbidden, `Account ${acct} is not on this tastytrade login`)
+      // Exercise a different account's stream update arriving before the device default.
+      if (this.session.env === 'mock' && process.env.TDSRV_SIM_EARLY_ACCOUNT && p.accountNumber === undefined) {
+        const other = this.session.snapshots().find((s) => s.accountNumber !== acct)
+        if (other) c.push('account', other)
+      }
       return this.session.snapshot(acct)
     },
     'account.snapshots': () => this.session.snapshots(),

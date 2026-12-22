@@ -583,14 +583,9 @@ table.grid {
   .grid.kv td.num {
     margin-left: auto;
   }
-  /* what an order is comes before when it was sent */
-  .grid.orders th:first-child,
-  .grid.orders td:first-child:not([colspan]) {
-    display: none;
-  }
 }
 /* the two buttons of a bracket's order take the room of one */
-@container (max-width: 480px) {
+@container (max-width: 520px) {
   .grid.orders td.actions button {
     display: block;
     width: 100%;
@@ -600,12 +595,24 @@ table.grid {
     margin-left: 0;
   }
 }
-@container (max-width: 300px) {
+/* what an order is comes before when it was sent, which the row's tooltip says */
+@container (max-width: 360px) {
+  .grid.orders th:first-child,
+  .grid.orders td:first-child:not([colspan]) {
+    display: none;
+  }
   .grid.orders td.actions .if-room {
     display: none;
   }
   .grid.orders td.actions button {
     text-transform: capitalize;
+  }
+}
+/* the whole price shows beside the buttons: it says "stop" or MKT itself */
+@container (min-width: 221px) and (max-width: 300px) {
+  .grid.orders th:nth-child(3),
+  .grid.orders td:nth-child(3) {
+    display: none;
   }
 }
 /* with room for one row only, an order is one line */

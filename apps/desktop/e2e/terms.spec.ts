@@ -358,7 +358,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
   for (const [window, height] of [[1500, 920], [1024, 677], [720, 480]] as const) {
     await win.evaluate((w, s) => w.setSize(s[0]!, s[1]!), [window, height])
     await page.waitForFunction((w) => innerWidth === w, window)
-    for (const width of window === 1500 ? [500] : window === 1024 ? [340, 300, 261, 220, 160] : [200, 160]) {
+    for (const width of window === 1500 ? [500] : window === 1024 ? [340, 300, 262, 240, 220, 160] : [200, 160]) {
       // by the divider at its left
       const g = (await group.boundingBox())!
       await page.mouse.move(g.x, g.y + g.height / 2)
@@ -366,7 +366,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
       await page.mouse.move(g.x + g.width - width, g.y + g.height / 2, { steps: 5 })
       await page.mouse.up()
       await expect.poll(() => group.evaluate((el, w) => Math.abs(el.clientWidth - w) <= 1, width), { message: `${width} wide` }).toBe(true)
-      const wrong = await orders.locator('.scroll').evaluate((box) => {
+      const wrong = await orders.locator('.scroll').evaluate((box, width) => {
         const out: string[] = []
         const b = box.getBoundingClientRect()
         const right = b.left + box.clientWidth
@@ -396,6 +396,8 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
           const what = row.querySelector('.sym .what')
           if (!what) out.push(`${name}: no quantity of its own`)
           else if (text(what).left + 30 > edge()) out.push(`${name}: the quantity is under the buttons`)
+          // no price half under the buttons where there is room for all of it: "2.0" is not "2.00 cr"
+          if (width > 260 && text(row.children[3]!).right > edge() + 0.5) out.push(`${name}: ${row.children[3]!.textContent} is half covered`)
           for (const td of [row.children[1]!, row.children[3]!]) {
             box.scrollLeft = Math.max(0, box.scrollLeft + text(td).left - b.left - 4)
             const r = text(td)
@@ -405,7 +407,7 @@ test('a row of Orders keeps its Cancel whole at the right edge at any width, and
         box.scrollLeft = 0
         box.scrollTop = 0
         return out
-      })
+      }, width)
       await page.screenshot({ path: test.info().outputPath(`${window}-${width}.png`) })
       expect.soft(wrong, `window ${window}, panel ${width}`).toEqual([])
     }

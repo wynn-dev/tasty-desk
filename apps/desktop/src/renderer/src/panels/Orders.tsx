@@ -31,7 +31,7 @@ function Legs({ o }: { o: Order }) {
   return o.legs.map((l, i) => (
     <Fragment key={i}>
       {i > 0 && ' / '}
-      {l.action} <span className="what">{`${fmtQty(l.quantity)}\u00a0${nameOf(l.symbol, l.instrumentType)}`}</span>
+      <span className="whole">{l.action}</span> <span className="what">{`${fmtQty(l.quantity)}\u00a0${nameOf(l.symbol, l.instrumentType)}`}</span>
     </Fragment>
   ))
 }
@@ -174,7 +174,7 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
   const editable = o.editable && working && !noChanges
   return (
     <>
-    <tr className={working ? '' : 'dim'} title={o.rejectReason ?? err ?? undefined}>
+    <tr className={working ? '' : 'dim'} title={o.rejectReason ?? err ?? (time ? `Received ${time} ET` : undefined)}>
       <td className="muted">{time}</td>
       <td className="sym wrap">
         {link === 'none' ? (

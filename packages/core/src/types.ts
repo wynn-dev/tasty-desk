@@ -450,6 +450,13 @@ export interface SurfaceExpiry {
   deltas: (number | null)[]
   /** SurfaceFlag per strike */
   flags: number[]
+  /**
+   * The quoted bid and ask of the same option(s) as `ivs`, in volatility: the
+   * feed's IV moved by the quote's distance from its midpoint. null when that
+   * side is not quoted, or the IV is not live. Optional (protocol 2.1 addition).
+   */
+  bidIvs?: (number | null)[]
+  askIvs?: (number | null)[]
   /** ATM IV interpolated at the spot (decimal) */
   atmIv?: number
   /** tastytrade's IV for this expiration, for cross-checking */

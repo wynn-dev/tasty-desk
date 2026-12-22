@@ -326,7 +326,7 @@ export class SurfaceService {
   private publish(job: SurfaceJob, force = false) {
     const s = job.last
     // Only the content counts as a change (not asOf).
-    const key = `${job.state}|${job.error ?? ''}|${JSON.stringify(s.grid)}|${s.expiries.map((e) => `${e.ivs.join(',')}:${e.straddle ?? ''}`).join(';')}|${s.spot ?? ''}`
+    const key = `${job.state}|${job.error ?? ''}|${JSON.stringify(s.grid)}|${s.expiries.map((e) => `${e.ivs.join(',')}:${e.bidIvs?.join(',') ?? ''}:${e.askIvs?.join(',') ?? ''}:${e.straddle ?? ''}`).join(';')}|${s.spot ?? ''}`
     if (!force && key === job.lastKey) return
     job.lastKey = key
     job.seq++

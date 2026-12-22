@@ -98,9 +98,9 @@ describe('intents', () => {
 
   it('says what a cancel came to, with what was filled', () => {
     const cancel = (cancelResult: string, filledQuantity = 0) =>
-      outcomeOf(intentOf({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult, orders: [{ id: '7', quantity: 10, filledQuantity }] } as never }))
+      outcomeOf(intentOf({ operation: 'cancel', outcome: 'accepted', broker: { cancelResult, orders: [{ id: '7', status: 'Cancelled', quantity: 10, filledQuantity }] } as never }))
     expect(cancel('requested')).toEqual({ text: 'Cancel requested', tone: 'ok' })
-    expect(cancel('partial', 4)).toEqual({ text: 'Cancel: partly filled, rest cancelled (#7 filled 4 of 10)', tone: 'bad' })
+    expect(cancel('partial', 4)).toEqual({ text: 'Cancel: partly filled, rest cancelled · #7 filled 4 of 10 (Cancelled)', tone: 'bad' })
     expect(cancel('filled', 10).text).toMatch(/FILLED/)
     expect(outcomeOf(intentOf({ outcome: 'refused', error: 'Another cancel of this order is under way' }))).toEqual({ text: 'Not sent: Another cancel of this order is under way', tone: 'bad' })
     expect(outcomeOf(intentOf({ outcome: 'unknown' })).tone).toBe('wait')

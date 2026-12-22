@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
+    "./cancels": "./src/cancels.ts",
     "./agentSettings": "./src/agentSettings.ts",
     "./symbols": "./src/symbols.ts",
     "./orders": "./src/orders.ts",

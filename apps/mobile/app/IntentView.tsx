@@ -12,7 +12,7 @@ import { pt } from '../lib/textScale'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
 
-/** A passing review: every leg and setting the server will send, buying power, fees, warnings. */
+/** A passing review: every leg and setting the server will send, warnings, and what a dry run said of buying power and fees (a cancel has none). */
 export function IntentReview({ intent: i }: { intent: OrderIntent }) {
   const r = i.dryRun
   return (
@@ -24,12 +24,14 @@ export function IntentReview({ intent: i }: { intent: OrderIntent }) {
           </span>
         ))}
       </div>
-      <div className="row" style={{ gap: 18, flexWrap: 'wrap' }}>
-        <Kv k="BP effect" v={money(r?.buyingPowerChange)} />
-        <Kv k="New BP" v={money(r?.newBuyingPower)} />
-        <Kv k="Fees" v={money(r?.fees)} />
-        {r?.marginChange !== undefined ? <Kv k="Margin" v={money(r.marginChange)} /> : null}
-      </div>
+      {r ? (
+        <div className="row" style={{ gap: 18, flexWrap: 'wrap' }}>
+          <Kv k="BP effect" v={money(r.buyingPowerChange)} />
+          <Kv k="New BP" v={money(r.newBuyingPower)} />
+          <Kv k="Fees" v={money(r.fees)} />
+          {r.marginChange !== undefined ? <Kv k="Margin" v={money(r.marginChange)} /> : null}
+        </div>
+      ) : null}
       <Warnings intent={i} />
     </>
   )

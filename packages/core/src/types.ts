@@ -876,7 +876,7 @@ export interface OrderIntent {
    */
   acknowledgedAt?: number
   acknowledgedBy?: string
-  /** set by the desktop: this device's own action was shown as unknown before, so a failure must still be reported */
+  /** set by the apps: this device's own action was shown as unknown before, so a failure must still be reported */
   wasUnknown?: boolean
   /** set by the desktop on its stand-in for a send whose answer was lost: the server's record of it */
   replacedBy?: string

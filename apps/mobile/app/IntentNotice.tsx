@@ -1,0 +1,76 @@
+// An order action that needs the owner: being sent, unknown, or a cancel that
+// did not simply cancel. Used in Orders and in the cancel sheet. Nothing here
+// resends: another cancel is one the server offers, and starts with a review.
+import type { OrderIntent } from '@tasty-desk/core/types'
+import { useState } from 'react'
+import { conn } from '../lib/conn'
+import { account } from '../lib/data'
+import { tradeGate } from '../lib/gate'
+import { isOpen } from '../lib/intents'
+import { tail } from '../lib/orderFlow'
+import { acknowledge, recheck, type CancelTarget } from '../lib/orders'
+import { useStore } from '../lib/store'
+import { pt } from '../lib/textScale'
+import { IntentOutcome } from './IntentView'
+
+export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderIntent; testID: string; onCancel: (t: CancelTarget) => void }) {
+  const c = useStore(conn)
+  const accountNumber = useStore(account, (a) => a?.accountNumber)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const act = async (fn: (i: OrderIntent) => Promise<void>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await fn(i)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const unknown = i.outcome === 'unknown'
+  const again = i.cancelAgain ?? []
+  return (
+    <div className="section" style={{ gap: 6 }} data-testid={testID}>
+      <span className="lbl accent">
+        {i.operation === 'cancel' ? 'Cancel' : i.operation === 'replace' ? 'Price change' : 'Order'}
+        {i.accountNumber !== accountNumber ? ` · account ${tail(i.accountNumber)}` : ''}
+      </span>
+      <span className="mono" style={{ fontSize: pt(12) }}>
+        {i.summary.join(' · ')}
+      </span>
+      <IntentOutcome intent={i} />
+      {unknown && i.operation === 'cancel' && !again.length ? (
+        <span className="faint" style={{ fontSize: pt(11) }}>
+          If a check shows the order still working, another cancel can be reviewed here.
+        </span>
+      ) : null}
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        {again.map((x) => (
+          <button
+            key={x.orderId ?? 'all'}
+            type="button"
+            className="btn btnSm"
+            disabled={busy || !tradeGate(c).canModify}
+            onClick={() => onCancel({ accountNumber: i.accountNumber, orderId: x.orderId, after: i.id })}
+            data-testid={`${testID}-again-${x.orderId ?? 'all'}`}
+          >
+            Cancel {x.orders.map((id) => `#${id}`).join(', ')} again
+          </button>
+        ))}
+        {unknown ? (
+          <button type="button" className="btn btnSm" disabled={busy} onClick={() => void act(recheck)} data-testid={`${testID}-check`}>
+            Check now
+          </button>
+        ) : null}
+        {i.outcome !== 'pending' && isOpen(i, c.device?.id) ? (
+          <button type="button" className="btn btnSm" disabled={busy} onClick={() => void act(acknowledge)} data-testid={`${testID}-hide`}>
+            Hide on this iPhone
+          </button>
+        ) : null}
+      </div>
+      {error ? <span className="down">{error}</span> : null}
+    </div>
+  )
+}

@@ -180,5 +180,5 @@ export function describeChange(i: OrderIntent, o: Order): string {
   return `CHANGE #${o.id} ${orderWords(o)} · ${typeLabel(r.orderType)} ${pricesOf(o, net)} → ${pricesOf(r, net)} · ${tifWords(r)} · ${envLabel(i.env)}`
 }
 
-/** A cancel in words: every working order it ends. */
-export const describeCancel = (orders: Order[], env: ShownEnv, bracket?: string) => `CANCEL ${bracket ? `BRACKET #${bracket}: ` : ''}${orders.map(workingWords).join(' / ')} · ${envLabel(env)}`
+/** A cancel in words: every line the server stored of it, one for each open order it ends. */
+export const describeSummary = (i: OrderIntent) => [...i.summary, envLabel(i.env)].join(' · ')

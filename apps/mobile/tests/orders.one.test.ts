@@ -58,13 +58,18 @@ test(
     // fully open: a tap while the row still slides only closes it
     await app.clock.advance(800)
     await app.getByText('Cancel').tap()
+    // the server lists what it ends, and nothing is sent before that is on screen
+    await until(app, exists(app, 'cancel-send'), 'reviewed cancel')
+    await until(app, shows(app, `#${changed.orderId} Buy to Open 1 SPY`), 'the order it ends')
+    expect(s.audit(50).filter((a) => a.action === 'trade.confirmed').length).toBe(2)
+    await app.getByTestId('cancel-send').tap()
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
 
     const rows = s.audit(50)
     const signed = rows.filter((a) => a.action === 'trade.confirmed').map((a) => a.detail.split(' ')[0])
     console.log('signed:', signed.join(', '))
-    expect(signed.join()).toBe('orders.cancel,orders.submit,orders.submit')
+    expect(signed.join()).toBe('orders.submit,orders.submit,orders.submit')
     expect(rows.filter((a) => a.action === 'orders.submit' || a.action === 'orders.cancel').every((a) => a.outcome === 'ok')).toBe(true)
   },
   { targets: ['ios'] }

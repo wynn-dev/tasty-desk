@@ -124,7 +124,6 @@ async function open(paired = true) {
 }
 
 const request = { id: 'ask', title: 'BUY 1 AAPL', lines: [], env: 'SIMULATOR', expiresAt: 0, intentId: 'i1' } as unknown as AgentApproval
-const order = { id: '7', accountNumber: 'SIM0001', status: 'Live', legs: [], underlying: 'JPM', orderType: 'Limit', timeInForce: 'GTC' } as never
 
 /**
  * Everything a sheet, a dialog or the desk itself can set off. Each is asked
@@ -140,7 +139,8 @@ const ACTIONS: Record<string, (a: App) => unknown> = {
   'Settings: read-only off': (a) => a.setReadOnly(false),
   'Agent request: reject': (a) => a.answerApproval(request, false),
   'Agent request: approve': (a) => a.answerApproval(request, true, intentOf()),
-  'Account: cancel an order': (a) => a.cancelOrder(order),
+  'Account: review a cancel': (a) => a.call('orders.prepareCancel', { accountNumber: 'SIM0001', orderId: '7', clientRequestId: 'r' }),
+  'Account: review another cancel after an unknown one': (a) => a.call('orders.cancelAgain', { accountNumber: 'SIM0001', intentId: 'c', clientRequestId: 'r' }),
   'Account: switch': (a) => a.call('account.select', { accountNumber: 'SIM0002' }),
   'Ticket: review an order': (a) => a.call('orders.preview', {} as never)
 }
@@ -270,7 +270,7 @@ describe('what acts', () => {
     Object.assign((c as unknown as { opts: object }).opts, { deviceId: 'dev' })
     phone.onSign = () => app.lockNow()
     const { confirmTrade } = await import('../lib/device')
-    const cancel = () => c.cancelConfirmed({ accountNumber: 'SIM0001', orderId: '7', clientRequestId: 'r' }, confirmTrade, 'CANCEL')
+    const cancel = () => c.submitConfirmed(intentOf({ operation: 'cancel', targetOrderId: '7' }), confirmTrade, 'CANCEL')
     await expect(cancel()).rejects.toThrow('Tasty Desk is locked. Nothing was sent or changed.')
     expect(phone.signed).toEqual(['CANCEL'])
     // and now locked, not even the prompt comes up

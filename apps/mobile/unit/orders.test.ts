@@ -1,13 +1,15 @@
 // What Face ID / Touch ID shows, taken where the app hands it over to be signed.
 import { toApiBracket } from '@tasty-desk/core/orders'
 import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent } from '@tasty-desk/core/types'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAccounts } from '../lib/data'
-import { answerApproval, approvalReview, cancelOrder, editTicket, review, reviewChange, send, sendChange, ticketPhase } from '../lib/orders'
+import { answerApproval, approvalReview, cancelPhase, editCancel, editTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
 import { intentOf } from './intents'
 
-const { prompts, call, listeners, client } = vi.hoisted(() => ({
+const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
   prompts: [] as string[],
+  /** what the server says to a send, first to last; accepted when there is nothing here */
+  answers: [] as object[],
   call: vi.fn(),
   listeners: new Map<string, () => void>(),
   client: { pendingIntents: [] as string[], refreshIntent: vi.fn(async () => {}) }
@@ -16,17 +18,15 @@ vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {
 vi.mock('../lib/device', () => ({ confirmTrade: () => {} }))
 vi.mock('../lib/quotes', () => ({ getQuote: () => undefined, isFresh: () => false }))
 vi.mock('../lib/conn', () => {
-  const sign = async (_: unknown, __: unknown, prompt: string) => {
+  const sign = async (i: { id: string }, _: unknown, prompt: string) => {
     prompts.push(prompt)
-    return { id: 'x', outcome: 'accepted', updatedAt: 1 }
+    return { ...i, outcome: 'accepted', updatedAt: 2000, ...answers.shift() }
   }
   return {
     call,
-    conn: { get: () => ({ status: { env: 'mock' } }) },
-    loadIntents: async () => {},
     onServer: (name: string, fn: () => void) => listeners.set(name, fn),
     getClient: () => client,
-    signingClient: () => ({ submitConfirmed: sign, cancelConfirmed: sign, approveConfirmed: sign })
+    signingClient: () => ({ submitConfirmed: sign, approveConfirmed: sign })
   }
 })
 
@@ -85,13 +85,77 @@ it('a change: every price it has and will have', async () => {
   expect(prompts).toEqual(['CHANGE #90 SELL CLOSE 1 JPM · STP LMT 95/94.5 → 95/94 · GTC · SIM · account …0001'])
 })
 
-it('a cancel: one order, or every working order of the bracket', async () => {
-  await cancelOrder(entry)
-  await cancelOrder(entry, true)
-  expect(prompts).toEqual([
-    'CANCEL #77 BUY OPEN 1 JPM · LMT 315.83 · DAY · SIM · account …0001',
-    'CANCEL BRACKET #9: #77 BUY OPEN 1 JPM · LMT 315.83 · DAY / #78 SELL CLOSE 1 JPM · LMT 340 · GTC / #79 SELL CLOSE 1 JPM · STP 290 · GTC · SIM · account …0001'
-  ])
+describe('a cancel', () => {
+  const lines = ['Cancel complex order 9: 2 open orders', '#78 take profit of OTOCO 9: Sell to Close 1 JPM · Limit $340.00 credit, GTC · Live', '#79 stop loss of OTOCO 9: Sell to Close 1 JPM · Stop, trigger $290.00, GTC · Contingent', 'Account SIM0001']
+  const listed = (id: string, summary = lines) => intentOf({ id, operation: 'cancel', targetComplexOrderId: '9', request: undefined, dryRun: undefined, summary })
+  const bracket = { accountNumber: 'SIM0001', complexOrderId: '9' }
+  beforeEach(() => {
+    editCancel()
+    call.mockReset()
+  })
+
+  it('is reviewed by the server first, and signs every line of that review', async () => {
+    call.mockResolvedValueOnce(listed('c1'))
+    await reviewCancel(bracket)
+    expect(call.mock.calls).toEqual([['orders.prepareCancel', { ...bracket, orderId: undefined, clientRequestId: expect.any(String) }]])
+    expect(prompts).toEqual([])
+    await sendCancel()
+    expect(prompts).toEqual([`${lines.join(' · ')} · SIM · account …0001`])
+    expect(cancelPhase.get()).toMatchObject({ kind: 'sent', intent: { id: 'c1', outcome: 'accepted' } })
+    expect(call).toHaveBeenCalledTimes(1)
+  })
+
+  it('refused because an order changed: the new review and why, and nothing goes out without another signature', async () => {
+    const now = [...lines.slice(0, 2), '#80 stop loss of OTOCO 9: Sell to Close 1 JPM · Stop, trigger $285.00, GTC · Contingent', lines[3]]
+    call.mockResolvedValueOnce(listed('c1')).mockResolvedValueOnce(listed('c2', now))
+    answers.push({ outcome: 'refused', error: 'Changed since the review: #79 is no longer open' })
+    await reviewCancel(bracket)
+    await sendCancel()
+    expect(cancelPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: 'c2' }, label: expect.stringContaining('#80 stop loss'), note: 'Not sent: Changed since the review: #79 is no longer open' })
+    expect(prompts).toHaveLength(1)
+    const [first, second] = call.mock.calls
+    expect(second[1].clientRequestId).not.toBe(first[1].clientRequestId)
+    await sendCancel()
+    expect(prompts[1]).toContain('#80 stop loss')
+    expect(call).toHaveBeenCalledTimes(2)
+  })
+
+  it('refused and nothing left to cancel: says both', async () => {
+    call.mockResolvedValueOnce(listed('c1')).mockRejectedValueOnce(new Error('Every order in complex order 9 is already done'))
+    answers.push({ outcome: 'refused', error: 'Changed since the review' })
+    await reviewCancel(bracket)
+    await sendCancel()
+    expect(cancelPhase.get()).toEqual({ kind: 'failed', messages: ['Not sent: Changed since the review', 'Every order in complex order 9 is already done'] })
+  })
+
+  it('any other answer is final: nothing is reviewed or sent again by itself', async () => {
+    for (const outcome of ['accepted', 'rejected', 'unknown', 'settled']) {
+      call.mockReset().mockResolvedValueOnce(listed('c1'))
+      answers.push({ outcome })
+      await reviewCancel(bracket)
+      await sendCancel()
+      expect(cancelPhase.get()).toMatchObject({ kind: 'sent', intent: { outcome } })
+      expect(call).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('after an unknown one asks for another by the name of the first, of exactly the order offered', async () => {
+    call.mockResolvedValueOnce(listed('c2', ['An earlier cancel (intent c1) has an unknown outcome. This sends another one.', ...lines]))
+    await reviewCancel({ accountNumber: 'SIM0001', after: 'c1', orderId: '79' })
+    expect(call.mock.calls).toEqual([['orders.cancelAgain', { accountNumber: 'SIM0001', intentId: 'c1', orderId: '79', clientRequestId: expect.any(String) }]])
+    await sendCancel()
+    expect(prompts[0]).toMatch(/^An earlier cancel \(intent c1\) has an unknown outcome/)
+  })
+
+  it('closed while it is on its way: no new review comes up', async () => {
+    call.mockResolvedValueOnce(listed('c1'))
+    answers.push({ outcome: 'refused', error: 'Changed since the review' })
+    await reviewCancel(bracket)
+    const sent = sendCancel()
+    editCancel()
+    await sent
+    expect(call).toHaveBeenCalledTimes(1)
+  })
 })
 
 it("an agent's request: every line of it", async () => {

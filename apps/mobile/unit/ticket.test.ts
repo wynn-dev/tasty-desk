@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { bracketWords, buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, describeOrder, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { bracketWords, buildBracket, buildOrder, describeApproval, describeChange, describeIntent, describeOrder, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -278,16 +278,6 @@ describe('changes, cancels and requests of agents in words', () => {
     expect(describeChange(i, o)).toBe(words)
     expect(intentPrice(i)).toBe(price)
     expectEveryPart(i, words)
-  })
-
-  it('names every order a cancel ends, with its price, type and time in force', () => {
-    expect(describeCancel([order()], 'mock')).toBe('CANCEL #77 BUY OPEN 4 AAPL · LMT 100 · DAY · SIM')
-    expect(describeCancel([order({ orderType: 'Stop Limit', stopTrigger: 95, timeInForce: 'GTD', gtcDate: '2027-01-15' })], 'production')).toBe('CANCEL #77 BUY OPEN 4 AAPL · STP LMT 95/100 · GTD 2027-01-15 · LIVE')
-    expect(describeCancel([order({ orderType: 'Market', price: undefined })], 'mock')).toBe('CANCEL #77 BUY OPEN 4 AAPL · MKT · DAY · SIM')
-    const exit = (id: string, x: Partial<Order>) => order({ id, status: 'Contingent', timeInForce: 'GTC', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 4, action: 'Sell to Close' }], ...x })
-    expect(describeCancel([order(), exit('78', { price: 110 }), exit('79', { orderType: 'Stop', price: undefined, stopTrigger: 95 })], 'mock', '9')).toBe(
-      'CANCEL BRACKET #9: #77 BUY OPEN 4 AAPL · LMT 100 · DAY / #78 SELL CLOSE 4 AAPL · LMT 110 · GTC / #79 SELL CLOSE 4 AAPL · STP 95 · GTC · SIM'
-    )
   })
 
   it('a working row names the order and the bracket a swipe would cancel', () => {

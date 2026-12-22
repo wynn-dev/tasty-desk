@@ -3,6 +3,7 @@ import type { CancelJobResult } from '@shared/ipc'
 import type { Order, OrderIntent, OrderRequest, OrderType, TimeInForce } from '@shared/types'
 
 export { WORKING } from '@shared/cancels'
+export { cancelResultText } from '@tasty-desk/core/cancels'
 
 /** The replacement for `o` at a new price: the stop trigger for stops, the limit otherwise. */
 export function replaceRequest(o: Order, price: number): OrderRequest {
@@ -32,24 +33,6 @@ export const ENV_NAME: Record<string, string> = { production: 'LIVE', sandbox: '
 
 /** Who checks and takes orders in an environment. */
 export const BROKER_NAME: Record<string, string> = { production: 'tastytrade', sandbox: 'the tastytrade sandbox', mock: 'the simulator' }
-
-/** What a cancel achieved, in words (the cancel request and the order's fate are separate). */
-export const CANCEL_RESULT_TEXT: Record<string, string> = {
-  requested: 'cancel requested',
-  cancelled: 'cancelled',
-  filled: 'FILLED before the cancel took effect',
-  partial: 'partly filled, rest cancelled',
-  mixed: 'the orders ended differently',
-  other: 'ended without a confirmed cancel (expired, rejected or removed)'
-}
-
-/** What happened to the orders of a cancel: "partly filled, rest cancelled · #1000 filled 5 of 10 (Cancelled)". */
-export function cancelResultText(i: OrderIntent): string {
-  const orders = (i.broker?.orders ?? []).map((o) => `#${o.id} ${o.filledQuantity ? `filled ${o.filledQuantity}${o.quantity ? ` of ${o.quantity}` : ''} (${o.status})` : o.status}`)
-  const result = i.broker?.cancelResult
-  const check = result === 'mixed' && i.broker?.orders.some((o) => o.filledQuantity) && 'check positions'
-  return [result && (CANCEL_RESULT_TEXT[result] ?? result), ...orders, check].filter(Boolean).join(' · ')
-}
 
 /**
  * A Cancel All as it stands now, from each cancel's latest state (never its

@@ -31,7 +31,7 @@ export type Sent = { kind: 'sent'; intent: OrderIntent; label: string; note?: st
 export type FlowEvent =
   | { type: 'edit' }
   | { type: 'review'; seq: number }
-  | { type: 'reviewed'; seq: number; intent: OrderIntent; label: string }
+  | { type: 'reviewed'; seq: number; intent: OrderIntent; label: string; note?: string }
   | { type: 'reviewFailed'; seq: number; messages: string[] }
   | { type: 'expired'; id: string }
   | { type: 'send' }
@@ -65,8 +65,8 @@ export function step(p: Phase, e: FlowEvent): Phase {
       return p.kind === 'sending' ? p : { kind: 'reviewing', seq: e.seq }
     case 'reviewed':
       if (p.kind !== 'reviewing' || p.seq !== e.seq) return p
-      if (e.intent.outcome !== 'reviewed') return { kind: 'failed', messages: reasons(e.intent), intent: e.intent }
-      return { kind: 'reviewed', intent: e.intent, label: e.label }
+      if (e.intent.outcome !== 'reviewed') return { kind: 'failed', messages: [...(e.note ? [e.note] : []), ...reasons(e.intent)], intent: e.intent }
+      return { kind: 'reviewed', intent: e.intent, label: e.label, ...(e.note ? { note: e.note } : {}) }
     case 'reviewFailed':
       return p.kind === 'reviewing' && p.seq === e.seq ? { kind: 'failed', messages: e.messages } : p
     case 'expired':

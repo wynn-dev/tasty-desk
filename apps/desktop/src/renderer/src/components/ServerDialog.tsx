@@ -25,13 +25,22 @@ function State({ state }: { state: ConnState | 'unpaired' }) {
 const IDLE_CHOICES = [1, 2, 5, 10, 15, 30, 60, 0]
 
 /** App lock preferences for this Mac (kept here, not on the server). */
-function AppLockSettings() {
+function AppLockSettings({ onError }: { onError: (e: string | null) => void }) {
   const lock = useLock()
   if (!lock) return null
   const s = lock.settings
   const set = (patch: Partial<LockSettings>) => {
     lockBox.set({ ...lock, settings: { ...s, ...patch } })
-    void tasty.updateLock(patch).then((next) => lockBox.set(next))
+    onError(null)
+    void tasty.updateLock(patch).then(
+      (next) => lockBox.set(next),
+      (e) => {
+        // Weakening it takes Touch ID; refused, the old settings stand.
+        const cur = lockBox.get()
+        if (cur) lockBox.set({ ...cur, settings: s })
+        onError(cleanError(e))
+      }
+    )
   }
   const method = lock.touchId ? 'Touch ID' : 'your Mac password'
   return (
@@ -63,7 +72,7 @@ function AppLockSettings() {
 }
 
 /** Server settings: pairing, connection and device status, read-only, app lock. */
-export function ServerDialog({ onClose }: { onClose: () => void }) {
+export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose: () => void }) {
   const status = useStatus()
   const settings = useSettings()
   const server: ServerLinkStatus = status?.server ?? { state: 'unpaired', permissions: [] }
@@ -97,6 +106,7 @@ export function ServerDialog({ onClose }: { onClose: () => void }) {
   const pair = () =>
     run(
       async () => {
+        onPair() // Keep the result and permissions visible for a user-initiated pairing.
         await tasty.pairServer(isLink ? { link: linkOrCode, name } : { url, code: linkOrCode, name })
         setPairing(false)
         setLinkOrCode('')
@@ -212,7 +222,7 @@ export function ServerDialog({ onClose }: { onClose: () => void }) {
           </label>
         )}
 
-        <AppLockSettings />
+        <AppLockSettings onError={setErr} />
 
         {msg && <p className="ok-box">{msg}</p>}
         {err && <p className="error-box">{err}</p>}

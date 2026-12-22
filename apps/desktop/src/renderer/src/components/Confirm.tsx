@@ -1,7 +1,7 @@
-import { useEffect, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import type { ReactNode } from 'react'
+import { Modal } from './Modal'
 
-/** A small in-app confirmation (Enter confirms, Escape cancels). */
+/** A small in-app confirmation. "Keep" has the first focus; Escape keeps too. */
 export function Confirm({
   title,
   children,
@@ -19,33 +19,19 @@ export function Confirm({
   onConfirm: () => void
   onCancel: () => void
 }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        onCancel()
-      } else if (e.key === 'Enter' && !busy) {
-        e.preventDefault()
-        onConfirm()
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [onConfirm, onCancel, busy])
-  return createPortal(
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="modal confirm-dialog" role="alertdialog" aria-label={title}>
-        <h2>{title}</h2>
-        {children}
-        <div className="modal-actions">
-          <span className="spacer" />
-          <button onClick={onCancel}>Keep</button>
-          <button className={danger ? 'primary sell' : 'primary'} autoFocus disabled={busy} onClick={onConfirm}>
-            {busy ? 'Waiting…' : confirmLabel}
-          </button>
-        </div>
+  return (
+    <Modal className="confirm-dialog" label={title} alert onEscape={onCancel} onBackdrop={onCancel}>
+      <h2>{title}</h2>
+      {children}
+      <div className="modal-actions">
+        <span className="spacer" />
+        <button data-safe onClick={onCancel}>
+          Keep
+        </button>
+        <button className={danger ? 'primary sell' : 'primary'} disabled={busy} onClick={onConfirm}>
+          {busy ? 'Waiting…' : confirmLabel}
+        </button>
       </div>
-    </div>,
-    document.body
+    </Modal>
   )
 }

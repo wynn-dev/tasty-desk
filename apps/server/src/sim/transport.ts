@@ -1,14 +1,15 @@
-import { ApiError, buildOcc, occToStreamer, parseOcc, type Query, type Transport } from '@tasty-desk/core'
+import { ApiError, buildOcc, occToStreamer, rootUnderlying, underlyingSymbol, type Query, type Transport } from '@tasty-desk/core'
 import { signedNet } from '@tasty-desk/core/pricing'
 import type { LegAction } from '@tasty-desk/core/types'
 import { daysBetween, easternDateOf, yearsToExpiry } from '@tasty-desk/core/options'
-import { canonicalEquity, FUTURE_PRODUCTS, MockMarket, nextFridays, simExpirations, strikeStep, thirdFriday, type SimExpiration } from './market'
+import { FUTURE_PRODUCTS, isAdjustedRoot, MockMarket, nextFridays, simExpirations, strikeStep, thirdFriday, type SimExpiration } from './market'
 import { MockStreamServer } from './streamServer'
 
 /** The simulator has two accounts so account routing is exercised end to end. */
+const prefix = process.env.TDSRV_SIM_ACCOUNT_PREFIX || '5WT'
 export const SIM_ACCOUNTS = [
-  { number: '5WT00001', nickname: 'Simulator', type: 'Individual', authority: 'owner' },
-  { number: '5WT00002', nickname: 'Simulator IRA', type: 'Traditional IRA', authority: 'owner' }
+  { number: `${prefix}00001`, nickname: 'Simulator', type: 'Individual', authority: 'owner' },
+  { number: `${prefix}00002`, nickname: 'Simulator IRA', type: 'Traditional IRA', authority: 'owner' }
 ] as const
 const ACCT = SIM_ACCOUNTS[0].number
 const PER_PAGE_MAX = 200
@@ -329,7 +330,7 @@ export class MockTransport implements Transport {
 
   private underlyingOf(l: any) {
     if (!l) return ''
-    if (l['instrument-type'] === 'Equity Option') return parseOcc(l.symbol)?.root ?? l.symbol
+    if (l['instrument-type'] === 'Equity Option') return underlyingSymbol(l.symbol)
     if (l['instrument-type'] === 'Future') return l.symbol.replace(/[FGHJKMNQUVXZ]\d$/, '')
     return l.symbol
   }
@@ -457,6 +458,7 @@ export class MockTransport implements Transport {
   }
 
   private equityChain(name: string) {
+    if (isAdjustedRoot(name)) return []
     const u = this.market.equity(name)
     const symbol = u.symbol
     const now = Date.now()
@@ -466,7 +468,7 @@ export class MockTransport implements Transport {
       // OCC roots have no slash: BRK/B is BRKB
       const root = e.root.replace('/', '')
       // no options rather than ones that would be priced on another equity
-      if (!/^[A-Z0-9]{1,6}$/.test(root) || canonicalEquity(root) !== symbol) continue
+      if (!/^[A-Z0-9]{1,6}$/.test(root) || rootUnderlying(root) !== symbol) continue
       const list = byRoot.get(root) ?? []
       list.push(e)
       byRoot.set(root, list)
@@ -499,7 +501,7 @@ export class MockTransport implements Transport {
   private marketMetrics(symbols: string[]) {
     const now = Date.now()
     return symbols
-      .filter((s) => /^[A-Z][A-Z0-9./]{0,6}$/.test(s))
+      .filter((s) => /^[A-Z][A-Z0-9./]{0,6}$/.test(s) && !isAdjustedRoot(s))
       .map((name) => {
         const u = this.market.equity(name)
         const symbol = u.symbol
@@ -733,7 +735,7 @@ export class MockTransport implements Transport {
 
     if (method === 'GET' && path === '/instruments/equities') {
       return r({
-        items: arr('symbol').map((s) => {
+        items: arr('symbol').filter((s) => !isAdjustedRoot(s)).map((s) => {
           const u = this.market.equity(s.toUpperCase())
           return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity' }
         })

@@ -8,6 +8,7 @@ const events: Record<string, string> = {
   account: EVT.account,
   status: EVT.status,
   link: EVT.link,
+  linkPick: EVT.linkPick,
   stage: EVT.stage,
   settings: EVT.settings,
   addPanel: EVT.addPanel,
@@ -25,20 +26,10 @@ const events: Record<string, string> = {
 
 const invoke = (ch: string, ...args: unknown[]) => ipcRenderer.invoke(ch, ...args)
 
-// Prefetch initial window state immediately in preload so it runs in parallel
-// with parsing the renderer CSS/JS bundles.
-let prefetchedInit: Promise<unknown> | null = invoke(IPC.init)
-prefetchedInit.catch(() => {})
-
 const api: TastyApi = {
-  init: () => {
-    if (prefetchedInit) {
-      const p = prefetchedInit
-      prefetchedInit = null
-      return p
-    }
-    return invoke(IPC.init)
-  },
+  // Snapshot when the renderer is ready to subscribe. Pairing can finish
+  // while its bundles load, before any status listener exists.
+  init: () => invoke(IPC.init),
   saveLayout: (layout) => ipcRenderer.send(IPC.saveLayout, layout),
   popout: (seed, x, y) => invoke(IPC.popout, seed, x, y),
   newWindow: () => invoke(IPC.newWindow),
@@ -67,14 +58,16 @@ const api: TastyApi = {
   submitIntent: (p) => invoke(IPC.submitIntent, p),
   cancelOrder: (p) => invoke(IPC.cancelOrder, p),
   cancelOrders: (jobs) => invoke(IPC.cancelOrders, jobs),
+  reviewCancelAgain: (id) => invoke(IPC.reviewCancelAgain, id),
   intents: () => invoke(IPC.intents),
   recheckIntent: (id) => invoke(IPC.recheckIntent, id),
-  acknowledgeIntent: (id) => invoke(IPC.acknowledgeIntent, id),
+  acknowledgeIntent: (id, seen) => invoke(IPC.acknowledgeIntent, id, seen),
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
 
   linkState: () => invoke(IPC.linkGet),
   setLink: (color, inst) => ipcRenderer.send(SEND.linkSet, color, inst),
+  pickLink: (color) => ipcRenderer.send(SEND.linkPick, color),
   stage: (order) => ipcRenderer.send(SEND.stage, order),
 
   subscribeQuotes: (s) => ipcRenderer.send(SEND.quoteSub, s),

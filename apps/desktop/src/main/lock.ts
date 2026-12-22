@@ -20,6 +20,7 @@ export interface OrderGrant {
 }
 
 const LOCKED = 'Tasty Desk is locked. Unlock it first.'
+const VOIDED = 'Tasty Desk was locked, or its lock settings changed, after this was requested. Try again.'
 
 /**
  * macOS user presence through Touch ID. Electron's promptTouchID asks for
@@ -42,7 +43,8 @@ export const touchIdAuthenticator: Authenticator = async (reason) => {
  * Locks the windows (they show a lock screen and no account data) on launch,
  * on sleep or screen lock, and after `idleMinutes` without keyboard or mouse
  * input anywhere on the Mac; unlocking takes Touch ID or the account
- * password. Order actions ask again (every time, or once per unlock).
+ * password. Order actions ask again (every time, or once per unlock), and so
+ * does weakening the protection. Only a check that succeeded counts.
  * Enforced here in main: a renderer cannot skip it.
  */
 export class AppLock {
@@ -50,9 +52,10 @@ export class AppLock {
   private reason: string | undefined
   private error: string | undefined
   private prompt: Promise<AuthResult> | null = null
+  /** when a check last SUCCEEDED since the last lock (never set by a fallback); 0 = none */
   private lastAuthAt = 0
   private idleTimer: NodeJS.Timeout | null = null
-  /** bumps on every lock: grants from before are dead */
+  /** bumps on every lock and policy change: requests and grants from before are dead */
   private epoch = 0
   /** order prompts run one after another, never shared between actions */
   private chain: Promise<unknown> = Promise.resolve()
@@ -128,7 +131,8 @@ export class AppLock {
       this.locked = false
       this.reason = undefined
       this.error = r.ok ? undefined : `${r.error}: app lock cannot protect this Mac`
-      this.lastAuthAt = Date.now()
+      // Without a working check the desk is shown, but nobody proved presence.
+      if (r.ok) this.lastAuthAt = Date.now()
     } else this.error = r.error
     this.emit()
     return this.state()
@@ -139,46 +143,71 @@ export class AppLock {
    * action (`scope`: an intent id, a cancel target, an enumerated batch).
    * - prompts are serialized: concurrent actions each get their own prompt
    *   (or, with "once per unlock", none), never someone else's answer;
-   * - the lock is checked before AND after the prompt; locking kills grants;
+   * - refused at once while locked; a lock (or policy change) at any time after
+   *   the request, queued or prompting, voids it and any grant it got;
    * - when user presence cannot be established (no Touch ID and no password)
-   *   it fails closed, except against the simulator (`env` 'mock').
+   *   it fails closed, except against the simulator (`env` 'mock'), and that
+   *   exception covers this one action only.
    * Throws when the user declines or the app is locked.
    */
   authorize(scope: string, what: string, env: string | undefined): Promise<OrderGrant> {
-    const run = async (): Promise<OrderGrant> => {
-      if (this.locked) throw new Error(LOCKED)
-      const epoch = this.epoch
-      const recent = this.settings.orderAuth === 'unlock' && this.lastAuthAt && Date.now() - this.lastAuthAt < Math.max(1, this.settings.idleMinutes) * 60_000
-      if (!recent) {
-        this.pendingOrderPrompts++
-        this.emit()
-        let r: AuthResult
-        try {
-          r = await this.authenticate(what)
-        } finally {
-          this.pendingOrderPrompts--
-          this.emit()
-        }
-        if (this.locked || this.epoch !== epoch) throw new Error(LOCKED)
-        if (!r.ok) {
-          if (!(r.unavailable && env === 'mock'))
-            throw new Error(
-              r.unavailable
-                ? `Not sent: user presence could not be established (${r.error}). Set a login password (and Touch ID) on this Mac to trade.`
-                : r.error === 'Cancelled'
-                  ? 'Not sent: Touch ID was cancelled.'
-                  : `Not sent: ${r.error}`
-            )
-        }
-        this.lastAuthAt = Date.now()
+    return this.request(scope, what, async () => {
+      const recent = this.settings.orderAuth === 'unlock' && this.lastAuthAt && Date.now() - this.lastAuthAt < reuseMs(this.settings)
+      if (recent) return () => {}
+      const r = await this.promptFor(what)
+      if (!r.ok && !(r.unavailable && env === 'mock'))
+        throw new Error(
+          r.unavailable
+            ? `Not sent: user presence could not be established (${r.error}). Set a login password (and Touch ID) on this Mac to trade.`
+            : r.error === 'Cancelled'
+              ? 'Not sent: Touch ID was cancelled.'
+              : `Not sent: ${r.error}`
+        )
+      return () => {
+        if (r.ok) this.lastAuthAt = Date.now()
       }
-      if (this.locked || this.epoch !== epoch) throw new Error(LOCKED)
-      const valid = () => !this.locked && this.epoch === epoch
+    })
+  }
+
+  /**
+   * Before a protection is weakened (this lock, the server's read-only mode,
+   * agent approval): always a prompt of its own that must succeed, whatever
+   * the order policy or environment. It never counts as an order's check.
+   */
+  confirm(what: string): Promise<OrderGrant> {
+    return this.request(`confirm:${what}`, what, async () => {
+      const r = await this.promptFor(what)
+      if (!r.ok) throw new Error(`Not changed: ${r.error === 'Cancelled' ? 'Touch ID was cancelled.' : r.error}`)
+      return () => {}
+    })
+  }
+
+  /** Protection settings do not change while locked. */
+  assertUnlocked() {
+    if (this.locked) throw new Error(LOCKED)
+  }
+
+  /**
+   * Queue `check` behind earlier prompts and turn its success into a grant.
+   * Lock and epoch are taken now, when the action is requested, not when its
+   * turn comes. `check` returns what to record once the grant holds.
+   */
+  private async request(scope: string, what: string, check: () => Promise<() => void>): Promise<OrderGrant> {
+    this.assertUnlocked()
+    const epoch = this.epoch
+    const valid = () => !this.locked && this.epoch === epoch
+    const alive = () => {
+      if (!valid()) throw new Error(this.locked ? LOCKED : VOIDED)
+    }
+    const run = async (): Promise<OrderGrant> => {
+      alive()
+      const record = await check().finally(alive)
+      record()
       return {
         scope,
         valid,
         assertValid: () => {
-          if (!valid()) throw new Error(`${LOCKED} (locked while "${what}" was in progress; it was not retried)`)
+          if (!valid()) throw new Error(`${this.locked ? LOCKED : VOIDED} ("${what}" was in progress; it was not retried)`)
         }
       }
     }
@@ -187,12 +216,35 @@ export class AppLock {
     return p
   }
 
-  update(patch: Partial<LockSettings>): LockState {
+  private async promptFor(what: string): Promise<AuthResult> {
+    this.pendingOrderPrompts++
+    this.emit()
+    try {
+      return await this.authenticate(what)
+    } finally {
+      this.pendingOrderPrompts--
+      this.emit()
+    }
+  }
+
+  /**
+   * Change the lock policy: never while locked, and weakening it takes a fresh
+   * check. A change voids everything the old policy had allowed.
+   */
+  async update(patch: Partial<LockSettings>): Promise<LockState> {
+    this.assertUnlocked()
     const next: LockSettings = { ...this.settings }
     if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled
     if (Number.isFinite(patch.idleMinutes)) next.idleMinutes = Math.max(0, Math.min(240, Math.round(patch.idleMinutes!)))
     if (patch.orderAuth === 'every' || patch.orderAuth === 'unlock') next.orderAuth = patch.orderAuth
+    const cur = this.settings
+    if (next.enabled === cur.enabled && next.idleMinutes === cur.idleMinutes && next.orderAuth === cur.orderAuth) return this.state()
+    const weaker = weakened(cur, next)
+    // A grant that still holds also means `cur` is still the policy.
+    if (weaker) (await this.confirm(weaker)).assertValid()
     this.settings = next
+    this.epoch++
+    this.lastAuthAt = 0
     this.save(next)
     this.emit()
     return this.state()
@@ -208,6 +260,21 @@ export class AppLock {
     this.emit()
     return this.prompt
   }
+}
+
+/** "Once per unlock": how long one successful check covers orders. */
+const reuseMs = (s: LockSettings) => Math.max(1, s.idleMinutes) * 60_000
+
+/** What a policy change gives up, for the Touch ID prompt; undefined when nothing gets weaker. */
+function weakened(cur: LockSettings, next: LockSettings): string | undefined {
+  const idle = (s: LockSettings) => (s.idleMinutes > 0 ? s.idleMinutes : Infinity)
+  const lost = [
+    cur.enabled && !next.enabled && 'turn off the app lock',
+    cur.orderAuth === 'every' && next.orderAuth === 'unlock' && 'stop asking for every order',
+    cur.enabled && next.enabled && idle(next) > idle(cur) && 'wait longer before locking',
+    cur.orderAuth === 'unlock' && next.orderAuth === 'unlock' && reuseMs(next) > reuseMs(cur) && 'let one unlock cover orders for longer'
+  ].filter(Boolean)
+  return lost.length ? lost.join(' and ') : undefined
 }
 
 function safeCanPromptTouchID() {
@@ -238,7 +305,7 @@ export function orderPrompt(method: string, params: unknown, orders: Order[], in
       // Show exactly what the server will send: the frozen, reviewed request.
       const it = p.intentId ? intents.get(p.intentId) : undefined
       if (!it) return `send a reviewed order on ${p.accountNumber ?? 'your account'}`
-      const what = it.operation === 'replace' ? 'change an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
+      const what = it.operation === 'replace' ? 'change an order' : it.operation === 'cancel' ? 'cancel an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
       // The server's summary already names the account and environment.
       return `${what}: ${it.summary.join(', ')}`
     }

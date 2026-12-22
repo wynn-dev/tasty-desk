@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from 'react'
-import type { BootState, Freshness, LockState } from '@shared/desktop'
+import type { Freshness, LockState } from '@shared/desktop'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import { tasty } from '../api'
 import { resubscribeAll, seedQuotes } from './quotes'
-import { initUserState } from './userState'
+import { applyUserState } from './userState'
 
 /** Minimal observable value for app-wide state. */
 class Box<T> {
@@ -61,12 +61,17 @@ export const testHooks = () => hooks
 
 let lastSession = 0
 let serverWasUp = false
-/**
- * Listen first, then seed everything from the boot payload (one IPC round
- * trip). Events that raced the payload are older than it, so it wins.
- */
-export function initAppStores(boot: BootState) {
-  tasty.on('status', (s) => {
+
+export async function initAppStores() {
+  // Subscribe before requesting the snapshot. Replay updates received while
+  // the reply is in flight before rendering the first frame.
+  let pending: (() => void)[] | null = []
+  const afterSnapshot = <T>(apply: (value: T) => void) => (value: T) => {
+    if (pending) pending.push(() => apply(value))
+    else apply(value)
+  }
+
+  const onStatus = (s: ConnectionStatus) => {
     // Agent settings come from the server: refresh them whenever the link comes up.
     const up = s.server?.state === 'connected'
     if (up && !serverWasUp) void tasty.agentStatus().then((a) => agentBox.set(a), () => {})
@@ -77,16 +82,22 @@ export function initAppStores(boot: BootState) {
     }
     lastSession = s.sessionId
     statusBox.set(s)
-  })
-  tasty.on('settings', (s) => settingsBox.set(s))
-  tasty.on('account', (a) => accountBox.set(a))
-  tasty.on('link', (l) => linkBox.set({ ...l }))
+  }
+  tasty.on('status', afterSnapshot(onStatus))
+  tasty.on('settings', afterSnapshot((s) => settingsBox.set(s)))
+  tasty.on('account', afterSnapshot((a) => accountBox.set(a)))
+  tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
   tasty.on('stage', (o) => stageListeners.forEach((cb) => cb(o)))
-  tasty.on('agentStatus', (a) => agentBox.set(a))
+  tasty.on('agentStatus', afterSnapshot((a) => agentBox.set(a)))
   tasty.on('intent', (i) => putIntent(i))
+  tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
-  tasty.on('lock', (l) => lockBox.set(l))
-  tasty.on('freshness', (f) => freshnessBox.set(f))
+  tasty.on('lock', afterSnapshot((l) => lockBox.set(l)))
+  tasty.on('freshness', afterSnapshot((f) => freshnessBox.set(f)))
+  tasty.on('userState', afterSnapshot(applyUserState))
+
+  const init = await tasty.init()
+  const { boot } = init
   const { status } = boot
   hooks = boot.testHooks
   lastSession = status.sessionId
@@ -99,7 +110,9 @@ export function initAppStores(boot: BootState) {
   freshnessBox.set(boot.freshness)
   if (boot.agent) agentBox.set(boot.agent)
   seedQuotes(boot.quotes)
-  initUserState(boot.userState)
+  for (const entry of boot.userState) applyUserState(entry)
+  for (const apply of pending) apply()
+  pending = null
   // Defer secondary IPC fetches until after the first painted frame.
   setTimeout(() => {
     void tasty.intents().then((list) => {
@@ -107,6 +120,7 @@ export function initAppStores(boot: BootState) {
     }, () => {})
     if (!boot.agent && !agentBox.get()) void tasty.agentStatus().then((a) => !agentBox.get() && agentBox.set(a), () => {})
   }, 0)
+  return init
 }
 
 export const useStatus = () => statusBox.use()
@@ -123,8 +137,24 @@ export function useLinked(color: LinkColor): Instrument | undefined {
   return color === 'none' ? undefined : l[color]
 }
 
+const picks: Partial<Record<LinkColor, number>> = {}
+const countPick = (color: LinkColor) => (picks[color] = (picks[color] ?? 0) + 1)
+
+/**
+ * Call when a symbol is asked for in a link group, before looking it up. The
+ * returned check says whether it is still the newest pick there, in any panel
+ * or window: answers may come in any order, only the newest pick is applied.
+ */
+export function startPick(color: LinkColor): () => boolean {
+  if (color === 'none') return () => true
+  const mine = countPick(color)
+  tasty.pickLink(color)
+  return () => picks[color] === mine
+}
+
 export function setLinked(color: LinkColor, inst: Instrument) {
   if (color === 'none') return
+  startPick(color)
   linkBox.set({ ...linkBox.get(), [color]: inst })
   tasty.setLink(color, inst)
 }

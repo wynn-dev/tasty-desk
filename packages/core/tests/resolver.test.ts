@@ -36,3 +36,53 @@ describe('futures alias', () => {
     expect(calls).toBe(3)
   })
 })
+
+describe('share classes and option roots', () => {
+  /** Knows the names tastytrade uses, and records what it is asked for. */
+  const setup = () => {
+    const asked: string[] = []
+    const known = ['BRK/B', 'BF/B', 'SPX', 'AAPL']
+    const api = {
+      equities: async (symbols: string[]) => {
+        asked.push(...symbols)
+        return symbols.filter((s) => known.includes(s)).map((s) => ({ symbol: s, 'streamer-symbol': s, 'option-tick-sizes': [{ value: '0.05' }] }))
+      },
+      futures: async () => [fut('/ESZ6', '2099-12-18')]
+    } as unknown as TastyApi
+    return { r: new SymbolResolver(api), asked }
+  }
+
+  it.each([
+    ['BRK.B', 'BRK/B'],
+    ['brk.b', 'BRK/B'],
+    ['BRK/B', 'BRK/B'],
+    ['BF.B', 'BF/B'],
+    ['SPX', 'SPX'],
+    ['AAPL', 'AAPL']
+  ])('stock or index %s is looked up as %s', async (input, symbol) => {
+    const { r, asked } = setup()
+    expect((await r.resolve(input)).symbol).toBe(symbol)
+    expect(asked).toEqual([symbol])
+  })
+
+  it('leaves futures alone', async () => {
+    const { r, asked } = setup()
+    expect(await r.resolve('/ES')).toMatchObject({ symbol: '/ESZ6', underlying: '/ES' })
+    expect(asked).toEqual([])
+  })
+
+  it.each([
+    ['BRKB  261224C00245000', 'BRK/B', '.BRKB261224C245'],
+    ['BFB   261224C00045000', 'BF/B', '.BFB261224C45'],
+    ['SPX   261218P06000000', 'SPX', '.SPX261218P6000'],
+    ['SPXW  261224P06000000', 'SPX', '.SPXW261224P6000'],
+    ['SPXO  261224P06000000', 'SPX', '.SPXO261224P6000'],
+    ['AAPL  261224C00270000', 'AAPL', '.AAPL261224C270']
+  ])('option %s is on %s and stays the same contract', async (option, underlying, streamerSymbol) => {
+    for (const resolve of [(r: SymbolResolver) => r.resolve(option), (r: SymbolResolver) => r.resolveTyped(option, 'Equity Option')]) {
+      const { r, asked } = setup()
+      expect(await resolve(r)).toMatchObject({ symbol: option, streamerSymbol, underlying, tickSizes: [{ value: 0.05 }] })
+      expect(asked).toEqual([underlying])
+    }
+  })
+})

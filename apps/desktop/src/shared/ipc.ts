@@ -48,6 +48,7 @@ export const IPC = {
   submitIntent: 'order:submitIntent',
   cancelOrder: 'order:cancel',
   cancelOrders: 'order:cancelMany',
+  reviewCancelAgain: 'order:reviewCancelAgain',
   intents: 'intent:list',
   recheckIntent: 'intent:recheck',
   acknowledgeIntent: 'intent:acknowledge',
@@ -72,6 +73,7 @@ export const SEND = {
   tsSub: 'md:tsSub',
   tsUnsub: 'md:tsUnsub',
   linkSet: 'link:set',
+  linkPick: 'link:pick',
   stage: 'link:stage',
   rendererPerf: 'perf:renderer',
   mark: 'perf:mark',
@@ -91,6 +93,7 @@ export const EVT = {
   account: 'acct:update',
   status: 'status:update',
   link: 'link:update',
+  linkPick: 'link:picked',
   stage: 'link:staged',
   settings: 'settings:update',
   addPanel: 'win:addPanel',
@@ -168,15 +171,20 @@ export interface TastyApi {
   cancelOrder(p: { accountNumber: string; orderId?: string; complexOrderId?: string }): Promise<OrderIntent>
   /** Cancel All: ONE authorization prompt listing every order, then one cancel each (at most 4 at a time). */
   cancelOrders(jobs: CancelJob[]): Promise<CancelJobResult[]>
+  /** Review another cancel after an unknown one (`canCancelAgain`). Sends nothing: show its summary, then submitIntent. */
+  reviewCancelAgain(intentId: string): Promise<OrderIntent>
   /** Recent intents (all devices and agents), newest first. */
   intents(): Promise<OrderIntent[]>
   recheckIntent(intentId: string): Promise<OrderIntent>
-  acknowledgeIntent(intentId: string): Promise<OrderIntent>
+  /** `seen`: the `broker.updatedAt` that was on screen (0 without one); anything newer is shown again. */
+  acknowledgeIntent(intentId: string, seen: number): Promise<OrderIntent>
 
   remoteWatchlists(): Promise<Watchlist[]>
 
   linkState(): Promise<LinkState>
   setLink(color: LinkColor, instrument: Instrument): void
+  /** Tell the other windows a newer symbol was asked for in this link group. */
+  pickLink(color: LinkColor): void
   stage(order: StagedOrder): void
 
   subscribeQuotes(symbols: string[]): void
@@ -213,6 +221,7 @@ export interface TastyApi {
   on(evt: 'account', cb: (p: AccountSnapshot) => void): () => void
   on(evt: 'status', cb: (p: ConnectionStatus) => void): () => void
   on(evt: 'link', cb: (p: LinkState) => void): () => void
+  on(evt: 'linkPick', cb: (color: LinkColor) => void): () => void
   on(evt: 'stage', cb: (p: StagedOrder) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void

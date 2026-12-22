@@ -7,18 +7,20 @@ import {
   type IDockviewHeaderActionsProps,
   type IDockviewPanelProps
 } from 'dockview-react'
+import { cancelResults, shownVersion } from '@shared/cancels'
 import type { DesktopInit } from '@shared/desktop'
-import type { PanelKind, PanelSeed } from '@shared/types'
+import type { OrderIntent, PanelKind, PanelSeed } from '@shared/types'
 import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
-import { Icon } from './components/common'
+import { Icon, PanelLink } from './components/common'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
-import { dismissAlarm, useAlarms, useFreshness, useLock, useStatus } from './store/app'
+import { cancelResultText } from './orders'
+import { dismissAlarm, useAlarms, useFreshness, useIntents, useLock, useStatus } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -40,6 +42,30 @@ function AlarmBar() {
         <div key={`${a.time}-${i}`} className={`alarm alarm-${a.level}`}>
           <b>{a.level === 'critical' ? 'ALARM' : 'Warning'}</b> {new Date(a.time).toLocaleTimeString([], { hour12: false })} {a.message}
           <button className="small ghost" onClick={() => dismissAlarm(a)}>
+            Dismiss
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** Cancels whose orders filled, partly filled or ended some other way: shown on every panel layout until dismissed. */
+function CancelResults() {
+  const deviceId = useStatus()?.server?.deviceId
+  const found = cancelResults([...useIntents().values()], deviceId)
+  // Every cancel the notice stands for, or an earlier one would bring it back after a restart.
+  const dismiss = (shown: OrderIntent[]) => void Promise.all(shown.map((i) => tasty.acknowledgeIntent(i.id, shownVersion(i)))).catch(() => {})
+  if (!found.length) return null
+  return (
+    <div className="alarm-bar cancel-results">
+      {found.map(({ intent: i, covers }) => (
+        <div key={i.id} className="alarm alarm-warning" data-intent={i.id}>
+          <span>
+            <b>Cancel result</b> {i.accountNumber}: {cancelResultText(i)} · {i.summary.slice(1, -1).join(', ') || i.summary[0]}
+            {i.error ? ` · ${i.error}` : ''}
+          </span>
+          <button className="small ghost" onClick={() => dismiss(covers)}>
             Dismiss
           </button>
         </div>
@@ -105,7 +131,9 @@ function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BasePa
     return (
       <div data-panel={kind} style={{ display: 'contents' }}>
         <PanelBoundary>
-          <Inner params={params} update={update} setTitle={setTitle} />
+          <PanelLink.Provider value={params.link}>
+            <Inner params={params} update={update} setTitle={setTitle} />
+          </PanelLink.Provider>
         </PanelBoundary>
       </div>
     )
@@ -197,16 +225,13 @@ export function App({ init }: { init: DesktopInit }) {
   const lock = useLock()
   const fresh = useFreshness()
   const locked = !!lock?.locked
-  const [showConn, setShowConn] = useState(false)
+  const [connectionDialog, setConnectionDialog] = useState<'initial' | 'prompt' | 'manual' | 'closed'>('initial')
   const [showAgents, setShowAgents] = useState(false)
-  const prompted = useRef(false)
 
   useEffect(() => {
-    if (status?.server?.state === 'unpaired' && !prompted.current) {
-      prompted.current = true
-      setShowConn(true)
-    }
-  }, [status])
+    if (status?.server?.state === 'unpaired' && connectionDialog === 'initial') setConnectionDialog('prompt')
+    if (status?.server?.state === 'connected' && connectionDialog === 'prompt') setConnectionDialog('closed')
+  }, [status?.server?.state, connectionDialog])
 
   useEffect(
     () =>
@@ -246,16 +271,20 @@ export function App({ init }: { init: DesktopInit }) {
 
   return (
     <div className={`app${locked ? ' locked' : ''}${fresh.live ? '' : ' stale'}`}>
-      {/* While locked the desk stays mounted (unlock is instant) but is not painted: no account data on screen. */}
-      <div className="desk" aria-hidden={locked || undefined} inert={locked || undefined}>
+      {/* While locked the desk stays mounted (unlock is instant) but is not painted: no account data on screen.
+          Modal.tsx makes it inert under any overlay. */}
+      <div className="desk" aria-hidden={locked || undefined}>
         <AccountStrip />
         <AlarmBar />
+        <CancelResults />
         <ConnectionBanner />
         <div className="workspace">
           <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
         </div>
-        <StatusBar onOpenConnection={() => setShowConn(true)} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
-        {showConn && <ServerDialog onClose={() => setShowConn(false)} />}
+        <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
+        {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (
+          <ServerDialog onPair={() => setConnectionDialog('manual')} onClose={() => setConnectionDialog('closed')} />
+        )}
         {showAgents && <AgentDialog onClose={() => setShowAgents(false)} />}
         <AgentApprovalPrompt />
       </div>

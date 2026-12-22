@@ -5,7 +5,7 @@
 // variance, and a skewed smile in standardized moneyness (puts rich for
 // equities and indexes, flatter for commodities).
 
-import { ROOT_UNDERLYING } from '@tasty-desk/core'
+import { rootUnderlying } from '@tasty-desk/core'
 import { easternDateOf, settlementTime, yearsToExpiry } from '@tasty-desk/core/options'
 
 export interface Underlying {
@@ -67,17 +67,8 @@ const VOLS: Record<string, number> = {
   META: 0.36, GOOGL: 0.29, AMD: 0.52, NFLX: 0.37, JPM: 0.22, XOM: 0.25
 }
 
-/** Option roots of the share classes the shared root table does not list. */
-const SHARE_CLASS_ROOTS: Record<string, string> = { BRKA: 'BRK/A', BFA: 'BF/A' }
-
-/**
- * The one name the simulator knows an equity by: BRKB, BRK.B and BRK/B are the
- * same stock. Spot, metrics, chains and option quotes all look equities up by it.
- */
-export function canonicalEquity(symbol: string): string {
-  const s = symbol.replace('.', '/')
-  return ROOT_UNDERLYING[s] ?? SHARE_CLASS_ROOTS[s] ?? s
-}
+/** A name ending in a digit is an adjusted contract's root (AAPL1), never a stock: no equity, chain or metrics of its own. */
+export const isAdjustedRoot = (name: string) => /\d$/.test(name)
 
 const MONTHS = 'FGHJKMNQUVXZ'
 
@@ -255,8 +246,9 @@ export class MockMarket {
     for (const s of Object.keys(KNOWN)) this.equity(s)
   }
 
+  /** BRKB, BRK.B and BRK/B are one stock: spot, metrics, chains and option quotes all look it up by its underlying's name. */
   equity(name: string): Underlying {
-    const symbol = canonicalEquity(name)
+    const symbol = rootUnderlying(name)
     let u = this.underlyings.get(symbol)
     if (u) return u
     const [price, description] = KNOWN[symbol] ?? [20 + hash(symbol) * 400, `${symbol} Corp.`]
@@ -340,7 +332,7 @@ export class MockMarket {
     const u = this.underlyings.get(s)
     if (u) return u
     if (s.startsWith('/')) return this.future(s)
-    if (/^[A-Z][A-Z0-9./]{0,6}$/.test(s)) return this.equity(s)
+    if (/^[A-Z][A-Z0-9./]{0,6}$/.test(s) && !isAdjustedRoot(s)) return this.equity(s)
     return undefined
   }
 
@@ -348,7 +340,7 @@ export class MockMarket {
   parseOptionStreamer(s: string): OptionRef | undefined {
     let m = /^\.([A-Z0-9][A-Z0-9./]*)(\d{6})([CP])([\d.]+)$/.exec(s)
     if (m) {
-      const root = canonicalEquity(m[1])
+      const root = rootUnderlying(m[1])
       const settlement = m[1] === 'SPX' || m[1] === 'SPXO' ? 'AM' : 'PM'
       return { underlying: root, expiration: `20${m[2].slice(0, 2)}-${m[2].slice(2, 4)}-${m[2].slice(4)}`, call: m[3] === 'C', strike: Number(m[4]), settlement }
     }

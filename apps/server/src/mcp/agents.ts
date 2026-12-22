@@ -1,4 +1,5 @@
 import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, DevicePermission, InstrumentType } from '@tasty-desk/core/types'
+import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
 import type { ApprovalBroker } from '../approvals'
 import { DEFAULT_AGENT_SETTINGS, ENV_LABEL } from '../config'
 import type { Store } from '../db'
@@ -94,14 +95,26 @@ export class AgentService {
     }
   }
 
-  private saveToken(t: string) {
+  /** Store a new token. The caller starts using it once that is committed. */
+  private storeNewToken(): string {
+    const t = generateToken()
     this.opts.store.setSecret(TOKEN_SECRET, this.opts.box.encrypt(TOKEN_SECRET, t))
-    this.token = t
+    return t
+  }
+
+  private settingsVersion(): string {
+    return new Bun.CryptoHasher('sha256').update(JSON.stringify(this.settings)).digest('hex').slice(0, 16)
+  }
+
+  /** Would this patch, decided on the settings of `version`, loosen newer ones? Reductions always apply. */
+  loosensNewer(patch: Partial<AgentSettings>, version: unknown): boolean {
+    return version !== undefined && version !== this.settingsVersion() && loosensUnapproved(this.settings, patch)
   }
 
   status(canAdmin = false): AgentStatus {
     return {
       settings: this.settings,
+      settingsVersion: this.settingsVersion(),
       running: this.settings.enabled && !!this.token,
       url: this.url,
       tokenHint: maskToken(this.token),
@@ -115,19 +128,23 @@ export class AgentService {
     return this.opts.store.recentAudit('agent', AUDIT_KEEP).map(({ actor: _a, deviceId: _d, ...e }) => e)
   }
 
-  update(patch: Partial<AgentSettings>): void {
+  /** `commit` runs the writes in one transaction; nothing in memory changes and nobody is told unless it succeeds. */
+  update(patch: Partial<AgentSettings>, commit: <T>(write: () => T) => T): void {
     const clean = sanitize(patch)
-    const cur = this.settings
-    const next = { ...cur, ...clean, permissions: { ...cur.permissions, ...(clean.permissions ?? {}) } }
-    this.opts.store.setKv('agent', next)
-    if (next.enabled && !this.token) this.saveToken(generateToken())
-    if (!next.enabled) this.opts.approvals.rejectAll()
+    const { enabled, token } = commit(() => {
+      const cur = this.settings
+      const next = { ...cur, ...clean, permissions: { ...cur.permissions, ...(clean.permissions ?? {}) } }
+      this.opts.store.setKv('agent', next)
+      return { enabled: next.enabled, token: next.enabled && !this.token ? this.storeNewToken() : this.token }
+    })
+    this.token = token
+    if (!enabled) this.opts.approvals.rejectAll()
     this.opts.onChange()
   }
 
-  regenerateToken(): void {
+  regenerateToken(commit: <T>(write: () => T) => T): void {
     // The handler reads the token on every request: the old one stops working now.
-    this.saveToken(generateToken())
+    this.token = commit(() => this.storeNewToken())
     this.opts.onChange()
   }
 

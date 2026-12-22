@@ -24,8 +24,20 @@ export class DesktopAnalytics {
   private metrics = new Map<string, MarketMetrics>()
   private surfaces = new Map<string, VolSurface>()
 
-  attach(c: TastyDeskClient) {
+  detach() {
     for (const off of this.offs) off()
+    this.offs = []
+    this.client = null
+  }
+
+  reset() {
+    for (const id of this.windows.keys()) this.dropWindow(id)
+    this.metrics.clear()
+    this.surfaces.clear()
+  }
+
+  attach(c: TastyDeskClient) {
+    this.detach()
     this.client = c
     this.offs = [
       c.on('metrics', (m) => {

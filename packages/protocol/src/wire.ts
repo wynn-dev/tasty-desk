@@ -280,6 +280,13 @@ export interface CancelParams {
   clientRequestId: string
 }
 
+export interface CancelAgainParams {
+  accountNumber: string
+  /** the cancel whose outcome is unknown (`canCancelAgain` on it says this is available) */
+  intentId: string
+  clientRequestId: string
+}
+
 /** Every RPC method: params and result types. */
 export interface Methods {
   status: { params: void; result: ConnectionStatus }
@@ -308,19 +315,22 @@ export interface Methods {
   'orders.submit': { params: SubmitParams; result: OrderIntent }
   /** cancel (no dry-run): creates a cancel intent and sends it, at most once per clientRequestId */
   'orders.cancel': { params: CancelParams; result: OrderIntent }
+  /** review another cancel after an unknown one (nothing is sent until orders.submit) */
+  'orders.cancelAgain': { params: CancelAgainParams; result: OrderIntent }
   'intents.get': { params: { intentId: string }; result: OrderIntent }
-  /** recent intents; `unresolved: true` lists every unknown/pending one regardless of age (no recency limit) */
+  /** recent intents; `unresolved: true` lists every unknown/pending one, and this device's cancels that ended with a fill (or otherwise) it has not acknowledged since, regardless of age (no recency limit) */
   'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
   /** look for evidence of an unknown outcome now */
   'intents.recheck': { params: { intentId: string }; result: OrderIntent }
-  /** the user saw the unknown-outcome warning (kept, not erased) */
-  'intents.acknowledge': { params: { intentId: string }; result: OrderIntent }
+  /** the user saw the unknown-outcome warning or a cancel's result (kept, not erased); `seen` is the `broker.updatedAt` they were shown (0 without one), and without it no result is acknowledged */
+  'intents.acknowledge': { params: { intentId: string; seen?: number }; result: OrderIntent }
   'server.setReadOnly': { params: { readOnly: boolean }; result: ConnectionStatus }
   'devices.list': { params: void; result: DeviceInfo[] }
   'devices.grant': { params: { deviceId: string; permissions: DevicePermission[] }; result: DeviceInfo }
   'devices.revoke': { params: { deviceId: string }; result: DeviceInfo }
   'agent.status': { params: void; result: AgentStatus }
-  'agent.update': { params: { patch: Partial<AgentSettings> }; result: AgentStatus }
+  /** With `settingsVersion`, a change that lets agents do more unapproved is refused if the settings are no longer that version. */
+  'agent.update': { params: { patch: Partial<AgentSettings>; settingsVersion?: string }; result: AgentStatus }
   'agent.regenerateToken': { params: void; result: AgentStatus }
   /** reveals the MCP bearer token (admin only; the desktop puts it on the clipboard) */
   'agent.token': { params: void; result: { token: string; url: string } }
@@ -374,9 +384,10 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'ts.sub': 'read',
   'ts.unsub': 'read',
   'orders.preview': 'preview',
-  // trade for place/bracket, modify for replace: checked per intent by the server
+  // plus trade for place/bracket, modify for replace; a reviewed cancel needs only modify: checked per intent by the server
   'orders.submit': 'preview',
   'orders.cancel': 'modify',
+  'orders.cancelAgain': 'modify',
   'intents.get': 'read',
   'intents.list': 'read',
   'intents.recheck': 'read',

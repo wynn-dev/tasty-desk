@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DevicePermission } from '@tasty-desk/core/types'
-import { TastyDeskClient, generateDeviceKey, softwareSigner, type DeviceSigner } from '@tasty-desk/protocol'
+import { TastyDeskClient, generateDeviceKey, softwareSigner, type DeviceSigner, type WebSocketLike } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
 import { defaultConfig, ensureDir, saveConfig, type ServerConfig } from '../src/config'
 import { Store } from '../src/db'
@@ -19,7 +19,7 @@ export interface Harness {
 }
 
 /** A simulator server on a random loopback port with a throwaway config dir. */
-export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; env?: 'mock'; surface?: import('../src/analytics/surface').SurfaceOptions } = {}): Promise<Harness> {
+export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; env?: 'mock'; surface?: import('../src/analytics/surface').SurfaceOptions } = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'tdsrv-test-'))
   const configDir = join(root, 'cfg')
   ensureDir(configDir)
@@ -33,7 +33,7 @@ export async function startServer(patch: Partial<ServerConfig> = {}, opts: { for
     box: loadMasterKey(configDir).box,
     forceReadOnly: !!opts.forceReadOnly,
     log: () => {},
-    devicePollMs: 100,
+    devicePollMs: opts.devicePollMs ?? 100,
     heartbeatMs: opts.heartbeatMs,
     env: opts.env,
     surface: opts.surface
@@ -64,8 +64,45 @@ export async function makeSigner() {
   return softwareSigner(key.privateKeyPkcs8, key.publicKey)
 }
 
+/**
+ * A WebSocket that hands each event over on its own turn of the event loop.
+ *
+ * Bun's `expect(promise).rejects` waits by running the event loop on the spot. A test that reached it
+ * straight from a reply would do so inside this socket's message callback, and the nested loop read other
+ * sockets into the buffer Bun was still parsing: the socket then dropped with 1002 "unsupported control
+ * frame", and a later test failed with "Not connected". The desktop and tdsrv don't wait that way.
+ */
+function testSocket(url: string): WebSocketLike {
+  const ws = new WebSocket(url)
+  const out: WebSocketLike = {
+    get binaryType() {
+      return ws.binaryType
+    },
+    set binaryType(t) {
+      ws.binaryType = t as BinaryType
+    },
+    get readyState() {
+      return ws.readyState
+    },
+    get bufferedAmount() {
+      return ws.bufferedAmount
+    },
+    send: (data) => ws.send(data as string),
+    close: (code, reason) => ws.close(code, reason),
+    onopen: null,
+    onmessage: null,
+    onclose: null,
+    onerror: null
+  }
+  ws.onopen = (e) => void setImmediate(() => out.onopen?.(e))
+  ws.onmessage = (e) => void setImmediate(() => out.onmessage?.(e))
+  ws.onclose = (e) => void setImmediate(() => out.onclose?.(e))
+  ws.onerror = (e) => void setImmediate(() => out.onerror?.(e))
+  return out
+}
+
 export function newClient(url: string, signer: DeviceSigner, deviceId?: string) {
-  return new TastyDeskClient({ url, signer, deviceId, client: { name: 'test', version: '1', platform: 'test' }, timeoutMs: 15_000 })
+  return new TastyDeskClient({ url, signer, deviceId, createSocket: testSocket, client: { name: 'test', version: '1', platform: 'test' }, timeoutMs: 15_000 })
 }
 
 /** Pair a fresh device with the given permissions. */

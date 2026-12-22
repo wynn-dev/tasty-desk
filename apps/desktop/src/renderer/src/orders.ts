@@ -38,3 +38,10 @@ export const CANCEL_RESULT_TEXT: Record<string, string> = {
   mixed: 'group ended mixed (some filled, some cancelled): check positions',
   other: 'ended without a confirmed cancel (expired, rejected or removed)'
 }
+
+/** What happened to the orders of a cancel: "partly filled, rest cancelled · #1000 filled 5 of 10 (Cancelled)". */
+export function cancelResultText(i: OrderIntent): string {
+  const orders = (i.broker?.orders ?? []).map((o) => `#${o.id} ${o.filledQuantity ? `filled ${o.filledQuantity}${o.quantity ? ` of ${o.quantity}` : ''} (${o.status})` : o.status}`)
+  const result = i.broker?.cancelResult
+  return [result && (CANCEL_RESULT_TEXT[result] ?? result), ...orders].filter(Boolean).join(' · ')
+}

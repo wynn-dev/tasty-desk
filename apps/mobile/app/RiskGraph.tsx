@@ -2,33 +2,24 @@
 // today (dashed, Black-Scholes with each leg's live IV) across ±15% of spot,
 // with breakevens, max profit and max loss.
 import * as UI from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef } from 'react'
 import { pnl, px } from '../lib/format'
-import { riskCurve, riskLegsOf, type RiskCurve } from '../lib/options'
+import { riskCurve, riskLegsOf, type RiskCurve, type RiskMarket } from '../lib/options'
 import { netPrices } from '../lib/pricing'
 import { getQuote } from '../lib/quotes'
+import { barText, useTextScale } from '../lib/textScale'
 import type { TicketDraft } from '../lib/ticket'
 import { Empty, Stat } from './bits'
+import { useSize } from './size'
 import { usePalette } from './theme'
 import type { SkContext } from './grid/CanvasGrid'
 import { textCache, type GridPalette } from './grid/textCache'
 
-export function RiskGraph({ draft, spot, multiplier }: { draft: TicketDraft; spot?: number; multiplier: number }) {
+export function RiskGraph({ draft, spot, market }: { draft: TicketDraft; spot?: number; market: RiskMarket }) {
   const pal = usePalette()
+  const k = barText(useTextScale())
   const host = useRef<HTMLDivElement | null>(null)
-  const [size, setSize] = useState({ w: 0, h: 0 })
-  useEffect(() => {
-    const el = host.current
-    if (!el) return
-    const m = () => {
-      const r = el.getBoundingClientRect()
-      setSize({ w: Math.round(r.width), h: Math.round(r.height) })
-    }
-    m()
-    const ro = new ResizeObserver(m)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
+  const size = useSize(host)
 
   const curve = useMemo<RiskCurve | null>(() => {
     if (!draft.legs.length || spot === undefined) return null
@@ -37,11 +28,10 @@ export function RiskGraph({ draft, spot, multiplier }: { draft: TicketDraft; spo
     if (unit === undefined) return null
     const effect = draft.legs.length > 1 ? (draft.priceEffect ?? n?.mid.effect ?? 'Debit') : draft.legs[0].side === 'buy' ? 'Debit' : 'Credit'
     const legs = riskLegsOf(draft.legs, (s) => getQuote(s)?.iv)
-    const mult = draft.legs.some((l) => l.instrument.instrumentType.includes('Option')) ? multiplier : 1
-    return riskCurve({ legs, quantity: draft.quantity, multiplier: mult, netPrice: effect === 'Debit' ? unit : -unit, spot })
-  }, [draft, spot, multiplier])
+    return riskCurve({ legs, quantity: draft.quantity, multiplier: market.multiplier, rate: market.rate, netPrice: effect === 'Debit' ? unit : -unit, spot })
+  }, [draft, spot, market])
 
-  if (!curve || spot === undefined) return <Empty>Stage legs from the chain to see the risk graph.</Empty>
+  if (!curve || spot === undefined) return <Empty>Waiting for prices.</Empty>
   return (
     <div className="col grow" data-testid="risk-graph">
       <div className="paneHead">
@@ -57,7 +47,11 @@ export function RiskGraph({ draft, spot, multiplier }: { draft: TicketDraft; spo
         <Stat k="Spot" v={px(spot)} />
       </div>
       <div ref={host} style={{ flex: 1, minHeight: 160 }}>
-        {size.w > 0 && size.h > 0 ? <UI.Canvas width={size.w} height={size.h} draw={(c) => paintRisk(c, curve, spot, size.w, size.h, pal)} /> : null}
+        {size.w > 0 && size.h > 0 ? (
+          <div data-testid="risk-plot">
+            <UI.Canvas width={size.w} height={size.h} draw={(c) => (c.save(), c.scale(k, k), paintRisk(c, curve, spot, size.w / k, size.h / k, pal), c.restore())} />
+          </div>
+        ) : null}
       </div>
     </div>
   )
@@ -107,7 +101,7 @@ function paintRisk(c: SkContext, r: RiskCurve, spot: number, w: number, h: numbe
   // axis labels
   const lab = (t: string, x: number, y: number, color: string) => textCache.draw(c, t, color, 10.5, 500, x, 60, y - 8, 16, 'left')
   lab(pnl(hi, 0), w - pad.r + 4, Y(hi) + 6, pal.up)
-  lab('0', w - pad.r + 4, Y(0), pal.muted)
+  if (Y(lo) - Y(0) > 18 && Y(0) - Y(hi) > 18) lab('0', w - pad.r + 4, Y(0), pal.muted)
   lab(pnl(lo, 0), w - pad.r + 4, Y(lo) - 6, pal.down)
   lab(px(x0), pad.l, h - 10, pal.faint)
   lab(px(spot), X(spot) - 20, h - 10, pal.text)

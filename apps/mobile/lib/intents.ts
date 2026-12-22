@@ -36,13 +36,20 @@ export function putLost(i: OrderIntent) {
 export const isOpen = (i: OrderIntent, deviceId: string | undefined) =>
   i.outcome === 'pending' || (i.outcome === 'unknown' && !i.acknowledgements?.some((a) => a.by === deviceId))
 
-/** The latest cancel of this order (or of its bracket). */
+/** Whether a bracket's cancel is about this order of it: the server lists the ones it is, and not what was done before it. */
+function reached(i: OrderIntent, o: Order): boolean {
+  const known = i.broker?.orders ?? []
+  if (known.length) return known.some((x) => x.id === o.id)
+  return !isTerminal(o.status)
+}
+
+/** The latest cancel that acted on this order: its own, or its bracket's. */
 export function cancelOf(list: OrderIntent[], o: Order): OrderIntent | undefined {
   return list.find(
     (i) =>
       i.operation === 'cancel' &&
       i.accountNumber === o.accountNumber &&
-      (i.targetOrderId === o.id || (!!o.complexOrderId && i.targetComplexOrderId === o.complexOrderId)) &&
+      (i.targetOrderId === o.id || (!!o.complexOrderId && i.targetComplexOrderId === o.complexOrderId && reached(i, o))) &&
       i.outcome !== 'reviewed'
   )
 }

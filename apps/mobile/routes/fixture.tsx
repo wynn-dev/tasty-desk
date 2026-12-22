@@ -2,8 +2,9 @@
 // builds (TD_TEST_HOOKS=1); a release build renders nothing here. Once applied,
 // the route renders the app itself (the iOS test runner expects to stay on the
 // route it opened). Parameters: see lib/fixtures.ts.
-//   reset=1  biometry=pass|fail  lock=0|1  grid=text|canvas
-//   pose=closed|flat|book|tabletop|iphone|auto  pair=<link>  tradekey=1  later=1  tab=<tab>
+//   reset=1  lock=0|1  lockin=<ms>  grid=text|canvas
+//   biometry=<answers in turn, the last one stays: pass|fail (cancelled)|wrong (no match)|lockout>
+//   pose=closed|flat|book|tabletop|iphone|auto  pair=<link>  tradekey=1  later=1  tab=<tab>  leg=<option symbol, staged at 10>
 import '../app/boot'
 import { useSearchParams } from 'one'
 import { useEffect, useState } from 'react'
@@ -14,14 +15,14 @@ import '../app/theme.css'
 
 export default function Fixture() {
   const p = useSearchParams()
+  const query = p.toString()
   const [status, setStatus] = useState('running')
   useEffect(() => {
     if (!TEST_HOOKS) return
-    applyFixture(new URLSearchParams(p.toString()))
+    applyFixture(new URLSearchParams(query))
       .then(() => setStatus('done'))
       .catch((e) => setStatus(`error: ${(e as Error).message}`))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [query])
   if (!TEST_HOOKS) return null
   if (status === 'done' && p.get('bare') !== '1') return <App />
   return (

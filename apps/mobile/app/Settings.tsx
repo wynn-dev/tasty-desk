@@ -1,47 +1,35 @@
 // Settings: server and device (permissions, trade key), read-only, lock,
 // appearance, tables, diagnostics (startup budgets), about, unpair.
-import * as UI from 'one/ui'
 import { useState } from 'react'
 import { APP_VERSION, conn, setReadOnly, setUpTradeKey, unpair } from '../lib/conn'
 import { biometry } from '../lib/device'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
+import { changeSettings } from '../lib/lock'
 import { budgets, perf } from '../lib/perf'
 import { stats } from '../lib/quotes'
 import { settings, type Appearance, type GridRenderer } from '../lib/state'
 import { useStore } from '../lib/store'
+import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
 import { AUTO_GRID } from './theme'
+import { TallSheet } from './SheetBody'
 
 export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   return (
-    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.95]}>
-      <UI.Sheet.Viewport>
-        <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ height: 760 }}>
-            <div className="paneHead">
-              <UI.Sheet.Close>
-                <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
-              </UI.Sheet.Close>
-              <UI.Sheet.Title>
-                <span className="lbl">Settings</span>
-              </UI.Sheet.Title>
-            </div>
-            <Settings />
-          </div>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+    <TallSheet open={open} title="Settings" share={0.95} onClose={onClose}>
+      <Settings />
+    </TallSheet>
   )
 }
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
-    <div className="row" style={{ gap: 10, minHeight: 30 }}>
-      <span className="muted" style={{ width: 130, fontSize: 12.5 }}>
+    <div className="row" style={{ columnGap: 10, minHeight: 30, flexWrap: 'wrap' }}>
+      <span className="muted" style={{ width: pt(118), fontSize: pt(12.5) }}>
         {k}
       </span>
-      <div className="row grow" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <div className="row" style={{ flex: `1 1 ${pt(150)}`, gap: 8, flexWrap: 'wrap' }}>
         {children}
       </div>
     </div>
@@ -58,7 +46,6 @@ export function Settings() {
   const [msg, setMsg] = useState<string | null>(null)
   const b = budgets(p)
   const perms = c.device?.permissions ?? []
-  const set = (patch: Partial<typeof s>) => settings.set((x) => ({ ...x, ...patch }))
 
   return (
     <div className="col scroll" style={{ flex: 1 }} data-testid="settings">
@@ -155,7 +142,7 @@ export function Settings() {
         </Row>
         {gate.reason ? (
           <Row k="Trading">
-            <span className="accent" style={{ fontSize: 12 }}>
+            <span className="accent" style={{ fontSize: pt(12) }}>
               {gate.reason}
             </span>
           </Row>
@@ -169,7 +156,7 @@ export function Settings() {
       <div className="section">
         <span className="lbl">Lock</span>
         <Row k={`${bio.name} on open`}>
-          <Seg<'on' | 'off'> value={s.lockOnOpen ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => set({ lockOnOpen: v === 'on' })} />
+          <Seg<'on' | 'off'> value={s.lockOnOpen ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => changeSettings({ lockOnOpen: v === 'on' })} />
         </Row>
         <Row k="Lock after idle">
           <Seg<string>
@@ -182,10 +169,10 @@ export function Settings() {
               { id: '60', label: '1 H' },
               { id: '0', label: 'NEVER' }
             ]}
-            onChange={(v) => set({ lockAfterMinutes: Number(v) })}
+            onChange={(v) => changeSettings({ lockAfterMinutes: Number(v) })}
           />
         </Row>
-        {!bio.available ? <span className="accent" style={{ fontSize: 12 }}>{bio.name} is not set up on this iPhone, so the app cannot lock.</span> : null}
+        {bio.state === 'none' || bio.state === 'off' ? <span className="accent" style={{ fontSize: pt(12) }}>{bio.name} is not set up on this iPhone, so the app cannot lock.</span> : null}
       </div>
 
       <div className="section">
@@ -198,11 +185,11 @@ export function Settings() {
               { id: 'system', label: 'SYSTEM' },
               { id: 'light', label: 'LIGHT' }
             ]}
-            onChange={(v) => set({ appearance: v })}
+            onChange={(v) => changeSettings({ appearance: v })}
           />
         </Row>
         <Row k="Haptics">
-          <Seg<'on' | 'off'> value={s.haptics ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => set({ haptics: v === 'on' })} />
+          <Seg<'on' | 'off'> value={s.haptics ? 'on' : 'off'} options={[{ id: 'on', label: 'ON' }, { id: 'off', label: 'OFF' }]} onChange={(v) => changeSettings({ haptics: v === 'on' })} />
         </Row>
         <Row k="Chain strikes">
           <Seg<string>
@@ -213,7 +200,7 @@ export function Settings() {
               { id: '20', label: '±20' },
               { id: '30', label: '±30' }
             ]}
-            onChange={(v) => set({ chainStrikes: Number(v) })}
+            onChange={(v) => changeSettings({ chainStrikes: Number(v) })}
           />
         </Row>
         <Row k="Dense tables">
@@ -224,7 +211,7 @@ export function Settings() {
               { id: 'text', label: 'TEXT' },
               { id: 'canvas', label: 'CANVAS' }
             ]}
-            onChange={(v) => set({ grid: v })}
+            onChange={(v) => changeSettings({ grid: v })}
           />
         </Row>
       </div>
@@ -255,7 +242,7 @@ export function Settings() {
 
       <div className="section">
         <span className="lbl">About</span>
-        <span className="muted" style={{ fontSize: 12 }}>
+        <span className="muted" style={{ fontSize: pt(12) }}>
           Tasty Desk {APP_VERSION} for iPhone. Market and account data from tastytrade via your own Tasty Desk server. Charts by the Tasty Desk chart engine. Not affiliated with
           tastytrade, Inc. Trading involves risk.
         </span>
@@ -268,7 +255,7 @@ export function Settings() {
           </button>
         ) : (
           <div className="col" style={{ gap: 8 }}>
-            <span className="muted" style={{ fontSize: 12 }}>
+            <span className="muted" style={{ fontSize: pt(12) }}>
               Deletes both keys on this iPhone. To stop the server trusting it now, also run tdsrv devices revoke {c.device?.id ?? '<id>'}.
             </span>
             <div className="row" style={{ gap: 8 }}>

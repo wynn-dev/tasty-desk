@@ -1,13 +1,14 @@
 // Symbol search with live suggestions (symbols.search, debounced), then
 // symbols.resolve for the exact instrument (stocks, ETFs, /futures, options).
 import type { Instrument } from '@tasty-desk/core/types'
-import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { call, conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
 import { addSymbol } from '../lib/lists'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
+import { pt } from '../lib/textScale'
+import { TallSheet } from './SheetBody'
 
 export function SymbolSearch({
   open,
@@ -69,48 +70,39 @@ export function SymbolSearch({
   }
 
   return (
-    <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.92]}>
-      <UI.Sheet.Viewport>
-        <UI.Sheet.Popup>
-          <div className="td sheetBody" style={{ minHeight: 420 }}>
-            <div className="paneHead">
-              <UI.Sheet.Close>
-                <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
-              </UI.Sheet.Close>
-              <UI.Sheet.Title>
-                <span className="lbl">{mode === 'add' ? `Add to ${list ?? 'watchlist'}` : 'Symbol'}</span>
-              </UI.Sheet.Title>
-            </div>
-            <div className="section">
-              <input
-                className="input"
-                data-testid="search-input"
-                aria-label="Search symbols"
-                placeholder="AAPL, /ES, SPY 250117C600…"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                autoFocus
-                value={query}
-                onChange={(e) => setQuery((e.target as HTMLInputElement).value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && query.trim()) void pick(query.trim().toUpperCase())
-                }}
-              />
-              {!online ? <span className="bannerWarn" style={{ fontSize: 12 }}>Offline: search needs the server.</span> : null}
-              {error ? <span className="down" style={{ fontSize: 12 }}>{error}</span> : null}
-            </div>
-            <div className="col scroll" style={{ flex: 1 }}>
-              {query.trim() && !results.some((r) => r.symbol.toUpperCase() === query.trim().toUpperCase()) ? (
-                <ResultRow symbol={query.trim().toUpperCase()} description="Look up exactly this" onPick={pick} busy={busy} />
-              ) : null}
-              {results.map((r) => (
-                <ResultRow key={r.symbol} symbol={r.symbol} description={r.description} onPick={pick} busy={busy} />
-              ))}
-            </div>
-          </div>
-        </UI.Sheet.Popup>
-      </UI.Sheet.Viewport>
-    </UI.Sheet.Root>
+    <TallSheet
+      open={open}
+      title={mode === 'add' ? `Add to ${list ?? 'watchlist'}` : 'Symbol'}
+      share={0.92}
+      onClose={onClose}
+      top={
+        <div className="section">
+          <input
+            className="input"
+            data-testid="search-input"
+            aria-label="Search symbols"
+            placeholder="AAPL, /ES, SPY 250117C600…"
+            autoCapitalize="characters"
+            autoCorrect="off"
+            autoFocus
+            value={query}
+            onChange={(e) => setQuery((e.target as HTMLInputElement).value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && query.trim()) void pick(query.trim().toUpperCase())
+            }}
+          />
+          {!online ? <span className="bannerWarn" style={{ fontSize: pt(12) }}>Offline: search needs the server.</span> : null}
+          {error ? <span className="down" style={{ fontSize: pt(12) }}>{error}</span> : null}
+        </div>
+      }
+    >
+      {query.trim() && !results.some((r) => r.symbol.toUpperCase() === query.trim().toUpperCase()) ? (
+        <ResultRow symbol={query.trim().toUpperCase()} description="Look up exactly this" onPick={pick} busy={busy} />
+      ) : null}
+      {results.map((r) => (
+        <ResultRow key={r.symbol} symbol={r.symbol} description={r.description} onPick={pick} busy={busy} />
+      ))}
+    </TallSheet>
   )
 }
 
@@ -119,7 +111,7 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
     <button
       type="button"
       className="tr"
-      style={{ height: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
+      style={{ minHeight: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
       disabled={busy}
       data-testid={`search-result-${symbol}`}
       onClick={() => onPick(symbol)}
@@ -127,7 +119,7 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
       <span className="sym" style={{ width: 90 }}>
         {symbol}
       </span>
-      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: 12, overflow: 'hidden', whiteSpace: 'nowrap' }}>
+      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: pt(12), overflow: 'hidden', whiteSpace: 'nowrap' }}>
         {description}
       </span>
     </button>

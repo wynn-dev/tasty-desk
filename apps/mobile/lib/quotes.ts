@@ -31,28 +31,39 @@ export const freshTick = Values.value(0)
 
 export const stats = { batches: 0, updates: 0, flushes: 0, lastFlushMs: 0 }
 
-export function useQuoteClock(ms = 250) {
-  const [, set] = useState(0)
+/** The quote book as of one moment, to read while rendering. */
+export interface QuoteBook {
+  quote: (sym: string | undefined) => Quote | undefined
+  fresh: (sym: string) => boolean
+}
+const readBook = (): QuoteBook => ({ quote: (sym) => getQuote(sym), fresh: (sym) => isFresh(sym) })
+
+/**
+ * Many quotes in one render, again every `ms` while they move. Read them from
+ * the book this returns, never with getQuote(): the React Compiler keeps what
+ * was worked out from unchanged values, and only the book is new each time.
+ */
+export function useQuoteBook(ms = 250): QuoteBook {
+  const [book, set] = useState(readBook)
   useEffect(() => {
     let last = 0
     let t: ReturnType<typeof setTimeout> | null = null
-    const off = quoteTick.subscribe(() => {
-      const now = Date.now()
-      if (now - last >= ms) {
-        last = now
-        set((n) => (n + 1) % 1e6)
-      } else if (!t)
-        t = setTimeout(() => {
-          t = null
-          last = Date.now()
-          set((n) => (n + 1) % 1e6)
-        }, ms)
-    })
+    const read = () => {
+      t = null
+      last = Date.now()
+      set(readBook())
+    }
+    const update = () => {
+      if (Date.now() - last >= ms) read()
+      else t ??= setTimeout(read, ms)
+    }
+    const offs = [quoteTick.subscribe(update), freshTick.subscribe(update)]
     return () => {
-      off()
+      offs.forEach((off) => off())
       if (t) clearTimeout(t)
     }
   }, [ms])
+  return book
 }
 
 const raf: (cb: () => void) => unknown =

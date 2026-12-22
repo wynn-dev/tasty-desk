@@ -1,6 +1,6 @@
 import type { OptionChain } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, type RiskInput } from '../lib/options'
+import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, type RiskInput } from '../lib/options'
 
 const strikes = [580, 585, 590, 595, 600, 605, 610, 615, 620].map((k) => ({
   strike: k,
@@ -41,6 +41,41 @@ describe('strategies', () => {
       'buy C610'
     ])
     expect(ic[0].instrument.multiplier).toBe(100)
+  })
+})
+
+describe('what staged legs are priced against', () => {
+  const aapl: OptionChain = { ...chain, underlying: 'AAPL', expirations: [{ ...chain.expirations[0], strikes: [{ strike: 280, call: 'AAPL  261218C00280000', callStreamer: '.AAPL261218C280', put: 'AAPL  261218P00280000', putStreamer: '.AAPL261218P280' }] }] }
+  const es: OptionChain = {
+    underlying: '/ES',
+    instrumentType: 'Future Option',
+    sharesPerContract: 1,
+    expirations: [{ date: '2027-01-08', dte: 17, type: 'Weekly', multiplier: 50, underlyingStreamer: '/ESH27:XCME', strikes: [{ strike: 6325, call: './ESH7 ESW 270108C6325', callStreamer: './ESWF27C6325', put: './ESH7 ESW 270108P6325', putStreamer: './ESWF27P6325' }] }]
+  }
+  const put = buildStrategy('long-put', es, es.expirations[0], 6325)
+  const spy = buildStrategy('long-call', chain, chain.expirations[0], 600)
+
+  it('a futures put pays as a put, on its own future and contract size', () => {
+    const market = riskMarketOf(put, [chain, es])
+    expect(market).toEqual({ streamer: '/ESH27:XCME', multiplier: 50, rate: 0 })
+    const legs = riskLegsOf(put, () => 0.2)
+    expect(legs[0].option).toEqual({ type: 'P', strike: 6325, expiration: '2027-01-08' })
+    expect(pnlAt({ legs, quantity: 1, multiplier: 50, netPrice: 10, spot: 6325 }, 6325, 'expiry')).toBe(-500)
+    expect(pnlAt({ legs, quantity: 1, multiplier: 50, netPrice: 10, spot: 6325 }, 6225, 'expiry')).toBe(4500)
+  })
+
+  it('stays with the legs when another symbol is followed', () => {
+    expect(riskMarketOf(spy, [aapl])).toEqual({ streamer: 'SPY', multiplier: 100 })
+  })
+
+  it('says why rather than showing a graph that is wrong', () => {
+    expect(riskMarketOf([...spy, ...buildStrategy('long-put', aapl, aapl.expirations[0], 280)], [chain, aapl])).toMatch(/different underlyings/)
+    expect(riskMarketOf(put, [chain])).toMatch(/Open the \/ESH7 chain/)
+    const odd = { ...put[0], instrument: { ...put[0].instrument, symbol: './ESH7 ODD' } }
+    const stock = { ...spy[0], instrument: { symbol: 'SPY', streamerSymbol: 'SPY', instrumentType: 'Equity' as const } }
+    const unsized = buildStrategy('long-put', es, { ...es.expirations[0], multiplier: undefined }, 6325)
+    expect(riskMarketOf(unsized, [es])).toMatch(/contract size/)
+    for (const l of [odd, stock]) expect(riskMarketOf([l], [es])).toMatch(/options only/)
   })
 })
 

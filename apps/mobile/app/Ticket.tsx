@@ -21,6 +21,7 @@ import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs, useTicks } from '../lib/subs'
 import { ORDER_TYPES, TIFS, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, withOrderType, type TicketDraft } from '../lib/ticket'
 import { isLost } from '../lib/ticketMachine'
+import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 
@@ -62,7 +63,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
     return (
       <div className="panel grow" data-testid={testID}>
         <TicketHead env={c.status?.env} />
-        <div className="col" style={{ padding: 16, gap: 12 }}>
+        <div className="col scroll" style={{ flex: 1, minHeight: 0, padding: 16, gap: 12 }}>
           <span className="muted">Stage an order from the chain (tap a bid to sell, an ask to buy), or trade {symbol.symbol}:</span>
           <div className="row" style={{ gap: 10 }}>
             <button
@@ -174,7 +175,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               <input
                 className="input"
                 aria-label="Good till date"
-                style={{ width: 130 }}
+                style={{ width: pt(118) }}
                 value={d.gtdDate ?? ''}
                 placeholder="YYYY-MM-DD"
                 onChange={(e) => set((x) => ({ ...x, gtdDate: (e.target as HTMLInputElement).value }))}
@@ -200,7 +201,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
             <button
               type="button"
               className="btn btnPrimary"
-              style={{ height: 48 }}
+              style={{ minHeight: 48 }}
               data-testid="ticket-review"
               disabled={!gate.canPreview || phase.kind === 'reviewing'}
               onClick={() => {
@@ -225,7 +226,7 @@ function nextWeek() {
 
 function Why({ text }: { text: string }) {
   return (
-    <span className="bannerWarn" style={{ fontSize: 12 }} data-testid="trade-disabled-reason">
+    <span className="bannerWarn" style={{ fontSize: pt(12) }} data-testid="trade-disabled-reason">
       {text}
     </span>
   )
@@ -277,7 +278,7 @@ function LegRow({
           ]}
           onChange={(s) => !disabled && onSide(s)}
         />
-        <span className="sym grow" style={{ fontSize: 13 }}>
+        <span className="sym grow" style={{ fontSize: pt(13) }}>
           {l.ratio > 1 ? `${l.ratio}× ` : ''}
           {isOption(l.instrument.instrumentType) ? optionLabel(l.instrument.symbol) : l.instrument.symbol}
         </span>
@@ -287,21 +288,21 @@ function LegRow({
           </button>
         ) : null}
       </div>
-      <div className="row" style={{ gap: 14 }}>
-        <span className={fresh ? '' : 'stale'} style={{ fontSize: 12 }}>
+      <div className="row" style={{ columnGap: 14, flexWrap: 'wrap' }}>
+        <span className={fresh ? '' : 'stale'} style={{ fontSize: pt(12) }}>
           <span className="lbl">bid </span>
           {px(q?.bid)}
         </span>
-        <span className={fresh ? '' : 'stale'} style={{ fontSize: 12 }}>
+        <span className={fresh ? '' : 'stale'} style={{ fontSize: pt(12) }}>
           <span className="lbl">ask </span>
           {px(q?.ask)}
         </span>
-        <span className={fresh ? '' : 'stale'} style={{ fontSize: 12 }}>
+        <span className={fresh ? '' : 'stale'} style={{ fontSize: pt(12) }}>
           <span className="lbl">last </span>
           {px(q?.last)}
         </span>
         {pos ? (
-          <span className="accent" style={{ fontSize: 12 }}>
+          <span className="accent" style={{ fontSize: pt(12) }}>
             pos {pos > 0 ? '+' : ''}
             {pos}
           </span>
@@ -316,12 +317,12 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
   const needsLimit = draft.orderType === 'Limit' || draft.orderType === 'Stop Limit'
   const needsStop = draft.orderType === 'Stop' || draft.orderType === 'Stop Limit'
   return (
-    <div className="row" style={{ gap: 10, alignItems: 'flex-end' }}>
+    <div className="row" style={{ gap: 10, alignItems: 'flex-start', flexWrap: 'wrap' }}>
       {needsStop ? (
         <PriceInput label="Stop" value={draft.stop} disabled={disabled} testID="ticket-stop" onChange={(v) => onChange((x) => ({ ...x, stop: v }))} />
       ) : null}
       {needsLimit ? (
-        <div className="col" style={{ flex: 2, gap: 6 }}>
+        <div className="col" style={{ flex: `2 1 ${pt(200)}`, gap: 6 }}>
           <PriceInput
             label={draft.legs.length > 1 ? 'Net limit' : 'Limit'}
             value={draft.limit}
@@ -330,13 +331,13 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
             onChange={(v) => onChange((x) => ({ ...x, limit: v }))}
           />
           {n ? (
-            <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
               {(['bid', 'mid', 'ask'] as const).map((k) => (
                 <button
                   key={k}
                   type="button"
                   className="chip"
-                  style={{ flex: 1, justifyContent: 'center' }}
+                  style={{ flex: '1 0 auto', justifyContent: 'center' }}
                   data-testid={`ticket-${k}`}
                   disabled={disabled || (k === 'mid' && !n.onTick)}
                   onClick={() => {
@@ -351,7 +352,7 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
           ) : null}
         </div>
       ) : null}
-      {draft.orderType === 'Market' ? <span className="muted" style={{ fontSize: 12 }}>Fills at the market. Single leg only.</span> : null}
+      {draft.orderType === 'Market' ? <span className="muted" style={{ fontSize: pt(12) }}>Fills at the market. Single leg only.</span> : null}
     </div>
   )
 }
@@ -363,7 +364,7 @@ function PriceInput({ label, value, disabled, onChange, testID }: { label: strin
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
   return (
-    <div className="field" style={{ flex: 1 }}>
+    <div className="field" style={{ flex: `1 1 ${pt(100)}` }}>
       <span className="lbl">{label}</span>
       <input
         className="input"
@@ -398,7 +399,7 @@ function Bracket({ draft, disabled, onChange }: { draft: TicketDraft; disabled: 
         BRACKET (OTOCO) {on ? 'ON' : 'OFF'}
       </button>
       {on ? (
-        <div className="row" style={{ gap: 10 }}>
+        <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
           <PriceInput label="Take profit" value={draft.bracket?.takeProfit} disabled={disabled} testID="ticket-tp" onChange={(v) => onChange((x) => ({ ...x, bracket: { ...x.bracket, takeProfit: v } }))} />
           <PriceInput label="Stop loss" value={draft.bracket?.stopLoss} disabled={disabled} testID="ticket-sl" onChange={(v) => onChange((x) => ({ ...x, bracket: { ...x.bracket, stopLoss: v } }))} />
         </div>
@@ -409,14 +410,14 @@ function Bracket({ draft, disabled, onChange }: { draft: TicketDraft; disabled: 
 
 function ReviewPanel({ gate }: { gate: Gate }) {
   const p = useStore(ticketPhase)
-  if (p.kind === 'editing') return <div className="section"><span className="muted" style={{ fontSize: 12 }}>Review shows the buying-power effect and fees before anything is sent.</span></div>
+  if (p.kind === 'editing') return <div className="section"><span className="muted" style={{ fontSize: pt(12) }}>Review shows the buying-power effect and fees before anything is sent.</span></div>
   if (p.kind === 'reviewing') return <div className="section"><span className="muted">Dry run…</span></div>
   if (p.kind === 'failed')
     return (
       <div className="section" data-testid="ticket-review-result">
         <span className="lbl down">Not sent</span>
         {p.messages.map((m, i) => (
-          <span key={i} className="down" style={{ fontSize: 12 }}>
+          <span key={i} className="down" style={{ fontSize: pt(12) }}>
             {m}
           </span>
         ))}
@@ -428,7 +429,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
         <span className="strong">{p.label}</span>
         <IntentOutcome intent={p.intent} testID="ticket-outcome" />
         {isLost(p) && p.note ? (
-          <span className="muted" style={{ fontSize: 12 }}>
+          <span className="muted" style={{ fontSize: pt(12) }}>
             {p.note}
           </span>
         ) : null}
@@ -438,11 +439,11 @@ function ReviewPanel({ gate }: { gate: Gate }) {
     <div className="section" data-testid="ticket-review-result">
       <span className="lbl up">Review passed · not sent yet</span>
       <IntentReview intent={p.intent} />
-      <span className="faint" style={{ fontSize: 11 }}>
+      <span className="faint" style={{ fontSize: pt(11) }}>
         Any change to the ticket cancels this review.
       </span>
       {p.kind === 'reviewed' && p.note ? (
-        <span className="accent" style={{ fontSize: 12 }} data-testid="ticket-note">
+        <span className="accent" style={{ fontSize: pt(12) }} data-testid="ticket-note">
           {p.note}
         </span>
       ) : null}

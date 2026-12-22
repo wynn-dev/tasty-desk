@@ -2,6 +2,7 @@
 // same symbol, tab, staged order and chart (the shells swap; this does not).
 import { DEFAULT_CHAIN_COLUMNS, type ChainColumnId } from '@tasty-desk/core/options'
 import type { Instrument } from '@tasty-desk/core/types'
+import { DESK_SPLIT, type DeskSplit } from './layout'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
 import { emptyDraft, type TicketDraft } from './ticket'
@@ -42,8 +43,8 @@ export interface UiState {
   side: SideTab
   chainMode: ChainMode
   volView: VolViewId
-  /** desk: watchlist width and chart share, as fractions of the window */
-  deskSplit: [number, number]
+  /** where the desk's panes were dragged to */
+  desk: DeskSplit
   chartFullscreen: boolean
   watchlist: string
 }
@@ -56,7 +57,7 @@ export const ui = createStore<UiState>({
   side: 'ticket',
   chainMode: 'chain',
   volView: 'smile',
-  deskSplit: [0.25, 0.64],
+  desk: DESK_SPLIT,
   watchlist: 'Main',
   ...readJson<Partial<UiState>>('td.ui'),
   // never restore into a full-screen chart

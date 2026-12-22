@@ -1,6 +1,6 @@
 // Option math for the chain and the risk graph: Black-Scholes, strategy
 // builders and P/L curves at expiry and today. Pure; unit tested.
-import { parseOcc } from '@tasty-desk/core/symbols'
+import { isOption, parseOcc, underlyingSymbol } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain } from '@tasty-desk/core/types'
 import type { TicketLeg } from './ticket'
 
@@ -72,7 +72,8 @@ export function strikesAround(strikes: ChainStrike[], spot: number | undefined, 
 }
 
 export function optionInstrument(chain: OptionChain, exp: ChainExpiration, s: ChainStrike, type: 'C' | 'P'): Instrument {
-  const multiplier = exp.multiplier ?? chain.sharesPerContract
+  // a futures contract's point value is never assumed
+  const multiplier = exp.multiplier ?? (chain.instrumentType === 'Future Option' ? undefined : chain.sharesPerContract)
   return {
     symbol: type === 'C' ? s.call : s.put,
     streamerSymbol: type === 'C' ? s.callStreamer : s.putStreamer,
@@ -173,13 +174,52 @@ export interface RiskCurve {
   maxLoss: number | null
 }
 
+/** What an option pays by. Undefined for anything else, and for an option whose symbol does not say. */
+export function optionTerms(symbol: string): RiskLeg['option'] {
+  const p = parseOcc(symbol)
+  if (p) return { type: p.type, strike: p.strike, expiration: p.expiration }
+  // ./ESH7 ESW 270108P6325
+  const [, yy, mm, dd, type, strike] = /^\.\/.*\s(\d\d)(\d\d)(\d\d)([CP])(\d+(?:\.\d+)?)$/.exec(symbol) ?? []
+  return strike ? { type: type as 'C' | 'P', strike: Number(strike), expiration: `20${yy}-${mm}-${dd}` } : undefined
+}
+
+export interface RiskMarket {
+  /** the underlying's streamer symbol */
+  streamer: string
+  multiplier: number
+  /** a future is worth its forward price already */
+  rate?: number
+}
+
+/**
+ * What the staged legs are priced against: their own underlying and contract
+ * size, not those of the chain on the screen. A reason when one graph cannot
+ * show them. `chains`: those loaded, which know the future an option is on.
+ */
+export function riskMarketOf(legs: TicketLeg[], chains: Iterable<OptionChain>): RiskMarket | string {
+  const all = [...chains]
+  const markets = legs.map((l): RiskMarket | string => {
+    const { symbol, instrumentType, multiplier } = l.instrument
+    if (!isOption(instrumentType) || !optionTerms(symbol)) return 'The risk graph shows options only.'
+    if (instrumentType === 'Equity Option') return { streamer: underlyingSymbol(symbol), multiplier: multiplier ?? 100 }
+    const streamer = all.flatMap((c) => c.expirations).find((e) => e.strikes.some((s) => s.call === symbol || s.put === symbol))?.underlyingStreamer
+    if (!multiplier) return 'The contract size of these legs is not known.'
+    return streamer ? { streamer, multiplier, rate: 0 } : `Open the ${underlyingSymbol(symbol)} chain to see the risk of these legs.`
+  })
+  const [first] = markets
+  if (first === undefined) return 'Stage legs from the chain to see the risk graph.'
+  const why = markets.find((m) => typeof m === 'string')
+  if (why !== undefined) return why
+  const same = (m: RiskMarket | string) => typeof m !== 'string' && typeof first !== 'string' && m.streamer === first.streamer && m.multiplier === first.multiplier
+  return markets.every(same) ? first : 'These legs are on different underlyings. The risk graph shows one at a time.'
+}
+
 export function riskLegsOf(legs: TicketLeg[], iv: (streamer: string) => number | undefined): RiskLeg[] {
   return legs.map((l) => {
-    const p = parseOcc(l.instrument.symbol)
     return {
       side: l.side,
       ratio: l.ratio,
-      option: p ? { type: p.type, strike: p.strike, expiration: p.expiration } : undefined,
+      option: optionTerms(l.instrument.symbol),
       iv: iv(l.instrument.streamerSymbol)
     }
   })

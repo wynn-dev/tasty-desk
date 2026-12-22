@@ -102,7 +102,10 @@ type DragState =
   | { kind: 'price-axis'; pane: number; lastY: number }
   | { kind: 'time-axis'; lastX: number }
   | { kind: 'separator'; index: number; lastY: number }
-  | { kind: 'order'; id: string; alert: boolean; price: number; moved: boolean; startY: number }
+  /** `grab`: how far from the line it was taken hold of (a finger), so the line does not jump */
+  | { kind: 'order'; id: string; alert: boolean; price: number; moved: boolean; startY: number; grab: number }
+  /** a finger down near a line: moving up or down takes the line, anything else does what `other` does */
+  | { kind: 'line-touch'; id: string; alert: boolean; price: number; downX: number; downY: number; grab: number; other: DragState | null }
   | { kind: 'drawing'; id: string; handle: number; startIndex: number; startPrice: number; orig: DrawingPoint[]; moved: boolean }
   | { kind: 'create'; downX: number; downY: number; moved: boolean }
   | { kind: 'touch-crosshair'; moved: boolean }
@@ -111,6 +114,9 @@ interface Creating {
   drawing: Drawing
   next: number
 }
+
+/** How far from an order or alert line a finger still takes hold of it: a 44 pt target. */
+const TOUCH_REACH = 22
 
 let idCounter = 0
 export function newId(prefix = 'd'): string {
@@ -188,6 +194,7 @@ export class ChartEngine {
   private pendingShowLast = 0
   private lastSecond = -1
   private userMode: PriceScaleMode = 'normal'
+  private legend: 'always' | 'crosshair' = 'always'
   readonly coords: DrawingCoords
 
   constructor(options: ChartOptions = {}) {
@@ -363,6 +370,13 @@ export class ChartEngine {
     this.emitState()
   }
 
+  /** `crosshair`: the main pane's legend shows only while the crosshair is out (a plot too small to give it room). */
+  setLegend(mode: 'always' | 'crosshair'): void {
+    if (this.legend === mode) return
+    this.legend = mode
+    this.invalidate(LAYER_OVERLAY)
+  }
+
   setMagnet(m: MagnetMode): void {
     this.magnet = m
     this.emitState()
@@ -465,7 +479,7 @@ export class ChartEngine {
 
   setDrawings(list: Drawing[]): void {
     this.drawings = list.filter(isDrawing).map((d) => structuredClone(d))
-    if (this.selectedId && !this.drawings.some((d) => d.id === this.selectedId)) this.selectedId = null
+    if (this.selectedId && !this.drawings.some((d) => d.id === this.selectedId)) this.select(null)
     this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
@@ -1377,12 +1391,11 @@ export class ChartEngine {
     return x + p.measureText(text)
   }
 
-  private paintLegends(p: Painter): void {
+  /** The bar's prices (and the compared symbol's change) over the main pane; returns the last row's y. */
+  private paintBarLegend(p: Painter, idx: number): number {
     const t = this.theme
     const n = this.series.length
-    const idx = this.crosshair.visible ? Math.max(0, Math.min(n - 1, Math.round(this.timeScale.indexAt(this.crosshair.x)))) : n - 1
-    const mp = this.mainPane
-    let y = mp.top + LEGEND_TOP + 6
+    let y = this.mainPane.top + LEGEND_TOP + 6
     let x = 8
     p.setFont(t.fontSize + 1, 600)
     if (this.symbol) x = this.legendSeg(p, x, y, this.symbol, t.textStrong) + 6
@@ -1421,7 +1434,17 @@ export class ChartEngine {
       cx = this.legendSeg(p, cx, y, this.compare.symbol + '  ', this.compare.color)
       if (v === v && base === base && base) this.legendSeg(p, cx, y, `${v >= base ? '+' : '−'}${Math.abs((v / base - 1) * 100).toFixed(2)}%`, this.compare.color)
     }
+    return y
+  }
+
+  private paintLegends(p: Painter): void {
+    const t = this.theme
+    const n = this.series.length
+    const idx = this.crosshair.visible ? Math.max(0, Math.min(n - 1, Math.round(this.timeScale.indexAt(this.crosshair.x)))) : n - 1
+    const main = this.legend === 'always' || this.crosshair.visible
+    let y = main ? this.paintBarLegend(p, idx) : 0
     for (const pane of this.panes) {
+      if (pane.main && !main) continue
       if (!pane.main) y = pane.top + LEGEND_TOP + 6
       for (const ind of pane.indicators) {
         if (pane.main) y += LEGEND_ROW
@@ -1436,7 +1459,9 @@ export class ChartEngine {
           const v = ind.out[o] && j >= 0 && j < n ? ind.out[o]![j]! : NaN
           if (v !== v && ind.outputs.length > 1) continue
           const color = spec.style === 'histogram' ? (v >= 0 ? t.up : t.down) : spec.color
-          lx = this.legendSeg(p, lx, y, this.formatIndicator(ind, v), color) + 8
+          const text = this.formatIndicator(ind, v)
+          if (lx + p.measureText(text) > this.plotWidth - 4) break
+          lx = this.legendSeg(p, lx, y, text, color) + 8
         }
         if (!pane.main) y += LEGEND_ROW
       }
@@ -1486,6 +1511,25 @@ export class ChartEngine {
       }
     }
     return { kind: 'pane', pane }
+  }
+
+  /** The draggable order or alert line a finger at `y` is on or next to: the nearest one. */
+  private lineNear(y: number): { id: string; alert: boolean; price: number; grab: number } | null {
+    const pane = this.mainPane
+    let best: { id: string; alert: boolean; price: number; grab: number } | null = null
+    const look = (lines: readonly (OrderLine | AlertLine)[], alert: boolean) => {
+      for (const l of lines) {
+        if (l.draggable === false) continue
+        const price = this.pending.get(l.id) ?? l.price
+        const at = this.mainScale.toY(price)
+        const grab = y - at
+        if (at < pane.top || at > pane.bottom || Math.abs(grab) > TOUCH_REACH) continue
+        if (!best || Math.abs(grab) < Math.abs(best.grab) || (!alert && Math.abs(grab) === Math.abs(best.grab))) best = { id: l.id, alert, price, grab }
+      }
+    }
+    look(this.alerts, true)
+    look(this.orders, false)
+    return best
   }
 
   // -------------------------------------------------------------------------
@@ -1591,7 +1635,7 @@ export class ChartEngine {
         return this.onPinch(e.phase, e.scale, e.focalX)
       case 'long-press':
         // touch: long-press shows a crosshair that then follows the finger; a tap hides it
-        if (!this.drag || (this.drag.kind === 'pan' && !this.drag.moved)) {
+        if (!this.drag || this.drag.kind === 'line-touch' || (this.drag.kind === 'pan' && !this.drag.moved)) {
           this.drag = { kind: 'touch-crosshair', moved: true }
           this.touchCrosshair = true
           this.setCrosshair(e.x, e.y, true)
@@ -1605,12 +1649,23 @@ export class ChartEngine {
   private onDown(x: number, y: number, pointer: string, time: number, button: number): void {
     this.kinetic.reset()
     if (button !== 0) return
+    // the finger whose long press shows the crosshair has started to move: it keeps the crosshair
+    if (pointer === 'touch' && this.drag?.kind === 'touch-crosshair') return
     if (this.tool && y < this.height - TIME_AXIS_H && x < this.plotWidth && this.paneAt(y) === 0) {
       this.drag = { kind: 'create', downX: x, downY: y, moved: false }
       this.createDown(x, y)
       return
     }
-    const hit = this.hitTest(x, y)
+    let hit = this.hitTest(x, y)
+    if (pointer === 'touch' && (hit.kind === 'order' || hit.kind === 'alert' || (hit.kind === 'pane' && hit.pane === 0))) {
+      const line = this.lineNear(y)
+      if (line) {
+        this.startPan(x, y, 0, pointer, time)
+        this.drag = { kind: 'line-touch', ...line, downX: x, downY: y, other: this.drag }
+        return
+      }
+      hit = { kind: 'pane', pane: 0 }
+    }
     switch (hit.kind) {
       case 'order-cancel':
         this.opts.onOrderCancel?.(hit.id)
@@ -1619,7 +1674,7 @@ export class ChartEngine {
       case 'alert': {
         const line = hit.kind === 'order' ? this.orders.find((o) => o.id === hit.id) : this.alerts.find((a) => a.id === hit.id)
         if (!line) return
-        this.drag = { kind: 'order', id: hit.id, alert: hit.kind === 'alert', price: this.pending.get(hit.id) ?? line.price, moved: false, startY: y }
+        this.drag = { kind: 'order', id: hit.id, alert: hit.kind === 'alert', price: this.pending.get(hit.id) ?? line.price, moved: false, startY: y, grab: 0 }
         this.cursor = 'ns-resize'
         return
       }
@@ -1649,17 +1704,21 @@ export class ChartEngine {
         this.drag = { kind: 'time-axis', lastX: x }
         return
       case 'pane':
-        if (this.selectedId) this.select(null)
-        if (this.touchCrosshair && pointer === 'touch') {
-          this.drag = { kind: 'touch-crosshair', moved: false }
-          return
-        }
-        this.drag = { kind: 'pan', lastX: x, lastY: y, pane: hit.pane, moved: false, pointer }
-        this.kinetic.sample(x, time)
+        this.startPan(x, y, hit.pane, pointer, time)
         return
       default:
         return
     }
+  }
+
+  private startPan(x: number, y: number, pane: number, pointer: string, time: number): void {
+    if (this.selectedId) this.select(null)
+    if (this.touchCrosshair && pointer === 'touch') {
+      this.drag = { kind: 'touch-crosshair', moved: false }
+      return
+    }
+    this.drag = { kind: 'pan', lastX: x, lastY: y, pane, moved: false, pointer }
+    this.kinetic.sample(x, time)
   }
 
   private onMove(x: number, y: number, pointer: string, time: number): void {
@@ -1669,6 +1728,13 @@ export class ChartEngine {
       return
     }
     switch (d.kind) {
+      case 'line-touch': {
+        const dx = Math.abs(x - d.downX), dy = Math.abs(y - d.downY)
+        if (dx + dy < 3) return
+        this.drag = dy > dx ? { kind: 'order', id: d.id, alert: d.alert, price: d.price, moved: true, startY: d.downY, grab: d.grab } : d.other
+        this.onMove(x, y, pointer, time)
+        return
+      }
       case 'pan': {
         const dx = x - d.lastX, dy = y - d.lastY
         if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3) return
@@ -1721,7 +1787,7 @@ export class ChartEngine {
       case 'order': {
         if (!d.moved && Math.abs(y - d.startY) < 2) return
         d.moved = true
-        d.price = this.snapTick(this.mainScale.fromY(y))
+        d.price = this.snapTick(this.mainScale.fromY(y - d.grab))
         if (!d.alert) this.opts.onOrderDragPreview?.(d.id, d.price)
         this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
         return
@@ -1754,7 +1820,7 @@ export class ChartEngine {
   }
 
   private onUp(x: number, y: number, pointer: string, time: number): void {
-    const d = this.drag
+    const d = this.drag?.kind === 'line-touch' ? this.drag.other : this.drag
     this.drag = null
     if (!d) {
       if (this.creating && pointer !== 'mouse') this.createMove(x, y)
@@ -1857,7 +1923,7 @@ export class ChartEngine {
       this.kinetic.reset()
       this.pinchPrev = 1
       this.pinchFocalX = focalX
-      if (this.drag?.kind === 'pan') this.drag = null
+      if (this.drag?.kind === 'pan' || this.drag?.kind === 'line-touch') this.drag = null
       return
     }
     if (phase === 'change') {

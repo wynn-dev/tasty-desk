@@ -5,22 +5,22 @@ import { chainLevels, chainMarks, sigmaLabels, type ChainMark, type ExpirationVi
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain, TickSize } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useValue } from 'one/values'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useMemo, useRef } from 'react'
+import { useSize } from '../size'
 import { spotOf } from '../../lib/analytics'
-import { cellText, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
+import { cellText, CHAIN_ROW, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
 import { account } from '../../lib/data'
 import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
 import { freshTick, getQuote, isFresh, quoteTick, useFresh, useQuote } from '../../lib/quotes'
 import { useStore } from '../../lib/store'
 import type { TicketDraft } from '../../lib/ticket'
+import { pt } from '../../lib/textScale'
 import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
 import { box, dash, rbox, tag, textWidth, label } from '../grid/ink'
 import { useOpenAt } from '../grid/openAt'
 import type { GridPalette } from '../grid/textCache'
 import { useGridMode, usePalette } from '../theme'
-
-export const ROW_H = 36
 
 export interface ChainGridProps {
   chain: OptionChain
@@ -146,7 +146,8 @@ function CanvasChain(p: ChainGridProps) {
   return (
     <CanvasGrid
       rows={p.rows.length}
-      rowHeight={ROW_H}
+      zoom={p.fit.zoom}
+      rowHeight={CHAIN_ROW}
       columns={columns}
       cell={cell}
       palette={pal}
@@ -186,35 +187,27 @@ const signedCount = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0')
 // ------------------------------------------------------------------ text
 
 function TextChain(p: ChainGridProps) {
+  const rowH = CHAIN_ROW * p.fit.zoom
   const host = useRef<HTMLDivElement | null>(null)
-  const [height, setHeight] = useState(0)
+  const { h: height } = useSize(host)
   const offset = useValue(0)
   const marks = useMarks()
-  useEffect(() => {
-    const el = host.current
-    if (!el) return
-    const m = () => setHeight(Math.round(el.getBoundingClientRect().height))
-    m()
-    const ro = new ResizeObserver(m)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
   useQuote(p.spotSym)
   const live = useFresh(p.spotSym)
   const spot = spotOf(p.spotSym)
   const levels = chainLevels(p.rows, spot, p.view?.move)
-  const scroll = useOpenAt({ openAt: { key: p.openKey, row: openRow(p), live }, rows: p.rows.length, rowHeight: ROW_H, viewport: height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
+  const scroll = useOpenAt({ openAt: { key: p.openKey, row: openRow(p), live }, rows: p.rows.length, rowHeight: rowH, viewport: height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
   const ticks = p.exp.tickSizes ?? p.chain.tickSizes
   return (
-    <div ref={host} className="col" style={{ flex: 1 }} data-testid="chain-rows">
+    <div ref={host} className="col" style={{ flex: 1, '--fs': String(p.fit.zoom) }} data-testid="chain-rows">
       <UI.Scroll style={{ flex: 1 }} scrollOffset={offset} {...scroll}>
-        <div style={{ height: p.rows.length * ROW_H, position: 'relative' }}>
+        <div style={{ height: p.rows.length * rowH, position: 'relative' }}>
           {p.rows.map((r) => (
             <ChainRow key={r.call} chain={p.chain} exp={p.exp} row={r} fit={p.fit} below={spot !== undefined && r.strike < spot} above={spot !== undefined && r.strike > spot} spot={spot} t={p.view?.t} ticks={ticks} draft={p.draft} call={marks.get(r.call)} put={marks.get(r.put)} onStage={p.onStage} />
           ))}
-          {levels ? <div className="atmLine" style={{ top: levels.spot * ROW_H - 1 }} data-testid="chain-atm" /> : null}
+          {levels ? <div className="atmLine" style={{ top: levels.spot * rowH - 1 }} data-testid="chain-atm" /> : null}
           {sigmaLabels(levels?.sigmas ?? []).map((s) => (
-            <div key={s.at} className={s.at === levels?.spot ? 'sigmaLine sigmaShared' : 'sigmaLine'} style={{ top: s.at * ROW_H - 1 }}>
+            <div key={s.at} className={s.at === levels?.spot ? 'sigmaLine sigmaShared' : 'sigmaLine'} style={{ top: s.at * rowH - 1 }}>
               <span className="sigmaTag">{sigmaText(s)}</span>
             </div>
           ))}
@@ -240,6 +233,7 @@ const ChainRow = memo(function ChainRow(p: {
   onStage: (inst: Instrument, side: 'buy' | 'sell') => void
 }) {
   const { row } = p
+  const { zoom } = p.fit
   const cq = useQuote(row.callStreamer)
   const pq = useQuote(row.putStreamer)
   const half = (call: boolean) => {
@@ -253,13 +247,13 @@ const ChainRow = memo(function ChainRow(p: {
           const text = cellText(c.id, q, { strike: row.strike, call, spot: p.spot, t: p.t, ticks: p.ticks })
           if (c.id !== 'bid' && c.id !== 'ask')
             return (
-              <span key={c.id} className="chainCell muted" style={{ width: c.width, fontSize: 12 }}>
+              <span key={c.id} className="chainCell muted" style={{ width: c.width * zoom, fontSize: pt(12) }}>
                 {text}
               </span>
             )
           const act = c.id === 'bid' ? 'sell' : 'buy'
           return (
-            <button key={c.id} type="button" className={staged === act ? 'chainCell staged' : 'chainCell'} style={{ width: c.width, height: ROW_H - 1 }} onClick={() => p.onStage(inst, act)} data-testid={`${c.id}-${call ? 'C' : 'P'}-${row.strike}`}>
+            <button key={c.id} type="button" className={staged === act ? 'chainCell staged' : 'chainCell'} style={{ width: c.width * zoom, height: CHAIN_ROW * zoom - 1 }} onClick={() => p.onStage(inst, act)} data-testid={`${c.id}-${call ? 'C' : 'P'}-${row.strike}`}>
               {text}
             </button>
           )
@@ -268,9 +262,9 @@ const ChainRow = memo(function ChainRow(p: {
     )
   }
   return (
-    <div className="chainRow" style={{ height: ROW_H, boxSizing: 'border-box' }}>
+    <div className="chainRow" style={{ height: CHAIN_ROW * zoom, boxSizing: 'border-box' }}>
       {half(true)}
-      <div className="chainStrike col" style={{ width: p.fit.strikeWidth }}>
+      <div className="chainStrike col" style={{ width: p.fit.strikeWidth * zoom }}>
         <span>{strikeText(row.strike)}</span>
         {p.call || p.put ? (
           <span className="row" style={{ width: '100%', justifyContent: 'space-between', padding: '0 2px', boxSizing: 'border-box' }}>

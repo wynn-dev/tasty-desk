@@ -12,13 +12,13 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 ## What it does
 
-- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe to remove, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
+- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe a row left to remove it, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). EDIT also makes, renames and deletes lists. While the server is away the lists can't be changed, and the screen says so. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;
-  - 17 drawing tools with touch handles, synced per symbol through the server;
+  - 17 drawing tools with touch handles, notes you can write and edit, synced per symbol through the server. Each edit is kept on the phone until the server has it;
   - position and working-order lines; drag an order line to change its price, confirmed with Face ID or Touch ID;
-  - quote stats underneath.
+  - quote stats underneath, where the panel is tall enough. In a low or narrow panel the plot keeps its room and the rest gives way (`lib/chartFit.ts`).
 - **Option chain.** It opens at the money: for every symbol and expiration, and again when a cached price turns live. Once your finger has moved it, it stays where you left it.
   - The header scrolls sideways: IV rank and percentile, HV 30, IV − HV, earnings, ex-dividend, liquidity, and the put/call volume and open interest ratios of the chosen expiration.
   - Each expiration shows its kind (W, M, Q, EOM), AM or PM settlement, days left, IV, the expected move in $ and %, the root when a symbol has several, and E and D marks for earnings and dividends.
@@ -41,8 +41,9 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel". Filled and closed orders from today are listed below.
   - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button.
   - With more than one account on the login, you pick which one to look at. Orders always name the account they were reviewed for.
-  - The account line shows NET LIQ, DAY P/L and BP.
-- **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID and the review's warnings on screen; rejecting needs neither.
+  - Each position shows its day and open P/L. In a narrow pane or at large text they share a column, and mark, average and greeks go first.
+  - The account line shows NET LIQ, DAY P/L, option and stock BP and the account, as many as fit, in that order. P/L moves with the quotes.
+- **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID and the review's warnings on screen; rejecting needs neither. A phone without a trade key says so first, offers to turn it on, and can leave the request to another device: closing the sheet does not reject it.
 - **Settings.**
   - Server: address, connection state and read-only, which any device can turn on and only an admin can turn off.
   - This device: name, permissions and trade key.
@@ -56,12 +57,18 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 | Pose | Window | Layout |
 |---|---|---|
-| Closed (outer screen) | 466×678 pt, compact; status/camera island 84×174 pt at the top right | Tab bar: Watch · Chart · Chain · Trade · Account. The header is at least as tall as the island and padded away from it. |
-| Open flat (inner screen) | 951×669 pt, regular; camera 84×124 pt at the top right | The desk: watchlist, chart, and ticket/chain/positions/orders, with two draggable splits. The side panel's head is sized around the camera. |
+| Closed (outer screen) | 466×678 pt, compact; status/camera island 84×174 pt at the top right | Tab bar: Watch · Chart · Chain · Trade · Account. The header stands beside the island and ends with it. |
+| Closed, on its side | 678×466 pt; the island at the top left or the bottom right | The same tabs. The header takes one or two lines, and the tab bar stops short of an island at the bottom. |
+| Open flat (inner screen) | 951×669 pt, regular; clock and camera at the top right | The desk: watchlist, chart, and ticket/chain/positions/orders, with two draggable splits. |
+| Open, upright | 669×951 pt; clock and camera 144×82 pt at the top right | The desk with two columns: the chart, and the rest behind tabs. |
 | Half open (book) | Two 455.5 pt segments around a 40 pt fold | Chart on one side; trading and the account on the other. Nothing sits under the fold. |
 | Half open, rotated (tabletop) | Segments stacked | Chart above the fold, ticket and chain below. |
 | iPhone 18 Pro | Compact | Tab bar |
 | iPad | Regular | The desk (2 or 3 columns by width) |
+
+**Nothing hides under the housing or the clock.** `spaceIn()` gives each pane the edges and corners it has to keep clear, from the window's insets and occlusions, and headers, tabs, full screen and sheets take their widths from what is left. No device is named anywhere in it. Where something has to give, secondary data goes first, always in the same order: BP and the account, then the day's change in points, then its percentage. The symbol, its price, net liq, the simulator tag and Settings stay.
+
+**Text sizes.** The app follows iOS text size (`lib/textScale.ts`). Content grows up to 200%; bars and tabs up to 130%, as iOS does with its own, and all of them stay on one line. Tables drop columns before they give up size (`lib/gridFit.ts`, `lib/chain.ts`). The words on the chart keep their size.
 
 Every layout reads the same stores (symbol, staged order, chart and lists). Unfolding swaps the arrangement and keeps the state, which the layout test checks.
 
@@ -76,7 +83,11 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - The app does not trade at all with a server too old to check the signature.
   - If the key is lost, an admin runs `tdsrv devices trade-key-reset <id>`.
 - **No password, ever.**
-  - Face ID / Touch ID unlocks on open and after the idle timeout.
+  - Face ID / Touch ID unlocks on open and after the idle timeout. Touches and typing anywhere, in a sheet too, count as use.
+  - The lock screen is a window of its own above every sheet, dialog and keyboard (`native/DeskKeys/LockWindow.swift`). While it is up, nothing beneath it can be seen, tapped or read by VoiceOver. What was open stays open: the staged order and the sheet are there after unlocking.
+  - While locked, nothing that acts runs either: `lib/deskClient.ts` and `lib/lock.ts` refuse every order, approval, pairing and settings change.
+  - Too many failed attempts, or turning Face ID off for the app in iPhone Settings, do not open it.
+  - With a lock on (on open or after idle), the same window covers the app in the app switcher.
   - The app stays paired until you unpair it or the server revokes it; a revoked device is told so and stops.
 - **Launch cache.** The cache of quotes, account and lists sits in the app's sandbox (One.Storage) so the first frame has content. Keys live only in the Secure Enclave and keychain.
 - **Order calls.** They all go through `lib/orders.ts`, on the server's order intents (PROTOCOL.md, "Order intents"). The steps are in `lib/orderFlow.ts` and `lib/ticketMachine.ts`: editing → reviewing → reviewed → sending → sent.
@@ -119,7 +130,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | Suite | What it checks |
 |---|---|
 | `pairing` | A wrong code is refused. A pairing link pairs the device (Secure Enclave key), turns on the trade key and goes live. The server lists the device with the right permissions and a trade key. |
-| `lock` | A failed biometric check keeps the cover up, and no password field ever appears; a passing check unlocks. |
+| `lock` | Locked over the desk and over Settings: only the lock screen can be found, a cancelled or failed check keeps it up, no password field ever appears, and a passing check brings back what was open. |
 | `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. Dragging the first symbol down three rows and back updates the server's saved order. |
 | `ticket` | Bid, mid and ask follow the market. Review first, then the exact send text. An edit drops the review. The send is signed with the trade key (the server's audit log says so), and there is exactly one submit. |
 | `ticket` (folded Duo) | A DAY buy with a take profit and a stop loss: the review scrolls into view, and Send names both exits as GTC. |
@@ -128,6 +139,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe: three server intents, each signed once with the trade key and sent once. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
 | `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |
+| `readable` | In every pose of the Duo, on every tab, at 90%, 100%, 135% and 200% text: no text is cut, written over, or under the housing, the clock or the home indicator (`lib/audit.ts`). |
 | `layout` | Closed → tabs; flat → 3-pane desk; book → split row; tabletop → split column; iPhone → tabs. The staged order survives every change. |
 
 **Run them with a test build.** A release-mode build cannot be driven: the runner needs One's diagnostics, and `TD_TEST_HOOKS=1` also compiles in the fixtures and the biometric stub.
@@ -140,12 +152,15 @@ one test --target ios --device <iPhone simulator udid> \
   --app ".one/native/ios-simulator/Tasty Desk.app" --scheme tastydesk
 ```
 
-All ten cases pass on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
+They run on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
 
 Things to know:
 
 - **`scripts/sim-for-tests.sh` makes the simulator listen to the runner.** Once something has started the simulator's `dtuhidd` service (Xcode's newer device tools do), touches sent by One 3.18 no longer reach the app and every one ends with "did not acknowledge settle". The script stops it, and turns on accessibility, without which `getByText` finds nothing.
 - **`getByText` matches a whole text node, and `text()` reads only controls.** Look for the full line, or for a test ID.
+- **The runner sees nothing inside `role="tablist"`**, and it counts the desk beneath the lock screen: what iOS itself exposes while locked is checked with `agent-device snapshot`.
+- **It counts only what is in view**: wait for something at the top of a page that scrolls. After a touch on the lock screen (a window of its own) it settles on no later touch, so those cases end there.
+- **Wait for the keyboard before tapping what it moves** (`type()` in `tests/support/app.ts`).
 - **With `pose=iphone` the runner's own tap on Send does nothing**, so the order suites use `pose=closed`. A real touch in the same place sends the order (checked with `agent-device press`).
 - **`--scheme tastydesk` is required.** Tests open fixture deep links (`/fixture?reset=1&pair=…`).
 - **The release build has no hooks.** `TD_TEST_HOOKS=1` defines `__TD_TEST_HOOKS__`, which turns on the `/fixture` and `/bench` routes, the stubbed biometrics and a non-biometric trade key. Without it, those branches are constant-false. A test build also keeps its keys, pairing and cache under names of its own (`test.…`), so a normal build installed over it starts unpaired.

@@ -1688,6 +1688,26 @@ button.icon {
   border-color: var(--warn);
   color: #f0c878;
 }
+/* the result of an order the ticket no longer shows: above the ticket, apart from its own order */
+.late-results {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--line);
+}
+.late-result {
+  position: relative;
+  padding: 6px 28px 2px 0;
+  user-select: text;
+}
+.late-result > div:first-child {
+  margin: 0 8px;
+}
+.late-result > button.icon {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+}
 
 /* orders */
 td.status-filled {

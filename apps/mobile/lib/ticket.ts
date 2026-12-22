@@ -82,6 +82,17 @@ export function buildBracket(d: TicketDraft, position: PositionLookup): BracketR
   }
 }
 
+/**
+ * A single future that only brings its position down is a close, and the
+ * server sends it only as one: its plain "Sell" does not say so by itself.
+ */
+export function closesFuture(o: OrderRequest, position: PositionLookup): true | undefined {
+  const [l] = o.legs
+  if (o.legs.length !== 1 || (l.action !== 'Buy' && l.action !== 'Sell')) return undefined
+  const held = l.action === 'Sell' ? position(l.symbol) : -position(l.symbol)
+  return held >= l.quantity || undefined
+}
+
 /** Client-side checks before the dry run (the server validates again). */
 export function validateDraft(d: TicketDraft, position: PositionLookup): string[] {
   if (!d.legs.length) return ['Pick a symbol, or tap a bid or ask in the chain']

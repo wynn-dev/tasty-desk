@@ -160,10 +160,24 @@ type Phase =
   | { kind: 'sending'; key: string; intent: OrderIntent }
   | { kind: 'outcome'; intentId: string; error?: string; key?: string; sent?: boolean }
 
+/** What came of an order after the ticket had moved on to another one. `said`: what its button said, account included. */
+interface LateResult {
+  /** one per send */
+  id: string
+  said: string
+  /** its record; none if nothing came back. The newest one is looked up by its id, or by the id it was asked with. */
+  intent?: OrderIntent
+  requestId?: string
+  /** why it was not sent */
+  error?: string
+}
+
 /** Stable key of everything that would go into the order. */
 function draftKey(v: unknown): string {
   return JSON.stringify(v, (_k, x) => (typeof x === 'number' && !Number.isFinite(x) ? String(x) : x))
 }
+
+const DIFFERS = 'Not sent: the order differs from what the button said. Check it, then press Send.'
 
 const OUTCOME_TEXT: Record<string, string> = {
   pending: 'Sending…',
@@ -223,6 +237,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
   const reviewLock = useRef(false)
+  /** results of orders this ticket no longer shows, newest first */
+  const [late, setLate] = useState<LateResult[]>([])
   /** quick send (simulator/sandbox): one stable operation id per frozen draft until it is answered, so a retry can never send twice */
   const quickOp = useRef<{ key: string; id: string } | null>(null)
 
@@ -248,6 +264,8 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }
 
   const single = legs.length === 1
+  /** on its way: only its answer says what came of it */
+  const goingOut = phase.kind === 'sending' || (phase.kind === 'reviewing' && phase.send)
   /**
    * The ticket's newest symbol lookup. Its draft starts at once with a stand-in
    * instrument, so what is chosen meanwhile is simply in the draft. The answer
@@ -285,7 +303,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (!linked || legs.length > 1) return
     if (!lookup && legs[0]?.instrument.symbol === linked.symbol) return
-    if (closeSrc && !(phase.kind === 'outcome' && phase.sent)) setNotice(`The linked symbol changed to ${linked.symbol}: the closing order for ${legs[0]?.instrument.symbol} was cleared.`)
+    if (closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)) setNotice(`The linked symbol changed to ${linked.symbol}: the closing order for ${legs[0]?.instrument.symbol} was cleared.`)
     startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked?.symbol, !!lookup?.newerPick])
@@ -327,7 +345,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (!closeSrc) return
     // Once the close is on its way, its outcome is what matters. "New order" or an edit makes it a draft again, guarded as before.
-    if (phase.kind === 'sending' || (phase.kind === 'outcome' && phase.sent)) return
+    if (goingOut || (phase.kind === 'outcome' && phase.sent)) return
     const pos = account.positions.find((p) => p.key === closeSrc.positionKey)
     if (dataLive && pos && pos.quantity === closeSrc.quantity) return
     startDraft([])
@@ -387,8 +405,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const useBracket = bracket && single && orderType !== 'Market'
   const bracketReq = (px = limitPrice): BracketRequest => ({ entry: request(px), takeProfit: tp ? Number(tp) : undefined, stopLoss: sl ? Number(sl) : undefined, exitTif: 'GTC' })
   const acct = account.accountNumber ?? account.selected
+  /** A staged Close is a close all the way out: the server sends it only while it closes. A future's "Sell" does not say so by itself. */
+  const closes = (!!closeSrc && single && !useBracket && legs[0].side === (closeSrc.quantity > 0 ? 'sell' : 'buy') && !legs[0].action?.endsWith('to Open')) || undefined
   // Everything that defines the order, including the account it goes to.
-  const key = draftKey({ acct, bracket: useBracket ? bracketReq() : null, order: useBracket ? null : request() })
+  const key = draftKey({ acct, closes, bracket: useBracket ? bracketReq() : null, order: useBracket ? null : request() })
 
   // ANY change to the draft invalidates a review in flight or on screen.
   const lastKey = useRef(key)
@@ -435,6 +455,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   // without any record it was refused before it was even reviewed; a record that cannot be found says nothing
   const wasSent = latchedIntent ? sentText(latchedIntent) : phase.kind === 'outcome' && phase.intentId ? 'It is not known whether this order was sent.' : 'This order was not sent.'
 
+  /** The answer to a send belongs to the order that was sent. If the ticket shows another one by now, it is kept beside it, in its own words. */
+  const movedOn = (sentKey: string, result: Omit<LateResult, 'id'>) => {
+    if (lastKey.current === sentKey) return false
+    setLate((l) => [{ ...result, id: crypto.randomUUID() }, ...l])
+    setPhase({ kind: 'editing' })
+    return true
+  }
+
   /** `said`: quick send, from its button only, with what it said when it was pressed. Anything else reviews. */
   const doReview = async (said?: string) => {
     const send = said !== undefined
@@ -443,7 +471,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
     if (priced && price === '' && px !== undefined) setPrice(String(px))
-    const frozenKey = draftKey({ acct, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
+    const frozenKey = draftKey({ acct, closes, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
     setPhase({ kind: 'reviewing', token, key: frozenKey, send })
@@ -456,22 +484,25 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     try {
       const intent = await tasty.preview({
         accountNumber: acct,
-        ...(useBracket ? { operation: 'bracket' as const, bracket: bracketReq(px) } : { operation: 'place' as const, order: request(px) }),
+        ...(useBracket ? { operation: 'bracket' as const, bracket: bracketReq(px) } : { operation: 'place' as const, order: request(px), closes }),
         clientRequestId: send ? quickOp.current!.id : crypto.randomUUID(),
         submit: send || undefined
       }, said)
       // Answered: this operation is over. Only a send with no answer keeps its id, so trying again cannot send it twice.
       if (send) quickOp.current = null
       putIntent(intent)
+      const differs = send && intent.outcome === 'reviewed' ? DIFFERS : undefined
+      if (send && movedOn(frozenKey, { said, intent, error: differs })) return
       // An answer to an out-of-date review is ignored (a quick send still latches).
       if (token !== reviewSeq.current && !(send && intent.dispatch !== undefined)) return send ? setPhase({ kind: 'editing' }) : undefined
       if (send && intent.dispatch !== undefined) setPhase({ kind: 'outcome', intentId: intent.id, key: frozenKey, sent: true })
       else {
         setPhase(intent.outcome === 'reviewed' ? { kind: 'reviewed', key: frozenKey, intent } : { kind: 'outcome', intentId: intent.id })
-        if (send && intent.outcome === 'reviewed') setSendError('Not sent: the order differs from what the button said. Check it, then press Send.')
+        if (differs) setSendError(differs)
       }
     } catch (e) {
       if (token !== reviewSeq.current && !send) return
+      if (send && movedOn(frozenKey, { said, requestId: quickOp.current?.id, error: cleanError(e) })) return
       // A quick send that failed in transit may have gone out: stay latched, and say so also after an edit.
       setPhase({ kind: 'outcome', intentId: '', error: cleanError(e), key: frozenKey, sent: send })
     } finally {
@@ -493,11 +524,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       // Exactly the reviewed intent, on its own account. Never rebuilt here.
       const res = await tasty.submitIntent({ intentId: intent.id, accountNumber: intent.accountNumber }, said)
       putIntent(res)
-      setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
+      if (!movedOn(sentKey, { said, intent: res })) setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
     } catch (e) {
       // Main throws only when nothing was sent (permissions, lock, Touch ID);
       // a lost answer comes back as an `unknown` intent instead. The review
       // stays valid unless the server already says otherwise.
+      if (movedOn(sentKey, { said, intent, error: cleanError(e) })) return
       const latest = intentsBox.get().get(intent.id)
       setPhase((latest?.outcome ?? 'reviewed') === 'reviewed' && Date.now() < intent.expiresAt ? { kind: 'reviewed', key: sentKey, intent } : { kind: 'outcome', intentId: intent.id, error: cleanError(e), key: sentKey, sent: true })
       setSendError(cleanError(e))
@@ -609,6 +641,24 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         <span className="muted mono" title="Orders from this ticket go to this account">{acct}</span>
       </Toolbar>
       {notice && <div className="warn-box ticket-notice">{notice}</div>}
+      {late.length > 0 && (
+        <div className="late-results">
+          {late.map((l) => {
+            const i = l.intent ? (followed(intents, l.intent.id) ?? l.intent) : [...intents.values()].find((x) => x.clientRequestId === l.requestId)
+            return (
+              <div key={l.id} className="late-result">
+                <div>
+                  <span className="muted">Earlier order</span> {l.said}
+                </div>
+                <OutcomeBox intent={i} error={i && i.outcome !== 'reviewed' ? undefined : l.error} />
+                <button className="icon" aria-label="Dismiss" title="Dismiss" onClick={() => setLate((all) => all.filter((x) => x !== l))}>
+                  <Icon name="close" />
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      )}
       {!legs.length ? (
         <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
       ) : (
@@ -917,5 +967,6 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
         {failed && <div className="down">Recheck failed: {failed}. The outcome is still unknown.</div>}
       </div>
     )
-  return <div className="error-box">{`${text}${intent.error ? `: ${intent.error}` : intent.broker?.rejectReason ? `: ${intent.broker.rejectReason}` : ''}`}</div>
+  const why = intent.error || intent.broker?.rejectReason || intent.dryRun?.errors.map((e) => e.message).join('. ')
+  return <div className="error-box">{`${text}${why ? `: ${why}` : ''}`}</div>
 }

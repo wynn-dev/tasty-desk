@@ -837,6 +837,15 @@ export interface CancelChoice {
   orders: string[]
 }
 
+/** What one leg of an order does to the signed `position` it was reviewed against. `reverses`: closes it and opens the other side. */
+export interface LegEffect {
+  symbol: string
+  action: LegAction
+  quantity: number
+  position: number
+  effect: 'opens' | 'adds' | 'reduces' | 'closes' | 'reverses'
+}
+
 /** A server-stored, reviewed order action. Submitting sends exactly `request`. */
 export interface OrderIntent {
   id: string
@@ -855,6 +864,8 @@ export interface OrderIntent {
   externalIdentifier?: string
   /** exactly what is (or was) sent to tastytrade, dasherized JSON */
   request?: Record<string, unknown>
+  /** place, bracket (its entry), replace: what each leg does to its position; one that takes from it is sent only while that is still true */
+  effects?: LegEffect[]
   /** human-readable description, one line per leg/setting */
   summary: string[]
   /** effective net price per unit used for review (limit, stop, or a fresh market side) */

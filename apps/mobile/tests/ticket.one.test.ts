@@ -83,6 +83,41 @@ test(
   { targets: ['ios'] }
 )
 
+// A Review that did not pass never looks like a dead tap: its reason comes into
+// view at the end of the form, also when the same Review fails twice in a row.
+test(
+  'ticket: on the folded Duo the reason a Review failed comes into view, every time',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', pair: s.pairLink() })
+    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
+    await app.getByTestId('ticket-buy-symbol').tap()
+    await until(app, exists(app, 'ticket-limit'), 'limit field')
+    await app.getByText('STP LMT').tap()
+    await until(app, exists(app, 'ticket-stop'), 'stop field')
+
+    // the bracket switch is right above the reason, below the fold until the
+    // form scrolls there: these taps land only if it did
+    const failReview = async () => {
+      await app.getByTestId('ticket-review').tap()
+      await until(app, shows(app, 'Enter a stop price'), 'why it was not sent')
+      await app.clock.advance(1000)
+    }
+    await failReview()
+    await app.getByTestId('ticket-bracket').tap()
+    await until(app, exists(app, 'ticket-tp'), 'bracket on')
+    await app.getByTestId('ticket-bracket').tap()
+    await until(app, async () => !(await exists(app, 'ticket-tp')()), 'bracket off')
+
+    await failReview()
+    await scrollTicket(app, 'up')
+    await failReview()
+    await app.getByTestId('ticket-bracket').tap()
+    await until(app, exists(app, 'ticket-tp'), 'bracket on after a second failure')
+  },
+  { targets: ['ios'] }
+)
+
 test(
   'ticket: read-only disables sending and says why; review still works',
   async () => {

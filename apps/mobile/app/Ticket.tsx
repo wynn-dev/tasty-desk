@@ -39,11 +39,12 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   useEffect(() => {
     if (keys) requestAnimationFrame(showField)
   }, [keys])
-  // What the server answered comes into view from its top. A review ends with
-  // Send: with room for both, both are in view; without, Send is scrolled to.
+  // What Review answered comes into view from its top, every time: a second
+  // failed review scrolls again. A review ends with Send: with room for both,
+  // both are in view; without, Send is scrolled to.
   const answer = useRef<HTMLDivElement | null>(null)
   const inReview = phase.kind === 'reviewed' || phase.kind === 'sending'
-  const answered = inReview ? 'reviewed' : phase.kind === 'failed' || phase.kind === 'sent' ? phase.kind : undefined
+  const answered = inReview ? phase.intent.id : phase.kind === 'failed' ? phase : phase.kind === 'sent' ? 'sent' : undefined
   useEffect(() => {
     if (answered) requestAnimationFrame(() => answer.current?.scrollIntoView({ block: 'start' }))
   }, [answered])

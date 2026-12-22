@@ -696,6 +696,14 @@
   white-space: nowrap;
   overflow: hidden;
 }
+.volHint {
+  position: absolute;
+  left: 10px;
+  top: 7px;
+  font-size: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
 .volKey {
   flex: none;
   height: 24px;

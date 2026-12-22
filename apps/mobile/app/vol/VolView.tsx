@@ -205,7 +205,10 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
           <Empty>{view === 'skew' ? 'No expiration is quoted out to 25 delta yet.' : 'Not enough quotes to draw this yet.'}</Empty>
         ) : h > 40 && !(TEST_HOOKS && still) ? (
           model.view === 'surface' ? (
-            <Surface3D model={model.m} selected={slice.key} sel={point} w={w} h={h} pal={pal} dark={dark} />
+            <>
+              <Surface3D model={model.m} selected={slice.key} sel={point} w={w} h={h} pal={pal} dark={dark} />
+              <span className="volHint">Drag to turn, double-tap to reset</span>
+            </>
           ) : (
             <>
               <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h }}>
@@ -216,7 +219,7 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
           )
         ) : null}
       </div>
-      <div className="row volKey">{KEYS[view].map((k) => <span key={k}>{k}</span>)}</div>
+      {KEYS[view].length ? <div className="row volKey">{KEYS[view].map((k) => <span key={k}>{k}</span>)}</div> : null}
     </>
   )
 }
@@ -227,5 +230,5 @@ const KEYS: Record<VolViewId, string[]> = {
   term: ['● at-the-money IV', '┄ forward IV between expirations'],
   skew: ['● 25Δ put IV − 25Δ call IV', '┄ butterfly', 'in vol points'],
   heatmap: ['IV % by delta', 'P puts, C calls', 'touch to select'],
-  surface: ['Drag to turn', 'double-tap to reset']
+  surface: []
 }

@@ -2,6 +2,7 @@
 // for the data, amber for the selected expiration and strike, nothing else.
 import {
   axisTicks,
+  decimalsOf,
   earningsDays,
   fitSlice,
   ivColor,
@@ -19,7 +20,7 @@ import {
   type SviFit
 } from '@tasty-desk/core/options'
 import type { SkContext } from '../grid/CanvasGrid'
-import { box, dash, dot, label, line, polyline, ring, tag, type Points } from '../grid/ink'
+import { box, dash, dashed, dot, label, line, polyline, ring, tag, type Points } from '../grid/ink'
 import type { GridPalette } from '../grid/textCache'
 import { px } from '../../lib/format'
 
@@ -38,7 +39,8 @@ export const rampColor = (u: number, dark: boolean) => ivColor(dark ? u : 1 - u)
 export const rampCss = (u: number, dark: boolean) => rgb(rampColor(u, dark))
 export const inkOn = (u: number, dark: boolean) => (luminance(rampColor(u, dark)) > 0.28 ? '#111111' : '#e6e6e6')
 
-const pctLabel = (v: number, step: number) => `${(v * 100).toFixed(step * 100 < 1 ? 1 : 0)}%`
+/** 17.5%, 20%: as many decimals as the step needs, so no tick is rounded onto another. */
+export const pctLabel = (v: number, step: number) => `${(v * 100).toFixed(decimalsOf(step * 100))}%`
 
 function frame(c: SkContext, w: number, h: number, pal: GridPalette) {
   box(c, 0, 0, w, h, pal.panel)
@@ -140,8 +142,10 @@ export function paintSmile(c: SkContext, m: SmileModel, sel: SlicePoint | undefi
   for (const o of m.others) {
     const pts: Points = o.pts.map((q) => (q.strike < m.lo || q.strike > m.hi || q.iv < m.scale.lo || q.iv > m.scale.hi ? null : [X(q.strike), Y(q.iv)]))
     polyline(c, pts, pal.stale, 1, 0.7)
-    const end = [...pts].reverse().find((q) => q)
-    if (end) label(c, `${o.dte}d`, Math.min(p.x1 - 2, end[0] - 2), Math.max(p.y0 + 6, end[1] - 8), pal.stale, 9.5, 'right')
+    // the nearer one is named at its left end, the later one at its right, so the names never meet
+    const left = o.days < s.days
+    const end = (left ? pts : [...pts].reverse()).find((q) => q)
+    if (end) label(c, `${o.dte}d`, end[0] + (left ? 4 : -2), Math.max(p.y0 + 6, end[1] - 9), pal.muted, 9.5, left ? 'left' : 'right')
   }
   // bid to ask in volatility
   for (const q of s.pts) {
@@ -233,7 +237,7 @@ export function timeX(m: TimeModel, p: Plot): (days: number) => number {
 export function paintTime(c: SkContext, m: TimeModel, selected: string, w: number, h: number, pal: GridPalette) {
   frame(c, w, h, pal)
   const p = plotOf(w, h)
-  const Y = yAxis(c, p, m.scale, pal, (v) => (m.zero ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(m.scale.step < 0.01 ? 1 : 0)}` : pctLabel(v, m.scale.step)))
+  const Y = yAxis(c, p, m.scale, pal, (v) => (m.zero ? `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(decimalsOf(m.scale.step * 100))}` : pctLabel(v, m.scale.step)))
   const X = timeAxis(c, p, m.days, pal)
   if (m.zero) line(c, p.x0, Y(0), p.x1, Y(0), pal.stale, 1)
   if (m.event) {
@@ -248,7 +252,7 @@ export function paintTime(c: SkContext, m: TimeModel, selected: string, w: numbe
   if (at >= 0) line(c, X(m.days[at].days), p.y0, X(m.days[at].days), p.y1, pal.accent, 1, 0.55)
   for (const l of m.lines) {
     const pts: Points = m.days.map((d, i) => (l.values[i] === undefined ? null : [X(d.days), Y(l.values[i]!)]))
-    polyline(c, pts, l.tone === 'text' ? pal.text : pal.muted, l.width, l.dashed ? 0.75 : 1)
+    polyline(c, l.dashed ? dashed(pts) : pts, l.tone === 'text' ? pal.text : pal.muted, l.width)
     if (l.dots)
       pts.forEach((q, i) => {
         if (!q) return

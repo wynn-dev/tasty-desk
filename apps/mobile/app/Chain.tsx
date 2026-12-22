@@ -26,8 +26,11 @@ import { ChainGrid } from './chain/Grid'
 import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
+import type { ScrollHandle } from './grid/openAt'
 import { VOL_VIEWS, VolView } from './vol/VolView'
 
+/** Room of the CHAIN | VOL switch. */
+const SEG_W = 112
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -97,6 +100,17 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
   const picked = useStore(selection, (s) => s[und.symbol]?.expiry)
   const volView = useStore(ui, (s) => s.volView)
   const metrics = useMetrics(und.symbol)
+  // on a narrow panel the last views are off to the right: bring the shown one in
+  const tools = useRef<ScrollHandle | null>(null)
+  const chips = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const r = requestAnimationFrame(() => {
+      const last = mode === 'vol' && VOL_VIEWS.findIndex((v) => v.id === volView) > 2
+      const content = chips.current?.getBoundingClientRect().width ?? 0
+      tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - SEG_W)) : 0, y: 0, animated: false })
+    })
+    return () => cancelAnimationFrame(r)
+  }, [mode, volView, width])
 
   // the picked expiration, or the first at least a week out
   const byDate = useMemo(() => [...chain.expirations].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), [chain])
@@ -144,7 +158,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
       <OptionStats underlying={und} exp={exp} width={width} />
       <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} />
       <div className="row" style={{ flex: 'none', height: 39, borderBottom: '1px solid var(--line)' }}>
-        <div style={{ padding: '0 0 0 8px', flex: 'none' }}>
+        <div style={{ paddingLeft: 8, width: SEG_W, boxSizing: 'border-box', flex: 'none' }}>
           <Seg<ChainMode>
             value={mode}
             options={[
@@ -155,8 +169,8 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
             testID="chain-mode"
           />
         </div>
-        <UI.Scroll axis="x" style={{ flex: 1, height: 38 }}>
-          <div className="row" style={{ gap: 4, padding: '0 8px', height: 38 }}>
+        <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: 38 }}>
+          <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: 38, width: 'max-content' }}>
             {mode === 'vol' ? (
               VOL_VIEWS.map((v) => (
                 <button

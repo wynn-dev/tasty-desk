@@ -86,6 +86,41 @@ export function dash(c: SkContext, x: number, y: number, length: number, vertica
 /** Points as x, y pairs; `null` breaks the line. */
 export type Points = readonly (readonly [number, number] | null)[]
 
+/** The same points cut into dashes along the line. */
+export function dashed(pts: Points, on = 5, off = 4): Points {
+  const out: ([number, number] | null)[] = []
+  let left = on
+  let pen = true
+  let prev: readonly [number, number] | null = null
+  for (const p of pts) {
+    if (!p) {
+      out.push(null)
+      prev = null
+      continue
+    }
+    if (!prev) {
+      out.push([p[0], p[1]])
+      left = on
+      pen = true
+    } else {
+      const len = Math.hypot(p[0] - prev[0], p[1] - prev[1])
+      let at = 0
+      while (len - at > left) {
+        at += left
+        const q: [number, number] = [prev[0] + ((p[0] - prev[0]) * at) / len, prev[1] + ((p[1] - prev[1]) * at) / len]
+        if (pen) out.push(q, null)
+        else out.push(q)
+        pen = !pen
+        left = pen ? on : off
+      }
+      left -= len - at
+      if (pen) out.push([p[0], p[1]])
+    }
+    prev = p
+  }
+  return out
+}
+
 export function polyline(c: SkContext, pts: Points, col: string, width = 1.5, alpha = 1) {
   const b = D.PathBuilder.Make()
   let pen = false

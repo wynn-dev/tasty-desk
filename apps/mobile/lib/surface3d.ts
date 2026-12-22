@@ -8,14 +8,14 @@ export interface View {
   pitch: number
 }
 
-export const START_VIEW: View = { yaw: -0.62, pitch: 0.5 }
+export const START_VIEW: View = { yaw: -0.62, pitch: 0.42 }
 const PITCH: [number, number] = [0.12, 1.35]
 
 /** Half sizes of the floor and the height of the box, in units of the scale. */
 export const BOX = { x: 1.3, y: 0.9, z: 0.95 }
 const CAMERA = 6.5
 /** Room for the scales around the box. */
-const MARGIN = { x: 26, y: 20 }
+const MARGIN = { x: 26, y: 16 }
 
 /** Where a finger drag takes the view. */
 export function turn(v: View, dx: number, dy: number): View {

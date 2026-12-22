@@ -23,7 +23,7 @@ export const OptionStats = memo(function OptionStats({ underlying, exp, width }:
   ]
   return (
     <UI.Scroll axis="x" style={{ flex: 'none', height: 37, borderBottom: '1px solid var(--line)' }}>
-      <div className="row" style={{ minWidth: width, height: 36, padding: '0 10px', gap: 14, justifyContent: future || metrics === null ? 'flex-start' : 'space-between' }} data-testid="option-stats">
+      <div className="row" style={{ minWidth: width, height: 36, padding: '0 8px', gap: 10, justifyContent: future || metrics === null ? 'flex-start' : 'space-between' }} data-testid="option-stats">
         {future || metrics === null ? (
           <span className="faint" style={{ fontSize: 11 }}>
             {future ? 'Futures: no IV rank, historical volatility, earnings or dividend data' : 'This server does not send market metrics'}

@@ -12,7 +12,7 @@ import { order, projector, START_VIEW, turn, type View } from '../../lib/surface
 import type { SkContext } from '../grid/CanvasGrid'
 import { box, dot, label, line, polyline, ring } from '../grid/ink'
 import { color, textCache, type GridPalette } from '../grid/textCache'
-import { rampCss } from './paint'
+import { pctLabel, rampCss } from './paint'
 
 const COLUMNS = 26
 const SUB = 3
@@ -92,11 +92,6 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
   const mark = () => {
     paint.setAntiAlias(true)
     polyline(c, screen[selRow], pal.accent, 2.25)
-    if (sel?.delta !== undefined) {
-      const q = p.at(U(sel.delta), V(nodes[selRow][0].pos), Z(sel.iv))
-      dot(c, q[0], q[1], 5, pal.panel)
-      ring(c, q[0], q[1], 5, pal.accent, 2)
-    }
     paint.setAntiAlias(false)
   }
   const strips = order(nodes.length - 1, p.rowsDown)
@@ -139,6 +134,12 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
     if (near === selRow) mark()
   }
   paint.setAntiAlias(true)
+  // over the sheet: the selected strike shows from behind it too
+  if (selRow >= 0 && sel?.delta !== undefined) {
+    const q = p.at(U(sel.delta), V(nodes[selRow][0].pos), Z(sel.iv))
+    dot(c, q[0], q[1], 5, pal.panel)
+    ring(c, q[0], q[1], 5, pal.accent, 2)
+  }
 
   // scales on the near edges, over everything
   const push = (q: [number, number], from: [number, number], by: number): [number, number] => {
@@ -147,25 +148,29 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
     const l = Math.hypot(dx, dy) || 1
     return [q[0] + (dx / l) * by, q[1] + (dy / l) * by]
   }
-  const centre = p.at(0.5, 0.5, 0)
-  for (const t of ticks) {
+  const names: [number, number][] = []
+  // a name is left out where it would run into one already written
+  const free = (q: [number, number], dx: number) => {
+    if (names.some((n) => Math.abs(n[0] - q[0]) < dx && Math.abs(n[1] - q[1]) < 12)) return false
+    names.push(q)
+    return true
+  }
+  const middle = (a: { label: string }, b: { label: string }) => Number(b.label === 'ATM') - Number(a.label === 'ATM')
+  for (const t of [...ticks].sort(middle)) {
     const u = (t.pos - m.left) / (m.right - m.left || 1)
     const q = push(p.at(u, nearV, 0), p.at(u, farV, 0), 13)
-    label(c, t.label, q[0], q[1], pal.muted, 9.5, 'center')
+    if (free(q, 30)) label(c, t.label, q[0], q[1], pal.muted, 9.5, 'center')
   }
-  let last: [number, number] | null = null
-  for (const r of m.rows) {
+  for (const r of [...m.rows].sort((a, b) => Number(b.key === selected) - Number(a.key === selected))) {
     const q = push(p.at(nearU, V(r.pos), 0), p.at(farU, V(r.pos), 0), 18)
     const on = r.key === selected
-    if (!on && last && Math.hypot(q[0] - last[0], q[1] - last[1]) < 22) continue
-    label(c, r.label, q[0], q[1], on ? pal.accent : pal.muted, 9.5, 'center', on ? 700 : 500)
-    last = q
+    if (free(q, 46)) label(c, r.label, q[0], q[1], on ? pal.accent : pal.muted, 9.5, 'center', on ? 700 : 500)
   }
   // IV on the left upright edge of the walls: nothing is ever drawn outside it
   const [su, sv] = p.at(farU, nearV, 0)[0] < p.at(nearU, farV, 0)[0] ? [farU, nearV] : [nearU, farV]
   for (const t of m.scale.ticks) {
     const q = p.at(su, sv, Z(t))
-    label(c, `${(t * 100).toFixed(m.scale.step < 0.01 ? 1 : 0)}%`, q[0] - 6, q[1], pal.muted, 9.5, 'right')
+    if (free([q[0] - 18, q[1]], 30)) label(c, pctLabel(t, m.scale.step), q[0] - 6, q[1], pal.muted, 9.5, 'right')
   }
 }
 

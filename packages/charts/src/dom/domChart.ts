@@ -99,6 +99,9 @@ export function createDomChart(container: HTMLElement, options: ChartOptions = {
   }
 
   const onDown = (e: PointerEvent) => {
+    // Text placement opens an editor on pointerdown. Suppress the subsequent
+    // native mousedown that would focus the chart again and close the editor.
+    if (engine.drawingTool === 'text') e.preventDefault()
     root.focus({ preventScroll: true })
     root.setPointerCapture(e.pointerId)
     const [x, y] = local(e)

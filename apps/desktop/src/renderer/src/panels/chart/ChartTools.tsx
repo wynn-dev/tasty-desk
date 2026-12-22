@@ -166,6 +166,10 @@ function ParamInput({ spec, value, onChange }: { spec: ParamSpec; value: unknown
       min={spec.min}
       max={spec.max}
       step={spec.step ?? (spec.kind === 'int' ? 1 : 0.1)}
+      onBlur={(e) => {
+        // Show the engine's applied value after an incomplete, invalid or rounded edit.
+        e.currentTarget.value = String(value)
+      }}
       onChange={(e) => {
         const n = Number(e.target.value)
         if (e.target.value !== '' && Number.isFinite(n) && (spec.min === undefined || n >= spec.min) && (spec.max === undefined || n <= spec.max)) onChange(spec.kind === 'int' ? Math.round(n) : n)

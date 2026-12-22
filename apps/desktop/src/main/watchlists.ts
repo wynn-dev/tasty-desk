@@ -49,6 +49,11 @@ export class WatchlistSync {
     return { lists: this.pending.reduce(applyEdit, this.base()), locked: this.locked(), problem: this.problem }
   }
 
+  /** The server's lists alone, for the next start: this computer's own are kept apart until a server has them. */
+  forCache(): Watchlist[] {
+    return this.saved.lists
+  }
+
   attach(c: Client) {
     this.detach()
     this.client = c
@@ -164,6 +169,16 @@ export class WatchlistSync {
     })
   }
 
+  /** The lists to write: with this computer's own, or `apart` from them. */
+  private edited(e: WatchlistEdit | undefined, apart: boolean): Watchlist[] {
+    const base = this.base()
+    if (!e) return base
+    if (!apart) return applyEdit(base, e)
+    // Imported lists are named past this computer's own too, or they would become one with them later.
+    if (e.op === 'import') return [...this.saved.lists, ...applyEdit(base, e).slice(base.length)]
+    return applyEdit(this.saved.lists, e)
+  }
+
   /**
    * Write the lists with `e` made on them; with no edit, the ones the server
    * does not have yet. When the server refuses them with this computer's own
@@ -174,10 +189,9 @@ export class WatchlistSync {
     let apart = false
     for (let attempt = 0; attempt < 5; attempt++) {
       if (c !== this.client) throw new Error('the server connection changed.')
-      const base = apart ? this.saved.lists : this.base()
-      const lists = e ? applyEdit(base, e) : base
+      const lists = this.edited(e, apart)
       try {
-        if (lists !== this.saved.lists || this.saved.rev <= 0) {
+        if (lists !== this.saved.lists || (!apart && this.saved.rev <= 0)) {
           const w = await c.call('watchlists.set', { lists, baseRev: this.saved.rev })
           if (c !== this.client) return
           this.take(w)

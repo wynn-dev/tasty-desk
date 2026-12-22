@@ -124,6 +124,45 @@ test('an old Main that does not fit with the server’s can be trimmed until it 
   expect((await phone.call('watchlists.get')).lists[0]!.items.map((i) => i.symbol)).toEqual(await shown(page))
 })
 
+test('an old Main too long for an empty server can be trimmed after a restart', async () => {
+  server = await startSimServer()
+  phone = await pairPhone(server)
+  const home = mkdtempSync(join(tmpdir(), 'tasty-desk-e2e-'))
+  const old = Array.from({ length: 505 }, (_, i) => `S${i}`)
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ settings: { watchlists: [list('Main', ...old)] } }))
+  a = await launch({ server, home, env: { TASTY_DESK_PAIR: server.pair('all').link } })
+  await expectConnected(a.page)
+  await expect(wl(a.page).getByRole('status')).toContainText('at most 500 symbols')
+  await a.close({ keepHome: true })
+  a = await launch({ server, home })
+  const { page } = a
+  await expectConnected(page)
+  await expect(wl(page).getByRole('status')).toContainText('at most 500 symbols')
+  const remove = (symbol: string) => page.evaluate((s) => window.tasty.editWatchlists({ op: 'remove', list: 'Main', symbol: s }), symbol)
+  for (const s of ['S0', 'S1']) await remove(s)
+  await expect.poll(async () => (await shown(page)).length).toBe(503)
+  for (const s of ['S2', 'S3', 'S4']) await remove(s)
+  await expect.poll(onServer).toEqual([`Main: ${old.slice(5).join(' ')}`])
+})
+
+test('an import stays apart from an old list of the same name while Main does not fit', async () => {
+  server = await startSimServer()
+  phone = await pairPhone(server)
+  await phone.call('watchlists.set', { lists: [list('Main', ...Array.from({ length: 495 }, (_, i) => `S${i}`))], baseRev: 0 })
+  const home = mkdtempSync(join(tmpdir(), 'tasty-desk-e2e-'))
+  const old = ['SPY', 'QQQ', 'IWM', 'AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL']
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ settings: { watchlists: [list('Main', ...old), list('Tech', 'TLT')] } }))
+  a = await launch({ server, home, env: { TASTY_DESK_PAIR: server.pair('all').link } })
+  const { page } = a
+  await expectConnected(page)
+  await expect(wl(page).getByRole('status')).toContainText('at most 500 symbols')
+  await wl(page).getByRole('button', { name: 'Import' }).click()
+  await expect(wl(page).locator('.panel-note')).toHaveText('Imported 2 lists.')
+  expect((await names(page)).sort()).toEqual(['Futures', 'Main', 'New list…', 'Tech', 'Tech (tt)'])
+  for (const s of old.slice(0, 5)) await page.evaluate((s) => window.tasty.editWatchlists({ op: 'remove', list: 'Main', symbol: s }), s)
+  await expect.poll(onServer).toContain('Tech: TLT')
+})
+
 test('pairing with another server leaves the lists of the first one behind', async () => {
   a = await launch()
   const { page } = a

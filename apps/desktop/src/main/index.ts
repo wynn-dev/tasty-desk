@@ -216,7 +216,7 @@ const cache = new StartupCache(() => ({
   ...market.cacheSnapshot(),
   userState: userState.all(),
   pendingUserState: userState.pendingKeys(),
-  watchlists: watchlists.view().lists,
+  watchlists: watchlists.forCache(),
   link: linkState
 }))
 const cached = cache.data
@@ -239,7 +239,10 @@ const watchlists = new WatchlistSync(
       broadcast(EVT.watchlists, v)
       cache.touch()
     },
-    keepOwn: (own) => store.keepOwnLists(own)
+    keepOwn: (own) => {
+      store.keepOwnLists(own)
+      cache.touch()
+    }
   }
 )
 

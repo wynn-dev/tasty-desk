@@ -235,6 +235,43 @@ describe('the lists a desktop had of its own', () => {
     expect(keepOwn).toHaveBeenLastCalledWith(undefined)
   })
 
+  it('that are too long by themselves can be trimmed on an empty server, also after a restart', async () => {
+    const server = new Server()
+    const long = Array.from({ length: 503 }, (_, i) => `S${i}`)
+    const first = desktop(server, { own: [list('Main', ...long)] })
+    await first.client.up()
+    expect(first.sync.view().problem).toMatch(/at most 500/)
+    first.client.down()
+
+    const { client, sync, lists, keepOwn } = desktop(server, { own: [list('Main', ...long)], cached: first.sync.forCache() })
+    expect(lists()).toEqual([list('Main', ...long)])
+    await client.up()
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'S0' })
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'S1' })
+    expect(lists()).toEqual([list('Main', ...long.slice(2))])
+    expect(keepOwn).toHaveBeenLastCalledWith(lists())
+    expect(server.data).toEqual({ lists: [], rev: 0 })
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'S2' })
+    expect(server.data.lists).toEqual([list('Main', ...long.slice(3))])
+    expect(sync.view().problem).toBeUndefined()
+  })
+
+  it('never become one with an imported list of the same name while they do not fit', async () => {
+    const server = new Server()
+    const theirs = Array.from({ length: 500 }, (_, i) => `S${i}`)
+    server.set([list('Main', ...theirs)])
+    const { client, sync, lists } = desktop(server, { own: [list('Main', 'SPY'), list('Tech', 'TLT')] })
+    await client.up()
+    const imported = { op: 'import' as const, lists: [list('Tech', 'NVDA'), list('Futures', '/ES')] }
+    await sync.edit(imported)
+    expect(server.data.lists.slice(1)).toEqual([list('Tech (tt)', 'NVDA'), list('Futures', '/ES')])
+    await sync.edit(imported)
+    expect(server.data.lists).toHaveLength(3)
+    await sync.edit({ op: 'remove', list: 'Main', symbol: 'SPY' })
+    expect(server.data.lists).toEqual([list('Main', ...theirs), list('Tech (tt)', 'NVDA'), list('Futures', '/ES'), list('Tech', 'TLT')])
+    expect(lists()).toEqual(server.data.lists)
+  })
+
   it('are kept while the connection drops under the upload', async () => {
     const server = new Server()
     const { client, keepOwn } = desktop(server, { own: [list('Mine', 'NVDA')] })

@@ -117,6 +117,19 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           <p className="muted">Read-only mode is on, so agents cannot place, change or cancel orders.</p>
         )}
 
+        {!!agent.tokenMayBeKnownTo?.length && (
+          <div className="warn-box agent-token-known">
+            <p>
+              <b>{agent.tokenMayBeKnownTo.map((d) => d.name).join(', ')}</b> {agent.tokenMayBeKnownTo.length === 1 ? 'was' : 'were'} revoked but may
+              still know the agent token. Whoever has it can use your agent access. A new token stops that, and your own agents
+              stop working until you give them the new one.
+            </p>
+            <button className="small" disabled={!admin} onClick={() => run(() => tasty.regenerateAgentToken(), 'New token made')}>
+              Regenerate token
+            </button>
+          </div>
+        )}
+
         <fieldset className="agent-fields" disabled={!admin}>
         <label className="check">
           <input type="checkbox" name="agent-enabled" checked={s.enabled} onChange={(e) => void update({ enabled: e.target.checked }).catch(() => {})} />
@@ -208,8 +221,8 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           />
         </div>
         <p className="muted agent-cap-note">
-          The cap is on net premium (price × units × multiplier; market orders at a fresh bid/ask). It does not limit the risk of
-          short options, or what stop and market orders fill at.
+          The cap is on net premium (price × units × multiplier; market orders at a fresh bid/ask), for each order of a bracket. It
+          does not limit the risk of short options, or what stop and market orders fill at. Cancels count as order actions.
         </p>
         <div className="agent-instruments">
           <span className="muted">Agents may trade</span>

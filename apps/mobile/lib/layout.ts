@@ -1,18 +1,26 @@
-// Which shell to show for a window: pure, so the Duo poses are unit tested.
-//
-// iPhone Duo (measured on the iOS 27.2 simulator):
-//   closed      outer panel 466x678 pt, size class compact/regular        -> compact (tab bar)
-//   outer island an active occlusion at the top right (84x174 pt)          -> header kept clear
-//   open flat   inner panel 951x669 pt, regular/regular, one segment       -> desk (3 panes)
-//   half open   951x669, an active division at x 455.5..495.5 (40 pt)      -> split across the fold
-//   camera      an active occlusion at the top right (84x124 pt)           -> kept clear
-// iPhone 18 Pro portrait is compact -> compact. iPad is regular -> desk.
+// Which shell to show for a window, and where its panes may draw: pure, so
+// every pose is unit tested. Measured on the iOS 27.2 simulator, iPhone Duo:
+//   closed        466x678 compact      housing 84x174 top right               -> compact (tab bar)
+//   closed, sideways  678x466          housing 84x82 top left or bottom right -> compact
+//   open flat     951x669 regular      housing 84x124 top right               -> desk (3 panes)
+//   flat, upright 669x951 regular      clock and housing 144x82 top right     -> desk (2 panes)
+//   book          951x669              a 40 pt fold at x 455.5..495.5         -> split
+//   tabletop      669x951              a 40 pt fold at y 455.5..495.5, clock and housing 144x82 -> split
+// An iPhone's status bar comes as an occlusion too, as wide as the window: it
+// is a top edge, not a corner. iPad is regular -> desk.
 
 export interface Rect {
   x: number
   y: number
   width: number
   height: number
+}
+
+export interface Insets {
+  top: number
+  right: number
+  bottom: number
+  left: number
 }
 
 export interface LayoutInput {
@@ -22,40 +30,190 @@ export interface LayoutInput {
   hinge: { status: 'unknown' | 'closed' | 'partiallyOpen' | 'fullyOpen' } | null
   /** free parts of the window between active divisions (useWindowSegments) */
   segments: readonly Rect[]
-  /** active occlusions (camera housings) in window points */
+  /** active occlusions (camera housing, clock, status bar) in window points */
   occlusions: readonly Rect[]
+  /** the window's safe area insets */
+  insets: Insets
 }
 
 export type Layout =
-  | { mode: 'compact'; occlusion: Rect | null }
-  | { mode: 'desk'; columns: 2 | 3; occlusion: Rect | null }
-  | { mode: 'split'; axis: 'row' | 'column'; first: Rect; second: Rect; occlusion: Rect | null }
+  | { mode: 'compact' }
+  | { mode: 'desk'; columns: 2 | 3 }
+  | { mode: 'split'; axis: 'row' | 'column'; first: Rect; second: Rect }
 
-/** The occlusion in the top-right corner, if any (where top bars must end early). */
-export function topRight(input: Pick<LayoutInput, 'width' | 'occlusions'>): Rect | null {
-  let best: Rect | null = null
-  for (const o of input.occlusions) {
-    if (o.y > 8 || o.x + o.width < input.width * 0.6) continue
-    if (!best || o.width * o.height > best.width * best.height) best = o
-  }
-  return best
-}
-
-export function chooseLayout(input: LayoutInput): Layout {
-  const occlusion = topRight(input)
+export function chooseLayout(input: Pick<LayoutInput, 'width' | 'horizontal' | 'segments'>): Layout {
   if (input.segments.length >= 2) {
     const [a, b] = input.segments
     const axis: 'row' | 'column' = Math.abs(a.y - b.y) < 1 ? 'row' : 'column'
     // Too small to split usefully (e.g. a narrow multitasking window): stay compact.
     const min = axis === 'row' ? Math.min(a.width, b.width) : Math.min(a.height, b.height)
-    if (min >= 280) return { mode: 'split', axis, first: a, second: b, occlusion }
+    if (min >= 280) return { mode: 'split', axis, first: a, second: b }
   }
-  if (input.horizontal !== 'regular' || input.width < 600) return { mode: 'compact', occlusion }
-  return { mode: 'desk', columns: input.width >= 880 ? 3 : 2, occlusion }
+  if (input.horizontal !== 'regular' || input.width < 600) return { mode: 'compact' }
+  return { mode: 'desk', columns: input.width >= 880 ? 3 : 2 }
 }
 
-/** Clamp a draggable split so neither pane gets narrower than `min`. */
-export function clampSplit(fraction: number, total: number, min: number): number {
-  if (total <= 2 * min) return 0.5
-  return Math.min(1 - min / total, Math.max(min / total, fraction))
+// ------------------------------------------------------------------ free space
+
+export interface Size {
+  width: number
+  height: number
+}
+
+/** What covers a pane: whole edges, and housing or clock in its corners, as far as they reach into it past the edges. */
+export interface Space extends Insets {
+  tl: Size | null
+  tr: Size | null
+  bl: Size | null
+  br: Size | null
+}
+
+/** between the housing and what stands beside it */
+const GAP = 6
+const NEAR = 8
+
+type Window = Pick<LayoutInput, 'width' | 'height' | 'occlusions' | 'insets'>
+
+/** An occlusion that sits in one of the window's corners. */
+function corner(o: Rect, w: Window): { top: boolean; left: boolean } | null {
+  if (o.width >= w.width * 0.6 || o.height >= w.height * 0.6) return null
+  const left = o.x <= NEAR
+  const right = o.x + o.width >= w.width - NEAR
+  const top = o.y <= NEAR
+  const bottom = o.y + o.height >= w.height - NEAR
+  return (left || right) && (top || bottom) ? { top, left } : null
+}
+
+/**
+ * The parts of `pane` (the window when absent) that must stay clear. A safe
+ * area inset spares the whole edge even when only a corner of it is covered,
+ * so a side whose inset a corner explains keeps the rest of its edge.
+ */
+export function spaceIn(w: Window, pane: Rect = { x: 0, y: 0, width: w.width, height: w.height }): Space {
+  const corners = w.occlusions.map((rect) => ({ rect, at: corner(rect, w) })).filter((c) => c.at)
+  const free = (inset: number, reaches: (r: Rect, at: { top: boolean; left: boolean }) => number) =>
+    corners.some((c) => reaches(c.rect, c.at!) >= inset - 2) ? 0 : inset
+  const edge: Insets = {
+    top: free(w.insets.top, (r, at) => (at.top ? r.height : 0)),
+    left: free(w.insets.left, (r, at) => (at.left ? r.width : 0)),
+    right: free(w.insets.right, (r, at) => (at.left ? 0 : r.width)),
+    // the home indicator is there beside a corner too
+    bottom: w.insets.bottom
+  }
+  const right = pane.x + pane.width
+  const bottom = pane.y + pane.height
+  const top = Math.max(0, edge.top - pane.y)
+  const space: Space = {
+    top,
+    left: Math.max(0, edge.left - pane.x),
+    right: Math.max(0, right - (w.width - edge.right)),
+    bottom: Math.max(0, bottom - (w.height - edge.bottom)),
+    tl: null,
+    tr: null,
+    bl: null,
+    br: null
+  }
+  for (const { rect: r, at } of corners) {
+    if (r.x >= right || r.x + r.width <= pane.x || r.y >= bottom || r.y + r.height <= pane.y) continue
+    const height = at!.top ? r.y + r.height - pane.y - top : bottom - r.y
+    if (height <= 0) continue
+    const width = Math.ceil((at!.left ? r.x + r.width - pane.x - space.left : right - space.right - r.x) + GAP)
+    const key = at!.top ? (at!.left ? 'tl' : 'tr') : at!.left ? 'bl' : 'br'
+    const had = space[key]
+    space[key] = { width: Math.max(width, had?.width ?? 0), height: Math.max(Math.ceil(height), had?.height ?? 0) }
+  }
+  return space
+}
+
+/** How tall a pane's top must be so what is under it is clear of the corners. */
+export const cornerHeight = (s: Space) => Math.max(s.tl?.height ?? 0, s.tr?.height ?? 0)
+
+/** The width left between the corners. */
+export const besideCorners = (width: number, s: Space) => width - s.left - s.right - (s.tl?.width ?? 0) - (s.tr?.width ?? 0)
+
+// ------------------------------------------------------------------ desk
+
+export const BAR = 42
+
+/**
+ * The desk's top bar. Where the housing is about two rows deep the bar takes
+ * both, so the panes under it start on one clear line; a deeper one reaches
+ * into the pane below, whose own top goes round it.
+ */
+export function deskBar(s: Space): { height: number; rows: 1 | 2 } {
+  const h = cornerHeight(s)
+  return h > BAR && h <= 2 * BAR ? { height: Math.max(h, 2 * BAR - 4), rows: 2 } : { height: BAR, rows: 1 }
+}
+
+export const SASH = 11
+/** The least a pane can be and still show its rows whole. */
+export const PANE_MIN = { watch: 232, chart: 260, side: 300 }
+
+export interface DeskSplit {
+  /** three panes: the watchlist's end and the chart's end, as fractions of the width */
+  three: [number, number]
+  /** two panes: the chart's end */
+  two: number
+}
+
+export const DESK_SPLIT: DeskSplit = { three: [0.25, 0.64], two: 0.53 }
+
+export interface PaneWidths {
+  watch: number
+  chart: number
+  side: number
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(Math.max(lo, hi), v))
+
+/** The panes' widths for a chosen split: each at least its minimum, and together with the sashes exactly the width. */
+export function deskWidths(width: number, columns: 2 | 3, split: DeskSplit): PaneWidths {
+  if (columns === 2) {
+    const room = width - SASH
+    const chart = clamp(Math.round(split.two * width - SASH / 2), PANE_MIN.chart, room - PANE_MIN.side)
+    return { watch: 0, chart, side: room - chart }
+  }
+  const room = width - 2 * SASH
+  const watch = clamp(Math.round(split.three[0] * width - SASH / 2), PANE_MIN.watch, room - PANE_MIN.chart - PANE_MIN.side)
+  const chart = clamp(Math.round(split.three[1] * width - SASH / 2) - watch - SASH, PANE_MIN.chart, room - watch - PANE_MIN.side)
+  return { watch, chart, side: room - watch - chart }
+}
+
+/** A sash dragged by `dx` points from where it stood. The other sash stays, as far as the minimums let it. */
+export function dragSash(width: number, columns: 2 | 3, from: DeskSplit, sash: 'watch' | 'side', dx: number): DeskSplit {
+  const w = deskWidths(width, columns, from)
+  const end = (x: number) => (x + SASH / 2) / width
+  if (columns === 2) return { ...from, two: end(clamp(w.chart + dx, PANE_MIN.chart, width - SASH - PANE_MIN.side)) }
+  const chartEnd = w.watch + SASH + w.chart
+  if (sash === 'watch') return { ...from, three: [end(clamp(w.watch + dx, PANE_MIN.watch, chartEnd - SASH - PANE_MIN.chart)), end(chartEnd)] }
+  return { ...from, three: [end(w.watch), end(clamp(chartEnd + dx, w.watch + SASH + PANE_MIN.chart, width - SASH - PANE_MIN.side))] }
+}
+
+// ------------------------------------------------------------------ compact
+
+/** A window this low shares its header's lines: the panel under it needs the height. */
+const LOW = 520
+
+/**
+ * The compact header's lines: status, symbol and account each on their own;
+ * symbol and account together where they fit or the window is low; and all in
+ * one where a low window's housing does not take two anyway.
+ */
+export function headerLines(width: number, height: number, s: Space, text: number): 1 | 2 | 3 {
+  const free = besideCorners(width, s)
+  const low = height < LOW
+  if (low && cornerHeight(s) <= BAR && free >= 700 * text) return 1
+  return low || free >= 540 * text ? 2 : 3
+}
+
+// ------------------------------------------------------------------ tabs
+
+/** a capital of a side tab at 100%, and the room around a label */
+const TAB_CHAR = 8
+const TAB_PAD = 11
+
+/** The side tabs' text scale: the reader's, or as much of it as shows every tab whole. */
+export function tabText(room: number, labels: readonly string[], text: number): number {
+  const most = (room - labels.length * TAB_PAD) / (labels.join('').length * TAB_CHAR)
+  return Math.max(0.8, Math.min(text, Math.floor(most * 100) / 100))
 }

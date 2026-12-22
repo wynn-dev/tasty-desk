@@ -37,6 +37,8 @@ export interface IntentContext {
   group?: string
   /** cancel: the unknown cancel this one is sent after, on the owner's explicit request */
   resendOf?: string
+  /** cancel: the instrument type of every leg of those components ('unknown' when the broker did not say) */
+  targetTypes?: string[]
   /** agent: token generation the intent was made under */
   agentGen?: string
 }
@@ -241,6 +243,7 @@ export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderInt
     env: r.env,
     operation: r.operation,
     principal: r.principal,
+    clientRequestId: r.clientRequestId,
     createdAt: r.createdAt,
     expiresAt: r.expiresAt,
     targetOrderId: r.targetOrderId,
@@ -368,7 +371,7 @@ export class IntentStore {
     return ok.length === open.length ? [{ orders: open }] : here.map((id) => ({ orderId: id, orders: [id] }))
   }
 
-  /** The simulator starts with an empty book and numbers its orders from the start again: nothing stored of an earlier run is about them. */
+  /** The simulator starts with an empty book: nothing stored of an earlier run is about its orders. */
   forgetSimulator() {
     this.atomically(() => {
       this.db.query("DELETE FROM intents WHERE env = 'mock'").run()
@@ -432,6 +435,11 @@ export class IntentStore {
     return this.db.transaction(fn).immediate()
   }
 
+  /** Agent actions sent in this environment since `time`, under any token. */
+  agentSends(env: Env, time: number): number {
+    return (this.db.query("SELECT COUNT(*) AS n FROM intents WHERE env = ? AND principal_kind = 'agent' AND dispatched_at > ?").get(env, time) as { n: number }).n
+  }
+
   get(id: string): IntentRow | undefined {
     const r = this.db.query('SELECT * FROM intents WHERE id = ?').get(id) as Raw | null
     return r ? fromRaw(r) : undefined
@@ -449,12 +457,14 @@ export class IntentStore {
    * only if nobody claimed it and it has not expired. Returns true for the
    * one caller allowed to transmit.
    */
-  claim(id: string, now: number, authorize?: () => boolean): boolean {
+  claim(id: string, authorize?: () => boolean): boolean {
     return this.db.transaction(() => {
       // Under the write lock: no other process can change a permission between
       // this check and the claim, or claim a cancel of the same order.
       // Throwing or answering false refuses, and nothing is claimed.
       if (authorize && !authorize()) return false
+      // Read here: waiting for the lock must not make the send look older than it is.
+      const now = Date.now()
       const res = this.db
         .query(
           "UPDATE intents SET dispatch = 'dispatching', dispatched_at = ?, updated_at = ? WHERE id = ? AND dispatch IS NULL AND review IN ('reviewed', 'approved') AND expires_at > ?"

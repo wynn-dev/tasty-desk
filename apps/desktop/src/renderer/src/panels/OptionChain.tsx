@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { quoteMid } from '@shared/orders'
-import { chainMarks, expirationKey, expirationViews, metricsIvFor, nearestStrikeIndex, type ChainColumnId } from '@shared/options'
+import { chainMarks, expirationKey, expirationViews, legMarksOn, metricsIvFor, nearestStrikeIndex, type ChainColumnId, type LegMark } from '@shared/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain as Chain, Quote } from '@shared/types'
 import { tasty } from '../api'
 import { getGridTheme } from '../components/canvasGrid'
@@ -13,12 +13,17 @@ import { getLiveQuote, getQuote, release, retain, subscribeQuote, useQuoteSubscr
 import { ChainGrid, type Right } from './chain/ChainGrid'
 import { ColumnPicker } from './chain/ColumnPicker'
 import { Expirations } from './chain/Expirations'
+import { OptionsHeader } from './options/OptionsHeader'
+import type { BuilderChoice } from './options/builder'
+import { StrategyBuilder } from './options/StrategyBuilder'
 import type { BaseParams, PanelProps } from './types'
 
 export interface ChainParams extends BaseParams {
   expiration?: string
   window?: number
   symbol?: string
+  /** the strategy builder is open under the grid */
+  builder?: boolean
 }
 
 const SpotQuote = memo(function SpotQuote({ sym, label }: { sym: string | undefined; label: string }) {
@@ -254,6 +259,15 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
     [chain, exp, params.link, tickSizes]
   )
 
+  // ---- strategy builder: its legs are marked in the grid, a click on a strike places it ----
+  const [legs, setLegs] = useState<LegMark[]>([])
+  const shownLegs = useMemo(() => legMarksOn(legs, expKey), [legs, expKey])
+  const choice = useRef<BuilderChoice | undefined>(undefined)
+  const [clicked, setClicked] = useState<{ strike: number; n: number } | undefined>()
+  const pickStrike = useCallback((strike: number) => setClicked((c) => ({ strike, n: (c?.n ?? 0) + 1 })), [])
+  // A click belongs to the chain it was made in, and to the builder that was open.
+  useEffect(() => setClicked(undefined), [chain, params.builder])
+
   return (
     <div className="panel">
       <Toolbar>
@@ -273,32 +287,41 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
           options={[6, 12, 20, 40].map((n) => ({ v: String(n), label: `±${n}` }))}
         />
         <ColumnPicker chosen={columns} visible={visible} />
+        <button className={`toggle${params.builder ? ' on' : ''}`} aria-pressed={!!params.builder} onClick={() => update({ builder: !params.builder })} title="Build a spread from this chain and stage it in the ticket">
+          Strategy
+        </button>
       </Toolbar>
-      {chain && <Expirations views={views} selected={expKey} onSelect={selectExpiration} />}
-      {err && <div className="error-box">{err}</div>}
-      {!under ? (
-        <Empty>Pick an underlying (AAPL, SPY, /ES…)</Empty>
-      ) : !chain ? (
-        !err && <Empty>Loading chain…</Empty>
-      ) : !exp ? (
-        <Empty>No options</Empty>
-      ) : (
-        <div className="chain-body" onPointerEnter={() => (held.current = true)} onPointerLeave={() => (held.current = false)}>
-          <ChainGrid
-            strikes={strikes}
-            expKey={`${chain.underlying}|${expKey}`}
-            spotSym={underSym}
-            spotHint={exp.spot}
-            sigma={view?.movePct}
-            t={view?.t}
-            decimals={decimals}
-            columns={columns}
-            marks={marks}
-            onPick={pick}
-            onVisible={setVisible}
-          />
-        </div>
-      )}
+      <div className={`chain-main${params.builder && chain && exp ? ' building' : ''}`}>
+        <OptionsHeader chain={chain ?? null} exp={exp} under={under} />
+        {chain && <Expirations views={views} selected={expKey} onSelect={selectExpiration} />}
+        {err && <div className="error-box">{err}</div>}
+        {!under ? (
+          <Empty>Pick an underlying (AAPL, SPY, /ES…)</Empty>
+        ) : !chain ? (
+          !err && <Empty>Loading chain…</Empty>
+        ) : !exp ? (
+          <Empty>No options</Empty>
+        ) : (
+          <div className="chain-body" onPointerEnter={() => (held.current = true)} onPointerLeave={() => (held.current = false)}>
+            <ChainGrid
+              strikes={strikes}
+              expKey={`${chain.underlying}|${expKey}`}
+              spotSym={underSym}
+              spotHint={exp.spot}
+              sigma={view?.movePct}
+              t={view?.t}
+              decimals={decimals}
+              columns={columns}
+              marks={marks}
+              legs={shownLegs}
+              onPick={pick}
+              onStrike={params.builder ? pickStrike : undefined}
+              onVisible={setVisible}
+            />
+          </div>
+        )}
+        {params.builder && chain && exp && <StrategyBuilder chain={chain} exp={exp} spotSym={underSym} link={params.link} anchor={clicked} onLegs={setLegs} last={choice} onClose={() => update({ builder: false })} />}
+      </div>
     </div>
   )
 }

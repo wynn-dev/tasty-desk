@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import type { LockSettings } from '@shared/desktop'
 import type { Settings } from '@shared/types'
+import { readSent, type SentAction } from './uncertain'
 
 export interface WindowRecord {
   id: string
@@ -26,6 +27,8 @@ export interface ServerRecord {
   /** SHA-256 of a pinned self-signed certificate (hex) */
   fingerprint?: string
   name?: string
+  /** order actions sent to this server, as this device, whose result is not known and seen yet; gone with the pairing */
+  sent?: SentAction[]
 }
 
 interface StateFile {
@@ -73,6 +76,9 @@ function atomicWrite(path: string, data: string | Buffer) {
 class Store {
   private state: StateFile
   private saveTimer: NodeJS.Timeout | null = null
+  /** an order action could not be written before it went out, and nothing was saved since */
+  unsaved = false
+  onUnsaved = (_unsaved: boolean) => {}
 
   constructor() {
     const path = join(dir(), 'state.json')
@@ -110,6 +116,31 @@ class Store {
     this.flushSoon()
   }
 
+  get sent(): SentAction[] {
+    return readSent(this.state.server?.sent)
+  }
+
+  /** Written to disk before the action goes out. If that fails the action still goes out (never hold back a cancel for it), and `unsaved` says so until a save works. */
+  addSent(a: SentAction) {
+    const rec = this.state.server
+    if (!rec) return
+    rec.sent = [...this.sent.filter((x) => x.id !== a.id), a]
+    this.flush(true)
+  }
+
+  private setUnsaved(v: boolean) {
+    if (v === this.unsaved) return
+    this.unsaved = v
+    this.onUnsaved(v)
+  }
+
+  dropSent(id: string) {
+    const rec = this.state.server
+    if (!rec?.sent?.some((x) => x.id === id)) return
+    rec.sent = this.sent.filter((x) => x.id !== id)
+    this.scheduleSave()
+  }
+
   get lock(): LockSettings | undefined {
     return this.state.lock
   }
@@ -140,12 +171,12 @@ class Store {
     this.scheduleSave()
   }
 
-  scheduleSave() {
+  scheduleSave(ms = 500) {
     if (this.saveTimer) return
-    this.saveTimer = setTimeout(() => this.flush(), 500)
+    this.saveTimer = setTimeout(() => this.flush(), ms)
   }
 
-  flush() {
+  flush(sending = false) {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
     try {
@@ -154,11 +185,14 @@ class Store {
       // Uncaught, Electron shows a box that holds up everything, a quit included, until someone clicks it.
       // The state stays in memory: the next change, or quitting, writes it again.
       console.error('state.json not saved', e)
+      if (sending) this.setUnsaved(true)
+      if (this.unsaved) this.scheduleSave(2000)
     }
   }
 
   private write() {
     atomicWrite(join(dir(), 'state.json'), JSON.stringify(this.state))
+    this.setUnsaved(false)
   }
 
   // ------------------------------------------------------- device key

@@ -215,10 +215,11 @@ export class MockStreamServer {
     if (opt) {
       const q = this.market.optionQuote(opt)
       if (!q) return undefined
+      const activity = this.market.optionActivity(opt)
       return {
         quote: { eventSymbol: sym, bidTime: Date.now(), askTime: Date.now(), bidPrice: q.bid, askPrice: q.ask, bidSize: 10 + Math.floor(Math.random() * 90), askSize: 10 + Math.floor(Math.random() * 90) },
-        trade: { eventSymbol: sym, price: q.theo, change: 0, size: 1, dayVolume: Math.floor(Math.random() * 5000) },
-        summary: { eventSymbol: sym, dayOpenPrice: q.theo, dayHighPrice: q.theo * 1.05, dayLowPrice: q.theo * 0.95, prevDayClosePrice: q.theo, dayClosePrice: 'NaN', openInterest: Math.floor(Math.random() * 20000) },
+        trade: { eventSymbol: sym, price: q.theo, change: 0, size: 1, dayVolume: activity.volume },
+        summary: { eventSymbol: sym, dayOpenPrice: q.theo, dayHighPrice: q.theo * 1.05, dayLowPrice: q.theo * 0.95, prevDayClosePrice: q.theo, dayClosePrice: 'NaN', openInterest: activity.openInterest },
         greeks: { eventSymbol: sym, volatility: q.iv, delta: q.delta, gamma: q.gamma, theta: q.theta, rho: q.rho, vega: q.vega, price: q.theo },
         u: q.u
       }

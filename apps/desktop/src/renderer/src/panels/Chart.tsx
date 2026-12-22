@@ -13,6 +13,7 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
+import { endedOtherwise } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
@@ -20,7 +21,7 @@ import { Confirm } from '../components/Confirm'
 import { getGridTheme } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtPct, fmtPrice, fmtQty } from '../format'
-import { ENV_NAME, frozenPrice } from '../orders'
+import { cancelResultText, ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
@@ -482,7 +483,13 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       } else {
         const r = await tasty.cancelOrder({ accountNumber: p.order.accountNumber, orderId: p.order.id })
         putIntent(r)
-        setNotice(r.outcome === 'accepted' || r.outcome === 'pending' ? { ok: true, text: 'Cancel requested' } : { ok: false, text: r.error ?? `Cancel ${r.outcome}` })
+        setNotice(
+          endedOtherwise(r)
+            ? { ok: false, text: `Cancel: ${cancelResultText(r)}` }
+            : r.outcome === 'accepted' || r.outcome === 'pending'
+              ? { ok: true, text: 'Cancel requested' }
+              : { ok: false, text: r.outcome === 'unknown' ? 'Cancel outcome unknown: see Orders' : (r.error ?? `Cancel ${r.outcome}`) }
+        )
       }
     } catch (e) {
       setNotice({ ok: false, text: cleanError(e) })

@@ -1,6 +1,8 @@
 // App-level UI state shared by every layout, so unfolding the Duo keeps the
 // same symbol, tab, staged order and chart (the shells swap; this does not).
+import { DEFAULT_CHAIN_COLUMNS, type ChainColumnId } from '@tasty-desk/core/options'
 import type { Instrument } from '@tasty-desk/core/types'
+import { DESK_SPLIT, type DeskSplit } from './layout'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
 import { emptyDraft, type TicketDraft } from './ticket'
@@ -17,16 +19,21 @@ export interface Settings {
   haptics: boolean
   /** strikes shown on each side of the money */
   chainStrikes: number
+  /** chain columns to show when they fit; this phone's own choice */
+  chainColumns: readonly ChainColumnId[]
   /** dense tables: 'auto' picks the faster renderer (see docs/PERFORMANCE.md) */
   grid: GridRenderer
 }
 
-const DEFAULTS: Settings = { lockOnOpen: true, lockAfterMinutes: 5, appearance: 'dark', haptics: true, chainStrikes: 12, grid: 'auto' }
+const DEFAULTS: Settings = { lockOnOpen: true, lockAfterMinutes: 5, appearance: 'dark', haptics: true, chainStrikes: 12, chainColumns: DEFAULT_CHAIN_COLUMNS, grid: 'auto' }
 
 export const settings = createStore<Settings>({ ...DEFAULTS, ...readJson<Partial<Settings>>('td.settings') })
 settings.subscribe(() => writeJson('td.settings', settings.get()))
 
 export type CompactTab = 'watch' | 'chart' | 'chain' | 'trade' | 'account'
+/** the chain screen: strikes, or the volatility views */
+export type ChainMode = 'chain' | 'vol'
+export type VolViewId = 'smile' | 'term' | 'skew' | 'heatmap' | 'surface'
 export type SideTab = 'ticket' | 'chain' | 'positions' | 'orders'
 
 export interface UiState {
@@ -34,8 +41,10 @@ export interface UiState {
   symbol: Instrument
   tab: CompactTab
   side: SideTab
-  /** desk: watchlist width and chart share, as fractions of the window */
-  deskSplit: [number, number]
+  chainMode: ChainMode
+  volView: VolViewId
+  /** where the desk's panes were dragged to */
+  desk: DeskSplit
   chartFullscreen: boolean
   watchlist: string
 }
@@ -46,7 +55,9 @@ export const ui = createStore<UiState>({
   symbol: SPY,
   tab: 'watch',
   side: 'ticket',
-  deskSplit: [0.25, 0.64],
+  chainMode: 'chain',
+  volView: 'smile',
+  desk: DESK_SPLIT,
   watchlist: 'Main',
   ...readJson<Partial<UiState>>('td.ui'),
   // never restore into a full-screen chart

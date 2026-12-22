@@ -40,9 +40,11 @@ export interface OneGesturesLike<Plan = unknown> {
 const kind = (e: OneGestureEvent): PointerKind => (e.source === 'touch' ? 'touch' : 'mouse')
 
 export function chartGesturePlan<Plan>(engine: ChartEngine, G: OneGesturesLike<Plan>, now: () => number = () => performance.now()): Plan {
+  let panning = false
   const pan = G.pan({
     maxPointers: 1,
     onStart(e) {
+      panning = true
       const pointer = kind(e)
       engine.handleGesture({ type: 'pointer-down', x: e.x - e.translation.x, y: e.y - e.translation.y, pointer, time: now() })
       engine.handleGesture({ type: 'pointer-move', x: e.x, y: e.y, pointer, time: now() })
@@ -51,6 +53,7 @@ export function chartGesturePlan<Plan>(engine: ChartEngine, G: OneGesturesLike<P
       engine.handleGesture({ type: 'pointer-move', x: e.x, y: e.y, pointer: kind(e), time: now() })
     },
     onEnd(e) {
+      panning = false
       engine.handleGesture({ type: 'pointer-up', x: e.x, y: e.y, pointer: kind(e), time: now() })
     }
   })
@@ -84,6 +87,10 @@ export function chartGesturePlan<Plan>(engine: ChartEngine, G: OneGesturesLike<P
     minDurationMs: 400,
     onStart(e) {
       engine.handleGesture({ type: 'long-press', x: e.x, y: e.y })
+    },
+    // lifted without moving: the crosshair stays, and the next touch is a new one
+    onEnd(e) {
+      if (!panning) engine.handleGesture({ type: 'pointer-up', x: e.x, y: e.y, pointer: 'touch', time: now() })
     }
   })
   const hover = G.hover({

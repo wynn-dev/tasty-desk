@@ -57,6 +57,11 @@ function hash01(s: string) {
   return (h >>> 0) / 4294967296
 }
 
+const counter = () => {
+  const last: Record<string, number> = {}
+  return (of: string, first: number) => (last[of] = (last[of] ?? first - 1) + 1)
+}
+
 /**
  * In-process emulation of the tastytrade REST API for the simulator.
  * Response bodies use the real dasherized shapes so the production mappers
@@ -69,8 +74,6 @@ export class MockTransport implements Transport {
   /** account -> symbol -> position */
   private books = new Map<string, Map<string, MockPos>>(SIM_ACCOUNTS.map((a) => [a.number, new Map()]))
   private orders = new Map<number, any>()
-  private nextId = 1000
-  private nextComplexId = 50
   private fillTimer: ReturnType<typeof setInterval> | null = null
   /** pending fault injections (tests) */
   faults: SimFault[] = []
@@ -78,6 +81,9 @@ export class MockTransport implements Transport {
   readonly mutations: { method: string; path: string; body?: unknown; at: number }[] = []
   /** auto-matching of resting orders against the market (tests may pause it) */
   matching = true
+
+  /** `number` gives the next order or group number (kept by the server, so that no run of the simulator repeats one of an earlier run). */
+  constructor(private number: (of: 'order' | 'complex', first: number) => number = counter()) {}
 
   async start() {
     await this.server.start()
@@ -284,7 +290,7 @@ export class MockTransport implements Transport {
   }
 
   private createOrder(acct: string, body: any, extra: Record<string, unknown> = {}) {
-    const id = this.nextId++
+    const id = this.number('order', 1000)
     const o = {
       id,
       'account-number': acct,
@@ -321,7 +327,7 @@ export class MockTransport implements Transport {
 
   private placeComplex(acct: string, body: any) {
     this.dryRun(acct, body['trigger-order'])
-    const cid = this.nextComplexId++
+    const cid = this.number('complex', 50)
     const trig = this.createOrder(acct, body['trigger-order'], { 'complex-order-id': cid, 'complex-order-tag': `${body.type}::trigger-order` })
     const group = `oco-${cid}`
     const kids = (body.orders ?? []).map((ob: any) => {
@@ -591,7 +597,7 @@ export class MockTransport implements Transport {
         })
       }
     })
-    return { futures: futs.map((f) => ({ symbol: f.symbol, 'expiration-date': f.exp, 'active-month': f.active })), 'option-chains': optionChains }
+    return { futures: futs.map((f) => this.futureJson(f)), 'option-chains': optionChains }
   }
 
   private futureJson(f: ReturnType<MockMarket['futuresFor']>[number]) {
@@ -748,7 +754,7 @@ export class MockTransport implements Transport {
       return r({
         items: arr('symbol').filter((s) => !isAdjustedRoot(s)).map((s) => {
           const u = this.market.equity(s.toUpperCase())
-          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS }
+          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS, 'is-index': u.symbol === 'SPX' }
         })
       })
     }

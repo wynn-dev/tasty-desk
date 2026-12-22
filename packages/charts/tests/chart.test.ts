@@ -74,6 +74,21 @@ describe('ChartEngine rendering', () => {
     const vals = chart.getIndicatorValues(chart.getIndicators()[0]!.id)!
     expect(vals[0]!.length).toBe(500)
   })
+  it('a small plot keeps its legend for the crosshair', () => {
+    const { chart, p } = makeChart()
+    chart.addIndicator('rsi')
+    chart.addIndicator('bb')
+    const legend = () => {
+      chart.render(p)
+      const t = p.overlay.texts()
+      return { bar: t.includes('SPY'), overlay: t.includes('BB 20 2'), pane: t.includes('RSI 14') }
+    }
+    expect(legend()).toEqual({ bar: true, overlay: true, pane: true })
+    chart.setLegend('crosshair')
+    expect(legend()).toEqual({ bar: false, overlay: false, pane: true })
+    chart.handleGesture({ type: 'long-press', x: 400, y: 200 })
+    expect(legend()).toEqual({ bar: true, overlay: true, pane: true })
+  })
   it('last price tag shows a bar-close countdown', () => {
     const { p } = makeChart()
     expect(p.overlay.texts()).toContain('00:45')
@@ -250,6 +265,91 @@ describe('interaction', () => {
     chart.handleGesture(down(320, 210, 'touch'))
     chart.handleGesture(up(320, 210, 'touch'))
     expect(onMove.mock.calls.at(-1)![0]).toBeNull()
+  })
+  describe('touch: an order line fits a finger', () => {
+    const line = (pointer: 'touch' | 'mouse', from: number, dx: number, dy: number, setup?: (chart: ChartEngine) => void) => {
+      const onOrderDrag = vi.fn()
+      const { chart, p } = makeChart({ onOrderDrag, tickSize: 0.05 })
+      const price = chart.series.close[499]! - 1
+      chart.setOrders([{ id: 'o1', price, quantity: 2, side: 'buy', label: 'LMT' }])
+      chart.render(p)
+      setup?.(chart)
+      const y = chart.mainScale.toY(price) + from
+      const left = chart.timeScale.indexAt(0)
+      chart.handleGesture(down(300, y, pointer))
+      for (let k = 1; k <= 10; k++) chart.handleGesture(move(300 + (dx * k) / 10, y + (dy * k) / 10, pointer))
+      chart.handleGesture(up(300 + dx, y + dy, pointer))
+      return { onOrderDrag, chart, price, panned: Math.abs(chart.timeScale.indexAt(0) - left) > 0.5 }
+    }
+    it.each([
+      // pointer, down at (pt from the line), finger moves by, takes the line, pans
+      ['touch', 0, 0, -60, true, false],
+      ['touch', 20, 0, -60, true, false],
+      ['touch', -20, 0, 60, true, false],
+      ['touch', 20, 12, 60, true, false],
+      ['touch', 24, 0, -60, false, false],
+      ['touch', 0, 60, 6, false, true],
+      ['touch', 15, 60, 6, false, true],
+      ['touch', 0, 0, 0, false, false],
+      ['mouse', 4, 0, -60, true, false],
+      ['mouse', 6, 0, -60, false, false],
+      ['mouse', 20, 0, -60, false, false]
+    ] as const)('%s down %d pt from the line, moved (%d, %d): line %s, pan %s', (pointer, from, dx, dy, takes, pans) => {
+      const { onOrderDrag, panned } = line(pointer, from, dx, dy)
+      expect(onOrderDrag).toHaveBeenCalledTimes(takes ? 1 : 0)
+      expect(panned).toBe(pans)
+    })
+    it('moves the line as far as the finger moved, to a valid price', () => {
+      const { onOrderDrag, chart, price } = line('touch', 18, 0, -60)
+      const reported = onOrderDrag.mock.calls[0]![1] as number
+      expect(reported).toBeCloseTo(Math.round(chart.mainScale.fromY(chart.mainScale.toY(price) - 60) / 0.05) * 0.05, 8)
+    })
+    it('leaves a line that may not be moved alone', () => {
+      const { onOrderDrag } = line('touch', 0, 0, -60, (chart) => chart.setOrders([{ id: 'o1', price: chart.series.close[499]! - 1, quantity: 2, side: 'buy', label: 'LMT', draggable: false }]))
+      expect(onOrderDrag).not.toHaveBeenCalled()
+    })
+    it('takes the nearer of two lines, and a drawing next to a line keeps its touch', () => {
+      const onOrderDrag = vi.fn()
+      const { chart, p } = makeChart({ onOrderDrag })
+      const price = chart.series.close[499]! - 1
+      const y = chart.mainScale.toY(price)
+      const order = (id: string, at: number) => ({ id, price: chart.mainScale.fromY(at), quantity: 1, side: 'buy' as const, label: 'LMT' })
+      chart.setOrders([order('a', y), order('b', y + 20)])
+      chart.render(p)
+      chart.handleGesture(down(300, y + 7, 'touch'))
+      chart.handleGesture(move(300, y - 40, 'touch'))
+      chart.handleGesture(up(300, y - 40, 'touch'))
+      expect(onOrderDrag.mock.calls.map((c) => c[0])).toEqual(['a'])
+      chart.setOrders([order('a', y)])
+      chart.addDrawing({ id: 'h', type: 'hline', points: [{ time: T0 + 400 * 60, price: chart.mainScale.fromY(y + 14) }] })
+      const before = chart.getDrawings()[0]!.points[0]!.price
+      chart.handleGesture(down(300, y + 14, 'touch'))
+      chart.handleGesture(move(300, y + 60, 'touch'))
+      chart.handleGesture(up(300, y + 60, 'touch'))
+      expect(chart.getDrawings()[0]!.points[0]!.price).toBeLessThan(before)
+      expect(onOrderDrag).toHaveBeenCalledTimes(1)
+    })
+    it('a long press next to a line shows the crosshair, and moving it never takes the line', () => {
+      const onOrderDrag = vi.fn()
+      const { chart, p } = makeChart({ onOrderDrag })
+      const price = chart.series.close[499]! - 1
+      chart.setOrders([{ id: 'o1', price, quantity: 2, side: 'buy', label: 'LMT' }])
+      chart.render(p)
+      const y = chart.mainScale.toY(price)
+      const crosshair = vi.fn()
+      chart.on({ onCrosshairMove: crosshair })
+      chart.handleGesture({ type: 'long-press', x: 300, y })
+      chart.handleGesture(down(300, y, 'touch'))
+      chart.handleGesture(move(300, y - 40, 'touch'))
+      expect(crosshair.mock.calls.at(-1)![0]).toMatchObject({ y: y - 40 })
+      chart.handleGesture(up(300, y - 40, 'touch'))
+      expect(onOrderDrag).not.toHaveBeenCalled()
+      // lifted: the next touch takes the line
+      chart.handleGesture(down(300, y, 'touch'))
+      chart.handleGesture(move(300, y - 40, 'touch'))
+      chart.handleGesture(up(300, y - 40, 'touch'))
+      expect(onOrderDrag).toHaveBeenCalledTimes(1)
+    })
   })
   it('price axis double-tap restores auto-scale', () => {
     const { chart } = makeChart()

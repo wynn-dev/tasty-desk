@@ -167,6 +167,8 @@ tdsrv devices revoke dev_8f3a…                  # its connections drop within 
 tdsrv devices trade-key-reset dev_8f3a…         # forget an iPhone's Face ID / Touch ID trade key; it cannot trade until it sets up a new one
 ```
 
+Revoking a device does not change the agent token. If the device was an `admin` it may have copied it, so `revoke` and the app's Agents dialog say so and offer a new one. It is never replaced unasked, because that also cuts off your own agents; without a prompt, add `--regenerate-agent-token`.
+
 Permissions:
 
 | Permission | Allows |
@@ -254,9 +256,9 @@ The token is stored encrypted on the server. The app's window only shows its las
 **Guards for agent orders:**
 
 - **Approval:** each agent order, change and cancel pops up on your connected devices that hold `trade` (orders) or `modify` (changes, cancels), with the exact reviewed request, account and environment. The approval is bound to that intent. The first answer wins. No device online, no answer within 60 seconds, or every asked device disconnecting means **rejected**. Right before sending, the server checks again that the approving device still exists and holds the permission. On by default.
-- **Net premium cap** (was "max order value"): refused above this amount ($1,000 by default): |net price per spread unit| × units (gcd of leg quantities) × multiplier, with one shared pricing model. Market orders are valued at a fresh ask (buys) or bid (sells) from the live feed, at review and again after approval; a stale or missing quote means no order. Legs with different multipliers are refused. **This is not a risk limit**: it does not bound the risk of short options, or what stop and market orders fill at.
-- **Instrument types:** only the types you tick (equities by default).
-- **Rate limit:** at most 10 agent order actions per minute.
+- **Net premium cap** (was "max order value"): refused above this amount ($1,000 by default): |net price per spread unit| × units (gcd of leg quantities) × multiplier, with one shared pricing model. Market orders are valued at a fresh ask (buys) or bid (sells) from the live feed, at review and again after approval; a stale or missing quote means no order. A bracket's exits are each held to the cap too, at their limit or stop price. Legs with different multipliers are refused. **This is not a risk limit**: it does not bound the risk of short options, or what stop and market orders fill at.
+- **Instrument types:** only the types you tick (equities by default), for orders, changes and cancels. An order whose type is unknown is left alone.
+- **Rate limit:** at most 10 agent order actions per minute (you can change it): orders, changes and cancels together. Your own actions do not count.
 - **Read-only** blocks agents too. Agent orders go through the same order engine as yours (frozen request, at-most-once dispatch, reconciliation). Intents are bound to the agent token: after **Regenerate**, older intents cannot be sent.
 - Every tool call is audited (time, tool, arguments, outcome; never the token). The last 20 show in the dialog.
 
@@ -271,7 +273,7 @@ tdsrv start       run in the foreground                       --simulator --read
                   --allow-private-http --host --port
 tdsrv service     install [--system --user-name U --dry-run] | uninstall | start | stop | restart | status | logs
 tdsrv pair        one-time pairing code, QR and link           --permissions --ttl --name --url --json --no-qr
-tdsrv devices     list [--json] | grant ID PERM… | deny ID PERM… | revoke ID
+tdsrv devices     list [--json] | grant ID PERM… | deny ID PERM… | revoke ID [--regenerate-agent-token]
 tdsrv status      what is running, where, with what           --json
 tdsrv doctor      config, file modes, TLS, tastytrade reachability, clock skew, login   --offline
 tdsrv update      prints where to download a new build (self-update is a stub for now)

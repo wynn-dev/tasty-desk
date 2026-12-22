@@ -30,6 +30,7 @@ export const linkBox = new Box<LinkState>({})
 export const agentBox = new Box<AgentStatus | null>(null)
 export const lockBox = new Box<LockState | null>(null)
 export const freshnessBox = new Box<Freshness>({ live: false })
+export const unsavedBox = new Box(false)
 /** order intents by id (this device's, other devices' and agents'), kept fresh by server events */
 export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 /** server alarms the owner has not dismissed */
@@ -94,6 +95,7 @@ export async function initAppStores() {
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
   tasty.on('lock', afterSnapshot((l) => lockBox.set(l)))
   tasty.on('freshness', afterSnapshot((f) => freshnessBox.set(f)))
+  tasty.on('unsaved', afterSnapshot((u) => unsavedBox.set(u)))
   tasty.on('userState', afterSnapshot(applyUserState))
 
   const init = await tasty.init()
@@ -108,6 +110,7 @@ export async function initAppStores() {
   linkBox.set({ ...boot.link })
   lockBox.set(boot.lock)
   freshnessBox.set(boot.freshness)
+  unsavedBox.set(boot.unsaved)
   if (boot.agent) agentBox.set(boot.agent)
   seedQuotes(boot.quotes)
   for (const entry of boot.userState) applyUserState(entry)
@@ -129,6 +132,7 @@ export const useAccount = () => accountBox.use()
 export const useAgent = () => agentBox.use()
 export const useLock = () => lockBox.use()
 export const useFreshness = () => freshnessBox.use()
+export const useUnsaved = () => unsavedBox.use()
 export const useIntents = () => intentsBox.use()
 export const useAlarms = () => alarmsBox.use()
 

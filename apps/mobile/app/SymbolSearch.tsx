@@ -8,7 +8,8 @@ import { haptic } from '../lib/haptics'
 import { addSymbol } from '../lib/lists'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
-import { useDark } from './theme'
+import { pt } from '../lib/textScale'
+import { SheetBody } from './SheetBody'
 
 export function SymbolSearch({
   open,
@@ -28,7 +29,6 @@ export function SymbolSearch({
   const [busy, setBusy] = useState(false)
   const online = useStore(conn, (c) => c.state === 'ready')
   const seq = useRef(0)
-  const dark = useDark()
 
   useEffect(() => {
     if (!open) {
@@ -74,7 +74,7 @@ export function SymbolSearch({
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[0.92]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <div className={dark ? 'td sheetBody' : 'td td-light sheetBody'} style={{ height: 'min(760px, 92vh)' }}>
+          <SheetBody style={{ height: 'min(760px, 92vh)' }}>
             <div className="paneHead">
               <UI.Sheet.Close style={{ background: 'none', border: 0, padding: 0 }}>
                 <span className="iconBtn" style={{ color: 'var(--accent)' }}>DONE</span>
@@ -98,8 +98,8 @@ export function SymbolSearch({
                   if (e.key === 'Enter' && query.trim()) void pick(query.trim().toUpperCase())
                 }}
               />
-              {!online ? <span className="bannerWarn" style={{ fontSize: 12 }}>Offline: search needs the server.</span> : null}
-              {error ? <span className="down" style={{ fontSize: 12 }}>{error}</span> : null}
+              {!online ? <span className="bannerWarn" style={{ fontSize: pt(12) }}>Offline: search needs the server.</span> : null}
+              {error ? <span className="down" style={{ fontSize: pt(12) }}>{error}</span> : null}
             </div>
             <div className="col scroll" style={{ flex: 1 }}>
               {query.trim() && !results.some((r) => r.symbol.toUpperCase() === query.trim().toUpperCase()) ? (
@@ -109,7 +109,7 @@ export function SymbolSearch({
                 <ResultRow key={r.symbol} symbol={r.symbol} description={r.description} onPick={pick} busy={busy} />
               ))}
             </div>
-          </div>
+          </SheetBody>
         </UI.Sheet.Popup>
       </UI.Sheet.Viewport>
     </UI.Sheet.Root>
@@ -121,7 +121,7 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
     <button
       type="button"
       className="tr"
-      style={{ height: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
+      style={{ minHeight: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
       disabled={busy}
       data-testid={`search-result-${symbol}`}
       onClick={() => onPick(symbol)}
@@ -129,7 +129,7 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
       <span className="sym" style={{ width: 90 }}>
         {symbol}
       </span>
-      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: 12, overflow: 'hidden', whiteSpace: 'nowrap' }}>
+      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: pt(12), overflow: 'hidden', whiteSpace: 'nowrap' }}>
         {description}
       </span>
     </button>

@@ -664,11 +664,12 @@ it('a new simulator run starts without the intents and fills of an earlier one; 
       expect(h.server.session.brokerage!.snapshot(account).orders).toEqual([])
       // and what this run sends is followed
       const { broker } = await client.submitIntent({ accountNumber: account, intentId: (await place(client, 3)).id })
-      expect(broker!.orderId).toBe(number)
-      h.server.session.sim!.fillNow(Number(number), 0.5)
-      await h.server.session.brokerage!.getOrder(account, number)
-      expect(e.list({}).find((i) => i.broker?.orderId === number)!.broker!.orders[0].filledQuantity).toBeGreaterThan(0)
-      expect((await client.cancelOrder({ accountNumber: account, orderId: number, clientRequestId: 'one' })).outcome).toBe('accepted')
+      const next = broker!.orderId!
+      expect(next).not.toBe(number)
+      h.server.session.sim!.fillNow(Number(next), 0.5)
+      await h.server.session.brokerage!.getOrder(account, next)
+      expect(e.list({}).find((i) => i.broker?.orderId === next)!.broker!.orders[0].filledQuantity).toBeGreaterThan(0)
+      expect((await client.cancelOrder({ accountNumber: account, orderId: next, clientRequestId: 'one' })).outcome).toBe('accepted')
     })
   } finally {
     rmSync(dataDir, { recursive: true, force: true })

@@ -1,0 +1,147 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { ERR, PROTOCOL_VERSION, RpcError, TastyDeskClient, type WebSocketLike } from '../src/index'
+
+// Finding 13: once an order request may have reached the server, nothing that
+// happens later (no reconnect, a locked app, a refused retry) proves it was not sent.
+
+type Reply = 'drop' | { error: { code: string; message: string } } | { result: unknown }
+
+/** A server that answers each order request with the next scripted reply. */
+function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) {
+  const seen: { method: string; params: unknown }[] = []
+  let sockets = 0
+  const createSocket = (): WebSocketLike => {
+    const n = ++sockets
+    const ws: WebSocketLike & { readyState: number } = {
+      binaryType: '',
+      readyState: 1,
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      close: () => {},
+      send(raw) {
+        const m = JSON.parse(String(raw))
+        if (m.t === 'auth') return emit({ t: 'ready', device: { id: 'dev', name: 'd', permissions: [] }, status: {}, heartbeatMs: 60_000 })
+        if (m.t !== 'req' || !String(m.method).startsWith('orders.')) return
+        seen.push({ method: m.method, params: m.params })
+        const r = replies.shift() ?? 'drop'
+        if (r === 'drop') return drop()
+        emit('result' in r ? { t: 'res', id: m.id, ok: true, result: r.result } : { t: 'res', id: m.id, ok: false, error: r.error })
+      }
+    }
+    const emit = (msg: unknown) => setTimeout(() => ws.onmessage?.({ data: JSON.stringify(msg) }), 0)
+    const drop = () =>
+      setTimeout(() => {
+        ws.readyState = 3
+        ws.onclose?.({ code: 1006, reason: '' })
+      }, 0)
+    setTimeout(() => {
+      if (n > 1 && opts.refuseReconnect) return ws.onclose?.({ code: 1006, reason: '' })
+      ws.onopen?.({})
+      emit({ t: 'hello', protocol: PROTOCOL_VERSION, minProtocol: PROTOCOL_VERSION, nonce: 'n', server: { id: 's', name: 's', version: '1' } })
+    }, 0)
+    return ws
+  }
+  return { createSocket, seen }
+}
+
+let c: TastyDeskClient | undefined
+afterEach(() => c?.close())
+
+async function connect(s: ReturnType<typeof fakeServer>, orderRetryMs = 5000) {
+  c = new TastyDeskClient({
+    url: 'http://desk.test',
+    deviceId: 'dev',
+    signer: { publicKey: 'k', sign: async () => new Uint8Array(64) } as never,
+    client: { name: 't', version: '1', platform: 'test' },
+    createSocket: s.createSocket,
+    orderRetryMs
+  })
+  const ready = new Promise<void>((r) => c!.on('ready', () => r()))
+  c.connect()
+  await ready
+  return c
+}
+
+const failure = (p: Promise<unknown>) =>
+  p.then(
+    () => {
+      throw new Error('expected a failure')
+    },
+    (e) => e as RpcError
+  )
+const submit = { intentId: 'i1', accountNumber: 'A' }
+
+describe('order calls after a lost answer', () => {
+  it('says unknown when the app locks before the retry', async () => {
+    const s = fakeServer(['drop'])
+    const e = await failure(
+      (await connect(s)).submitIntent(submit, {
+        beforeRetry: () => {
+          throw new Error('Tasty Desk is locked')
+        }
+      })
+    )
+    expect(e.code).toBe(ERR.connectionLost)
+    expect(e.message).toContain('unknown')
+    expect(s.seen).toHaveLength(1)
+  })
+
+  it('says unknown when the retry is refused: that says nothing about the first attempt', async () => {
+    const s = fakeServer(['drop', { error: { code: ERR.forbidden, message: 'This device may not trade' } }])
+    const e = await failure((await connect(s)).cancelOrder({ accountNumber: 'A', orderId: '1', clientRequestId: 'r' }))
+    expect(e.code).toBe(ERR.connectionLost)
+    expect(e.message).toContain('unknown')
+    expect(s.seen.map((x) => x.params)).toEqual([s.seen[0].params, s.seen[0].params])
+  })
+
+  it('says unknown when the server never comes back', async () => {
+    const e = await failure((await connect(fakeServer(['drop'], { refuseReconnect: true }), 300)).submitIntent(submit))
+    expect(e.code).toBe(ERR.connectionLost)
+    expect(e.message).toContain('unknown')
+  })
+
+  it('returns the stored outcome when the retry gets through', async () => {
+    const s = fakeServer(['drop', { result: { id: 'i1', outcome: 'accepted' } }])
+    expect(await (await connect(s)).submitIntent(submit)).toMatchObject({ outcome: 'accepted' })
+    expect(s.seen).toHaveLength(2)
+  })
+
+  it('says unknown when the first attempt found no connection but the retry was sent and lost', async () => {
+    const s = fakeServer(['drop'])
+    const client = await connect(s)
+    const call = client.call.bind(client)
+    let first = true
+    client.call = ((...a: Parameters<typeof call>) => {
+      if (!first) return call(...a)
+      first = false
+      return Promise.reject(new RpcError(ERR.notConnected, 'Not connected'))
+    }) as typeof client.call
+    let retries = 0
+    const e = await failure(
+      client.submitIntent(submit, {
+        beforeRetry: () => {
+          if (++retries > 1) throw new Error('locked')
+        }
+      })
+    )
+    expect(e.code).toBe(ERR.connectionLost)
+    expect(s.seen).toHaveLength(1)
+  })
+
+  it('keeps a definite refusal of the first attempt as it is', async () => {
+    const e = await failure((await connect(fakeServer([{ error: { code: ERR.readOnly, message: 'Read-only' } }]))).submitIntent(submit))
+    expect(e.code).toBe(ERR.readOnly)
+  })
+
+  it('says not connected, not unknown, when no attempt ever left this device', async () => {
+    const s = fakeServer([])
+    const client = await connect(s, 300)
+    client.close()
+    const e = await failure(client.submitIntent(submit))
+    expect(e.code).toBe(ERR.notConnected)
+    expect(e.message).toContain('not sent')
+    expect(s.seen).toHaveLength(0)
+  })
+})

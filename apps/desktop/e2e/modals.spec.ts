@@ -282,12 +282,17 @@ test('orders: "Send another cancel?" cannot be kept once sent, even when another
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([lost, lost]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   try {
     const page = await start({ server })
-    for (const s of ['AAPL', 'MSFT']) expect((await placeOrder(page, order(s, 1))).ok).toBe(true)
+    const ids: Record<string, string> = {}
+    for (const s of ['AAPL', 'MSFT']) {
+      const r = await placeOrder(page, order(s, 1))
+      expect(r.ok).toBe(true)
+      ids[s] = r.intent.broker.orderId
+    }
     await showTab(page, 'Orders')
     const orders = panel(page, 'orders')
     await orders.getByRole('button', { name: /^Working/ }).click()
-    // the row names the order by its number: AAPL is #1000, MSFT #1001
-    const unknown = (s: string) => orders.locator('.inflight-row', { hasText: 'Outcome unknown' }).filter({ hasText: s === 'AAPL' ? '#1000' : '#1001' })
+    // the row names the order by its number
+    const unknown = (s: string) => orders.locator('.inflight-row', { hasText: 'Outcome unknown' }).filter({ hasText: `#${ids[s]}` })
     for (const s of ['AAPL', 'MSFT']) {
       await orders.locator('tbody tr', { hasText: s }).getByRole('button', { name: 'Cancel', exact: true }).click()
       await expect(unknown(s)).toBeVisible()
@@ -367,11 +372,16 @@ test('ticket, order change, Cancel all and agent approval: while the reply is he
 
   // Cancel all
   answer = await hold('orders.cancel', 'failed')
-  page.once('dialog', (d) => void d.accept())
   await orders.getByRole('button', { name: 'Cancel all' }).click()
+  const all = page.getByRole('alertdialog', { name: 'Cancel these orders?' })
+  await all.getByRole('button', { name: 'Cancel orders' }).click()
   await answer.held()
-  await expect(orders.getByRole('button', { name: 'Cancelling…' })).toBeDisabled()
+  await expectAllDisabled(all, 'Cancel all')
+  await page.keyboard.press('Escape')
+  await page.mouse.click(5, 5)
+  await expect(all).toBeVisible()
   await answer.release()
+  await expect(all).toHaveCount(0)
   await expect(orders.getByRole('button', { name: 'Cancel all' })).toBeEnabled()
 
   // agent approval

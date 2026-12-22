@@ -65,14 +65,17 @@ test('9: a chain click on a quote from a lost connection stages no price', async
   const canvas = chain.locator('canvas.grid-canvas')
   await expect.poll(() => canvas.evaluate((el: any) => el.__grid?.getRow(3)?.cAsk ?? '')).toMatch(/\d/)
   const box = (await canvas.boundingBox())!
-  const pt = (await canvas.evaluate((el: any) => el.__grid?.cellPoint(3, 'cAsk'))) as { x: number; y: number }
+  // the strikes at the money are in view however small the window
+  const atm = (await canvas.evaluate((el: any) => el.__grid.levels().atm)) as number
+  const askOf = (row: number) => canvas.evaluate((el: any, r) => el.__grid.cellPoint(r, 'cAsk'), row) as Promise<{ x: number; y: number }>
+  const pt = await askOf(atm)
   const t = ticketOf(page)
   await page.mouse.click(box.x + pt.x, box.y + pt.y)
   await expect(t.ticket.locator('.legs')).toContainText(/SPY .*C/)
   await expect(t.price).toHaveValue(/\d/)
   await a.server.stop()
   await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/, { timeout: 30_000 })
-  const other = (await canvas.evaluate((el: any) => el.__grid?.cellPoint(4, 'cAsk'))) as { x: number; y: number }
+  const other = await askOf(atm + 1)
   await page.mouse.click(box.x + other.x, box.y + other.y)
   await expect(t.price).toHaveValue('')
   await expect(t.price).toHaveAttribute('placeholder', '0.00')

@@ -9,6 +9,10 @@ test(
     const s = await testServer()
     const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'chain', pair: s.pairLink() })
     await until(app, exists(app, 'strategy-call-vertical'), 'chain')
+    // the strategies scroll beside the Chain/Vol switch
+    const chips = { locator: app.getByTestId('strategy-long-put') }
+    await app.drag({ ...chips, x: 20, y: 10 }, { ...chips, x: -90, y: 10 }, { durationMs: 700 })
+    await app.clock.advance(800)
     await app.getByTestId('strategy-call-vertical').tap()
     await until(app, exists(app, 'open-risk'), 'staged legs')
     await app.getByTestId('open-risk').tap()

@@ -8,8 +8,10 @@ import { conn, pair, setUpTradeKey } from '../lib/conn'
 import { biometry } from '../lib/device'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
+import { cornerHeight } from '../lib/layout'
 import { useStore } from '../lib/store'
-import { useTopRight } from './reserve'
+import { pt } from '../lib/textScale'
+import { useSpace } from './reserve'
 import { canScan, scanQr } from './scanQr'
 import { useDark } from './theme'
 
@@ -66,7 +68,7 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialLink])
 
-  const island = useTopRight()
+  const space = useSpace()
   const dark = useDark()
   // With the keyboard up the form gets the room above it: Pair stays at its
   // bottom edge and the field being typed in scrolls clear of both.
@@ -90,12 +92,12 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
           if (keys) showField()
         }}
       >
-      <div className="col" style={{ paddingLeft: 24, paddingRight: 24, paddingBottom: 24, paddingTop: island ? island.y + island.height + 12 : 60, gap: 18, maxWidth: 560, alignSelf: 'center', width: '100%', boxSizing: 'border-box' }}>
+      <div className="col" style={{ paddingLeft: 24 + space.left, paddingRight: 24 + space.right, paddingBottom: 24 + space.bottom, paddingTop: space.top + cornerHeight(space) + 12, gap: 18, maxWidth: 560, alignSelf: 'center', width: '100%', boxSizing: 'border-box' }}>
         <span className="brandMark">Tasty Desk</span>
-        <span className="strong" style={{ fontSize: 22 }}>
+        <span className="strong" style={{ fontSize: pt(22) }}>
           Pair with your server
         </span>
-        <span className="muted" style={{ fontSize: 13 }}>
+        <span className="muted" style={{ fontSize: pt(13) }}>
           On the server run <span className="mono accent">tdsrv pair --permissions read,preview,trade,modify</span>, then scan its QR code or paste the link. You pair once; the key never leaves this
           iPhone's Secure Enclave.
         </span>
@@ -103,7 +105,7 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
           <button
             type="button"
             className="btn btnPrimary"
-            style={{ height: 48, flex: 'none' }}
+            style={{ minHeight: 48, flex: 'none' }}
             disabled={busy}
             onClick={async () => {
               const l = await scanQr()
@@ -177,11 +179,11 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
         </div>
         <div className="col" style={{ position: 'sticky', bottom: 0, flex: 'none', gap: 10, paddingTop: 8, paddingBottom: 8, backgroundColor: 'var(--bg)' }}>
           {error ? (
-            <span className="down" style={{ fontSize: 13 }} data-testid="pair-error">
+            <span className="down" style={{ fontSize: pt(13) }} data-testid="pair-error">
               {error}
             </span>
           ) : null}
-          <button type="button" className="btn btnPrimary" style={{ height: 48, flex: 'none' }} disabled={busy} onClick={() => void go()} data-testid="pair-submit">
+          <button type="button" className="btn btnPrimary" style={{ minHeight: 48, flex: 'none' }} disabled={busy} onClick={() => void go()} data-testid="pair-submit">
             {busy ? 'Pairing…' : 'Pair'}
           </button>
         </div>
@@ -202,7 +204,7 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   return (
     <div className="cover" style={{ zIndex: 40, padding: 32 }} data-testid="tradekey-setup">
       <span className="brandMark">Paired with {c.pairing?.serverName ?? 'your server'}</span>
-      <span className="strong" style={{ fontSize: 20, textAlign: 'center' }}>
+      <span className="strong" style={{ fontSize: pt(20), textAlign: 'center' }}>
         Confirm every order with {bio.name}
       </span>
       <span className="muted" style={{ textAlign: 'center', maxWidth: 420 }}>
@@ -213,7 +215,7 @@ export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
       <button
         type="button"
         className="btn btnPrimary"
-        style={{ height: 48, minWidth: 260 }}
+        style={{ minHeight: 48, minWidth: 260 }}
         disabled={busy || !bio.available}
         data-testid="tradekey-enable"
         onClick={async () => {

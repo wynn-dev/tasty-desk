@@ -71,6 +71,16 @@ export function getLiveQuote(sym: string | undefined): Quote | undefined {
   return q && { ...q, bid: sides! & QF_BID ? q.bid : undefined, ask: sides! & QF_ASK ? q.ask : undefined }
 }
 
+/**
+ * Implied volatility of a contract that is streaming now. The last one known is
+ * sent again when a contract is subscribed again; its bid and ask are not, so
+ * one of those has to have arrived first.
+ */
+export function getLiveIv(sym: string | undefined): number | undefined {
+  const q = getLiveQuote(sym)
+  return q && (q.bid !== undefined || q.ask !== undefined) ? q.iv : undefined
+}
+
 /** After the main process rebuilt its streams, ask for everything again. */
 export function resubscribeAll() {
   liveSides.clear()

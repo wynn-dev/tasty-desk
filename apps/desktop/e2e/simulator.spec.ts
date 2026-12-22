@@ -270,6 +270,80 @@ test('the strategy builder confirms only what a ticket took', async () => {
   await expect(note).toContainText('Staging fills the ticket')
 })
 
+test('the strategy builder stays usable at every panel size, and gives the chain back', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  const canvas = chain.locator('canvas.grid-canvas')
+  await pickSymbol(chain, 'SPY')
+  await expect(canvas).toBeVisible()
+  const strikesFrom = () => canvas.evaluate((el: any) => el.__grid.visibleRows()[0])
+  const resize = (w: number, h: number) =>
+    chain.locator('.panel').evaluate((p, [w, h]) => void (p.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:${h}px`), [w, h])
+  const [fullW, fullH] = await page.evaluate(() => [innerWidth, innerHeight])
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  await expect(chain.locator('.sb-legs tbody tr')).toHaveCount(2, { timeout: 20_000 })
+
+  // The two sizes from the review, CI's chain panel, then everything from 300 x 180 up to the window.
+  const sizes = [[400, 260], [720, 220], [430, 624]]
+  for (const w of [300, 400, 550, 720, 860, fullW]) for (let h = 180; h < fullH; h += 20) sizes.push([w, h])
+  sizes.push([fullW, fullH])
+  const seen = { covered: 0, shared: 0, loose: 0 }
+  for (const [w, h] of sizes) {
+    await resize(w, h)
+    const r = await chain.locator('.panel').evaluate(async (p) => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+      const q = (s: string) => p.querySelector<HTMLElement>(s)!
+      // Scrolled to, as a person would, then hit in the middle.
+      const hit = (s: string) => {
+        const el = q(s)
+        el.scrollIntoView({ block: 'center', inline: 'nearest' })
+        const b = el.getBoundingClientRect()
+        const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)
+        return at !== null && el.contains(at)
+      }
+      const sb = q('.sb').getBoundingClientRect()
+      const body = q('.chain-body')
+      return {
+        tab: hit('.sb-tabs button:nth-child(3)'),
+        control: hit('.sb-field input[aria-label="Quantity"]'),
+        leg: hit('.sb-legs tbody tr'),
+        stage: hit('.sb-foot button.primary'),
+        inside: sb.bottom <= p.getBoundingClientRect().bottom + 0.5,
+        covered: getComputedStyle(body).visibility === 'hidden',
+        fillsBody: Math.abs(sb.height - q('.chain-main').clientHeight) < 1,
+        strikes: body.clientHeight,
+        sticky: getComputedStyle(q('.sb-foot')).position === 'sticky',
+        fits: sb.height >= q('.sb-tabs').offsetHeight + q('.sb-legs tbody tr').offsetHeight + q('.sb-foot').offsetHeight
+      }
+    })
+    const size = `${w} x ${h}: ${JSON.stringify(r)}`
+    expect(r.tab && r.control && r.leg && r.stage && r.inside, size).toBe(true)
+    expect(r.covered ? r.fillsBody : r.strikes >= 144, size).toBe(true)
+    expect(r.fits || !r.sticky, size).toBe(true)
+    seen[r.covered ? (r.sticky ? 'covered' : 'loose') : 'shared']++
+  }
+  for (const n of Object.values(seen)) expect(n, JSON.stringify(seen)).toBeGreaterThan(0)
+
+  // A real click on a tab in a short panel; closing the builder brings back the strikes scrolled to.
+  await resize(400, 260)
+  await chain.getByRole('button', { name: 'Close strategy builder' }).click()
+  await canvas.hover()
+  await page.mouse.wheel(0, -88)
+  await expect.poll(strikesFrom).toBeLessThan(10)
+  const before = await strikesFrom()
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  await chain.getByRole('tab', { name: 'Straddle' }).click()
+  await expect(chain.getByRole('tab', { name: 'Straddle' })).toHaveAttribute('aria-selected', 'true')
+  await expect(canvas).toBeHidden()
+  await chain.getByRole('button', { name: 'Close strategy builder' }).click()
+  await expect(canvas).toBeVisible()
+  expect(await strikesFrom()).toBe(before)
+})
+
 test('a read-only server blocks sending and cancelling', async () => {
   a = await launch({ readOnly: true })
   const { page } = a

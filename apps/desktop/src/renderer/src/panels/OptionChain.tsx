@@ -291,35 +291,37 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
           Strategy
         </button>
       </Toolbar>
-      <OptionsHeader chain={chain ?? null} exp={exp} under={under} />
-      {chain && <Expirations views={views} selected={expKey} onSelect={selectExpiration} />}
-      {err && <div className="error-box">{err}</div>}
-      {!under ? (
-        <Empty>Pick an underlying (AAPL, SPY, /ES…)</Empty>
-      ) : !chain ? (
-        !err && <Empty>Loading chain…</Empty>
-      ) : !exp ? (
-        <Empty>No options</Empty>
-      ) : (
-        <div className="chain-body" onPointerEnter={() => (held.current = true)} onPointerLeave={() => (held.current = false)}>
-          <ChainGrid
-            strikes={strikes}
-            expKey={`${chain.underlying}|${expKey}`}
-            spotSym={underSym}
-            spotHint={exp.spot}
-            sigma={view?.movePct}
-            t={view?.t}
-            decimals={decimals}
-            columns={columns}
-            marks={marks}
-            legs={shownLegs}
-            onPick={pick}
-            onStrike={params.builder ? pickStrike : undefined}
-            onVisible={setVisible}
-          />
-        </div>
-      )}
-      {params.builder && chain && exp && <StrategyBuilder chain={chain} exp={exp} spotSym={underSym} link={params.link} anchor={clicked} onLegs={setLegs} last={choice} onClose={() => update({ builder: false })} />}
+      <div className={`chain-main${params.builder && chain && exp ? ' building' : ''}`}>
+        <OptionsHeader chain={chain ?? null} exp={exp} under={under} />
+        {chain && <Expirations views={views} selected={expKey} onSelect={selectExpiration} />}
+        {err && <div className="error-box">{err}</div>}
+        {!under ? (
+          <Empty>Pick an underlying (AAPL, SPY, /ES…)</Empty>
+        ) : !chain ? (
+          !err && <Empty>Loading chain…</Empty>
+        ) : !exp ? (
+          <Empty>No options</Empty>
+        ) : (
+          <div className="chain-body" onPointerEnter={() => (held.current = true)} onPointerLeave={() => (held.current = false)}>
+            <ChainGrid
+              strikes={strikes}
+              expKey={`${chain.underlying}|${expKey}`}
+              spotSym={underSym}
+              spotHint={exp.spot}
+              sigma={view?.movePct}
+              t={view?.t}
+              decimals={decimals}
+              columns={columns}
+              marks={marks}
+              legs={shownLegs}
+              onPick={pick}
+              onStrike={params.builder ? pickStrike : undefined}
+              onVisible={setVisible}
+            />
+          </div>
+        )}
+        {params.builder && chain && exp && <StrategyBuilder chain={chain} exp={exp} spotSym={underSym} link={params.link} anchor={clicked} onLegs={setLegs} last={choice} onClose={() => update({ builder: false })} />}
+      </div>
     </div>
   )
 }

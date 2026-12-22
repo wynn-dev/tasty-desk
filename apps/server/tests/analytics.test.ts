@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { underlyingSymbol } from '@tasty-desk/core'
 import type { ChainExpiration, MarketMetrics, OptionChain, VolSurface } from '@tasty-desk/core/types'
 import { PROTOCOL_FEATURES, RpcError } from '@tasty-desk/protocol'
 import { MetricsService } from '../src/analytics/metrics'
@@ -247,13 +248,28 @@ describe('volatility surface', () => {
     await waitFor(() => h.server.surfaces.stats().length === 0, 5000, 'released')
   })
 
-  it('samples a share class (a dot in the option root)', async () => {
+  it.each(['BRK.B 261224C00245000', 'BRKB  261224C00245000', 'BFB   261224C00245000'])('a linked share-class option (%s) gets a live surface of its underlying', async (option) => {
+    const symbol = underlyingSymbol(option)
+    const chain = await t.client.call('chain.get', { underlying: await t.client.call('symbols.resolve', { input: symbol }) })
+    expect(chain.metrics?.ivIndex).toBeGreaterThan(0)
     const got: VolSurface[] = []
-    const off = t.client.on('surface', (s) => s.symbol === 'BRK.B' && got.push(s))
-    t.client.subscribeSurface('BRK.B')
-    await waitFor(() => got.some((s) => s.state === 'live' && s.expiries.every((e) => e.atmIv! > 0)), 15_000, 'live BRK.B surface')
-    t.client.unsubscribeSurface('BRK.B')
+    const off = t.client.on('surface', (s) => s.symbol === symbol && got.push(s))
+    t.client.subscribeSurface(symbol)
+    await waitFor(() => got.some((s) => s.state === 'live' && s.expiries.every((e) => e.atmIv! > 0)), 15_000, `live ${symbol} surface`)
+    t.client.unsubscribeSurface(symbol)
     off()
+  })
+
+  // every name of a share class is one equity, and MOG/A's root (MOGA) names another: no options
+  it.each(['BF/A', 'BRK/A', 'BRKB', 'BFB', 'BRK.B', 'BF/B', 'BRK/B', 'AAPL', 'SPX', 'MOG/A'])('every simulated option on %s is priced on that equity', async (input) => {
+    const market = h.server.session.sim!.market
+    const underlying = await t.client.call('symbols.resolve', { input })
+    const spot = market.underlyingByStreamer(underlying.streamerSymbol)!
+    const chain = await t.client.call('chain.get', { underlying })
+    const streamers = chain.expirations.flatMap((e) => e.strikes.flatMap((s) => [s.callStreamer, s.putStreamer]))
+    expect(streamers.length > 0).toBe(input !== 'MOG/A')
+    expect(streamers.filter((s) => market.optionQuote(market.parseOptionStreamer(s)!)?.u !== spot)).toEqual([])
+    expect(market.equity(input)).toBe(spot)
   })
 
   it('says so when the server is older than surfaces, instead of loading forever', async () => {

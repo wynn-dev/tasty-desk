@@ -24,7 +24,7 @@ export interface MetricsOptions {
 }
 
 /** Equity/ETF/index tickers and futures products (`/ES`). */
-export const METRICS_SYMBOL_RE = /^\/?[A-Z][A-Z0-9.]{0,9}$/
+export const METRICS_SYMBOL_RE = /^\/?[A-Z][A-Z0-9./]{0,9}$/
 
 interface Waiter {
   resolve(m: MarketMetrics | undefined): void

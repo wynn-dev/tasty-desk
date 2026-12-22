@@ -2,7 +2,7 @@ import { ApiError, buildOcc, occToStreamer, parseOcc, type Query, type Transport
 import { signedNet } from '@tasty-desk/core/pricing'
 import type { LegAction } from '@tasty-desk/core/types'
 import { daysBetween, easternDateOf, yearsToExpiry } from '@tasty-desk/core/options'
-import { FUTURE_PRODUCTS, MockMarket, nextFridays, simExpirations, strikeStep, thirdFriday, type SimExpiration } from './market'
+import { canonicalEquity, FUTURE_PRODUCTS, MockMarket, nextFridays, simExpirations, strikeStep, thirdFriday, type SimExpiration } from './market'
 import { MockStreamServer } from './streamServer'
 
 /** The simulator has two accounts so account routing is exercised end to end. */
@@ -456,15 +456,20 @@ export class MockTransport implements Transport {
     return out
   }
 
-  private equityChain(symbol: string) {
-    const u = this.market.equity(symbol)
+  private equityChain(name: string) {
+    const u = this.market.equity(name)
+    const symbol = u.symbol
     const now = Date.now()
     const today = easternDateOf(now)
     const byRoot = new Map<string, SimExpiration[]>()
     for (const e of simExpirations(symbol, now)) {
-      const list = byRoot.get(e.root) ?? []
+      // OCC roots have no slash: BRK/B is BRKB
+      const root = e.root.replace('/', '')
+      // no options rather than ones that would be priced on another equity
+      if (!/^[A-Z0-9]{1,6}$/.test(root) || canonicalEquity(root) !== symbol) continue
+      const list = byRoot.get(root) ?? []
       list.push(e)
-      byRoot.set(e.root, list)
+      byRoot.set(root, list)
     }
     return [...byRoot].map(([root, exps]) => ({
       'underlying-symbol': symbol,
@@ -494,9 +499,10 @@ export class MockTransport implements Transport {
   private marketMetrics(symbols: string[]) {
     const now = Date.now()
     return symbols
-      .filter((s) => /^[A-Z][A-Z0-9.]{0,6}$/.test(s))
-      .map((symbol) => {
-        const u = this.market.equity(symbol)
+      .filter((s) => /^[A-Z][A-Z0-9./]{0,6}$/.test(s))
+      .map((name) => {
+        const u = this.market.equity(name)
+        const symbol = u.symbol
         const iv30 = this.market.atmVol(u, 30 / 365, easternDateOf(now + 30 * 86_400_000))
         const hv30 = u.vol * (0.78 + hash01(symbol + 'hv') * 0.3)
         const rank = hash01(symbol + 'rank')
@@ -504,7 +510,7 @@ export class MockTransport implements Transport {
         const div = this.market.dividend(symbol, now)
         const exps = simExpirations(symbol, now).filter((e, i, all) => all.findIndex((x) => x.date === e.date && x.settlement === e.settlement) === i)
         return {
-          symbol,
+          symbol: name,
           'implied-volatility-index': fx(iv30),
           'implied-volatility-index-15-day': fx(this.market.atmVol(u, 15 / 365)),
           'implied-volatility-index-5-day-change': fx((hash01(symbol + '5d') - 0.5) * 0.03),

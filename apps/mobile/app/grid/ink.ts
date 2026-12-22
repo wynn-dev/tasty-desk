@@ -26,6 +26,23 @@ function stroke(col: string, width: number, alpha = 1): Paint {
   return strokePaint
 }
 
+const strokes = new Map<string, Paint>()
+/** A kept stroke paint, for drawing the same line many times a frame. */
+export function strokeOf(col: string, width: number, alpha = 1): Paint {
+  const key = `${col}|${width}|${alpha}`
+  let p = strokes.get(key)
+  if (!p) {
+    p = D.Paint()
+    p.setAntiAlias(true)
+    p.setStyle(STROKE)
+    p.setStrokeWidth(width)
+    p.setColor(color(col))
+    if (alpha < 1) p.setAlphaf(alpha)
+    strokes.set(key, p)
+  }
+  return p
+}
+
 function fill(col: string, alpha = 1): Paint {
   const p = textCache.fillPaint()
   p.setColor(color(col))

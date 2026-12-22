@@ -27,12 +27,16 @@ export interface FrameStats {
   p99: number
   over25: number
   updatesPerSec: number
+  /** surface: time spent drawing one frame, ms */
+  draw50?: number
+  draw95?: number
 }
 
 export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canvas' | 'surface'; seconds?: number; rate?: number }) {
   const [result, setResult] = useState<FrameStats | null>(null)
   const grid = useStore(settings, (s) => s.grid)
   const spin = useValue(0)
+  const [draws] = useState<number[]>(() => [])
   useEffect(() => {
     settings.set((s) => ({ ...s, grid: mode === 'text' ? 'text' : 'canvas' }))
     watchlists.set({ lists: [{ name: 'Bench', items: SYMS.map((s) => ({ symbol: s, instrumentType: 'Equity', streamerSymbol: s })) }], rev: -1 })
@@ -61,7 +65,9 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
       else {
         clearInterval(feed)
         const s = gaps.slice().sort((a, b) => a - b)
-        const q = (p: number) => Number((s[Math.min(s.length - 1, Math.floor(p * s.length))] ?? 0).toFixed(1))
+        const at = (v: number[], p: number) => Number((v[Math.min(v.length - 1, Math.floor(p * v.length))] ?? 0).toFixed(1))
+        const q = (p: number) => at(s, p)
+        const d = draws.slice().sort((a, b) => a - b)
         const total = gaps.reduce((a, b) => a + b, 0)
         setResult({
           frames: gaps.length,
@@ -70,7 +76,8 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
           p95: q(0.95),
           p99: q(0.99),
           over25: gaps.filter((g) => g > 25).length,
-          updatesPerSec: Math.round(((stats.updates - u0) / (t - t0)) * 1000)
+          updatesPerSec: Math.round(((stats.updates - u0) / (t - t0)) * 1000),
+          ...(d.length ? { draw50: at(d, 0.5), draw95: at(d, 0.95) } : null)
         })
       }
     }
@@ -81,7 +88,7 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
       clearTimeout(start)
       cancelAnimationFrame(raf)
     }
-  }, [mode, seconds, rate, spin])
+  }, [mode, seconds, rate, spin, draws])
   return (
     <div className="td">
       <div className="row" style={{ height: 30, gap: 12, padding: '0 12px', paddingTop: 'env(safe-area-inset-top, 0px)' }}>
@@ -91,7 +98,7 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
         </span>
       </div>
       {mode === 'surface' ? (
-        <SpinningSurface spin={spin} />
+        <SpinningSurface spin={spin} draws={draws} />
       ) : (
         <div className="row grow" style={{ alignItems: 'stretch', gap: 1 }}>
           <div className="col grow"><Watchlist dense testID="w1" /></div>
@@ -118,7 +125,7 @@ function bumpySlices(n: number): Slice[] {
   })
 }
 
-function SpinningSurface({ spin }: { spin: Value<number> }) {
+function SpinningSurface({ spin, draws }: { spin: Value<number>; draws: number[] }) {
   const pal = usePalette()
   const dark = useDark()
   const [n, setN] = useState(0)
@@ -127,5 +134,5 @@ function SpinningSurface({ spin }: { spin: Value<number> }) {
     return () => clearInterval(t)
   }, [])
   const model = useMemo(() => surfaceModel(bumpySlices(n), (s) => s.date.slice(5)), [n])
-  return model ? <Surface3D model={model} selected="b4" w={440} h={440} pal={pal} dark={dark} spin={spin} /> : null
+  return model ? <Surface3D model={model} selected="b4" w={440} h={440} pal={pal} dark={dark} spin={spin} onDrawn={(ms) => draws.push(ms)} /> : null
 }

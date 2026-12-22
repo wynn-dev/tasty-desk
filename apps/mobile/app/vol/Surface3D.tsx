@@ -10,12 +10,12 @@ import { useValue, type Value } from 'one/values'
 import { useEffect, useMemo, useRef } from 'react'
 import { order, projector, START_VIEW, turn, type View } from '../../lib/surface3d'
 import type { SkContext } from '../grid/CanvasGrid'
-import { box, dot, label, line, polyline, ring } from '../grid/ink'
+import { box, dot, label, line, polyline, ring, strokeOf } from '../grid/ink'
 import { color, textCache, type GridPalette } from '../grid/textCache'
 import { pctLabel, rampCss } from './paint'
 
-const COLUMNS = 26
-const SUB = 3
+const COLUMNS = 24
+const SUB = 2
 const SHADES = 28
 
 export interface SurfaceModel {
@@ -25,6 +25,8 @@ export interface SurfaceModel {
   lo: number
   hi: number
   rows: { key: string; pos: number; label: string }[]
+  /** per cell: shade, and what it stands on (CELL) in the bits above */
+  shades: number[][]
   /** delta axis positions */
   left: number
   right: number
@@ -42,9 +44,18 @@ export function surfaceModel(slices: readonly Slice[], date: (s: Slice) => strin
     left = Math.min(left, axisPos('delta', row[0].delta))
     right = Math.max(right, axisPos('delta', row[row.length - 1].delta))
   }
+  const scale = stableScale(prev, r[0], r[1], 4)
+  const n = sheet.nodes
   return {
     sheet,
-    scale: stableScale(prev, r[0], r[1], 4),
+    scale,
+    shades: sheet.cells.map((row, i) =>
+      row.map((kind, j) => {
+        const iv = (n[i][j].iv + n[i][j + 1].iv + n[i + 1][j].iv + n[i + 1][j + 1].iv) / 4
+        const z = (iv - scale.lo) / (scale.hi - scale.lo)
+        return (kind << 8) | Math.max(0, Math.min(SHADES - 1, Math.round(z * (SHADES - 1))))
+      })
+    ),
     lo: first[0].pos,
     hi: last[0].pos,
     rows: slices.filter((s) => s.state !== 'empty').map((s) => ({ key: s.key, pos: timePos(s.days), label: date(s) })),
@@ -97,40 +108,42 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
   const strips = order(nodes.length - 1, p.rowsDown)
   // the line on the far edge goes under the first strip
   if (selRow >= 0 && selRow === (p.rowsDown ? nodes.length - 1 : 0)) mark()
+  // Paths go over as one SVG string each: a call per point costs more than the
+  // drawing (docs/PERFORMANCE.md).
+  const text = screen.map((row) => row.map((q) => `${Math.round(q[0] * 10) / 10} ${Math.round(q[1] * 10) / 10}`))
+  const shape = (d: string, use: typeof paint) => {
+    const path = D.Path.MakeFromSVGString(d)
+    if (!path) return
+    c.drawPath(path, use)
+    path.dispose()
+  }
+  const meshAcross = strokeOf(pal.panel, 0.75, 0.4)
+  const meshAlong = strokeOf(pal.panel, 0.9, 0.7)
   for (const r of strips) {
-    let b = D.PathBuilder.Make()
-    let run = -1
-    const flush = () => {
-      if (run < 0) return
-      const path = b.build()
-      const kind = run >> 8
-      paint.setColor(color(rampCss((run & 255) / (SHADES - 1), dark)))
+    const s0 = text[r]
+    const s1 = text[r + 1]
+    const shades = m.shades[r]
+    for (let i = 0; i < cols; ) {
+      const id = shades[across[i]]
+      let e = i + 1
+      while (e < cols && shades[across[e]] === id) e++
+      const a = Math.min(across[i], across[e - 1])
+      const z = Math.max(across[i], across[e - 1]) + 1
+      let d = `M${s0[a]}`
+      for (let j = a + 1; j <= z; j++) d += `L${s0[j]}`
+      for (let j = z; j >= a; j--) d += `L${s1[j]}`
+      const kind = id >> 8
+      paint.setColor(color(rampCss((id & 255) / (SHADES - 1), dark)))
       if (kind !== CELL.quoted) paint.setAlphaf(kind === CELL.stale ? 0.55 : 0.3)
-      c.drawPath(path, paint)
-      path.dispose()
-      b.dispose()
-      b = D.PathBuilder.Make()
+      shape(`${d}Z`, paint)
+      i = e
     }
-    for (const j of across) {
-      const iv = (nodes[r][j].iv + nodes[r][j + 1].iv + nodes[r + 1][j].iv + nodes[r + 1][j + 1].iv) / 4
-      const shade = Math.max(0, Math.min(SHADES - 1, Math.round(Z(iv) * (SHADES - 1))))
-      const id = (m.sheet.cells[r][j] << 8) | shade
-      if (id !== run) {
-        flush()
-        run = id
-      }
-      const s0 = screen[r]
-      const s1 = screen[r + 1]
-      b.moveTo(s0[j][0], s0[j][1]).lineTo(s0[j + 1][0], s0[j + 1][1]).lineTo(s1[j + 1][0], s1[j + 1][1]).lineTo(s1[j][0], s1[j][1]).close()
-    }
-    flush()
-    b.dispose()
     // mesh: lines of constant delta over this strip, and its near edge when that is an expiration
     const near = p.rowsDown ? r : r + 1
-    paint.setAntiAlias(true)
-    for (let j = 0; j <= cols; j += 2) line(c, screen[r][j][0], screen[r][j][1], screen[r + 1][j][0], screen[r + 1][j][1], pal.panel, 0.75, 0.4)
-    if (near % SUB === 0) polyline(c, screen[near], pal.panel, 0.9, 0.7)
-    paint.setAntiAlias(false)
+    let d = ''
+    for (let j = 0; j <= cols; j += 2) d += `M${s0[j]}L${s1[j]}`
+    shape(d, meshAcross)
+    if (near % SUB === 0) shape(`M${text[near].join('L')}`, meshAlong)
     if (near === selRow) mark()
   }
   paint.setAntiAlias(true)
@@ -173,7 +186,8 @@ export function paintSurface(c: SkContext, m: SurfaceModel, view: View, selected
   }
 }
 
-export function Surface3D(p: { model: SurfaceModel; selected: string; sel?: SlicePoint; w: number; h: number; pal: GridPalette; dark: boolean; spin?: Value<number> }) {
+/** `spin` and `onDrawn` are for the benchmark. */
+export function Surface3D(p: { model: SurfaceModel; selected: string; sel?: SlicePoint; w: number; h: number; pal: GridPalette; dark: boolean; spin?: Value<number>; onDrawn?: (ms: number) => void }) {
   const view = useRef<View>(START_VIEW)
   const start = useRef<View>(START_VIEW)
   const turned = useValue(0)
@@ -202,9 +216,11 @@ export function Surface3D(p: { model: SurfaceModel; selected: string; sel?: Slic
     }, [turned])
   )
   const draw = (c: SkContext) => {
+    const t0 = p.onDrawn ? performance.now() : 0
     const q = props.current
     const v = q.spin ? { yaw: q.spin.get(), pitch: view.current.pitch } : view.current
     paintSurface(c, q.model, v, q.selected, q.sel, q.w, q.h, q.pal, q.dark)
+    p.onDrawn?.(performance.now() - t0)
   }
   return (
     <div style={{ position: 'relative', width: p.w, height: p.h }} data-testid="vol-surface-3d">

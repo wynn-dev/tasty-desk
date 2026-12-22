@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build, sign with Developer ID, notarize and staple the macOS app (arm64 + x64).
 #
-# Run from a clean checkout of origin/main with APPLE_API_ISSUER and either:
+# Run from a clean checkout of a commit on origin/main whose GitHub checks are
+# green, with APPLE_API_ISSUER and either:
 #   MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD, APPLE_ASC_KEY_BUNDLE_B64
 #   (base64 of AuthKey_<id>.p8 filename, newline, then the private key), or
 #   CSC_NAME (login keychain), APPLE_API_KEY (.p8 path), APPLE_API_KEY_ID.
@@ -17,7 +18,14 @@ changes=$(git status --porcelain --untracked-files=all)
 [[ -z $changes ]] || fail 'Release requires a clean working tree.'
 git fetch --quiet origin refs/heads/main
 commit=$(git rev-parse --verify HEAD)
-[[ $commit == "$(git rev-parse --verify FETCH_HEAD)" ]] || fail 'Release requires the tip of origin/main.'
+git merge-base --is-ancestor "$commit" FETCH_HEAD || fail "Release requires a commit on origin/main; $commit is not."
+# The newest run of each check on this very commit; none at all means they have not started.
+# shellcheck disable=SC2016
+curl -fsS "https://api.github.com/repos/wynn-dev/tasty-desk/commits/$commit/check-runs?per_page=100" | node -e '
+  const runs = JSON.parse(require("fs").readFileSync(0, "utf8")).check_runs
+  for (const r of runs) console.log(`check ${r.name}: ${r.conclusion ?? r.status}`)
+  process.exit(runs.length && runs.every((r) => r.conclusion === "success") ? 0 : 1)
+' || fail "Release requires green GitHub checks on $commit."
 version=$(node -p 'require("./package.json").version')
 echo "Building Tasty Desk $version from $commit"
 

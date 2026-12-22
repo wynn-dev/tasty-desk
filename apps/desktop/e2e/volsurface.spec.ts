@@ -152,3 +152,29 @@ test('draws only while it is seen, shares one WebGL context and gives it back', 
   }
   await expect.poll(() => liveContexts(page)).toBe(0)
 })
+
+test('draws every view in the low default dock, and calls nothing live while the server is away', async () => {
+  const { page, server } = a
+  const group = page.locator('.dv-groupview:has([data-panel=positions])')
+  await group.locator('button[title="Add panel"]').click()
+  await page.locator('.add-menu').getByText('Vol Surface').click()
+  await link(page, false)
+  const surface = panel(page, 'surface')
+  await expect(field(surface, 'iv')).toContainText(/\d+\.\d/, { timeout: 30_000 })
+  // the size of this dock on the default 1500 x 920 desk
+  await group.evaluate((g) => Object.assign((g.querySelector('[data-panel=surface]') as HTMLElement).style, { width: '500px', height: '245px' }))
+  const canvas = surface.locator('.vs-main canvas')
+  for (const view of ['Term', 'Skew', 'Heatmap', 'Smile']) {
+    await surface.getByRole('button', { name: view, exact: true }).click()
+    // points placed on the chart, not an empty canvas or a note
+    await expect.poll(() => canvas.evaluate((c: any) => (c.__stage.current.xs ?? c.__stage.current.placed ?? c.__stage.current.cells).length), { message: view }).toBeGreaterThan(5)
+    expect((await canvas.boundingBox())!.height, view).toBeLessThan(200)
+  }
+
+  const quality = surface.locator('[data-testid="vol-quality"]')
+  const state = surface.locator('.vs-read .last')
+  await expect(state).toContainText('Live quote')
+  await server.stop()
+  await expect(state).toContainText('Stale quote', { timeout: 10_000 })
+  await expect(quality).toHaveText(/^0 live, \d+ stale/)
+})

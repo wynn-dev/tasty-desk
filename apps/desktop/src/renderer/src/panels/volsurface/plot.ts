@@ -156,6 +156,12 @@ export function yAxis(ctx: CanvasRenderingContext2D, b: Box, s: Scale, format: (
   return y
 }
 
+/** A canvas lower than this gets tight margins and one row of labels (the default lower docks leave 100 to 160px). */
+export const SHORT = 200
+
+/** Said instead of leaving a blank canvas. */
+export const noRoom = (ctx: CanvasRenderingContext2D, w: number, h: number) => text(ctx, 'Not enough room for this view', w / 2, h / 2, ink().muted, 'center')
+
 export function clear(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.fillStyle = ink().panel
   ctx.fillRect(0, 0, w, h)

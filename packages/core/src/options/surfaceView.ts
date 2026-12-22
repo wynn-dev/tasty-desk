@@ -93,7 +93,11 @@ export function toSlice(e: SurfaceExpiry, fallbackSpot?: number): Slice {
   }
 }
 
-export const toSlices = (s: Pick<VolSurface, 'expiries' | 'spot'>): Slice[] => s.expiries.map((e) => toSlice(e, s.spot))
+/** Slices of a surface. When the surface itself is stale (the feed or the server is gone), no quote in it is live any more. */
+export function toSlices(s: Pick<VolSurface, 'expiries' | 'spot'> & { state?: VolSurface['state'] }): Slice[] {
+  const flags = (f: number[]) => (s.state === 'stale' ? f.map((v) => (v === SURFACE_FLAG.live ? SURFACE_FLAG.stale : v)) : f)
+  return s.expiries.map((e) => toSlice({ ...e, flags: flags(e.flags) }, s.spot))
+}
 
 // ---------------------------------------------------------------- axes
 
@@ -405,9 +409,9 @@ export function skewByExpiry(slices: readonly Slice[], delta = 0.25): SkewPoint[
   })
 }
 
-/** SVI through the live quotes of a smile, weighted towards tight markets. */
+/** SVI through the live quotes of a smile (the last ones, once all are stale), weighted towards tight markets. */
 export function fitSlice(s: Slice): SviFit | undefined {
-  const pts = s.pts.filter((p) => p.flag === SURFACE_FLAG.live)
+  const pts = s.pts.filter((p) => (s.state === 'stale' ? isQuoted(p.flag) : p.flag === SURFACE_FLAG.live))
   return fitSvi(
     pts.map((p) => ({ k: p.k, iv: p.iv, w: p.bid !== undefined && p.ask !== undefined ? 1 / Math.max(0.001, p.ask - p.bid) : 20 })),
     s.t

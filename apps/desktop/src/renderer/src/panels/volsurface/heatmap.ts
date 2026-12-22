@@ -1,6 +1,6 @@
 import { axisDomain, axisTicks, isQuoted, pointPos, SURFACE_FLAG, timePos, unit, type Slice, type SlicePoint, type SurfaceAxis } from '@shared/options'
 import type { SurfaceModel } from './model'
-import { clear, dateText, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, inkOn, ivCss, line, pct, px, strikeText, tag, text, type Box } from './plot'
+import { clear, dateText, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, inkOn, ivCss, line, noRoom, pct, px, strikeText, tag, text, type Box } from './plot'
 import type { View } from './stage'
 import { badgeE } from './surface3d'
 
@@ -85,7 +85,7 @@ export class HeatmapView implements View {
     if (!n || !m.scale) return
     const small = w < 460
     const b: Box = (this.box = { x0: small ? 40 : 106, y0: 34, x1: w - 14, y1: h - 14 })
-    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 24) return
+    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 24) return noRoom(ctx, w, h)
     const rowH = Math.min(54, (b.y1 - b.y0) / n)
     b.y1 = b.y0 + rowH * n
     const live = m.slices.filter((s) => s.pts.length)

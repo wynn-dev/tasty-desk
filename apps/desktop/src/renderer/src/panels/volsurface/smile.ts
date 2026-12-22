@@ -12,7 +12,7 @@ import {
   type SlicePoint
 } from '@shared/options'
 import type { SurfaceModel } from './model'
-import { clear, dateText, dot, expiryText, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, pct, px, strikeText, tag, text, yAxis, type Box } from './plot'
+import { clear, dateText, dot, expiryText, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, noRoom, pct, SHORT, px, strikeText, tag, text, yAxis, type Box } from './plot'
 import type { View } from './stage'
 
 /** Grey tones and dashes of the compared expirations, in the order they were added. */
@@ -59,13 +59,14 @@ export class SmileView implements View {
     const others = this.compact ? [] : m.compared()
     const all = [...others, sel.slice]
     const small = this.compact || w < 420
-    const b: Box = { x0: small ? 34 : 46, y0: this.compact ? 30 : 34, x1: w - (small ? 12 : 26), y1: h - (small ? 22 : 40) }
+    const short = !this.compact && h < SHORT
+    const b: Box = { x0: small ? 34 : 46, y0: this.compact ? 30 : short ? 22 : 34, x1: w - (small ? 12 : 26), y1: h - (small || short ? 22 : 40) }
     if (this.compact) text(ctx, `Smile  ${expiryText(sel.slice)}`, 12, 14, c.muted, 'left', FONT_TITLE)
     if (sel.slice.state === 'empty' && !others.length) {
       text(ctx, `No quotes for ${dateText(sel.slice.date, sel.slice.dte)}`, w / 2, h / 2, c.muted, 'center')
       return
     }
-    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 30) return
+    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 30) return noRoom(ctx, w, h)
 
     let lo = Infinity
     let hi = -Infinity
@@ -125,7 +126,7 @@ export class SmileView implements View {
       line(ctx, px(x), b.y1, px(x), b.y1 + 4, c.strong)
       if (!tags.some((v) => v !== undefined && Math.abs(v - x) < 34) && taken.text(ctx, t.label, x, b.y1 + 12)) text(ctx, t.label, x, b.y1 + 12, c.muted, 'center')
     }
-    if (!small) text(ctx, m.axis === 'strike' ? 'Strike' : m.axis === 'delta' ? 'Delta' : 'Moneyness', (b.x0 + b.x1) / 2, h - 11, c.text, 'center', FONT_TITLE)
+    if (!small && !short) text(ctx, m.axis === 'strike' ? 'Strike' : m.axis === 'delta' ? 'Delta' : 'Moneyness', (b.x0 + b.x1) / 2, h - 11, c.text, 'center', FONT_TITLE)
     if (!small) text(ctx, 'IV %', b.x0 - 7, b.y0 - 14, c.text, 'right', FONT_TITLE)
 
     ctx.save()

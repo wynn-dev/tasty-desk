@@ -1,6 +1,6 @@
 import { decimalsOf, ivAtStrike, nearestQuoted, niceScale, skewByExpiry, SURFACE_FLAG, termStructure, timeDomain, timePos, unit, type Slice } from '@shared/options'
 import type { SurfaceModel } from './model'
-import { clear, dateText, dot, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, pct, px, signed, strikeText, tag, text, yAxis, type Box } from './plot'
+import { clear, dateText, dot, FONT, FONT_BOLD, FONT_TITLE, hatch, ink, Labels, line, noRoom, pct, px, SHORT, signed, strikeText, tag, text, yAxis, type Box } from './plot'
 import type { View } from './stage'
 import { badgeE } from './surface3d'
 
@@ -16,6 +16,8 @@ function atLeast(v: readonly number[]): [number, number] {
 abstract class ByExpiry implements View {
   readonly expiryOnly = true
   protected xs: { s: Slice; x: number }[] = []
+  /** little height: one row of labels below the plot */
+  protected short = false
   constructor(
     protected m: SurfaceModel,
     protected compact = false
@@ -69,7 +71,7 @@ abstract class ByExpiry implements View {
       const x = Math.min(w - half - 4, Math.max(half + 2, q.x))
       if (!taken.text(ctx, s, x, b.y1 + 12, 'center', on ? FONT_BOLD : FONT, 5)) return
       text(ctx, s, x, b.y1 + 12, on ? c.accent : q.s.state === 'empty' ? c.dim : c.muted, 'center', on ? FONT_BOLD : FONT)
-      if (!this.compact) text(ctx, q.s.state === 'empty' ? 'no quotes' : `${q.s.dte}d`, x, b.y1 + 25, on ? c.accent : c.dim, 'center')
+      if (!this.compact && !this.short) text(ctx, q.s.state === 'empty' ? 'no quotes' : `${q.s.dte}d`, x, b.y1 + 25, on ? c.accent : c.dim, 'center')
     }
     const at = (s: Slice | undefined) => this.xs.find((q) => q.s === s)
     for (const q of [at(sel), this.xs[0], this.xs[this.xs.length - 1], ...this.xs]) if (q) label(q)
@@ -93,13 +95,15 @@ export class TermView extends ByExpiry {
     const m = this.m
     const c = ink()
     const small = this.compact || w < 420
-    const b: Box = { x0: small ? 40 : 46, y0: this.compact ? 34 : 40, x1: w - (small ? 14 : 34), y1: h - (this.compact ? 22 : 38) }
+    this.short = !this.compact && h < SHORT
+    const b: Box = { x0: small ? 40 : 46, y0: this.compact ? 34 : this.short ? 24 : 40, x1: w - (small ? 14 : 34), y1: h - (this.compact || this.short ? 22 : 38) }
     if (this.compact) text(ctx, 'Term structure  ATM', 12, 14, c.muted, 'left', FONT_TITLE)
     const pts = termStructure(m.slices)
     const k = m.sel.strike
     const row = k === undefined ? [] : m.slices.map((s) => ivAtStrike(s, k))
     const values = [...pts.flatMap((p) => [p.iv, this.compact ? undefined : p.forward]), ...(this.compact ? [] : m.slices.map((s) => (s.state === 'empty' ? undefined : s.metricsIv))), ...row.map((r) => r?.iv)].filter((v) => v !== undefined)
-    if (!values.length || b.x1 - b.x0 < 40 || b.y1 - b.y0 < 30) return
+    if (!values.length) return
+    if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 30) return noRoom(ctx, w, h)
     const scale = niceScale(...atLeast(values), Math.max(2, Math.min(7, (b.y1 - b.y0) / 50)))
     const y = yAxis(ctx, b, scale)
     if (!small) text(ctx, 'IV %', b.x0 - 7, b.y0 - 14, c.text, 'right', FONT_TITLE)
@@ -182,21 +186,24 @@ export class SkewView extends ByExpiry {
     const c = ink()
     const pts = skewByExpiry(m.slices)
     const small = w < 420
-    const top = 40
-    const bottom = h - 38
+    const short = (this.short = h < SHORT)
+    const top = short ? 24 : 40
+    const bottom = h - (short ? 22 : 38)
+    const gap = short ? 12 : 16
     const split = top + (bottom - top) * 0.52
-    const a: Box = { x0: small ? 34 : 46, y0: top, x1: w - (small ? 14 : 62), y1: split - 16 }
-    const b: Box = { ...a, y0: split + 16, y1: bottom }
+    const a: Box = { x0: small ? 34 : 46, y0: top, x1: w - (small ? 14 : 62), y1: split - gap }
+    const b: Box = { ...a, y0: split + gap, y1: bottom }
     const ivs = pts.flatMap((p) => [p.put, p.call, p.atm]).filter((v) => v !== undefined)
-    if (!ivs.length || a.x1 - a.x0 < 40 || a.y1 - a.y0 < 30) return
+    if (!ivs.length) return
+    if (a.x1 - a.x0 < 40 || a.y1 - a.y0 < (short ? 20 : 30)) return noRoom(ctx, w, h)
     const dom = this.place(a, small ? 10 : 18)
     const ys = niceScale(...atLeast(ivs), Math.max(2, Math.min(5, (a.y1 - a.y0) / 40)))
     const y = yAxis(ctx, a, ys)
     const sk = pts.map((p) => p.skew).filter((v) => v !== undefined)
     const ss = niceScale(Math.min(0, ...sk), Math.max(0, ...sk), Math.max(2, Math.min(4, (b.y1 - b.y0) / 50)))
     const z = yAxis(ctx, b, ss, (v) => signed(v, decimalsOf(ss.step * 100)))
-    text(ctx, 'IV %', 12, a.y0 - 24, c.text, 'left', FONT_TITLE)
-    text(ctx, '25Δ put − call, vol points', 12, b.y0 - 14, c.text, 'left', FONT_TITLE)
+    text(ctx, 'IV %', 12, a.y0 - (short ? 14 : 24), c.text, 'left', FONT_TITLE)
+    text(ctx, '25Δ put − call, vol points', 12, b.y0 - (short ? 12 : 14), c.text, 'left', FONT_TITLE)
     this.frame(ctx, b, w, dom, [a, b])
     const X = this.xs
 
@@ -214,7 +221,7 @@ export class SkewView extends ByExpiry {
       })
       if (prev >= 0) text(ctx, name, small ? X[prev].x : X[prev].x + 9, y(get(prev)!) + (small ? dy : 0), color, small ? 'right' : 'left', FONT_BOLD)
     }
-    series((i) => pts[i].atm, '#77736c', [4, 3], 'ATM', 0)
+    series((i) => pts[i].atm, '#77736c', [4, 3], short ? '' : 'ATM', 0)
     series((i) => pts[i].call, c.mid, undefined, '25Δ call', 11)
     series((i) => pts[i].put, c.bone, undefined, '25Δ put', -11)
 

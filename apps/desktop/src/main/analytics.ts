@@ -14,7 +14,8 @@ interface WindowInterest {
  * volatility surfaces. Interest is reference-counted per window; the union
  * goes to the server client (which replays it after a reconnect). Events go
  * only to windows that asked, and the latest value is kept so a second
- * window (or a remount) gets it at once.
+ * window (or a remount) gets it at once. When the server goes away the
+ * surfaces are sent again as stale, until it sends a new one.
  */
 export class DesktopAnalytics {
   private client: TastyDeskClient | null = null
@@ -31,9 +32,10 @@ export class DesktopAnalytics {
         this.metrics.set(m.symbol, m)
         for (const w of this.windows.values()) if (w.metrics.has(m.symbol)) w.wc.send(EVT.metrics, m)
       }),
-      c.on('surface', (s) => {
-        this.surfaces.set(s.symbol, s)
-        for (const w of this.windows.values()) if (w.surfaces.has(s.symbol)) w.wc.send(EVT.surface, s)
+      c.on('surface', (s) => this.pushSurface(s)),
+      c.on('state', ({ state }) => {
+        if (state === 'ready') return
+        for (const s of [...this.surfaces.values()]) if (s.state === 'live') this.pushSurface({ ...s, state: 'stale' })
       })
     ]
     // a new client: hand it every window's interest
@@ -45,6 +47,11 @@ export class DesktopAnalytics {
     }
     if (m.size) c.subscribeMetrics([...m])
     for (const k of s) c.subscribeSurface(k)
+  }
+
+  private pushSurface(s: VolSurface) {
+    this.surfaces.set(s.symbol, s)
+    for (const w of this.windows.values()) if (w.surfaces.has(s.symbol)) w.wc.send(EVT.surface, s)
   }
 
   private win(wc: WebContents): WindowInterest {

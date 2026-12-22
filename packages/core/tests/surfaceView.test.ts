@@ -25,6 +25,7 @@ import {
   resolveSelection,
   skewByExpiry,
   stableScale,
+  SURFACE_FLAG,
   sviVol,
   termStructure,
   timeAtPos,
@@ -110,6 +111,17 @@ describe('slices keep quoted and unquoted apart', () => {
     expect(b).toMatchObject({ state: 'empty', pts: [], atmIv: undefined })
     expect(termStructure([a, b])[1].iv).toBeUndefined()
     expect(skewByExpiry([a, b])[1].skew).toBeUndefined()
+  })
+  it('has no live quote left once the surface is stale, and keeps its fit', () => {
+    const core = buildSurface([chain('2027-02-19', 30, smile, { drop: (k) => k === 105 })], { now: NOW })
+    const [live] = toSlices({ ...core, state: 'live' })
+    const [s] = toSlices({ ...core, state: 'stale' })
+    expect(live.state).toBe('live')
+    expect(s.state).toBe('stale')
+    expect(s.pts.map((p) => p.flag)).toEqual(live.pts.map((p) => (p.flag === SURFACE_FLAG.live ? SURFACE_FLAG.stale : p.flag)))
+    expect(s.pts.some((p) => p.flag === SURFACE_FLAG.interpolated)).toBe(true)
+    expect(termStructure([s])[0].flag).toBe(SURFACE_FLAG.stale)
+    expect(fitSlice(s)!.rmse).toBeCloseTo(fitSlice(live)!.rmse, 10)
   })
   it('gives no 25Δ skew when the quotes stop short of 25Δ', () => {
     const [s] = build(chain('2027-02-19', 30, () => 0.2, { step: 1, half: 2 }))

@@ -24,6 +24,7 @@ import { applyAccount, applyAccounts, approvals, clearAccounts, hasAccount, mark
 import { confirmTrade, deviceKey, dropTradeKey, forgetDeviceKeys, hasTradeHardware, localTradeKey, tradePublicKey } from './device'
 import { tradeKeyReason } from './gate'
 import { alarms, clearIntents, putIntents } from './intents'
+import { setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
 import { mark, markResumeLive, markResumeStart } from './perf'
 import { applyBatch, markAllStale } from './quotes'
@@ -194,6 +195,8 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
   c.on('candles', (u) => emit('candles', u))
   c.on('timesales', (u) => emit('timesales', u))
   c.on('drawings', (d) => emit('drawings', d))
+  c.on('metrics', setMetrics)
+  c.on('surface', setSurface)
   return c
 }
 

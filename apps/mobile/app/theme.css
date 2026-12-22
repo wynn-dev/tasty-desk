@@ -442,12 +442,112 @@
   background-color: var(--itm);
 }
 .atmLine {
+  position: absolute;
+  left: 0;
+  right: 0;
   height: 2px;
   background-color: var(--accent);
+}
+.sigmaLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--line-strong);
+}
+.sigmaTag {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 2px;
+  color: var(--text);
+  background-color: var(--panel-2);
+}
+.chainMark {
+  font-size: 9px;
+  font-weight: 700;
+}
+.chainOrder {
+  border: 1px solid;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+.exp {
+  flex: none;
+  box-sizing: border-box;
+  height: 50px;
+  padding: 0 7px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background-color: var(--panel-2);
+  color: var(--text);
+  white-space: nowrap;
+}
+.expOn {
+  border-color: var(--accent);
+  background-color: var(--accent-dim);
+}
+.expDate {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.expOn .expDate {
+  color: var(--accent);
+}
+.expKind {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.expMark {
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 12px;
+  width: 13px;
+  text-align: center;
+  border-radius: 2px;
+  background-color: var(--text);
+  color: var(--panel);
+}
+.expLine {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.expMove {
+  color: var(--text);
+}
+.statK {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.statV {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
 }
 .staged {
   background-color: var(--accent-dim);
   color: var(--accent);
+}
+
+.statDim,
+.expQuiet {
+  color: var(--faint);
 }
 
 /* ------------------------------------------------------------ banners, sections */
@@ -583,4 +683,27 @@
   letter-spacing: 0.1em;
   opacity: 0.85;
   text-transform: uppercase;
+}
+
+/* ------------------------------------------------------------ vol views */
+.volRead {
+  flex: none;
+  height: 30px;
+  gap: 10px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.volKey {
+  flex: none;
+  height: 24px;
+  gap: 14px;
+  padding: 0 10px;
+  font-size: 10px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
 }

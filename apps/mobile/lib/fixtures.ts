@@ -6,7 +6,7 @@ import { TEST_HOOKS } from './hooks'
 import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
 import { stored, writeJson } from './persist'
-import { settings, ui, type CompactTab } from './state'
+import { settings, ui, type CompactTab, type SideTab, type VolViewId } from './state'
 import { DUO_POSES, layoutOverride, noCanvas } from './testing'
 import { emptyDraft } from './ticket'
 
@@ -23,7 +23,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     await unpair()
     for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
     newTicket(emptyDraft())
-    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chartFullscreen: false, watchlist: 'Main' }))
+    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
     layoutOverride.set(null)
   }
@@ -37,6 +37,10 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (pose) layoutOverride.set(pose === 'auto' ? null : (DUO_POSES[pose] ?? null))
   const tab = p.get('tab')
   if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
+  const side = p.get('side')
+  if (side) ui.set((s) => ({ ...s, side: side as SideTab }))
+  const vol = p.get('vol')
+  if (vol) ui.set((s) => ({ ...s, chainMode: vol === '0' ? 'chain' : 'vol', volView: vol === '0' ? s.volView : (vol as VolViewId) }))
   if (p.get('later') === '1') writeJson('td.tradekey.later', Date.now())
   const link = p.get('pair')
   if (link) await pair({ link, name: 'Test iPhone' })

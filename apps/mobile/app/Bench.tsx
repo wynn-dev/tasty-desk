@@ -2,12 +2,17 @@
 // side (the desk's widest case), every row streaming. `mode` picks native text
 // rows or the Skia canvas grid; the rate is ~900 quote updates/s, coalesced
 // per frame like the live feed. Frame pacing is measured in-app with a rAF
-// histogram and by `one test --fps` (CPU). See docs/PERFORMANCE.md.
-import { useEffect, useState } from 'react'
+// histogram and by `one test --fps` (CPU). `mode=surface` turns the 3D
+// volatility surface every frame under the same feed. See docs/PERFORMANCE.md.
+import { normCdf, SURFACE_FLAG, type Slice } from '@tasty-desk/core/options'
+import { useValue, type Value } from 'one/values'
+import { useEffect, useMemo, useState } from 'react'
 import { watchlists } from '../lib/data'
 import { injectQuote, stats } from '../lib/quotes'
 import { settings } from '../lib/state'
 import { useStore } from '../lib/store'
+import { useDark, usePalette } from './theme'
+import { Surface3D, surfaceModel } from './vol/Surface3D'
 import { Watchlist } from './Watchlist'
 import './theme.css'
 
@@ -24,11 +29,12 @@ export interface FrameStats {
   updatesPerSec: number
 }
 
-export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canvas'; seconds?: number; rate?: number }) {
+export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canvas' | 'surface'; seconds?: number; rate?: number }) {
   const [result, setResult] = useState<FrameStats | null>(null)
   const grid = useStore(settings, (s) => s.grid)
+  const spin = useValue(0)
   useEffect(() => {
-    settings.set((s) => ({ ...s, grid: mode }))
+    settings.set((s) => ({ ...s, grid: mode === 'text' ? 'text' : 'canvas' }))
     watchlists.set({ lists: [{ name: 'Bench', items: SYMS.map((s) => ({ symbol: s, instrumentType: 'Equity', streamerSymbol: s })) }], rev: -1 })
     const px = SYMS.map((_, i) => 50 + i * 7.3)
     // feed: every 10 ms, rate/100 random symbols move by a tick
@@ -50,6 +56,7 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
     const tick = (t: number) => {
       if (prev) gaps.push(t - prev)
       prev = t
+      if (mode === 'surface') spin.set(t / 1500)
       if (t - t0 < seconds * 1000) raf = requestAnimationFrame(tick)
       else {
         clearInterval(feed)
@@ -74,7 +81,7 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
       clearTimeout(start)
       cancelAnimationFrame(raf)
     }
-  }, [mode, seconds, rate])
+  }, [mode, seconds, rate, spin])
   return (
     <div className="td">
       <div className="row" style={{ height: 30, gap: 12, padding: '0 12px', paddingTop: 'env(safe-area-inset-top, 0px)' }}>
@@ -83,11 +90,42 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
           {result ? JSON.stringify(result) : 'running'}
         </span>
       </div>
-      <div className="row grow" style={{ alignItems: 'stretch', gap: 1 }}>
-        <div className="col grow"><Watchlist dense testID="w1" /></div>
-        <div className="col grow"><Watchlist dense testID="w2" /></div>
-        <div className="col grow"><Watchlist dense testID="w3" /></div>
-      </div>
+      {mode === 'surface' ? (
+        <SpinningSurface spin={spin} />
+      ) : (
+        <div className="row grow" style={{ alignItems: 'stretch', gap: 1 }}>
+          <div className="col grow"><Watchlist dense testID="w1" /></div>
+          <div className="col grow"><Watchlist dense testID="w2" /></div>
+          <div className="col grow"><Watchlist dense testID="w3" /></div>
+        </div>
+      )}
     </div>
   )
+}
+
+/** Twelve expirations of 41 strikes, the most the server sends, updated every second. */
+function bumpySlices(n: number): Slice[] {
+  const spot = 180 + Math.sin(n) * 0.5
+  return [2, 7, 14, 21, 30, 44, 58, 90, 120, 180, 270, 365].map((days, i) => {
+    const t = days / 365
+    const pts = Array.from({ length: 41 }, (_, j) => {
+      const z = 2 - j * 0.1
+      const iv = 0.42 + 0.1 / Math.sqrt(1 + i) + 0.05 * z + 0.02 * z * z + 0.004 * Math.sin(n + j)
+      const k = -z * iv * Math.sqrt(t)
+      return { strike: spot * Math.exp(k), k, iv, flag: SURFACE_FLAG.live, delta: normCdf(z) }
+    })
+    return { key: `b${i}`, date: `2027-${String(1 + i).padStart(2, '0')}-15`, dte: days, days, t, kind: 'W' as const, spot, pts, missing: 0, state: 'live' as const }
+  })
+}
+
+function SpinningSurface({ spin }: { spin: Value<number> }) {
+  const pal = usePalette()
+  const dark = useDark()
+  const [n, setN] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setN((v) => v + 1), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const model = useMemo(() => surfaceModel(bumpySlices(n), (s) => s.date.slice(5)), [n])
+  return model ? <Surface3D model={model} selected="b4" w={440} h={440} pal={pal} dark={dark} spin={spin} /> : null
 }

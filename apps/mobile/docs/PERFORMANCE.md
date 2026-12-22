@@ -16,6 +16,16 @@ One 3.18.0, Xcode 27.3, Apple M6 (12 CPUs). Release simulator builds without dia
 
 **Both budgets still miss.** The small timing difference is not a reliable speedup: one of the three comparisons went the other way. The reproducible improvement is avoiding duplicate work. Two effects called `start()` on the same mount, both reached the native device key lookup and the original client opened **two established sockets**. This also hit the simulator server's connection rate limit during repeated launches. The app now starts once; pairing already owns its connection. The v2 client independently checks for a competing connection after the key lookup.
 
+**Protocol v2 follow-up.** Same method, unfolded Duo, six relaunches per build after a warm-up. Higher host load (one-minute averages 8.38–8.51 before, 9.59–11.41 after); compare within this pair, not across machines or series. Both builds had one socket. In every launch the app process logged four `SecItemCopyMatching_ios` events before the change and three after: only one initial device key lookup before the asynchronous signature instead of two. This avoids duplicate work, not a change to the key or authentication policy.
+
+| Median (ms) | v2 integration (`8510885`) | Single start + editor |
+|---|---:|---:|
+| Process → `jsStart` | 1,457 | 1,394 |
+| `jsStart` → cached content | 174 | 170 |
+| `jsStart` → live | 221 | 210 |
+| Process → cached content | 1,668 | 1,579 |
+| Process → live | 1,701 | 1,618 |
+
 To reproduce, build with `one check && one build --target ios-simulator`, install on a booted simulator, pair to a read-only simulator server, and let the cache populate. From `apps/mobile` run `UDID=<simulator> TD_SIM_PORT=<loopback-port> N=6 node scripts/cold.mjs`. The optional port checks the app's established socket count at first live data. Omit it for an old build that opens two. Allow for the server's authentication rate limit between groups. `jsStart` is evaluation of `lib/perf.ts`, **not** the first JS instruction. Content is the second animation callback after mount; live is a frame callback after the first quote batch. Neither is a pixel measurement. With lock on open the cover remains above the cached desk until successful unlock.
 
 ### Where the time goes

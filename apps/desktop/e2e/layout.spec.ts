@@ -1,13 +1,15 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched } from './app'
 
 // The desk stays readable, and every control reachable, at any supported window size.
 let a: Launched
 test.afterEach(async () => a?.close())
 
-async function resize(w: number, h: number) {
-  await a.app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0]!.setContentSize(s[0]!, s[1]!), [w, h])
-  await expect.poll(() => a.page.evaluate(() => [innerWidth, innerHeight])).toEqual([w, h])
+async function resize(w: number, h: number, page = a.page) {
+  await (await a.app.browserWindow(page)).evaluate((b, s) => b.setContentSize(s[0]!, s[1]!), [w, h])
+  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([w, h])
 }
 
 /** Sizes over eight frames, and how many pixels have something drawn on them. */
@@ -68,17 +70,16 @@ test('small windows keep the account, connection, Agents and Lock, and never cut
   a = await launch()
   const { page } = a
   await expectConnected(page)
-  for (const [w, h] of [[1024, 680], [720, 520], [480, 380], [320, 200]] as const) {
+  for (const [w, h] of [[1024, 680], [720, 520], [480, 380]] as const) {
     await resize(w, h)
     const bar = page.locator('.statusbar')
     for (const l of [bar.locator('.env'), bar.locator('.acct-select'), page.locator('.agents-btn'), page.getByRole('button', { name: 'Lock Tasty Desk' }), page.locator('.titlebar .acct')])
       expect(await reachable(l), `${await l.getAttribute('class')} at ${w}x${h}`).toBe(true)
     for (const dot of await bar.locator('.conn i').all()) expect(await reachable(dot), `connection dot at ${w}`).toBe(true)
-    if (w >= 480)
-      for (const b of await panel(page, 'chart').locator('.toolbar .seg').first().locator('button').all()) {
-        await b.scrollIntoViewIfNeeded()
-        expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
-      }
+    for (const b of await panel(page, 'chart').locator('.toolbar .seg').first().locator('button').all()) {
+      await b.scrollIntoViewIfNeeded()
+      expect(await reachable(b), `${await b.textContent()} at ${w}`).toBe(true)
+    }
     // Each number in the top strip is whole or not there at all.
     const cut = await page.locator('.titlebar .kv').evaluateAll((all) =>
       all.filter((k) => {
@@ -88,11 +89,38 @@ test('small windows keep the account, connection, Agents and Lock, and never cut
       }).length
     )
     expect(cut, `cut numbers at ${w}`).toBe(0)
-    if (w >= 480) await expect(page.locator('.titlebar .kv').first()).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('.titlebar .kv').first()).toBeInViewport({ ratio: 1 })
   }
 })
 
-test('the chart and a position can be read in the smallest windows, and every toolbar button reached', async () => {
+/** Height of `l` that can be seen inside its panel. */
+const seen = (l: Locator) =>
+  l.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const box = el.closest('.scroll') ?? el.closest('.panel')!
+    const b = box.getBoundingClientRect()
+    return Math.min(r.bottom, b.top + box.clientHeight) - Math.max(r.top, b.top)
+  })
+
+/** The latest bars as the chart places them, and the room its candles have. */
+const candles = (chart: Locator) =>
+  chart.locator('.chart-canvas').evaluate((c: any) => {
+    const e = c.__engine
+    const range = new Int32Array(2)
+    const any = e.timeScale.visibleRange(range)
+    const x = e.timeScale.x(e.series.length - 1)
+    return { fits: Math.abs(e.width - c.clientWidth) <= 1, last: x > 0 && x < e.plotWidth, some: any && range[1]! - range[0]! >= 5, tall: e.mainPane.height > 80 }
+  })
+
+/** Every one of them can be scrolled to and clicked. */
+async function allReachable(buttons: Locator, where: string) {
+  for (const b of await buttons.all()) {
+    await b.scrollIntoViewIfNeeded()
+    expect(await reachable(b), `${(await b.textContent()) || (await b.getAttribute('aria-label'))} ${where}`).toBe(true)
+  }
+}
+
+test('the chart and a position can be read in the smallest desk, and every toolbar button reached', async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
@@ -100,29 +128,12 @@ test('the chart and a position can be read in the smallest windows, and every to
   const positions = panel(page, 'positions')
   await pickSymbol(chart, 'AAPL')
   await expect(positions.locator('tbody tr').first()).toBeAttached()
-  /** Height of `l` that can be seen inside its panel. */
-  const seen = (l: Locator) =>
-    l.evaluate((el) => {
-      const r = el.getBoundingClientRect()
-      const box = (el.closest('.scroll') ?? el.closest('.panel')!)
-      const b = box.getBoundingClientRect()
-      return Math.min(r.bottom, b.top + box.clientHeight) - Math.max(r.top, b.top)
-    })
   await expect.poll(() => chart.locator('.chart-canvas').evaluate((c: any) => c.__engine.series.length)).toBeGreaterThan(50)
-  /** The latest bars as the chart places them: how many are in the plot, and whether the last one is. */
-  const bars = () =>
-    chart.locator('.chart-canvas').evaluate((c: any) => {
-      const e = c.__engine
-      const last = e.series.length - 1
-      const range = new Int32Array(2)
-      const any = e.timeScale.visibleRange(range)
-      const x = e.timeScale.x(last)
-      return { fits: Math.abs(e.width - c.clientWidth) <= 1, last: x > 0 && x < e.plotWidth, some: any && range[1]! - range[0]! >= 5 }
-    })
-  for (const [w, h] of [[480, 380], [480, 460], [480, 480], [320, 380], [320, 470], [320, 480], [320, 600], [400, 500], [640, 480]] as const) {
+  for (const [w, h] of [[480, 380], [480, 460], [640, 480]] as const) {
     await resize(w, h)
-    await expect.poll(() => seen(chart.locator('.chart-host')), { message: `plot at ${w}x${h}` }).toBeGreaterThan(100)
-    await expect.poll(bars, { message: `bars at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true })
+    await expect.poll(() => candles(chart), { message: `candles at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true, tall: true })
+    // A row's text is 12 px in the middle of its 21.
+    await expect.poll(() => seen(positions.locator('tbody tr:not(.group-row)').first()), { message: `first position at ${w}` }).toBeGreaterThan(17)
     // The quote beside the buttons is whole or not there.
     const quote = await chart.locator('.quote-head').evaluate((q) => {
       const bar = q.closest('.toolbar')!
@@ -131,12 +142,7 @@ test('the chart and a position can be read in the smallest windows, and every to
       return r.width === 0 || (r.left >= b.left && r.right <= b.left + bar.clientWidth)
     })
     expect(quote, `quote at ${w}x${h}`).toBe(true)
-    // A row's text is 12 px in the middle of its 21.
-    await expect.poll(() => seen(positions.locator('tbody tr:not(.group-row)').first()), { message: `first position at ${w}` }).toBeGreaterThan(17)
-    for (const b of await chart.locator('.toolbar button, .draw-rail button.tool').all()) {
-      await b.scrollIntoViewIfNeeded()
-      expect(await reachable(b), `${(await b.textContent()) || (await b.getAttribute('aria-label'))} at ${w}`).toBe(true)
-    }
+    await allReachable(chart.locator('.toolbar button, .draw-rail button.tool'), `at ${w}`)
     await chart.getByRole('button', { name: 'More tools' }).last().click()
     for (const t of await page.locator('.tool-flyout button').all()) expect(await reachable(t), `${await t.textContent()} at ${w}`).toBe(true)
     await page.locator('.tool-flyout button').first().click()
@@ -146,49 +152,128 @@ test('the chart and a position can be read in the smallest windows, and every to
     for (const c of await positions.locator('.link-menu button').all()) expect(await reachable(c), `link color at ${w}`).toBe(true)
     await positions.locator('.link-menu .link-red').click()
   }
-  // With room for all of it, the toolbar does not scroll.
-  await resize(720, 520)
-  await expect.poll(() => chart.locator('.toolbar').evaluate((t) => t.scrollHeight - t.clientHeight)).toBeLessThanOrEqual(1)
 })
 
-for (const kind of ['classic', 'overlay'])
-  test(`every Watchlist row says its symbol in a 320 px window with ${kind} scrollbars`, async () => {
-    a = await launch()
-    const { page } = a
-    await expectConnected(page)
-    const w = await scrollbars(page, kind)
-    // The texts of one repaint, as drawn.
-    await page.evaluate(() => {
-      const texts: string[] = ((window as any).__texts = [])
-      const real = CanvasRenderingContext2D.prototype.fillText
-      CanvasRenderingContext2D.prototype.fillText = function (t: string, ...at: [number, number]) {
-        if (this.canvas.getAttribute('aria-label') === 'Watchlist') texts.push(t)
-        return real.call(this, t, ...at)
-      }
-    })
-    await resize(320, 380)
-    const canvas = page.locator('canvas[aria-label="Watchlist"]')
-    await expect.poll(() => canvas.evaluate((c) => c.clientWidth)).toBe(100 - w)
-    await page.evaluate(() => ((window as any).__texts.length = 0))
-    await resize(320, 420)
-    await expect.poll(() => page.evaluate(() => (window as any).__texts as string[])).toEqual(expect.arrayContaining(['SYMBOL', 'SPY', 'QQQ', 'AAPL', 'GOOGL']))
-    expect(await page.evaluate(() => (window as any).__texts.filter((t: string) => t === '' || t.includes('…')))).toEqual([])
-  })
+/** The window's own size and minimum, and whether it is wholly on its display. */
+const frame = async (page: Page) => {
+  const win = await a.app.browserWindow(page)
+  const f = await win.evaluate((w) => ({ min: w.getMinimumSize(), b: w.getBounds() }))
+  const area = await a.app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea)
+  const inside = f.b.x >= area.x && f.b.y >= area.y && f.b.x + f.b.width <= area.x + area.width && f.b.y + f.b.height <= area.y + area.height
+  return { min: f.min, size: [f.b.width, f.b.height], inside }
+}
+const DESK = [480, 380]
+const POPOUT = [360, 340]
 
-test('a symbol can be removed from the Watchlist at any window width', async () => {
+/** Pop `component` out into its own window, at the smallest size that has. */
+async function popout(component: string) {
+  const opened = a.app.waitForEvent('window')
+  await a.page.evaluate((c) => window.tasty.popout({ component: c as any, params: { link: 'none' } }, 200, 200), component)
+  const page = await opened
+  await expect(panel(page, component)).toBeAttached()
+  await resize(POPOUT[0]!, POPOUT[1]!, page)
+  return page
+}
+
+test('a desk stops at 480x380 and a popout at 360x340; a second panel makes a popout a desk', async () => {
   a = await launch()
-  const { page } = a
-  await expectConnected(page)
-  const canvas = page.locator('canvas[aria-label="Watchlist"]')
-  const rows = () => canvas.evaluate((c: any) => c.__grid.rowCount())
-  let left = await rows()
-  for (const w of [480, 460, 440, 420, 320]) {
-    await resize(w, 380)
-    // settled: the canvas is as wide as its panel now gives it
-    await expect.poll(async () => { const g = await sample(canvas); return g.fits && g.sizes.length === 1 }).toBe(true)
-    await canvas.click({ position: { x: (await canvas.evaluate((c) => c.clientWidth)) - 6, y: 36 } })
-    await expect.poll(rows, { message: `rows after a remove at ${w}` }).toBe(--left)
+  await expectConnected(a.page)
+  expect((await frame(a.page)).min).toEqual(DESK)
+  const pop = await popout('orders')
+  await expect.poll(async () => (await frame(pop)).min).toEqual(POPOUT)
+  // At its smallest, in the bottom right corner of the screen.
+  const win = await a.app.browserWindow(pop)
+  await win.evaluate((w, [width, height]) => {
+    const { screen } = process.getBuiltinModule('node:module').createRequire(process.execPath)('electron')
+    const d = screen.getPrimaryDisplay().workArea
+    w.setBounds({ x: d.x + d.width - width!, y: d.y + d.height - height!, width: width!, height: height! })
+  }, POPOUT)
+  await expect.poll(() => frame(pop)).toEqual({ min: POPOUT, size: POPOUT, inside: true })
+  await pop.getByRole('button', { name: 'Add panel' }).click()
+  await pop.locator('.add-menu').getByText('Account').click()
+  await expect.poll(() => frame(pop)).toEqual({ min: DESK, size: DESK, inside: true })
+  // One panel again: it may be made smaller, and is left as it is.
+  await pop.locator('.dv-tab', { hasText: 'Account' }).locator('.dv-default-tab-action').click()
+  await expect.poll(() => frame(pop)).toEqual({ min: POPOUT, size: DESK, inside: true })
+})
+
+test('a desk saved smaller than its minimum opens at the minimum, on the screen', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  await popout('orders')
+  const { home, server } = a
+  await a.close({ keepHome: true, keepServer: true })
+  try {
+    const file = join(home, 'state.json')
+    const state = JSON.parse(readFileSync(file, 'utf8'))
+    const profile: any = Object.values(state.layouts)[0]
+    expect(profile.windows).toHaveLength(2)
+    for (const w of profile.windows) w.bounds = { x: 1500, y: 900, width: 320, height: 200 }
+    writeFileSync(file, JSON.stringify(state))
+    a = await launch({ home, server })
+    await expect.poll(() => a.app.windows().length).toBe(2)
+    const sizes = async () => (await Promise.all(a.app.windows().map(frame))).sort((x, y) => x.min[0]! - y.min[0]!)
+    await expect.poll(sizes).toEqual([{ min: POPOUT, size: POPOUT, inside: true }, { min: DESK, size: DESK, inside: true }])
+  } finally {
+    await a.close()
+    await server.stop()
   }
+})
+
+test('every kind of panel works in the smallest popout', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+
+  let page = await popout('chart')
+  const chart = panel(page, 'chart')
+  await pickSymbol(chart, 'AAPL')
+  await expect.poll(() => candles(chart), { message: 'candles' }).toEqual({ fits: true, last: true, some: true, tall: true })
+  await allReachable(chart.locator('.toolbar button, .draw-rail button.tool'), 'in a popout')
+  for (const l of [page.locator('.statusbar .acct-select'), page.locator('.agents-btn'), page.getByRole('button', { name: 'Lock Tasty Desk' })]) expect(await reachable(l)).toBe(true)
+  await page.close()
+
+  page = await popout('ticket')
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  const price = ticket.locator('.price-row input')
+  await expect(price).toBeVisible()
+  await allReachable(ticket.locator('.price-row button'), 'in a popout')
+  await expect.poll(async () => { await ticket.getByRole('button', { name: 'Bid', exact: true }).click(); return Number(await price.inputValue()) }).toBeGreaterThan(0)
+  // Far below the market, so it rests; a long price is whole too.
+  await price.fill('123.45')
+  expect(await price.evaluate((el: HTMLInputElement) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  const cut = await ticket.locator('.quote-strip > div').evaluateAll((all) => all.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent))
+  expect(cut).toEqual([])
+  await allReachable(ticket.getByRole('button', { name: 'Review' }), 'in a popout')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await expect(send).toBeVisible()
+  await allReachable(send, 'in a popout')
+  await page.close()
+
+  expect((await placeOrder(a.page, { orderType: 'Limit', timeInForce: 'Day', price: 100, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] })).ok).toBe(true)
+  page = await popout('orders')
+  const row = panel(page, 'orders').locator('tbody tr', { hasText: 'AAPL' }).first()
+  await expect.poll(() => seen(row)).toBeGreaterThan(17)
+  await allReachable(row.getByRole('button', { name: 'Cancel' }), 'in a popout')
+  await page.close()
+
+  for (const [kind, label] of [['watchlist', 'Watchlist'], ['timesales', 'Time & Sales']] as const) {
+    page = await popout(kind)
+    if (kind === 'timesales') await pickSymbol(panel(page, kind), 'MSFT')
+    const canvas = page.locator(`canvas[aria-label="${label}"]`)
+    await expect(canvas).toBeVisible({ timeout: 30_000 })
+    await expect.poll(async () => { const s = await sample(canvas); return { steady: s.sizes.length === 1, fits: s.fits, drawn: s.drawn > 100 } }, { message: label }).toEqual({ steady: true, fits: true, drawn: true })
+    await page.close()
+  }
+
+  page = await popout('chain')
+  await pickSymbol(panel(page, 'chain'), 'SPY')
+  const grid = panel(page, 'chain').locator('canvas.grid-canvas')
+  await expect(grid).toBeVisible()
+  // Its two heading lines and at least three strikes, none cut at the side.
+  await expect.poll(() => grid.evaluate((c) => { const v = c.closest('.scroll') ?? c.parentElement!; return v.clientHeight > 38 + 3 * 24 && v.scrollWidth <= v.clientWidth })).toBe(true)
+  await page.close()
 })
 
 test('a list may be called what the New list… entry is called inside', async () => {

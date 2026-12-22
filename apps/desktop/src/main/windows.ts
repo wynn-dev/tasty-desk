@@ -30,6 +30,25 @@ function visibleOnSomeDisplay(b: Rectangle): boolean {
   })
 }
 
+/** Smallest windows: several panels need a desk's room; one alone, a popout, works in less. */
+export const DESK_MIN = { width: 480, height: 380 }
+export const POPOUT_MIN = { width: 360, height: 340 }
+
+/** The minimum for a window with this saved layout, or these panels to open. */
+function minimumFor(layout: unknown, seed: PanelSeed[] = []) {
+  const panels = (layout as { panels?: Record<string, unknown> } | undefined)?.panels
+  return (panels ? Object.keys(panels).length : seed.length) > 1 ? DESK_MIN : POPOUT_MIN
+}
+
+/** `b`, no smaller than `min`; when that makes it grow, moved to stay inside its display. */
+function atLeast(b: Rectangle, min: typeof DESK_MIN): Rectangle {
+  if (b.width >= min.width && b.height >= min.height) return b
+  const width = Math.max(b.width, min.width)
+  const height = Math.max(b.height, min.height)
+  const a = screen.getDisplayMatching(b).workArea
+  return { x: Math.max(a.x, Math.min(b.x, a.x + a.width - width)), y: Math.max(a.y, Math.min(b.y, a.y + a.height - height)), width, height }
+}
+
 function clampToPrimary(b: Rectangle): Rectangle {
   const a = screen.getPrimaryDisplay().workArea
   const width = Math.min(b.width, a.width)
@@ -86,11 +105,13 @@ export class WindowManager {
     let bounds: Rectangle = record?.bounds ?? { ...clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 }) }
     if (at) bounds = { x: Math.round(at.x - 40), y: Math.round(at.y - 20), width: 720, height: 520 }
     if (!visibleOnSomeDisplay(bounds)) bounds = clampToPrimary(bounds)
+    const min = minimumFor(record?.layout, seed)
+    bounds = atLeast(bounds, min)
 
     const win = new BrowserWindow({
       ...bounds,
-      minWidth: 320,
-      minHeight: 200,
+      minWidth: min.width,
+      minHeight: min.height,
       show: false,
       backgroundColor: '#0a0a0a',
       titleBarStyle: 'hiddenInset',
@@ -172,6 +193,15 @@ export class WindowManager {
     const m = this.byWebContents.get(webContentsId)
     if (!m) return
     m.record.layout = layout
+    // A second panel makes a popout a desk; back to one, it may shrink again.
+    const min = minimumFor(layout)
+    m.win.setMinimumSize(min.width, min.height)
+    const now = m.win.getBounds()
+    const next = atLeast(now, min)
+    if (next !== now) {
+      m.win.setBounds(next)
+      m.record.bounds = next
+    }
     this.schedulePersist()
   }
 
@@ -217,8 +247,8 @@ export class WindowManager {
     for (const m of this.windows.values()) {
       const rec = saved?.windows.find((w) => w.id === m.id)
       if (rec) {
-        m.win.setBounds(rec.bounds)
-        m.record.bounds = rec.bounds
+        m.record.bounds = atLeast(rec.bounds, minimumFor(m.record.layout, m.seed))
+        m.win.setBounds(m.record.bounds)
       } else if (!visibleOnSomeDisplay(m.win.getBounds())) {
         const b = clampToPrimary(m.win.getBounds())
         m.win.setBounds(b)

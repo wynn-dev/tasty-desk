@@ -280,10 +280,8 @@ button.row-action {
   min-height: 30px;
   flex: none;
   flex-wrap: wrap;
-  /* A panel is for its content: a wrapped toolbar leaves it --room, or as much
-     as two lines of toolbar leave; one line when no row fits under two. The rest scrolls. */
-  --room: 110px;
-  max-height: max(31px, min(100cqh - 52px, max(60px, 100cqh - var(--room))));
+  /* A panel is for its content: a wrapped toolbar leaves it 110 px and scrolls the rest. */
+  max-height: max(31px, 100cqh - 110px);
   overflow: hidden auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
@@ -1139,9 +1137,13 @@ select.series-type {
 }
 .tool-flyout {
   position: fixed;
+  position-anchor: --menu;
+  left: calc(anchor(right) + 2px);
+  inset-block: 8px;
+  align-self: anchor-center; /* beside its button, moved up or down to stay in the window */
+  max-height: stretch;
+  overflow-y: auto;
   z-index: 1000;
-  margin-left: 30px;
-  margin-top: -24px;
   min-width: 200px;
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -1992,52 +1994,14 @@ body:has(.app.locked) .modal-backdrop {
   }
 }
 @media (max-width: 400px) {
-  /* the status bar says it too */
-  .titlebar .env-tag {
-    display: none;
-  }
   .acct-select {
     max-width: 84px;
   }
 }
-/* a narrow chart: the tools go above the plot, and its legend has the last price */
+/* the plot's own legend and axis have the price */
 @container (max-width: 190px) {
   .quote-head {
     display: none !important; /* over the canvas's own style */
-  }
-  .chart-panel .toolbar {
-    --room: 140px;
-  }
-  .chart-body {
-    flex-direction: column;
-  }
-  .draw-rail {
-    flex-direction: row;
-    width: auto;
-    padding: 0 2px;
-    border-right: none;
-    border-bottom: 1px solid var(--line);
-    overflow: auto hidden;
-  }
-  .rail-sep {
-    width: 1px;
-    height: 18px;
-    margin: 0 3px;
-  }
-  .tool-flyout {
-    position-anchor: --menu;
-    top: anchor(bottom);
-    bottom: 8px;
-    left: min(anchor(left), 100vw - 210px);
-    align-self: start;
-    max-height: stretch;
-    overflow-y: auto;
-    margin: 0;
-  }
-}
-@container (max-height: 100px) {
-  .grid th {
-    padding-block: 1px;
   }
 }
 @container (max-width: 430px) {

@@ -92,8 +92,8 @@ export interface IntentRow {
   checks: number
   ackBy?: string
   ackAt?: number
-  /** per-device acknowledgements, each of the version (`broker.updatedAt`) that device was shown */
-  acks?: { by: string; at: number; seen?: number }[]
+  /** per-device acknowledgements, each of the version (`broker.updatedAt`) and the outcome that device was shown */
+  acks?: NonNullable<OrderIntent['acknowledgements']>
   alarm?: string
 }
 
@@ -182,11 +182,13 @@ function fromRaw(r: Raw): IntentRow {
 /**
  * A cancel one device sent that was rejected, or whose orders filled, partly
  * filled or ended some other way, unless that device acknowledged the version
- * that says so.
+ * that says so, and saw an outcome that did (one of those never becomes another
+ * without a new version).
  */
 const UNSEEN_RESULT = `(operation = 'cancel' AND principal_kind = 'device' AND principal_id = ?
   AND COALESCE(json_extract(broker, '$.cancelResult'), dispatch) IN ('rejected', 'filled', 'partial', 'mixed', 'other')
   AND NOT EXISTS (SELECT 1 FROM json_each(acks) a WHERE json_extract(a.value, '$.by') = ?
+    AND COALESCE(json_extract(a.value, '$.outcome'), 'settled') IN ('accepted', 'rejected', 'settled')
     AND COALESCE(json_extract(a.value, '$.seen'), json_extract(a.value, '$.at')) >= COALESCE(json_extract(broker, '$.updatedAt'), 0)))`
 
 /** Is any of this order known to have filled? That beats a rejection. */
@@ -601,11 +603,11 @@ export class IntentStore {
 
   /**
    * Record that a device saw the unknown-outcome warning, or the result of its
-   * cancel: the version it was shown (`seen`), so anything newer is unseen
-   * again. A client that does not say saw no result. Per device: nobody
-   * else's view changes, nothing is erased.
+   * cancel: the version (`seen`) and the outcome it was shown, so anything
+   * newer, and any other outcome, is unseen again. A client that does not say
+   * saw no result. Per device: nobody else's view changes, nothing is erased.
    */
-  acknowledge(id: string, by: string, seen?: number) {
+  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome) {
     const now = Date.now()
     this.db.transaction(() => {
       const cur = this.get(id)
@@ -615,7 +617,10 @@ export class IntentStore {
       const shown = seen ?? (result && result !== 'requested' && result !== 'cancelled' ? 0 : version)
       const before = cur.acks?.find((a) => a.by === by)
       const acks = (cur.acks ?? []).filter((a) => a.by !== by)
-      acks.push({ by, at: now, seen: Math.max(before?.seen ?? before?.at ?? 0, Math.min(shown, version)) })
+      const covered = Math.min(shown, version)
+      const newest = before?.seen ?? before?.at ?? 0
+      // one that comes late, for an older version, changes nothing
+      acks.push(covered < newest ? { ...before!, at: now, seen: newest } : { by, at: now, seen: covered, outcome })
       this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, acks = ?, updated_at = ? WHERE id = ?').run(by, now, JSON.stringify(acks), now, id)
     }).immediate()
   }

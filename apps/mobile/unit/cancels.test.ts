@@ -84,6 +84,51 @@ describe('an unknown cancel', () => {
   })
 })
 
+describe('hiding a notice hides the outcome it showed, and no other', () => {
+  const filled = broker({ cancelResult: 'filled', orders: orders(['Filled', 10]) })
+  /** Every outcome that is a notice of its own, all of the same version: only the outcome differs. */
+  const states: Partial<Record<OrderIntent['outcome'], Partial<OrderIntent>>> = {
+    unknown: {},
+    refused: {},
+    expired: {},
+    denied: {},
+    rejected: {},
+    accepted: { broker: filled },
+    settled: { broker: filled }
+  }
+  type Seen = [OrderIntent['outcome'], Partial<OrderIntent>]
+  const as = ([outcome, x]: Seen, updatedAt: number, more: Partial<OrderIntent> = {}) => cancel({ broker: broker({}), ...x, outcome, wasUnknown: true, updatedAt, ...more })
+  const table = Object.entries(states) as Seen[]
+
+  for (const seen of table)
+    it.each(table)(`"${seen[0]}" hidden, then "%s"`, (outcome, x) => {
+      const hidden = (o: OrderIntent['outcome']) => ({ acknowledgements: [{ by: ME, at: 9999, seen: 5000, outcome: o }] })
+      putIntents(as(seen, 3000))
+      expect(open()).toEqual(['c'])
+      putIntents(as(seen, 3001, hidden(seen[0])))
+      expect(open()).toEqual([])
+      putIntents(as([outcome, x], 3002, hidden(seen[0])))
+      expect(open()).toEqual(outcome === seen[0] ? [] : ['c'])
+      putIntents(as([outcome, x], 3003, hidden(outcome)))
+      expect(open()).toEqual([])
+    })
+
+  it.each(['expired', 'refused'] as const)('a lost cancel hidden while the server still has only its review, then %s: shown again', (outcome) => {
+    const review = cancel({ outcome: 'reviewed' })
+    putLost(review)
+    // the answer to Hide: still the review, as the cancel never arrived
+    putIntents({ ...review, updatedAt: 3000, acknowledgements: [{ by: ME, at: 3000, seen: 0, outcome: 'unknown' }] })
+    expect(open()).toEqual([])
+    expect(intents.get()[0].outcome).toBe('unknown')
+    const never = { ...review, outcome, updatedAt: 4000, acknowledgements: [{ by: ME, at: 3000, seen: 0, outcome: 'unknown' as const }] }
+    putIntents(never)
+    expect(open()).toEqual(['c'])
+    expect(outcomeOf(intents.get()[0]).text).toMatch(/^Not sent/)
+    putIntents({ ...never, updatedAt: 4001, acknowledgements: [{ by: ME, at: 4001, seen: 0, outcome }] })
+    expect(open()).toEqual([])
+  })
+})
+
 describe('the cancel an order shows', () => {
   const o = { id: '7', accountNumber: 'SIM0001', status: 'Live', complexOrderId: '9' } as never
 
@@ -93,6 +138,13 @@ describe('the cancel an order shows', () => {
       const left = (['reviewed', 'expired', 'refused'] as const).map((x, n) => cancel({ id: x, outcome: x, createdAt: 2000 + n }))
       expect(cancelOf([...left, sent], o)?.id).toBe('sent')
     }
+  })
+
+  it("a bracket's is not that of an order that filled completely, whatever status it still has", () => {
+    const sent = cancel({ id: 'group', targetOrderId: undefined, targetComplexOrderId: '9' })
+    const member = (filled: number) => ({ id: '7', accountNumber: 'SIM0001', status: 'Live', complexOrderId: '9', legs: [{ quantity: 10, remainingQuantity: 10 - filled }] }) as never
+    expect(cancelOf([sent], member(4))?.id).toBe('group')
+    expect(cancelOf([sent], member(10))).toBeUndefined()
   })
 
   it('is the unknown one as long as there is one', () => {
@@ -112,6 +164,13 @@ describe('its words', () => {
   it('mixed with one names it', () => {
     expect(mixed(['Cancelled', 5], ['Cancelled'])).toBe('Cancel: the orders ended differently · #7 filled 5 of 10 (Cancelled) · #8 Cancelled · check positions')
     expect(mixed(['Filled'], ['Cancelled'])).toBe('Cancel: the orders ended differently · #7 Filled · #8 Cancelled · check positions')
+  })
+
+  it.each(['Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])('one order that ended %s: only its own status says how', (status) => {
+    const text = (cancelResult: 'partial' | 'other' | 'cancelled', filled?: number) => outcomeOf(cancel({ outcome: 'settled', broker: broker({ cancelResult, orders: orders([status, filled]) }) })).text
+    expect(text('partial', 4)).toBe(`Cancel: partly filled, rest ${status.toLowerCase()} · #7 filled 4 of 10 (${status})`)
+    if (status === 'Cancelled') expect(text('cancelled')).toBe('Cancel: cancelled')
+    else expect(text('other')).toBe(`Cancel: ended without a confirmed cancel · #7 ${status}`)
   })
 
   it('a rejected one says what became of the order', () => {

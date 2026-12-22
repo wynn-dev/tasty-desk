@@ -1,6 +1,6 @@
 import type { ChartState, OrderLine, PositionLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order, Position } from '@shared/types'
-import { WORKING } from '../../orders'
+import { isDone } from '@tasty-desk/core/orderStatus'
 
 /** Chart intervals (the engine's notation) and what is asked from the server for each. */
 export const INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w', '1M'] as const
@@ -136,7 +136,7 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
   const may = rights.canModify && !rights.readOnly && !rights.locked
   const out: OrderLine[] = []
   for (const o of orders) {
-    if (!WORKING.has(o.status) || o.legs.length !== 1) continue
+    if (isDone(o) || o.legs.length !== 1) continue
     const leg = o.legs[0]!
     if (leg.symbol !== symbol) continue
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'

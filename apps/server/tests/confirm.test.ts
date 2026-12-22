@@ -407,7 +407,7 @@ describe('trade key on order intents', () => {
       },
       'x'
     )
-    expect(refused).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review.*Nothing was sent; review it again/) })
+    expect(refused).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review.*Nothing was sent; review it again/i) })
     expect(sent()).toBe(before)
     expect(moved.status).toBe('Contingent')
 

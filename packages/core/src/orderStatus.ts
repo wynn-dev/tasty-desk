@@ -67,6 +67,9 @@ export function orderStatus(v: OrderVersion): string {
   return whole ? 'Filled' : v.status
 }
 
+/** Has an order ended? One that filled completely has, whatever status it was last reported with. */
+export const isDone = (o: OrderVersion) => isTerminal(orderStatus(o))
+
 /** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"). */
 export function orderStatusText(v: OrderVersion): string {
   const status = orderStatus(v)

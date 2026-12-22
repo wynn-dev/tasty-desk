@@ -39,10 +39,10 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.
   - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel".
-  - A cancel is reviewed first: the server lists every open order it ends (side, remaining quantity, price, stop, time in force), and Face ID / Touch ID signs that list. If one of them changes or fills before it goes out, nothing is sent and the new list is shown.
+  - A cancel is reviewed first: the server lists every open order it ends (side, remaining quantity, price, stop, time in force), and Face ID / Touch ID signs that list. If one of them only has less left to fill by then, it still goes out, and the result says how much filled. If anything else changed, or a bracket's entry filled so that its exits now protect the new position, nothing is sent and the new list is shown.
   - Filled and closed orders from today are listed below.
   - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button. The app never repeats a cancel by itself: once a check shows its orders still working, the server offers another one, which is reviewed and signed like the first.
-  - A cancel that did not simply cancel (partly filled, rejected, or a bracket whose orders ended differently) stays there too, until you hide it on this iPhone. It comes back when the server learns more.
+  - A cancel that did not simply cancel (partly filled, rejected, or a bracket whose orders ended differently) stays there too, until you hide it on this iPhone. Hiding covers what was shown: it comes back when the server learns more, or when the outcome turns out to be another.
   - With more than one account on the login, you pick which one to look at. Orders always name the account they were reviewed for.
   - Each position shows its day and open P/L. In a narrow pane or at large text they share a column, and mark, average and greeks go first.
   - The account line shows NET LIQ, DAY P/L, option and stock BP and the account, as many as fit, in that order. P/L moves with the quotes.

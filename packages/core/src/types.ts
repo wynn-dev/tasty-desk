@@ -773,7 +773,8 @@ export type IntentDispatch = 'dispatching' | 'acknowledged' | 'rejected' | 'refu
  * acted on the cancel request is unknown and no longer matters. Also an
  * acknowledged one after which an order it did not list filled.
  */
-export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | 'refused' | 'expired' | 'denied' | 'unknown' | 'settled'
+export const INTENT_OUTCOMES = ['reviewed', 'pending', 'accepted', 'rejected', 'refused', 'expired', 'denied', 'unknown', 'settled'] as const
+export type IntentOutcome = (typeof INTENT_OUTCOMES)[number]
 
 /**
  * What a cancel achieved, from the target orders' states (separate from
@@ -781,7 +782,7 @@ export type IntentOutcome = 'reviewed' | 'pending' | 'accepted' | 'rejected' | '
  * one too, e.g. `filled`). Targets are the orders that were open when the
  * cancel was prepared:
  * requested: every target still open is Cancel Requested (some may have filled, see `filledQuantity`) · cancelled: every target cancelled ·
- * filled: filled before the cancel took effect · partial: partly filled, rest cancelled ·
+ * filled: filled before the cancel took effect · partial: partly filled, and then it ended (its status says how) ·
  * mixed: the orders ended differently (`orders` says how each did; not necessarily with a fill) ·
  * other: expired, rejected or removed.
  * Absent while any order of the group, reviewed or not, still works
@@ -882,8 +883,8 @@ export interface OrderIntent {
   replacedBy?: string
   /** set by the desktop: an intent of a simulator that was restarted since; no server has it any more */
   gone?: boolean
-  /** every device that acknowledged the warning or result, when, and the `broker.updatedAt` it was shown (0 without one): anything newer is unseen again */
-  acknowledgements?: { by: string; at: number; seen?: number }[]
+  /** every device that acknowledged the warning or result, when, and what it was shown: the `broker.updatedAt` (0 without one) and the outcome. Anything newer, and any other outcome, is unseen again */
+  acknowledgements?: { by: string; at: number; seen?: number; outcome?: IntentOutcome }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */
   alarm?: string
   /** cancel: the earlier cancel with an unknown outcome that this one was sent after */

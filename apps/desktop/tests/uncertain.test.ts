@@ -1,6 +1,7 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterLostAnswer, forgotten, localId, notSent, readSent, resultSeen, standIn, withLostAnswer } from '../src/main/uncertain'
+import { afterLostAnswer, forgotten, localId, notSent, readSent, resultSeen, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
+import { unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
 const intent = (extra: object = {}) => ({ ...action, principal: { kind: 'device', id: 'me' }, createdAt: 0, expiresAt: 1000, warnings: [], review: 'reviewed', outcome: 'reviewed', updatedAt: 5, ...extra }) as any
@@ -48,6 +49,37 @@ describe('an order action whose answer was lost (finding 13)', () => {
   it('is replaced by what the server says later', () => {
     const unknown = afterLostAnswer(intent(), action, 'lost')
     for (const outcome of ['accepted', 'rejected', 'pending', 'refused']) expect(withLostAnswer(unknown, intent({ outcome }), 900).outcome).toBe(outcome)
+  })
+
+  describe('hiding the unknown outcome hides that, and not what it turns out to be', () => {
+    const ack = (outcome: string) => ({ acknowledgements: [{ by: 'me', at: 7, seen: 0, outcome }] })
+    const hide = () => {
+      const lost = shownIntent(afterLostAnswer(intent(), action, 'lost'), intent(), 'me', 900)
+      expect(lost).toMatchObject({ outcome: 'unknown', wasUnknown: true, acknowledgedAt: undefined })
+      // the server still has only the review
+      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', 900)
+      expect(hidden).toMatchObject({ outcome: 'unknown', acknowledgedAt: 7 })
+      return hidden
+    }
+
+    it.each(['refused', 'rejected', 'expired', 'denied'])('%s: shown, until that is hidden too', (outcome) => {
+      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', 900)
+      expect(failed.acknowledgedAt).toBeUndefined()
+      expect(unseenFailure(failed)).toBe(true)
+      expect(resultSeen(failed)).toBe(false)
+      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', 900))).toBe(false)
+    })
+
+    it('a review that can no longer be sent, which only this app calls expired so far', () => {
+      const failed = shownIntent(hide(), intent({ updatedAt: 8, ...ack('unknown') }), 'me', 1001)
+      expect(failed.outcome).toBe('expired')
+      expect(unseenFailure(failed)).toBe(true)
+      expect(unseenFailure(shownIntent(failed, intent({ updatedAt: 9, ...ack('expired') }), 'me', 1002))).toBe(false)
+    })
+
+    it('still unknown: hidden', () => {
+      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', 900).acknowledgedAt).toBe(7)
+    })
   })
 
   it('only a restarted simulator settles an intent the server does not know; on a live or sandbox account it stays unknown', () => {

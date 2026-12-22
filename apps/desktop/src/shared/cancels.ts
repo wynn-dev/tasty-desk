@@ -3,9 +3,6 @@ import type { OrderIntent } from './types'
 
 export { acknowledgement, endedOtherwise, shownVersion } from '@tasty-desk/core/cancels'
 
-/** Statuses where an order is still working at the exchange (or about to be). */
-export const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
-
 /** What a cancel is aimed at: one order, or a whole complex order (bracket). */
 export interface CancelTarget {
   accountNumber: string

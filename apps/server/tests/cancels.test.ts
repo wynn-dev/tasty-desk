@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
 import { mapOrder } from '@tasty-desk/core'
+import { acknowledgement, cancelResultText, shownVersion } from '@tasty-desk/core/cancels'
 import { device, fixture, rawOrder, until, type Fixture } from './fakeBroker'
 import { pairClient, startServer, waitFor, type Harness } from './helpers'
 
@@ -647,9 +648,13 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     ['another time in force', (o, s) => change(o, { 'time-in-force': 'Ext' }, s), /Ext/],
     ['another quantity', (o, s) => change(o, { legs: [leg(12, 12, o.legs[0].action)] }, s), /12 AAPL/],
     ['another side', (o, s) => change(o, { legs: [leg(10, 10, 'Sell Short')] }, s), /Sell Short/],
-    ['a part of it filled', (o, s) => change(o, { status: 'Live', legs: [leg(10, 6, o.legs[0].action)] }, s), /6 of 10 AAPL remaining/],
-    ['it filled', (o, s) => change(o, { status: 'Filled', legs: [leg(10, 0, o.legs[0].action)] }, s), /Filled/],
-    ['it was cancelled', (o, s) => change(o, { status: 'Cancelled' }, s), /Cancelled/]
+    ['another price, and a part of it filled', (o, s) => change(o, { 'order-type': 'Limit', price: '1.25', 'price-effect': 'Debit', legs: [leg(10, 6, o.legs[0].action)] }, s), /6 of 10 AAPL remaining.*\$1\.25 debit/]
+  ]
+  /** Less left to fill: nothing the owner did not already allow. */
+  const less: [string, (raw: any, streamed?: boolean) => void][] = [
+    ['a part of it filled', (o, s) => change(o, { status: 'Live', legs: [leg(10, 6, o.legs[0].action)] }, s)],
+    ['it filled', (o, s) => change(o, { status: 'Filled', legs: [leg(10, 0, o.legs[0].action)] }, s)],
+    ['it filled and is still called Live', (o, s) => change(o, { status: 'Live', legs: [leg(10, 0, o.legs[0].action)] }, s)]
   ]
   for (const [name, target] of Object.entries(targets))
     for (const [what, happens, says] of changes)
@@ -667,7 +672,6 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
           expect(cancels()).toBe(0)
           // the same review never goes out later
           expect((await send(review)).outcome).toBe('refused')
-          if (name === 'one order' && ['Filled', 'Cancelled'].includes(moved.status)) return
           // a fresh one does, once, with the orders as they are now
           const fresh = await prepare(of(moved))
           expect(fresh.id).not.toBe(review.id)
@@ -675,6 +679,108 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
           expect((await send(fresh)).outcome).toBe('accepted')
           expect(cancels()).toBe(1)
         })
+
+  // In a fast market an order keeps filling while its cancel is being allowed.
+  for (const [name, target] of Object.entries(targets))
+    for (const [what, happens] of less)
+      for (const streamed of [true, false])
+        it(`${name}: ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: ${name === 'one order' && what !== 'a part of it filled' ? 'nothing is left to cancel' : 'sent for what still works'}`, async () => {
+          f = fixture()
+          reaches()
+          const { moved, of } = target()
+          const review = await prepare(of(moved))
+          happens(moved, streamed)
+          const out = await send(review)
+          const over = name === 'one order' && what !== 'a part of it filled'
+          expect(out.outcome).toBe(over ? 'refused' : 'accepted')
+          if (over) expect(out.error).toMatch(/ Filled\b.*[Nn]othing was sent/)
+          expect(cancels()).toBe(over ? 0 : 1)
+          await send(review)
+          expect(cancels()).toBe(over ? 0 : 1)
+        })
+
+  // An order that ended without filling may live on as another one, which the review did not list.
+  for (const status of ['Cancelled', 'Expired', 'Rejected', 'Removed'])
+    for (const filled of [0, 4])
+      for (const [name, target] of Object.entries(targets))
+        for (const streamed of [true, false])
+          it(`${name}: it is ${status} with ${filled} of 10 filled, ${streamed ? 'told by the stream' : 'seen only by the last look'}: not sent`, async () => {
+            f = fixture()
+            reaches()
+            const { moved, of } = target()
+            const review = await prepare(of(moved))
+            change(moved, { status, legs: [leg(10, 10 - filled, moved.legs[0].action)] }, streamed)
+            const out = await send(review)
+            expect(out.outcome).toBe('refused')
+            expect(out.error).toMatch(new RegExp(`${status}${filled ? '.*4 of 10' : ''}.*[Nn]othing was sent`))
+            expect(cancels()).toBe(0)
+          })
+
+  for (const streamed of [true, false])
+    it(`one order: more of it left than the review listed, ${streamed ? 'told by the stream' : 'seen only by the last look'}: not sent`, async () => {
+      f = fixture()
+      const o = f.broker.hold('A1', { legs: [leg(10, 6)] })
+      const review = await prepare({ orderId: String(o.id) })
+      // the same order id with a new quantity: 6 left was allowed, 8 are
+      change(o, { legs: [leg(12, 8)] }, streamed)
+      expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review.*8 of 12 AAPL.*Nothing was sent/i) })
+      expect(cancels()).toBe(0)
+    })
+
+  it('a bracket: one of its orders is missing from the last look: not sent', async () => {
+    f = fixture()
+    const { moved, of } = targets['a bracket']()
+    const review = await prepare(of())
+    f.broker.held.set('A1', f.broker.held.get('A1')!.filter((o) => o !== moved))
+    expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`changed since the review.*#${moved.id}.*Nothing was sent`, 'i')) })
+    expect(cancels()).toBe(0)
+  })
+
+  // The entry's fill makes a position, and the exits then are its protection.
+  for (const [what, entryIs] of [
+    ['filled', { status: 'Filled', legs: [leg(10, 0)] }],
+    ['filled and is still called Live', { status: 'Live', legs: [leg(10, 0)] }],
+    ['was cancelled after a part of it filled', { status: 'Cancelled', legs: [leg(10, 6)] }]
+  ] as const)
+    for (const streamed of [true, false])
+      it(`a bracket whose entry ${what}, ${streamed ? 'told by the stream' : 'seen only by the last look'}: reviewed again with only its exits, and what they protect`, async () => {
+        f = fixture()
+        reaches()
+        const { of } = targets['a bracket']()
+        const [entry, ...exits] = f.broker.held.get('A1')!
+        const review = await prepare(of())
+        expect(review.summary.join()).not.toMatch(/protect/)
+        change(entry, entryIs, streamed)
+        const n = what.includes('part') ? 4 : 10
+        expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`changed since the review: the entry #${entry.id} filled ${n} of 10.*protect.*Nothing was sent; review it again`, 'i')) })
+        expect(cancels()).toBe(0)
+        const fresh = await prepare(of())
+        expect(fresh.broker!.orders.map((o) => o.id)).toEqual(exits.map((o) => String(o.id)))
+        expect(fresh.summary).toEqual([
+          'Cancel complex order 88: 2 open orders',
+          expect.stringMatching(new RegExp(`^#${exits[0].id} take profit`)),
+          expect.stringMatching(new RegExp(`^#${exits[1].id} stop loss`)),
+          `The entry #${entry.id} filled ${n} of 10: these orders protect that position`,
+          'Account A1'
+        ])
+        expect((await send(fresh)).outcome).toBe('accepted')
+        expect(cancels()).toBe(1)
+      })
+
+  it('a bracket whose entry filled in part and still works: sent, and the result says how much filled', async () => {
+    f = fixture()
+    reaches()
+    const { of } = targets['a bracket']()
+    const orders = f.broker.held.get('A1')!
+    const review = await prepare(of())
+    change(orders[0], { status: 'Live', legs: [leg(10, 6)] }, false)
+    const sent = await send(review)
+    expect(sent).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'requested', orders: [{ filledQuantity: 4, quantity: 10 }, {}, {}] } })
+    for (const o of orders) change(o, { status: 'Cancelled' })
+    for (const o of orders) f.engine.onOrder('A1', mapOrder(o))
+    const done = f.engine.view(review.id)!
+    expect(cancelResultText(done)).toBe(`the orders ended differently · #${orders[0].id} filled 4 of 10 (Cancelled) · #${orders[1].id} Cancelled · #${orders[2].id} Cancelled · check positions`)
+  })
 
   for (const streamed of [true, false])
     it(`a bracket: an order that joined it, ${streamed ? 'told by the stream after the last look' : 'seen only by the last look'}`, async () => {
@@ -741,13 +847,71 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
       // it is a review like any other: what it listed must hold too
       const stale = await again()
       expect(stale.summary[0]).toMatch(/unknown outcome/)
-      change(moved, { status: 'Live', legs: [leg(10, 6, moved.legs[0].action)] })
+      change(moved, { status: 'Live', 'time-in-force': 'Ext' })
       expect(await send(stale)).toMatchObject({ outcome: 'refused' })
       expect(cancels()).toBe(1)
       await f.engine.recheck(first.id)
       expect((await send(await again())).outcome).toBe('accepted')
       expect(cancels()).toBe(2)
     })
+  }
+})
+
+// tastytrade's status can lag behind the fills it reports.
+describe('an order that filled completely is done, whatever status it still has', () => {
+  const leg = (remaining: number, action = 'Buy to Open') => ({ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': String(remaining), action, fills: [] })
+  const behind = ['Received', 'Routed', 'In Flight', 'Live', 'Contingent', 'Cancel Requested', 'Replace Requested']
+  for (const status of behind) {
+    it(`one order called ${status}: no cancel of it can be reviewed or sent`, async () => {
+      f = fixture()
+      const o = f.broker.hold('A1', { status, legs: [leg(0)] })
+      const asked = (clientRequestId: string) => ({ accountNumber: 'A1', orderId: String(o.id), clientRequestId })
+      await expect(f.engine.prepareCancel(device('phone'), asked('review'))).rejects.toThrow(`Order ${o.id} is already Filled`)
+      await expect(f.engine.cancel(device('desk'), asked('at once'))).rejects.toThrow(`Order ${o.id} is already Filled`)
+      expect(cancels()).toBe(0)
+    })
+
+    it(`a bracket whose entry is called ${status}: only what still works is listed and counted`, async () => {
+      f = fixture()
+      const entry = f.broker.hold('A1', { status, 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs: [leg(0)] })
+      const exits = [0, 1].map(() => f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', legs: [leg(10, 'Sell to Close')] }))
+      for (const review of [
+        await f.engine.prepareCancel(device('phone'), { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'review' }),
+        await f.engine.cancel(device('desk'), { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'at once' })
+      ]) {
+        expect(review.summary[0]).toBe('Cancel complex order 88: 2 open orders')
+        expect(review.summary.filter((l) => l.startsWith('#')).map((l) => l.slice(1).split(' ')[0])).toEqual(exits.map((o) => String(o.id)))
+        expect(review.broker!.orders.map((o) => o.id)).not.toContain(String(entry.id))
+      }
+      expect(cancels()).toBe(1)
+    })
+
+    for (const shown of [true, false])
+      for (const streamed of [true, false])
+        it(`it fills while its ${shown ? 'reviewed' : 'one-call'} cancel is on its way, still called ${status}, ${streamed ? 'told by the stream' : 'seen only by the last look'}`, async () => {
+          f = fixture()
+          const both = [0, 1].map(() => f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OCO::order', legs: [leg(10, 'Sell to Close')] }))
+          const fills = (o: any) => {
+            Object.assign(o, { status, legs: [leg(0, 'Sell to Close')], 'updated-at': o['updated-at'] + 5 })
+            if (streamed) f.broker.store('A1').observeOrder(mapOrder(o))
+          }
+          const target = { accountNumber: 'A1', complexOrderId: '88', clientRequestId: 'one' }
+          if (shown) {
+            const review = await f.engine.prepareCancel(device('phone'), target)
+            for (const o of both) fills(o)
+            expect(await f.engine.submit(device('phone'), { intentId: review.id, accountNumber: 'A1' })).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/Filled.*nothing was sent/i) })
+          } else {
+            // between the one call's own review and its last look
+            const look = f.broker.getComplexOrder.bind(f.broker)
+            let looks = 0
+            f.broker.getComplexOrder = async (a, id) => {
+              if (++looks === 2) for (const o of both) fills(o)
+              return look(a, id)
+            }
+            expect(await f.engine.cancel(device('desk'), target)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/Filled.*nothing was sent/i) })
+          }
+          expect(cancels()).toBe(0)
+        })
   }
 })
 
@@ -850,6 +1014,47 @@ describe('a cancel that ended with a fill', () => {
       expect(f.engine.view(shown.id)!.acknowledgements![0].seen).toBe(version(shown.id))
       f.engine.acknowledge(shown.id, 'owner', seen)
       expect(unseen()).toEqual([])
+    })
+
+  // Hidden while the cancel was on its way or its answer was lost; the answer then brings no new version of the order.
+  for (const seen of ['reviewed', 'pending', 'unknown', 'rejected'] as const)
+    it(`"${seen}" seen, then rejected: ${seen === 'rejected' ? 'hidden' : 'listed until that is seen too'}`, async () => {
+      f = fixture()
+      f.engine.reconciler.stop()
+      const review = await f.engine.prepareCancel(device('owner'), cancelOf(f.broker.hold('A1'), 'one'))
+      f.broker.script = () => {
+        f.broker.getOrder = async () => Promise.reject(new Error('HTTP 503'))
+        f.engine.acknowledge(review.id, 'owner', 0, seen)
+        return { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' }
+      }
+      const c = await f.engine.submit(device('owner'), { intentId: review.id, accountNumber: 'A1' })
+      expect(c.outcome).toBe('rejected')
+      const list = () => f.engine.list({ unresolved: true, device: 'owner' }).map((i) => i.id)
+      expect(list()).toEqual(seen === 'rejected' ? [] : [c.id])
+      expect(!!acknowledgement(f.engine.view(c.id)!, 'owner')).toBe(seen === 'rejected')
+      f.engine.acknowledge(c.id, 'owner', shownVersion(f.engine.view(c.id)!), 'rejected')
+      expect(list()).toEqual([])
+      expect(!!acknowledgement(f.engine.view(c.id)!, 'owner')).toBe(true)
+    })
+
+  for (const outcome of ['refused', 'expired'] as const)
+    it(`a lost cancel hidden as unknown, which then turns out ${outcome}: its device has not seen that`, async () => {
+      f = fixture()
+      f.engine.reconciler.stop()
+      const o = f.broker.hold('A1')
+      const review = await f.engine.prepareCancel(device('owner'), cancelOf(o, 'one'))
+      // the submit never arrived: the server has only the review, and the owner hid "unknown"
+      expect(f.engine.acknowledge(review.id, 'owner', 0, 'unknown')).toMatchObject({ outcome: 'reviewed', acknowledgements: [{ by: 'owner', seen: 0, outcome: 'unknown' }] })
+      if (outcome === 'expired') f.store.db.query('UPDATE intents SET expires_at = 1 WHERE id = ?').run(review.id)
+      else {
+        f.engine.onOrder('A1', mapOrder(Object.assign(o, { price: '1.05', 'updated-at': Number(o['updated-at']) + 5 })))
+        await f.engine.submit(device('owner'), { intentId: review.id, accountNumber: 'A1' })
+      }
+      const now = f.engine.get(null, review.id)
+      expect(now.outcome).toBe(outcome)
+      expect(acknowledgement(now, 'owner')).toBeUndefined()
+      expect(acknowledgement(f.engine.acknowledge(review.id, 'owner', shownVersion(now), outcome), 'owner')).toBeDefined()
+      expect(cancels()).toBe(0)
     })
 
   it('two changes in the same millisecond are two versions', async () => {
@@ -1049,9 +1254,12 @@ describe('on the simulator, over two live connections', () => {
     await waitFor(async () => (await listed())?.broker?.cancelResult === 'filled', 8000, 'the fill')
     expect(await listed()).toMatchObject({ outcome: 'rejected', error: 'Order is not cancellable' })
     await expect(client.call('intents.acknowledge', { intentId: review.id, seen: 'now' as never })).rejects.toThrow(/seen must be a number/)
+    await expect(client.call('intents.acknowledge', { intentId: review.id, outcome: 'gone' as never })).rejects.toThrow(/outcome must be one of reviewed, /)
     await client.call('intents.acknowledge', { intentId: review.id })
     expect(await listed()).toBeDefined()
-    await client.call('intents.acknowledge', { intentId: review.id, seen: (await listed())!.broker!.updatedAt })
+    await client.call('intents.acknowledge', { intentId: review.id, seen: (await listed())!.broker!.updatedAt, outcome: 'unknown' })
+    expect(await listed()).toBeDefined()
+    await client.call('intents.acknowledge', { intentId: review.id, seen: (await listed())!.broker!.updatedAt, outcome: 'rejected' })
     expect(await listed()).toBeUndefined()
   }, 20_000)
 })

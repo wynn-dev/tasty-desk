@@ -62,7 +62,7 @@ import { ApprovalBroker, type ApprovalTarget } from './approvals'
 import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
 import type { DeviceRecord, Store } from './db'
-import type { OptionChain } from '@tasty-desk/core/types'
+import { INTENT_OUTCOMES, type IntentOutcome, type OptionChain } from '@tasty-desk/core/types'
 import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
 import { lockDataDir } from './lock'
@@ -1213,7 +1213,8 @@ export class DeskServer {
     'intents.recheck': (_c, p) => this.engine.recheck(str(p.intentId, 'intentId', 64)),
     'intents.acknowledge': (c, p) => {
       if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined)
+      if (p.outcome !== undefined && !INTENT_OUTCOMES.includes(p.outcome as IntentOutcome)) throw new RpcError(ERR.badRequest, `outcome must be one of ${INTENT_OUTCOMES.join(', ')}`)
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined)
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },

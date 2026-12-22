@@ -1,7 +1,8 @@
 import type { CancelPlan } from '@shared/ipc'
-import { WORKING, type CancelTarget } from '@shared/cancels'
+import type { CancelTarget } from '@shared/cancels'
 import type { AccountSnapshot } from '@shared/types'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
+import { isDone } from '@tasty-desk/core/orderStatus'
 
 // What a cancel will hit, in words, built here from the exact targets and the
 // orders of their own account (finding 11): never from text a renderer passes.
@@ -26,7 +27,7 @@ export function cancelTargets(raw: unknown): CancelTarget[] {
 export function describeTarget(t: CancelTarget, accounts: Accounts): string {
   const orders = accounts.get(t.accountNumber)?.orders ?? []
   if (t.complexOrderId) {
-    const members = orders.filter((o) => o.complexOrderId === t.complexOrderId && WORKING.has(o.status))
+    const members = orders.filter((o) => o.complexOrderId === t.complexOrderId && !isDone(o))
     return `bracket #${t.complexOrderId}: ${members.length ? members.map(describeOpenOrder).join(', ') : 'its orders are not in the list this app has'}`
   }
   const o = orders.find((x) => x.id === t.orderId)

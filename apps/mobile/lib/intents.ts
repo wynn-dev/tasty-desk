@@ -2,7 +2,7 @@
 // reported (sent, unknown, settled) and its alarms. The server decides each
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
-import { isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import type { Order, OrderIntent, ServerAlarm } from '@tasty-desk/core/types'
 import { createStore } from './store'
 
@@ -21,14 +21,20 @@ const neverSent = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied
 const exceptional = (i: OrderIntent) =>
   i.operation === 'cancel' && (endedOtherwise(i) || (i.outcome === 'rejected' && !i.broker?.cancelResult) || (!!i.wasUnknown && neverSent(i)))
 
+/**
+ * `reviewed` also comes back while a send is on its way or its answer was lost:
+ * that never replaces the outcome shown here, only what this phone hid of it.
+ */
+const stillReviewed = (old: OrderIntent, i: OrderIntent): OrderIntent =>
+  i.outcome === 'reviewed' && old.outcome !== 'reviewed' ? { ...old, acknowledgements: i.acknowledgements, updatedAt: i.updatedAt } : i
+
 /** Take in what the server reported. An older state never replaces a newer one. */
 export function putIntents(...list: OrderIntent[]) {
   intents.set((prev) => {
     const by = new Map(prev.map((i) => [i.id, i]))
     for (const i of list) {
       const old = by.get(i.id)
-      // `reviewed` also comes back while a send is still on its way: it never replaces what came after
-      const now = old && (i.updatedAt < old.updatedAt || (i.outcome === 'reviewed' && old.outcome !== 'reviewed')) ? old : i
+      const now = !old ? i : i.updatedAt < old.updatedAt ? old : stillReviewed(old, i)
       by.set(i.id, old?.wasUnknown || i.wasUnknown ? { ...now, wasUnknown: true } : now)
     }
     const all = [...by.values()].sort((a, b) => b.createdAt - a.createdAt)
@@ -55,7 +61,7 @@ export function isOpen(i: OrderIntent, deviceId: string | undefined): boolean {
 function reached(i: OrderIntent, o: Order): boolean {
   const known = i.broker?.orders ?? []
   if (known.length) return known.some((x) => x.id === o.id)
-  return !isTerminal(o.status)
+  return !isDone(o)
 }
 
 /** Whether this cancel is about this order: its own, or its bracket's. */

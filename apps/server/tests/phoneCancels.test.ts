@@ -3,7 +3,7 @@
 // storage, Face ID, the Secure Enclave keys and the native lock window.
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
-import type { BracketRequest, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
+import type { BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { rawToDer, type DeviceSigner } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
 import { makeSigner, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
@@ -91,7 +91,7 @@ interface Target {
 }
 interface Phone {
   conn: { get(): { state: string; tradeKey: string; device: { id: string } | null } }
-  getClient(): { ws: { close(): void } }
+  getClient(): { ws: { close(): void; send(m: string): void } }
   pair(p: { url: string; code: string; name: string }): Promise<void>
   setUpTradeKey(): Promise<void>
   watchAppState(): () => void
@@ -107,6 +107,8 @@ interface Phone {
   sendCancel(): Promise<void>
   recheck(i: OrderIntent): Promise<void>
   acknowledge(i: OrderIntent): Promise<void>
+  isWorking(o: Order): boolean
+  bracketMates(o: Order, orders: Order[]): Order[]
 }
 
 let h: Harness
@@ -240,13 +242,36 @@ const EVENTS: Record<string, (w: Working) => Promise<void>> = {
     await thenSent(w)
   },
 
-  async 'an order fills while Face ID is up'(w) {
+  async 'an order fills in part while Face ID is up'(w) {
     const i = await shown(w)
-    // an order partly, a bracket's entry whole: its exits are then what is open
-    ios.onFaceId = () => sim().fillNow(w.orders()[0].id, w.target.orderId ? 0.4 : 1)
+    const [o] = w.orders()
+    ios.onFaceId = () => sim().fillNow(o.id, 0.4)
     await app.sendCancel()
+    // what was signed covers it: there is only less left to cancel
+    expect(ios.signed.map((s) => s.summary)).toEqual([i.summary])
+    await cancelled(w)
+    expect(deletes()).toBe(1)
+    // and what the owner holds now is said, until they saw it
+    const { text, tone } = app.outcomeOf(await result(i.id, w.target.orderId ? 'partial' : 'mixed'))
+    expect(tone).toBe('bad')
+    expect(text).toContain(`#${o.id} filled 4 of 10 (Cancelled)`)
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+  },
+
+  async 'an order fills completely while Face ID is up'(w) {
+    const i = await shown(w)
+    const [o] = w.orders()
+    ios.onFaceId = () => sim().fillNow(o.id, 1)
+    await app.sendCancel()
+    if (w.target.orderId) {
+      expect(deletes()).toBe(0)
+      expect(phase()).toMatchObject({ kind: 'failed', messages: [`Cancel: FILLED before the cancel took effect · #${o.id} filled 10 of 10 (Filled)`, `Order ${o.id} is already Filled`] })
+      return
+    }
+    // a bracket's entry: its exits protect the new position now, and that is said before they go
     await refusedThenReviewedAgain(w, i)
-    if (w.target.orderId) expect(phase().intent.summary.join('\n')).toContain('6 of 10 AMD')
+    expect(phase().note).toContain(`the entry #${o.id} filled 10 of 10`)
+    expect(phase().intent.summary).toContain(`The entry #${o.id} filled 10 of 10: these orders protect that position`)
     await thenSent(w)
   },
 
@@ -355,6 +380,13 @@ for (const [target, place] of Object.entries({ 'an order': single, 'a bracket': 
       }, 15_000)
   })
 
+it('an order that filled completely is not offered for cancel, whatever status it still has', () => {
+  const o = (id: string, status: string, remainingQuantity: number) => ({ id, status, accountNumber: A1, complexOrderId: '9', legs: [{ quantity: 10, remainingQuantity }] }) as Order
+  const orders = [o('1', 'Live', 0), o('2', 'Live', 6), o('3', 'Contingent', 10), o('4', 'Cancelled', 10)]
+  expect(orders.filter(app.isWorking).map((x) => x.id)).toEqual(['2', '3'])
+  expect(app.bracketMates(orders[1], orders).map((x) => x.id)).toEqual(['3'])
+})
+
 // ------------------------------------------------------------------ what a cancel came to
 
 describe('a cancel that did not simply cancel stays on the iPhone until it was seen as it is', () => {
@@ -390,6 +422,43 @@ describe('a cancel that did not simply cancel stays on the iPhone until it was s
     expect(app.outcomeOf(known(i.id)).text).toContain(`#${w.target.orderId} filled 5 of 10`)
     await app.acknowledge(known(i.id))
     expect(notices()).toEqual([])
+  }, 15_000)
+
+  it('lost on its way and hidden as unknown, then expired unsent: that is shown, until it is hidden too', async () => {
+    const w = await single()
+    const i = await shown(w)
+    const sent = deletes()
+    // the connection drops as the phone sends it: the server never gets it
+    const ws = app.getClient().ws
+    const send = ws.send.bind(ws)
+    ws.send = (m) => (m.includes('"orders.submit"') ? ws.close() : send(m))
+    await app.sendCancel()
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+    await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+    expect(h.server.engine.get(null, i.id).outcome).toBe('reviewed')
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+    expect(known(i.id).outcome).toBe('unknown')
+    // its review runs out
+    h.store.db.query('UPDATE intents SET expires_at = 1 WHERE id = ?').run(i.id)
+    expect(h.server.engine.get(null, i.id).outcome).toBe('expired')
+    await waitFor(() => notices().length, 5000, 'the notice that it was never sent')
+    expect(app.outcomeOf(known(i.id))).toEqual({ text: 'Not sent: the review expired', tone: 'bad' })
+    expect(deletes()).toBe(sent)
+    expect(w.open()).toHaveLength(1)
+    await app.acknowledge(known(i.id))
+    expect(notices()).toEqual([])
+  }, 15_000)
+
+  it('partly filled, and then it expired while the outcome was unknown: no cancel is claimed', async () => {
+    const w = await single()
+    const i = await shown(w)
+    const [o] = w.orders()
+    sim().faults.push({ on: 'cancel', kind: 'fail-before' })
+    await app.sendCancel()
+    sim().fillNow(o.id, 0.4)
+    sim().setStatus(o, 'Expired')
+    expect(app.outcomeOf(await result(i.id, 'partial')).text).toBe(`Cancel: partly filled, rest expired · #${o.id} filled 4 of 10 (Expired)`)
   }, 15_000)
 
   it('ended without a fill: no fill is claimed', async () => {

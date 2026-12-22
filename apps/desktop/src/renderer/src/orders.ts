@@ -2,7 +2,6 @@ import { cancelFailure, cancelWaiting, followed } from '@shared/cancels'
 import type { CancelJobResult } from '@shared/ipc'
 import type { Order, OrderIntent, OrderRequest, OrderType, TimeInForce } from '@shared/types'
 
-export { WORKING } from '@shared/cancels'
 export { cancelResultText } from '@tasty-desk/core/cancels'
 
 /** The replacement for `o` at a new price: the stop trigger for stops, the limit otherwise. */

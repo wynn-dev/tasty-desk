@@ -9,6 +9,7 @@
 // Every call names its account. A lost answer means "unknown" until the server
 // reports the intent (lib/orderFlow.ts, lib/intents.ts).
 import { shownVersion } from '@tasty-desk/core/cancels'
+import { isDone } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams } from '@tasty-desk/protocol'
 import { call, getClient, onServer, signingClient } from './conn'
@@ -218,7 +219,7 @@ export const bracketMates = (o: Order, orders: readonly Order[] = []) =>
 /** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
 export const recheck = async (i: OrderIntent) => putIntents(await call('intents.recheck', { intentId: i.id }))
 /** Seen: stop showing the warning on this phone. The server keeps checking. */
-export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i) }))
+export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
 
 /** The stored order behind an agent's request, with its review's warnings: the request leaves them out, and this phone may never have been sent the review. */
 export const approvalReview = (intentId: string) => call('intents.get', { intentId })
@@ -236,5 +237,4 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
   })
 }
 
-const WORKING: readonly string[] = ['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent']
-export const isWorking = (o: Order) => WORKING.includes(o.status)
+export const isWorking = (o: Order) => !isDone(o)

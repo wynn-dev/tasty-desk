@@ -65,7 +65,7 @@ function CancelResults() {
   const deviceId = useStatus()?.server?.deviceId
   const found = cancelResults([...useIntents().values()], deviceId)
   // Every cancel the notice stands for, or an earlier one would bring it back after a restart.
-  const dismiss = (shown: OrderIntent[]) => void Promise.all(shown.map((i) => tasty.acknowledgeIntent(i.id, shownVersion(i)))).catch(() => {})
+  const dismiss = (shown: OrderIntent[]) => void Promise.all(shown.map((i) => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))).catch(() => {})
   if (!found.length) return null
   return (
     <div className="alarm-bar cancel-results">

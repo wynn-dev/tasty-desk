@@ -693,7 +693,8 @@ describe('what an approval shows', () => {
       const open = raws.filter((o) => o.status !== 'Filled')
       const lines = open.map((o, i) => `#${o.id} ${words[i]}`)
       const group = held.length > 1
-      const summary = [group ? `Cancel complex order 88: ${open.length} open orders` : `Cancel order #${raws[0].id}`, ...lines, 'Account A1']
+      const entered = raws.filter((o) => !open.includes(o)).map((o) => `The entry #${o.id} filled 1 of 1: these orders protect that position`)
+      const summary = [group ? `Cancel complex order 88: ${open.length} open orders` : `Cancel order #${raws[0].id}`, ...lines, ...entered, 'Account A1']
       const target = { accountNumber: 'A1', ...(group ? { complexOrderId: '88' } : { orderId: String(raws[0].id) }) }
       expect((await f.engine.prepareCancel(device('phone'), target)).summary).toEqual(summary)
       const r = await call('cancel_order', { ...target, requestId: `req-${String(++key).padStart(8, '0')}` })

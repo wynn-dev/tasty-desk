@@ -137,7 +137,7 @@ one test --target ios --device <iPhone simulator udid> \
   --app ".one/native/ios-simulator/Tasty Desk.app" --scheme tastydesk
 ```
 
-All nine cases pass on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
+All ten cases pass on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs alongside the streaming watchlist case on the same simulator.
 
 Things to know:
 

@@ -163,6 +163,10 @@ const previewInput = z
   .object({
     accountNumber,
     order: orderSchema.optional().describe('A single or multi-leg order'),
+    closes: z
+      .boolean()
+      .optional()
+      .describe('With order: it closes a position and must never open one. Always set it when closing a future with a plain Buy or Sell; "to Close" actions say it themselves. The preview is refused unless the position is there and large enough. Any order that takes from a position is sent only while that position is exactly as previewed.'),
     bracket: bracketSchema.optional().describe('A single-leg opening entry plus take-profit/stop-loss exits (OTOCO)')
   })
   .refine((v) => !!v.order !== !!v.bracket, { message: 'Pass exactly one of order or bracket' })
@@ -561,7 +565,7 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
       const e = ctx.engine()
-      const intent = await e.preview(a.order ? { accountNumber: a.accountNumber, operation: 'place', order: a.order } : { accountNumber: a.accountNumber, operation: 'bracket', bracket: a.bracket as BracketRequest })
+      const intent = await e.preview(a.order ? { accountNumber: a.accountNumber, operation: 'place', order: a.order, closes: a.closes } : { accountNumber: a.accountNumber, operation: 'bracket', bracket: a.bracket as BracketRequest, closes: a.closes })
       let agentLimits: { ok: boolean; netPremium?: number; cap?: number; reason?: string }
       try {
         agentLimits = { ok: true, netPremium: checkLimits(ctx, intent.id), cap: ctx.settings().maxNotional }

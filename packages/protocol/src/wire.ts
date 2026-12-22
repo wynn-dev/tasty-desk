@@ -261,6 +261,12 @@ export interface PreviewParams {
   /** default: inferred (bracket when `bracket`, replace when `orderId`) */
   operation?: 'place' | 'bracket' | 'replace'
   order?: OrderRequest
+  /**
+   * `order` closes positions and must never open one: its review is refused
+   * unless every leg only closes what is held. "to Close" legs say so
+   * themselves; a plain futures Buy/Sell only with this.
+   */
+  closes?: boolean
   bracket?: BracketRequest
   /** replace: the working order to change */
   orderId?: string

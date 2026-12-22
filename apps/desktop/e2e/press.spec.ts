@@ -248,7 +248,7 @@ async function openChain() {
 
 test('chain: crossing a quote boundary or scrolling one row during a press never stages', async () => {
   const { page, chain, staged } = await openChain()
-  await chain.getByRole('button', { name: '±40' }).click()
+  await chain.getByRole('button', { name: '±40', exact: true }).click()
   const canvas = chain.locator('canvas.grid-canvas')
   const row = () => canvas.evaluate((el: any) => {
     const g = el.__grid

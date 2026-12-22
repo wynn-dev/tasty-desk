@@ -163,6 +163,25 @@ test('H1: separate Enter presses after a successful send create no new review an
   expect((await dispatched(page, 'NVDA')).sent).toBe(1)
 })
 
+test('Touch ID says the whole order of a quick send, each exit included', async () => {
+  a = await launch({ auth: 'wait' })
+  const { page } = a
+  await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(1)
+  await hooks(a, (t) => (t.settle!(true), (t.auth = 'allow')))
+  await expectConnected(page)
+  await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  await ticket.locator('.price-row input').fill('100')
+  await ticket.getByRole('checkbox', { name: /Attach take-profit/ }).check()
+  await ticket.locator('label', { hasText: 'Take profit' }).locator('input').fill('120.5')
+  await ticket.locator('label', { hasText: 'Stop loss' }).locator('input').fill('90')
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  expect(await hooks(a, (t) => t.prompts.at(-1)!)).toBe('send an order on 5WT00001: BUY 1 MSFT · LMT 100 · DAY · TP 120.5 GTC / SL 90 GTC · SIM')
+})
+
 const cancelsOf = (page: Launched['page'], orderId: string) =>
   page.evaluate(async (id) => {
     const list = await (window as any).tasty.intents()

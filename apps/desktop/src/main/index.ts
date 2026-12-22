@@ -22,6 +22,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
+import { describeRequest } from '@tasty-desk/core/orderWords'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -616,7 +617,8 @@ function registerIpc() {
     if (p?.submit) {
       const c = client()
       const clientRequestId = p.clientRequestId ?? crypto.randomUUID()
-      await authorize(`quick:${clientRequestId}`, `send an order on ${p.accountNumber}`)
+      const order = p.bracket ?? p.order
+      await authorize(`quick:${clientRequestId}`, `send an order on ${p.accountNumber}${order ? `: ${describeRequest(order, c.status?.env)}` : ''}`)
       const action = sending(c, { id: localId(clientRequestId), clientRequestId, accountNumber: p.accountNumber, operation: p.operation ?? 'place', summary: [`Order on ${p.accountNumber}`] })
       try {
         return noteFrom(c, await c.call('orders.preview', { ...p, clientRequestId }))

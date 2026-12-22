@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { followed } from '@shared/cancels'
 import { isBuy, resolveAction, roundToTick, tickFor } from '@shared/orders'
+import { describeIntent, describeRequest } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { isOption, optionLabel } from '@shared/symbols'
 import type {
@@ -480,6 +481,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   useEffect(() => {
     if (reviewed && reviewedNow && reviewedNow !== 'reviewed') setPhase({ kind: 'outcome', intentId: reviewed.id, key, sent: true })
   }, [reviewed, reviewedNow, key])
+  // What Send sends comes into view with it: the review, its warnings and the words on the button.
+  const body = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (reviewed) body.current?.scrollTo(0, body.current.scrollHeight)
+  }, [reviewed])
   const [sendError, setSendError] = useState<string | null>(null)
   useEffect(() => setSendError(null), [key])
 
@@ -524,14 +530,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (l.instrument.instrumentType === 'Equity Option' ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
   const est = !lookup && limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
 
-  const sideWord = single ? (legs[0]?.side === 'sell' ? 'SELL' : 'BUY') : priceEffect === 'Credit' ? 'CREDIT' : 'DEBIT'
-  const symLabel = first ? (isOption(first.instrumentType) ? optionLabel(first.symbol) : first.symbol) : ''
+  /** Everything the button's order does, exits included: once reviewed, read from the request the server will send. */
   const describe = () => {
-    if (!legs.length) return ''
-    const what = single ? `${sideWord} ${qty} ${symLabel}` : `${qty}× ${legs.length}-leg ${first?.underlying ?? ''} ${sideWord}`.replace(/\s+/g, ' ')
-    const how =
-      orderType === 'Market' ? 'MKT' : orderType === 'Stop' ? `STP ${stop || '—'}` : orderType === 'Stop Limit' ? `STP ${stop || '—'} LMT ${fmtExact(limitPrice)}` : `LMT ${fmtExact(limitPrice)}`
-    return `${what} · ${how} · ${tif.toUpperCase()}${useBracket ? ' · BRACKET' : ''}`
+    const intent = reviewed ?? (phase.kind === 'sending' ? phase.intent : undefined)
+    if (intent) return `${describeIntent(intent)} · ${intent.accountNumber}`
+    const order = { ...request(), stopTrigger: Number(stop) || undefined }
+    return `${describeRequest(useBracket ? { ...bracketReq(), entry: order } : order, status?.env)} · ${acct ?? 'no account'}`
   }
   const live = status?.env === 'production'
   const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'
@@ -576,7 +580,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       {!legs.length ? (
         <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
       ) : (
-        <div className="ticket-body scroll">
+        <div className="ticket-body scroll" ref={body}>
           {lookup ? (
             <div className="quote-strip">
               <div className="qs-name">
@@ -815,9 +819,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               <>
                 <button className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} onClick={() => void doSend()}>
                   {phase.kind === 'sending' ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
-                  <small>
-                    {describe()} · {(reviewed ?? (phase.kind === 'sending' ? phase.intent : undefined))?.accountNumber}
-                  </small>
+                  <small>{describe()}</small>
                 </button>
                 <button className="ghost" disabled={phase.kind === 'sending'} onClick={() => setPhase({ kind: 'editing' })}>
                   Edit order

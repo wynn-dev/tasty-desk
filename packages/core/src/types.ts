@@ -529,15 +529,6 @@ export interface SyncedWatchlists {
   rev: number
 }
 
-/** Chart drawings for one symbol, kept on the server (engine drawing JSON). */
-export interface SyncedDrawings {
-  symbol: string
-  drawings: unknown[]
-  rev: number
-  /** device that made the change */
-  deviceId?: string
-}
-
 // ---------------------------------------------------------------- linking
 
 export type LinkColor = 'none' | 'red' | 'green' | 'blue' | 'yellow' | 'purple'

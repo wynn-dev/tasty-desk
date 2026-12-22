@@ -16,7 +16,6 @@ import type {
   Quote,
   QuoteBatch,
   ServerAlarm,
-  SyncedDrawings,
   SyncedWatchlists,
   TimeSaleUpdate,
   VolSurface,
@@ -1000,10 +999,6 @@ export class DeskServer {
     return this.opts.store.getKv<SyncedWatchlists>('watchlists') ?? { lists: [], rev: 0 }
   }
 
-  private drawings(symbol: string): SyncedDrawings {
-    return this.opts.store.getKv<SyncedDrawings>(`drawings:${symbol}`) ?? { symbol, drawings: [], rev: 0 }
-  }
-
   /**
    * The chain plus analytics (protocol 2.1 `chain.enriched`): expiration
    * kind, time to settlement, tastytrade's per-expiration IV, expected moves
@@ -1333,16 +1328,6 @@ export class DeskServer {
       this.broadcast('watchlists', next, c)
       return next
     },
-    'drawings.get': (_c, p) => this.drawings(str(p.symbol, 'symbol', 128)),
-    'drawings.set': (c, p) => {
-      const symbol = str(p.symbol, 'symbol', 128)
-      if (!Array.isArray(p.drawings) || p.drawings.length > SYNC_LIMITS.drawingsPerSymbol) throw new RpcError(ERR.badRequest, 'drawings must be a list')
-      if (JSON.stringify(p.drawings).length > SYNC_LIMITS.drawingsBytes) throw new RpcError(ERR.badRequest, 'Too many drawings for one symbol')
-      const next: SyncedDrawings = { symbol, drawings: p.drawings, rev: this.drawings(symbol).rev + 1, deviceId: c.deviceId }
-      this.opts.store.setKv(`drawings:${symbol}`, next)
-      this.broadcast('drawings', next, c)
-      return next
-    },
     'jobs.kinds': () => this.jobs.kinds(),
     'jobs.start': (c, p) => {
       try {
@@ -1369,7 +1354,10 @@ export class DeskServer {
       const json = JSON.stringify(p.value)
       if (Buffer.byteLength(json) > USER_STATE_MAX_VALUE_BYTES) throw new RpcError(ERR.badRequest, `value is larger than ${USER_STATE_MAX_VALUE_BYTES / 1024} KiB`)
       const store = this.opts.store
-      if (store.stateCount() >= USER_STATE_MAX_KEYS && !store.getState({ keys: [key] }).length) throw new RpcError(ERR.badRequest, `at most ${USER_STATE_MAX_KEYS} keys`)
+      const full = store.stateCount() >= USER_STATE_MAX_KEYS
+      const current = full || p.baseRev !== undefined ? store.getState({ keys: [key] })[0] : undefined
+      if (p.baseRev !== undefined && p.baseRev !== (current?.rev ?? 0)) throw new RpcError(ERR.conflict, 'State changed on another device. Reload and retry.')
+      if (full && !current) throw new RpcError(ERR.badRequest, `at most ${USER_STATE_MAX_KEYS} keys`)
       const entry = store.setState(key, json, c.deviceId)
       this.broadcast('userState', entry, c)
       return entry

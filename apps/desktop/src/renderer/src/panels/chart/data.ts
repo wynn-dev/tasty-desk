@@ -1,4 +1,4 @@
-import type { ChartState, OrderLine, PositionLine, SeriesType } from '@tasty-desk/charts'
+import type { ChartState, OrderLine, PositionLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order, Position } from '@shared/types'
 import { WORKING } from '../../orders'
 
@@ -155,17 +155,6 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
 // ---------------------------------------------------------------------------
 // Per-symbol state shared through the server (`chart/<symbol>`)
 
-/** What follows a symbol across panels, intervals and devices. */
-export interface SymbolChartState {
-  v: 1
-  seriesType: SeriesType
-  showVolume: boolean
-  priceMode: 'normal' | 'log' | 'percent'
-  indicators: ChartState['indicators']
-  panes: number[]
-  drawings: ChartState['drawings']
-}
-
 export function pickSymbolState(s: ChartState): SymbolChartState {
   return {
     v: 1,
@@ -178,16 +167,6 @@ export function pickSymbolState(s: ChartState): SymbolChartState {
   }
 }
 
-export const DEFAULT_SYMBOL_STATE: SymbolChartState = {
-  v: 1,
-  seriesType: 'candles',
-  showVolume: true,
-  priceMode: 'normal',
-  indicators: [],
-  panes: [3],
-  drawings: []
-}
-
 export function toEngineState(s: SymbolChartState): Partial<ChartState> {
   return {
     seriesType: s.seriesType,
@@ -197,9 +176,4 @@ export function toEngineState(s: SymbolChartState): Partial<ChartState> {
     panes: s.panes,
     drawings: s.drawings
   }
-}
-
-export function isSymbolState(v: unknown): v is SymbolChartState {
-  const s = v as SymbolChartState
-  return !!s && typeof s === 'object' && s.v === 1 && Array.isArray(s.indicators) && Array.isArray(s.drawings)
 }

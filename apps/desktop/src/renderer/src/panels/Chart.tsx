@@ -1,6 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   CME_SESSION,
+  DEFAULT_SYMBOL_STATE,
+  isSymbolState,
+  mergeSymbolState,
   darkTheme,
   newId,
   SERIES_TYPES,
@@ -10,8 +13,10 @@ import {
   type IndicatorConfig,
   type MagnetMode,
   type OrderLine,
-  type SeriesType
+  type SeriesType,
+  type SymbolChartState
 } from '@tasty-desk/charts'
+import { chartStateKey } from '@tasty-desk/core/symbols'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
 import { endedOtherwise } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
@@ -24,14 +29,12 @@ import { fmtExact, fmtPct, fmtPrice, fmtQty } from '../format'
 import { cancelResultText, ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
-import { getUserState, onUserState, setUserState, userStateKey } from '../store/userState'
+import { getUserState, onUserState, setUserState } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import {
-  DEFAULT_SYMBOL_STATE,
   FAVORITE_INTERVALS,
   INTERVAL_LABEL,
   INTERVALS,
-  isSymbolState,
   lookbackFrom,
   MonthBuilder,
   normalizeInterval,
@@ -40,8 +43,7 @@ import {
   positionLines,
   serverPeriod,
   toEngineState,
-  type ChartInterval,
-  type SymbolChartState
+  type ChartInterval
 } from './chart/data'
 import type { BaseParams, PanelProps } from './types'
 
@@ -174,7 +176,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
 
   const stateKey = useRef<string | null>(null)
   const applying = useRef(false)
-  const lastSaved = useRef('')
+  const lastSaved = useRef(DEFAULT_SYMBOL_STATE)
   const saveTimer = useRef<number | null>(null)
   const crosshair = useRef<{ time: number; price: number; pane: number } | null>(null)
   const ordersRef = useRef(orders)
@@ -199,10 +201,9 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     const key = stateKey.current
     if (!e || !key) return
     const s = pickSymbolState(e.getState())
-    const json = JSON.stringify(s)
-    if (json === lastSaved.current) return
-    lastSaved.current = json
-    setUserState(key, s)
+    if (JSON.stringify(s) === JSON.stringify(lastSaved.current)) return
+    setUserState(key, s, lastSaved.current)
+    lastSaved.current = s
   }, [])
 
   const apply = useCallback(
@@ -215,7 +216,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       } finally {
         applying.current = false
       }
-      lastSaved.current = JSON.stringify(pickSymbolState(e.getState()))
+      lastSaved.current = pickSymbolState(e.getState())
       refreshUi()
     },
     [refreshUi]
@@ -334,14 +335,18 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   useEffect(() => {
     if (!engine || !symbol) return
     saveNow()
-    const key = userStateKey('chart', symbol)
+    const key = chartStateKey(symbol)
     stateKey.current = key
     const v = getUserState(key)
     apply(isSymbolState(v) ? v : DEFAULT_SYMBOL_STATE)
     const off = onUserState(key, (next) => {
-      if (isSymbolState(next)) {
-        if (JSON.stringify(next) !== lastSaved.current) apply(next)
-      } else if (next === undefined) apply(DEFAULT_SYMBOL_STATE)
+      if (next !== undefined && !isSymbolState(next)) return
+      const remote = next ?? DEFAULT_SYMBOL_STATE
+      // An update can arrive during the 250 ms before our edit is saved.
+      const mine = pickSymbolState(engine.getState())
+      const merged = mergeSymbolState(lastSaved.current, mine, remote)
+      apply(merged)
+      if (JSON.stringify(merged) !== JSON.stringify(remote)) setUserState(key, merged, remote)
     })
     return () => {
       off()

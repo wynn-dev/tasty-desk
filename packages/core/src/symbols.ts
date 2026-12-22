@@ -75,6 +75,13 @@ export function classifyInput(raw: string): InputKind {
   return { kind: 'equity', symbol: slashShareClass(input) }
 }
 
+/** The shared chart key uses tastytrade symbols and the desktop's state-key escaping. */
+export function chartStateKey(raw: string): string {
+  const input = classifyInput(raw.trim())
+  const symbol = input.kind === 'future-product' ? `/${input.product}` : input.kind === 'equity-option' ? buildOcc(parseOcc(input.symbol)!) : input.symbol
+  return `chart/${symbol.replace(/[^A-Za-z0-9._:/-]/g, '_')}`.slice(0, 128)
+}
+
 export function instrumentTypeOfSymbol(symbol: string): InstrumentType {
   const k = classifyInput(symbol).kind
   switch (k) {

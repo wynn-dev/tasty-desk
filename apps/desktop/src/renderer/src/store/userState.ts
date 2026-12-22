@@ -19,10 +19,10 @@ export function getUserState<T>(key: string): T | undefined {
 }
 
 /** `undefined` deletes the key. */
-export function setUserState(key: string, value: unknown) {
+export function setUserState(key: string, value: unknown, source?: unknown) {
   if (value === undefined) values.delete(key)
   else values.set(key, value)
-  tasty.setUserState(key, value === undefined ? null : value)
+  tasty.setUserState(key, value === undefined ? null : value, source)
 }
 
 /** Another window or device changed `key`. */
@@ -35,6 +35,3 @@ export function onUserState(key: string, cb: (v: unknown) => void): () => void {
     if (!set!.size) listeners.delete(key)
   }
 }
-
-/** Keys allow letters, digits and ._:/- (see PROTOCOL.md). */
-export const userStateKey = (prefix: string, name: string) => `${prefix}/${name.replace(/[^A-Za-z0-9._:/-]/g, '_')}`.slice(0, 128)

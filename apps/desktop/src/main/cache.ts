@@ -29,6 +29,8 @@ export interface CacheFile {
   link?: LinkState
   /** user-state keys written while offline, not yet on the server */
   pendingUserState: string[]
+  /** Original server documents for merging offline chart edits after a restart. */
+  chartBases?: UserStateEntry[]
 }
 
 const FILE = 'cache.json'

@@ -16,7 +16,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;
-  - 17 drawing tools with touch handles, notes you can write and edit, synced per symbol through the server. Each edit is kept on the phone until the server has it;
+  - 17 drawing tools with touch handles, notes you can write and edit, synced per symbol with the desktop. Each edit is kept on the phone until the server has it. Indicators, series type and scale stay local to the phone;
   - position and working-order lines; drag an order line to change its price, confirmed with Face ID or Touch ID;
   - quote stats underneath, where the panel is tall enough. In a low or narrow panel the plot keeps its room and the rest gives way (`lib/chartFit.ts`).
 - **Option chain.** It opens at the money: for every symbol and expiration, and again when a cached price turns live. Once your finger has moved it, it stays where you left it.

@@ -228,15 +228,17 @@ describe('after a force quit', () => {
     expect(saved()).toEqual(x.outcome === 'unknown' ? ['i1'] : [])
   })
 
-  it('a change that simply went through is no news, and is let go', async () => {
+  it('one that simply went out is told too, and that it filled a moment later', async () => {
     await sendAndLose('replace')
     now({ outcome: 'accepted', broker: broker({ orders: [order('Live')] }) })
     await forceQuit()
+    expect(notices()).toEqual([expect.stringMatching(/^Sent/)])
+    await heard({ broker: broker({ updatedAt: 9000, orders: [order('Filled', 10)] }) })
+    expect(notices()).toEqual([expect.stringMatching(/^Filled/)])
+    await app.acknowledge(app.intents.get()[0])
+    await settle()
     expect(notices()).toEqual([])
     expect(saved()).toEqual([])
-    // what that order does later is no news of the change
-    await heard({ broker: broker({ orders: [order('Filled', 10)] }) })
-    expect(notices()).toEqual([])
   })
 })
 

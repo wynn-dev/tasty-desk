@@ -15,20 +15,15 @@ const KEEP = 200
 const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
 const neverSent = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied'].includes(i.outcome)
 
-/** The order an action placed (not a cancel) filled, in part or whole, or is done some other way. */
-function orderEnded(i: OrderIntent): boolean {
-  const order = i.broker?.orders.find((o) => o.id === i.broker!.orderId)
-  return order ? hasFill(order) || isTerminal(orderStatus(order)) : isTerminal(i.broker?.status)
-}
-
 /**
  * A result its owner has to be told: a cancel that did not simply cancel (an
- * order filled or ended some other way, or tastytrade refused it), or anything
- * shown as unknown here that then never went out, was rejected, or filled.
+ * order filled or ended some other way, or tastytrade refused it), and whatever
+ * became of anything else shown as unknown here. That it was sent too: the first
+ * answer often comes a moment before the fill.
  */
 const exceptional = (i: OrderIntent) =>
-  (i.operation === 'cancel' ? endedOtherwise(i) || (i.outcome === 'rejected' && !i.broker?.cancelResult) : !!i.wasUnknown && (i.outcome === 'rejected' || orderEnded(i))) ||
-  (!!i.wasUnknown && neverSent(i) && i.outcome !== 'reviewed')
+  (i.operation === 'cancel' && (endedOtherwise(i) || (i.outcome === 'rejected' && !i.broker?.cancelResult))) ||
+  (!!i.wasUnknown && !unresolved(i) && i.outcome !== 'reviewed' && (i.operation !== 'cancel' || neverSent(i)))
 
 /**
  * `reviewed` also comes back while a send is on its way or its answer was lost:
@@ -48,7 +43,7 @@ export function putIntents(...list: OrderIntent[]) {
       const old = by.get(i.id)
       const now = old && i.updatedAt < old.updatedAt ? old : stillReviewed(old, i)
       const told = { ...now, wasUnknown: old?.wasUnknown || i.wasUnknown || sentEarlier(i.id) || (old?.outcome === 'unknown' && isSent(i.id)) || undefined }
-      // an ordinary result ends it: what the order does later is no news of this send
+      // a cancel that simply cancelled ends it: what the order does later is no news of this send
       by.set(i.id, waiting(told) || exceptional(told) ? told : { ...told, wasUnknown: undefined })
     }
     const all = [...by.values()].sort((a, b) => b.createdAt - a.createdAt)

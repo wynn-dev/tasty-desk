@@ -534,6 +534,9 @@
   color: var(--muted);
   white-space: nowrap;
 }
+.statK.accent {
+  color: var(--accent);
+}
 .statV {
   font-size: 12px;
   font-weight: 600;

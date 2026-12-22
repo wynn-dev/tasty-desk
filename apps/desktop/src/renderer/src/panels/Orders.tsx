@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useRef, useState } from 'react'
 import { shownVersion } from '@shared/cancels'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { cancelTerms, intentTerms } from '@shared/terms'
@@ -24,6 +24,16 @@ function legText(o: Order) {
   return o.legs
     .map((l) => `${l.action} ${fmtQty(l.quantity)} ${nameOf(l.symbol, l.instrumentType)}`)
     .join(' / ')
+}
+
+/** The same words, where a narrow panel breaks them: before a quantity, never after it. */
+function Legs({ o }: { o: Order }) {
+  return o.legs.map((l, i) => (
+    <Fragment key={i}>
+      {i > 0 && ' / '}
+      {l.action} <span className="what">{`${fmtQty(l.quantity)}\u00a0${nameOf(l.symbol, l.instrumentType)}`}</span>
+    </Fragment>
+  ))
 }
 
 function priceText(o: Order) {
@@ -168,10 +178,10 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
       <td className="muted">{time}</td>
       <td className="sym wrap">
         {link === 'none' ? (
-          legText(o)
+          <Legs o={o} />
         ) : (
           <span key={`${link}:${o.underlying}`} className="link-symbol" title={`Show ${o.underlying} in linked panels`} onClick={() => linkTo(link, o.underlying)}>
-            {legText(o)}
+            <Legs o={o} />
           </span>
         )}
       </td>
@@ -210,19 +220,20 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
       <td className="num">{fmtFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <ActButton className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges} terms={cancelTerms([{ accountNumber: o.accountNumber, orderId: o.id }], [o])} onAct={(terms) => void cancel(terms)}>
+          <ActButton className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges ?? `Cancel ${legText(o)}, ${priceText(o)}`} terms={cancelTerms([{ accountNumber: o.accountNumber, orderId: o.id }], [o])} onAct={(terms) => void cancel(terms)}>
             Cancel
           </ActButton>
         )}
         {working && o.complexOrderId && (
           <ActButton
             className="small"
+            aria-label="Cancel bracket"
             disabled={!!noChanges || cancelBusy}
             title={noChanges ?? 'Cancel the whole bracket'}
             terms={bracket}
             onAct={() => onCancelBracket({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}
           >
-            Cancel bracket
+            <span className="if-room">Cancel </span>bracket
           </ActButton>
         )}
       </td>

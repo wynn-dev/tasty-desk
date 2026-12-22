@@ -535,6 +535,25 @@ table.grid {
   text-align: right;
   width: 1%;
 }
+/* An order is cancelled without a scroll sideways: the rest of its row goes under the buttons. */
+.grid.orders th:last-child,
+.grid.orders td.actions:not(:empty) {
+  position: sticky;
+  right: 0;
+}
+.grid.orders th:last-child {
+  z-index: 2;
+}
+.grid.orders td.actions:not(:empty) {
+  background: var(--panel);
+  box-shadow: -7px 0 6px -5px #000;
+}
+.grid.orders tr:hover td.actions:not(:empty) {
+  background: linear-gradient(var(--hover), var(--hover)), var(--panel);
+}
+.grid.orders td.actions button + button {
+  margin-left: 4px;
+}
 .grid tr.group-row td {
   color: var(--muted);
   font-size: 11px;
@@ -570,10 +589,38 @@ table.grid {
     display: none;
   }
 }
+/* the two buttons of a bracket's order take the room of one */
+@container (max-width: 480px) {
+  .grid.orders td.actions button {
+    display: block;
+    width: 100%;
+    margin: 1px 0;
+  }
+  .grid.orders td.actions button + button {
+    margin-left: 0;
+  }
+}
+@container (max-width: 300px) {
+  .grid.orders td.actions .if-room {
+    display: none;
+  }
+  .grid.orders td.actions button {
+    text-transform: capitalize;
+  }
+}
 /* with room for one row only, an order is one line */
 @container (max-width: 260px) or (max-height: 190px) {
   .grid.orders td.wrap {
     white-space: nowrap;
+  }
+}
+/* as narrow as it gets: the quantity and symbol under the side, beside the buttons */
+@container (max-width: 220px) {
+  .grid.orders .what {
+    display: block;
+  }
+  .grid.orders td.sym {
+    line-height: 1.2;
   }
 }
 .clickable {

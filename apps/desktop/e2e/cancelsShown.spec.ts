@@ -114,18 +114,25 @@ test('two orders at one price on the chart: × and a drag ask which one, and onl
   const day = (await placeOrder(page, buy({ price }))).intent.broker.orderId as string
   const gtc = (await placeOrder(page, buy({ price, timeInForce: 'GTC' }))).intent.broker.orderId as string
   const orders = () => page.evaluate(async () => (await (window as any).tasty.accountSnapshot()).orders.filter((o: any) => o.status === 'Live').map((o: any) => [o.id, o.price]))
-  /** the × that is painted, and what is under it */
-  const x = () =>
-    inChart((e, p) => {
-      const y = e.mainScale.toY(p)
-      for (let at = e.plotWidth - 4; at > e.plotWidth - 60; at--) if (e.hitTest(at, y).kind === 'order-cancel') return at
-      return -1
-    }, price)
-  await expect.poll(x).toBeGreaterThan(0)
+  /** where the × is painted, once it stands for this many orders */
+  const x = async (orders: number) => {
+    const find = () =>
+      inChart((e, [p, n]) => {
+        const y = e.mainScale.toY(p)
+        for (let at = e.plotWidth - 4; at > e.plotWidth - 60; at--) {
+          const hit = e.hitTest(at, y)
+          if (hit.kind === 'order-cancel' && hit.ids.length === n) return at
+        }
+        return -1
+      }, [price, orders])
+    await expect.poll(find).toBeGreaterThan(0)
+    return find()
+  }
+  await x(2)
   const box = (await canvas.boundingBox())!
   // where the line is now: the axis follows the market
   const lineY = async () => box.y + (await inChart((e, p) => e.mainScale.toY(p), price))
-  await page.mouse.click(box.x + (await x()), await lineY())
+  await page.mouse.click(box.x + (await x(2)), await lineY())
   const which = page.getByRole('dialog', { name: 'Which order?' })
   await expect(which).toContainText(`#${day} Buy to Open 1 AAPL · Limit $${price.toFixed(2)} debit, Day`)
   await expect(which).toContainText(`#${gtc} Buy to Open 1 AAPL · Limit $${price.toFixed(2)} debit, GTC`)
@@ -154,7 +161,7 @@ test('two orders at one price on the chart: × and a drag ask which one, and onl
   await expect(dialog).toHaveCount(0)
   await expect.poll(async () => (await orders()).filter(([, p]: any) => p === price)).toEqual([[gtc, price]])
   // one order is there now: no question
-  await page.mouse.click(box.x + (await x()), await lineY())
+  await page.mouse.click(box.x + (await x(1)), await lineY())
   await expect(dialog).toContainText(`#${gtc} `)
   await dialog.getByRole('button', { name: 'Cancel order' }).click()
   await expect.poll(async () => (await orders()).length).toBe(1)

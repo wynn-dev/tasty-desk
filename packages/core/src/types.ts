@@ -546,8 +546,12 @@ export interface LinkState {
 /** An order the user staged from another panel (e.g. option chain click). */
 export interface StagedOrder {
   color: LinkColor
+  /** `ratio` is the leg's full quantity (ten 1:2:1 butterflies = 10, 20, 10) */
   legs: { instrument: Instrument; side: 'buy' | 'sell'; ratio: number }[]
+  /** limit price per spread unit, a magnitude */
   price?: number
+  /** what `price` is for a multi-leg order; absent = worked out from live quotes */
+  priceEffect?: PriceEffect
   /** replace current legs (true) or append (false) */
   replace: boolean
   /**

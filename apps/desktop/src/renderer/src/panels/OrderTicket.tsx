@@ -18,6 +18,7 @@ import { tasty } from '../api'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
+import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import type { PanelProps } from './types'
 
@@ -276,8 +277,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         setNotice(null)
         // A leg added to a staged close starts a new order: the position's size is not the new leg's. Nor does a leg join a symbol still being looked up.
         if (o.replace || closeSrc || lookup) {
-          startDraft(o.legs.map((l) => ({ instrument: l.instrument, side: l.side, ratio: 1 })), o.replace ? (o.legs[0]?.ratio ?? 1) : 1)
-          if (o.replace && o.price !== undefined) setPrice(priceText(o.price))
+          const t = ticketLegs(o.legs)
+          startDraft(t.legs, t.qty)
+          if (o.replace && o.price !== undefined) {
+            setPrice(priceText(o.price))
+            setEffect(o.priceEffect)
+          }
           if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
           return
         }
@@ -287,7 +292,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           for (const l of o.legs) {
             const i = next.findIndex((x) => x.instrument.symbol === l.instrument.symbol)
             if (i >= 0) next[i] = { ...next[i], side: l.side, action: undefined }
-            else next.push({ instrument: l.instrument, side: l.side, ratio: 1 })
+            else next.push({ instrument: l.instrument, side: l.side, ratio: l.ratio })
           }
           return next.slice(0, 4)
         })
@@ -498,7 +503,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
   const posQty = first ? positionQty(first.symbol) : 0
   const units = spreadUnits(request().legs)
-  const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (isOption(l.instrument.instrumentType) ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
+  const mult = commonMultiplier(legs.map((l) => l.instrument.multiplier ?? (l.instrument.instrumentType === 'Equity Option' ? 100 : l.instrument.instrumentType === 'Equity' ? 1 : undefined)))
   const est = !lookup && limitPrice !== undefined && !('error' in units) && !('error' in mult) ? limitPrice * units.units * mult.multiplier : undefined
 
   const sideWord = single ? (legs[0]?.side === 'sell' ? 'SELL' : 'BUY') : priceEffect === 'Credit' ? 'CREDIT' : 'DEBIT'

@@ -549,9 +549,10 @@ export class MockTransport implements Transport {
   private futuresChain(code: string) {
     const futs = this.market.futuresFor(code)
     if (!futs.length) throw new ApiError('Not found', 404)
-    const optionChains = futs.slice(0, 2).map((f) => {
+    const optionChains = futs.slice(0, 2).map((f, i) => {
       const u = this.market.future(f.symbol)!
-      const exps = nextFridays(6).filter((d) => d <= f.exp)
+      // a date's options are on the nearest future still trading then, on that one only
+      const exps = nextFridays(6).filter((d) => d <= f.exp && (i === 0 || d > futs[i - 1].exp))
       return {
         'underlying-symbol': f.symbol,
         'root-symbol': `/${code}`,

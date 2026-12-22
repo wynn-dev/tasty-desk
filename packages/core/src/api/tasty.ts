@@ -392,6 +392,9 @@ export class TastyApi {
     const r = await this.t.request('GET', `/futures-option-chains/${enc(code)}/nested`)
     const futuresBySymbol = new Map<string, any>()
     for (const f of r.data?.futures ?? []) futuresBySymbol.set(f.symbol, f)
+    // The nested answer doesn't always say how a future streams, and options are priced off their own one.
+    const unnamed = [...futuresBySymbol.values()].filter((f) => !f['streamer-symbol']).map((f) => f.symbol)
+    if (unnamed.length) for (const f of await this.futures({ symbol: unnamed }).catch(() => [])) futuresBySymbol.set(f.symbol, { ...futuresBySymbol.get(f.symbol), 'streamer-symbol': f['streamer-symbol'] })
     const expirations: ChainExpiration[] = []
     for (const chain of r.data?.['option-chains'] ?? []) {
       expirations.push(

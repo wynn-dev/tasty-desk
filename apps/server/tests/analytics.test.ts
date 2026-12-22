@@ -161,6 +161,24 @@ describe('enriched chain', () => {
     expect(last.earnings).toBe(true)
     expect(c.expirations[0].earnings).toBe(false)
   })
+
+  it('lists a futures expiration once, under the future its options are on', async () => {
+    const c = await t.client.call('chain.get', { underlying: await t.client.call('symbols.resolve', { input: '/ES' }) })
+    const keys = c.expirations.map((e) => `${e.date}|${e.root}`)
+    expect(keys.length).toBeGreaterThan(0)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it('prices each futures expiration off its own future, not the one asked for', async () => {
+    const typed = await t.client.call('symbols.resolve', { input: '/GC' })
+    const c = await t.client.call('chain.get', { underlying: typed })
+    const later = c.expirations.filter((e) => e.underlying !== c.expirations[0].underlying)
+    expect(later.length).toBeGreaterThan(0)
+    const own = await t.client.call('symbols.resolve', { input: later[0].underlying! })
+    expect(later[0].underlyingStreamer).toBe(own.streamerSymbol)
+    expect(later[0].underlyingStreamer).not.toBe(c.expirations[0].underlyingStreamer)
+    expect(later[0].spot).toBeGreaterThan(0)
+  })
 })
 
 describe('surface planning', () => {

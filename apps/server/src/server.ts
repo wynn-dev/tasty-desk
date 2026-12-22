@@ -861,10 +861,13 @@ export class DeskServer {
       metricsSym ? this.metrics.getOne(metricsSym).catch(() => undefined) : undefined,
       spotOf(hub.peek(spotSym)) === undefined ? hub.snapshotQuotes([spotSym], 1500).catch(() => undefined) : undefined
     ])
+    // Later futures options are priced off a future of their own.
+    const own = [...new Set(chain.expirations.flatMap((e) => e.underlyingStreamer ?? []))].filter((s) => s !== spotSym && spotOf(hub.peek(s)) === undefined)
+    const ownSnap = own.length ? await hub.snapshotQuotes(own, 1500).catch(() => undefined) : undefined
     const spots = new Map<string, number | undefined>()
     const spotFor = (e: ChainExpiration) => {
       const s = e.underlyingStreamer ?? spotSym
-      if (!spots.has(s)) spots.set(s, spotOf(hub.peek(s)) ?? spotOf(snap?.get(s)))
+      if (!spots.has(s)) spots.set(s, spotOf(hub.peek(s)) ?? spotOf(snap?.get(s)) ?? spotOf(ownSnap?.get(s)))
       return spots.get(s)
     }
     return enrichChain(chain, {

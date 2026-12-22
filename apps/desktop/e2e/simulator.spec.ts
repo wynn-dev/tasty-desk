@@ -235,7 +235,9 @@ test('the strategy builder confirms only what a ticket took', async () => {
   await builder.getByRole('button', { name: 'Stage ticket' }).click()
   await expect(note).toContainText(/Staged at [\d.]+ debit/)
   await expect(type).toHaveValue('Limit')
-  expect(`Staged at ${await ticket.locator('.price-row input').inputValue()} debit`).toBe((await note.innerText()).split('. ')[0])
+  // The ticket's field drops the note's trailing zeros: 2.5 is 2.50.
+  const said = Number(/Staged at ([\d.]+) debit/.exec(await note.innerText())?.[1])
+  expect(Number(await ticket.locator('.price-row input').inputValue())).toBe(said)
 
   // An invalid size stays on screen and cannot be staged as its valid prefix.
   await builder.getByRole('tab', { name: 'Vertical' }).click()

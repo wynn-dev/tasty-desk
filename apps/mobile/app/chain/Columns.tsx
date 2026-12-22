@@ -31,11 +31,9 @@ export function ColumnPicker({ open, onOpenChange, shown }: { open: boolean; onO
               <button type="button" className="iconBtn" onClick={() => set(DEFAULT_CHAIN_COLUMNS)} data-testid="columns-reset">
                 RESET
               </button>
-              <UI.Sheet.Close>
-                <span className="iconBtn accent" data-testid="columns-close">
-                  DONE
-                </span>
-              </UI.Sheet.Close>
+              <button type="button" className="iconBtn accent" onClick={() => onOpenChange(false)} data-testid="columns-close">
+                DONE
+              </button>
             </div>
             <span className="muted" style={{ fontSize: 12, padding: '0 14px 6px' }}>
               Bid and ask always show. The rest show when there is room; a dash marks one that does not fit now.

@@ -30,7 +30,7 @@ import type { ScrollHandle } from './grid/openAt'
 import { VOL_VIEWS, VolView } from './vol/VolView'
 
 /** Room of the CHAIN | VOL switch. */
-const SEG_W = 112
+const SEG_W = 120
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -158,7 +158,7 @@ function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: 
       <OptionStats underlying={und} exp={exp} width={width} />
       <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} />
       <div className="row" style={{ flex: 'none', height: 39, borderBottom: '1px solid var(--line)' }}>
-        <div style={{ paddingLeft: 8, width: SEG_W, boxSizing: 'border-box', flex: 'none' }}>
+        <div className="row" style={{ paddingLeft: 8, width: SEG_W, boxSizing: 'border-box', flex: 'none' }}>
           <Seg<ChainMode>
             value={mode}
             options={[
@@ -262,11 +262,9 @@ function Staged({ draft, spotSym, multiplier, onTrade }: { draft: TicketDraft; s
           <UI.Sheet.Popup>
             <div className="td sheetBody" style={{ height: 500 }}>
               <div className="row" style={{ justifyContent: 'flex-end', padding: '4px 8px 0' }}>
-                <UI.Sheet.Close>
-                  <span className="iconBtn" data-testid="risk-close">
-                    DONE
-                  </span>
-                </UI.Sheet.Close>
+                <button type="button" className="iconBtn accent" onClick={() => setRisk(false)} data-testid="risk-close">
+                  DONE
+                </button>
               </div>
               <LiveRisk draft={draft} spotSym={spotSym} multiplier={multiplier} />
             </div>

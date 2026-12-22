@@ -7,7 +7,8 @@ import { expiryDate, moveText } from '../../lib/chain'
 import { haptic } from '../../lib/haptics'
 import type { ScrollHandle } from '../grid/openAt'
 
-const CELL = 98
+/** Room for the date and kind; a later year and each event mark need more. */
+const cellWidth = (v: ExpirationView, today: string) => 98 + (v.date.slice(0, 4) === today.slice(0, 4) ? 0 : 22) + (v.earnings ? 14 : 0) + (v.dividend ? 14 : 0)
 const GAP = 4
 const PAD = 8
 
@@ -23,6 +24,7 @@ export const ExpirationStrip = memo(function ExpirationStrip({
   onSelect: (key: string) => void
 }) {
   const scroller = useRef<ScrollHandle | null>(null)
+  const today = easternDateOf(Date.now())
   const at = views.findIndex((v) => v.key === selected)
   const shown = useRef('')
   useEffect(() => {
@@ -31,14 +33,15 @@ export const ExpirationStrip = memo(function ExpirationStrip({
     if (shown.current === id) return
     const first = !shown.current
     shown.current = id
-    const x = PAD + at * (CELL + GAP) - (width - CELL) / 2
-    const max = PAD * 2 + views.length * (CELL + GAP) - GAP - width
+    const widths = views.map((v) => cellWidth(v, today) + GAP)
+    const sum = (n: number) => widths.slice(0, n).reduce((a, b) => a + b, 0)
+    const x = PAD + sum(at) - (width - widths[at]) / 2
+    const max = PAD * 2 + sum(views.length) - GAP - width
     // after the cells are laid out: a scroll view clamps to the content it has
     const r = requestAnimationFrame(() => scroller.current?.scrollTo({ x: Math.max(0, Math.min(x, max)), y: 0, animated: !first }))
     return () => cancelAnimationFrame(r)
-  }, [at, selected, width, views.length])
+  }, [at, selected, width, views, today])
 
-  const today = easternDateOf(Date.now())
   return (
     <UI.Scroll axis="x" ref={scroller as never} style={{ flex: 'none', height: 61, borderBottom: '1px solid var(--line)' }}>
       <div className="row" style={{ gap: GAP, padding: `5px ${PAD}px`, height: 60 }} data-testid="chain-expirations">
@@ -47,7 +50,7 @@ export const ExpirationStrip = memo(function ExpirationStrip({
             key={v.key}
             type="button"
             className={v.key === selected ? 'exp expOn' : 'exp'}
-            style={{ width: CELL }}
+            style={{ width: cellWidth(v, today) }}
             data-testid={`exp-${v.date}`}
             onClick={() => {
               if (v.key !== selected) haptic.select()

@@ -37,6 +37,8 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (pose) layoutOverride.set(pose === 'auto' ? null : (DUO_POSES[pose] ?? null))
   const tab = p.get('tab')
   if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
+  const sym = p.get('symbol')
+  if (sym) ui.set((s) => ({ ...s, symbol: { symbol: sym, instrumentType: 'Equity', streamerSymbol: sym } }))
   const side = p.get('side')
   if (side) ui.set((s) => ({ ...s, side: side as SideTab }))
   const vol = p.get('vol')

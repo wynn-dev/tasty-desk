@@ -15,7 +15,7 @@ const PITCH: [number, number] = [0.12, 1.35]
 export const BOX = { x: 1.3, y: 0.9, z: 0.95 }
 const CAMERA = 6.5
 /** Room for the scales around the box. */
-const MARGIN = { x: 26, y: 16 }
+const MARGIN = { x: 32, y: 16 }
 
 /** Where a finger drag takes the view. */
 export function turn(v: View, dx: number, dy: number): View {
@@ -37,6 +37,8 @@ export function projector(view: View, w: number, h: number): Projector {
   const c = Math.cos(view.yaw)
   const s = Math.sin(view.yaw)
   const cp = Math.cos(view.pitch)
+  // a tall canvas gets a taller box, so the sheet uses the room
+  const tall = BOX.z * Math.min(1.7, Math.max(1, (h / w) * 1.35))
   const sp = Math.sin(view.pitch)
   const f = (ry: number, rz: number) => CAMERA / (CAMERA + ry * cp - rz * sp)
   // Fit the cylinder the box turns in, not the box: turning never changes the size.
@@ -47,7 +49,7 @@ export function projector(view: View, w: number, h: number): Projector {
   for (let i = 0; i < 24; i++) {
     const a = (i / 24) * Math.PI * 2
     const ry = reach * Math.sin(a)
-    for (const rz of [0, BOX.z]) {
+    for (const rz of [0, tall]) {
       const k = f(ry, rz)
       wide = Math.max(wide, reach * Math.cos(a) * k)
       top = Math.max(top, (ry * sp + rz * cp) * k)
@@ -64,7 +66,7 @@ export function projector(view: View, w: number, h: number): Projector {
       const y = (v * 2 - 1) * BOX.y
       const rx = x * c - y * s
       const ry = x * s + y * c
-      const rz = z * BOX.z
+      const rz = z * tall
       const k = f(ry, rz)
       return [w / 2 + rx * k * scale, h / 2 - ((ry * sp + rz * cp) * k - mid) * scale]
     }

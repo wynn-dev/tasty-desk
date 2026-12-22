@@ -27,7 +27,8 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - time in force DAY, GTC, EXT, GTC EXT and GTD;
   - OTOCO brackets.
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
-  - The send button spells out the exact order, for example `BUY 1 AAPL · LMT 277.95 · DAY · LIVE`, and needs Face ID / Touch ID.
+  - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290 GTC / SL 270 GTC · LIVE`. The Face ID / Touch ID prompt says the same.
+  - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.
@@ -115,6 +116,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `lock` | A failed biometric check keeps the cover up, and no password field ever appears; a passing check unlocks. |
 | `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. Dragging the first symbol down three rows and back updates the server's saved order. |
 | `ticket` | Bid, mid and ask follow the market. Review first, then the exact send text. An edit drops the review. The send is signed with the trade key (the server's audit log says so), and there is exactly one submit. |
+| `ticket` (folded Duo) | A DAY buy with a take profit and a stop loss: the review scrolls into view, and Send names both exits as GTC. |
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
 | `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe: three server intents, each signed once with the trade key and sent once. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
@@ -140,7 +142,7 @@ Things to know:
 - **`--scheme tastydesk` is required.** Tests open fixture deep links (`/fixture?reset=1&pair=…`).
 - **The release build has no hooks.** `TD_TEST_HOOKS=1` defines `__TD_TEST_HOOKS__`, which turns on the `/fixture` and `/bench` routes, the stubbed biometrics and a non-biometric trade key. Without it, those branches are constant-false. A test build also keeps its keys, pairing and cache under names of its own (`test.…`), so a normal build installed over it starts unpaired.
 - **The iPhone Duo simulator cannot be driven by One 3.18's test runner.** Every touch ends with "The iOS test app did not acknowledge settle", even for the stock `one create` app's test, which passes on the iPhone 18 Pro simulator. So:
-  - The suites run on an iPhone simulator and force the Duo's measured window shapes (`pose=closed|flat|book|tabletop`, `lib/testing.ts`).
+  - The suites run on an iPhone simulator and force the Duo's measured window shapes (`pose=closed|flat|book|tabletop`, `lib/testing.ts`), at their real height.
   - The real fold was checked on the Duo simulator with `agent-device fold closed|open|half-open` (the screenshots above).
 - **Streaming canvases never settle.** The runner waits for the app to settle after each touch, so tests pass `canvas=0` to swap the chart and canvas grids for placeholders. The canvas renderers are covered by the benchmark and the screenshots.
 - **The benchmark is opt-in:** `TD_BENCH=1 one test bench/grid.one.test.ts …`, or `scripts/bench-grid.sh`.

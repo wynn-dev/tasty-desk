@@ -12,13 +12,13 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, outcomeOf } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { acknowledge, cancelOrder, isWorking, recheck, selectAccount } from '../lib/orders'
+import { acknowledge, bracketMates, cancelOrder, isWorking, recheck, selectAccount } from '../lib/orders'
 import { groupPositions, viewOf } from '../lib/pnl'
 import { getQuote, useQuoteClock } from '../lib/quotes'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { orderPrice, orderWords } from '../lib/ticket'
+import { orderPrice, orderWords, tifWords, workingWords } from '../lib/ticket'
 import { Empty, KV } from './bits'
 import { ChangePrice } from './ChangePrice'
 import { IntentOutcome } from './IntentView'
@@ -226,18 +226,25 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       </span>
       {!working.length ? <Empty>No working orders.</Empty> : null}
       {working.map((o) => {
+        const mates = bracketMates(o, orders)
+        const price = `${o.orderType === 'Stop Limit' ? `${exactPx(o.stopTrigger)}/` : ''}${exactPx(orderPrice(o))}${o.priceEffect === 'Credit' ? ' CR' : o.legs.length > 1 ? ' DB' : ''}`
         const row = (
           <div className="tr" style={{ minHeight: 48, gap: 8 }} data-testid={`order-${o.id}`}>
             <div className="col" style={{ flex: 1, paddingTop: 6, paddingBottom: 6 }}>
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>{orderWords(o)}</span>
               <span className="faint" style={{ fontSize: 10.5 }}>
-                {o.orderType.toUpperCase()} · {String(o.timeInForce).toUpperCase()} · {o.status}
+                {o.orderType.toUpperCase()} · {tifWords(o)} · {o.status}
                 {o.complexOrderTag ? ` · ${o.complexOrderTag}` : ''}
               </span>
+              {mates.length ? (
+                <span className="faint" style={{ fontSize: 10.5 }}>
+                  Bracket with {mates.map(workingWords).join(' / ')}
+                </span>
+              ) : null}
               <CancelState order={o} />
             </div>
-            <button type="button" className="chip" disabled={!gate.canModify || !o.editable || orderPrice(o) === undefined} onClick={() => setEdit(o)} aria-label="Change price" data-testid={`price-${o.id}`}>
-              {exactPx(orderPrice(o))} {o.priceEffect === 'Credit' ? 'CR' : o.legs.length > 1 ? 'DB' : ''}
+            <button type="button" className="chip" disabled={!gate.canModify || !o.editable || orderPrice(o) === undefined} onClick={() => setEdit(o)} aria-label={`Change price ${price}`} data-testid={`price-${o.id}`}>
+              {price}
             </button>
           </div>
         )

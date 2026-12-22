@@ -7,7 +7,6 @@ import * as UI from 'one/ui'
 import { useEffect, useState } from 'react'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
-import { biometry } from '../lib/device'
 import { exactPx } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
@@ -20,7 +19,7 @@ import { intentPrice, orderPrice, orderWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { stepOf } from '../lib/ticks'
 import { EnvTag } from './bits'
-import { IntentOutcome, IntentReview } from './IntentView'
+import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 
 /** `price`: where the line was dragged to; reviewed at once. */
 export function ChangePrice({ order, price, onDone }: { order: Order | null; price?: number; onDone: () => void }) {
@@ -117,25 +116,12 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
             {'note' in phase && phase.note ? <span className="accent">{phase.note}</span> : null}
             {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
+            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, height: 48 }} disabled={sending} onClick={onDone} data-testid="change-keep">
                 {phase.kind === 'sent' ? 'Close' : `Keep ${exactPx(old)}`}
               </button>
-              {shown ? (
-                <button
-                  type="button"
-                  className="btn btnPrimary"
-                  style={{ flex: 2, height: 48 }}
-                  disabled={sending || !gate.canModify}
-                  data-testid="change-send"
-                  onClick={() => {
-                    haptic.tap('medium')
-                    void sendChange()
-                  }}
-                >
-                  {sending ? 'Sending…' : `Change to ${exactPx(intentPrice(shown))} · ${biometry().name}`}
-                </button>
-              ) : phase.kind !== 'sent' ? (
+              {!shown && phase.kind !== 'sent' ? (
                 <button
                   type="button"
                   className="btn btnPrimary"

@@ -23,6 +23,15 @@ export async function type(app: App, id: string, text: string): Promise<void> {
   await app.clock.advance(800)
 }
 
+/** Swipe the ticket's form down (or up): taps reach only what is in view, and on the folded Duo its prices start under Review. */
+export async function scrollTicket(app: App, to: 'down' | 'up'): Promise<void> {
+  const locator = app.getByTestId('ticket-scroll')
+  const [from, end] = to === 'down' ? [150, 30] : [30, 190]
+  await app.clock.advance(500)
+  await app.swipe({ locator, x: 60, y: from }, { locator, x: 60, y: end })
+  await app.clock.advance(1500)
+}
+
 /** Apply a fixture (see routes/fixture.tsx) and wait until it is done. */
 export async function fixture(params: Record<string, string>): Promise<App> {
   const q = new URLSearchParams(params).toString()

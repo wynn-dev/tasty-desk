@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { followed } from '@shared/cancels'
 import { isBuy, resolveAction, roundToTick, tickFor } from '@shared/orders'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { isOption, optionLabel } from '@shared/symbols'
@@ -387,7 +388,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   // Review + send in one action only where the server allows it (never production,
   // and never when the environment is not known).
   const quickSend = !!settings && !settings.confirmOrders && (status?.env === 'mock' || status?.env === 'sandbox') && !readOnly
-  const current = phase.kind === 'outcome' ? intents.get(phase.intentId) : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
+  const current = phase.kind === 'outcome' ? followed(intents, phase.intentId) : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
   const reviewed = phase.kind === 'reviewed' && phase.key === key && phase.intent.accountNumber === acct ? phase.intent : undefined
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
@@ -452,17 +453,21 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       putIntent(res)
       setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
     } catch (e) {
-      // Refused before sending (permissions, lock, Touch ID): the review stays
-      // valid on the server until it expires. Anything else may have gone
-      // out: latch on the intent's outcome.
+      // Main throws only when nothing was sent (permissions, lock, Touch ID);
+      // a lost answer comes back as an `unknown` intent instead. The review
+      // stays valid unless the server already says otherwise.
       const latest = intentsBox.get().get(intent.id)
-      const notSent = latest?.dispatch === undefined || latest.dispatch === 'refused'
-      setPhase(notSent && Date.now() < intent.expiresAt ? { kind: 'reviewed', key: sentKey, intent } : { kind: 'outcome', intentId: intent.id, error: cleanError(e), key: sentKey, sent: true })
+      setPhase((latest?.outcome ?? 'reviewed') === 'reviewed' && Date.now() < intent.expiresAt ? { kind: 'reviewed', key: sentKey, intent } : { kind: 'outcome', intentId: intent.id, error: cleanError(e), key: sentKey, sent: true })
       setSendError(cleanError(e))
     } finally {
       sendLock.current = false
     }
   }
+  // Whatever the server says about a reviewed intent beats the review on screen.
+  const reviewedNow = reviewed && intents.get(reviewed.id)?.outcome
+  useEffect(() => {
+    if (reviewed && reviewedNow && reviewedNow !== 'reviewed') setPhase({ kind: 'outcome', intentId: reviewed.id, key, sent: true })
+  }, [reviewed, reviewedNow, key])
   const [sendError, setSendError] = useState<string | null>(null)
   useEffect(() => setSendError(null), [key])
 
@@ -770,7 +775,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           )}
           {reviewed?.dryRun?.ok && reviewed.warnings.length === 0 && <div className="review ok">Order checked by tastytrade. No warnings.</div>}
           {phase.kind === 'outcome' && phase.error && !phase.intentId && <div className="review bad">{phase.error}</div>}
-          {phase.kind === 'outcome' && !phase.error && current?.outcome === 'denied' && current.dispatch === undefined ? (
+          {phase.kind === 'outcome' && current?.outcome === 'denied' && current.dispatch === undefined ? (
             <div className="review bad">
               {(current.dryRun?.errors.length ? current.dryRun.errors.map((e) => e.message) : [current.error ?? 'Did not pass review']).map((m, i) => (
                 <div key={i} className="down">
@@ -779,7 +784,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               ))}
             </div>
           ) : (
-            phase.kind === 'outcome' && (phase.intentId || !phase.error) && (phase.error || current) && <OutcomeBox intent={phase.error ? undefined : current} error={phase.error} />
+            phase.kind === 'outcome' && (phase.intentId || !phase.error) && (phase.error || current) && <OutcomeBox intent={current} error={current && current.outcome !== 'reviewed' ? undefined : phase.error} />
           )}
           {sendError && <div className="error-box">{sendError}</div>}
 
@@ -825,11 +830,14 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 /** The outcome of a sent intent, live from server events; unknown outcomes can be rechecked. */
 export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: string }) {
   const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
   if (error || !intent) return <div className="error-box">{error ?? 'Failed'}</div>
   const o = intent.outcome
   const id = intent.broker?.orderId
   const text = `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
-  if (o === 'accepted' || o === 'pending') return <div className="ok-box">{text}</div>
+  if (intent.gone) return <div className="warn-box">{intent.error}</div>
+  if (o === 'accepted' || o === 'pending')
+    return <div className="ok-box">{text}</div>
   if (o === 'unknown')
     return (
       <div className="warn-box outcome-unknown">
@@ -840,14 +848,16 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
           Account {intent.accountNumber} · ref {intent.externalIdentifier}
           {intent.lastCheckAt ? ` · last checked ${new Date(intent.lastCheckAt).toLocaleTimeString([], { hour12: false })}${intent.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
         </div>
+        {failed && <div className="down">{failed}</div>}
         <button
           className="small"
           disabled={busy}
           onClick={() => {
             setBusy(true)
+            setFailed(null)
             void tasty
               .recheckIntent(intent.id)
-              .then(putIntent, () => {})
+              .then(putIntent, (e) => setFailed(`Recheck failed: ${cleanError(e)}`))
               .finally(() => setBusy(false))
           }}
         >

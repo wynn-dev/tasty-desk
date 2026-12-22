@@ -562,26 +562,37 @@ export class TastyDeskClient {
    * client request id). If the connection drops before the answer, wait for
    * the reconnect and ask again with the same id: the server answers with
    * the stored outcome and never sends the order twice.
+   *
+   * Once an attempt may have reached the server, every later failure (no
+   * reconnect, `beforeRetry` stopping, a refused retry) is reported as
+   * `connection_lost`: the outcome is unknown. Any other code means this
+   * action was not sent.
    */
   private async orderCall<M extends 'orders.submit' | 'orders.cancel'>(method: M, params: Params<M>, opts: OrderCallOptions = {}): Promise<Result<M>> {
     const deadline = Date.now() + (this.opts.orderRetryMs ?? 60_000)
+    let maybeSent = false
     for (let attempt = 0; ; attempt++) {
-      if (attempt > 0) {
-        await this.whenReady(Math.max(0, deadline - Date.now()))
-        // Still allowed to act (e.g. the app was not locked meanwhile)? Throws to stop.
-        opts.beforeRetry?.()
-      }
+      let calling = false
       try {
+        if (attempt > 0) {
+          await this.whenReady(Math.max(0, deadline - Date.now()))
+          // Still allowed to act (e.g. the app was not locked meanwhile)? Throws to stop.
+          opts.beforeRetry?.()
+        }
+        calling = true
         return (await (this.call as (m: string, p: unknown) => Promise<unknown>).call(this, method, params)) as Result<M>
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
-        const retryable = code === ERR.connectionLost || code === ERR.timeout || code === ERR.notConnected
+        const lost = code === ERR.connectionLost || code === ERR.timeout
+        if (lost && calling) maybeSent = true
+        const retryable = lost || code === ERR.notConnected
         if (!retryable || Date.now() >= deadline || this.stopped) {
-          if (retryable)
+          if (maybeSent)
             throw new RpcError(
               ERR.connectionLost,
-              'The server could not be reached to confirm this order action, so its outcome is unknown. It was not sent twice; check Orders (the intent shows its state once the server is back).'
+              `The server's answer was lost, so the outcome of this order action is unknown. It is never sent twice; check Orders before trying again.${retryable ? '' : ` (${(e as Error).message})`}`
             )
+          if (retryable) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
           throw e
         }
         this.opts.log?.(`${method}: ${code}; retrying with the same id`)

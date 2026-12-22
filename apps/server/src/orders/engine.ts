@@ -1199,6 +1199,13 @@ export class OrderEngine {
     return this.toView(this.intents.get(id) ?? r)
   }
 
+  /** A principal's own intent on one account, by the request id it was sent with, in whichever environment. `not_found` = there is no such record. */
+  byRequest(p: EnginePrincipal, account: string, clientRequestId: string): OrderIntent {
+    const r = this.intents.byClientRequest(p.ref, clientRequestId)
+    if (!r || r.account !== account) throw new OrderError('not_found', 'This device has no order intent with that request id on that account')
+    return toView(r)
+  }
+
   list(opts: { account?: string; limit?: number; principal?: IntentPrincipal; since?: number; unresolved?: boolean; device?: string } = {}): OrderIntent[] {
     return this.intents.list(this.opts.env, opts).map((r) => this.toView(r))
   }

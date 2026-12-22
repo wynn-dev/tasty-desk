@@ -300,6 +300,16 @@ export class Store {
     this.db.query('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
   }
 
+  /**
+   * The simulator's next order or group number: from 1,000,000 up, and it only grows, over restarts too.
+   * Servers from before this count start at #1000 and #50 in every run and write nothing here. They can
+   * run on this database in between, so everything below 1,000,000 is theirs.
+   */
+  next(key: 'sim_order' | 'sim_complex'): number {
+    const r = this.db.query("INSERT INTO meta (key, value) VALUES (?, '1000000') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1 RETURNING value").get(key) as { value: string }
+    return Number(r.value)
+  }
+
   bump(key: 'devices_rev' | 'secrets_rev') {
     this.db.query("INSERT INTO meta (key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1").run(key)
   }

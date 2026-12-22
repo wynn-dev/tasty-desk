@@ -705,6 +705,26 @@ describe('on the simulator, over two live connections', () => {
     expect(sim.mutations.filter((m) => m.method === 'DELETE')).toHaveLength(2)
   }, 20_000)
 
+  it('a device finds its own request by its request id, however many came after; nobody else does', async () => {
+    h = await startServer()
+    await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+    const a = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const b = await pairClient(h, ['read', 'preview', 'trade', 'modify', 'admin'])
+    const blind = await pairClient(h, ['preview'])
+    const accountNumber = '5WT00001'
+    const order: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+    const mine = await a.client.call('orders.preview', { accountNumber, operation: 'place', order, clientRequestId: 'lost' })
+    expect(mine.clientRequestId).toBe('lost')
+    for (let n = 0; n < 101; n++) await b.client.call('orders.preview', { accountNumber, operation: 'place', order, clientRequestId: `b${n}` })
+    const find = (who: typeof a, acct = accountNumber, clientRequestId = 'lost') => who.client.call('intents.get', { accountNumber: acct, clientRequestId })
+    expect((await find(a)).id).toBe(mine.id)
+    for (const no of [() => find(b), () => find(a, '5WT00002'), () => find(a, accountNumber, 'other')]) await expect(no()).rejects.toMatchObject({ code: 'not_found' })
+    await expect(find(blind)).rejects.toThrow(/"read" permission/)
+    // sent before the server was switched to another environment: there still is a record
+    h.store.db.query("UPDATE intents SET env = 'sandbox' WHERE id = ?").run(mine.id)
+    expect(await find(a)).toMatchObject({ id: mine.id, env: 'sandbox' })
+  }, 20_000)
+
   it('modify is all it takes: a device without preview reviews and sends another cancel, but no order', async () => {
     h = await startServer()
     await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')

@@ -14,7 +14,8 @@ const follow = (watchlist: string) => ui.set((s) => ({ ...s, watchlist }))
 /** The sheet that is open, on the list it was opened for. */
 export type ListSheetOf = { kind: 'new' } | { kind: 'rename' | 'delete'; list: Watchlist }
 
-export function ManageLists({ current, onOpen }: { current?: Watchlist; onOpen: (sheet: ListSheetOf) => void }) {
+/** `onRows`: back to the rows, while they are not being edited. */
+export function ManageLists({ current, onOpen, onRows }: { current?: Watchlist; onOpen: (sheet: ListSheetOf) => void; onRows?: () => void }) {
   return (
     <div className="row bar" style={{ gap: 6, flex: 'none', flexWrap: 'wrap', padding: '6px 10px', borderBottom: '1px solid var(--line)' }}>
       <button type="button" className="btn btnSm" data-testid="list-new" onClick={() => onOpen({ kind: 'new' })}>
@@ -23,6 +24,11 @@ export function ManageLists({ current, onOpen }: { current?: Watchlist; onOpen: 
       <button type="button" className="btn btnSm" data-testid="list-rename" disabled={!current} onClick={() => current && onOpen({ kind: 'rename', list: current })}>
         Rename
       </button>
+      {onRows ? (
+        <button type="button" className="btn btnSm" data-testid="watch-edit-rows" onClick={onRows}>
+          Edit rows
+        </button>
+      ) : null}
       <span className="grow" />
       <button type="button" className="btn btnSm btnDanger" data-testid="list-delete" disabled={!current} onClick={() => current && onOpen({ kind: 'delete', list: current })}>
         Delete list

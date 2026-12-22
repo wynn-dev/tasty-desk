@@ -1037,8 +1037,7 @@ export class DeskServer {
     'server.setReadOnly': (c, p) => {
       if (typeof p.readOnly !== 'boolean') throw new RpcError(ERR.badRequest, 'readOnly must be true or false')
       try {
-        const on = p.readOnly
-        this.opts.store.exclusive(() => this.session.setReadOnly(on, c.can('admin')))
+        this.session.setReadOnly(p.readOnly, () => c.can('admin'))
       } catch (e) {
         throw new RpcError(ERR.forbidden, (e as Error).message)
       }
@@ -1066,18 +1065,16 @@ export class DeskServer {
     },
     'agent.status': (c) => this.agents.status(c.can('admin')),
     'agent.update': (c, p) => {
-      this.asAdmin(c, () => {
-        try {
-          this.agents.update(obj(p.patch))
-        } catch (e) {
-          throw new RpcError(ERR.badRequest, (e as Error).message)
-        }
-      })
+      try {
+        this.agents.update(obj(p.patch), (write) => this.asAdmin(c, write))
+      } catch (e) {
+        throw e instanceof RpcError ? e : new RpcError(ERR.badRequest, (e as Error).message)
+      }
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.update', args: summarize(p.patch), outcome: 'ok' })
       return this.agents.status(true)
     },
     'agent.regenerateToken': (c) => {
-      this.asAdmin(c, () => this.agents.regenerateToken())
+      this.agents.regenerateToken((write) => this.asAdmin(c, write))
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.regenerateToken', outcome: 'ok' })
       return this.agents.status(true)
     },

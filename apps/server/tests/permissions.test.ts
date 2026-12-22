@@ -286,6 +286,97 @@ describe('a database that cannot be read', () => {
   })
 })
 
+describe('an admin change the database could not commit', () => {
+  /** Every write runs, and then the commit fails. */
+  async function uncommitted(change: () => Promise<unknown>) {
+    const { store } = h
+    const real = store.exclusive
+    store.exclusive = <T>(fn: () => T): T =>
+      store.db.transaction((): T => {
+        fn()
+        throw new Error('disk I/O error')
+      }).immediate()
+    try {
+      await expect(change()).rejects.toThrow(/disk I\/O error/)
+    } finally {
+      store.exclusive = real
+    }
+  }
+
+  it('read-only: nobody is told it changed, in either direction', async () => {
+    const a = await pairClient(h, ['read', 'admin'])
+    const b = await pairClient(h)
+    try {
+      for (const on of [false, true]) {
+        await a.client.call('server.setReadOnly', { readOnly: on })
+        await waitFor(() => b.client.status?.readOnly === on, 2000, 'the current mode')
+        await uncommitted(() => a.client.call('server.setReadOnly', { readOnly: !on }))
+        await b.client.call('device.me') // anything pushed before this answer has arrived
+        expect(b.client.status?.readOnly).toBe(on)
+        expect(h.server.session.status.readOnly).toBe(on)
+        expect(h.server.session.readOnly).toBe(on)
+      }
+    } finally {
+      await a.client.call('server.setReadOnly', { readOnly: false })
+      a.client.close()
+      b.client.close()
+    }
+  })
+
+  it('agent access: still on, with the same token, its approvals pending, and nobody told otherwise', async () => {
+    const a = await pairClient(h, [...ALL])
+    const b = await pairClient(h, ['read', 'preview', 'trade'])
+    await a.client.call('agent.update', { patch: { enabled: true } })
+    const { token } = await a.client.call('agent.token')
+    await b.client.call('device.me')
+    const told: boolean[] = []
+    b.client.on('agentStatus', (s) => told.push(s.running))
+    const list = () =>
+      fetch(`${h.url}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+      }).then((r) => r.status)
+    let rejected = 0
+    const { approvals } = h.server
+    const rejectAll = approvals.rejectAll.bind(approvals)
+    approvals.rejectAll = () => (rejected++, rejectAll())
+    try {
+      await uncommitted(() => a.client.call('agent.update', { patch: { enabled: false } }))
+      await uncommitted(() => a.client.call('agent.regenerateToken'))
+      await b.client.call('device.me')
+      expect(told).toEqual([])
+      expect(rejected).toBe(0)
+      expect((await a.client.call('agent.token')).token).toBe(token)
+      expect(await list()).toBe(200)
+      // and once it can be stored, both take effect
+      await a.client.call('agent.regenerateToken')
+      expect(await list()).toBe(401)
+      await a.client.call('agent.update', { patch: { enabled: false } })
+      expect(await list()).toBe(404)
+      expect(rejected).toBe(1)
+    } finally {
+      approvals.rejectAll = rejectAll
+      a.client.close()
+      b.client.close()
+    }
+  })
+
+  it('agent access turned on: no token exists until it is stored', async () => {
+    const a = await pairClient(h, [...ALL])
+    const agents = h.server.agents as unknown as { token: string | null }
+    const before = agents.token
+    agents.token = null
+    try {
+      await uncommitted(() => a.client.call('agent.update', { patch: { enabled: true } }))
+      expect(agents.token).toBeNull()
+    } finally {
+      agents.token = before
+      a.client.close()
+    }
+  })
+})
+
 describe('a permission removed between review and send', () => {
   /** Run `change` at the last possible moment: every check passed, the claim is next. */
   function beforeClaim(change: () => void) {

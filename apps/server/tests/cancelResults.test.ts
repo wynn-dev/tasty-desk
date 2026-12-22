@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { AccountStore, mapOrder } from '@tasty-desk/core'
 import type { Order } from '@tasty-desk/core/types'
 import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
@@ -7,7 +7,10 @@ import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fake
 // whichever answer came first and however often a write had to be retried.
 
 let f: Fixture
-afterEach(() => f?.close())
+afterEach(() => {
+  setSystemTime()
+  f?.close()
+})
 
 const me = device()
 const legs = (quantity: number, remaining: number, filled = 0) => [
@@ -50,13 +53,13 @@ describe('S6: a cancel succeeded only when the broker shows it', () => {
   })
 
   it('such a cancel holds back others past the review time; only a device, after a complete recheck, can send another', async () => {
-    f = fixture({ ttlMs: 100 })
+    f = fixture()
     f.engine.reconciler.stop()
     const held = f.broker.hold('A1')
     f.broker.script = () => ({ kind: 'acknowledged', orderId: String(held.id), orders: [mapOrder(held)] })
     const c = await cancel(held)
     f.broker.script = null
-    await until(() => Date.now() > c.dispatchedAt! + 150, 1000, 'the review time')
+    setSystemTime(c.dispatchedAt! + 121_000) // past the two minutes a review lasts
     const agent = { ...me, ref: { kind: 'agent' as const, id: 'mc' }, owns: () => true }
     const other = await f.engine.cancel(agent, { accountNumber: 'A1', orderId: String(held.id), clientRequestId: 'other' })
     expect(other).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/outcome is unknown.*Recheck it/) })

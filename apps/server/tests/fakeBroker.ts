@@ -200,7 +200,7 @@ export function device(id = 'dev_a', opts: { can?: () => boolean; take?: () => b
   }
 }
 
-export function fixture(opts: { ttlMs?: number } = {}): Fixture {
+export function fixture(): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'td-engine-'))
   const store = new Store(dir)
   const broker = new FakeBroker()
@@ -224,7 +224,6 @@ export function fixture(opts: { ttlMs?: number } = {}): Fixture {
       publish: (v) => published.push(v),
       alarm: (a) => alarms.push(a),
       audit: (r) => audits.push(r),
-      intentTtlMs: opts.ttlMs,
       reconcile: { fastMs: 30, slowMs: 200, fastForMs: 5000 }
     })
     engines.push(e)

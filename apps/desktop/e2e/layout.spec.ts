@@ -7,7 +7,7 @@ import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched }
 let a: Launched
 test.afterEach(async () => a?.close())
 
-/** Give the window an outer size, as dragging its edge does, and wait until the page fills it. */
+/** Give the window an outer size, as dragging its edge does, and wait until the page and the panels fill it. */
 async function resize(w: number, h: number, page = a.page) {
   const win = await a.app.browserWindow(page)
   await win.evaluate((b, s) => b.setSize(s[0]!, s[1]!), [w, h])
@@ -17,6 +17,10 @@ async function resize(w: number, h: number, page = a.page) {
       return { size, fills: String(content) === String(await page.evaluate(() => [innerWidth, innerHeight])) }
     })
     .toEqual({ size: [w, h], fills: true })
+  // The dock lays out its panels in the frame after the one that sees the new size.
+  await page.evaluate(async () => {
+    for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r))
+  })
 }
 
 /** Drag the divider at one side of the group `kind` is in, by `by` px or until it stops. */

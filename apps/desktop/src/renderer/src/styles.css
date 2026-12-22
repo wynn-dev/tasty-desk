@@ -642,6 +642,13 @@ td.clickable:hover {
   padding: 3px 0;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6);
 }
+.search-err {
+  padding: 5px 10px;
+  color: var(--down);
+}
+.symbol-input:not(:focus-within) .search-err {
+  display: none;
+}
 .search-hits .hit {
   padding: 4px 10px;
   cursor: pointer;
@@ -649,8 +656,7 @@ td.clickable:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.search-hits .hit.hi,
-.search-hits .hit:hover {
+.search-hits .hit.hi {
   background: var(--panel-3);
   box-shadow: inset 2px 0 0 var(--accent);
 }

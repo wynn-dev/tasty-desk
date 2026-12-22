@@ -119,6 +119,32 @@ export function LinkPicker({ value, onChange }: { value: LinkColor; onChange: (c
   )
 }
 
+type Hit = { symbol: string; description: string }
+
+/**
+ * Rows for `q`, first row highlighted. When `q` itself is a valid symbol it is
+ * always the first row, so AAP + Enter can never become AAPL.
+ */
+async function findSymbols(q: string): Promise<Hit[]> {
+  const found = await tasty.search(q).catch((): Hit[] => [])
+  let exact: Hit | undefined = found.find((h) => h.symbol === q)
+  if (!exact) {
+    try {
+      const inst = await tasty.resolve(q)
+      exact = { symbol: inst.symbol, description: inst.description ?? '' }
+    } catch (e) {
+      // Only a definite "Unknown …" lets another symbol be first; if the lookup itself failed, show nothing.
+      if (!/^Unknown /.test(cleanError(e))) return []
+    }
+  }
+  const first = exact
+  return (first ? [first, ...found.filter((h) => h.symbol !== first.symbol)] : found).slice(0, 8)
+}
+
+/**
+ * Symbol picker. Enter takes the highlighted row, and nothing else; with no
+ * rows on screen for the current text it resolves exactly that text.
+ */
 export function SymbolInput({
   onResolve,
   placeholder = 'Symbol',
@@ -133,39 +159,57 @@ export function SymbolInput({
   const [text, setText] = useState(initial)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [hits, setHits] = useState<{ symbol: string; description: string }[]>([])
+  const [hits, setHits] = useState<Hit[]>([])
   const [hi, setHi] = useState(0)
-  const seq = useRef(0)
+  const searchSeq = useRef(0)
+  const submitSeq = useRef(0)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
-  useEffect(() => setText(initial), [initial])
+  /** Close the list and drop any search still on its way: rows on screen always belong to the current text. */
+  const closeHits = () => {
+    clearTimeout(timer.current)
+    searchSeq.current++
+    setHits([])
+  }
 
   useEffect(() => {
-    const q = text.trim()
-    if (!q || q === initial || q.length < 1 || q.includes(' ')) return setHits([])
-    const my = ++seq.current
-    const t = setTimeout(() => {
-      tasty
-        .search(q)
-        .then((r) => my === seq.current && (setHits(r.slice(0, 8)), setHi(0)))
-        .catch(() => my === seq.current && setHits([]))
+    setText(initial)
+    return closeHits
+  }, [initial])
+
+  const type = (value: string) => {
+    setText(value)
+    setErr(null)
+    closeHits()
+    const q = value.trim()
+    if (!q || q.includes(' ')) return
+    const my = searchSeq.current
+    timer.current = setTimeout(async () => {
+      const found = await findSymbols(q)
+      if (my !== searchSeq.current) return
+      setHits(found)
+      setHi(0)
     }, 180)
-    return () => clearTimeout(t)
-  }, [text, initial])
+  }
 
   const submit = async (value: string) => {
     const v = value.trim()
     if (!v) return
+    const my = ++submitSeq.current
+    closeHits()
+    setText(v)
     setBusy(true)
     setErr(null)
-    setHits([])
     try {
       const inst = await tasty.resolve(v)
-      setText(inst.symbol)
+      // A newer pick wins, however late this answer is.
+      if (my !== submitSeq.current) return
+      setText((t) => (t === v ? inst.symbol : t))
       onResolve(inst)
     } catch (e) {
-      setErr(cleanError(e))
+      if (my === submitSeq.current) setErr(cleanError(e))
     } finally {
-      setBusy(false)
+      if (my === submitSeq.current) setBusy(false)
     }
   }
 
@@ -178,12 +222,9 @@ export function SymbolInput({
         spellCheck={false}
         className={err ? 'error' : ''}
         title={err ?? undefined}
-        onChange={(e) => {
-          setText(e.target.value.toUpperCase())
-          setErr(null)
-        }}
+        onChange={(e) => type(e.target.value.toUpperCase())}
         onFocus={(e) => e.target.select()}
-        onBlur={() => setTimeout(() => setHits([]), 150)}
+        onBlur={closeHits}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown' && hits.length) {
             e.preventDefault()
@@ -191,16 +232,24 @@ export function SymbolInput({
           } else if (e.key === 'ArrowUp' && hits.length) {
             e.preventDefault()
             setHi((h) => Math.max(0, h - 1))
-          } else if (e.key === 'Enter') {
-            void submit(hits.length && text.trim() !== hits[hi]?.symbol && hi > 0 ? hits[hi].symbol : text)
-          } else if (e.key === 'Escape') setHits([])
+          } else if (e.key === 'Enter') void submit(hits[hi]?.symbol ?? text)
+          else if (e.key === 'Escape') {
+            closeHits()
+            setErr(null)
+          }
         }}
       />
       {busy && <span className="spinner" />}
+      {err && (
+        <div className="search-hits search-err" role="alert">
+          {err}
+        </div>
+      )}
       {hits.length > 0 && (
         <div className="search-hits">
           {hits.map((h, i) => (
-            <div key={h.symbol} className={`hit${i === hi ? ' hi' : ''}`} onMouseDown={() => void submit(h.symbol)}>
+            // Moving the mouse highlights; a list opening under a resting pointer must not.
+            <div key={h.symbol} className={`hit${i === hi ? ' hi' : ''}`} onMouseMove={() => setHi(i)} onMouseDown={() => void submit(h.symbol)}>
               <b>{h.symbol}</b> <span>{h.description}</span>
             </div>
           ))}

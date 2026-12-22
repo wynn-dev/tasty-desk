@@ -305,6 +305,7 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
         ) : (
           <div className="chain-body" onPointerEnter={() => (held.current = true)} onPointerLeave={() => (held.current = false)}>
             <ChainGrid
+              link={params.link}
               strikes={strikes}
               expKey={`${chain.underlying}|${expKey}`}
               spotSym={underSym}

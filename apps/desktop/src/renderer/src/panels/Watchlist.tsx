@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Instrument, Quote, WatchItem } from '@shared/types'
 import { mergeImported, newListError, renamedTo, type WatchlistEdit } from '@shared/watchlists'
 import { tasty } from '../api'
@@ -14,6 +14,7 @@ import {
   tryGetNumericAtlas,
   type NumericAtlas
 } from '../components/canvasGrid'
+import { bindCanvasPress } from '../components/canvasPress'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
 import { setLinked, useLinked, useWatchlists, watchlistsBox } from '../store/app'
@@ -73,14 +74,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       return false
     }
   }
-  const removeRef = useRef<(symbol: string) => void>(() => {})
-  removeRef.current = (symbol) => current && void edit({ op: 'remove', list: current.name, symbol })
   const add = (inst: Instrument) => void edit({ op: 'add', list: current?.name ?? 'Main', item: toItem(inst) })
-
-  const select = useCallback(
-    (i: WatchItem) => setLinked(params.link, { symbol: i.symbol, instrumentType: i.instrumentType, streamerSymbol: i.streamerSymbol }),
-    [params.link]
-  )
 
   useEffect(() => {
     if (!note) return
@@ -127,8 +121,6 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
 
   // Keep latest props in refs so canvas loop never tears down on selection changes.
   const selectedSymRef = useRef(linked?.symbol)
-  const selectRef = useRef(select)
-  selectRef.current = select
   const redrawRef = useRef<() => void>(() => {})
 
   useEffect(() => {
@@ -573,17 +565,21 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       }
     }
 
-    const onClick = (e: MouseEvent) => {
+    const pick = (e: MouseEvent) => {
+      if (scrollTop !== scrollEl.scrollTop) return
       const r = rowAt(e.clientY)
       if (r < 0) return
       const rect = canvas.getBoundingClientRect()
       const x = e.clientX - rect.left
       const actCol = cols[cols.length - 1]
       const item = items[r]
-      if (actCol && x >= actCol.x) {
-        removeRef.current(item.symbol)
-      } else {
-        selectRef.current(item)
+      const remove = actCol && x >= actCol.x
+      return {
+        key: JSON.stringify([item.symbol, item.instrumentType, remove]),
+        act: () => {
+          if (remove && current) void edit({ op: 'remove', list: current.name, symbol: item.symbol })
+          else setLinked(params.link, { symbol: item.symbol, instrumentType: item.instrumentType, streamerSymbol: item.streamerSymbol })
+        }
       }
     }
 
@@ -604,7 +600,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     scrollEl.addEventListener('scroll', onScroll, { passive: true })
     canvas.addEventListener('mousemove', onMove)
     canvas.addEventListener('mouseleave', onLeave)
-    canvas.addEventListener('click', onClick)
+    const unbind = bindCanvasPress(canvas, pick, onLeave)
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
     resize()
@@ -618,10 +614,10 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       scrollEl.removeEventListener('scroll', onScroll)
       canvas.removeEventListener('mousemove', onMove)
       canvas.removeEventListener('mouseleave', onLeave)
-      canvas.removeEventListener('click', onClick)
+      unbind()
       ro.disconnect()
     }
-  }, [items])
+  }, [items, params.link, current?.name])
 
   return (
     <div className="panel wl">

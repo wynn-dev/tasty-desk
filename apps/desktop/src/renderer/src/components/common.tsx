@@ -317,7 +317,7 @@ export function SymbolInput({
         <div className="search-hits">
           {hits.map((h, i) => (
             // Moving the mouse highlights; a list opening under a resting pointer must not.
-            <div key={h.symbol} className={`hit${i === hi ? ' hi' : ''}`} onMouseMove={() => setHi(i)} onMouseDown={() => void submit(h.symbol)}>
+            <div key={`${link}:${h.symbol}`} className={`hit${i === hi ? ' hi' : ''}`} onMouseMove={() => setHi(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => void submit(h.symbol)}>
               <b>{h.symbol}</b> <span>{h.description}</span>
             </div>
           ))}

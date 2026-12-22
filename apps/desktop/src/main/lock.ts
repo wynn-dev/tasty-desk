@@ -73,7 +73,9 @@ export class AppLock {
   /** Call once the app is ready. Locks at launch when enabled. */
   start() {
     if (this.settings.enabled) this.lockNow('launch')
-    const sys = (why: string) => () => this.settings.enabled && this.lockNow(why)
+    // Turning off automatic locking leaves the desk visible, but a system
+    // lock still ends any authorization (including a manual unlock in progress).
+    const sys = (why: string) => () => this.settings.enabled || this.locked ? this.lockNow(why) : this.invalidate()
     powerMonitor.on('suspend', sys('sleep'))
     powerMonitor.on('lock-screen', sys('screen'))
     this.idleTimer = setInterval(() => this.checkIdle(), 10_000)
@@ -113,20 +115,26 @@ export class AppLock {
     if (this.idleSeconds() >= this.settings.idleMinutes * 60) this.lockNow('idle')
   }
 
-  lockNow(reason = 'manual') {
-    if (this.locked) return
-    this.locked = true
+  private invalidate() {
     this.epoch++
+    this.prompt = null
+    this.lastAuthAt = 0
+  }
+
+  lockNow(reason = 'manual') {
+    this.invalidate()
+    this.locked = true
     this.reason = reason
     this.error = undefined
-    this.lastAuthAt = 0
     this.emit()
   }
 
   /** Show the Touch ID / password prompt; unlock on success. */
   async unlock(): Promise<LockState> {
     if (!this.locked) return this.state()
+    const epoch = this.epoch
     const r = await this.ask('unlock Tasty Desk')
+    if (this.epoch !== epoch) return this.state()
     if (r.ok || r.unavailable) {
       this.locked = false
       this.reason = undefined
@@ -201,7 +209,8 @@ export class AppLock {
     }
     const run = async (): Promise<OrderGrant> => {
       alive()
-      const record = await check().finally(alive)
+      const record = await check()
+      alive()
       record()
       return {
         scope,
@@ -245,8 +254,7 @@ export class AppLock {
     // Saved first: a policy that would be gone at the next launch is refused, not shown as set.
     this.save(next)
     this.settings = next
-    this.epoch++
-    this.lastAuthAt = 0
+    this.invalidate()
     this.emit()
     return this.state()
   }
@@ -254,12 +262,14 @@ export class AppLock {
   /** One prompt at a time; concurrent callers share it. */
   private ask(reason: string): Promise<AuthResult> {
     if (this.prompt) return this.prompt
-    this.prompt = this.authenticate(reason).finally(() => {
+    const prompt = this.authenticate(reason).finally(() => {
+      if (this.prompt !== prompt) return
       this.prompt = null
       this.emit()
     })
+    this.prompt = prompt
     this.emit()
-    return this.prompt
+    return prompt
   }
 }
 

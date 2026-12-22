@@ -172,7 +172,7 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
         {link === 'none' ? (
           legText(o)
         ) : (
-          <span className="link-symbol" title={`Show ${o.underlying} in linked panels`} onClick={() => linkTo(link, o.underlying)}>
+          <span key={`${link}:${o.underlying}`} className="link-symbol" title={`Show ${o.underlying} in linked panels`} onClick={() => linkTo(link, o.underlying)}>
             {legText(o)}
           </span>
         )}

@@ -201,3 +201,147 @@ for (const press of ['double click', 'held Enter'] as const)
     await expect(rows).toHaveCount(0)
     expect((await sent(page)).filter((s: string) => s.startsWith('cancel')).sort()).toEqual(ids.map((id) => `cancel #${id}`).sort())
   })
+
+test('watchlist: a slip across a row or a symbol moving under the pointer picks nothing', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const canvas = panel(page, 'watchlist').locator('canvas.grid-canvas')
+  const second = () => canvas.evaluate((el: any) => el.__grid?.getRow(1)?.symbol)
+  await expect.poll(second).toBe('QQQ')
+  const box = (await canvas.boundingBox())!
+  const x = box.x + 20
+  const border = box.y + 24 + 2 * 22 // QQQ / IWM
+  const links = () => page.evaluate(() => window.tasty.linkState())
+  const before = await links()
+  await page.mouse.move(x, border - 1)
+  await page.mouse.down()
+  await page.mouse.move(x, border + 1)
+  await page.mouse.up()
+  expect.soft(await links()).toEqual(before)
+
+  await page.mouse.move(x, border - 10)
+  await page.mouse.down()
+  await page.evaluate(() => window.tasty.editWatchlists({ op: 'remove', list: 'Main', symbol: 'SPY' }))
+  await expect.poll(second).toBe('IWM')
+  await page.mouse.up()
+  expect.soft(await links()).toEqual(before)
+  await page.mouse.click(x, border - 10)
+  await expect(panel(page, 'ticket').locator('.legs')).toContainText('IWM')
+})
+
+async function openChain() {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'SPY')
+  await page.evaluate(() => {
+    const staged: string[] = []
+    ;(window as any).staged = staged
+    window.tasty.on('stage', (order) => staged.push(order.legs[0].instrument.symbol))
+  })
+  return { page, chain, staged: () => page.evaluate(() => (window as any).staged) }
+}
+
+test('chain: crossing a quote boundary or scrolling one row during a press never stages', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: '±40' }).click()
+  const canvas = chain.locator('canvas.grid-canvas')
+  const row = () => canvas.evaluate((el: any) => {
+    const g = el.__grid
+    const r = g?.levels().atm
+    if (!/\d/.test(g?.drawn(r, 'cAsk')) || !/\d/.test(g.drawn(r + 1, 'cBid'))) return
+    const { left, top } = el.getBoundingClientRect()
+    const ask = g.cellPoint(r, 'cAsk')
+    const bid = g.cellPoint(r + 1, 'cBid')
+    return { x: left + ask.x, y: top + ask.y, bx: left + bid.x, by: top + bid.y, symbol: g.getRow(r).call }
+  })
+  await expect.poll(row).toBeTruthy()
+  const { x, y, bx, by, symbol } = (await row())!
+  for (const end of [y, by]) { // Other side of the same contract, then a different contract too.
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(bx, end)
+    await page.mouse.up()
+  }
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await canvas.evaluate((el) => el.closest('.grid-scroll')!.scrollBy(0, 22))
+  await expect.poll(async () => (await row())?.y).toBe(y - 22)
+  await page.mouse.up()
+  expect.soft(await canvas.getAttribute('title')).toBe('')
+  // The same canvas now shows another expiration under the stationary pointer.
+  await page.mouse.down()
+  await chain.locator('.exp-strip button.on + button').evaluate((el: HTMLButtonElement) => el.click())
+  await expect.poll(async () => {
+    const next = await row()
+    return next && next.symbol !== symbol
+  }).toBe(true)
+  await page.mouse.up()
+  const next = (await row())!
+  await page.mouse.move(next.x, next.y)
+  await page.mouse.down()
+  await canvas.dispatchEvent('pointercancel')
+  await page.mouse.up()
+  await page.screenshot({ path: test.info().outputPath('chain-cancelled.png') })
+  await page.mouse.click(next.x, next.y)
+  await expect(panel(page, 'ticket').locator('.legs')).toContainText(/SPY .*C/)
+  expect(await staged()).toEqual([next.symbol])
+  await page.screenshot({ path: test.info().outputPath('chain-picked.png') })
+})
+
+test('strategy: changing the quantity under a held Stage button requires a new press', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  const builder = chain.getByRole('region', { name: 'Strategy builder' })
+  const stage = builder.getByRole('button', { name: /^Stage/ })
+  await expect(stage).toBeEnabled()
+  await stage.hover()
+  await page.mouse.down()
+  await builder.getByLabel('Quantity').fill('2')
+  await page.mouse.up()
+  await expect(page.locator('.press-again')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('strategy-press.png') })
+  await stage.press('Enter')
+  await expect(panel(page, 'ticket').locator('.legs')).toContainText('SPY')
+  expect(await staged()).toHaveLength(1)
+})
+
+test('Positions: slipping off Close onto the row does not select its underlying', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const row = panel(page, 'positions').locator('tbody tr', { hasText: 'AAPL' }).first()
+  const close = row.getByRole('button', { name: 'Close' })
+  await close.hover()
+  await page.mouse.down()
+  await row.locator('td').first().hover()
+  await page.mouse.up()
+  const symbol = panel(page, 'ticket').locator('.symbol-input input').first()
+  await page.evaluate(() => window.tasty.resolve('AAPL'))
+  await expect(symbol).toHaveValue('')
+  await row.locator('td').first().click()
+  await expect(symbol).toHaveValue('AAPL')
+})
+
+test('Orders: a held symbol cannot select in a different link group', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const { orders, row } = await ordersWith(page, [1])
+  const symbol = row(0).locator('.link-symbol')
+  const links = () => page.evaluate(() => window.tasty.linkState())
+  const before = await links()
+  await symbol.hover()
+  await page.mouse.down()
+  await orders.locator('.link-picker > button').press('Enter')
+  await orders.locator('.link-menu button:not(.active):not(.link-none)').first().press('Enter')
+  await page.mouse.up()
+  await page.evaluate(() => window.tasty.resolve('MSFT'))
+  expect(await links()).toEqual(before)
+  await symbol.click()
+  await expect.poll(links).not.toEqual(before)
+})

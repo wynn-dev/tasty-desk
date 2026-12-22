@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { LockSettings } from '../src/shared/desktop'
 
+const events = vi.hoisted(() => new Map<string, () => void>())
 vi.mock('electron', () => ({
   app: { isPackaged: false },
-  powerMonitor: { on: () => {}, getSystemIdleTime: () => 0 },
+  powerMonitor: { on: (name: string, fn: () => void) => events.set(name, fn), getSystemIdleTime: () => 0 },
   systemPreferences: { canPromptTouchID: () => true, promptTouchID: async () => {} }
 }))
 
@@ -66,6 +67,41 @@ describe('H4: order authorization', () => {
     await tick()
     t.prompts[1].settle({ ok: true })
     await expect(b).resolves.toMatchObject({ scope: 'intent:B' })
+  })
+
+  it.each(['sleep', 'screen', 'manual'])('a second lock (%s) requires a fresh unlock even with a prompt open', async (reason) => {
+    const t = scripted()
+    const lock = make(t.auth, 'unlock')
+    lock.lockNow()
+    const old = lock.unlock()
+    lock.lockNow(reason)
+    const fresh = lock.unlock()
+    t.prompts[0].settle({ ok: true })
+    expect(await old).toMatchObject({ locked: true, reason, authenticating: true })
+    await expect(lock.authorize('intent:A', 'A', 'mock')).rejects.toThrow(/locked/i)
+    const same = lock.unlock()
+    expect(t.prompts).toHaveLength(2)
+    t.prompts[1].settle({ ok: false, error: 'Cancelled' })
+    expect((await fresh).locked).toBe(true)
+    expect((await same).locked).toBe(true)
+    const retry = lock.unlock()
+    t.prompts[2].settle({ ok: true })
+    expect((await retry).locked).toBe(false)
+    expect((await lock.authorize('intent:B', 'B', 'mock')).valid()).toBe(true)
+    expect(t.prompts).toHaveLength(3)
+  })
+
+  it('system events void order grants even when automatic locking is disabled', async () => {
+    const lock = new AppLock({ enabled: false, idleMinutes: 5, orderAuth: 'unlock' }, () => {}, () => {}, async () => ({ ok: true }))
+    lock.start()
+    const grant = await lock.authorize('intent:A', 'A', 'mock')
+    events.get('suspend')!()
+    expect(grant.valid()).toBe(false)
+    expect(lock.isLocked).toBe(false)
+    lock.lockNow()
+    const unlocking = lock.unlock()
+    events.get('lock-screen')!()
+    expect((await unlocking).locked).toBe(true)
   })
 
   it('locking during the prompt refuses the action even if Touch ID then succeeds', async () => {

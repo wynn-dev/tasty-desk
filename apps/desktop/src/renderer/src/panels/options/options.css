@@ -245,6 +245,7 @@
 }
 .sb-price .seg {
   flex: none;
+  flex-wrap: nowrap; /* the column is as wide as the whole line */
   align-self: center;
   margin-right: 4px;
 }

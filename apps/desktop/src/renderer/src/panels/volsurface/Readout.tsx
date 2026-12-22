@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { deltaLabel, IV_RAMP, SURFACE_FLAG, type SlicePoint } from '@shared/options'
 import { fmtTimeET } from '../../format'
 import type { SurfaceModel, ViewId } from './model'
@@ -210,8 +210,10 @@ export function ExpiryStrip({ model }: { model: SurfaceModel }) {
   useModel(model)
   const on = model.selected()?.slice.key
   const compared = model.compared().map((s) => s.key)
+  const strip = useRef<HTMLDivElement>(null)
+  useEffect(() => strip.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [on])
   return (
-    <div className="exp-strip">
+    <div className="exp-strip vs-strip" ref={strip}>
       {model.slices.map((s) => {
         const i = compared.indexOf(s.key)
         return (

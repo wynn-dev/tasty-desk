@@ -440,7 +440,7 @@ export function resolveSelection(slices: readonly Slice[], sel: SurfaceSelection
 // ---------------------------------------------------------------- 3D sheet
 
 /** Sheet quality: quoted on both sides, interpolated over a hole in the quotes, stale. */
-export const CELL = { quoted: 0, hole: 1, stale: 2 } as const
+export const CELL = { quoted: 0, hole: 1, stale: 2, none: 3 } as const
 
 export interface SheetNode {
   strike: number
@@ -463,8 +463,9 @@ export interface Sheet {
  * The sheet between the quoted smiles. Columns are lines of constant delta, so
  * a smile meets the same part of the next one; between expirations total
  * variance is linear in time at constant delta. Each row ends at its own first
- * and last quoted strike (columns past it collapse onto it), so the sheet
- * never reaches further than the quotes. An expiration without quotes is
+ * and last quoted strike (columns past it collapse onto it). Where only one of
+ * two neighbours is quoted there is nothing to interpolate: those cells are
+ * `none` and must not be drawn. An expiration without quotes is
  * bridged and the bridge is marked as a hole.
  */
 export function buildSheet(slices: readonly Slice[], columns = 44, sub = 5): Sheet {
@@ -499,7 +500,10 @@ export function buildSheet(slices: readonly Slice[], columns = 44, sub = 5): She
     if (!b) break
     const pb = sampled[r + 1]
     const hole = b.i - a.i > 1
-    const strip = pa.slice(1).map((_, j) => (hole ? CELL.hole : cellOf(pa[j].flag, pa[j + 1].flag, pb[j].flag, pb[j + 1].flag)))
+    const strip = pa.slice(1).map((_, j) => {
+      if (pa[j].strike === pa[j + 1].strike || pb[j].strike === pb[j + 1].strike) return CELL.none
+      return hole ? CELL.hole : cellOf(pa[j].flag, pa[j + 1].flag, pb[j].flag, pb[j + 1].flag)
+    })
     const xa = timePos(a.s.days)
     const xb = timePos(b.s.days)
     for (let q = 1; q <= sub; q++) {

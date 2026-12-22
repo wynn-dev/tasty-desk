@@ -117,7 +117,7 @@ export class Surface3D implements View {
     }
     for (let r = 0; r + 1 < g.rows; r++)
       for (let c = 0; c + 1 < g.cols; c++) {
-        if (g.sheet.cells[r][c] === CELL.hole) continue // one can look through a hole
+        if (g.sheet.cells[r][c] === CELL.hole || g.sheet.cells[r][c] === CELL.none) continue // one can look through
         const i = r * g.cols + c
         if (hit(i, i + 1, i + g.cols) || hit(i + 1, i + g.cols + 1, i + g.cols)) return true
       }
@@ -135,7 +135,7 @@ export class Surface3D implements View {
     return HALF_Y * (2 * ((iv - s.lo) / (s.hi - s.lo)) - 1)
   }
 
-  private build(aspect: number): Geometry | undefined {
+  private build(aspect: number, roomy: boolean): Geometry | undefined {
     const m = this.m
     if (!m.scale) return undefined
     const axis = m.axis
@@ -151,7 +151,7 @@ export class Surface3D implements View {
       else mix = 1 - (1 - t) ** 3
     }
     const sel = m.selected()
-    const key = [m.dataVersion, axis, mix, aspect, sel?.slice.key, m.selectedStrike(), m.compare.join()].join('|')
+    const key = [m.dataVersion, axis, mix, aspect, roomy, sel?.slice.key, m.selectedStrike(), m.compare.join()].join('|')
     if (this.geo?.key === key) return this.geo
 
     this.half = [Math.min(1.75, Math.max(1.05, aspect * 0.86)), HALF_Y, 1.05]
@@ -197,22 +197,23 @@ export class Surface3D implements View {
       const z = this.z(sl.days, tDomain)
       const on = sl.key === sel?.slice.key
       const mark = on || compared.has(sl.key)
-      let prev: { at: Vec3; flag: number } | undefined
+      const under = sheetReach(sheet, timePos(sl.days))
+      let prev: { at: Vec3; flag: number; strike: number } | undefined
       for (const p of sl.pts) {
         const px = x(p, sl.spot)
         if (px === undefined) continue
         const at: Vec3 = [px, this.y(p.iv), z]
         if (prev) {
           const solid = isQuoted(p.flag) && isQuoted(prev.flag)
-          const c = on ? AMBER : compared.has(sl.key) ? [0.93, 0.92, 0.89] : [0.055, 0.055, 0.055]
+          const c = on ? AMBER : compared.has(sl.key) ? [0.93, 0.92, 0.89] : bare(prev.strike, p.strike, under) ? [0.4, 0.39, 0.37] : [0.055, 0.055, 0.055]
           ;(mark ? over : lines).push(...prev.at, ...at, c[0], c[1], c[2], mark ? 1 : 0.85, on ? 2 : mark ? 1.5 : 1.25, solid ? 0 : 0.01 + prev.at[0] * 18 + 1000, solid ? 0 : 0.01 + px * 18 + 1000)
         }
-        prev = { at, flag: p.flag }
+        prev = { at, flag: p.flag, strike: p.strike }
         if (isQuoted(p.flag)) {
           points.push({ ref: { key: sl.key, strike: p.strike }, at })
           const t = ivColor((p.iv - s.lo) / (s.hi - s.lo)).map((v) => Math.min(1, v / 255 + 0.16))
           const c = on ? AMBER : t
-          dots.push(...at, c[0], c[1], c[2], 1, on ? 4.6 : 3, p.flag === SURFACE_FLAG.stale ? 1 : 0)
+          dots.push(...at, c[0], c[1], c[2], 1, (on ? 4.6 : 3) * (roomy ? 1 : 0.7), p.flag === SURFACE_FLAG.stale ? 1 : 0)
         }
       }
     }
@@ -253,10 +254,12 @@ export class Surface3D implements View {
         normals.set([-sx / l, 1 / l, -sz / l], (r * cols + c) * 3)
       }
     const s = this.m.scale!
-    const out = new Float32Array((rows - 1) * (cols - 1) * 6 * SHEET_STRIDE)
+    const drawn = sheet.cells.reduce((n, strip) => n + strip.filter((c) => c !== CELL.none).length, 0)
+    const out = new Float32Array(drawn * 6 * SHEET_STRIDE)
     let o = 0
     for (let r = 0; r + 1 < rows; r++)
-      for (let c = 0; c + 1 < cols; c++)
+      for (let c = 0; c + 1 < cols; c++) {
+        if (sheet.cells[r][c] === CELL.none) continue
         for (const [i, j] of [[0, 0], [0, 1], [1, 0], [0, 1], [1, 1], [1, 0]]) {
           const n = ((r + i) * cols + c + j) * 3
           out[o] = pos[n]
@@ -269,6 +272,7 @@ export class Surface3D implements View {
           out[o + 7] = sheet.cells[r][c]
           o += SHEET_STRIDE
         }
+      }
     return out
   }
 
@@ -289,9 +293,9 @@ export class Surface3D implements View {
       text(ctx, 'Smile, term, skew and heatmap work without it.', w / 2, h / 2 + 8, c.muted, 'center')
       return
     }
-    const g = this.build(Math.round((w / Math.max(1, h)) * 20) / 20)
-    if (!g) return
     const roomy = w > 520 && h > 300
+    const g = this.build(Math.round((w / Math.max(1, h)) * 20) / 20, roomy)
+    if (!g) return
     const cam = (this.cam = makeCamera(this.pose, this.half, w, h, roomy ? { left: 52, right: 84, top: 24, bottom: 24 } : { left: 38, right: 38, top: 14, bottom: 22 }))
     const turning = !!this.morph
     this.room(ctx, cam, g, turning)
@@ -522,6 +526,17 @@ export class Surface3D implements View {
     }
   }
 }
+
+/** The strikes of a quoted row that the sheet touches. */
+function sheetReach(sheet: Sheet, pos: number): [number, number] | undefined {
+  const r = sheet.nodes.findIndex((row) => row[0].pos === pos)
+  const touched = (c: number) => [r - 1, r].some((i) => (sheet.cells[i]?.[c] ?? CELL.none) !== CELL.none)
+  let reach: [number, number] | undefined
+  if (r >= 0) sheet.nodes[r].slice(1).forEach((n, c) => touched(c) && (reach = [reach?.[0] ?? sheet.nodes[r][c].strike, n.strike]))
+  return reach
+}
+/** Does a rib run past the sheet, over the dark room? It needs a lighter line there. */
+const bare = (a: number, b: number, reach: [number, number] | undefined) => !reach || (a + b) / 2 < reach[0] || (a + b) / 2 > reach[1]
 
 /** The earnings badge, as on the option chain. */
 export function badgeE(ctx: CanvasRenderingContext2D, x: number, y: number) {

@@ -84,7 +84,7 @@ export class HeatmapView implements View {
     const n = m.slices.length
     if (!n || !m.scale) return
     const small = w < 460
-    const b: Box = (this.box = { x0: small ? 40 : 96, y0: 34, x1: w - 14, y1: h - 14 })
+    const b: Box = (this.box = { x0: small ? 40 : 106, y0: 34, x1: w - 14, y1: h - 14 })
     if (b.x1 - b.x0 < 40 || b.y1 - b.y0 < 24) return
     const rowH = Math.min(54, (b.y1 - b.y0) / n)
     b.y1 = b.y0 + rowH * n

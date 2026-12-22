@@ -192,12 +192,14 @@ describe('colour mapping', () => {
 
 describe('sheet', () => {
   const flat = (days: number, iv: number, date: string, o = {}) => chain(date, days, () => iv, o)
+  /** kinds of the cells that are drawn */
+  const drawn = (cells: number[][]) => [...new Set(cells.flat())].filter((c) => c !== CELL.none)
   it('passes through the quoted smiles and is linear in total variance between them', () => {
     const slices = build(flat(20, 0.2, '2027-02-05'), flat(80, 0.3, '2027-04-09'))
     const { nodes, cells } = buildSheet(slices, 10, 4)
     expect(nodes).toHaveLength(5)
     expect(cells).toHaveLength(4)
-    expect(cells.flat().every((c) => c === CELL.quoted)).toBe(true)
+    expect(drawn(cells)).toEqual([CELL.quoted])
     expect(nodes[0][5].iv).toBeCloseTo(0.2, 6)
     expect(nodes[4][5].iv).toBeCloseTo(0.3, 6)
     const mid = nodes[2][5]
@@ -214,14 +216,25 @@ describe('sheet', () => {
     const [lo, hi] = ivRange(slices)!
     for (const n of nodes[0]) expect(n.iv >= lo - 1e-9 && n.iv <= hi + 1e-9).toBe(true)
   })
+  it('draws nothing where only one of two neighbours is quoted', () => {
+    const slices = build(flat(20, 0.2, '2027-02-05', { half: 2 }), flat(24, 0.2, '2027-02-09'))
+    const { nodes, cells } = buildSheet(slices, 40, 1)
+    expect(cells[0][0]).toBe(CELL.none)
+    expect(cells[0][39]).toBe(CELL.none)
+    expect(cells[0][20]).toBe(CELL.quoted)
+    cells[0].forEach((c, j) => {
+      const width = (row: number) => nodes[row][j + 1].strike - nodes[row][j].strike
+      expect(c === CELL.none).toBe(!(width(0) > 0 && width(1) > 0))
+    })
+  })
   it('marks the bridge over an unquoted expiration, holes in a smile and stale points', () => {
     const three = build(flat(20, 0.2, '2027-02-05'), flat(50, 0.2, '2027-03-07', { drop: () => true }), flat(80, 0.3, '2027-04-09'))
-    expect(buildSheet(three).cells.flat().every((c) => c === CELL.hole)).toBe(true)
-    const hole = buildSheet(build(flat(20, 0.2, '2027-02-05', { drop: (k: number) => k === 95 }), flat(80, 0.3, '2027-04-09'))).cells[0]
+    expect(drawn(buildSheet(three).cells)).toEqual([CELL.hole])
+    const hole = drawn(buildSheet(build(flat(20, 0.2, '2027-02-05', { drop: (k: number) => k === 95 }), flat(80, 0.3, '2027-04-09'))).cells)
     expect(hole).toContain(CELL.hole)
     expect(hole).toContain(CELL.quoted)
     const stale = buildSheet(build(flat(20, 0.2, '2027-02-05', { stale: () => true }), flat(80, 0.3, '2027-04-09'))).cells[0]
-    expect(stale.every((c) => c === CELL.stale)).toBe(true)
+    expect(drawn([stale])).toEqual([CELL.stale])
   })
   it('needs two quoted expirations', () => {
     expect(buildSheet(build(flat(20, 0.2, '2027-02-05')))).toEqual({ nodes: [], cells: [] })

@@ -48,7 +48,7 @@ describe('watchlist columns', () => {
   const text: TextWidths = { sym: 46, last: 42, chg: 36, pct: 47, bid: 42, ask: 42, vol: 42, high: 42, low: 42 }
 
   it('every number has room for itself and a gutter at any width, or is not shown', () => {
-    for (let width = 60; width <= 1200; width++) {
+    for (let width = 145; width <= 1200; width++) {
       const cols = layoutCols(width, text)
       let x = 0
       for (const c of cols) {
@@ -57,7 +57,7 @@ describe('watchlist columns', () => {
         if (c.id !== 'act' && c.id !== 'sym') expect(c.w, `${c.id} at ${width}`).toBeGreaterThanOrEqual(text[c.id] + 12)
       }
       expect(cols.map((c) => c.id)).toEqual(expect.arrayContaining(['sym', 'last']))
-      if (width >= 140) expect(x, `total at ${width}`).toBeLessThanOrEqual(width)
+      expect(x, `total at ${width}`).toBeLessThanOrEqual(width)
     }
   })
 
@@ -72,8 +72,16 @@ describe('watchlist columns', () => {
     expect(at(330, { ...text, last: 63, bid: 63, ask: 63 })).toBe('sym,last,chg,pct,act')
   })
 
-  it('a five-letter symbol is still whole at the smallest desk', () => {
-    const sym = layoutCols(123, text)[0]!
-    expect(sym.w).toBeGreaterThanOrEqual(text.sym + 8)
+  // A group is at least 160 px wide; a classic scrollbar takes 15 of them.
+  it('in the narrowest group the last price goes before any of the symbol', () => {
+    const at = (t: TextWidths) => layoutCols(145, t)
+    expect(at(text).map((c) => c.id).join()).toBe('sym,last,act')
+    for (const t of [text, { ...text, last: 80 }, { ...text, sym: 96 }]) {
+      const cols = at(t)
+      expect(cols[0]!.id).toBe('sym')
+      expect(cols[0]!.w).toBeGreaterThanOrEqual(t.sym + 12)
+      expect(cols.reduce((n, c) => n + c.w, 0)).toBeLessThanOrEqual(145)
+    }
+    expect(at({ ...text, sym: 96 }).map((c) => c.id).join()).toBe('sym,act')
   })
 })

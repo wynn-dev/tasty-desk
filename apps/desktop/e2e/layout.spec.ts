@@ -3,14 +3,33 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched } from './app'
 
-// The desk stays readable, and every control reachable, at any supported window size.
+// The desk stays readable, and every control reachable, at any size a window or a divider allows.
 let a: Launched
 test.afterEach(async () => a?.close())
 
+/** Give the window an outer size, as dragging its edge does, and wait until the page fills it. */
 async function resize(w: number, h: number, page = a.page) {
-  await (await a.app.browserWindow(page)).evaluate((b, s) => b.setContentSize(s[0]!, s[1]!), [w, h])
-  await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([w, h])
+  const win = await a.app.browserWindow(page)
+  await win.evaluate((b, s) => b.setSize(s[0]!, s[1]!), [w, h])
+  await expect
+    .poll(async () => {
+      const [size, content] = await win.evaluate((b) => [b.getSize(), b.getContentSize()])
+      return { size, fills: String(content) === String(await page.evaluate(() => [innerWidth, innerHeight])) }
+    })
+    .toEqual({ size: [w, h], fills: true })
 }
+
+/** Drag the divider at one side of the group `kind` is in, by `by` px or until it stops. */
+async function divider(page: Page, kind: string, side: 'left' | 'right' | 'top', by: number) {
+  const r = await group(page, kind).evaluate((g) => g.getBoundingClientRect().toJSON())
+  const x = side === 'left' ? r.left : side === 'right' ? r.right : r.left + r.width / 2
+  const y = side === 'top' ? r.top : r.top + r.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(side === 'top' ? x : x + by, side === 'top' ? y + by : y, { steps: 6 })
+  await page.mouse.up()
+}
+const group = (page: Page, kind: string) => page.locator('.dv-groupview', { has: page.locator(`[data-panel="${kind}"]`) }).first()
 
 /** Sizes over eight frames, and how many pixels have something drawn on them. */
 const sample = (canvas: Locator) =>
@@ -54,7 +73,7 @@ for (const kind of ['classic', 'overlay'])
     await pickSymbol(panel(page, 'timesales'), 'MSFT')
     const tape = page.getByLabel('Time & Sales', { exact: true })
     await expect(tape).toBeVisible({ timeout: 30_000 })
-    for (const [width, height] of [[1500, 920], [1024, 680], [1150, 380], [1300, 1000]] as const) {
+    for (const [width, height] of [[1500, 920], [1024, 680], [1150, 480], [1300, 1000]] as const) {
       await resize(width, height)
       for (const canvas of [page.locator('canvas[aria-label="Watchlist"]'), tape])
         await expect
@@ -70,7 +89,7 @@ test('small windows keep the account, connection, Agents and Lock, and never cut
   a = await launch()
   const { page } = a
   await expectConnected(page)
-  for (const [w, h] of [[1024, 680], [720, 520], [480, 380]] as const) {
+  for (const [w, h] of [[1024, 680], [720, 520], [720, 480]] as const) {
     await resize(w, h)
     const bar = page.locator('.statusbar')
     for (const l of [bar.locator('.env'), bar.locator('.acct-select'), page.locator('.agents-btn'), page.getByRole('button', { name: 'Lock Tasty Desk' }), page.locator('.titlebar .acct')])
@@ -103,14 +122,14 @@ const seen = (l: Locator) =>
   })
 
 /** The latest bars as the chart places them, and the room its candles have. */
-const candles = (chart: Locator) =>
-  chart.locator('.chart-canvas').evaluate((c: any) => {
+const candles = (chart: Locator, room = 80) =>
+  chart.locator('.chart-canvas').evaluate((c: any, room) => {
     const e = c.__engine
     const range = new Int32Array(2)
     const any = e.timeScale.visibleRange(range)
     const x = e.timeScale.x(e.series.length - 1)
-    return { fits: Math.abs(e.width - c.clientWidth) <= 1, last: x > 0 && x < e.plotWidth, some: any && range[1]! - range[0]! >= 5, tall: e.mainPane.height > 80 }
-  })
+    return { fits: Math.abs(e.width - c.clientWidth) <= 1, last: x > 0 && x < e.plotWidth, some: any && range[1]! - range[0]! >= 5, tall: e.mainPane.height > room }
+  }, room)
 
 /** Every one of them can be scrolled to and clicked. */
 async function allReachable(buttons: Locator, where: string) {
@@ -129,7 +148,7 @@ test('the chart and a position can be read in the smallest desk, and every toolb
   await pickSymbol(chart, 'AAPL')
   await expect(positions.locator('tbody tr').first()).toBeAttached()
   await expect.poll(() => chart.locator('.chart-canvas').evaluate((c: any) => c.__engine.series.length)).toBeGreaterThan(50)
-  for (const [w, h] of [[480, 380], [480, 460], [640, 480]] as const) {
+  for (const [w, h] of [[720, 480], [720, 560], [900, 480]] as const) {
     await resize(w, h)
     await expect.poll(() => candles(chart), { message: `candles at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true, tall: true })
     // A row's text is 12 px in the middle of its 21.
@@ -162,8 +181,8 @@ const frame = async (page: Page) => {
   const inside = f.b.x >= area.x && f.b.y >= area.y && f.b.x + f.b.width <= area.x + area.width && f.b.y + f.b.height <= area.y + area.height
   return { min: f.min, size: [f.b.width, f.b.height], inside }
 }
-const DESK = [480, 380]
-const POPOUT = [360, 380]
+const DESK = [720, 480]
+const POPOUT = [480, 380]
 
 /** Pop `component` out into its own window, at the smallest size that has. */
 async function popout(component: string) {
@@ -175,7 +194,7 @@ async function popout(component: string) {
   return page
 }
 
-test('a desk stops at 480x380 and a popout at 360x380; a second panel makes a popout a desk', async () => {
+test('a desk stops at 720x480 and a popout at 480x380; a second panel makes a popout a desk', async () => {
   a = await launch()
   await expectConnected(a.page)
   expect((await frame(a.page)).min).toEqual(DESK)
@@ -297,31 +316,271 @@ test('a list may be called what the New list… entry is called inside', async (
   await expect(wl.getByLabel('New list name')).toBeFocused()
 })
 
-test('menus stay inside a small window', async () => {
+/** Keep what is written on each canvas, and where, for `reads`. */
+const recordText = (page: Page) =>
+  page.evaluate(() => {
+    const ink = ((window as any).__ink = new WeakMap<HTMLCanvasElement, unknown[]>())
+    const fill = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (this: CanvasRenderingContext2D, text: string, x: number, y: number, ...max: number[]) {
+      const c = this.canvas
+      const m = this.getTransform()
+      const px = c.width / c.clientWidth || 1
+      const w = this.measureText(text).width
+      const left = (m.e + m.a * (x - (this.textAlign === 'right' ? w : this.textAlign === 'center' ? w / 2 : 0))) / px
+      const list = ink.get(c) ?? []
+      list.push({ text, left, right: left + (w * m.a) / px, y: (m.f + m.d * y) / px, size: `${c.width}x${c.height}` })
+      ink.set(c, list.slice(-3000))
+      return fill.call(this, text, x, y, ...max)
+    }
+  })
+
+/** Whether the panel shows a whole symbol or label, and a whole row or its picture: below the heading, above the scrollbar. */
+const reads = (p: Locator, kind: string) =>
+  p.evaluate((root, kind) => {
+    const box = (root.querySelector(kind === 'account' ? '.scroll' : '.grid-scroll, .ticket-body, .scroll') ?? root.querySelector('.panel')!) as HTMLElement
+    const b = box.getBoundingClientRect()
+    const edge = { left: b.left + box.clientLeft, top: b.top + box.clientTop, right: b.left + box.clientLeft + box.clientWidth, bottom: b.top + box.clientTop + box.clientHeight }
+    const whole = (r: { left: number; right: number; top: number; bottom: number }) => r.left >= edge.left - 1 && r.right <= edge.right + 1 && r.top >= edge.top - 1 && r.bottom <= edge.bottom + 1
+    const text = (el: Element) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      return range.getBoundingClientRect()
+    }
+    if (kind === 'chart') {
+      const c = root.querySelector('.chart-canvas') as any
+      const e = c?.__engine
+      if (!e) return 'no chart'
+      const range = new Int32Array(2)
+      const bars = e.timeScale.visibleRange(range) ? range[1]! - range[0]! : 0
+      const x = e.timeScale.x(e.series.length - 1)
+      return bars >= 3 && x > 0 && x < e.plotWidth && e.mainPane.height > 30 && Math.abs(e.width - c.clientWidth) <= 1 ? 'reads' : `${bars} bars, the last at ${x} of ${e.plotWidth}, ${e.mainPane.height} high`
+    }
+    if (['positions', 'orders', 'account', 'ticket'].includes(kind)) {
+      const head = root.querySelector('.scroll thead')
+      if (head) edge.top = head.getBoundingClientRect().bottom
+      const row = kind === 'ticket' ? root.querySelector('.qs-name') : root.querySelector('.scroll tbody tr:not(.group-row)')
+      const label = row?.querySelector(kind === 'ticket' ? 'b' : kind === 'account' ? 'td' : '.sym')
+      if (!row || !label) return 'no row'
+      if (!whole(text(label))) return `${label.textContent} is cut`
+      const r = row.getBoundingClientRect()
+      return whole({ ...text(label), left: edge.left, right: edge.right, top: r.top, bottom: r.bottom }) ? 'reads' : 'the first row is cut'
+    }
+    const c = root.querySelector(kind === 'surface' ? '.vs-main canvas' : 'canvas.grid-canvas') as HTMLCanvasElement | null
+    if (!c) return 'no canvas'
+    const at = c.getBoundingClientRect()
+    const all = (((window as any).__ink.get(c) ?? []) as { text: string; left: number; right: number; y: number; size: string }[]).filter((t) => t.size === `${c.width}x${c.height}`)
+    // 11 px either side of the middle is a row; a canvas may be wider than what is seen of it.
+    const shown = (t: { left: number; right: number; y: number }, half: number) => whole({ left: at.left + t.left, right: at.left + t.right, top: at.top + t.y - half, bottom: at.top + t.y + half })
+    if (kind === 'timesales') {
+      // Prices come from a sheet of drawn digits, not as text: look at the first row itself.
+      const px = c.width / c.clientWidth
+      const d = c.getContext('2d')!.getImageData(0, Math.round(26 * px), c.width, Math.round(15 * px)).data
+      const lit = (x: number) => { for (let i = x * 4; i < d.length; i += c.width * 4) if (Math.max(d[i]!, d[i + 1]!, d[i + 2]!) > 110) return true; return false }
+      const columns = Array.from({ length: c.width }, (_, x) => lit(x))
+      const n = columns.filter(Boolean).length
+      return n > 30 && !columns[0] && !columns.at(-1) && whole({ left: at.left, right: at.right, top: at.top, bottom: at.top + 43 }) ? 'reads' : `${n} columns of pixels in ${JSON.stringify(edge)}`
+    }
+    const strike = all.find((t) => t.text === 'STRIKE')
+    const middle = strike && (strike.left + strike.right) / 2
+    const found = all.filter((t) =>
+      kind === 'watchlist' ? t.text === 'SPY'
+      : kind === 'surface' ? /\d%$|\dd$/.test(t.text)
+      : middle !== undefined && Math.abs((t.left + t.right) / 2 - middle) < 1 && /^\d+(\.\d+)?$/.test(t.text) && t.y > 37
+    )
+    return found.some((t) => shown(t, kind === 'surface' ? 5 : 10)) ? 'reads' : `drawn: ${all.slice(-8).map((t) => `${t.text} at ${Math.round(t.left)}-${Math.round(t.right)},${Math.round(t.y)}`).join('; ')} in ${JSON.stringify(edge)}`
+  }, kind)
+
+const KINDS = [['watchlist', 'Watchlist'], ['chart', 'Chart'], ['ticket', 'Order Ticket'], ['positions', 'Positions'], ['orders', 'Orders'], ['account', 'Account'], ['chain', 'Option Chain'], ['timesales', 'Time & Sales'], ['surface', 'Vol Surface']] as const
+const SYMBOL: Record<string, string> = { chart: 'AAPL', ticket: 'AAPL', chain: 'SPY', timesales: 'MSFT', surface: 'SPY' }
+
+/** A resting order, so that Orders has a row. */
+async function rest() {
+  expect((await placeOrder(a.page, { orderType: 'Limit', timeInForce: 'Day', price: 100, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] })).ok).toBe(true)
+}
+
+/** Every group is at least 160x120 and lies on the desk, which fills the window. */
+const groupsHold = (page: Page) =>
+  page.locator('.dv-groupview').evaluateAll((all) =>
+    all.map((g) => g.getBoundingClientRect()).filter((r) => r.width < 159.5 || r.height < 119.5 || r.left < 0 || r.top < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5).map((r) => [r.x, r.y, r.width, r.height].join())
+  )
+
+test('at the smallest desk, with every divider at each of its stops, every panel shows a symbol and a whole row', async () => {
+  test.slow()
   a = await launch()
   const { page } = a
   await expectConnected(page)
-  const chart = panel(page, 'chart')
-  const inside = async (menu: Locator, what: string) => {
-    await expect(menu).toBeVisible()
-    const r = await menu.evaluate((el) => {
-      const b = el.getBoundingClientRect()
-      const at = (x: number, y: number) => el.contains(document.elementFromPoint(x, y))
-      return { in: b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight, corners: [at(b.left + 4, b.top + 4), at(b.right - 4, b.top + 4), at(b.left + 4, b.bottom - 4), at(b.right - 4, b.bottom - 4)], room: b.height > 60 }
-    })
-    expect(r, what).toEqual({ in: true, corners: [true, true, true, true], room: true })
+  await recordText(page)
+  await rest()
+  await resize(DESK[0]!, DESK[1]!)
+  await pickSymbol(panel(page, 'chart'), 'AAPL')
+  await pickSymbol(panel(page, 'ticket'), 'AAPL')
+  const check = async (p: Locator, kind: string, where: string) => {
+    expect(await groupsHold(page), where).toEqual([])
+    await expect.poll(() => reads(p, kind), { message: `${kind} ${where}`, timeout: 30_000 }).toBe('reads')
   }
-  for (const [w, h] of [[1024, 680], [720, 520], [480, 380]] as const) {
-    await resize(w, h)
-    await chart.getByRole('button', { name: 'Indicators' }).click()
-    await inside(page.locator('.ind-menu'), `indicators at ${w}`)
-    // Opening it used to scroll the chart sideways, under the watchlist.
-    expect(await chart.locator('.chart-body').evaluate((el) => el.getBoundingClientRect().left - el.closest('.dv-groupview')!.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0)
-    await page.keyboard.press('Escape')
-    await page.getByRole('button', { name: 'Add panel' }).first().click()
-    await inside(page.locator('.add-menu'), `add panel at ${w}`)
-    await page.getByRole('button', { name: 'Add panel' }).first().click()
+  // The desk as it comes: four panels, three dividers.
+  for (const [kind, side, by] of [['watchlist', 'right', -700], ['watchlist', 'right', 700], ['watchlist', 'right', -700], ['ticket', 'left', 700], ['ticket', 'left', -700], ['positions', 'top', -500], ['positions', 'top', 500]] as const) {
+    await divider(page, kind, side, by)
+    for (const k of ['watchlist', 'chart', 'ticket', 'positions']) await check(panel(page, k), k, `with ${kind} ${side} at ${by}`)
   }
+  // Positions is now in the smallest group there is. Each other panel takes its place, and that group its other shapes.
+  const at = await page.evaluate(() => [...document.querySelectorAll('.dv-groupview')].indexOf(document.querySelector('[data-panel="positions"]')!.closest('.dv-groupview')!))
+  const small = page.locator('.dv-groupview').nth(at)
+  for (const [kind, title] of KINDS) {
+    await small.getByRole('button', { name: 'Add panel' }).click()
+    await small.locator('.add-menu').getByText(title, { exact: true }).click()
+    const p = small.locator(`[data-panel="${kind}"]`)
+    await expect(p).toBeVisible()
+    if (kind === 'chart') {
+      // A symbol of its own, not the one the linked chart above it shows.
+      await p.locator('.link-picker > button').click()
+      await p.locator('.link-menu .link-none').click()
+    }
+    if (SYMBOL[kind]) await pickSymbol(p, kind === 'chart' ? 'NVDA' : SYMBOL[kind]!)
+    await expect.poll(() => small.evaluate((g) => [g.clientWidth, g.clientHeight])).toEqual([160, 120])
+    await check(p, kind, 'at 160x120')
+    for (const [side, by, where] of [['top', -500, 'narrow'], ['right', 700, 'large'], ['top', 500, 'short'], ['right', -700, 'back at 160x120']] as const) {
+      const r = await small.evaluate((g) => g.getBoundingClientRect().toJSON())
+      const [x, y] = side === 'top' ? [r.left + r.width / 2, r.top] : [r.right, r.top + r.height / 2]
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(side === 'top' ? x : x + by, side === 'top' ? y + by : y, { steps: 6 })
+      await page.mouse.up()
+      await check(p, kind, where)
+    }
+  }
+})
+
+test('every panel shows a symbol and a whole row in the smallest popout', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  await rest()
+  for (const [kind] of KINDS) {
+    const page = await popout(kind)
+    await recordText(page)
+    // One frame at another size, so that what is drawn once is drawn again.
+    await resize(POPOUT[0]! + 20, POPOUT[1]! + 20, page)
+    await resize(POPOUT[0]!, POPOUT[1]!, page)
+    const p = panel(page, kind)
+    if (SYMBOL[kind]) await pickSymbol(p, SYMBOL[kind]!)
+    await expect.poll(() => reads(p, kind), { message: kind, timeout: 30_000 }).toBe('reads')
+    if (kind === 'surface') {
+      await p.getByRole('button', { name: 'Smile', exact: true }).click()
+      // A strike chosen by hand, so that the way back to the money shows.
+      await p.locator('.vs-main canvas').focus()
+      await page.keyboard.press('ArrowRight')
+      const atm = p.locator('.vs-read').getByRole('button', { name: 'ATM' })
+      await expect(atm).toBeVisible()
+      await expect.poll(() => reachable(atm), { message: 'ATM' }).toBe(true)
+    }
+    await page.close()
+  }
+})
+
+test('a saved desk with smaller groups than allowed comes back at the minimum, and scrolls to its last one', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const { home, server } = a
+  const file = join(home, 'state.json')
+  await expect.poll(() => { try { return Object.keys(JSON.parse(readFileSync(file, 'utf8')).layouts).length } catch { return 0 } }).toBe(1)
+  await a.close({ keepHome: true, keepServer: true })
+  try {
+    const state = JSON.parse(readFileSync(file, 'utf8'))
+    const win = (Object.values(state.layouts)[0] as any).windows[0]
+    const from: any = Object.values(win.layout.panels)[0]
+    const ids = ['watchlist', 'positions', 'orders', 'timesales', 'account']
+    const data = ids.map((id) => ({ type: 'leaf', data: { views: [id], activeView: id, id: `g-${id}` }, size: 80 }))
+    win.layout = {
+      grid: { root: { type: 'branch', data, size: 350 }, width: 400, height: 350, orientation: 'HORIZONTAL' },
+      panels: Object.fromEntries(ids.map((id) => [id, { ...from, id, contentComponent: id, title: id, params: { link: 'none' } }])),
+      activeGroup: 'g-watchlist'
+    }
+    win.bounds = { x: 100, y: 100, width: 400, height: 300 }
+    writeFileSync(file, JSON.stringify(state))
+    a = await launch({ home, server })
+    const { page } = a
+    await expectConnected(page)
+    expect((await frame(page)).size).toEqual(DESK)
+    // Five groups of 160 px are wider than a desk of 720.
+    const width = () => page.locator('.dv-groupview').evaluateAll((all) => all.map((g) => Math.round(g.getBoundingClientRect().width)))
+    await expect.poll(width).toEqual([160, 160, 160, 160, 160])
+    const amount = panel(page, 'account').locator('tbody td.num').first()
+    await amount.scrollIntoViewIfNeeded()
+    expect(await reachable(amount)).toBe(true)
+  } finally {
+    await a.close()
+    await server.stop()
+  }
+})
+
+/** The menu is whole, inside the window, and nothing lies over it. */
+async function inside(menu: Locator, what: string) {
+  await expect(menu, what).toBeVisible()
+  const r = await menu.evaluate((el) => {
+    const b = el.getBoundingClientRect()
+    const at = (x: number, y: number) => el.contains(document.elementFromPoint(x, y))
+    return { in: b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight, corners: [at(b.left + 4, b.top + 4), at(b.right - 4, b.top + 4), at(b.left + 4, b.bottom - 4), at(b.right - 4, b.bottom - 4)] }
+  })
+  expect(r, what).toEqual({ in: true, corners: [true, true, true, true] })
+}
+
+/** Open every menu there is in a group, one after the other. `p` is the chart in it. */
+async function everyMenu(page: Page, g: Locator, where: string) {
+  const chart = g.locator('[data-panel="chart"]')
+  const more = chart.getByRole('button', { name: 'More tools' })
+  expect(await more.count()).toBeGreaterThan(3)
+  for (const b of await more.all()) {
+    await b.scrollIntoViewIfNeeded()
+    await b.click()
+    await inside(chart.locator('.tool-flyout'), `tools ${await b.getAttribute('title')} ${where}`)
+    await chart.locator('.tool-flyout button').last().click()
+  }
+  await chart.getByRole('button', { name: 'Pointer' }).click()
+  await chart.getByRole('button', { name: 'Indicators' }).click()
+  await inside(chart.locator('.ind-menu'), `indicators ${where}`)
+  // Opening it used to scroll the chart sideways, under the watchlist.
+  expect(await chart.locator('.chart-body').evaluate((el) => el.getBoundingClientRect().left - el.closest('.dv-groupview')!.getBoundingClientRect().left)).toBeGreaterThanOrEqual(0)
+  await page.keyboard.press('Escape')
+  await chart.locator('.link-picker > button').click()
+  await inside(chart.locator('.link-menu'), `link colors ${where}`)
+  await chart.locator('.link-menu .link-none').click()
+  const input = chart.locator('.symbol-input input')
+  await input.click()
+  await input.fill('A')
+  await inside(chart.locator('.search-hits'), `symbols ${where}`)
+  await page.keyboard.press('Escape')
+  await g.getByRole('button', { name: 'Add panel' }).click()
+  await inside(g.locator('.add-menu'), `add panel ${where}`)
+  await g.locator('.add-menu').getByText('Option Chain').click()
+  const chain = g.locator('[data-panel="chain"]')
+  await pickSymbol(chain, 'SPY')
+  await chain.getByRole('button', { name: /Columns/ }).click()
+  // This one hangs on the window, not in the panel.
+  await inside(page.locator('.col-menu'), `columns ${where}`)
+  await page.keyboard.press('Escape')
+}
+
+test('every menu opens inside the window, in the smallest desk and popout, at both sides', async () => {
+  test.slow()
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await resize(DESK[0]!, DESK[1]!)
+  const groups = page.locator('.dv-groupview')
+  // As narrow as they get: the group at the left edge, and the one at the right.
+  await divider(page, 'watchlist', 'right', -700)
+  await divider(page, 'ticket', 'left', 700)
+  for (const [kind, where] of [['ticket', 'at the right edge'], ['watchlist', 'at the left edge']] as const) {
+    const n = await page.evaluate((k) => [...document.querySelectorAll('.dv-groupview')].indexOf(document.querySelector(`[data-panel="${k}"]`)!.closest('.dv-groupview')!), kind)
+    const g = groups.nth(n)
+    expect(await g.evaluate((el) => el.getBoundingClientRect().width)).toBe(160)
+    await g.getByRole('button', { name: 'Add panel' }).click()
+    await inside(g.locator('.add-menu'), `add panel first ${where}`)
+    await g.locator('.add-menu').getByText('Chart').click()
+    await everyMenu(page, g, where)
+  }
+  const pop = await popout('chart')
+  await everyMenu(pop, pop.locator('.dv-groupview').first(), 'in the smallest popout')
 })
 
 test('numbers in the Watchlist never run together', async () => {
@@ -354,10 +613,12 @@ test('numbers in the Watchlist never run together', async () => {
       runs.push((to - from) / px)
       return { columns: runs.length, widest: Math.max(...runs), width: c.clientWidth }
     })
-  for (const [w, h, columns] of [[1500, 920, 6], [1150, 380, 5], [1024, 680, 4], [720, 520, 3], [480, 380, 2]] as const) {
-    await resize(w, h)
+  await resize(1500, 920)
+  for (const [width, columns] of [[430, 6], [330, 5], [260, 4], [225, 3], [160, 2]] as const) {
+    const now = await group(page, 'watchlist').evaluate((g) => g.getBoundingClientRect().width)
+    await divider(page, 'watchlist', 'right', width - now)
     // Each column stands apart, and none is wider than one number or symbol.
-    await expect.poll(async () => { const g = await gaps(); return { columns: g.columns, one: g.widest < 60 } }, { message: `columns at ${w}x${h}` }).toEqual({ columns, one: true })
+    await expect.poll(async () => { const g = await gaps(); return { columns: g.columns, one: g.widest < 60 } }, { message: `columns at ${width}` }).toEqual({ columns, one: true })
   }
 })
 
@@ -373,8 +634,9 @@ test('New list… asks for a name; importing twice adds nothing twice', async ()
 
   await pick.selectOption('__new')
   await expect(name).toBeFocused()
-  // The whole form is there in a small window too.
-  await resize(480, 380)
+  // The whole form is there in the narrowest group too.
+  await resize(720, 480)
+  await divider(page, 'watchlist', 'right', -700)
   for (const l of [name, wl.getByRole('button', { name: 'Create' }), wl.getByRole('button', { name: 'Cancel' })]) expect(await reachable(l)).toBe(true)
   await resize(1500, 920)
   await name.press('Escape')
@@ -478,7 +740,7 @@ test('a spread shows every leg whole, with its price and Remove, in any window',
   })
   const rows = panel(page, 'ticket').locator('table.legs tbody tr')
   await expect(rows).toHaveCount(2)
-  for (const [w, h] of [[1680, 1000], [1024, 680], [720, 520], [480, 380]] as const) {
+  for (const [w, h] of [[1680, 1000], [1024, 680], [720, 520], [720, 480]] as const) {
     await resize(w, h)
     await expect
       .poll(() =>

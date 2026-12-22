@@ -561,6 +561,17 @@ table.grid {
   .grid.kv td.num {
     margin-left: auto;
   }
+  /* what an order is comes before when it was sent */
+  .grid.orders th:first-child,
+  .grid.orders td:first-child:not([colspan]) {
+    display: none;
+  }
+}
+/* with room for one row only, an order is one line */
+@container (max-width: 260px) or (max-height: 190px) {
+  .grid.orders td.wrap {
+    white-space: nowrap;
+  }
 }
 .clickable {
   cursor: pointer;

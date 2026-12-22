@@ -420,7 +420,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
         <Empty>No {filter === 'all' ? '' : filter} orders</Empty>
       ) : (
         <div className="scroll">
-          <table className="grid">
+          <table className="grid orders">
             <thead>
               <tr>
                 <th>Time</th>

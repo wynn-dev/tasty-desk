@@ -71,6 +71,8 @@ export function watchSurface(symbol: string, cb: (s: VolSurface) => void): () =>
   if (cur) queueMicrotask(() => set!.has(cb) && cb(cur))
   return () => {
     set!.delete(cb)
+    // Nobody keeps it current any more: the next watcher waits for a fresh one.
+    if (!set!.size) surfaces.delete(sym)
     tasty.unsubscribeSurface(sym)
   }
 }

@@ -203,6 +203,7 @@ interface SurfaceExpiry {
   ivs: (number | null)[]       // OTM side; the two sides are averaged at the ATM strike
   deltas: (number | null)[]    // call-equivalent (put delta + 1)
   flags: number[]              // quality per strike
+  bidIvs?, askIvs?             // (number | null)[]: the quote's bid and ask in volatility, around `ivs`; null when not quoted or not live
   atmIv?, metricsIv?           // ATM IV at the spot; tastytrade's IV for the expiration (cross-check)
   straddle?, expectedMove?     // ATM call + put mid; spot · atmIv · √t
   rr25?, bf25?, rr10?, bf10?   // risk reversal IV(c) − IV(p); butterfly (IV(c) + IV(p)) / 2 − ATM

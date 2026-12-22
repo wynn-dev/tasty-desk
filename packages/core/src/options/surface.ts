@@ -4,7 +4,7 @@
 // tests feed it synthetic smiles.
 
 import type { ExpirationKind, SurfaceExpiry, VolSurface } from '../types'
-import { bsDelta, expectedMove, mid } from './math'
+import { bsDelta, expectedMove, impliedVol, mid } from './math'
 
 export const SURFACE_FLAG = { live: 0, interpolated: 1, extrapolated: 2, stale: 3, missing: 4 } as const
 
@@ -78,6 +78,24 @@ export function ivAtDelta(e: Pick<SurfaceExpiry, 'deltas' | 'ivs'>, callDelta: n
   return extra && !allowFlat ? undefined : y
 }
 
+/**
+ * A quote's bid and ask in volatility, around the feed's IV. The feed's IV
+ * includes rates and dividends that we do not know, so the quote is not
+ * inverted on its own (that would shift long-dated bids and asks off the
+ * smile): only its distance from the midpoint is converted.
+ */
+export function quoteIvs(o: OptionSample | undefined, S: number | undefined, K: number, t: number, call: boolean): { bid?: number; ask?: number } {
+  const m = mid(o?.bid, o?.ask)
+  if (!o || !validIv(o.iv) || S === undefined || m === undefined) return {}
+  const at = impliedVol(m, S, K, t, call)
+  if (at === undefined) return {}
+  const side = (px: number) => {
+    const v = impliedVol(px, S, K, t, call)
+    return v === undefined || !validIv(o.iv! + v - at) ? undefined : o.iv! + v - at
+  }
+  return { bid: side(o.bid!), ask: side(o.ask!) }
+}
+
 function buildExpiry(x: SurfaceInputExpiry, now: number, staleMs: number): SurfaceExpiry & { _dataAt: number } {
   const S = x.spot
   const n = x.strikes.length
@@ -85,6 +103,8 @@ function buildExpiry(x: SurfaceInputExpiry, now: number, staleMs: number): Surfa
   const ivs: (number | null)[] = new Array(n)
   const deltas: (number | null)[] = new Array(n)
   const flags: number[] = new Array(n)
+  const bidIvs: (number | null)[] = new Array(n).fill(null)
+  const askIvs: (number | null)[] = new Array(n).fill(null)
   let dataAt = 0
   let atmIdx = -1
   if (S !== undefined) {
@@ -143,6 +163,10 @@ function buildExpiry(x: SurfaceInputExpiry, now: number, staleMs: number): Surfa
     } else {
       flags[i] = SURFACE_FLAG.live
       live++
+      const q = use.map((side) => quoteIvs(side === 'c' ? c : p, S, row.strike, x.t, side === 'c'))
+      const avg = (k: 'bid' | 'ask') => (q.every((v) => v[k] !== undefined) ? r4(q.reduce((a, v) => a + v[k]!, 0) / q.length) : null)
+      bidIvs[i] = avg('bid')
+      askIvs[i] = avg('ask')
     }
   }
 
@@ -176,6 +200,8 @@ function buildExpiry(x: SurfaceInputExpiry, now: number, staleMs: number): Surfa
     ivs: ivs.map((v) => (v === null ? null : r4(v))),
     deltas: deltas.map((v) => (v === null ? null : r4(v))),
     flags,
+    bidIvs,
+    askIvs,
     metricsIv: x.metricsIv,
     quality: { points: n, live, stale, missing },
     _dataAt: dataAt

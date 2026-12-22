@@ -24,7 +24,7 @@ import { applyAccount, applyAccounts, approvals, clearAccounts, hasAccount, mark
 import { confirmTrade, deviceKey, dropTradeKey, forgetDeviceKeys, hasTradeHardware, localTradeKey, tradePublicKey } from './device'
 import { tradeKeyReason } from './gate'
 import { alarms, clearIntents, putIntents } from './intents'
-import { setMetrics, setSurface } from './optionsData'
+import { clearOptionsData, markSurfacesStale, setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
 import { mark, markResumeLive, markResumeStart } from './perf'
 import { applyBatch, markAllStale } from './quotes'
@@ -142,6 +142,7 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
     if (state !== 'ready') {
       markAllStale()
       markAccountsStale()
+      markSurfacesStale()
       // the server sends the ones still open again after a reconnect
       approvals.set([])
     }
@@ -204,6 +205,7 @@ function forgetServerData() {
   clearAccounts()
   clearIntents()
   clearTicks()
+  clearOptionsData()
   dropCache()
 }
 

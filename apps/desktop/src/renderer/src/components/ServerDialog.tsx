@@ -112,7 +112,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
         setPairing(false)
         setLinkOrCode('')
       },
-      'Paired. This device starts with read and preview permissions unless the code granted more.'
+      'Paired.'
     )
 
   const canTrade = server.permissions.includes('trade')
@@ -157,7 +157,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
           </dl>
         )}
         {paired && server.error && server.state !== 'connected' && server.error !== err && <p className="error-box">{server.error}</p>}
-        {connected && !canTrade && (
+        {connected && !canTrade && !pairing && (
           <p className="muted">
             This device can review orders but not send them. To allow it, on the server run{' '}
             <code>tdsrv devices grant {server.deviceId} trade modify</code>.
@@ -166,12 +166,20 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
 
         {pairing ? (
           <>
-            <ol className="help">
-              <li>
-                On the server, run <code>tdsrv pair</code>.
-              </li>
-              <li>Paste the link it prints, or enter the server URL and the code.</li>
-            </ol>
+            {server.deviceId ? (
+              <p className="muted">
+                Pairing again creates a new device with only the permissions in the code. The old device stays listed
+                on its server, where you can revoke it. To change permissions on this device, use{' '}
+                <code>tdsrv devices grant</code> or <code>tdsrv devices deny</code>.
+              </p>
+            ) : (
+              <ol className="help">
+                <li>
+                  On the server, run <code>tdsrv pair</code>.
+                </li>
+                <li>Paste the link it prints, or enter the server URL and the code.</li>
+              </ol>
+            )}
             <label>
               Pairing link or code
               <input
@@ -239,7 +247,15 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
             </button>
           )}
           {paired && !pairing && (
-            <button disabled={busy} onClick={() => setPairing(true)}>
+            <button
+              disabled={busy}
+              onClick={() => {
+                setMsg(null)
+                setErr(null)
+                setUrl(server.url ?? '')
+                setPairing(true)
+              }}
+            >
               Pair again…
             </button>
           )}

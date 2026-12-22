@@ -810,45 +810,140 @@ test('a chain in a low group says which expiration it shows, and changes it', as
   await divider(page, 'chain', 'top', -500)
   await expect(chain.locator('.exp-strip')).toBeVisible()
   await expect(pick).toBeHidden()
+  // It opens at the chosen date, the last one, and keeps it in view as it gets wider and narrower.
+  const chosen = () =>
+    chain.locator('.exp-strip button.on').evaluate((b) => {
+      const [r, s] = [b.getBoundingClientRect(), b.parentElement!.getBoundingClientRect()]
+      return { last: !b.nextElementSibling, inside: r.left >= s.left - 0.5 && r.right <= s.right + 0.5 }
+    })
+  await expect.poll(chosen).toEqual({ last: true, inside: true })
+  for (const by of [-200, 200]) {
+    await divider(page, 'watchlist', 'right', by)
+    await expect.poll(chosen).toEqual({ last: true, inside: true })
+  }
 })
 
-test('a chain made narrower in one drag keeps its strikes whole, until it is scrolled by hand', async () => {
-  a = await launch()
-  const { page } = a
-  await expectConnected(page)
-  await resize(DESK[0]!, DESK[1]!)
-  const g = await spot(page, 'watchlist')
-  await g.getByRole('button', { name: 'Add panel' }).click()
-  await page.locator('.add-menu').getByText('Option Chain').click()
-  const chain = panel(page, 'chain')
-  await pickSymbol(chain, 'SPX')
-  const canvas = chain.locator('canvas.grid-canvas')
-  await expect(canvas).toBeVisible()
-  const strike = () =>
-    canvas.evaluate(async (el: any) => {
-      for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
-      const view = el.closest('.grid-scroll')
-      const ctx = document.createElement('canvas').getContext('2d')!
-      ctx.font = 'bold 12px ' + getComputedStyle(el).fontFamily
-      const atm = el.__grid.levels().atm
-      const half = ctx.measureText(el.__grid.getRow(atm).strike.toLocaleString('en-US')).width / 2
-      const x = el.__grid.cellPoint(atm, 'strike').x - view.scrollLeft
-      return { whole: x - half >= 0 && x + half <= view.clientWidth, width: view.clientWidth, left: Math.round(view.scrollLeft) }
+/** Every price in view of a chain: is its text whole where one is drawn, and what does pointing at it offer? */
+const prices = (canvas: Locator) =>
+  canvas.evaluate(async (el: any) => {
+    for (let i = 0; i < 4; i++) await new Promise((r) => requestAnimationFrame(r))
+    const [grid, view] = [el.__grid, el.closest('.grid-scroll')]
+    const [left, width, height] = [view.scrollLeft, view.clientWidth, view.clientHeight]
+    const box = el.getBoundingClientRect()
+    const ctx = document.createElement('canvas').getContext('2d')!
+    const family = getComputedStyle(el).fontFamily
+    const measure = (s: string, bold = false) => {
+      ctx.font = `${bold ? 600 : 400} 12px ${family}`
+      return ctx.measureText(s).width
+    }
+    const [first, last] = grid.visibleRows()
+    const w = grid.cellPoint(first, 'cAsk').x - grid.cellPoint(first, 'cBid').x
+    const cut: string[] = []
+    const wrong: string[] = []
+    const blank: { x: number; y: number }[] = []
+    let drawn = 0
+    for (let r = first; r <= last; r++)
+      for (const id of ['cBid', 'cAsk', 'pBid', 'pAsk']) {
+        const { x, y } = grid.cellPoint(r, id)
+        // The part of the cell in view, and a point in it.
+        const [a, b] = [Math.max(x - w / 2, left), Math.min(x + w / 2, left + width)]
+        if (b - a < 4 || y < 40 || y > height - 2) continue
+        const text = grid.drawn(r, id)
+        const at = { x: box.left + (a + b) / 2, y: box.top + y }
+        el.dispatchEvent(new MouseEvent('mousemove', { clientX: at.x, clientY: at.y, bubbles: true }))
+        const offer = el.title
+        if (text) {
+          drawn++
+          const end = x + w / 2 - 6
+          if (end - measure(text) < left - 0.5 || end > left + width || y - 5 < 37 || y + 5 > height) cut.push(`${id} ${text}`)
+          if (!/^(Sell|Buy) (call|put)/.test(offer)) wrong.push(`${id} ${text} offers nothing`)
+        } else {
+          blank.push(at)
+          if (offer || el.style.cursor) wrong.push(`${id} is blank and offers ${offer}`)
+        }
+      }
+    el.dispatchEvent(new MouseEvent('mouseleave'))
+    const atm = grid.levels().atm
+    const strike = grid.cellPoint(atm, 'strike').x - left
+    const half = measure(grid.getRow(atm).strike.toLocaleString('en-US'), true) / 2
+    return { cut, wrong, blank, drawn, width, left, strike: strike - half >= -0.5 && strike + half <= width, ask: grid.drawn(atm, 'cAsk'), bid: grid.drawn(atm, 'cBid') }
+  })
+
+// At the money the first date's bids have two digits before the point, the last one's three.
+for (const [which, digits] of [['first', 2], ['last', 3]] as const)
+  test(`an SPX chain shows a ${digits}-digit price whole or not at all at every width, and a blank one cannot be clicked`, async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    await resize(DESK[0]!, DESK[1]!)
+    const g = await spot(page, 'watchlist')
+    await g.getByRole('button', { name: 'Add panel' }).click()
+    await page.locator('.add-menu').getByText('Option Chain').click()
+    const chain = panel(page, 'chain')
+    await pickSymbol(chain, 'SPX')
+    const canvas = chain.locator('canvas.grid-canvas')
+    await expect(canvas).toBeVisible()
+    await expect(chain.locator('.exp-strip button', { hasText: 'AM' }).first()).toBeAttached()
+    const date = chain.locator('.exp-strip button')[which]()
+    await date.click()
+    await expect(date).toHaveClass('on')
+    await expect.poll(async () => (await canvas.evaluate((el: any) => el.__grid.getRow(el.__grid.levels().atm)?.cBid ?? '')).split('.')[0].length).toBe(digits)
+    const leg = panel(page, 'ticket').locator('.legs')
+    let blanks = 0
+    /** Whole prices only, and nothing happens where there is none. */
+    const check = async (where: string) => {
+      const p = await prices(canvas)
+      expect({ cut: p.cut, wrong: p.wrong }, where).toEqual({ cut: [], wrong: [] })
+      for (const at of p.blank.slice(0, 2)) await page.mouse.click(at.x, at.y)
+      blanks += p.blank.length
+      return p
+    }
+    const y = (await g.boundingBox())!.y + 130
+    for (const x of [420, 300, 250, 190, 178, 150, 170, 210, 330, 150]) {
+      const from = (await g.boundingBox())!
+      await page.mouse.move(from.x + from.width, y)
+      await page.mouse.down()
+      await page.mouse.move(x, y, { steps: 3 })
+      const p = await check(`dragged to ${x}`)
+      expect({ strike: p.strike, price: !!(p.bid || p.ask) }, `at the money, dragged to ${x}`).toEqual({ strike: true, price: true })
+      await page.mouse.up()
+    }
+    expect(await g.evaluate((el) => el.clientWidth)).toBe(160)
+    // By hand, at the narrowest: anywhere, and it stays there while the divider moves, at 0 too.
+    for (const left of [40, 90, 1000, 3, 0]) {
+      await canvas.evaluate((el, left) => { el.closest('.grid-scroll')!.scrollLeft = left }, left)
+      const at = (await check(`scrolled to ${left}`)).left
+      if (left > 40) continue
+      expect(at).toBe(left)
+      await divider(page, 'chain', 'right', 8)
+      expect((await check(`scrolled to ${left}, then wider`)).left).toBe(left)
+      await divider(page, 'chain', 'right', -8)
+    }
+    // An order's mark needs room beside the strikes, so the grid scrolls by itself to keep them whole. At 0 by hand, it stays at 0.
+    const call = await canvas.evaluate((el: any) => el.__grid.getRow(el.__grid.levels().atm).call)
+    const placed = await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 0.05, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity Option', symbol: call, quantity: 1, action: 'Buy to Open' }] })
+    expect(placed).toMatchObject({ ok: true })
+    const left = () => canvas.evaluate((el) => el.closest('.grid-scroll')!.scrollLeft)
+    await divider(page, 'chain', 'right', 300)
+    await divider(page, 'chain', 'right', -400)
+    await expect.poll(left).toBeGreaterThan(5)
+    expect((await check('with an order')).strike).toBe(true)
+    await canvas.evaluate((el) => { el.closest('.grid-scroll')!.scrollLeft = 0 })
+    await check('with an order, scrolled to 0')
+    await divider(page, 'chain', 'right', 8)
+    await check('with an order, scrolled to 0, then wider')
+    expect(await left()).toBe(0)
+    expect(blanks).toBeGreaterThan(0)
+    await expect(leg).not.toContainText(/SPXW? \d+\/\d+/)
+    // A price that is there still goes into the ticket.
+    const ask = await canvas.evaluate((el: any) => {
+      const b = el.getBoundingClientRect()
+      const at = el.__grid.cellPoint(el.__grid.levels().atm, 'cAsk')
+      return { x: b.left + at.x, y: b.top + at.y }
     })
-  const r = (await g.boundingBox())!
-  const y = r.y + 130
-  await page.mouse.move(r.x + r.width, y)
-  await page.mouse.down()
-  for (const x of [190, 178, 170, 150, 200, 165, 150]) {
-    await page.mouse.move(x, y)
-    expect((await strike()).whole, `at ${x}`).toBe(true)
-  }
-  await page.mouse.up()
-  // Scrolled to the calls by hand, it stays there while the divider moves.
-  await canvas.evaluate((el) => { el.closest('.grid-scroll')!.scrollLeft = 3 })
-  await divider(page, 'chain', 'right', 8)
-  expect((await strike()).left).toBe(3)
-})
+    await page.mouse.click(ask.x, ask.y)
+    await expect(leg).toContainText(/SPXW? \d+\/\d+.* \d+C/)
+  })
 
 test('a Smile in a low dock shows the state of the chosen quote and the way back to the money', async () => {
   a = await launch()

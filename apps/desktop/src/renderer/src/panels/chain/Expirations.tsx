@@ -40,11 +40,20 @@ export function ExpirationPick({ views, selected, onSelect }: { views: Expiratio
 
 export const Expirations = memo(function Expirations({ views, selected, onSelect }: { views: ExpirationView[]; selected?: string; onSelect: (key: string) => void }) {
   const ref = useRef<HTMLDivElement>(null)
+  // The chosen date is in view when it changes, and when the strip appears or changes size.
   useLayoutEffect(() => {
-    const on = ref.current?.querySelector<HTMLElement>('button.on')
-    if (!ref.current || !on) return
-    const { scrollLeft, clientWidth } = ref.current
-    if (on.offsetLeft < scrollLeft || on.offsetLeft + on.offsetWidth > scrollLeft + clientWidth) ref.current.scrollLeft = on.offsetLeft - (clientWidth - on.offsetWidth) / 2
+    const strip = ref.current
+    if (!strip) return
+    const show = () => {
+      const on = strip.querySelector<HTMLElement>('button.on')
+      if (!on) return
+      const { scrollLeft, clientWidth } = strip
+      if (on.offsetLeft < scrollLeft || on.offsetLeft + on.offsetWidth > scrollLeft + clientWidth) strip.scrollLeft = on.offsetLeft - (clientWidth - on.offsetWidth) / 2
+    }
+    // It also calls back once when it starts, before the next paint.
+    const ro = new ResizeObserver(show)
+    ro.observe(strip)
+    return () => ro.disconnect()
   }, [selected])
   return (
     <div

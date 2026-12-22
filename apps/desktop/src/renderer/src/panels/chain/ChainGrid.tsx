@@ -25,6 +25,7 @@ import {
   drawNumericRight,
   getGridTheme,
   GRID_FLASH_MS,
+  numericWidth,
   tryGetNumericAtlas,
   type NumericAtlas
 } from '../../components/canvasGrid'
@@ -49,6 +50,8 @@ const MARK_H = 12
 const MARK_GAP = 2
 /** Middle-aligned digits sit high in a font's box: one pixel down centres them in the row. */
 const TEXT_Y = ROW_H / 2 + 1
+/** Half the height of a digit. */
+const DIGIT_HALF = 5
 
 export type Right = 'call' | 'put'
 
@@ -95,18 +98,17 @@ interface Layout {
   gutter: number
 }
 
-function layoutColumns(width: number, chosen: readonly ChainColumnId[], priceW: number, markRoom: number): Layout {
-  const gutter = Math.max(width >= 760 ? GUTTER_WIDE : GUTTER_NARROW, markRoom)
-  const strikeW = STRIKE_TEXT_W + 2 * gutter
+function layoutColumns(width: number, chosen: readonly ChainColumnId[], priceW: number, strikeW: number, gutter: number): Layout {
   const strikeX = Math.max(0, Math.round((width - strikeW) / 2))
   const fit = visibleChainColumns(chosen, strikeX, priceW)
   const place = (cols: ChainColumn[], right: Right, from: number, to: number): Col[] => {
-    // Every column gets its least width, and an equal share of what is left.
-    const extra = (to - from - cols.reduce((s, c) => s + c.width, 0)) / cols.length
+    // Every column gets its least width (a mid price has a digit more than a bid), and an equal share of what is left.
+    const least = (c: ChainColumn) => c.width + (c.id === 'mid' ? 7 : 0)
+    const extra = (to - from - cols.reduce((s, c) => s + least(c), 0)) / cols.length
     let x = from
     return cols.map((c, i) => {
       const x0 = Math.round(x)
-      x = i === cols.length - 1 ? to : x + c.width + extra
+      x = i === cols.length - 1 ? to : x + least(c) + extra
       return { ...c, right, x: x0, w: Math.round(x) - x0 }
     })
   }
@@ -119,9 +121,6 @@ function layoutColumns(width: number, chosen: readonly ChainColumnId[], priceW: 
     gutter
   }
 }
-
-/** Bid and ask keep room for their digits on both sides, however wide the marks: a narrower panel scrolls sideways. */
-const leastWidth = (priceW: number, markRoom: number) => STRIKE_TEXT_W + 2 * Math.max(GUTTER_NARROW, markRoom) + 4 * (priceW - PRICE_SLACK)
 
 /** A level's name with its ground around it, in the font that is set. */
 const nameWidth = (ctx: CanvasRenderingContext2D, name: string) => Math.ceil(ctx.measureText(name).width) + 4
@@ -165,8 +164,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const live = useRef(props)
   live.current = props
   const redraw = useRef<() => void>(() => {})
-  /** where the grid put its own sideways scroll; anywhere else, the reader did */
-  const autoLeft = useRef(0)
+  /** the reader scrolled sideways: the grid leaves it there while there is anything to scroll */
+  const sideways = useRef(false)
   /** where the reader is: kept when the strike window moves, dropped with the expiration */
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
 
@@ -185,8 +184,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const n = strikes.length
     const strikeDecimals = Math.min(5, strikes.reduce((d, s) => Math.max(d, (String(s.strike).split('.')[1] ?? '').length), 0))
     const strikeText = strikes.map((s) => fmtPrice(s.strike, strikeDecimals))
-    /** from the middle of a strike to past its last digit */
-    const strikeHalf = Math.max(16, 4 + 3.5 * Math.max(0, ...strikeText.map((s) => s.length)))
+    ctx.font = theme.fontBold
+    const strikeTextW = strikeText.map((s) => ctx.measureText(s).width)
+    const widestStrike = Math.ceil(Math.max(...strikeTextW))
 
     // Flashes: [call bid, call ask, put bid, put ask] per row
     const flashPrev = new Float64Array(n * 4).fill(NaN)
@@ -208,10 +208,11 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     let h = 0
     let dpr = 0
     let atlas: NumericAtlas | null = null
-    let layout: Layout = layoutColumns(400, columns, 0, 0)
+    let layout: Layout = layoutColumns(400, columns, 0, STRIKE_TEXT_W, 0)
     let room = 0
     let visibleKey = ''
     let scrollTop = scrollEl.scrollTop
+    let scrollLeft = scrollEl.scrollLeft
     let spot: number | undefined
     let spotText = ''
     let levels: ChainLevels | undefined
@@ -333,6 +334,24 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       ctx.fillText(s, x, y)
     }
 
+    /** A number is shown whole or not at all: a cut one reads as another number. */
+    const whole = (x0: number, x1: number, rowTop: number) =>
+      x0 >= scrollLeft && x1 <= scrollLeft + panelW && rowTop + TEXT_Y - DIGIT_HALF >= HEADER_H && rowTop + TEXT_Y + DIGIT_HALF <= h
+    const strikeWhole = (r: number) => {
+      const x = layout.strikeX + layout.strikeW / 2
+      return whole(x - strikeTextW[r] / 2, x + strikeTextW[r] / 2, rowY(r))
+    }
+    const cellWhole = (c: Col, txt: string, y: number) => {
+      const x = c.x + c.w - PAD_X
+      let tw = atlas ? numericWidth(atlas, txt) : undefined
+      if (tw === undefined) {
+        ctx.font = theme.font
+        tw = ctx.measureText(txt).width
+      }
+      // the first digit's own margin may lie over the edge
+      return x - tw >= c.x - 1 && whole(x - tw, x, y)
+    }
+
     const drawHeader = () => {
       const { calls, puts, strikeX, strikeW } = layout
       ctx.fillStyle = theme.panel
@@ -418,11 +437,13 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         const input = cellInput(c.id, q, spot)
         if (!full && dir === drawnFlash[at] && (input === drawnInput[at] || (input !== input && drawnInput[at] !== drawnInput[at]))) continue
         drawnInput[at] = input
-        const txt = cellText(c, q, s.strike)
+        const value = cellText(c, q, s.strike)
+        const txt = cellWhole(c, value, y) ? value : ''
         if (!full && dir === drawnFlash[at] && txt === drawnText[at]) continue
         drawnText[at] = txt
         drawnFlash[at] = dir
         if (!full) drawGround(r, right, c.x, y, c.w)
+        if (!txt) continue
         if (dir) {
           ctx.fillStyle = dir > 0 ? theme.upFlash : theme.downFlash
           ctx.fillRect(c.x, y, c.w, ROW_H - 1)
@@ -465,9 +486,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     ctx.font = theme.fontSub
     /** what a level's name takes in the gutter: how much depends on the system's font */
     const nameRoom = Math.max(...['+1σ', '−2σ', '±2σ'].map((name) => nameWidth(ctx, name)))
-    /** The gutter the fullest strike needs, and a level's name: neither is ever left out for want of room. */
+    /** The gutter the fullest strike needs: no mark is ever left out for want of room. */
     const markRoom = () => {
-      let room = nameRoom
+      let room = PAD_X
       for (let r = 0; r < n; r++)
         for (const right of ['call', 'put'] as const) room = Math.max(room, marksOf(r, right).reduce((sum, m) => sum + markWidth(m.label) + MARK_GAP, 0))
       return room
@@ -510,7 +531,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         ctx.fillStyle = theme.hover
         ctx.fillRect(strikeX, y, strikeW, ROW_H - 1)
       }
-      text(strikeText[r], strikeX + strikeW / 2, y + TEXT_Y, theme.fontBold, levels?.atm === r ? theme.accent : theme.textStrong)
+      if (strikeWhole(r)) text(strikeText[r], strikeX + strikeW / 2, y + TEXT_Y, theme.fontBold, levels?.atm === r ? theme.accent : theme.textStrong)
       for (const right of ['call', 'put'] as const) {
         const dir = right === 'call' ? -1 : 1
         let x = right === 'call' ? strikeX + gutter : strikeX + strikeW - gutter
@@ -625,12 +646,19 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
 
     // ---- size, scroll, pointer ----
     const relayout = () => {
-      const at = scrollEl.scrollLeft
-      const auto = !at || Math.abs(at - Math.min(autoLeft.current, scrollEl.scrollWidth - scrollEl.clientWidth)) < 1
       const top = Math.max(spot ?? 0, live.current.spotHint ?? 0)
       const priceW = 20 + 7 * (String(Math.round(top / 8 || 1)).length + decimals)
       room = markRoom()
-      w = Math.max(panelW, leastWidth(priceW, room))
+      // Bid and ask keep room for their digits on both sides. When that is too much, the strikes
+      // give up the room beside them (a level's name goes, a mark stays); then the grid scrolls sideways.
+      const prices = 4 * (priceW - PRICE_SLACK)
+      let gutter = Math.max(panelW >= 760 ? GUTTER_WIDE : GUTTER_NARROW, nameRoom, room)
+      let strikeW = STRIKE_TEXT_W + 2 * gutter
+      if (panelW < strikeW + prices) {
+        strikeW = Math.max(widestStrike + 2 * room, panelW - prices)
+        gutter = (strikeW - widestStrike) / 2
+      }
+      w = Math.max(panelW, strikeW + prices)
       const [pw, ph] = [Math.round(w * dpr), Math.round(h * dpr)]
       if (canvas.width !== pw || canvas.height !== ph) {
         canvas.width = pw
@@ -638,12 +666,12 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
         canvas.style.width = `${w}px`
         canvas.style.height = `${h}px`
       }
-      layout = layoutColumns(w, live.current.columns, priceW, room)
-      // Too narrow for both sides: show the strikes whole, until the reader scrolls elsewhere.
-      if (auto) {
-        autoLeft.current = Math.max(0, Math.min(w, layout.strikeX + layout.strikeW / 2 + strikeHalf) - panelW)
-        if (autoLeft.current || at) scrollEl.scrollLeft = autoLeft.current
-      }
+      layout = layoutColumns(w, live.current.columns, priceW, strikeW, gutter)
+      // Too narrow for both sides: show the strikes whole, with the calls beside them.
+      if (w <= panelW) sideways.current = false
+      if (!sideways.current) scrollEl.scrollLeft = Math.max(0, layout.strikeX + (strikeW + widestStrike) / 2 + PAD_X - panelW)
+      // read back: the browser may have moved it to fit the new width
+      scrollLeft = scrollEl.scrollLeft
       slots = layout.calls.length + layout.puts.length
       drawnInput = new Float64Array(n * slots).fill(NaN)
       drawnText = new Array<string>(n * slots)
@@ -672,6 +700,13 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
 
     const onScroll = () => {
+      // Whatever the grid did itself is in `scrollLeft` already.
+      if (Math.abs(scrollEl.scrollLeft - scrollLeft) >= 1) {
+        scrollLeft = scrollEl.scrollLeft
+        sideways.current = true
+        fullDirty = true
+        schedule()
+      }
       if (Math.abs(scrollEl.scrollTop - scrollTop) < 1) return
       scrollTop = scrollEl.scrollTop
       const r = firstRow()
@@ -686,12 +721,14 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const y = e.clientY - box.top
       const { calls, puts, strikeX, strikeW } = layout
       const strike = x >= strikeX && x < strikeX + strikeW
-      const col = [...calls, ...puts].find((c) => x >= c.x && x < c.x + c.w) ?? null
+      const cols = [...calls, ...puts]
+      const i = cols.findIndex((c) => x >= c.x && x < c.x + c.w)
+      const col = cols[i] ?? null
       const off = spotOff()
       if (y < HEADER_H) return { r: -1, col: null, strike, head: col, spot: false }
       if (off && strike && (off < 0 ? y < HEADER_H + TAG_H + 4 : y > h - TAG_H - 5)) return { r: -1, col: null, strike, head: null, spot: true }
       const r = Math.floor((y - HEADER_H + scrollTop) / ROW_H)
-      return r < 0 || r >= n ? { r: -1, col: null, strike: false, head: null, spot: false } : { r, col, strike, head: null, spot: false }
+      return r < 0 || r >= n ? { r: -1, col: null, strike: false, head: null, spot: false } : { r, col: col && drawnText[r * slots + i] ? col : null, strike: strike && strikeWhole(r), head: null, spot: false }
     }
 
     const isPrice = (c: Col | null): c is Col => c?.id === 'bid' || c?.id === 'ask'
@@ -802,7 +839,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
 
     redraw.current = () => {
       readLevels()
-      if (markRoom() !== room) relayout()
+      const marks = markRoom()
+      if (marks !== room && (layout.gutter < nameRoom || Math.max(marks, room) > nameRoom)) relayout()
       fullDirty = true
       schedule()
     }

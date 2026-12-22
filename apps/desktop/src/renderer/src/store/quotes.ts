@@ -21,7 +21,16 @@ function queueFlush() {
   queueMicrotask(() => {
     flushQueued = false
     for (const s of pendingUnsub) liveSides.delete(s)
-    if (pendingUnsub.size) tasty.unsubscribeQuotes([...pendingUnsub])
+    if (pendingUnsub.size) {
+      tasty.unsubscribeQuotes([...pendingUnsub])
+      // A chain scan can visit hundreds of contracts at a time. As in QuoteFanout,
+      // prune only inactive snapshots, and only when the cache is large.
+      if (quotes.size >= 5000) {
+        for (const sym of quotes.keys()) {
+          if (!refs.has(sym) && !listeners.has(sym) && !directListeners.has(sym)) quotes.delete(sym)
+        }
+      }
+    }
     if (pendingSub.size) tasty.subscribeQuotes([...pendingSub])
     pendingSub = new Set()
     pendingUnsub = new Set()
@@ -106,9 +115,16 @@ const dirtySyms = new Set<string>()
 let notifyTimer: number | null = null
 let microQueued = false
 let lastFlushAt = 0
+const batchHooks = new Set<() => void>()
 const flushHooks = new Set<() => void>()
 const trailingHooks = new Set<() => void>()
 let trailingTimer: number | null = null
+
+/** Includes contracts sampled outside the visible grid, which have no row listeners. */
+export function onQuoteBatch(cb: () => void): () => void {
+  batchHooks.add(cb)
+  return () => batchHooks.delete(cb)
+}
 
 /** Register a callback invoked once at the end of each coalesced quote flush (e.g. flash sweep). */
 export function onQuoteFlush(cb: () => void): () => void {
@@ -226,6 +242,7 @@ tasty.on(
         notify(sym)
         count++
       }
+      for (const h of batchHooks) h()
       perfCounters.patchApplyMs += performance.now() - t0
       perfCounters.patches += count
     }
@@ -239,7 +256,10 @@ function subscribeTo(sym: string) {
     set.add(cb)
     return () => {
       set!.delete(cb)
-      if (!set!.size) listeners.delete(sym)
+      if (!set!.size) {
+        listeners.delete(sym)
+        subscribeCache.delete(sym)
+      }
     }
   }
 }

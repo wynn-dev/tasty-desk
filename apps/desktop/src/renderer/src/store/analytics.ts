@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { MarketMetrics, VolSurface } from '@shared/types'
 import { tasty } from '../api'
 
@@ -15,10 +15,12 @@ function wire() {
   if (wired) return
   wired = true
   tasty.on('metrics', (m) => {
+    if (!metricListeners.has(m.symbol)) return
     metrics.set(m.symbol, m)
     metricListeners.get(m.symbol)?.forEach((l) => l())
   })
   tasty.on('surface', (s) => {
+    if (!surfaceListeners.has(s.symbol)) return
     const prev = surfaces.get(s.symbol)
     if (prev && prev.seq > s.seq && s.state !== 'error' && prev.asOf > s.asOf) return
     surfaces.set(s.symbol, s)
@@ -33,22 +35,24 @@ export function getMetrics(symbol: string | undefined): MarketMetrics | undefine
 /** Market metrics for a symbol (equities, ETFs, indexes), live while mounted. */
 export function useMetrics(symbol: string | undefined): MarketMetrics | undefined {
   const sym = symbol && !symbol.startsWith('/') ? symbol.toUpperCase() : undefined
-  useEffect(() => {
-    if (!sym) return
+  const subscribe = useCallback((listener: () => void) => {
+    if (!sym) return () => {}
     wire()
-    tasty.subscribeMetrics([sym])
-    return () => tasty.unsubscribeMetrics([sym])
+    let set = metricListeners.get(sym)
+    if (!set) {
+      metricListeners.set(sym, (set = new Set()))
+      tasty.subscribeMetrics([sym])
+    }
+    set.add(listener)
+    return () => {
+      set.delete(listener)
+      if (set.size) return
+      metricListeners.delete(sym)
+      metrics.delete(sym)
+      tasty.unsubscribeMetrics([sym])
+    }
   }, [sym])
-  return useSyncExternalStore(
-    (l) => {
-      if (!sym) return () => {}
-      let set = metricListeners.get(sym)
-      if (!set) metricListeners.set(sym, (set = new Set()))
-      set.add(l)
-      return () => set!.delete(l)
-    },
-    () => (sym ? metrics.get(sym) : undefined)
-  )
+  return useSyncExternalStore(subscribe, () => (sym ? metrics.get(sym) : undefined))
 }
 
 /** Latest surface for an underlying (undefined until the first event). */
@@ -72,7 +76,10 @@ export function watchSurface(symbol: string, cb: (s: VolSurface) => void): () =>
   return () => {
     set!.delete(cb)
     // Nobody keeps it current any more: the next watcher waits for a fresh one.
-    if (!set!.size) surfaces.delete(sym)
+    if (!set!.size) {
+      surfaceListeners.delete(sym)
+      surfaces.delete(sym)
+    }
     tasty.unsubscribeSurface(sym)
   }
 }

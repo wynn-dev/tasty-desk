@@ -2,9 +2,11 @@ import type { WebContents } from 'electron'
 import { EVT } from '@shared/ipc'
 import type { MarketMetrics, VolSurface } from '@shared/types'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
+import { onDocumentEnd } from './document'
 
 interface WindowInterest {
   wc: WebContents
+  dispose: () => void
   metrics: Map<string, number>
   surfaces: Map<string, number>
 }
@@ -41,6 +43,7 @@ export class DesktopAnalytics {
     this.client = c
     this.offs = [
       c.on('metrics', (m) => {
+        if (!this.othersWant('metrics', m.symbol)) return
         this.metrics.set(m.symbol, m)
         for (const w of this.windows.values()) if (w.metrics.has(m.symbol)) w.wc.send(EVT.metrics, m)
       }),
@@ -62,6 +65,7 @@ export class DesktopAnalytics {
   }
 
   private pushSurface(s: VolSurface) {
+    if (!this.othersWant('surfaces', s.symbol)) return
     this.surfaces.set(s.symbol, s)
     for (const w of this.windows.values()) if (w.surfaces.has(s.symbol)) w.wc.send(EVT.surface, s)
   }
@@ -69,9 +73,8 @@ export class DesktopAnalytics {
   private win(wc: WebContents): WindowInterest {
     let w = this.windows.get(wc.id)
     if (!w) {
-      w = { wc, metrics: new Map(), surfaces: new Map() }
+      w = { wc, dispose: onDocumentEnd(wc, (id) => this.dropWindow(id)), metrics: new Map(), surfaces: new Map() }
       this.windows.set(wc.id, w)
-      wc.once('destroyed', () => this.dropWindow(wc.id))
     }
     return w
   }
@@ -100,7 +103,10 @@ export class DesktopAnalytics {
       if (c > 1) w.metrics.set(s, c - 1)
       else if (c === 1) {
         w.metrics.delete(s)
-        if (!this.othersWant('metrics', s, wc.id)) gone.push(s)
+        if (!this.othersWant('metrics', s, wc.id)) {
+          this.metrics.delete(s)
+          gone.push(s)
+        }
       }
     }
     if (gone.length) this.client?.unsubscribeMetrics(gone)
@@ -130,7 +136,7 @@ export class DesktopAnalytics {
     }
   }
 
-  private othersWant(kind: 'metrics' | 'surfaces', sym: string, except: number) {
+  private othersWant(kind: 'metrics' | 'surfaces', sym: string, except?: number) {
     for (const [id, w] of this.windows) if (id !== except && w[kind].has(sym)) return true
     return false
   }
@@ -138,9 +144,15 @@ export class DesktopAnalytics {
   private dropWindow(id: number) {
     const w = this.windows.get(id)
     if (!w) return
+    w.dispose()
     this.windows.delete(id)
-    const m = [...w.metrics.keys()].filter((s) => !this.othersWant('metrics', s, id))
-    if (m.length) this.client?.unsubscribeMetrics(m)
-    for (const s of w.surfaces.keys()) if (!this.othersWant('surfaces', s, id)) this.client?.unsubscribeSurface(s)
+    const gone = [...w.metrics.keys()].filter((s) => !this.othersWant('metrics', s))
+    for (const s of gone) this.metrics.delete(s)
+    if (gone.length) this.client?.unsubscribeMetrics(gone)
+    for (const s of w.surfaces.keys()) {
+      if (this.othersWant('surfaces', s)) continue
+      this.surfaces.delete(s)
+      this.client?.unsubscribeSurface(s)
+    }
   }
 }

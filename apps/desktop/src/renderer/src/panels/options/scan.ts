@@ -1,21 +1,20 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import type { ChainExpiration } from '@shared/types'
-import { getLiveIv, getLiveQuote, release, retain } from '../../store/quotes'
+import { getLiveIv, getLiveQuote, onQuoteBatch, release, retain } from '../../store/quotes'
 
 // The chain only streams the strikes on screen. Put/call ratios and strikes by
 // delta need the whole expiration, so it is read
 // in passes: a few strikes are subscribed, their first values kept, and they
 // are let go again. Shared by every panel in the window that shows the
-// expiration, one pass at a time, and only while somebody is looking.
+// expiration, one pass at a time, and only while a panel is subscribed.
 
 /** symbols subscribed at once */
 const CHUNK = 120
 /** longest wait for a chunk: contracts that never traded may send nothing */
 const CHUNK_MS = 1500
-const POLL_MS = 100
 const REFRESH_MS = 60_000
-/** let the panel's own quotes arrive first */
-const START_MS = 400
+/** Start on the next task, after the visible strikes queue their subscriptions. */
+const START_MS = 0
 
 export interface ScanSide {
   delta?: number
@@ -50,6 +49,7 @@ interface Job {
   data?: ExpirationScan
   listeners: Set<() => void>
   timer: number | null
+  cancelRead?: () => void
 }
 
 const jobs = new Map<string, Job>()
@@ -77,16 +77,28 @@ export function summarize(rows: ScanRow[], at: number): ExpirationScan {
   return out
 }
 
-async function readChunk(syms: string[]): Promise<void> {
+async function readChunk(job: Job, syms: string[]): Promise<void> {
   // A symbol seen before still holds its old quote, and its last greeks are sent again: wait for a newer one with a live side.
   const before = syms.map((s) => getLiveQuote(s)?.ts)
   retain(syms)
-  const until = performance.now() + CHUNK_MS
   const fresh = (s: string, i: number) => {
     const q = getLiveQuote(s)
     return !!q && q.ts !== before[i] && q.openInterest !== undefined && q.delta !== undefined && getLiveIv(s) !== undefined
   }
-  while (performance.now() < until && !syms.every(fresh)) await new Promise((r) => setTimeout(r, POLL_MS))
+  if (!syms.length) return
+  await new Promise<void>((resolve) => {
+    const done = () => {
+      job.cancelRead = undefined
+      off()
+      clearTimeout(timer)
+      resolve()
+    }
+    job.cancelRead = done
+    const timer = setTimeout(done, CHUNK_MS)
+    const off = onQuoteBatch(() => {
+      if (syms.every(fresh)) done()
+    })
+  })
 }
 
 async function pass(job: Job): Promise<void> {
@@ -97,12 +109,12 @@ async function pass(job: Job): Promise<void> {
     const part = strikes.slice(i, i + CHUNK / 2)
     const syms = part.flatMap((s) => [s.callStreamer, s.putStreamer]).filter(Boolean)
     try {
-      await readChunk(syms)
+      await readChunk(job, syms)
+      if (!job.refs) return
       for (const s of part) rows.push({ strike: s.strike, call: side(s.callStreamer), put: side(s.putStreamer) })
     } finally {
       release(syms)
     }
-    if (!job.refs) return
   }
   const data = summarize(rows, at)
   // Nothing came at all (stream down): keep what there was and try again later.
@@ -118,7 +130,7 @@ async function run() {
     for (let k = queue.shift(); k !== undefined; k = queue.shift()) {
       const job = jobs.get(k)
       if (!job?.refs) continue
-      if (!document.hidden) await pass(job).catch((e) => console.warn('[scan]', e))
+      await pass(job).catch((e) => console.warn('[scan]', e))
       if (job.refs) arm(k, job, job.data ? REFRESH_MS : 3000)
     }
   } finally {
@@ -144,10 +156,14 @@ function watch(exp: ChainExpiration, cb: () => void): () => void {
   if (job.refs++ === 0) arm(key, job, job.data && Date.now() - job.data.at < REFRESH_MS ? REFRESH_MS : START_MS)
   return () => {
     job.listeners.delete(cb)
-    if (--job.refs === 0 && job.timer !== null) {
-      clearTimeout(job.timer)
-      job.timer = null
-    }
+    if (--job.refs) return
+    job.cancelRead?.() // a quiet contract must not delay the next expiration
+    if (job.timer !== null) clearTimeout(job.timer)
+    // Keep a fresh scan for a quick switch back, only until its next refresh.
+    // arm cancels this eviction if another panel starts watching in the meantime.
+    const left = job.data ? job.data.at + REFRESH_MS - Date.now() : 0
+    if (left > 0) job.timer = window.setTimeout(() => jobs.delete(key), left)
+    else jobs.delete(key)
   }
 }
 

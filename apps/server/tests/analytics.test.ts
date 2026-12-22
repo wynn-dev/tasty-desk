@@ -237,6 +237,36 @@ describe('surface planning', () => {
 })
 
 describe('volatility surface', () => {
+  it('publishes the first complete sample without waiting for a long refresh interval', async () => {
+    const own = await startServer({}, { surface: { intervalMs: 60_000 } })
+    try {
+      await waitFor(() => own.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+      const { client } = await pairClient(own)
+      try {
+        // A chain can already be streaming a contract. Its next Greek may
+        // arrive later than the initial snapshots of newly added contracts.
+        const hub = own.server.session.hub
+        const greeksTime = hub.greeksTime.bind(hub)
+        let delayed = false
+        hub.greeksTime = (symbol) => {
+          if (delayed) return greeksTime(symbol)
+          delayed = true
+          return 0
+        }
+        const got: VolSurface[] = []
+        client.on('surface', (s) => got.push(s))
+        client.subscribeSurface('SPY')
+        const first = await waitFor(() => got.find((s) => s.state === 'live'), 10_000, 'first sample')
+        expect(first.expiries.length).toBeGreaterThanOrEqual(8)
+        expect(first.expiries.every((e) => e.quality.live > 0)).toBe(true)
+      } finally {
+        client.close()
+      }
+    } finally {
+      await own.close()
+    }
+  })
+
   it('streams a live surface, then releases its subscriptions', async () => {
     const hub = h.server.session.hub
     const before = hub.subscriptionCount

@@ -138,6 +138,18 @@ test('draws only while it is seen, shares one WebGL context and gives it back', 
   await tab.click()
   await expect.poll(() => stage.evaluate((s: any) => s.frames)).toBeGreaterThan(hidden)
 
+  // Hiding the entire Electron window should also suspend painting while data keeps arriving.
+  const win = await a.app.browserWindow(page)
+  await win.evaluate((w) => w.hide())
+  const [before, data] = await stage.evaluate((s: any) => [s.frames, s.model.dataVersion])
+  try {
+    await expect.poll(() => stage.evaluate((s: any) => s.model.dataVersion), { timeout: 20_000 }).toBeGreaterThan(data)
+    expect(await stage.evaluate((s: any) => s.frames)).toBe(before)
+  } finally {
+    await win.evaluate((w) => w.show())
+  }
+  await expect.poll(() => stage.evaluate((s: any) => s.frames)).toBeGreaterThan(before)
+
   const groups = await page.locator('.dv-actions button[title="Add panel"]').count()
   for (let i = 1; i < Math.min(4, groups); i++) await addSurface(page, i)
   await expect(tab).toHaveCount(Math.min(4, groups))

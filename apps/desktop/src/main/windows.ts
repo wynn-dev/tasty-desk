@@ -102,7 +102,6 @@ export class WindowManager {
         contextIsolation: true,
         nodeIntegration: false,
         spellcheck: false,
-        backgroundThrottling: false,
         v8CacheOptions: 'bypassHeatCheck'
       }
     })

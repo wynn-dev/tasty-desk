@@ -88,3 +88,16 @@ describe('quotes that may price an order', () => {
     expect(store.getLiveIv('AAPL')).toBeUndefined()
   })
 })
+
+it('bounds inactive snapshots after browsing many chains without evicting live quotes', async () => {
+  store.retain(['AAPL'])
+  push(batch({ bid: 10, ask: 12 }, true))
+  const symbols = Array.from({ length: 6000 }, (_, i) => 'OPT' + i)
+  store.seedQuotes(symbols.map((s) => [s, { last: 1 }]))
+  store.retain(symbols)
+  await Promise.resolve()
+  store.release(symbols)
+  await Promise.resolve()
+  expect(store.getQuote(symbols[0])).toBeUndefined()
+  expect(store.getLiveQuote('AAPL')).toMatchObject({ bid: 10, ask: 12 })
+})

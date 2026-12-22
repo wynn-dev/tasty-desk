@@ -164,35 +164,22 @@ See [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 - `ITSAppUsesNonExemptEncryption = false`;
 - no push entitlement.
 
-Checked here:
+One command archives, signs, checks and validates the build. With `--upload` it then sends that same `.ipa` to TestFlight, for internal testers only:
 
 ```bash
-cd apps/mobile
-one release ios --build-number 1 --archive-only --out /tmp/td-release
-# → /tmp/td-release/stage-*/TastyDesk.xcarchive  (arm64, dev.wynn.tastydesk 0.1.0 (1), team G6U9X94K54)
+export APPLE_API_ISSUER=<issuer id> APPLE_ASC_KEY_BUNDLE_B64=… APPLE_ASC_ADMIN_KEY_BUNDLE_B64=…
+apps/mobile/scripts/release-ios.sh <build-number>            # everything but the upload
+apps/mobile/scripts/release-ios.sh <build-number> --upload
 ```
 
-The archive builds. On this Mac it is only **ad-hoc signed**: the keychain has a *Developer ID Application* certificate, which cannot sign iOS apps, and there are no iOS provisioning profiles.
+It needs a Mac with Xcode 27, Node, pnpm and One CLI 3.18. Each upload needs a higher build number than the last. A key bundle is `{ echo AuthKey_XXXX.p8; cat AuthKey_XXXX.p8; } | base64`.
 
-To export and upload, the lead needs:
-
-1. **An Apple Distribution certificate** for team G6U9X94K54 in the login keychain (Xcode › Settings › Accounts › Manage Certificates › +).
-2. **The App ID `dev.wynn.tastydesk`** registered in the developer portal. No extra capabilities are needed: Face ID, the keychain and the Secure Enclave need no entitlement.
-3. **An App Store provisioning profile** for that App ID, installed in `~/Library/MobileDevice/Provisioning Profiles` (or download it with Xcode).
-4. **An App Store Connect app record** for `dev.wynn.tastydesk`, named Tasty Desk.
-5. **An App Store Connect API key** (role App Manager or Admin) for export and upload:
-
-   ```bash
-   export APPLE_API_KEY_FILE=/path/AuthKey_XXXX.p8 APPLE_API_KEY=XXXX APPLE_API_ISSUER=<issuer uuid>
-   cd apps/mobile
-   one release ios --build-number <n> --upload       # internal TestFlight only, unless --app-store
-   ```
-
-   `--export-only` stops before the upload, to inspect the `.ipa` first. Each upload needs a new `--build-number`.
+- **It refuses** a dirty tree, a commit that is not on GitHub's `main`, and a build with test hooks.
+- **Signing** uses the team's cloud-managed Apple Distribution certificate, so none has to be installed. Apple allows that only to an Admin key, which is used for nothing else; an App Manager key does the rest. The team's account also signs other apps, so the script stops before signing when there is no managed certificate (Xcode would create one), and stops before uploading when signing changed any certificate.
+- **It checks the `.ipa`**: bundle id, build number, signature, team, certificate and entitlements, then Apple's own validation.
 
 **Before submitting:**
 
-- **Do not build with `TD_TEST_HOOKS=1`.**
 - Export compliance: no non-exempt encryption (TLS and system crypto only).
 - The App Privacy answers: no data is collected by the developer. Everything goes to your own server.
 

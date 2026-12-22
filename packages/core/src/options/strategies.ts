@@ -4,9 +4,10 @@
 import type { ChainExpiration, ChainStrike } from '../types'
 import { mid } from './math'
 
-export type StrategyKind = 'vertical' | 'straddle' | 'strangle' | 'ironCondor' | 'butterfly' | 'calendar' | 'diagonal'
+export type StrategyKind = 'single' | 'vertical' | 'straddle' | 'strangle' | 'ironCondor' | 'butterfly' | 'calendar' | 'diagonal'
 
 export const STRATEGIES: { kind: StrategyKind; label: string; needsRight: boolean; needsFar: boolean }[] = [
+  { kind: 'single', label: 'Single', needsRight: true, needsFar: false },
   { kind: 'vertical', label: 'Vertical', needsRight: true, needsFar: false },
   { kind: 'straddle', label: 'Straddle', needsRight: false, needsFar: false },
   { kind: 'strangle', label: 'Strangle', needsRight: false, needsFar: false },
@@ -25,12 +26,18 @@ export interface StrategySpec {
    */
   side: 'buy' | 'sell'
   right?: 'call' | 'put'
-  /** anchor strike: the long strike of a vertical, the center of the others */
+  /** anchor strike: the one strike of a single leg, the near leg of a vertical, the center of the others */
   strike: number
-  /** distance in strike steps: vertical width, strangle / condor short-strike offset, butterfly wing */
+  /**
+   * Distance in listed strikes: vertical width, strangle / condor offset from
+   * the center, butterfly wing. Butterfly and condor wings only count
+   * distances listed on both sides, so they are always equally wide in points.
+   */
   width: number
-  /** iron condor wing width in steps (default = width) */
+  /** iron condor wing width, counted the same way (default = width) */
   wing?: number
+  /** strangle / iron condor: the inner put and call strikes, when picked by delta (instead of strike ± width) */
+  body?: { put: number; call: number }
   expiration: ChainExpiration
   /** calendar / diagonal: the later expiration */
   far?: ChainExpiration
@@ -40,6 +47,8 @@ export interface StrategySpec {
 
 export interface StrategyLeg {
   expiration: string
+  /** option root of the expiration (SPX and SPXW can share a date) */
+  root?: string
   strike: number
   right: 'call' | 'put'
   symbol: string
@@ -61,6 +70,7 @@ function leg(e: ChainExpiration, i: number, right: 'call' | 'put', side: 'buy' |
   if (!s) throw new Error('Strike not in the chain')
   return {
     expiration: e.date,
+    ...(e.root ? { root: e.root } : {}),
     strike: s.strike,
     right,
     symbol: right === 'call' ? s.call : s.put,
@@ -72,53 +82,114 @@ function leg(e: ChainExpiration, i: number, right: 'call' | 'put', side: 'buy' |
 
 const flip = (s: 'buy' | 'sell'): 'buy' | 'sell' => (s === 'buy' ? 'sell' : 'buy')
 
-/** The legs of a strategy. Throws when the chain cannot express it (strikes collide at the edge). */
+const NO_ROOM = 'Not enough strikes on this side of the chain for that width'
+
+/** The strike `steps` listings away from index `i`. Never clamps: a narrower spread than asked would be a different trade. */
+function step(e: ChainExpiration, i: number, steps: number): number {
+  const j = i + steps
+  if (j < 0 || j >= e.strikes.length) throw new Error(NO_ROOM)
+  return j
+}
+
+/**
+ * The n-th pair of strikes equally far (in points) below `lo` and above `hi`.
+ * Strike spacing changes along a chain (1-wide near the money, 5-wide further
+ * out); counting listings on each side would silently build uneven wings.
+ */
+function wings(e: ChainExpiration, lo: number, hi: number, n: number): [number, number] {
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-6
+  let i = lo - 1
+  let j = hi + 1
+  while (i >= 0 && j < e.strikes.length) {
+    const down = e.strikes[lo].strike - e.strikes[i].strike
+    const up = e.strikes[j].strike - e.strikes[hi].strike
+    if (near(down, up)) {
+      if (--n === 0) return [i, j]
+      i--
+      j++
+    } else if (down < up) i--
+    else j++
+  }
+  throw new Error(NO_ROOM)
+}
+
+/** Index of exactly `k`, or an error naming the expiration that does not list it. */
+function exact(e: ChainExpiration, k: number): number {
+  const i = strikeIndex(e.strikes, k)
+  if (i < 0 || Math.abs(e.strikes[i].strike - k) > 1e-6) throw new Error(`${e.date} does not list the ${k} strike`)
+  return i
+}
+
+/** The legs of a strategy. Throws when the chain cannot express it. */
 export function buildStrategy(spec: StrategySpec): StrategyLeg[] {
   const e = spec.expiration
   const w = Math.max(1, Math.round(spec.width))
   const L = spec.side
   const S = flip(L)
   const right = spec.right ?? 'call'
-  const at = (steps: number, exp = e) => strikeIndex(exp.strikes, spec.strike, steps)
-  const c = at(0)
+  const c = strikeIndex(e.strikes, spec.strike)
   if (c < 0) throw new Error('This expiration has no strikes')
-  let legs: StrategyLeg[]
+  const inner = (): [number, number] => {
+    if (!spec.body) return wings(e, c, c, w)
+    const p = exact(e, spec.body.put)
+    const k = exact(e, spec.body.call)
+    if (p >= k) throw new Error('The put strike must be below the call strike')
+    return [p, k]
+  }
   switch (spec.kind) {
-    case 'vertical': {
-      // buy: long the anchor, short `w` steps further OTM (bull call / bear put)
-      const far = right === 'call' ? at(w) : at(-w)
-      legs = [leg(e, c, right, L), leg(e, far, right, S)]
-      break
-    }
+    case 'single':
+      return [leg(e, c, right, L)]
+    case 'vertical':
+      // buy: long the anchor, short `w` listings further OTM (bull call / bear put)
+      return [leg(e, c, right, L), leg(e, step(e, c, right === 'call' ? w : -w), right, S)]
     case 'straddle':
-      legs = [leg(e, c, 'call', L), leg(e, c, 'put', L)]
-      break
-    case 'strangle':
-      legs = [leg(e, at(-w), 'put', L), leg(e, at(w), 'call', L)]
-      break
-    case 'ironCondor': {
-      const wing = Math.max(1, Math.round(spec.wing ?? w))
-      // sell = the usual credit condor: short the inner strikes, long the wings (buy: the reverse, a debit)
-      legs = [leg(e, at(-w - wing), 'put', S), leg(e, at(-w), 'put', L), leg(e, at(w), 'call', L), leg(e, at(w + wing), 'call', S)]
-      break
+      return [leg(e, c, 'call', L), leg(e, c, 'put', L)]
+    case 'strangle': {
+      const [p, k] = inner()
+      return [leg(e, p, 'put', L), leg(e, k, 'call', L)]
     }
-    case 'butterfly':
-      legs = [leg(e, at(-w), right, L), leg(e, c, right, S, 2), leg(e, at(w), right, L)]
-      break
+    case 'ironCondor': {
+      // sell = the usual credit condor: short the inner strikes, long the wings (buy: the reverse, a debit)
+      const [p, k] = inner()
+      const [lo, hi] = wings(e, p, k, Math.max(1, Math.round(spec.wing ?? w)))
+      return [leg(e, lo, 'put', S), leg(e, p, 'put', L), leg(e, k, 'call', L), leg(e, hi, 'call', S)]
+    }
+    case 'butterfly': {
+      const [lo, hi] = wings(e, c, c, w)
+      return [leg(e, lo, right, L), leg(e, c, right, S, 2), leg(e, hi, right, L)]
+    }
     case 'calendar':
     case 'diagonal': {
       const far = spec.far
       if (!far) throw new Error('Pick the later expiration')
       if (far.date <= e.date) throw new Error('The far expiration must be later')
-      const off = spec.kind === 'diagonal' ? Math.max(1, Math.round(spec.offset ?? 1)) * (right === 'call' ? -1 : 1) : 0
-      const fi = strikeIndex(far.strikes, spec.strike, off)
-      legs = [leg(e, c, right, S), leg(far, fi, right, L)]
-      break
+      // Futures options: each expiration is on its own future; two futures are two markets.
+      if (far.underlying !== e.underlying) throw new Error(`${far.date} is on ${far.underlying}, not ${e.underlying}: not the same underlying`)
+      // A calendar is one strike in two months: the nearest far strike would make it a diagonal.
+      const same = spec.kind === 'calendar'
+      const off = same ? 0 : Math.max(1, Math.round(spec.offset ?? 1)) * (right === 'call' ? -1 : 1)
+      const fi = same ? exact(far, e.strikes[c].strike) : step(far, strikeIndex(far.strikes, spec.strike), off)
+      return [leg(e, c, right, S), leg(far, fi, right, L)]
     }
   }
-  const keys = new Set(legs.map((l) => l.symbol))
-  if (keys.size !== legs.length) throw new Error('Not enough strikes on this side of the chain for that width')
-  return legs
+}
+
+/** What a trader calls it: "Bull put spread", "Short iron condor", "Long call calendar". */
+export function strategyName(kind: StrategyKind, side: 'buy' | 'sell', right: 'call' | 'put' = 'call'): string {
+  const ls = side === 'buy' ? 'Long' : 'Short'
+  switch (kind) {
+    case 'single':
+      return `${ls} ${right}`
+    case 'vertical':
+      return `${(right === 'call') === (side === 'buy') ? 'Bull' : 'Bear'} ${right} spread`
+    case 'straddle':
+    case 'strangle':
+      return `${ls} ${kind}`
+    case 'ironCondor':
+      return `${ls} iron condor`
+    default:
+      return `${ls} ${right} ${kind}`
+  }
 }
 
 /**

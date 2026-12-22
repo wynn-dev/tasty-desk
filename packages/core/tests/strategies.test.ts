@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildStrategy, strategyNatural, strategyNet, strikeIndex, type StrategyLeg } from '../src/options'
+import { buildStrategy, strategyName, strategyNatural, strategyNet, strikeIndex, type StrategyLeg } from '../src/options'
 import type { ChainExpiration } from '../src/types'
 
 const exp = (date: string, from = 90, to = 110): ChainExpiration => ({
@@ -42,7 +42,53 @@ describe('strategy legs', () => {
     expect(() => buildStrategy({ kind: 'calendar', side: 'buy', right: 'call', strike: 100, width: 1, expiration: near })).toThrow(/later expiration/)
   })
 
+  it('single legs', () => {
+    expect(sig(buildStrategy({ kind: 'single', side: 'sell', right: 'put', strike: 95, width: 1, expiration: near }))).toEqual(['sell 1x P95'])
+  })
+
+  it('takes the inner strikes picked by delta', () => {
+    const body = { put: 93, call: 104 }
+    expect(sig(buildStrategy({ kind: 'strangle', side: 'sell', strike: 100, width: 1, body, expiration: near }))).toEqual(['sell 1x P93', 'sell 1x C104'])
+    expect(sig(buildStrategy({ kind: 'ironCondor', side: 'sell', strike: 100, width: 1, wing: 3, body, expiration: near }))).toEqual([
+      'buy 1x P90',
+      'sell 1x P93',
+      'sell 1x C104',
+      'buy 1x C107'
+    ])
+    expect(() => buildStrategy({ kind: 'strangle', side: 'sell', strike: 100, width: 1, body: { put: 101, call: 101 }, expiration: near })).toThrow(/below the call/)
+  })
+
+  it('keeps wings equally wide where the strike spacing changes', () => {
+    // 1-wide from 95 to 105, 5-wide outside
+    const ks = [80, 85, 90, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 110, 115, 120]
+    const uneven: ChainExpiration = { ...near, strikes: ks.map((k) => ({ strike: k, call: `C${k}`, callStreamer: `.C${k}`, put: `P${k}`, putStreamer: `.P${k}` })) }
+    // centered on 103: down 1, 2, 3 are listed but up only 1, 2, then 7 (= 96) and 12 (not listed below)
+    expect(sig(buildStrategy({ kind: 'butterfly', side: 'buy', right: 'call', strike: 103, width: 2, expiration: uneven }))).toEqual(['buy 1x C101', 'sell 2x C103', 'buy 1x C105'])
+    expect(sig(buildStrategy({ kind: 'butterfly', side: 'buy', right: 'call', strike: 103, width: 3, expiration: uneven }))).toEqual(['buy 1x C96', 'sell 2x C103', 'buy 1x C110'])
+    expect(sig(buildStrategy({ kind: 'ironCondor', side: 'sell', strike: 100, width: 5, wing: 1, expiration: uneven }))).toEqual(['buy 1x P90', 'sell 1x P95', 'sell 1x C105', 'buy 1x C110'])
+  })
+
+  it('a calendar is one strike on one underlying', () => {
+    const coarse: ChainExpiration = { ...far, strikes: far.strikes.filter((s) => s.strike % 5 === 0) }
+    expect(() => buildStrategy({ kind: 'calendar', side: 'buy', right: 'call', strike: 102, width: 1, expiration: near, far: coarse })).toThrow(/does not list the 102 strike/)
+    const h = { ...near, underlying: '/ESH7' }
+    const m = { ...far, underlying: '/ESM7' }
+    expect(() => buildStrategy({ kind: 'calendar', side: 'buy', right: 'call', strike: 100, width: 1, expiration: h, far: m })).toThrow(/not the same underlying/)
+    expect(sig(buildStrategy({ kind: 'calendar', side: 'buy', right: 'call', strike: 100, width: 1, expiration: h, far: { ...far, underlying: '/ESH7' } }))).toHaveLength(2)
+  })
+
+  it('names them the way traders do', () => {
+    expect(strategyName('vertical', 'buy', 'call')).toBe('Bull call spread')
+    expect(strategyName('vertical', 'sell', 'call')).toBe('Bear call spread')
+    expect(strategyName('vertical', 'buy', 'put')).toBe('Bear put spread')
+    expect(strategyName('vertical', 'sell', 'put')).toBe('Bull put spread')
+    expect(strategyName('ironCondor', 'sell')).toBe('Short iron condor')
+    expect(strategyName('calendar', 'buy', 'put')).toBe('Long put calendar')
+  })
+
   it('refuses widths the chain cannot express', () => {
+    // 108 + 5 is past the last strike: an error, never a silent 2-wide
+    expect(() => buildStrategy({ kind: 'vertical', side: 'buy', right: 'call', strike: 108, width: 5, expiration: near })).toThrow(/Not enough strikes/)
     expect(() => buildStrategy({ kind: 'vertical', side: 'buy', right: 'call', strike: 110, width: 5, expiration: near })).toThrow(/Not enough strikes/)
     expect(strikeIndex(near.strikes, 200, 3)).toBe(near.strikes.length - 1)
   })

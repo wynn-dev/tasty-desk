@@ -9,6 +9,27 @@ test.afterEach(async () => {
   await a?.close()
 })
 
+test('background pairing closes only the automatic Server prompt', async () => {
+  a = await launch({ permissions: false })
+  const { page, app, server } = a
+  const prompt = page.locator('.modal.server-dialog')
+  await expect(prompt).toBeVisible()
+
+  const next = app.waitForEvent('window')
+  await page.evaluate(() => window.tasty.newWindow())
+  const other = await next
+  const settings = other.locator('.modal.server-dialog')
+  await settings.getByRole('button', { name: 'Cancel' }).click()
+  await other.locator('.statusbar .env').click()
+  await expect(settings).toBeVisible()
+
+  // Complete pairing outside either dialog, just as startup provisioning does.
+  await page.evaluate((link) => window.tasty.pairServer({ link }), server.pair().link)
+  await expectConnected(page)
+  await expect(prompt).toBeHidden()
+  await expect(settings.locator('.server-perms')).toContainText('read')
+})
+
 test('pairs with a link, trades only after a grant, and drops at once when revoked', async () => {
   a = await launch({ permissions: false })
   const { page, server } = a

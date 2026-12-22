@@ -64,6 +64,8 @@ export class Reconciler {
   }
 
   start() {
+    // What an earlier run could not record: used from here on, and recorded by the first write that succeeds.
+    for (const f of this.d.intents.unsavedFills(this.d.env)) this.keep(f)
     if (!this.timer) this.timer = setInterval(() => this.tick(), Math.max(50, Math.min(1000, this.fastMs)))
   }
 
@@ -172,6 +174,12 @@ export class Reconciler {
 
   /** Fills seen and not saved yet (normally none: only while the database refuses writes). */
   private unsaved = new Map<string, LegFill>()
+  private unsavedWarned = false
+
+  private keep(f: LegFill) {
+    const key = JSON.stringify([f.account, f.orderId, f.leg])
+    if (f.filled > (this.unsaved.get(key)?.filled ?? 0)) this.unsaved.set(key, f)
+  }
 
   /**
    * Every order in anything the broker sent, before any version comparison.
@@ -182,10 +190,7 @@ export class Reconciler {
     for (const o of orders) {
       const legs = new Map<string, number>()
       for (const l of o.legs) legs.set(`${l.action} ${l.symbol}`, (legs.get(`${l.action} ${l.symbol}`) ?? 0) + executedLeg(o.status, l))
-      for (const [leg, filled] of legs) {
-        const key = JSON.stringify([acct, o.id, leg])
-        if (filled > (this.unsaved.get(key)?.filled ?? 0)) this.unsaved.set(key, { env: this.d.env, account: acct, orderId: o.id, leg, filled })
-      }
+      for (const [leg, filled] of legs) this.keep({ env: this.d.env, account: acct, orderId: o.id, leg, filled })
     }
     this.saveFills()
   }
@@ -206,8 +211,14 @@ export class Reconciler {
     try {
       changed = this.d.intents.atomically(() => update(seen.filter((f) => this.d.intents.raiseFill(f))))
       this.unsaved.clear()
+      this.unsavedWarned = false
     } catch (e) {
       this.d.log?.(`could not save fills, trying again: ${(e as Error).message}`)
+      if (!this.unsavedWarned) {
+        this.unsavedWarned = true
+        const orders = [...new Set(seen.map((f) => `${f.orderId} (account ${f.account})`))].join(', ')
+        this.d.alarm({ level: 'critical', message: `Could not save what filled of order ${orders}: ${(e as Error).message}. Trying again. If the server restarts before that works, a fill may be missing until tastytrade shows it again: check the orders there.` })
+      }
       // The intents carry them meanwhile, also over a restart.
       try {
         changed = this.d.intents.atomically(() => update(seen))
@@ -223,17 +234,18 @@ export class Reconciler {
       }
   }
 
-  /** The most of an order ever seen executed: recorded, not saved yet, or stored on the intent itself. */
-  filled(r: IntentRow, orderId: string): number {
-    const legs = new Map(this.d.intents.fills(r.env, r.account, orderId).map((f) => [f.leg, f.filled]))
-    for (const f of this.unsaved.values()) if (f.account === r.account && f.orderId === orderId) legs.set(f.leg, Math.max(f.filled, legs.get(f.leg) ?? 0))
-    const stored = r.broker?.orders.find((o) => o.id === orderId)?.filledQuantity ?? 0
-    return Math.max(stored, [...legs.values()].reduce((a, n) => a + n, 0))
+  /** An order with the most each of its legs was ever seen to have executed, recorded or not saved yet. */
+  known(account: string, o: IntentBrokerOrder): IntentBrokerOrder {
+    const legs = new Map(this.d.intents.fills(this.d.env, account, o.id).map((f) => [f.leg, f.filled]))
+    const unsaved = [...this.unsaved.values()].filter((f) => f.account === account && f.orderId === o.id && f.filled > (legs.get(f.leg) ?? 0))
+    for (const f of unsaved) legs.set(f.leg, f.filled)
+    const filled = Math.max(o.filledQuantity ?? 0, [...legs.values()].reduce((a, n) => a + n, 0))
+    return { ...o, filledQuantity: filled || undefined, unsavedFills: unsaved.length ? unsaved.map(({ leg, filled }) => ({ leg, filled })) : undefined }
   }
 
   /** `fold` with everything ever seen filled. */
   fold(r: IntentRow, orders: Order[]): Folded {
-    return fold(r, orders, (id) => this.filled(r, id))
+    return fold(r, orders, (o) => this.known(r.account, o))
   }
 
   /** An order version from the account stream or a REST answer. */
@@ -467,7 +479,7 @@ export function putOrder(orders: IntentBrokerOrder[], next: IntentBrokerOrder) {
 /**
  * Pure: fold order versions into an intent's broker state.
  * - Every version merges by the shared monotonic policy (compareVersions).
- * - Quantities are the most ever seen executed (`filled`), whichever version won.
+ * - Quantities are the most ever seen executed (`known`), whichever version won.
  * - Placement/replace/bracket with an unknown outcome: an order carrying our
  *   external identifier is positive evidence (Rejected → rejected, anything
  *   else → acknowledged). Several distinct ones, seen together or one by one,
@@ -483,8 +495,7 @@ export function putOrder(orders: IntentBrokerOrder[], next: IntentBrokerOrder) {
  * - When an unknown outcome is resolved or settled, the stale "checking"
  *   message is replaced.
  */
-export function fold(r: IntentRow, orders: Order[], filled: (orderId: string) => number): Folded {
-  const known = (o: IntentBrokerOrder) => ({ ...o, filledQuantity: Math.max(o.filledQuantity ?? 0, filled(o.id)) || undefined })
+export function fold(r: IntentRow, orders: Order[], known: (o: IntentBrokerOrder) => IntentBrokerOrder): Folded {
   const broker: IntentBroker = r.broker ? { ...r.broker, orders: r.broker.orders.map(known) } : { orders: [] }
   let error = r.error
   let alarm: string | undefined

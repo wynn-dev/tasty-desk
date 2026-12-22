@@ -408,6 +408,47 @@ describe('one record of what executed, whoever was watching when it was seen', (
     expect(next.view(c.id)!.broker).toMatchObject({ cancelResult: 'partial', orders: [{ status: 'Cancelled', filledQuantity: 4 }] })
   })
 
+  for (const more of [false, true])
+    it(`after a restart, another cancel of the order knows the fill that could not be recorded${more ? ', and adds what another leg fills later' : ''}`, async () => {
+      f = fixture()
+      const two = (a: number | undefined, b: number) => [{ ...legs(10, 10)[0], 'remaining-quantity': a }, { ...legs(10, b)[0], symbol: 'MSFT' }]
+      const held = f.broker.hold('A1', { legs: two(10, 10) })
+      const at = (later: number, status: string, a: number | undefined, b: number) => mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs: two(a, b) })
+      const first = at(1, 'Live', 6, 10)
+      f.broker.script = () => {
+        f.store.db.exec("CREATE TRIGGER full BEFORE INSERT ON order_fills BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        f.engine.onOrder('A1', first)
+        return lost()
+      }
+      const a = await cancel(held)
+      expect(f.alarms.filter((x) => x.level === 'critical' && /Could not save what filled/.test(x.message))).toHaveLength(1)
+      f.engine.stop()
+      // a second restart, with the database still refusing, changes nothing
+      f.restart().stop()
+      f.store.db.exec('DROP TRIGGER full')
+      const next = f.restart()
+      next.reconciler.stop()
+      const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+      store.onOrder = (o) => next.onOrder('A1', o)
+      f.broker.stores.set('A1', store as never)
+      const end = at(3, 'Cancelled', 0, 0)
+      Object.assign(held, { 'updated-at': held['updated-at'] + 2, legs: two(undefined, more ? 7 : 10) })
+      expect((await next.recheck(a.id)).canCancelAgain).toBe(true)
+      const b = await next.prepareCancelAgain(me, { accountNumber: 'A1', intentId: a.id, clientRequestId: 'b' })
+      f.broker.script = () => {
+        store.observeOrder(end)
+        return { kind: 'acknowledged', orderId: end.id, orders: [end] }
+      }
+      const partial = { cancelResult: 'partial', orders: [{ filledQuantity: more ? 7 : 4 }] }
+      expect((await next.submit(me, { intentId: b.id, accountNumber: 'A1' })).broker).toMatchObject(partial)
+      for (const id of [a.id, b.id]) {
+        expect(next.view(id)!.broker).toMatchObject(partial)
+        expect(next.view(id)!.broker!.orders[0].unsavedFills).toBeUndefined()
+      }
+      expect(next.intents.fills('mock', 'A1', end.id).reduce((n, l) => n + l.filled, 0)).toBe(more ? 7 : 4)
+      store.dispose()
+    })
+
   // The same answers in any order, through any call, with cancels being
   // prepared, sent, refused and settled around them.
   for (let seed = 1; seed <= 60; seed++)

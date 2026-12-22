@@ -667,7 +667,7 @@ export class OrderEngine {
     // Every request gets an intent of its own, so its request id is bound to
     // this target. An unsent cancel, whoever prepared it, holds back nobody;
     // the claim lets one through. One already sent is reported right away.
-    broker.orders = broker.orders.map((o) => ({ ...o, filledQuantity: this.reconciler.filled(row, o.id) || undefined }))
+    broker.orders = broker.orders.map((o) => this.reconciler.known(row.account, o))
     const stored = this.insertOrJoin(p, row)
     const sent = stored === row ? this.sentCancel(row) : undefined
     return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : toView(stored)

@@ -15,7 +15,7 @@ import {
 } from '../components/canvasGrid'
 import { cleanError, Empty, Icon, LinkPicker, SymbolInput, Toolbar } from '../components/common'
 import { fmtInt, fmtPct, fmtPrice, fmtSigned } from '../format'
-import { setLinked, useLinked, useSettings } from '../store/app'
+import { setLinked, settingsBox, useLinked, useSettings } from '../store/app'
 import { getQuote, onQuoteFlush, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import type { BaseParams, PanelProps } from './types'
 
@@ -88,13 +88,19 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     save(lists.map((l) => (l.name === current.name ? { ...l, items: fn(l.items) } : l)))
   }
 
+  // One add at a time, on the lists as the one before left them: two lookups can finish together.
+  const adding = useRef<Promise<unknown>>(Promise.resolve())
   const add = (inst: Instrument) => {
-    if (!current) {
-      save([{ name: 'Main', items: [toItem(inst)] }])
-      update({ list: 'Main' })
-      return
+    const run = async () => {
+      const now = settingsBox.get()?.watchlists ?? []
+      const to = now.find((l) => l.name === params.list) ?? now[0]
+      if (to?.items.some((i) => i.symbol === inst.symbol)) return
+      const next = to ? now.map((l) => (l === to ? { ...l, items: [...l.items, toItem(inst)] } : l)) : [{ name: 'Main', items: [toItem(inst)] }]
+      // The answer can come before the settings event, so the next add reads it from here.
+      settingsBox.set(await tasty.updateSettings({ watchlists: next }))
+      if (!to) update({ list: 'Main' })
     }
-    mutateRef.current((xs) => (xs.some((i) => i.symbol === inst.symbol) ? xs : [...xs, toItem(inst)]))
+    adding.current = adding.current.then(run).catch((e) => setErr(cleanError(e)))
   }
 
   const select = useCallback(
@@ -593,7 +599,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
           ))}
           <option value="__new">New list…</option>
         </select>
-        <SymbolInput onResolve={add} placeholder="Add symbol" />
+        <SymbolInput keepAll onResolve={add} placeholder="Add symbol" />
         <span className="spacer" />
         <button onClick={() => void importRemote()} title="Import your tastytrade watchlists">
           Import

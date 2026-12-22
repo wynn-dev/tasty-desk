@@ -143,17 +143,25 @@ async function findSymbols(q: string): Promise<Hit[]> {
 
 /**
  * Symbol picker. Enter takes the highlighted row, and nothing else; with no
- * rows on screen for the current text it resolves exactly that text.
+ * rows on screen for the current text it resolves exactly that text. An
+ * Enter still being looked up is dropped once something newer is typed,
+ * entered or shown (`initial`, `selection`), unless `keepAll` is set.
  */
 export function SymbolInput({
   onResolve,
   placeholder = 'Symbol',
   initial = '',
+  selection,
+  keepAll,
   autoFocus
 }: {
   onResolve: (inst: Instrument) => void
   placeholder?: string
   initial?: string
+  /** what else the panel follows, when `initial` alone does not show that it changed */
+  selection?: string
+  /** adds to a list: every Enter counts, whatever comes after it */
+  keepAll?: boolean
   autoFocus?: boolean
 }) {
   const [text, setText] = useState(initial)
@@ -172,15 +180,22 @@ export function SymbolInput({
     setHits([])
   }
 
+  /** Something newer is here: an Enter still being looked up no longer counts. */
+  const supersede = () => {
+    submitSeq.current++
+    setBusy(false)
+    setErr(null)
+    closeHits()
+  }
+
   useEffect(() => {
     setText(initial)
-    return closeHits
-  }, [initial])
+    return supersede
+  }, [initial, selection])
 
   const type = (value: string) => {
     setText(value)
-    setErr(null)
-    closeHits()
+    supersede()
     const q = value.trim()
     if (!q || q.includes(' ')) return
     const my = searchSeq.current
@@ -202,12 +217,11 @@ export function SymbolInput({
     setErr(null)
     try {
       const inst = await tasty.resolve(v)
-      // A newer pick wins, however late this answer is.
-      if (my !== submitSeq.current) return
+      if (!keepAll && my !== submitSeq.current) return
       setText((t) => (t === v ? inst.symbol : t))
       onResolve(inst)
     } catch (e) {
-      if (my === submitSeq.current) setErr(cleanError(e))
+      if (keepAll || my === submitSeq.current) setErr(cleanError(e))
     } finally {
       if (my === submitSeq.current) setBusy(false)
     }
@@ -240,7 +254,7 @@ export function SymbolInput({
         }}
       />
       {busy && <span className="spinner" />}
-      {err && (
+      {err && !hits.length && (
         <div className="search-hits search-err" role="alert">
           {err}
         </div>

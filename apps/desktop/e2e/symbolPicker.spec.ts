@@ -187,3 +187,71 @@ test('futures and option symbols', async () => {
   await ticket.input.press('Enter')
   await expect(ticket.legs).toContainText('200')
 })
+
+test('a slow Enter never replaces a newer pick in a linked panel', async () => {
+  const { page, ticket, chart, release } = await start({ resolve: ['AAPL'] })
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  await chart.input.fill('MSFT')
+  await chart.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(chart.input).toHaveValue('MSFT')
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.legs).not.toContainText('AAPL')
+})
+
+test('a slow Enter never replaces a newer text and its highlighted row', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAP'] })
+  await ticket.input.fill('AAP')
+  await ticket.input.press('Enter')
+  await ticket.input.fill('MSFT')
+  await expect(ticket.hi).toHaveText('MSFT Microsoft Corp.')
+  await release('resolve AAP')
+  await page.waitForTimeout(300)
+  await expect(ticket.input).toHaveValue('MSFT')
+  await expect(ticket.hi).toHaveText('MSFT Microsoft Corp.')
+  await expect(ticket.legs).toHaveCount(0)
+  await ticket.input.press('Enter')
+  await expect(ticket.legs).toContainText('MSFT')
+})
+
+test('a slow Enter never replaces a spread staged into the ticket meanwhile', async () => {
+  const { page, ticket, release } = await start({ resolve: ['AAPL'] })
+  await ticket.input.fill('AAPL')
+  await ticket.input.press('Enter')
+  // As the chain stages it: both legs at once, so the ticket's symbol field stays empty.
+  await page.evaluate(() => {
+    const leg = (symbol: string, side: 'buy' | 'sell') => ({ instrument: { symbol, instrumentType: 'Equity' as const, streamerSymbol: symbol }, side })
+    ;(window as any).tasty.stage({ color: 'red', legs: [leg('MSFT', 'buy'), leg('FDX', 'sell')], replace: true })
+  })
+  await expect(ticket.legs).toContainText('FDX')
+  await release('resolve AAPL')
+  await page.waitForTimeout(300)
+  await expect(ticket.legs).toContainText('MSFT')
+  await expect(ticket.legs).toContainText('FDX')
+  await expect(ticket.legs).not.toContainText('AAPL')
+})
+
+test('every symbol entered in the watchlist is added, whichever lookup answers first', async () => {
+  const { page, watchlist, release } = await start({ resolve: ['AAP', 'F', 'NOPE'] })
+  const added = () => page.evaluate(async () => (await (window as any).tasty.settings()).watchlists[0].items.map((i: any) => i.symbol).slice(-3))
+  for (const s of ['AAP', 'F', 'NOPE', 'FDX']) {
+    await watchlist.input.fill(s)
+    await watchlist.input.press('Enter')
+  }
+  await expect.poll(added).toContain('FDX')
+  // Both answers arrive together, after a later one.
+  await a.app.evaluate(() => {
+    const { waiting } = (globalThis as any).__picker
+    waiting['resolve AAP']()
+    waiting['resolve F']()
+  })
+  await expect.poll(added).toEqual(['FDX', 'AAP', 'F'])
+  await expect(watchlist.input).toHaveValue('FDX')
+  // One that cannot be added still says so.
+  await release('resolve NOPE')
+  await expect(watchlist.alert).toHaveText('Unknown symbol NOPE')
+})

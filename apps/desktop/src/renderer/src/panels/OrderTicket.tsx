@@ -469,6 +469,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <SymbolInput
           initial={single ? first?.symbol ?? '' : ''}
+          selection={[linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join()}
           placeholder="Symbol"
           onResolve={(inst) => {
             setCloseSrc(null)

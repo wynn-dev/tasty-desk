@@ -7,6 +7,7 @@ import { acknowledgement, unseenCancelResult } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelJob, type CancelJobResult } from '@shared/ipc'
 import type {
   AccountSnapshot,
+  AgentApproval,
   AgentSettings,
   AgentStatus,
   Instrument,
@@ -61,6 +62,8 @@ const accounts = new Map<string, AccountSnapshot>()
 let selected: string | undefined
 /** recent order intents (all devices and agents), newest state wins */
 const intents = new Map<string, OrderIntent>()
+/** agent requests waiting for an answer: what the Touch ID prompt says is approved */
+const approvals = new Map<string, AgentApproval>()
 const MAX_INTENTS = 300
 
 function shown(): AccountSnapshot {
@@ -374,6 +377,7 @@ function setupLink() {
     c.on('agentStatus', (a) => c === link.client && broadcast(EVT.agentStatus, a))
     c.on('approval', (a) => {
       if (c !== link.client) return
+      approvals.set(a.id, a)
       broadcast(EVT.agentApproval, a)
       const w = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((x) => !x.isDestroyed() && x.isVisible())
       if (w && !w.isDestroyed()) {
@@ -382,7 +386,11 @@ function setupLink() {
         setTimeout(() => !w.isDestroyed() && w.flashFrame(false), 10_000)
       }
     })
-    c.on('approvalDone', ({ id }) => c === link.client && broadcast(EVT.agentApprovalDone, id))
+    c.on('approvalDone', ({ id }) => {
+      if (c !== link.client) return
+      approvals.delete(id)
+      broadcast(EVT.agentApprovalDone, id)
+    })
   })
 }
 
@@ -587,7 +595,11 @@ function registerIpc() {
   })
   handle(IPC.agentRespond, async (_e, id: string, approved: boolean) => {
     // Approving an agent's order is placing it.
-    if (approved === true) await authorize(`approval:${String(id)}`, "approve the agent's order action")
+    if (approved === true) {
+      const a = approvals.get(String(id))
+      if (!a) throw new Error('This request is no longer waiting for an answer.')
+      await authorize(`approval:${a.id}`, `approve an agent's order action: ${a.title}: ${a.lines.join('; ')}`)
+    }
     await call('approvals.respond', { id: String(id), approved: approved === true })
   })
 

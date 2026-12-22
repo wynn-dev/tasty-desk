@@ -75,41 +75,62 @@ export async function dropTradeKey() {
 
 export interface Biometry {
   available: boolean
+  /**
+   * ready; lockedOut (too many failed attempts, until the phone is unlocked
+   * with its passcode); off (turned off for this app in iPhone Settings, or no
+   * hardware); none (nothing enrolled, or no passcode)
+   */
+  state: 'ready' | 'lockedOut' | 'off' | 'none'
   /** 'Face ID', 'Touch ID', 'Optic ID' or 'biometrics' */
   name: string
 }
 
+/** LAError codes. */
+const BIOMETRY_NOT_AVAILABLE = -6
+const BIOMETRY_LOCKOUT = -8
+
 export function biometry(): Biometry {
-  if (TEST_HOOKS && testBiometry()) return { available: true, name: 'Face ID' }
+  const t = testBiometry()
+  if (t) return { available: t !== 'lockout', state: t === 'lockout' ? 'lockedOut' : 'ready', name: 'Face ID' }
   try {
     const s = One.LocalAuthentication.canEvaluatePolicy()
     const name = s.biometryType === 'faceID' ? 'Face ID' : s.biometryType === 'touchID' ? 'Touch ID' : s.biometryType === 'opticID' ? 'Optic ID' : 'biometrics'
-    return { available: s.available, name }
+    const state = s.available ? 'ready' : s.errorCode === BIOMETRY_LOCKOUT ? 'lockedOut' : s.errorCode === BIOMETRY_NOT_AVAILABLE ? 'off' : 'none'
+    return { available: s.available, state, name }
   } catch {
-    return { available: false, name: 'biometrics' }
+    return { available: false, state: 'none', name: 'biometrics' }
   }
 }
 
-function testBiometry(): 'pass' | 'fail' | null {
-  const v = One.Storage.getItem(stored('td.test.biometry'))
-  return v === 'pass' || v === 'fail' ? v : null
-}
+/**
+ * Test builds: what the next prompts answer. "fail" cancels, "wrong" does not
+ * recognize the face, "lockout" is too many attempts. A list ("fail,wrong,pass")
+ * answers one unlock after the other; the last one stays.
+ */
+type TestAnswer = 'pass' | 'fail' | 'wrong' | 'lockout'
+const TEST_ANSWERS: readonly string[] = ['pass', 'fail', 'wrong', 'lockout']
 
-export type UnlockResult = 'ok' | 'cancelled' | 'unavailable' | 'failed'
+const testAnswers = () => (TEST_HOOKS ? (One.Storage.getItem(stored('td.test.biometry')) ?? '') : '').split(',').filter((x) => TEST_ANSWERS.includes(x)) as TestAnswer[]
+const testBiometry = (): TestAnswer | undefined => testAnswers()[0]
+
+/** Matched, not matched, or why nothing could be asked. */
+export type UnlockResult = 'ok' | 'cancelled' | 'failed' | Exclude<Biometry['state'], 'ready'>
 
 /** Unlock the app with Face ID / Touch ID. */
 export async function authenticate(reason: string): Promise<UnlockResult> {
-  if (TEST_HOOKS) {
-    const t = testBiometry()
-    if (t) return t === 'pass' ? 'ok' : 'cancelled'
+  const [t, ...next] = testAnswers()
+  if (t) {
+    if (next.length) One.Storage.setItem(stored('td.test.biometry'), next.join(','))
+    return t === 'pass' ? 'ok' : t === 'fail' ? 'cancelled' : t === 'wrong' ? 'failed' : 'lockedOut'
   }
-  const b = biometry()
-  if (!b.available) return 'unavailable'
+  const before = biometry().state
+  if (before !== 'ready') return before
   try {
     return (await One.LocalAuthentication.evaluatePolicy(reason)) ? 'ok' : 'cancelled'
-  } catch (e) {
-    const code = (e as { code?: string }).code
-    return code === 'E_LOCAL_AUTH_NOT_ENROLLED' || code === 'E_LOCAL_AUTH_PASSCODE_NOT_SET' ? 'unavailable' : 'failed'
+  } catch {
+    // the prompt itself may be what found out: too many attempts, turned off, nothing enrolled
+    const now = biometry().state
+    return now === 'ready' ? 'failed' : now
   }
 }
 
@@ -122,7 +143,7 @@ export class ConfirmCancelled extends Error {
 /** Sign an order action with the trade key: shows Face ID / Touch ID with `summary`. */
 export const confirmTrade: TradeConfirmer = async (payload, summary) => {
   if (!DeskKeys) throw new Error('Trading from this device needs the iPhone app')
-  if (TEST_HOOKS && testBiometry() === 'fail') throw new ConfirmCancelled()
+  if (testBiometry() === 'fail') throw new ConfirmCancelled()
   try {
     return await DeskKeys.sign(TRADE_TAG, payload, summary)
   } catch (e) {

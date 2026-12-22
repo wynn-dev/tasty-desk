@@ -98,6 +98,15 @@ export class MockStreamServer {
     for (const s of this.accountSockets) s.close(1012, 'restart')
   }
 
+  /** Send one Quote event to every client subscribed to its symbol, in order with the ticks (tests). */
+  pushQuote(quote: { eventSymbol: string } & Record<string, unknown>) {
+    for (const c of this.clients) {
+      if (!c.quotes.has(quote.eventSymbol)) continue
+      const row = c.fields.Quote.map((name) => (name === 'eventType' ? 'Quote' : quote[name] ?? 'NaN'))
+      this.send(c, { type: 'FEED_DATA', channel: 1, data: ['Quote', row] })
+    }
+  }
+
   pushAccount(msg: unknown) {
     const s = JSON.stringify(msg)
     for (const ws of this.accountSockets) if (ws.readyState === OPEN) ws.send(s)

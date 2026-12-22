@@ -1,6 +1,7 @@
 // What the server says about this account's order actions: every intent it
 // reported (sent, unknown, settled) and its alarms. The server decides each
 // outcome; nothing here guesses or resends.
+import { isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import type { CancelResult, Order, OrderIntent, ServerAlarm } from '@tasty-desk/core/types'
 import { createStore } from './store'
 
@@ -63,7 +64,16 @@ export function outcomeOf(i: OrderIntent): { text: string; tone: 'ok' | 'wait' |
   if (i.outcome === 'unknown' || i.outcome === 'reviewed') return { text: 'Outcome unknown. The server is checking; it is never resent.', tone: 'wait' }
   if (result && result !== 'requested') return { text: `Cancel: ${CANCEL_RESULT[result]}${filled(i)}`, tone: result === 'cancelled' ? 'ok' : 'bad' }
   if (i.outcome === 'settled') return { text: 'Cancel outcome unknown, but the order is done', tone: 'bad' }
-  if (i.outcome === 'accepted') return { text: i.operation === 'cancel' ? 'Cancel requested' : `Sent${i.broker?.orderId ? ` · order ${i.broker.orderId}` : ''}`, tone: 'ok' }
+  if (i.outcome === 'accepted') {
+    if (i.operation === 'cancel') return { text: 'Cancel requested', tone: 'ok' }
+    const b = i.broker
+    const order = b?.orders.find((o) => o.id === b.orderId)
+    const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
+    const status = order ? orderStatus(order) : b?.status
+    if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status === 'Filled' ? 'ok' : 'bad' }
+    if (order?.filledQuantity) return { text: `${order.filledQuantity}${order.quantity ? ` of ${order.quantity}` : ''} filled${suffix}`, tone: 'wait' }
+    return { text: `Sent${suffix}`, tone: 'ok' }
+  }
   if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${i.broker.rejectReason}` : '')}`, tone: 'bad' }
   if (i.outcome === 'expired') return { text: 'Not sent: the review expired', tone: 'bad' }
   return { text: `Not sent${why}`, tone: 'bad' }

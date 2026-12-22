@@ -61,7 +61,8 @@ const intents = new Map<string, OrderIntent>()
 const MAX_INTENTS = 300
 
 function shown(): AccountSnapshot {
-  const s = selected ? accounts.get(selected) : undefined
+  if (!selected) return EMPTY_ACCOUNT
+  const s = accounts.get(selected)
   if (s) return s
   const any = accounts.values().next().value as AccountSnapshot | undefined
   return any ? { ...EMPTY_ACCOUNT, accounts: any.accounts, accountNumber: selected, selected } : EMPTY_ACCOUNT
@@ -86,6 +87,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
   if (!live) {
     if (prev) return
     fromCache.add(acct)
+    selected ??= acct
   } else {
     const sameEpoch = !!prev && !fromCache.has(acct) && prev.epoch === s.epoch
     if (sameEpoch && (prev!.seq ?? 0) > (s.seq ?? 0)) return
@@ -93,7 +95,6 @@ function noteAccount(s: AccountSnapshot, live = true) {
     if (s.loaded !== false) liveAccounts.add(acct)
   }
   accounts.set(acct, s)
-  if (!selected) selected = acct
   if (acct === selected) broadcast(EVT.account, s)
   if (live) {
     updateFreshness()
@@ -277,23 +278,33 @@ function setupLink() {
     })
     market.attach(c)
     userState.attach(c)
-    c.on('ready', () => {
-      // A new connection: every account needs a fresh snapshot before it counts as live.
-      liveAccounts.clear()
-      updateFreshness()
-      // This device's default account (kept on the server), then every account.
-      void c
-        .call('account.snapshot')
+    // The server can accept a connection before the brokerage has accounts.
+    // Only the device default (or an existing choice) selects one, never the
+    // first account event to arrive. The client emits status after each ready.
+    let accountSession: number | undefined
+    c.on('status', (s) => {
+      if (c !== link.client || s.api !== 'connected' || accountSession === s.sessionId) return
+      accountSession = s.sessionId
+      void call('account.snapshot')
         .then((a) => {
+          if (c !== link.client || accountSession !== s.sessionId) return []
           if (!selected || !accounts.has(selected)) selected = a.accountNumber
           noteAccount(a)
-          return c.call('account.snapshots')
+          return call('account.snapshots')
         })
         .then((all) => {
+          if (c !== link.client || accountSession !== s.sessionId) return
           for (const a of all) noteAccount(a)
           broadcast(EVT.account, shown())
+          updateFreshness()
         })
         .catch(() => {})
+    })
+    c.on('ready', () => {
+      // A new connection: every account needs a fresh snapshot before it counts as live.
+      accountSession = undefined
+      liveAccounts.clear()
+      updateFreshness()
       // Recent intents, and separately every unresolved one however old (H10).
       void c.call('intents.list', { limit: 100 }).then(
         (list) => {

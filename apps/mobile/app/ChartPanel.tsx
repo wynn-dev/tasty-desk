@@ -265,6 +265,11 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
 
   useEffect(() => {
     engine.setDrawingTool(tool, false)
+    // with the canvas left out nothing else lays the chart out, and a tap would land nowhere
+    if (TEST_HOOKS && still && tool) {
+      engine.resize(size.w, size.h)
+      engine.frame()
+    }
   }, [engine, tool])
 
   const gestures = useGesture(useMemo(() => chartGesturePlan(engine, Gestures), [engine]))
@@ -349,7 +354,7 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
         {statsUp ? <QuoteStats inst={symbol} /> : null}
       </div>
       <div ref={host} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-        <div ref={gestures} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
+        <div ref={gestures} data-testid="chart-plot" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, touchAction: 'none' }}>
           {size.w > 0 && size.h > 0 && !(TEST_HOOKS && still) ? (
             <UI.Canvas width={size.w} height={size.h} signals={[surface.signal]} draw={(ctx) => surface.draw(ctx as never, size.w, size.h)} />
           ) : null}
@@ -460,10 +465,10 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
   )
 }
 
-/** A line of words and actions in the plot's top corner. */
+/** Words and actions in the plot's top corner: a line, or more where the pane is too narrow for one. */
 function OnChart({ children, testID }: { children: ReactNode; testID?: string }) {
   return (
-    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 72px)', minHeight: 36, boxSizing: 'border-box', padding: '0 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
+    <div className="banner" data-testid={testID} style={{ position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 72px)', flexWrap: 'wrap', minHeight: 36, boxSizing: 'border-box', padding: '4px 10px', borderRadius: 3, border: '1px solid var(--line)' }}>
       {children}
     </div>
   )

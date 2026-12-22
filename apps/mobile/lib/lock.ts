@@ -10,7 +10,7 @@
 // - nothing that acts runs, wherever it was asked from: `assertUnlocked` stands
 //   in front of every order, approval, pairing and settings change
 //   (lib/deskClient.ts, lib/conn.ts, changeSettings).
-import { getSystemScheme, One } from 'one'
+import { getSystemScheme, onUserSchemeChange, One } from 'one'
 import { authenticate, biometry, type UnlockResult } from './device'
 import { LockWindow } from './lockWindow'
 import { readJson, writeJson } from './persist'
@@ -129,9 +129,12 @@ export function watchLock(): () => void {
       .then(() => LockWindow?.cameBack())
       .catch((e) => console.error('lock screen', e))
   })
+  // the cover for the app switcher is drawn before the app leaves
+  const offScheme = onUserSchemeChange(() => void drawLock())
   return () => {
     clearInterval(timer)
     off()
+    offScheme()
   }
 }
 

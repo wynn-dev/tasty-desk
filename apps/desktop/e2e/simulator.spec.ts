@@ -336,7 +336,10 @@ test('the strategy builder stays usable at every panel size, and gives the chain
   await resize(400, 260)
   await chain.getByRole('button', { name: 'Close strategy builder' }).click()
   await canvas.hover()
-  await page.mouse.wheel(0, -88)
+  // On a tall display the first row can already be below 10 before the wheel event arrives.
+  const start = await strikesFrom()
+  await page.mouse.wheel(0, start === 0 ? 88 : -88)
+  await expect.poll(strikesFrom).not.toBe(start)
   await expect.poll(strikesFrom).toBeLessThan(10)
   const before = await strikesFrom()
   await chain.getByRole('button', { name: 'Strategy' }).click()
@@ -368,7 +371,7 @@ test('the options header and the builder price are readable at every panel width
             const range = document.createRange()
             range.selectNodeContents(el)
             const [t, b] = [range.getBoundingClientRect(), el.closest(box)!.getBoundingClientRect()]
-            if (t.right > b.right + 0.5 || t.left < b.left - 0.5) out.push(`${w}: ${el.textContent}`)
+            if (t.right > Math.min(b.right, w) + 0.5 || t.left < Math.max(b.left, 0) - 0.5) out.push(`${w}: ${el.textContent}`)
           }
         }
         return out
@@ -380,6 +383,27 @@ test('the options header and the builder price are readable at every panel width
   await pickSymbol(chain, 'MSFT')
   await expect(chain.locator('.opt-header')).toContainText('Earnings (est.)')
   expect(await cutOff('.oh-label, .oh-value', '.oh-cell')).toEqual([])
+
+  // Check MSFT and longer readings with roughly 12% wider text on Linux.
+  // Streaming quotes can't overwrite the long values on a copy of the header.
+  await chain.locator('.opt-header').evaluate((header) => {
+    header.style.letterSpacing = '0.8px'
+    const copy = header.cloneNode(true) as HTMLElement
+    const readings = [
+      ['100.0'], ['100.0'], ['215.3%'], ['106.9%'], ['+108.4', 'pts'],
+      ['May 28 ’28', '365d BMO'], ['Mar 31 ’28', '307d'], ['5', '/ 5'],
+      ['123.45', 'Mar 31 ’28 SPXW'], ['123.45', 'Mar 31 ’28 SPXW']
+    ]
+    copy.querySelectorAll('.oh-value').forEach((el, i) => {
+      const [value, note] = readings[i]
+      el.querySelector('b')!.textContent = value
+      if (note) (el.querySelector('.oh-exp') ?? el.querySelector('em')!).textContent = note
+    })
+    header.after(copy)
+  })
+  expect(await cutOff('.oh-label, .oh-value', '.oh-cell')).toEqual([])
+  await chain.locator('.opt-header').last().evaluate((copy) => copy.remove())
+  await chain.locator('.opt-header').evaluate((header) => header.style.removeProperty('letter-spacing'))
 
   await pickSymbol(chain, 'SPY')
   await chain.getByRole('button', { name: 'Strategy' }).click()
@@ -410,6 +434,10 @@ test('the options header and the builder price are readable at every panel width
   await expect(chain.locator('.sb-legs tbody tr').last()).toContainText(/’\d\d .*\d+\.\d\d × \d+\.\d\d/, { timeout: 20_000 })
   expect(await cutOff('.sb-legs h3, .sb-legs td', '.sb-legs')).toEqual([])
   expect(await cutOff('.sb-price, .sb-figs dt, .sb-figs dd', '.sb-risk')).toEqual([])
+
+  // A nine-digit total can outgrow even a row of its own on a Mac.
+  await chain.locator('.sb-price').evaluate((line) => (line.style.letterSpacing = '0.8px'))
+  expect(await cutOff('.sb-price', '.sb-risk')).toEqual([])
 })
 
 test('a read-only server blocks sending and cancelling', async () => {

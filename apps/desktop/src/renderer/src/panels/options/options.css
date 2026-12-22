@@ -1,4 +1,4 @@
-/* Options header: one line of readings, wrapping into rows when narrow. */
+/* Wrap whole cells at the width of their text, including the smaller notes. */
 .opt-header {
   display: flex;
   flex-wrap: wrap;
@@ -11,7 +11,8 @@
   flex: 1 0 auto;
   min-width: 62px;
   padding: 4px 8px 5px;
-  /* the last divider of each row falls under the clipped edge */
+  /* The first and last dividers fall under the clipped edges. */
+  box-shadow: 0 -1px var(--line);
   border-right: 1px solid var(--line);
   margin-right: -1px;
   white-space: nowrap;
@@ -195,7 +196,7 @@
   min-width: 250px;
 }
 .sb-body > .sb-risk {
-  flex: 1 1 min-content;
+  flex: 1 1 max-content;
   min-width: 200px;
 }
 .sb-body > .sb-plot {
@@ -236,6 +237,7 @@
 }
 .sb-price {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 5px;
   white-space: nowrap;
@@ -353,16 +355,6 @@
   padding: 4px 14px;
 }
 
-/* Two even rows: volatility above, events, liquidity and flow below. */
-@container (max-width: 860px) {
-  .opt-header:not(.future) {
-    display: grid;
-    grid-template-columns: repeat(5, auto);
-  }
-  .opt-header:not(.future) .oh-cell:nth-child(n + 6) {
-    border-top: 1px solid var(--line);
-  }
-}
 @container (max-width: 440px) {
   .oh-cell {
     min-width: 0;
@@ -403,7 +395,12 @@
   overflow: hidden;
   container-type: size;
 }
-/* Header 82 + expirations 56 + five strikes 144 + builder 160 fit in 450 px. */
+/* When extra rows don't fit, scroll them without taking space from the
+   expirations (56), five strikes (144) and the builder (160). */
+.building > .opt-header {
+  max-height: max(82px, 100% - 360px);
+  overflow-y: auto;
+}
 .building > .chain-body {
   min-height: 144px;
 }
@@ -441,12 +438,8 @@
 /* A short panel keeps its height for the strikes: one row, scrolled sideways like the expirations. */
 @container (max-width: 860px) and (max-height: 360px) {
   .opt-header:not(.future) {
-    display: flex;
     flex-wrap: nowrap;
     overflow-x: auto;
     scrollbar-width: none;
-  }
-  .opt-header:not(.future) .oh-cell:nth-child(n + 6) {
-    border-top: none;
   }
 }

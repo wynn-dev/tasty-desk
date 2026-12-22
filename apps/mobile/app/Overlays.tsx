@@ -1,0 +1,115 @@
+// The lock cover (Face ID / Touch ID, never a password) and the agent
+// approval sheet (pushed by the server; approve is signed with the trade key).
+import type { AgentApproval } from '@tasty-desk/core/types'
+import * as UI from 'one/ui'
+import { useEffect, useRef, useState } from 'react'
+import { approvals } from '../lib/data'
+import { biometry } from '../lib/device'
+import { haptic } from '../lib/haptics'
+import { lock, unlock } from '../lib/lock'
+import { answerApproval } from '../lib/orders'
+import { tail } from '../lib/orderFlow'
+import { useStore } from '../lib/store'
+import type { ShownEnv } from '../lib/ticket'
+import { EnvTag } from './bits'
+
+export function LockCover() {
+  const s = useStore(lock)
+  const bio = biometry()
+  useEffect(() => {
+    if (s.locked && !s.prompting) void unlock()
+    // prompt once when the cover appears
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.locked])
+  if (!s.locked) return null
+  return (
+    <div className="cover" data-testid="lock-cover" style={{ zIndex: 50 }}>
+      <span className="brandMark">Tasty Desk</span>
+      <span className="muted" style={{ fontSize: 12 }}>
+        Locked
+      </span>
+      <button type="button" className="btn btnPrimary" style={{ height: 48, minWidth: 220 }} disabled={s.prompting} onClick={() => void unlock()} data-testid="unlock">
+        {s.prompting ? `${bio.name}…` : `Unlock with ${bio.name}`}
+      </button>
+      {s.message ? <span className="down" style={{ fontSize: 12 }}>{s.message}</span> : null}
+    </div>
+  )
+}
+
+export function ApprovalSheet() {
+  const list = useStore(approvals)
+  const locked = useStore(lock, (s) => s.locked)
+  // keyed by request: a tap meant for one request can never answer the next
+  return list.length && !locked ? <Approval key={list[0].id} a={list[0]} more={list.length - 1} /> : null
+}
+
+const ENVS: Record<string, ShownEnv> = { LIVE: 'production', SANDBOX: 'sandbox', SIMULATOR: 'mock' }
+
+function Approval({ a, more }: { a: AgentApproval; more: number }) {
+  const answering = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    haptic.warn()
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const left = Math.max(0, Math.round((a.expiresAt - now) / 1000))
+  const respond = async (approved: boolean) => {
+    if (answering.current) return
+    answering.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      await answerApproval(a, approved)
+      if (approved) haptic.success()
+      approvals.set((l) => l.filter((x) => x.id !== a.id))
+    } catch (e) {
+      setError((e as Error).message)
+      setBusy(false)
+      answering.current = false
+    }
+  }
+  return (
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && void respond(false)}>
+      <UI.Sheet.Viewport>
+        <UI.Sheet.Popup>
+          <div className="td sheetBody" style={{ padding: 16, gap: 12 }} data-testid="approval-sheet">
+            <div className="row" style={{ gap: 8 }}>
+              <UI.Sheet.Title>
+                <span className="lbl accent">Agent request</span>
+              </UI.Sheet.Title>
+              <EnvTag env={ENVS[a.env] ?? 'unknown'} />
+              {a.accountNumber ? <span className="muted" style={{ fontSize: 12 }}>{tail(a.accountNumber)}</span> : null}
+              <span className="grow" />
+              <span className="muted" style={{ fontSize: 12 }}>
+                {left}s
+              </span>
+            </div>
+            <span className="strong" style={{ fontSize: 17 }}>
+              {a.title}
+            </span>
+            <div className="col" style={{ gap: 4 }}>
+              {a.lines.map((l, i) => (
+                <span key={i} className="mono">
+                  {l}
+                </span>
+              ))}
+            </div>
+            {more ? <span className="muted">+{more} more waiting</span> : null}
+            {error ? <span className="down">{error}</span> : null}
+            <div className="row" style={{ gap: 10 }}>
+              <button type="button" className="btn btnDanger" style={{ flex: 1, height: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
+                Reject
+              </button>
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, height: 48 }} disabled={busy || left === 0} onClick={() => void respond(true)} data-testid="approval-approve">
+                Approve · {biometry().name}
+              </button>
+            </div>
+          </div>
+        </UI.Sheet.Popup>
+      </UI.Sheet.Viewport>
+    </UI.Sheet.Root>
+  )
+}

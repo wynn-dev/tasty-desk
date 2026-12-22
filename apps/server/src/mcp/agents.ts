@@ -1,6 +1,7 @@
-import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, DevicePermission, InstrumentType } from '@tasty-desk/core/types'
+import type { AgentAuditEntry, AgentPermission, AgentSettings, AgentStatus, InstrumentType } from '@tasty-desk/core/types'
 import { loosensUnapproved } from '@tasty-desk/core/agentSettings'
 import type { ApprovalBroker } from '../approvals'
+import { lacks, powerToSend } from '../auth'
 import { DEFAULT_AGENT_SETTINGS, ENV_LABEL } from '../config'
 import type { Store } from '../db'
 import type { SecretBox } from '../secrets'
@@ -11,7 +12,7 @@ import { generateToken, maskToken } from './security'
 import { OrderError, type EnginePrincipal, type OrderEngine } from '../orders/engine'
 import type { IntentRow } from '../orders/intents'
 import { McpHandler } from './server'
-import type { AgentEngine, ToolContext, TradingSession } from './tools'
+import { orderPowers, type AgentEngine, type ToolContext, type TradingSession } from './tools'
 
 const AUDIT_KEEP = 20
 const TOKEN_SECRET = 'mcp_token'
@@ -128,12 +129,32 @@ export class AgentService {
     return this.opts.store.recentAudit('agent', AUDIT_KEEP).map(({ actor: _a, deviceId: _d, ...e }) => e)
   }
 
+  /** The settings as `patch` would leave them. */
+  private patched(patch: Partial<AgentSettings>): AgentSettings {
+    const cur = this.settings
+    const clean = sanitize(patch)
+    return { ...cur, ...clean, permissions: { ...cur.permissions, ...(clean.permissions ?? {}) } }
+  }
+
+  /** Would `patch` let agents trade more than they may now? */
+  widens(patch: Partial<AgentSettings>): boolean {
+    const [cur, next] = [this.settings, this.patched(patch)]
+    const added = (a: string[], b: string[]) => b.some((x) => !a.includes(x))
+    return (
+      (next.enabled && !cur.enabled) ||
+      orderPowers(next).some((path) => !orderPowers(cur).includes(path)) ||
+      (cur.requireApproval && !next.requireApproval) ||
+      next.maxNotional > cur.maxNotional ||
+      next.maxActionsPerMinute > cur.maxActionsPerMinute ||
+      added(cur.accounts, next.accounts) ||
+      added(cur.allowedInstrumentTypes, next.allowedInstrumentTypes)
+    )
+  }
+
   /** `commit` runs the writes in one transaction; nothing in memory changes and nobody is told unless it succeeds. */
   update(patch: Partial<AgentSettings>, commit: <T>(write: () => T) => T): void {
-    const clean = sanitize(patch)
     const { enabled, token } = commit(() => {
-      const cur = this.settings
-      const next = { ...cur, ...clean, permissions: { ...cur.permissions, ...(clean.permissions ?? {}) } }
+      const next = this.patched(patch)
       this.opts.store.setKv('agent', next)
       return { enabled: next.enabled, token: next.enabled && !this.token ? this.storeNewToken() : this.token }
     })
@@ -200,8 +221,7 @@ export class AgentService {
         if (st.requireApproval) {
           if (row.review !== 'approved' || !row.approval) throw new OrderError('forbidden', 'This action was not approved by the owner; nothing was sent')
           const d = store.device(row.approval.deviceId)
-          const need: DevicePermission = row.operation === 'place' || row.operation === 'bracket' ? 'trade' : 'modify'
-          if (!d || d.revokedAt || !d.permissions.includes(need)) throw new OrderError('forbidden', 'The device that approved this was revoked or lost the permission; nothing was sent')
+          if (!d || d.revokedAt || lacks(d.permissions, powerToSend(row.operation) === 'place' ? 'approve:trade' : 'approve:modify')) throw new OrderError('forbidden', 'The device that approved this was revoked or lost the permission; nothing was sent')
         }
       }
     }

@@ -190,10 +190,16 @@ interface DeviceRow {
   created_at: string
   last_seen_at: string | null
   revoked_at: string | null
+  trade_key: string | null
+  needs_trade_key: number
 }
 
 export interface DeviceRecord extends DeviceInfo {
   publicKey: string
+  /** biometric trade key (SPKI base64url) */
+  tradeKeyPublic?: string
+  /** order actions must be signed with the trade key, also while there is none (then they are refused); never cleared */
+  needsTradeKey: boolean
 }
 
 function toDevice(r: DeviceRow): DeviceRecord {
@@ -204,7 +210,9 @@ function toDevice(r: DeviceRow): DeviceRecord {
     permissions: parsePermissions(r.permissions),
     createdAt: r.created_at,
     lastSeenAt: r.last_seen_at ?? undefined,
-    revokedAt: r.revoked_at ?? undefined
+    revokedAt: r.revoked_at ?? undefined,
+    tradeKeyPublic: r.trade_key ?? undefined,
+    needsTradeKey: r.needs_trade_key === 1
   }
 }
 
@@ -231,13 +239,23 @@ export class Store {
 
   /** Additive column migrations for databases created by older versions. */
   private migrate() {
-    const cols = new Set((this.db.query('PRAGMA table_info(intents)').all() as { name: string }[]).map((c) => c.name))
+    const cols = (table: string) => new Set((this.db.query(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name))
+    const intents = cols('intents')
     // The canonical fingerprint an idempotency key is bound to (operation, account, target, payload).
-    if (!cols.has('request_fingerprint')) this.db.exec('ALTER TABLE intents ADD COLUMN request_fingerprint TEXT')
+    if (!intents.has('request_fingerprint')) this.db.exec('ALTER TABLE intents ADD COLUMN request_fingerprint TEXT')
     // Per-device acknowledgements of an unknown outcome (JSON list); they never hide it from anyone else.
-    if (!cols.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
+    if (!intents.has('acks')) this.db.exec('ALTER TABLE intents ADD COLUMN acks TEXT')
     // An unknown cancel: when the last complete recheck that still showed its whole target working began.
-    if (!cols.has('working_seen_at')) this.db.exec('ALTER TABLE intents ADD COLUMN working_seen_at INTEGER')
+    if (!intents.has('working_seen_at')) this.db.exec('ALTER TABLE intents ADD COLUMN working_seen_at INTEGER')
+    // The biometric trade key a device signs its order actions with (NULL: it has none, e.g. the desktop).
+    const devices = cols('devices')
+    if (!devices.has('trade_key')) this.db.exec('ALTER TABLE devices ADD COLUMN trade_key TEXT')
+    // Set for the phone app, and for any device that ever registered a trade key: it never trades without one.
+    if (!devices.has('needs_trade_key'))
+      this.exclusive(() => {
+        this.db.exec('ALTER TABLE devices ADD COLUMN needs_trade_key INTEGER NOT NULL DEFAULT 0')
+        this.db.exec('UPDATE devices SET needs_trade_key = 1 WHERE trade_key IS NOT NULL')
+      })
   }
 
   /** Run a check and the change it allows under one write lock: no other process can write in between. */
@@ -390,6 +408,19 @@ export class Store {
   revokeDevice(id: string): DeviceRecord {
     this.db.query('UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id)
     this.bump('devices_rev')
+    return this.device(id)!
+  }
+
+  /** Register (or clear) the trade key. A device that ever had one keeps needing one. */
+  setTradeKey(id: string, publicKey: string | null): DeviceRecord {
+    this.db.query('UPDATE devices SET trade_key = ?, needs_trade_key = MAX(needs_trade_key, ?) WHERE id = ?').run(publicKey, publicKey === null ? 0 : 1, id)
+    this.bump('devices_rev')
+    return this.device(id)!
+  }
+
+  /** From now on this device trades only with a trade key. There is no way back but pairing again. */
+  requireTradeKey(id: string): DeviceRecord {
+    this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id)
     return this.device(id)!
   }
 

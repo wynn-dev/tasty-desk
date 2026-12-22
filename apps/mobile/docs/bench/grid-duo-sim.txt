@@ -1,0 +1,16 @@
+# iPhone Duo simulator (iOS 27.2), inner screen 951x669, Apple M5 Pro host, 2026-12-21T18:22Z
+# 3 alternating runs per renderer at ~900 updates/s, then 100 and 2000/s; then text rows without Swipeable
+text rate=900 app=3.6% sim=20.0% {"frames":1053,"fps":55.4,"p50":16.7,"p95":32.6,"p99":41.3,"over25":77,"updatesPerSec":728}
+canvas rate=900 app=24.5% sim=74.0% {"frames":1139,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":804}
+text rate=900 app=3.8% sim=11.9% {"frames":1047,"fps":55.2,"p50":16.7,"p95":33.3,"p99":41.7,"over25":82,"updatesPerSec":724}
+canvas rate=900 app=24.6% sim=73.0% {"frames":1140,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":806}
+text rate=900 app=3.5% sim=12.3% {"frames":1054,"fps":55.5,"p50":16.7,"p95":30,"p99":42.2,"over25":71,"updatesPerSec":725}
+canvas rate=900 app=24.0% sim=72.9% {"frames":1139,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":805}
+canvas rate=900 (cached colors) app=23.1% sim=74.6% {"frames":1139,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":801}
+canvas rate=900 (cached colors) app=22.4% sim=72.6% {"frames":1139,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":806}
+text rate=100 app=3.8% sim=6.8% {"frames":1046,"fps":55.1,"p50":16.7,"p95":33,"p99":44.9,"over25":74,"updatesPerSec":80}
+canvas rate=100 app=20.1% sim=94.1% {"frames":1139,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":90}
+text rate=2000 app=4.1% sim=11.0% {"frames":1051,"fps":55.4,"p50":16.7,"p95":33.3,"p99":42.6,"over25":72,"updatesPerSec":1603}
+canvas rate=2000 app=22.0% sim=70.4% {"frames":1139,"fps":60,"p50":16.7,"p95":16.7,"p99":16.7,"over25":0,"updatesPerSec":1786}
+text (no Swipeable) rate=900 app=3.2% sim=10.6% {"frames":1080,"fps":56.9,"p50":16.7,"p95":25.5,"p99":38.6,"over25":56,"updatesPerSec":735}
+text (no Swipeable) rate=100 app=3.4% sim=8.2% {"frames":1072,"fps":56.4,"p50":16.7,"p95":27.2,"p99":40.8,"over25":58,"updatesPerSec":82}

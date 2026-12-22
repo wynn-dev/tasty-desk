@@ -13,6 +13,9 @@ export const SIM_ACCOUNTS = [
 ] as const
 const ACCT = SIM_ACCOUNTS[0].number
 const PER_PAGE_MAX = 200
+/** Price steps, as the API sends them; the simulated market quotes on them. */
+const STOCK_TICKS = [{ threshold: '1.0', value: '0.0001' }, { value: '0.01' }]
+const OPTION_TICKS = [{ threshold: '3.0', value: '0.01' }, { value: '0.05' }]
 
 /**
  * Test hooks: make the next matching request misbehave the way a real
@@ -478,7 +481,7 @@ export class MockTransport implements Transport {
       'root-symbol': root,
       'option-chain-type': 'Standard',
       'shares-per-contract': 100,
-      'tick-sizes': [{ threshold: '3.0', value: '0.01' }, { value: '0.05' }],
+      'tick-sizes': OPTION_TICKS,
       deliverables: [{ 'root-symbol': root, 'deliverable-type': symbol === 'SPX' ? 'Index' : 'Shares', amount: '100', percent: '100', symbol }],
       expirations: exps.map((e) => {
         const T = yearsToExpiry(e.date, e.settlement, now)
@@ -571,6 +574,7 @@ export class MockTransport implements Transport {
             'days-to-expiration': daysBetween(easternDateOf(Date.now()), d),
             'expiration-type': monthly ? 'Regular' : 'Weekly',
             'settlement-type': 'PM',
+            'tick-sizes': OPTION_TICKS,
             strikes: this.strikesFor(u.price, this.market.atmVol(u, T, d), T).map((k) => {
               const call = `.${f.symbol} ${root} ${ymd6}C${k}`
               const put = `.${f.symbol} ${root} ${ymd6}P${k}`
@@ -598,6 +602,7 @@ export class MockTransport implements Transport {
       'active-month': f.active,
       'is-tradeable': true,
       'tick-size': fx(f.product.tick),
+      'option-tick-sizes': OPTION_TICKS,
       'notional-multiplier': fx(f.product.multiplier),
       'future-product': { description: f.product.description }
     }
@@ -738,7 +743,7 @@ export class MockTransport implements Transport {
       return r({
         items: arr('symbol').filter((s) => !isAdjustedRoot(s)).map((s) => {
           const u = this.market.equity(s.toUpperCase())
-          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity' }
+          return { symbol: u.symbol, 'streamer-symbol': u.streamer, description: u.description, 'instrument-type': 'Equity', 'tick-sizes': STOCK_TICKS, 'option-tick-sizes': OPTION_TICKS }
         })
       })
     }

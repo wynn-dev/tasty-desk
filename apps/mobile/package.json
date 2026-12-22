@@ -1,0 +1,12 @@
+{
+  "name": "@tasty-desk/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Tasty Desk for iPhone (One 3.18): thin client of the Tasty Desk server, laid out for the iPhone Duo",
+  "dependencies": {
+    "@tasty-desk/charts": "workspace:*",
+    "@tasty-desk/core": "workspace:*",
+    "@tasty-desk/protocol": "workspace:*"
+  }
+}

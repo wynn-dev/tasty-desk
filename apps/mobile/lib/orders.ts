@@ -1,0 +1,195 @@
+// Every order action the app takes goes through this module, on protocol v2:
+//
+//   review   orders.preview stores the exact order on the server as an intent
+//   send     the trade key signs that intent (Face ID / Touch ID) and
+//            orders.submit names it, once; nothing is ever resent by the app
+//   outcome  only the server says what happened, in intent events
+//
+// Every call names its account. A lost answer means "unknown" until the server
+// reports the intent (lib/orderFlow.ts, lib/intents.ts).
+import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
+import { randomBase64Url, type PreviewParams } from '@tasty-desk/protocol'
+import { call, loadIntents, onServer, signingClient } from './conn'
+import { account, accountLive, chooseAccount, positionQty } from './data'
+import { confirmTrade } from './device'
+import { putIntents, putLost } from './intents'
+import { createOrderFlow, isLostAnswer, tail, type OrderApi } from './orderFlow'
+import { pinEffect } from './pricing'
+import { ticket } from './state'
+import { buildBracket, buildOrder, describeChange, describeIntent, emptyDraft, orderPrice, orderWords, validateDraft, type TicketDraft } from './ticket'
+import type { Phase } from './ticketMachine'
+
+const api: OrderApi = {
+  preview: (p) => call('orders.preview', p),
+  submit: async (i, prompt) => signingClient().submitConfirmed(i, confirmTrade, prompt),
+  get: (intentId) => call('intents.get', { intentId })
+}
+const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost }
+
+/** The ticket, and a price change of a working order: each reviews and sends one intent at a time. */
+const ticketFlow = createOrderFlow(api, sink)
+const changeFlow = createOrderFlow(api, sink)
+onServer('intent', (i) => {
+  ticketFlow.note(i)
+  changeFlow.note(i)
+})
+
+/** A review is on screen or on its way: what it was made from must not change under it. */
+const inReview = (p: Phase) => p.kind === 'reviewing' || p.kind === 'reviewed'
+const requestId = () => randomBase64Url(18)
+
+// ------------------------------------------------------------------ the ticket
+
+export const ticketPhase = ticketFlow.phase
+
+/** Change the staged order. Any change drops the review; an order being sent cannot change. */
+export function editTicket(fn: (d: TicketDraft) => TicketDraft) {
+  if (ticketPhase.get().kind === 'sending') return
+  const before = ticket.get()
+  ticket.set(fn)
+  if (ticket.get() !== before) ticketFlow.edit()
+}
+
+/** Start a new order (after a result, or to clear the ticket). */
+export function newTicket(draft: TicketDraft = emptyDraft()) {
+  if (ticketPhase.get().kind === 'sending') return
+  ticket.set(draft)
+  ticketFlow.edit()
+}
+
+function paramsFor(d: TicketDraft, accountNumber: string): PreviewParams {
+  const bracket = buildBracket(d, positionQty)
+  return bracket ? { accountNumber, operation: 'bracket', bracket } : { accountNumber, operation: 'place', order: buildOrder(d, positionQty) }
+}
+
+let reviewedFrom = ''
+
+/** Have the server check and store the current draft as an intent for the chosen account. */
+export async function review(): Promise<void> {
+  ticket.set(pinEffect)
+  const d = ticket.get()
+  const errs = validateDraft(d, positionQty)
+  if (errs.length) return ticketFlow.fail(errs)
+  const accountNumber = account.get()?.accountNumber
+  // positions decide whether each leg opens or closes: never guess them from the cache
+  if (!accountNumber || !accountLive.get()) return ticketFlow.fail(['Still loading the account from the server. Try again in a moment.'])
+  const params = paramsFor(d, accountNumber)
+  reviewedFrom = JSON.stringify(params)
+  await ticketFlow.review({ ...params, clientRequestId: requestId() }, describeIntent)
+}
+
+/** Sign the reviewed intent with Face ID / Touch ID and send it, once. */
+export const send = () => ticketFlow.send()
+
+// A fill or another account can turn "open" into "close": the reviewed order
+// is then no longer what this ticket means.
+account.subscribe(() => {
+  const accountNumber = account.get()?.accountNumber
+  if (!inReview(ticketPhase.get()) || !accountNumber) return
+  if (JSON.stringify(paramsFor(ticket.get(), accountNumber)) !== reviewedFrom) ticketFlow.edit()
+})
+
+/** Show and trade another account (remembered per device on the server). */
+export function selectAccount(accountNumber: string) {
+  if (ticketPhase.get().kind === 'sending') return
+  chooseAccount(accountNumber)
+  call('account.select', { accountNumber }).catch((e) => console.warn('account.select', e))
+}
+
+// ------------------------------------------------------------------ price changes
+
+export const changePhase = changeFlow.phase
+export const sendChange = () => changeFlow.send()
+
+/** What a change was reviewed against. */
+const materialOf = (o: Order) => JSON.stringify([o.status, o.orderType, o.timeInForce, o.gtcDate, o.price, o.priceEffect, o.stopTrigger, o.legs.map((l) => [l.symbol, l.action, l.quantity, l.remainingQuantity])])
+
+let changing: { accountNumber: string; id: string; material: string } | undefined
+
+/** Drop the review of a change (a new price, or the sheet closed). */
+export const editChange = () => changeFlow.edit()
+
+/** Have the server check and store a new price for a working order (same legs, type and time in force). */
+export async function reviewChange(o: Order, price: number): Promise<void> {
+  if (!o.editable) return changeFlow.fail(['tastytrade does not allow changing this order right now'])
+  changing = { accountNumber: o.accountNumber, id: o.id, material: materialOf(o) }
+  const stop = o.orderType === 'Stop'
+  await changeFlow.review(
+    {
+      accountNumber: o.accountNumber,
+      operation: 'replace',
+      orderId: o.id,
+      changes: {
+        orderType: o.orderType as OrderType,
+        timeInForce: o.timeInForce as TimeInForce,
+        gtcDate: o.gtcDate,
+        price: stop ? undefined : price,
+        priceEffect: stop ? undefined : o.priceEffect,
+        stopTrigger: stop ? price : o.stopTrigger
+      },
+      clientRequestId: requestId()
+    },
+    (i) => describeChange(i, o)
+  )
+}
+
+account.subscribe(() => {
+  const a = account.get()
+  if (!changing || !inReview(changePhase.get())) return
+  const now = a?.accountNumber === changing.accountNumber ? a.orders.find((o) => o.id === changing!.id) : undefined
+  if (!now || materialOf(now) !== changing.material) changeFlow.fail(['The order changed while its new price was being reviewed. Look at it again.'])
+})
+
+// ------------------------------------------------------------------ cancels, approvals
+
+const busy = new Set<string>()
+
+/** One at a time per order: a second tap does nothing. */
+async function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  if (busy.has(key)) throw new Error('Already in progress')
+  busy.add(key)
+  try {
+    return await fn()
+  } finally {
+    busy.delete(key)
+  }
+}
+
+/** What Face ID / Touch ID shows for a cancel: the exact order and account. */
+export function cancelWords(o: Order, bracket: boolean): string {
+  const price = orderPrice(o)
+  const what = bracket ? `CANCEL BRACKET #${o.complexOrderId}, with #${o.id}` : `CANCEL #${o.id}`
+  return `${what} ${orderWords(o)}${price === undefined ? '' : ` @ ${price}`} · account ${tail(o.accountNumber)}`
+}
+
+/** Cancel this order, or the whole bracket it belongs to. Sent once; the intent says what became of it. */
+export function cancelOrder(o: Order, bracket = false): Promise<OrderIntent> {
+  const target = bracket && o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }
+  return once(`cancel:${o.accountNumber}:${o.id}`, async () => {
+    try {
+      const i = await signingClient().cancelConfirmed({ accountNumber: o.accountNumber, ...target, clientRequestId: requestId() }, confirmTrade, cancelWords(o, bracket))
+      putIntents(i)
+      return i
+    } catch (e) {
+      // The server may have it. After a reconnect the app asks for every open
+      // intent; if the connection is still up, ask now.
+      if (isLostAnswer(e)) void loadIntents().catch(() => {})
+      throw e
+    }
+  })
+}
+
+/** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
+export const recheck = async (i: OrderIntent) => putIntents(await call('intents.recheck', { intentId: i.id }))
+/** Seen: stop showing the warning on this phone. The server keeps checking. */
+export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: i.broker?.updatedAt ?? 0 }))
+
+/** Answer an agent's request. Approving signs exactly what was shown and the order behind it; rejecting needs no key. */
+export function answerApproval(a: AgentApproval, approved: boolean): Promise<null> {
+  return once(`approval:${a.id}`, async () =>
+    approved ? signingClient().approveConfirmed(a, confirmTrade, `APPROVE ${a.title}`) : call('approvals.respond', { id: a.id, approved: false })
+  )
+}
+
+const WORKING: readonly string[] = ['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent']
+export const isWorking = (o: Order) => WORKING.includes(o.status)

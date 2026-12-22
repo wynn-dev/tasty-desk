@@ -514,6 +514,22 @@ export interface Watchlist {
   items: WatchItem[]
 }
 
+/** Watchlists kept on the Tasty Desk server and shared by every paired device. */
+export interface SyncedWatchlists {
+  lists: Watchlist[]
+  /** increments on every change; writes name the rev they were based on */
+  rev: number
+}
+
+/** Chart drawings for one symbol, kept on the server (engine drawing JSON). */
+export interface SyncedDrawings {
+  symbol: string
+  drawings: unknown[]
+  rev: number
+  /** device that made the change */
+  deviceId?: string
+}
+
 // ---------------------------------------------------------------- linking
 
 export type LinkColor = 'none' | 'red' | 'green' | 'blue' | 'yellow' | 'purple'
@@ -673,6 +689,11 @@ export interface AgentApproval {
   intentId?: string
   accountNumber?: string
   operation?: IntentOperation
+  /** replace / cancel: the order acted on */
+  targetOrderId?: string
+  targetComplexOrderId?: string
+  /** exactly what would be sent to tastytrade; a trade-key signature covers it */
+  request?: Record<string, unknown>
 }
 
 // ---------------------------------------------------------------- server, devices
@@ -690,6 +711,8 @@ export interface DeviceInfo {
   lastSeenAt?: string
   revokedAt?: string
   connected?: boolean
+  /** a biometric trade key is registered: every order action from this device must be signed with it */
+  tradeKey?: boolean
 }
 
 /** A client's link to its Tasty Desk server. */

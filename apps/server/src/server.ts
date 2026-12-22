@@ -10,23 +10,30 @@ import type {
   DevicePermission,
   Env,
   Instrument,
+  InstrumentType,
   MarketMetrics,
   OrderIntent,
   OrderRequest,
   Quote,
   QuoteBatch,
   ServerAlarm,
+  SyncedDrawings,
+  SyncedWatchlists,
   TimeSaleUpdate,
-  VolSurface
+  VolSurface,
+  Watchlist
 } from '@tasty-desk/core/types'
 import { enrichChain, mid, nearestStrikeIndex } from '@tasty-desk/core/options'
 import {
   CLOSE,
+  CONFIRMED_ACTIONS,
   ERR,
+  SYNC_LIMITS,
   MAX_FRAME_BYTES,
   MAX_SUBSCRIPTION_BATCH,
   METHOD_PERMISSION,
   MIN_PROTOCOL_VERSION,
+  ORDER_ACTIONS,
   PROTOCOL_FEATURES,
   PROTOCOL_VERSION,
   RpcError,
@@ -34,10 +41,19 @@ import {
   USER_STATE_MAX_KEYS,
   USER_STATE_MAX_VALUE_BYTES,
   WS_PATH,
+  agentContent,
+  approvalContent,
+  cancelContent,
+  canonicalJson,
   encodeQuoteFrame,
+  grantContent,
+  intentContent,
   randomBase64Url,
+  readOnlyContent,
   type AuthMsg,
+  type CancelParams,
   type ClientMsg,
+  type ConfirmedContent,
   type EventMap,
   type EventName,
   type MethodName,
@@ -48,7 +64,7 @@ import {
 import { METRICS_SYMBOL_RE, MetricsService, type MetricsSubscriber } from './analytics/metrics'
 import { SurfaceService, type SurfaceOptions, type SurfaceSubscriber } from './analytics/surface'
 import { ApprovalBroker, type ApprovalTarget } from './approvals'
-import { authenticate, hasPermission, pair, parsePermissionList, publicDevice, type AuthOutcome } from './auth'
+import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
 import type { DeviceRecord, Store } from './db'
 import type { OptionChain } from '@tasty-desk/core/types'
@@ -56,7 +72,7 @@ import { JobRunner } from './jobs/runner'
 import { checkListen, classifyHost, clientIp, type ListenDecision } from './listen'
 import { AgentService } from './mcp/agents'
 import { checkHost, loopbackHosts } from './mcp/security'
-import { bracketSchema, orderSchema, replaceChangesSchema } from './mcp/tools'
+import { bracketSchema, orderPowers, orderSchema, replaceChangesSchema } from './mcp/tools'
 import { IntentStore, type IntentRow } from './orders/intents'
 import { OrderEngine, OrderError, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
@@ -126,6 +142,10 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   readonly nonce = randomBase64Url(32)
   /** who this is, as last announced to the client; what it MAY do comes from permissions() */
   device: DeviceRecord | null = null
+  /** TLS fingerprint the client reported at auth (bound into trade confirmations) */
+  tlsFingerprint?: string
+  /** trade confirmation nonces already used on this connection */
+  readonly usedConfirms = new Set<string>()
   authing = false
   lastRx = Date.now()
   /** quote symbols this connection subscribed (set-based: duplicates do not count twice) */
@@ -281,6 +301,28 @@ function parseBracket(v: unknown): BracketRequest {
   return r.data as BracketRequest
 }
 
+const INSTRUMENT_TYPES: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
+
+function parseWatchlists(v: unknown): Watchlist[] {
+  if (!Array.isArray(v) || v.length > SYNC_LIMITS.lists) throw new RpcError(ERR.badRequest, `lists must be a list of at most ${SYNC_LIMITS.lists} watchlists`)
+  const names = new Set<string>()
+  return v.map((l) => {
+    const o = obj(l)
+    const name = str(o.name, 'list name', 64)
+    if (names.has(name.toLowerCase())) throw new RpcError(ERR.badRequest, `Duplicate watchlist name ${name}`)
+    names.add(name.toLowerCase())
+    if (!Array.isArray(o.items) || o.items.length > SYNC_LIMITS.itemsPerList)
+      throw new RpcError(ERR.badRequest, `A watchlist holds at most ${SYNC_LIMITS.itemsPerList} symbols`)
+    const items = o.items.map((i) => {
+      const it = obj(i)
+      const instrumentType = str(it.instrumentType, 'instrumentType', 32) as InstrumentType
+      if (!INSTRUMENT_TYPES.includes(instrumentType)) throw new RpcError(ERR.badRequest, `Unknown instrument type ${instrumentType}`)
+      return { symbol: str(it.symbol, 'symbol', 128), instrumentType, streamerSymbol: str(it.streamerSymbol, 'streamerSymbol', 128) }
+    })
+    return { name, items }
+  })
+}
+
 function summarize(v: unknown): string {
   try {
     const s = JSON.stringify(v ?? {})
@@ -299,7 +341,8 @@ function guessReachableHost(): string {
   return addrs.find((a) => classifyHost(a) === 'tailnet') ?? addrs.find((a) => classifyHost(a) === 'private') ?? addrs[0] ?? '127.0.0.1'
 }
 
-type Handler = (c: Conn, p: Record<string, unknown>) => unknown | Promise<unknown>
+/** `confirmed`: the trade-key signature on this call, if it needed one */
+type Handler = (c: Conn, p: Record<string, unknown>, confirmed?: Confirmed) => unknown | Promise<unknown>
 
 function simReconcile(v: string) {
   const [fastMs, slowMs] = v.split(',').map(Number)
@@ -410,8 +453,12 @@ export class DeskServer {
     }
   }
 
-  /** The device as an order-engine principal, with fresh permissions at dispatch time. */
-  private devicePrincipal(c: Conn): EnginePrincipal {
+  /**
+   * The device as an order-engine principal, with fresh permissions at
+   * dispatch time. `confirmedBy` is the trade key that signed this call: a
+   * device that needs one never sends without it, whichever method got here.
+   */
+  private devicePrincipal(c: Conn, confirmedBy?: string): EnginePrincipal {
     const deviceId = c.deviceId
     const store = this.opts.store
     return {
@@ -421,11 +468,68 @@ export class DeskServer {
       authorize: (row: IntentRow) => {
         const d = store.device(deviceId)
         if (!d || d.revokedAt) throw new OrderError('forbidden', 'This device was revoked; nothing was sent')
-        const need: DevicePermission = row.operation === 'place' || row.operation === 'bracket' ? 'trade' : 'modify'
-        if (!hasPermission(d.permissions, need))
+        const need = lacks(d.permissions, powerToSend(row.operation))
+        if (need)
           throw new OrderError('forbidden', `This device does not have the "${need}" permission. On the server run: tdsrv devices grant ${deviceId} ${need}`)
+        if (d.needsTradeKey && (!confirmedBy || d.tradeKeyPublic !== confirmedBy))
+          throw new OrderError('forbidden', 'This device confirms trades with Face ID or Touch ID, and its current trade key did not sign this order; nothing was sent')
       }
     }
+  }
+
+  /** What a confirmed call is about, from the server's own records (see checkConfirmation). */
+  private confirmedContent(c: Conn, method: MethodName, p: Record<string, unknown>): ConfirmedContent {
+    if (method === 'orders.submit') return intentContent(this.engine.get(this.devicePrincipal(c), str(p.intentId, 'intentId', 64)))
+    if (method === 'orders.cancel') return cancelContent(this.session.env, p as unknown as CancelParams)
+    if (method === 'approvals.respond') {
+      const pending = this.approvals.pendingRequest(str(p.id, 'id', 64))
+      if (!pending) throw new RpcError(ERR.forbidden, 'This approval is no longer pending')
+      return approvalContent(pending)
+    }
+    const given = this.handover(method, p)
+    if (!given) throw new RpcError(ERR.conflict, 'This changed while it was being confirmed. Nothing was changed; try again.')
+    return given
+  }
+
+  /** Whether a device that signs its trades must sign this call (one of CONFIRMED_ACTIONS). */
+  private needsSignature(method: MethodName, p: Record<string, unknown>): boolean {
+    if (ORDER_ACTIONS.includes(method)) return true
+    return method === 'approvals.respond' ? p.approved === true : !!this.handover(method, p)
+  }
+
+  /**
+   * A change that hands trading power to an agent or another device, as it has
+   * to be signed: what it changes, from the server's own records. Undefined
+   * for a change that gives none (taking power away needs no signature).
+   */
+  private handover(method: MethodName, p: Record<string, unknown>): ConfirmedContent | undefined {
+    const env = this.session.env
+    if (method === 'agent.update') {
+      try {
+        return this.agents.widens(obj(p.patch)) ? agentContent(env, this.agents.status()) : undefined
+      } catch (e) {
+        throw new RpcError(ERR.badRequest, (e as Error).message)
+      }
+    }
+    if (method === 'agent.token') {
+      return orderPowers(this.agents.settings).length ? agentContent(env, this.agents.status()) : undefined
+    }
+    if (method === 'devices.grant') {
+      const d = this.opts.store.resolveDevice(str(p.deviceId, 'deviceId', 64))
+      const next = Array.isArray(p.permissions) ? parsePermissionList(p.permissions as string[]) : []
+      return gainsPower(d.permissions, next) ? grantContent(env, d) : undefined
+    }
+    if (method === 'server.setReadOnly') return p.readOnly === false && this.session.readOnly ? readOnlyContent(env) : undefined
+    return undefined
+  }
+
+  /** The signature rule for a handover once more, right before it is made: nothing it was decided on may have changed. */
+  private checkHandover(c: Conn, method: MethodName, p: Record<string, unknown>, confirmed?: Confirmed) {
+    const d = this.opts.store.device(c.deviceId)
+    if (!d?.needsTradeKey) return
+    const given = this.handover(method, p)
+    if (given && (!confirmed || d.tradeKeyPublic !== confirmed.key || canonicalJson(given) !== confirmed.about))
+      throw new RpcError(ERR.conflict, 'This changed while it was being confirmed. Nothing was changed; try again.')
   }
 
   get port() {
@@ -686,7 +790,9 @@ export class DeskServer {
       return c.kick(out.code === 'revoked' ? CLOSE.revoked : out.code === 'bad_request' ? CLOSE.badRequest : CLOSE.authFailed, out.message)
     }
     if (c.authTimer) clearTimeout(c.authTimer)
-    c.device = out.device
+    // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
+    c.device = isPhone(msg) && !out.device.needsTradeKey ? this.opts.store.requireTradeKey(out.device.id) : out.device
+    c.tlsFingerprint = msg.tlsFingerprint
     this.opts.store.touchDevice(out.device.id, c.ip)
     if (out.paired) {
       this.opts.store.audit({ actor: 'device', deviceId: out.device.id, action: 'device.paired', args: out.device.name, outcome: 'ok', detail: `permissions ${out.device.permissions.join(',')} from ${c.ip}` })
@@ -752,7 +858,7 @@ export class DeskServer {
         c.kick(CLOSE.shutdown, 'The read permission of this device changed')
         continue
       }
-      if (fresh.permissions.join() !== c.device.permissions.join() || fresh.name !== c.device.name) {
+      if (fresh.permissions.join() !== c.device.permissions.join() || fresh.name !== c.device.name || fresh.tradeKeyPublic !== c.device.tradeKeyPublic) {
         c.device = fresh
         c.push('device', publicDevice(fresh, true))
         this.approvals.update(c)
@@ -790,6 +896,8 @@ export class DeskServer {
     }
     const params = obj(msg.params)
     const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
+    // never write a confirmation signature to the audit log
+    const { confirm: _confirm, ...auditParams } = params
     let allowed: boolean
     try {
       // Sending a reviewed cancel takes what reviewing it took; the engine checks owner and permission again.
@@ -800,18 +908,41 @@ export class DeskServer {
     }
     if (!allowed) {
       const message = `This device does not have the "${need}" permission. On the server run: tdsrv devices grant ${c.deviceId} ${need}`
-      if (isOrder) this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
+      if (isOrder) this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(auditParams), outcome: 'denied', detail: message })
       return reply(false, undefined, { code: ERR.forbidden, message })
     }
     try {
-      reply(true, await handler(c, params))
+      let confirmed: Confirmed | undefined
+      if (CONFIRMED_ACTIONS.includes(method)) {
+        const check = await checkConfirmation(
+          {
+            serverId: this.opts.config.serverId,
+            connectionNonce: c.nonce,
+            tlsFingerprint: c.tlsFingerprint,
+            used: c.usedConfirms,
+            // Read from the store each time: a key registered on another connection applies at once.
+            device: () => this.opts.store.device(c.deviceId)
+          },
+          method,
+          params,
+          () => this.needsSignature(method, params),
+          () => this.confirmedContent(c, method, params)
+        )
+        if (!check.ok) {
+          this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(auditParams), outcome: 'denied', detail: check.message })
+          return reply(false, undefined, { code: ERR.confirmRequired, message: check.message })
+        }
+        confirmed = check.confirmed
+        if (confirmed) this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'trade.confirmed', permission: need, args: summarize(auditParams), outcome: 'ok', detail: `${method} signed with the trade key` })
+      }
+      reply(true, await handler(c, params, confirmed))
     } catch (e) {
       const code = e instanceof RpcError || e instanceof OrderError ? e.code : ERR.internal
       const message = (e as Error).message || 'Request failed'
       if (isOrder && !(e instanceof OrderError))
-        this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'error', detail: message })
+        this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(auditParams), outcome: 'error', detail: message })
       if (isOrder && e instanceof OrderError && (e.code === 'forbidden' || e.code === 'rate_limited'))
-        this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(params), outcome: 'denied', detail: message })
+        this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: method, permission: need, args: summarize(auditParams), outcome: 'denied', detail: message })
       reply(false, undefined, { code: code === 'read_only' ? ERR.readOnly : code, message })
     }
   }
@@ -841,6 +972,14 @@ export class DeskServer {
     if (!b?.isReady) return undefined
     const pref = this.opts.store.getKv<string>(`deviceAccount:${c.deviceId}:${this.session.env}`)
     return pref && b.account(pref) ? pref : b.accounts[0]?.accountNumber
+  }
+
+  private watchlists(): SyncedWatchlists {
+    return this.opts.store.getKv<SyncedWatchlists>('watchlists') ?? { lists: [], rev: 0 }
+  }
+
+  private drawings(symbol: string): SyncedDrawings {
+    return this.opts.store.getKv<SyncedDrawings>(`drawings:${symbol}`) ?? { symbol, drawings: [], rev: 0 }
   }
 
   /**
@@ -974,7 +1113,7 @@ export class DeskServer {
     },
     'candles.sub': (c, p) => {
       const period = str(p.period, 'period', 8)
-      if (!/^\d*[smhdw]$/.test(period)) throw new RpcError(ERR.badRequest, 'period must look like 5m, 1h or 1d')
+      if (!/^\d*(?:[smhdw]|mo)$/.test(period)) throw new RpcError(ERR.badRequest, 'period must look like 5m, 1h, 1d or 1mo')
       const from = Number(p.fromTime)
       const fromTime = Number.isFinite(from) ? from : Date.now() - 86400_000
       if (p.extend === true) this.session.hub.extendCandles(c, str(p.symbol, 'symbol', 128), period, fromTime, p.rth === true)
@@ -1000,6 +1139,8 @@ export class DeskServer {
       const clientRequestId = p.clientRequestId === undefined ? undefined : str(p.clientRequestId, 'clientRequestId', 128)
       const quick = p.submit === true
       // Review + send in one action: never in production.
+      if (quick && this.opts.store.device(c.deviceId)?.needsTradeKey)
+        throw new RpcError(ERR.confirmRequired, 'This device confirms every order with its trade key, so review and send are two steps. Preview, then submit.')
       if (quick && this.session.env === 'production') throw new RpcError(ERR.badRequest, 'Quick send (preview and submit in one action) is not allowed in production. Review, then submit.')
       const principal = this.devicePrincipal(c)
       const params =
@@ -1012,19 +1153,19 @@ export class DeskServer {
       if (!quick || intent.review !== 'reviewed') return intent
       return this.engine.submit(principal, { intentId: intent.id, accountNumber, expect: { operation: params.operation } })
     },
-    'orders.submit': (c, p) => {
+    'orders.submit': (c, p, confirmed) => {
       if (p.order !== undefined || p.bracket !== undefined || p.intentId === undefined)
         throw new RpcError(ERR.badRequest, 'orders.submit takes { intentId, accountNumber } from orders.preview (protocol v2); raw orders are not accepted')
-      return this.engine.submit(this.devicePrincipal(c), {
+      return this.engine.submit(this.devicePrincipal(c, confirmed?.key), {
         intentId: str(p.intentId, 'intentId', 64),
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         request: p.request === undefined ? undefined : obj(p.request)
       })
     },
-    'orders.cancel': (c, p) =>
+    'orders.cancel': (c, p, confirmed) =>
       // The engine binds the request id to (account, cancel, target) and sends
       // only an intent that is exactly that cancel (C1).
-      this.engine.cancel(this.devicePrincipal(c), {
+      this.engine.cancel(this.devicePrincipal(c, confirmed?.key), {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         complexOrderId: p.complexOrderId === undefined ? undefined : str(p.complexOrderId, 'complexOrderId', 64),
@@ -1052,12 +1193,15 @@ export class DeskServer {
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },
-    'server.setReadOnly': (c, p) => {
+    'server.setReadOnly': (c, p, confirmed) => {
       if (typeof p.readOnly !== 'boolean') throw new RpcError(ERR.badRequest, 'readOnly must be true or false')
       try {
-        this.session.setReadOnly(p.readOnly, () => c.can('admin'))
+        this.session.setReadOnly(p.readOnly, () => {
+          this.checkHandover(c, 'server.setReadOnly', p, confirmed)
+          return c.can('admin')
+        })
       } catch (e) {
-        throw new RpcError(ERR.forbidden, (e as Error).message)
+        throw e instanceof RpcError ? e : new RpcError(ERR.forbidden, (e as Error).message)
       }
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'server.setReadOnly', args: String(p.readOnly), outcome: 'ok' })
       return this.session.status
@@ -1066,10 +1210,13 @@ export class DeskServer {
       const online = new Set([...this.conns.values()].map((c) => c.device?.id).filter(Boolean))
       return this.opts.store.devices().map((d) => publicDevice(d, online.has(d.id)))
     },
-    'devices.grant': (c, p) => {
+    'devices.grant': (c, p, confirmed) => {
       const d = this.opts.store.resolveDevice(str(p.deviceId, 'deviceId', 64))
       const perms = Array.isArray(p.permissions) ? parsePermissionList(p.permissions as string[]) : []
-      const out = this.asAdmin(c, () => this.opts.store.setPermissions(d.id, perms))
+      const out = this.asAdmin(c, () => {
+        this.checkHandover(c, 'devices.grant', p, confirmed)
+        return this.opts.store.setPermissions(d.id, perms)
+      })
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'devices.grant', args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
       this.syncDevices()
       return publicDevice(out)
@@ -1082,11 +1229,16 @@ export class DeskServer {
       return publicDevice(out)
     },
     'agent.status': (c) => this.agents.status(c.can('admin')),
-    'agent.update': (c, p) => {
+    'agent.update': (c, p, confirmed) => {
       if (this.agents.loosensNewer(obj(p.patch), p.settingsVersion))
         throw new RpcError(ERR.badRequest, 'Agent settings changed in the meantime, so nothing was changed. Check them and try again.')
       try {
-        this.agents.update(obj(p.patch), (write) => this.asAdmin(c, write))
+        this.agents.update(obj(p.patch), (write) =>
+          this.asAdmin(c, () => {
+            this.checkHandover(c, 'agent.update', p, confirmed)
+            return write()
+          })
+        )
       } catch (e) {
         throw e instanceof RpcError ? e : new RpcError(ERR.badRequest, (e as Error).message)
       }
@@ -1098,7 +1250,8 @@ export class DeskServer {
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.regenerateToken', outcome: 'ok' })
       return this.agents.status(true)
     },
-    'agent.token': (c) => {
+    'agent.token': (c, p, confirmed) => {
+      this.checkHandover(c, 'agent.token', p, confirmed)
       const out = this.agents.revealToken()
       this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'agent.token', outcome: 'ok', detail: 'token revealed to device' })
       return out
@@ -1111,6 +1264,55 @@ export class DeskServer {
         throw new RpcError(ERR.forbidden, (e as Error).message)
       }
       return null
+    },
+    'device.setTradeKey': async (c, p) => {
+      const device = this.opts.store.device(c.deviceId)!
+      const out = await checkTradeKey(this.opts.config.serverId, device, p)
+      if (!out.ok) {
+        this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'device.setTradeKey', outcome: 'denied', detail: out.message })
+        throw new RpcError(ERR.forbidden, out.message)
+      }
+      // The check awaited: consent given for one key must not replace another.
+      const fresh = this.opts.store.exclusive(() => {
+        const now = this.opts.store.device(device.id)
+        if (!now || now.revokedAt || now.tradeKeyPublic !== device.tradeKeyPublic)
+          throw new RpcError(ERR.conflict, 'The trade key of this device just changed. Try again.')
+        return this.opts.store.setTradeKey(device.id, out.publicKey)
+      })
+      this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'device.setTradeKey', outcome: 'ok', detail: device.tradeKeyPublic ? 'replaced' : 'registered' })
+      this.syncDevices()
+      return publicDevice(fresh, true)
+    },
+    'devices.clearTradeKey': (c, p) => {
+      const d = this.opts.store.resolveDevice(str(p.deviceId, 'deviceId', 64))
+      const out = this.asAdmin(c, () => {
+        // Otherwise an admin phone could drop its own key and register one without Face ID.
+        if (d.id === c.deviceId && this.opts.store.device(d.id)?.tradeKeyPublic)
+          throw new RpcError(ERR.forbidden, `A device cannot clear its own trade key. Use another admin device, or on the server run: tdsrv devices trade-key-reset ${d.id}`)
+        return this.opts.store.setTradeKey(d.id, null)
+      })
+      this.opts.store.audit({ actor: 'device', deviceId: c.deviceId, action: 'devices.clearTradeKey', args: d.id, outcome: 'ok' })
+      this.syncDevices()
+      return publicDevice(out)
+    },
+    'watchlists.get': () => this.watchlists(),
+    'watchlists.set': (c, p) => {
+      const cur = this.watchlists()
+      if (p.baseRev !== cur.rev) throw new RpcError(ERR.conflict, `Watchlists changed on another device (rev ${cur.rev}); reload and retry`)
+      const next: SyncedWatchlists = { lists: parseWatchlists(p.lists), rev: cur.rev + 1 }
+      this.opts.store.setKv('watchlists', next)
+      this.broadcast('watchlists', next, c)
+      return next
+    },
+    'drawings.get': (_c, p) => this.drawings(str(p.symbol, 'symbol', 128)),
+    'drawings.set': (c, p) => {
+      const symbol = str(p.symbol, 'symbol', 128)
+      if (!Array.isArray(p.drawings) || p.drawings.length > SYNC_LIMITS.drawingsPerSymbol) throw new RpcError(ERR.badRequest, 'drawings must be a list')
+      if (JSON.stringify(p.drawings).length > SYNC_LIMITS.drawingsBytes) throw new RpcError(ERR.badRequest, 'Too many drawings for one symbol')
+      const next: SyncedDrawings = { symbol, drawings: p.drawings, rev: this.drawings(symbol).rev + 1, deviceId: c.deviceId }
+      this.opts.store.setKv(`drawings:${symbol}`, next)
+      this.broadcast('drawings', next, c)
+      return next
     },
     'jobs.kinds': () => this.jobs.kinds(),
     'jobs.start': (c, p) => {

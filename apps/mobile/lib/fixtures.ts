@@ -1,0 +1,53 @@
+// Test fixtures (TEST_HOOKS builds only): applied from the /fixture deep link
+// or from the hidden in-app control (one `open()` per test on iOS).
+import { One } from 'one'
+import { conn, pair, setUpTradeKey, unpair } from './conn'
+import { TEST_HOOKS } from './hooks'
+import { lock, lockNow } from './lock'
+import { newTicket } from './orders'
+import { stored, writeJson } from './persist'
+import { settings, ui, type CompactTab } from './state'
+import { DUO_POSES, layoutOverride, noCanvas } from './testing'
+import { emptyDraft } from './ticket'
+
+const wait = (pred: () => boolean, ms: number) =>
+  new Promise<boolean>((resolve) => {
+    const t0 = Date.now()
+    const tick = () => (pred() ? resolve(true) : Date.now() - t0 > ms ? resolve(false) : setTimeout(tick, 50))
+    tick()
+  })
+
+export async function applyFixture(p: URLSearchParams): Promise<void> {
+  if (!TEST_HOOKS) return
+  if (p.get('reset') === '1') {
+    await unpair()
+    for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
+    newTicket(emptyDraft())
+    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chartFullscreen: false, watchlist: 'Main' }))
+    settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
+    layoutOverride.set(null)
+  }
+  const canvas = p.get('canvas')
+  if (canvas === '0' || canvas === '1') noCanvas.set(canvas === '0')
+  const bio = p.get('biometry')
+  if (bio) One.Storage.setItem(stored('td.test.biometry'), bio)
+  const grid = p.get('grid')
+  if (grid === 'text' || grid === 'canvas') settings.set((s) => ({ ...s, grid }))
+  const pose = p.get('pose')
+  if (pose) layoutOverride.set(pose === 'auto' ? null : (DUO_POSES[pose] ?? null))
+  const tab = p.get('tab')
+  if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
+  if (p.get('later') === '1') writeJson('td.tradekey.later', Date.now())
+  const link = p.get('pair')
+  if (link) await pair({ link, name: 'Test iPhone' })
+  if (p.get('tradekey') === '1') {
+    if (!(await wait(() => conn.get().state === 'ready' && conn.get().tradeKey !== 'unknown', 8000))) throw new Error('not connected')
+    if (conn.get().tradeKey === 'setup') await setUpTradeKey()
+  }
+  const l = p.get('lock')
+  if (l === '0' || l === '1') {
+    settings.set((s) => ({ ...s, lockOnOpen: l === '1' }))
+    if (l === '1') lockNow()
+    else lock.set({ locked: false, prompting: false })
+  }
+}

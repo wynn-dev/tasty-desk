@@ -16,10 +16,10 @@ interface SockData {
 }
 
 const OPEN = 1
-const PERIODS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 }
+const PERIODS: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800, mo: 2_592_000 }
 
 export function parseCandleSymbol(s: string) {
-  const m = /^(.*)\{=(\d*)([smhdw])(?:,[^}]*)?\}$/.exec(s)
+  const m = /^(.*)\{=(\d*)(mo|[smhdw])(?:,[^}]*)?\}$/.exec(s)
   if (!m) return undefined
   return { base: m[1], periodSec: (Number(m[2] || 1) || 1) * PERIODS[m[3]] }
 }

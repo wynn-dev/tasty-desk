@@ -1,4 +1,5 @@
 import type { AgentApproval, DevicePermission } from '@tasty-desk/core/types'
+import { lacks } from './auth'
 import type { ApprovalAsk } from './mcp/tools'
 
 /** A connected, authenticated device that might be asked to approve. */
@@ -19,13 +20,15 @@ export interface ApprovalDecision {
 
 interface Pending {
   req: AgentApproval
-  permission: DevicePermission
+  permission: ApprovalAsk['permission']
   asked: Map<number, ApprovalTarget>
   resolve(d: ApprovalDecision): void
   cleanup(): void
 }
 
 export const APPROVAL_TIMEOUT_MS = 60_000
+
+const mayAnswer = (t: ApprovalTarget, need: ApprovalAsk['permission']) => !lacks(t.permissions(), `approve:${need}`)
 
 /**
  * Agent actions wait here for the owner. Each request is pushed to every
@@ -48,7 +51,7 @@ export class ApprovalBroker {
    * re-check that device right before sending.
    */
   request(ask: ApprovalAsk, envLabel: string, signal?: AbortSignal): Promise<ApprovalDecision> {
-    const asked = this.targets().filter((t) => t.permissions().includes(ask.permission))
+    const asked = this.targets().filter((t) => mayAnswer(t, ask.permission))
     const req: AgentApproval = {
       id: crypto.randomUUID(),
       title: ask.title,
@@ -57,7 +60,10 @@ export class ApprovalBroker {
       expiresAt: Date.now() + this.timeoutMs,
       intentId: ask.intentId,
       accountNumber: ask.accountNumber,
-      operation: ask.operation as AgentApproval['operation']
+      operation: ask.operation as AgentApproval['operation'],
+      targetOrderId: ask.targetOrderId,
+      targetComplexOrderId: ask.targetComplexOrderId,
+      request: ask.request
     }
     if (!asked.length) {
       this.onDecision?.(req, 'no-device')
@@ -87,15 +93,20 @@ export class ApprovalBroker {
   respond(t: ApprovalTarget, id: string, approved: boolean): void {
     const p = this.pending.get(id)
     if (!p) throw new Error('This approval is no longer pending')
-    if (!p.asked.has(t.connId) || !t.permissions().includes(p.permission))
+    if (!p.asked.has(t.connId) || !mayAnswer(t, p.permission))
       throw new Error(`Approving this needs the ${p.permission} permission`)
     this.finish(id, approved, approved ? 'approved' : 'rejected', t.deviceId)
+  }
+
+  /** The request as it was shown, while it waits (a trade-key signature is checked against it). */
+  pendingRequest(id: string): AgentApproval | undefined {
+    return this.pending.get(id)?.req
   }
 
   /** A newly connected device with the permission also gets open requests. */
   attach(t: ApprovalTarget) {
     for (const p of this.pending.values()) {
-      if (p.asked.has(t.connId) || !t.permissions().includes(p.permission)) continue
+      if (p.asked.has(t.connId) || !mayAnswer(t, p.permission)) continue
       p.asked.set(t.connId, t)
       t.push('approval', p.req)
     }
@@ -103,7 +114,7 @@ export class ApprovalBroker {
 
   /** A connected device's permissions changed. Requests it may still answer stay open. */
   update(t: ApprovalTarget) {
-    this.drop(t, (p) => !t.permissions().includes(p.permission))
+    this.drop(t, (p) => !mayAnswer(t, p.permission))
     this.attach(t)
   }
 

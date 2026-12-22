@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { QF_ASK, QF_BID, QF_TS, applyQuoteMask, encodeQuote } from '@tasty-desk/core/quoteCodec'
-import type { Quote } from '@tasty-desk/core/types'
+import type { OrderIntent, Quote } from '@tasty-desk/core/types'
 import {
   challengePayload,
   decodeFrame,
@@ -131,5 +131,72 @@ describe('pairing codes and links', () => {
     expect(wsUrl('https://desk.example.com/tasty', '/v1/ws')).toBe('wss://desk.example.com/tasty/v1/ws')
     expect(wsUrl('http://127.0.0.1:7420', '/v1/ws')).toBe('ws://127.0.0.1:7420/v1/ws')
     expect(() => normalizeServerUrl('ftp://x')).toThrow()
+  })
+})
+
+describe('trade confirmation payloads', () => {
+  it('serializes canonically: sorted keys, no undefined, arrays kept in order', async () => {
+    const { canonicalJson } = await import('../src/index')
+    expect(canonicalJson({ b: 1, a: { d: [3, 1, { z: true, y: null }], c: undefined }, e: 'x' })).toBe('{"a":{"d":[3,1,{"y":null,"z":true}]},"b":1,"e":"x"}')
+    expect(canonicalJson({ b: 2, a: 1 })).toBe(canonicalJson({ a: 1, b: 2 }))
+    expect(canonicalJson([undefined, Number.NaN, 1.5])).toBe('[null,null,1.5]')
+  })
+
+  it('signs everything but the confirmation itself, and what the action is about', async () => {
+    const { tradeConfirmPayload } = await import('../src/index')
+    const base = { serverId: 's', connectionNonce: 'n', deviceId: 'dev_1', method: 'orders.submit', requestNonce: 'r'.repeat(24) }
+    const content = { accountNumber: 'A1', request: { price: '1.0', legs: [] } }
+    const text = (p: { params: Record<string, unknown>; content: Record<string, unknown> }) => new TextDecoder().decode(tradeConfirmPayload({ ...base, ...p }))
+    const a = text({ params: { intentId: 'i1', accountNumber: 'A1' }, content })
+    expect(text({ params: { confirm: { nonce: 'x', signature: 'y' }, accountNumber: 'A1', intentId: 'i1' }, content })).toBe(a)
+    expect(a.split('\n')).toEqual([
+      'tasty-desk/2',
+      'trade',
+      's',
+      'n',
+      'dev_1',
+      'orders.submit',
+      'r'.repeat(24),
+      '',
+      '{"accountNumber":"A1","intentId":"i1"}',
+      '{"accountNumber":"A1","request":{"legs":[],"price":"1.0"}}'
+    ])
+    // the same id with another account or another order is another payload
+    expect(text({ params: { intentId: 'i1', accountNumber: 'A1' }, content: { ...content, accountNumber: 'A2' } })).not.toBe(a)
+    expect(text({ params: { intentId: 'i1', accountNumber: 'A1' }, content: { ...content, request: { price: '1.1', legs: [] } } })).not.toBe(a)
+  })
+
+  // Both sides build the content with the same functions, so dropping a field
+  // from one would go unnoticed everywhere else.
+  it('names the account and the exact order in what each action signs', async () => {
+    const { approvalContent, cancelContent, intentContent } = await import('../src/index')
+    const intent = {
+      id: 'i1',
+      env: 'mock',
+      accountNumber: 'A1',
+      operation: 'replace',
+      targetOrderId: '7',
+      targetComplexOrderId: 'c7',
+      externalIdentifier: 'td-i1',
+      request: { price: '1.0' },
+      outcome: 'reviewed',
+      updatedAt: 5
+    } as unknown as OrderIntent
+    expect(intentContent(intent)).toEqual({ env: 'mock', accountNumber: 'A1', operation: 'replace', targetOrderId: '7', targetComplexOrderId: 'c7', externalIdentifier: 'td-i1', request: { price: '1.0' } })
+    expect(cancelContent('mock', { accountNumber: 'A1', orderId: '7', clientRequestId: 'r' })).toEqual({ env: 'mock', accountNumber: 'A1', operation: 'cancel', targetOrderId: '7', targetComplexOrderId: undefined })
+    const { expiresAt: _, ...shown } = {
+      id: 'a1',
+      title: 'Agent order',
+      lines: ['Buy 1 AAPL'],
+      env: 'SIMULATOR',
+      expiresAt: 9,
+      intentId: 'i1',
+      accountNumber: 'A1',
+      operation: 'place' as const,
+      targetOrderId: undefined,
+      targetComplexOrderId: undefined,
+      request: { price: '1.0' }
+    }
+    expect(approvalContent({ ...shown, expiresAt: 9 })).toEqual(shown)
   })
 })

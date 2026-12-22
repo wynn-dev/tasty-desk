@@ -63,10 +63,10 @@ A pairing link bundles everything: `tastydesk://pair?url=<server url>&code=<code
 {"t":"ready","protocol":2,"paired":false,"heartbeatMs":15000,
  "device":{"id":"dev_…","name":"…","permissions":["read","preview"],"createdAt":"…","connected":true},
  "status":{ConnectionStatus},
- "features":["chain.enriched","market.metrics","analytics.surface"]}
+ "features":["tradeConfirm","watchlists","drawings","chain.enriched","market.metrics","analytics.surface"]}
 ```
 
-`features` (v2.1) lists additive capabilities; absent on older servers.
+`features` (v2.1) lists additive capabilities. Older servers omit it; clients must not call a feature's methods when it is missing.
 
 ## 2. RPC
 
@@ -76,11 +76,11 @@ server → {"t":"res","id":7,"ok":true,"result":{…}}
 server → {"t":"res","id":7,"ok":false,"error":{"code":"forbidden","message":"…"}}
 ```
 
-Omit `id` for fire-and-forget calls; the server then sends no response. Clients do not retry calls in general. The two order actions are the exception, because they are idempotent on the server: `orders.submit` (keyed by `intentId`) and `orders.cancel` (keyed by `clientRequestId`). If the connection drops before the answer, the reference client reconnects and sends the **same** call again; the server answers with the stored outcome and never dispatches twice.
+Omit `id` for fire-and-forget calls; the server then sends no response. Clients do not retry calls in general. The two order actions are the exception, because they are idempotent on the server: `orders.submit` (keyed by `intentId`) and `orders.cancel` (keyed by `clientRequestId`). If the connection drops before the answer, the reference client reconnects and sends the **same** call again; the server answers with the stored outcome and never dispatches twice. The phone app (§2a) sends each of them once: its signature is only valid on the connection it was made for. After a lost answer it asks `intents.get` until the server says what happened.
 
 Quote subscriptions carry at most `MAX_SUBSCRIPTION_BATCH` (1,000) symbols per request; larger sets (including the replay after a reconnect) go out as several acknowledged requests. Each connection's quote interest is a set: re-sending a symbol does not count twice.
 
-Error codes: `forbidden`, `bad_request`, `unknown_method`, `rate_limited`, `read_only`, `not_connected` (server has no tastytrade session), `not_found`, `internal`. Client-side only: `connection_lost`, `timeout`.
+Error codes: `forbidden`, `bad_request`, `unknown_method`, `rate_limited`, `read_only`, `not_connected` (server has no tastytrade session), `not_found`, `confirm_required` (a trade-key signature is missing or invalid, or the phone has no trade key yet; nothing was sent or changed), `conflict` (a synced write was based on an old revision), `internal`. Client-side only: `connection_lost`, `timeout`.
 
 ### Methods and permissions
 
@@ -99,7 +99,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `account.select` | `{accountNumber}`: this device's default account. **View state only**: no order ever uses it | read |
 | `watchlists.remote` | – | read |
 | `quotes.sub` / `quotes.unsub` | `{symbols: string[]}` (streamer symbols) | read |
-| `candles.sub` | `{symbol, period, fromTime, rth, extend?}`; `extend: true` = an existing subscription now needs history from an earlier `fromTime` (the server backfills and sends a new snapshot; the subscription count does not change) | read |
+| `candles.sub` | `{symbol, period, fromTime, rth, extend?}` (period: `30s`, `5m`, `1h`, `1d`, `1w`, `1mo`, …); `extend: true` = an existing subscription now needs history from an earlier `fromTime` (the server backfills and sends a new snapshot; the subscription count does not change) | read |
 | `candles.unsub` | `{symbol, period, rth}` | read |
 | `ts.sub` / `ts.unsub` | `{symbol}` | read |
 | `orders.preview` | `{accountNumber, operation?: place\|bracket\|replace, order? \| bracket? \| (orderId, changes)?, clientRequestId?, submit?}` → `OrderIntent` | preview |
@@ -123,6 +123,12 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}` (all entries when both are omitted) | read |
 | `state.set` | `{key, value}` → `UserStateEntry` | read |
 | `state.delete` | `{key}` → `UserStateEntry` (`deleted: true`) | read |
+| `device.setTradeKey` | `{publicKey, proof, previous?}` (see §2a) | read |
+| `devices.clearTradeKey` | `{deviceId}`; a device cannot clear its own | admin |
+| `watchlists.get` | – → `{lists, rev}` | read |
+| `watchlists.set` | `{lists, baseRev}` → `{lists, rev}`; `conflict` unless `baseRev` is current | read |
+| `drawings.get` | `{symbol}` → `{symbol, drawings, rev}` | read |
+| `drawings.set` | `{symbol, drawings}` (≤ 500 drawings, ≤ 256 KiB) | read |
 | `market.metrics` | `{symbols: string[]}` (≤ 100) → `MarketMetrics[]` (v2.1) | read |
 | `market.metrics.sub` / `.unsub` | `{symbols}` → current `MarketMetrics[]`; then `metrics` events (v2.1) | read |
 | `analytics.surface.subscribe` | `{symbol}` → current `VolSurface`; then `surface` events (v2.1) | read |
@@ -234,6 +240,69 @@ Outcomes (`OrderIntent.outcome`): `reviewed`, `pending` (being sent), `accepted`
 
 The REST transport never retries a mutation: no retry after a 401 (the access token is refreshed *before* a mutation instead), redirects are not followed (`redirect: 'manual'`; a 3xx is unknown), body read errors are handled like network errors.
 
+### 2a. Trade keys (Face ID / Touch ID)
+
+The phone app trades only with a second P-256 key, its **trade key**. It keeps that key in the Secure Enclave, bound to the current Face ID or Touch ID enrolment (`kSecAccessControlBiometryCurrentSet`), so every signature needs the owner's face or finger. The server refuses these calls from a phone with `confirm_required` unless the trade key signed them:
+
+- `orders.submit` (place, bracket, replace, and a cancel from `orders.cancelAgain`)
+- `orders.cancel`
+- `approvals.respond` with `approved: true`
+- a change that hands trading power to an agent or a device:
+  - `agent.update` that turns agents on, turns `requireApproval` off, adds an account or instrument type, raises a limit, or gives permissions that let them do more with orders: `orders:place`, `orders:modify`, and `orders:preview` for agents that may place
+  - `agent.token` while agents may place or modify
+  - `devices.grant` after which the device can do something it could not do before: place (`trade` and `preview`), replace (`modify` and `preview`), cancel (`modify`), approve an agent's order (`read` and `trade` or `modify`), or administer (`admin`, which can give itself the rest)
+  - `server.setReadOnly` with `readOnly: false`
+
+The server decides this with the same rule that allows the action itself. Taking power away needs no signature: rejecting, lowering a limit, removing a permission, a new agent token, read-only on.
+
+**Who needs one.** Every device whose client says `platform: "ios"` when it pairs or signs in, and every device that ever registered a trade key. The server stores that with the device. It holds before the key is set up (the calls above are refused with "Set up Face ID signing…"), after the key is cleared, and across restarts and permission changes; only pairing again starts over. The desktop app needs no trade key and works as before.
+
+This comes on top of every check in "Order intents" and replaces none of them. `orders.preview` is a dry-run that never sends an order, so it stays unsigned; with `submit: true` it is refused for a phone, since nobody has seen the order yet.
+
+**Signing.** Each call adds `"confirm": {"nonce": "<16-64 chars of A–Z a–z 0–9 _ ->", "signature": "<b64url>"}` to its params. The signature covers these UTF-8 lines, joined with `\n`:
+
+```
+tasty-desk/2
+trade
+<serverId>
+<connection nonce>   hello.nonce of this connection
+<deviceId>
+<method>             e.g. orders.submit
+<request nonce>      confirm.nonce
+<tlsFingerprint>     what the client reported at auth, or empty
+<canonical JSON of the params without "confirm">
+<canonical JSON of the content>
+```
+
+Canonical JSON: keys sorted, undefined members dropped, no whitespace. The **content** is what the call is about, so the signature authorizes that order and not just an id. The client takes it from what it showed the owner; the server builds it from its own records and never reads it from the request:
+
+| Call | Content |
+| --- | --- |
+| `orders.submit` | of the stored intent: `env`, `accountNumber`, `operation`, `targetOrderId`, `targetComplexOrderId`, `externalIdentifier`, `request` (the exact tastytrade request) |
+| `orders.cancel` | `env`, `accountNumber`, `operation: "cancel"`, `targetOrderId`, `targetComplexOrderId` |
+| `approvals.respond` | of the pending `AgentApproval`: `id`, `title`, `lines`, `env`, `intentId`, `accountNumber`, `operation`, `targetOrderId`, `targetComplexOrderId`, `request` |
+| `agent.update`, `agent.token` | `env`, `settings` (all agent settings before the change), `tokenHint` |
+| `devices.grant` | `env`, `deviceId`, `name`, `permissions` (before the change) |
+| `server.setReadOnly` | `env`, `readOnly: true` (before the change) |
+
+So one signature is good for one request, about one exact order in one account or one exact change, on one connection, once. A nonce counts as used as soon as it arrives, whether or not the signature is valid. The trade key is read from the device's stored record when it is checked, and once more at the dispatch boundary: if it was registered, replaced or cleared meanwhile, nothing is sent. A change of trading power is checked again in the same way, together with what it changes.
+
+The audit log gets a `trade.confirmed` row for every signed call, and a `denied` row for a refused one. The signature itself is never logged.
+
+`TastyDeskClient.submitConfirmed`, `cancelConfirmed`, `approveConfirmed` and, for the rest, `confirmedCall` build all of this. They send once. `not_connected` means nothing was sent; after `connection_lost` or `timeout` the outcome is unknown until the server reports the intent. An intent that was never sent becomes `expired` after its TTL, which `intents.get` reports too.
+
+**Registering.** `device.setTradeKey {publicKey, proof, previous?}`, where `proof` is the new key's signature over
+
+```
+tasty-desk/1
+trade-key
+<serverId>
+<deviceId>
+<publicKey>          the new trade key, SPKI base64url
+```
+
+Replacing a trade key needs `previous`, the old key's signature over the same payload. If the old key is gone (Face ID was set up again), another admin device calls `devices.clearTradeKey`, or the owner runs `tdsrv devices trade-key-reset <id>` on the server. A device cannot clear its own trade key, or it could register another one without the old key's consent.
+
 ## 3. Events
 
 ```
@@ -254,6 +323,8 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | `device` | `DeviceInfo` | the device whose permissions changed |
 | `job` | `JobUpdate` (`running` with `progress`, then `done`/`error`/`cancelled`) | the device that started it |
 | `userState` | `UserStateEntry` | every connection except the one that wrote it |
+| `watchlists` | `{lists, rev}` | every other device, after a `watchlists.set` |
+| `drawings` | `{symbol, drawings, rev, deviceId}` | every other device, after a `drawings.set` |
 | `metrics` | `MarketMetrics` of one symbol (v2.1) | connections subscribed to that symbol |
 | `surface` | `VolSurface` (v2.1) | connections subscribed to that surface |
 

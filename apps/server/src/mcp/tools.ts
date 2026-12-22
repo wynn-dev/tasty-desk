@@ -71,6 +71,9 @@ export interface ApprovalAsk {
   intentId: string
   accountNumber: string
   operation: string
+  targetOrderId?: string
+  targetComplexOrderId?: string
+  request?: Record<string, unknown>
 }
 
 export interface ToolContext {
@@ -296,7 +299,20 @@ async function sendIntent(
     if (intent.operation !== 'cancel') lines.push(`Net premium about ${money(value)}`)
     if (intent.dryRun?.buyingPowerChange !== undefined) lines.push(`Buying power effect ${money(intent.dryRun.buyingPowerChange)}`)
     const ok = await e.approveOnce(row, () =>
-      ctx.approve({ title, lines, permission, intentId: intent.id, accountNumber: intent.accountNumber, operation: intent.operation }, signal)
+      ctx.approve(
+        {
+          title,
+          lines,
+          permission,
+          intentId: intent.id,
+          accountNumber: intent.accountNumber,
+          operation: intent.operation,
+          targetOrderId: intent.targetOrderId,
+          targetComplexOrderId: intent.targetComplexOrderId,
+          request: intent.request
+        },
+        signal
+      )
     )
     if (!ok) throw new ToolError('The owner rejected this action in Tasty Desk (or nobody answered in time).', 'rejected')
   }
@@ -643,6 +659,15 @@ export const TOOLS: ToolDef[] = [
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]))
 
+/** May an agent use this tool? The one rule for a call, and for whether a change of settings hands on more power. */
+const usable = (s: AgentSettings, t: ToolDef) => s.permissions[t.permission] === true
+
+/** Every way to an order action, by the tools it takes. An order reviewed a moment ago can still be placed, so placing alone is one. */
+const ORDER_PATHS = [['place_order'], ['preview_order', 'place_order'], ['replace_order'], ['preview_replace', 'replace_order'], ['cancel_order']]
+
+/** The ways to an order action these settings leave open to an agent. */
+export const orderPowers = (s: AgentSettings) => ORDER_PATHS.filter((path) => path.every((name) => usable(s, BY_NAME.get(name)!)))
+
 function jsonSchema(s: z.ZodType): Record<string, unknown> {
   const { $schema: _s, ...rest } = z.toJSONSchema(s, { io: 'input', unrepresentable: 'any' }) as Record<string, unknown>
   return { type: 'object', ...rest }
@@ -690,7 +715,7 @@ export async function callTool(ctx: ToolContext, name: string, args: unknown, si
     return r
   }
   if (!t) return finish(errorResult(`Unknown tool ${name}`), 'error', 'unknown tool')
-  if (ctx.settings().permissions[t.permission] !== true) {
+  if (!usable(ctx.settings(), t)) {
     const msg = `Permission denied: ${t.permission} is turned off in Tasty Desk → Agents.`
     return finish(errorResult(msg), 'denied', msg)
   }

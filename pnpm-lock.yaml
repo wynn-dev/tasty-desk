@@ -234,6 +234,18 @@ importers:
         specifier: 8.4.1
         version: 8.4.1(@types/node@26.6.11)(jiti@2.7.0)
 
+  apps/mobile:
+    dependencies:
+      '@tasty-desk/charts':
+        specifier: workspace:*
+        version: link:../../packages/charts
+      '@tasty-desk/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@tasty-desk/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+
   apps/server:
     dependencies:
       '@modelcontextprotocol/sdk':

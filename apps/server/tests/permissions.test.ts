@@ -141,11 +141,15 @@ describe('no waiting for the poll: the stored record decides at the moment of th
     const seen = closeCode(a)
     let quotes = 0
     a.client.on('intent', (v) => events.push(v.id))
+    a.client.on('watchlists', () => events.push('watchlists'))
+    a.client.on('drawings', () => events.push('drawings'))
     a.client.on('quotes', () => quotes++)
     a.client.subscribeQuotes(['AAPL', 'SPY'])
     await waitFor(() => quotes > 0, 5000, 'quotes')
     h.store.setPermissions(a.deviceId, [])
     await b.client.preview({ accountNumber: A1, order: order() })
+    await b.client.call('watchlists.set', { lists: [], baseRev: (await b.client.call('watchlists.get')).rev })
+    await b.client.call('drawings.set', { symbol: 'AAPL', drawings: [] })
     expect(await refused(a.client.call('device.me'))).toBe('forbidden') // everything sent before this has arrived
     expect(events).toEqual([])
     poll()
@@ -182,13 +186,15 @@ describe('an admin change overtaken by a downgrade', () => {
     ['revoking another device', (t, other) => t.client.call('devices.revoke', { deviceId: other })],
     ['turning agents on', (t) => t.client.call('agent.update', { patch: { enabled: true } })],
     ['regenerating the agent token', (t) => t.client.call('agent.regenerateToken')],
-    ['turning read-only off', (t) => t.client.call('server.setReadOnly', { readOnly: false })]
+    ['turning read-only off', (t) => t.client.call('server.setReadOnly', { readOnly: false })],
+    ['clearing the trade key of another device', (t, other) => t.client.call('devices.clearTradeKey', { deviceId: other })]
   ]
   for (const [how, change] of [...lower, revoke[1]])
     for (const [what, act] of actions)
       it(`${what} is refused after losing admin ${how}`, async () => {
         const a = await pairClient(h, [...ALL])
         const b = await pairClient(h)
+        h.store.setTradeKey(b.deviceId, 'its trade key')
         const agent = JSON.stringify([h.store.getKv('agent'), h.store.getSecret('mcp_token')])
         h.store.setKv('readOnly', true)
         try {
@@ -199,7 +205,7 @@ describe('an admin change overtaken by a downgrade', () => {
           h.store.setKv('readOnly', false)
         }
         expect(h.store.device(a.deviceId)!.permissions.includes('admin') && !h.store.device(a.deviceId)!.revokedAt).toBe(false)
-        expect(h.store.device(b.deviceId)).toMatchObject({ permissions: ['read', 'preview'] })
+        expect(h.store.device(b.deviceId)).toMatchObject({ permissions: ['read', 'preview'], tradeKeyPublic: 'its trade key' })
         expect(h.store.device(b.deviceId)!.revokedAt).toBeFalsy()
         expect(JSON.stringify([h.store.getKv('agent'), h.store.getSecret('mcp_token')])).toBe(agent)
         a.client.close()

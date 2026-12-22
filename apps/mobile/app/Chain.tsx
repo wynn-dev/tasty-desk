@@ -1,26 +1,36 @@
-// Option chain: expirations strip, strikes around the money with greeks and
-// IV, tap a bid to sell or an ask to buy. "Multi-leg" appends legs to build
-// spreads; strategy chips build verticals, straddles, condors at the money.
+// Options on the followed symbol: what volatility costs, the expirations, and
+// either the strikes (calls left, puts right) or the volatility views. Tap a
+// bid to sell or an ask to buy; "Multi-leg" appends legs to build spreads and
+// the strategies build theirs at the money. All of it only stages the ticket.
+import { chainLevels, expirationKey, expirationViews, normalizeChainColumns } from '@tasty-desk/core/options'
 import { isOption } from '@tasty-desk/core/symbols'
-import type { ChainExpiration, ChainStrike, Instrument, OptionChain } from '@tasty-desk/core/types'
+import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
+import { chainWindow, fitColumns, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
-import { exactPx, fixed, ivPct, px } from '../lib/format'
+import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
-import { STRATEGIES, atmIndex, buildStrategy, optionInstrument, strikesAround } from '../lib/options'
+import { STRATEGIES, buildStrategy } from '../lib/options'
 import { editTicket } from '../lib/orders'
 import { withMid } from '../lib/pricing'
-import { getQuote, isFresh, quoteTick, freshTick, useQuote } from '../lib/quotes'
-import { settings, ticket, ui, type SideTab } from '../lib/state'
+import { useQuote } from '../lib/quotes'
+import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
 import { draftOf, stageLeg, type TicketDraft } from '../lib/ticket'
-import { Empty } from './bits'
-import { CanvasGrid, type GridColumn } from './grid/CanvasGrid'
+import { Empty, Seg } from './bits'
+import { ColumnPicker } from './chain/Columns'
+import { ChainGrid } from './chain/Grid'
+import { OptionStats } from './chain/Stats'
+import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
-import { useGridMode, usePalette } from './theme'
+import type { ScrollHandle } from './grid/openAt'
+import { VOL_VIEWS, VolView } from './vol/VolView'
 
+/** Room of the CHAIN | VOL switch. */
+const SEG_W = 120
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -28,35 +38,25 @@ function underlyingOf(i: Instrument): Instrument {
   return { symbol: i.underlying, instrumentType: i.instrumentType === 'Future Option' ? 'Future' : 'Equity', streamerSymbol: i.underlying }
 }
 
-export function Chain({ wide: wideProp, onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
-  // greeks and IV columns only when there is room for them (the desk's side panel is ~340 pt)
+export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
   const box = useRef<HTMLDivElement | null>(null)
   const [width, setWidth] = useState(0)
-  const wide = !!wideProp && width >= 520
   const symbol = useStore(ui, (s) => s.symbol)
   const und = useMemo(() => underlyingOf(symbol), [symbol])
   const online = useStore(conn, (c) => c.state === 'ready')
-  const [chain, setChain] = useState<OptionChain | null>(() => chains.get(und.symbol) ?? null)
+  const mode = useStore(ui, (s) => s.chainMode)
+  const [loaded, setLoaded] = useState<OptionChain | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [expIdx, setExpIdx] = useState(0)
-  const [multi, setMulti] = useState(false)
-  const [risk, setRisk] = useState(false)
-  const draft = useStore(ticket)
-  const n = useStore(settings, (s) => s.chainStrikes)
+  const chain = loaded?.underlying === und.symbol ? loaded : (chains.get(und.symbol) ?? null)
 
   useEffect(() => {
-    setChain(chains.get(und.symbol) ?? null)
     setError(null)
     if (!online) return
     let alive = true
     call('chain.get', { underlying: und })
       .then((c) => {
         chains.set(und.symbol, c)
-        if (!alive) return
-        setChain(c)
-        // the first expiration at least a week out
-        const i = c.expirations.findIndex((e) => e.dte >= 7)
-        setExpIdx(Math.max(0, i))
+        if (alive) setLoaded(c)
       })
       .catch((e) => alive && setError((e as Error).message))
     return () => {
@@ -72,258 +72,200 @@ export function Chain({ wide: wideProp, onTrade, testID = 'chain' }: { wide?: bo
     const ro = new ResizeObserver(m)
     ro.observe(el)
     return () => ro.disconnect()
-    // the outer element changes between the loading and loaded states
-  }, [chain === null])
-  const exp: ChainExpiration | undefined = chain?.expirations[Math.min(expIdx, (chain?.expirations.length ?? 1) - 1)]
-  const spotSym = exp?.underlyingStreamer ?? und.streamerSymbol
-  const spotQ = useQuote(spotSym)
-  const spot = spotQ?.last ?? (spotQ?.bid !== undefined && spotQ?.ask !== undefined ? (spotQ.bid + spotQ.ask) / 2 : undefined)
-  const rows = useMemo(() => (exp ? strikesAround(exp.strikes, spot, n) : []), [exp, spot === undefined, n])
-  const atm = useMemo(() => (exp ? rows.indexOf(exp.strikes[atmIndex(exp.strikes, spot)]) : -1), [rows, exp, spot === undefined])
-  const streamers = useMemo(() => [spotSym, ...rows.flatMap((r) => [r.callStreamer, r.putStreamer])], [rows, spotSym])
+  }, [])
+
+  const status =
+    error && !chain
+      ? `Could not load the chain: ${error}`
+      : !chain
+        ? online
+          ? `Loading the ${und.symbol} chain…`
+          : 'Offline. The chain needs the server.'
+        : !chain.expirations.some((e) => e.strikes.length)
+          ? `${und.symbol} has no listed options.`
+          : null
+  return (
+    <div ref={box} className="panel grow" data-testid={testID}>
+      {status || !chain ? <Empty>{status}</Empty> : width > 0 ? <Loaded key={und.symbol} und={und} chain={chain} width={width} mode={mode} onTrade={onTrade} /> : null}
+    </div>
+  )
+}
+
+function Loaded({ und, chain, width, mode, onTrade }: { und: Instrument; chain: OptionChain; width: number; mode: ChainMode; onTrade?: () => void }) {
+  const [multi, setMulti] = useState(false)
+  const [picker, setPicker] = useState(false)
+  const draft = useStore(ticket)
+  const each = useStore(settings, (s) => s.chainStrikes)
+  const chosen = useStore(settings, (s) => s.chainColumns)
+  const picked = useStore(selection, (s) => s[und.symbol]?.expiry)
+  const volView = useStore(ui, (s) => s.volView)
+  const metrics = useMetrics(und.symbol)
+  // on a narrow panel the last views are off to the right: bring the shown one in
+  const tools = useRef<ScrollHandle | null>(null)
+  const chips = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const r = requestAnimationFrame(() => {
+      const last = mode === 'vol' && VOL_VIEWS.findIndex((v) => v.id === volView) > 2
+      const content = chips.current?.getBoundingClientRect().width ?? 0
+      tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - SEG_W)) : 0, y: 0, animated: false })
+    })
+    return () => cancelAnimationFrame(r)
+  }, [mode, volView, width])
+
+  // the picked expiration, or the first at least a week out
+  const byDate = useMemo(() => [...chain.expirations].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), [chain])
+  const exp: ChainExpiration = byDate.find((e) => expirationKey(e) === picked) ?? byDate.find((e) => e.dte >= 7) ?? byDate[byDate.length - 1]
+  const expKey = expirationKey(exp)
+  const spotSym = exp.underlyingStreamer ?? und.streamerSymbol
+  const spot = useSpot(spotSym)
+
+  // the IV from the options themselves where the metrics have none (futures)
+  const samples = useStripSamples(chain, metrics ?? undefined, und.streamerSymbol)
+  const views = useMemo(
+    () => expirationViews(chain, { metrics: metrics ?? undefined, spot: (e) => samples.spots[expirationKey(e)], iv: (e) => samples.ivs[expirationKey(e)] }),
+    [chain, metrics, samples]
+  )
+  const view = views.find((v) => v.key === expKey)
+
+  // The rows are chosen once per expiration, not per tick, and again when the price has left them.
+  const id = `${expKey}|${exp.strikes.length}|${spot !== undefined}|${view?.move !== undefined}`
+  const [anchor, setAnchor] = useState({ id, spot, move: view?.move })
+  const rows = useMemo(() => chainWindow(exp.strikes, anchor.spot, anchor.move, each), [exp, anchor, each])
+  if (anchor.id !== id || (anchor.spot !== spot && windowIsOff(rows, spot))) setAnchor({ id, spot, move: view?.move })
+
+  const streamers = useMemo(() => [spotSym, ...(mode === 'chain' ? rows.flatMap((r) => [r.callStreamer, r.putStreamer]) : [])], [rows, spotSym, mode])
   useQuoteSubs(streamers)
   useQuoteSubs(draft.legs.map((l) => l.instrument.streamerSymbol))
 
-  const stage = (inst: Instrument, side: 'buy' | 'sell') => {
-    haptic.select()
-    editTicket((d) => withMid(stageLeg(d, inst, side, multi || d.legs.some((l) => l.instrument.symbol === inst.symbol && d.legs.length > 1))))
-  }
+  const top = rows.length ? rows[rows.length - 1].strike : 0
+  const fit = useMemo(() => fitColumns(normalizeChainColumns(chosen), width, Math.min(top, spot ?? top)), [chosen, width, top, spot === undefined])
 
-  const status = error
-    ? `Could not load the chain: ${error}`
-    : !chain
-      ? online
-        ? `Loading the ${und.symbol} chain…`
-        : 'Offline. The chain needs the server.'
-      : !chain.expirations.length || !exp
-        ? `${und.symbol} has no listed options.`
-        : null
-  if (status || !chain || !exp)
-    return (
-      <div ref={box} className="panel grow">
-        <Empty>{status}</Empty>
-      </div>
-    )
+  const onStage = useCallback(
+    (inst: Instrument, side: 'buy' | 'sell') => {
+      haptic.select()
+      editTicket((d) => withMid(stageLeg(d, inst, side, multi || d.legs.some((l) => l.instrument.symbol === inst.symbol && d.legs.length > 1))))
+    },
+    [multi]
+  )
+  const onExpiration = useCallback((key: string) => select(und.symbol, { expiry: key, delta: undefined }), [und.symbol])
 
   return (
-    <div ref={box} className="panel grow" data-testid={testID}>
-      <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
-        <div className="row" style={{ gap: 4, padding: '6px 8px' }}>
-          {chain.expirations.map((e, i) => (
-            <button
-              key={e.date + e.type}
-              type="button"
-              className={i === expIdx ? 'chip chipOn' : 'chip'}
-              data-testid={`exp-${e.date}`}
-              onClick={() => {
-                haptic.select()
-                setExpIdx(i)
-              }}
-            >
-              {e.date.slice(5).replace('-', '/')} · {e.dte}d{e.type !== 'Regular' ? ` ${e.type[0]}` : ''}
-            </button>
-          ))}
+    <>
+      <OptionStats underlying={und} exp={exp} width={width} />
+      <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} />
+      <div className="row" style={{ flex: 'none', height: 39, borderBottom: '1px solid var(--line)' }}>
+        <div className="row" style={{ paddingLeft: 8, width: SEG_W, boxSizing: 'border-box', flex: 'none' }}>
+          <Seg<ChainMode>
+            value={mode}
+            options={[
+              { id: 'chain', label: 'CHAIN' },
+              { id: 'vol', label: 'VOL' }
+            ]}
+            onChange={(v) => ui.set((s) => ({ ...s, chainMode: v }))}
+            testID="chain-mode"
+          />
         </div>
-      </UI.Scroll>
-      <UI.Scroll axis="x" style={{ flex: 'none', borderBottom: '1px solid var(--line)' }}>
-        <div className="row" style={{ gap: 4, padding: '6px 8px' }}>
-          <button type="button" className={multi ? 'chip chipOn' : 'chip'} onClick={() => setMulti((m) => !m)} data-testid="chain-multi">
-            MULTI-LEG
+        <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: 38 }}>
+          <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: 38, width: 'max-content' }}>
+            {mode === 'vol' ? (
+              VOL_VIEWS.map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  className={v.id === volView ? 'chip chipOn' : 'chip'}
+                  data-testid={`vol-${v.id}`}
+                  onClick={() => {
+                    haptic.select()
+                    ui.set((s) => ({ ...s, volView: v.id as VolViewId }))
+                  }}
+                >
+                  {v.label}
+                </button>
+              ))
+            ) : (
+              <>
+                <button type="button" className={multi ? 'chip chipOn' : 'chip'} onClick={() => setMulti((m) => !m)} data-testid="chain-multi">
+                  MULTI-LEG
+                </button>
+                {STRATEGIES.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="chip"
+                    data-testid={`strategy-${s.id}`}
+                    onClick={() => {
+                      haptic.select()
+                      const legs = buildStrategy(s.id, chain, exp, spotOf(spotSym), 1)
+                      editTicket(() => withMid(draftOf(legs)))
+                    }}
+                  >
+                    {s.label.toUpperCase()}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        </UI.Scroll>
+        {mode === 'chain' ? (
+          <button type="button" className="iconBtn" style={{ borderLeft: '1px solid var(--line)', height: 38, padding: '0 10px' }} onClick={() => setPicker(true)} data-testid="chain-columns">
+            COLS
           </button>
-          {STRATEGIES.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className="chip"
-              data-testid={`strategy-${s.id}`}
-              onClick={() => {
-                haptic.select()
-                const legs = buildStrategy(s.id, chain, exp, spot, s.id.includes('condor') || s.id === 'strangle' ? 1 : 1)
-                editTicket(() => withMid(draftOf(legs)))
-              }}
-            >
-              {s.label.toUpperCase()}
-            </button>
-          ))}
-        </div>
-      </UI.Scroll>
-      <div className="thead" style={{ padding: 0 }}>
-        <span className="th" style={{ flex: 1, textAlign: 'center' }}>
-          Calls
-        </span>
-        <span className="th" style={{ width: 70, textAlign: 'center' }} data-testid="chain-spot">
-          {px(spot)}
-        </span>
-        <span className="th" style={{ flex: 1, textAlign: 'center' }}>
-          Puts
-        </span>
+        ) : null}
       </div>
-      <ChainTable chain={chain} exp={exp} rows={rows} atm={atm} spot={spot} wide={!!wide} draft={draft} onStage={stage} />
+      {mode === 'vol' ? (
+        <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} />
+      ) : (
+        <>
+          <div className="thead" style={{ padding: 0 }}>
+            {fit.side.map((c) => (
+              <span key={c.id} className="th" style={{ width: c.width, boxSizing: 'border-box', paddingRight: 6 }}>
+                {c.label}
+              </span>
+            ))}
+            <span className="th" style={{ width: fit.strikeWidth, textAlign: 'center' }}>
+              STRIKE
+            </span>
+            {[...fit.side].reverse().map((c) => (
+              <span key={c.id} className="th" style={{ width: c.width, boxSizing: 'border-box', paddingRight: 6 }}>
+                {c.label}
+              </span>
+            ))}
+          </div>
+          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} openKey={`${expKey}|${chainLevels(rows, spot) ? 'at' : 'wait'}`} spotSym={spotSym} draft={draft} onStage={onStage} />
+          <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
+        </>
+      )}
+      <Staged draft={draft} spotSym={spotSym} multiplier={exp.multiplier ?? chain.sharesPerContract} onTrade={onTrade} />
+    </>
+  )
+}
+
+function Staged({ draft, spotSym, multiplier, onTrade }: { draft: TicketDraft; spotSym: string; multiplier: number; onTrade?: () => void }) {
+  const [risk, setRisk] = useState(false)
+  return (
+    <>
       <StagedBar draft={draft} onRisk={() => setRisk(true)} onTrade={onTrade} />
       <UI.Sheet.Root open={risk} onOpenChange={setRisk} snapPoints={[0.62, 0.95]}>
         <UI.Sheet.Viewport>
           <UI.Sheet.Popup>
             <div className="td sheetBody" style={{ height: 500 }}>
               <div className="row" style={{ justifyContent: 'flex-end', padding: '4px 8px 0' }}>
-                <UI.Sheet.Close>
-                  <span className="iconBtn" data-testid="risk-close">
-                    DONE
-                  </span>
-                </UI.Sheet.Close>
+                <button type="button" className="iconBtn accent" onClick={() => setRisk(false)} data-testid="risk-close">
+                  DONE
+                </button>
               </div>
-              <RiskGraph draft={draft} spot={spot} multiplier={exp.multiplier ?? chain.sharesPerContract} />
+              <LiveRisk draft={draft} spotSym={spotSym} multiplier={multiplier} />
             </div>
           </UI.Sheet.Popup>
         </UI.Sheet.Viewport>
       </UI.Sheet.Root>
-    </div>
+    </>
   )
 }
 
-function legSide(draft: TicketDraft, symbol: string): 'buy' | 'sell' | undefined {
-  return draft.legs.find((l) => l.instrument.symbol === symbol)?.side
-}
-
-function ChainTable(p: {
-  chain: OptionChain
-  exp: ChainExpiration
-  rows: ChainStrike[]
-  atm: number
-  spot?: number
-  wide: boolean
-  draft: TicketDraft
-  onStage: (inst: Instrument, side: 'buy' | 'sell') => void
-}) {
-  const mode = useGridMode()
-  if (mode === 'canvas') return <ChainCanvas {...p} />
-  return (
-    <div className="col scroll" style={{ flex: 1 }} data-testid="chain-rows">
-      {p.rows.map((r, i) => (
-        <div key={r.strike}>
-          <ChainRow chain={p.chain} exp={p.exp} row={r} spot={p.spot} wide={p.wide} draft={p.draft} onStage={p.onStage} />
-          {i === p.atm ? <div className="atmLine" /> : null}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-const ChainRow = memo(function ChainRow({
-  chain,
-  exp,
-  row,
-  spot,
-  wide,
-  draft,
-  onStage
-}: {
-  chain: OptionChain
-  exp: ChainExpiration
-  row: ChainStrike
-  spot?: number
-  wide: boolean
-  draft: TicketDraft
-  onStage: (inst: Instrument, side: 'buy' | 'sell') => void
-}) {
-  const c = useQuote(row.callStreamer)
-  const p = useQuote(row.putStreamer)
-  const call = optionInstrument(chain, exp, row, 'C')
-  const put = optionInstrument(chain, exp, row, 'P')
-  const cs = legSide(draft, call.symbol)
-  const ps = legSide(draft, put.symbol)
-  const cItm = spot !== undefined && row.strike < spot
-  const pItm = spot !== undefined && row.strike > spot
-  const h = 38
-  const cell = (text: string, w: number | string, cls = '') => (
-    <span className={`chainCell ${cls}`} style={{ width: w, flex: typeof w === 'string' ? 1 : undefined }}>
-      {text}
-    </span>
-  )
-  const tapCell = (text: string, inst: Instrument, side: 'buy' | 'sell', on: boolean, id: string) => (
-    <button type="button" className={on ? 'chainCell staged' : 'chainCell'} style={{ flex: 1, height: h }} onClick={() => onStage(inst, side)} data-testid={id}>
-      {text}
-    </button>
-  )
-  return (
-    <div className="chainRow" style={{ height: h }}>
-      <div className={cItm ? 'row itm' : 'row'} style={{ flex: 1 }}>
-        {wide ? cell(fixed(c?.delta), 46, 'faint') : null}
-        {wide ? cell(ivPct(c?.iv), 52, 'faint') : null}
-        {tapCell(px(c?.bid), call, 'sell', cs === 'sell', `bid-C-${row.strike}`)}
-        {tapCell(px(c?.ask), call, 'buy', cs === 'buy', `ask-C-${row.strike}`)}
-      </div>
-      <span className="chainStrike" style={{ width: 70 }}>
-        {row.strike}
-      </span>
-      <div className={pItm ? 'row itm' : 'row'} style={{ flex: 1 }}>
-        {tapCell(px(p?.bid), put, 'sell', ps === 'sell', `bid-P-${row.strike}`)}
-        {tapCell(px(p?.ask), put, 'buy', ps === 'buy', `ask-P-${row.strike}`)}
-        {wide ? cell(ivPct(p?.iv), 52, 'faint') : null}
-        {wide ? cell(fixed(p?.delta), 46, 'faint') : null}
-      </div>
-    </div>
-  )
-})
-
-function ChainCanvas(p: {
-  chain: OptionChain
-  exp: ChainExpiration
-  rows: ChainStrike[]
-  atm: number
-  spot?: number
-  wide: boolean
-  draft: TicketDraft
-  onStage: (inst: Instrument, side: 'buy' | 'sell') => void
-}) {
-  const pal = usePalette()
-  const columns = useMemo<GridColumn[]>(() => {
-    const side = (k: string): GridColumn[] => [{ id: `${k}bid`, width: 60, flex: true, align: 'right' }, { id: `${k}ask`, width: 60, flex: true, align: 'right' }]
-    const greeks = (k: string): GridColumn[] => (p.wide ? [{ id: `${k}delta`, width: 46, align: 'right' }, { id: `${k}iv`, width: 52, align: 'right' }] : [])
-    return [...greeks('c'), ...side('c'), { id: 'strike', width: 70, align: 'center' }, ...side('p'), ...greeks('p').reverse()]
-  }, [p.wide])
-  // flex columns share the rest equally
-  const flexCols = useMemo(() => columns.map((c) => ({ ...c, flex: c.flex })), [columns])
-  const signals = useMemo(() => [quoteTick, freshTick], [])
-  const cell = (r: number, ci: number) => {
-    const row = p.rows[r]
-    if (!row) return null
-    const id = columns[ci].id
-    if (id === 'strike') return { text: String(row.strike), color: pal.strong, bold: true, bg: pal.panel2 }
-    const isCall = id[0] === 'c'
-    const sym = isCall ? row.callStreamer : row.putStreamer
-    const q = getQuote(sym)
-    const fresh = isFresh(sym)
-    const field = id.slice(1)
-    const inst = isCall ? row.call : row.put
-    const staged = legSide(p.draft, inst)
-    const itm = p.spot !== undefined && (isCall ? row.strike < p.spot : row.strike > p.spot)
-    if (field === 'bid' || field === 'ask') {
-      const on = (field === 'bid' && staged === 'sell') || (field === 'ask' && staged === 'buy')
-      return { text: px(q?.[field]), color: on ? pal.accent : fresh ? pal.text : pal.stale, bg: on ? pal.accentDim : itm ? pal.itm : undefined, bold: on }
-    }
-    if (field === 'iv') return { text: ivPct(q?.iv), color: pal.faint, bg: itm ? pal.itm : undefined }
-    return { text: fixed(q?.delta), color: pal.faint, bg: itm ? pal.itm : undefined }
-  }
-  return (
-    <CanvasGrid
-      rows={p.rows.length}
-      rowHeight={38}
-      columns={flexCols}
-      cell={cell}
-      palette={pal}
-      signals={signals}
-      markerAfterRow={p.atm}
-      initialRow={p.atm}
-      testID="chain-canvas"
-      onTap={(r, ci) => {
-        const row = p.rows[r]
-        const id = columns[ci]?.id
-        if (!row || !id || (!id.endsWith('bid') && !id.endsWith('ask'))) return
-        const inst = optionInstrument(p.chain, p.exp, row, id[0] === 'c' ? 'C' : 'P')
-        p.onStage(inst, id.endsWith('bid') ? 'sell' : 'buy')
-      }}
-    />
-  )
+function LiveRisk({ draft, spotSym, multiplier }: { draft: TicketDraft; spotSym: string; multiplier: number }) {
+  useQuote(spotSym)
+  return <RiskGraph draft={draft} spot={spotOf(spotSym)} multiplier={multiplier} />
 }
 
 function StagedBar({ draft, onRisk, onTrade }: { draft: TicketDraft; onRisk: () => void; onTrade?: () => void }) {

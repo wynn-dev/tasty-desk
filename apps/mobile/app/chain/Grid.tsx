@@ -1,0 +1,296 @@
+// The strikes: calls on the left, puts mirrored on the right. The canvas reads
+// quotes and the underlying price while it draws, so nothing here renders on a
+// tick. Tap a bid to sell, an ask to buy; that stages a leg and nothing else.
+import { chainLevels, chainMarks, sigmaLabels, type ChainMark, type ExpirationView } from '@tasty-desk/core/options'
+import type { ChainExpiration, ChainStrike, Instrument, OptionChain, TickSize } from '@tasty-desk/core/types'
+import * as UI from 'one/ui'
+import { useValue } from 'one/values'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { spotOf } from '../../lib/analytics'
+import { cellText, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
+import { account } from '../../lib/data'
+import { px } from '../../lib/format'
+import { optionInstrument } from '../../lib/options'
+import { freshTick, getQuote, isFresh, quoteTick, useFresh, useQuote } from '../../lib/quotes'
+import { useStore } from '../../lib/store'
+import type { TicketDraft } from '../../lib/ticket'
+import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
+import { box, dash, rbox, tag, textWidth, label } from '../grid/ink'
+import { useOpenAt } from '../grid/openAt'
+import type { GridPalette } from '../grid/textCache'
+import { useGridMode, usePalette } from '../theme'
+
+export const ROW_H = 36
+
+export interface ChainGridProps {
+  chain: OptionChain
+  exp: ChainExpiration
+  view?: ExpirationView
+  rows: ChainStrike[]
+  fit: ChainColumnsFit
+  /** changes when the chain should open at the money again */
+  openKey: string
+  spotSym: string
+  draft: TicketDraft
+  onStage: (inst: Instrument, side: 'buy' | 'sell') => void
+}
+
+const stagedSide = (draft: TicketDraft, symbol: string) => draft.legs.find((l) => l.instrument.symbol === symbol)?.side
+/** Moves that fall between the same two strikes share a line and are both named. */
+const sigmaText = (s: { name: string; other?: string }) => (s.other ? `${s.name} ${s.other}` : s.name)
+const strikeText = (k: number) => String(k)
+
+/** Row the at-the-money line runs above (the middle of the list until there is a price). */
+function openRow(p: ChainGridProps): number {
+  return chainLevels(p.rows, spotOf(p.spotSym))?.spot ?? p.rows.length >> 1
+}
+
+function useMarks(): Map<string, ChainMark> {
+  const a = useStore(account)
+  return useMemo(() => {
+    const mine = a?.accountNumber ?? a?.selected
+    return chainMarks((a?.positions ?? []).filter((x) => !mine || x.accountNumber === mine), a?.orders ?? [])
+  }, [a])
+}
+
+export function ChainGrid(p: ChainGridProps) {
+  return useGridMode() === 'canvas' ? <CanvasChain {...p} /> : <TextChain {...p} />
+}
+
+// ------------------------------------------------------------------ canvas
+
+type Col = { kind: 'strike' } | { kind: 'cell'; call: boolean; col: SideColumn }
+
+function CanvasChain(p: ChainGridProps) {
+  const pal = usePalette()
+  const marks = useMarks()
+  const cols = useMemo<Col[]>(
+    () => [
+      ...p.fit.side.map((col) => ({ kind: 'cell' as const, call: true, col })),
+      { kind: 'strike' as const },
+      ...[...p.fit.side].reverse().map((col) => ({ kind: 'cell' as const, call: false, col }))
+    ],
+    [p.fit]
+  )
+  const columns = useMemo<GridColumn[]>(
+    () => cols.map((c, i) => (c.kind === 'strike' ? { id: 'strike', width: p.fit.strikeWidth, align: 'center' } : { id: `${c.call ? 'c' : 'p'}${i}`, width: c.col.width, align: 'right' })),
+    [cols, p.fit]
+  )
+  const signals = useMemo(() => [quoteTick, freshTick], [])
+  const live = useFresh(p.spotSym)
+  const ticks = p.exp.tickSizes ?? p.chain.tickSizes
+  const t = p.view?.t ?? p.exp.t
+
+  const cell = (r: number, ci: number): GridCell | null => {
+    const row = p.rows[r]
+    const c = cols[ci]
+    if (!row || !c) return null
+    if (c.kind === 'strike') {
+      const marked = marks.has(row.call) || marks.has(row.put)
+      return { text: strikeText(row.strike), color: pal.strong, bold: true, bg: pal.panel2, fill: true, dy: marked ? -5 : 0 }
+    }
+    const spot = spotOf(p.spotSym)
+    const sym = c.call ? row.callStreamer : row.putStreamer
+    const q = getQuote(sym)
+    const itm = spot !== undefined && (c.call ? row.strike < spot : row.strike > spot)
+    const text = cellText(c.col.id, q, { strike: row.strike, call: c.call, spot, t, ticks })
+    const bg = itm ? pal.itm : undefined
+    if (c.col.id !== 'bid' && c.col.id !== 'ask') return { text, color: isFresh(sym) ? pal.muted : pal.stale, bg, fill: true, size: 12 }
+    const staged = stagedSide(p.draft, c.call ? row.call : row.put)
+    if ((c.col.id === 'bid' && staged === 'sell') || (c.col.id === 'ask' && staged === 'buy')) return { text, color: pal.accent, bg: pal.accentDim, fill: true, bold: true }
+    return { text, color: isFresh(sym) ? pal.text : pal.stale, bg, fill: true }
+  }
+
+  const overlay = (c: SkContext, g: GridGeometry) => {
+    const si = p.fit.side.length
+    const sx = g.xs[si]
+    const sw = p.fit.strikeWidth
+    for (let r = g.first; r < g.last; r++) {
+      const row = p.rows[r]
+      const cm = marks.get(row.call)
+      const pm = marks.get(row.put)
+      if (!cm && !pm) continue
+      const y = r * g.rowHeight - g.top
+      paintMark(c, cm, sx + 2, y + g.rowHeight - 14, 'left', pal)
+      paintMark(c, pm, sx + sw - 2, y + g.rowHeight - 14, 'right', pal)
+    }
+    const spot = spotOf(p.spotSym)
+    const levels = chainLevels(p.rows, spot, p.view?.move)
+    if (!levels || spot === undefined) return
+    const cx = sx + sw / 2
+    const y = levels.spot * g.rowHeight - g.top
+    // scrolled past the money: its tag waits at the edge and says which way it is
+    const off = y < 0 || y > g.height
+    const priceY = !off ? y : y < 0 ? 7.5 : g.height - 7.5
+    const tone = isFresh(p.spotSym) ? pal.accent : pal.stale
+    if (!off) box(c, 0, y - 1.25, g.width, 1.5, tone)
+    for (const s of sigmaLabels(levels.sigmas)) {
+      const at = s.at * g.rowHeight - g.top - 0.5
+      if (at < -8 || at > g.height + 8) continue
+      const far = s.name.endsWith('2σ')
+      // on the price's own line only the name is needed; beside the price's tag it stands left of the strike column
+      if (s.at !== levels.spot) dash(c, 0, at, g.width, false, far ? pal.faint : pal.muted, far ? 2 : 5, 4)
+      const x = tagsMeet(at, priceY) ? sx - 7 - textWidth(sigmaText(s), 9.5, 600) / 2 : cx
+      tag(c, sigmaText(s), x, at, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
+    }
+    if (off) {
+      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, priceY, tone, pal.panel2, tone, 10.5)
+      return
+    }
+    const text = px(spot)
+    const w = Math.min(sw, textWidth(text, 10.5, 700) + 8)
+    rbox(c, cx - w / 2, y - 7.5, w, 14, 2, tone)
+    label(c, text, cx, y - 0.5, pal.panel, 10.5, 'center', 700)
+  }
+
+  return (
+    <CanvasGrid
+      rows={p.rows.length}
+      rowHeight={ROW_H}
+      columns={columns}
+      cell={cell}
+      palette={pal}
+      signals={signals}
+      openAt={{ key: p.openKey, row: openRow(p), live }}
+      rowId={(r) => p.rows[r]?.strike ?? r}
+      overlay={overlay}
+      testID="chain-canvas"
+      onTap={(r, ci) => {
+        const row = p.rows[r]
+        const c = cols[ci]
+        if (!row || c?.kind !== 'cell' || (c.col.id !== 'bid' && c.col.id !== 'ask')) return
+        p.onStage(optionInstrument(p.chain, p.exp, row, c.call ? 'C' : 'P'), c.col.id === 'bid' ? 'sell' : 'buy')
+      }}
+    />
+  )
+}
+
+/** A position as a filled tag in its direction's colour, a working order as an outlined one. */
+function paintMark(c: SkContext, m: ChainMark | undefined, x: number, y: number, side: 'left' | 'right', pal: GridPalette) {
+  if (!m) return
+  let at = x
+  const draw = (text: string, ink: string, bg: string, outline?: string) => {
+    const w = textWidth(text, 9, 700) + 5
+    const x0 = side === 'left' ? at : at - w
+    rbox(c, x0, y, w, 12, 2, bg, outline)
+    label(c, text, x0 + w / 2, y + 6, ink, 9, 'center', 700)
+    at += side === 'left' ? w + 1 : -(w + 1)
+  }
+  if (m.quantity) draw(signedCount(m.quantity), pal.panel, m.quantity > 0 ? pal.up : pal.down)
+  const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
+  if (m.orders.length) draw(signedCount(working), working >= 0 ? pal.up : pal.down, pal.panel2, working >= 0 ? pal.up : pal.down)
+}
+
+const signedCount = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0')
+
+// ------------------------------------------------------------------ text
+
+function TextChain(p: ChainGridProps) {
+  const host = useRef<HTMLDivElement | null>(null)
+  const [height, setHeight] = useState(0)
+  const offset = useValue(0)
+  const marks = useMarks()
+  useEffect(() => {
+    const el = host.current
+    if (!el) return
+    const m = () => setHeight(Math.round(el.getBoundingClientRect().height))
+    m()
+    const ro = new ResizeObserver(m)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  useQuote(p.spotSym)
+  const live = useFresh(p.spotSym)
+  const spot = spotOf(p.spotSym)
+  const levels = chainLevels(p.rows, spot, p.view?.move)
+  const scroll = useOpenAt({ openAt: { key: p.openKey, row: openRow(p), live }, rows: p.rows.length, rowHeight: ROW_H, viewport: height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
+  const ticks = p.exp.tickSizes ?? p.chain.tickSizes
+  return (
+    <div ref={host} className="col" style={{ flex: 1 }} data-testid="chain-rows">
+      <UI.Scroll style={{ flex: 1 }} scrollOffset={offset} {...scroll}>
+        <div style={{ height: p.rows.length * ROW_H, position: 'relative' }}>
+          {p.rows.map((r) => (
+            <ChainRow key={r.call} chain={p.chain} exp={p.exp} row={r} fit={p.fit} below={spot !== undefined && r.strike < spot} above={spot !== undefined && r.strike > spot} spot={spot} t={p.view?.t} ticks={ticks} draft={p.draft} call={marks.get(r.call)} put={marks.get(r.put)} onStage={p.onStage} />
+          ))}
+          {levels ? <div className="atmLine" style={{ top: levels.spot * ROW_H - 1 }} data-testid="chain-atm" /> : null}
+          {sigmaLabels(levels?.sigmas ?? []).map((s) => (
+            <div key={s.at} className={s.at === levels?.spot ? 'sigmaLine sigmaShared' : 'sigmaLine'} style={{ top: s.at * ROW_H - 1 }}>
+              <span className="sigmaTag">{sigmaText(s)}</span>
+            </div>
+          ))}
+        </div>
+      </UI.Scroll>
+    </div>
+  )
+}
+
+const ChainRow = memo(function ChainRow(p: {
+  chain: OptionChain
+  exp: ChainExpiration
+  row: ChainStrike
+  fit: ChainColumnsFit
+  below: boolean
+  above: boolean
+  spot?: number
+  t?: number
+  ticks?: TickSize[]
+  draft: TicketDraft
+  call?: ChainMark
+  put?: ChainMark
+  onStage: (inst: Instrument, side: 'buy' | 'sell') => void
+}) {
+  const { row } = p
+  const cq = useQuote(row.callStreamer)
+  const pq = useQuote(row.putStreamer)
+  const half = (call: boolean) => {
+    const q = call ? cq : pq
+    const inst = optionInstrument(p.chain, p.exp, row, call ? 'C' : 'P')
+    const staged = stagedSide(p.draft, inst.symbol)
+    const side = call ? p.fit.side : [...p.fit.side].reverse()
+    return (
+      <div className={(call ? p.below : p.above) ? 'row itm' : 'row'}>
+        {side.map((c) => {
+          const text = cellText(c.id, q, { strike: row.strike, call, spot: p.spot, t: p.t, ticks: p.ticks })
+          if (c.id !== 'bid' && c.id !== 'ask')
+            return (
+              <span key={c.id} className="chainCell muted" style={{ width: c.width, fontSize: 12 }}>
+                {text}
+              </span>
+            )
+          const act = c.id === 'bid' ? 'sell' : 'buy'
+          return (
+            <button key={c.id} type="button" className={staged === act ? 'chainCell staged' : 'chainCell'} style={{ width: c.width, height: ROW_H - 1 }} onClick={() => p.onStage(inst, act)} data-testid={`${c.id}-${call ? 'C' : 'P'}-${row.strike}`}>
+              {text}
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+  return (
+    <div className="chainRow" style={{ height: ROW_H, boxSizing: 'border-box' }}>
+      {half(true)}
+      <div className="chainStrike col" style={{ width: p.fit.strikeWidth }}>
+        <span>{strikeText(row.strike)}</span>
+        {p.call || p.put ? (
+          <span className="row" style={{ width: '100%', justifyContent: 'space-between', padding: '0 2px', boxSizing: 'border-box' }}>
+            <TextMark m={p.call} />
+            <TextMark m={p.put} />
+          </span>
+        ) : null}
+      </div>
+      {half(false)}
+    </div>
+  )
+})
+
+function TextMark({ m }: { m?: ChainMark }) {
+  if (!m) return <span />
+  const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
+  return (
+    <span className="row" style={{ gap: 2 }}>
+      {m.quantity ? <span className={m.quantity > 0 ? 'chainMark up' : 'chainMark down'}>{signedCount(m.quantity)}</span> : null}
+      {m.orders.length ? <span className={working >= 0 ? 'chainMark chainOrder up' : 'chainMark chainOrder down'}>{signedCount(working)}</span> : null}
+    </span>
+  )
+}

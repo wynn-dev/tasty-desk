@@ -17,6 +17,7 @@ import { noCanvas } from '../../lib/testing'
 import { Empty } from '../bits'
 import type { SkContext } from '../grid/CanvasGrid'
 import { useDark, usePalette } from '../theme'
+import { textWidth } from '../grid/ink'
 import { heatGeometry, heatModel, HEAT, paintHeat, paintSmile, paintTime, plotOf, skewModel, smileModel, smileStrikeAt, termModel, timeX } from './paint'
 import { Surface3D, surfaceModel } from './Surface3D'
 
@@ -52,7 +53,7 @@ export function VolView({ und, view, width, expKey, metrics }: { und: Instrument
       </div>
     )
   const { slice, point } = picked
-  const facts = readout(view, slices, slice, point, metrics)
+  const facts = fitting(readout(view, slices, slice, point, metrics), width)
   return (
     <div className="col grow" data-testid="vol-view">
       <div className="row volRead" data-testid="vol-readout">
@@ -74,21 +75,39 @@ export function VolView({ und, view, width, expKey, metrics }: { und: Instrument
   )
 }
 
-function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePoint | undefined, metrics?: MarketMetrics): { k: string; v: string }[] {
+interface Fact {
+  k: string
+  v: string
+  /** left out first when the line is too narrow (a side pane, an ordinary iPhone) */
+  extra?: boolean
+}
+
+/** The facts that fit beside the date and the feed's state: extras go first, then from the end. */
+function fitting(facts: Fact[], width: number): Fact[] {
+  const wide = (f: Fact) => 10 + (f.k ? textWidth(f.k.toUpperCase(), 9, 600) + f.k.length * 0.45 + 4 : 0) + textWidth(f.v, 12, 700)
+  const out = [...facts]
+  while (out.length > 1 && out.reduce((n, f) => n + wide(f), 0) > width - 120) {
+    const extra = out.findIndex((f) => f.extra)
+    out.splice(extra < 0 ? out.length - 1 : extra, 1)
+  }
+  return out
+}
+
+function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePoint | undefined, metrics?: MarketMetrics): Fact[] {
   if (view === 'term') {
     const t = termStructure(slices).find((x) => x.key === s.key)
     return [
       { k: 'ATM IV', v: pc(t?.iv) },
       { k: 'Forward', v: pc(t?.forward) },
-      ...(metrics?.hv30 !== undefined ? [{ k: 'HV 30', v: pc(metrics.hv30) }] : []),
+      ...(metrics?.hv30 !== undefined ? [{ k: 'HV 30', v: pc(metrics.hv30), extra: true }] : []),
       ...(s.expectedMove ? [{ k: 'Move', v: moveText(s.expectedMove) }] : [])
     ]
   }
   if (view === 'skew') {
     const k = skewByExpiry(slices).find((x) => x.key === s.key)
     return [
-      { k: '25Δ skew', v: pts(k?.skew) },
-      { k: 'Fly', v: pts(k?.fly) },
+      { k: 'Skew', v: pts(k?.skew) },
+      { k: 'Fly', v: pts(k?.fly), extra: true },
       { k: '25Δ put', v: pc(k?.put) },
       { k: '25Δ call', v: pc(k?.call) }
     ]

@@ -240,7 +240,7 @@ describe('what acts', () => {
   const RUNS_ON = [
     ...['status', 'device.me', 'symbols.resolve', 'symbols.search', 'chain.get', 'account.snapshot', 'account.snapshots', 'account.todayOrders', 'watchlists.remote'],
     ...['quotes.sub', 'quotes.unsub', 'candles.sub', 'candles.unsub', 'ts.sub', 'ts.unsub', 'intents.get', 'intents.list', 'intents.recheck', 'agent.status'],
-    ...['jobs.kinds', 'jobs.start', 'jobs.cancel', 'state.get', 'state.set', 'state.delete', 'watchlists.get', 'watchlists.set', 'drawings.get', 'drawings.set'],
+    ...['jobs.kinds', 'jobs.start', 'jobs.cancel', 'state.get', 'state.set', 'state.delete', 'watchlists.get', 'watchlists.set'],
     ...['market.metrics', 'market.metrics.sub', 'market.metrics.unsub', 'analytics.surface.subscribe', 'analytics.surface.unsubscribe']
   ]
 

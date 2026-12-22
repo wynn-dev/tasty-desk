@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
-import type { AgentApproval, AgentPermission, AgentSettings, DevicePermission, OrderIntent, OrderRequest, SyncedDrawings, SyncedWatchlists } from '@tasty-desk/core/types'
+import type { AgentApproval, AgentPermission, AgentSettings, DevicePermission, OrderIntent, OrderRequest, SyncedWatchlists } from '@tasty-desk/core/types'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import {
   RpcError,
@@ -23,7 +23,7 @@ import {
 } from '@tasty-desk/protocol'
 import { makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
-// Biometric trade keys (iOS) on order intents and on handing out trading power, and the watchlists and drawings
+// Biometric trade keys (iOS) on order intents and on handing out trading power, and the watchlists
 // the iPhone app syncs. Software keys stand in for the Secure Enclave here.
 
 const A1 = '5WT00001'
@@ -793,26 +793,6 @@ describe('synced watchlists', () => {
     expect(await code(a.client.call('watchlists.set', { lists: [lists[0], lists[0]], baseRev: saved.rev }))).toBe('bad_request')
     const bond = [{ name: 'X', items: [{ symbol: 'A', instrumentType: 'Bond', streamerSymbol: 'A' }] }]
     expect(await code(a.client.call('watchlists.set', { lists: bond as never, baseRev: saved.rev }))).toBe('bad_request')
-    a.client.close()
-    b.client.close()
-  })
-})
-
-describe('synced drawings', () => {
-  it('keeps drawings per symbol and pushes them to the other devices', async () => {
-    const a = await pairClient(h)
-    const b = await pairClient(h)
-    const pushed: SyncedDrawings[] = []
-    b.client.on('drawings', (d) => pushed.push(d))
-    expect((await a.client.call('drawings.get', { symbol: 'SPY' })).drawings).toEqual([])
-    const line = { id: 'd1', type: 'horizontal-line', points: [{ time: 1, price: 600 }] }
-    const out = await a.client.call('drawings.set', { symbol: 'SPY', drawings: [line] })
-    expect(out.rev).toBe(1)
-    await waitFor(() => pushed.length === 1, 3000, 'drawings event')
-    expect(pushed[0]).toMatchObject({ symbol: 'SPY', deviceId: a.deviceId })
-    expect((await b.client.call('drawings.get', { symbol: 'SPY' })).drawings).toEqual([line])
-    expect((await b.client.call('drawings.get', { symbol: 'QQQ' })).drawings).toEqual([])
-    expect(await code(a.client.call('drawings.set', { symbol: 'SPY', drawings: [{ big: 'x'.repeat(300_000) }] }))).toBe('bad_request')
     a.client.close()
     b.client.close()
   })

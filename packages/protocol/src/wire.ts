@@ -20,7 +20,6 @@ import type {
   ServerAlarm,
   TimeInForce,
   TimeSaleUpdate,
-  SyncedDrawings,
   SyncedWatchlists,
   VolSurface,
   Watchlist
@@ -45,10 +44,10 @@ export const MIN_PROTOCOL_VERSION = 2
  * - `chain.enriched`: `chain.get` expirations carry kind, t, iv, expected moves, event flags; the chain carries `metrics` and `roots`
  * - `market.metrics`: `market.metrics`, `market.metrics.sub` / `.unsub`, `metrics` events
  * - `tradeConfirm`: biometric trade keys (`device.setTradeKey`, `devices.clearTradeKey`, `confirm` on order actions; PROTOCOL.md §2a)
- * - `watchlists`, `drawings`: synced lists and chart drawings
+ * - `watchlists`: synced lists
  * - `analytics.surface`: `analytics.surface.subscribe` / `.unsubscribe`, `surface` events
  */
-export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'drawings', 'chain.enriched', 'market.metrics', 'analytics.surface'] as const
+export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface'] as const
 export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
@@ -196,8 +195,6 @@ export interface EventMap {
   userState: UserStateEntry
   /** server-side watchlists changed (any device) */
   watchlists: SyncedWatchlists
-  /** drawings for a symbol changed on another device */
-  drawings: SyncedDrawings
   /** market metrics of one symbol this connection subscribed changed (about once a minute) */
   metrics: MarketMetrics
   /** a volatility surface this connection subscribed was recomputed (every few seconds while it changes) */
@@ -219,8 +216,8 @@ export type ClientMsg = AuthMsg | PairMsg | RequestMsg | PingMsg
 
 /**
  * Small JSON documents the owner's apps share through their server: chart
- * drawings and indicators per symbol, watchlists, preferences. Per server,
- * not per device, so every paired device sees the same values. Last write wins.
+ * drawings and indicators per symbol, preferences. Every paired device sees
+ * the same values. Use baseRev to reject stale writes.
  */
 export interface UserStateEntry {
   key: string
@@ -352,7 +349,7 @@ export interface Methods {
   'jobs.cancel': { params: { jobId: string }; result: null }
   /** entries under `prefix` (or the listed `keys`); all entries when both are omitted */
   'state.get': { params: { prefix?: string; keys?: string[] }; result: { entries: UserStateEntry[]; rev: number } }
-  'state.set': { params: { key: string; value: unknown }; result: UserStateEntry }
+  'state.set': { params: { key: string; value: unknown; baseRev?: number }; result: UserStateEntry }
   'state.delete': { params: { key: string }; result: UserStateEntry }
   /** register this device's biometric trade key; replacing one needs `previous`, signed by the old key */
   'device.setTradeKey': { params: { publicKey: string; proof: string; previous?: string }; result: DeviceInfo }
@@ -361,8 +358,6 @@ export interface Methods {
   'watchlists.get': { params: void; result: SyncedWatchlists }
   /** replace every list; fails with `conflict` unless `baseRev` is the current rev */
   'watchlists.set': { params: { lists: Watchlist[]; baseRev: number }; result: SyncedWatchlists }
-  'drawings.get': { params: { symbol: string }; result: SyncedDrawings }
-  'drawings.set': { params: { symbol: string; drawings: unknown[] }; result: SyncedDrawings }
   /** tastytrade market metrics (IV index/rank/percentile, HV, per-expiration IV, earnings, dividends); cached ~60 s */
   'market.metrics': { params: { symbols: string[] }; result: MarketMetrics[] }
   /** like `market.metrics`, and push `metrics` events when they change */
@@ -435,8 +430,6 @@ export const METHOD_PERMISSION: Record<MethodName, DevicePermission> = {
   'devices.clearTradeKey': 'admin',
   'watchlists.get': 'read',
   'watchlists.set': 'read',
-  'drawings.get': 'read',
-  'drawings.set': 'read',
   'market.metrics': 'read',
   'market.metrics.sub': 'read',
   'market.metrics.unsub': 'read',
@@ -459,7 +452,7 @@ export const ORDER_ACTIONS: readonly MethodName[] = ['orders.submit', 'orders.ca
 export const CONFIRMED_ACTIONS: readonly MethodName[] = [...ORDER_ACTIONS, 'approvals.respond', 'agent.update', 'agent.token', 'devices.grant', 'server.setReadOnly']
 
 /** Size limits for synced data. */
-export const SYNC_LIMITS = { lists: 50, itemsPerList: 500, drawingsBytes: 256 * 1024, drawingsPerSymbol: 500 } as const
+export const SYNC_LIMITS = { lists: 50, itemsPerList: 500 } as const
 
 /** RPC error codes. */
 export const ERR = {

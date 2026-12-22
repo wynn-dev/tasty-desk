@@ -1,7 +1,7 @@
 // The link to the Tasty Desk server: pairing, challenge auth with the Secure
 // Enclave device key, instant reconnect on foreground, and the biometric trade
 // key. Everything the UI shows about the server comes from the `conn` store.
-import type { CandleUpdate, ConnectionStatus, DeviceInfo, OrderIntent, SyncedDrawings, TimeSaleUpdate } from '@tasty-desk/core/types'
+import type { CandleUpdate, ConnectionStatus, DeviceInfo, OrderIntent, TimeSaleUpdate } from '@tasty-desk/core/types'
 import {
   CLOSE,
   ERR,
@@ -16,7 +16,8 @@ import {
   type MethodName,
   type Params,
   type Result,
-  type TastyDeskClient
+  type TastyDeskClient,
+  type UserStateEntry
 } from '@tasty-desk/protocol'
 import { One } from 'one'
 import { dropCache } from './cache'
@@ -95,7 +96,7 @@ function persistPairing() {
 type Bus = {
   candles: CandleUpdate
   timesales: TimeSaleUpdate
-  drawings: SyncedDrawings
+  userState: UserStateEntry
   /** the server reported an order action (sent from any device, or by an agent) */
   intent: OrderIntent
   ready: void
@@ -197,7 +198,7 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
   c.on('watchlists', (w) => watchlists.set(w))
   c.on('candles', (u) => emit('candles', u))
   c.on('timesales', (u) => emit('timesales', u))
-  c.on('drawings', (d) => emit('drawings', d))
+  c.on('userState', (e) => emit('userState', e))
   c.on('metrics', setMetrics)
   c.on('surface', setSurface)
   return c

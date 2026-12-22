@@ -2,8 +2,9 @@
 // the moment it is made and sent from there, so leaving the chart, closing the
 // app or losing the server never loses it. Unsent edits go out on the next
 // connection, merged with what other devices drew meanwhile.
-import { isDrawing, type ChartEngine, type Drawing } from '@tasty-desk/charts'
-import { ERR, RpcError, SYNC_LIMITS } from '@tasty-desk/protocol'
+import { DEFAULT_SYMBOL_STATE, isDrawing, mergeDrawings, type ChartEngine, type Drawing } from '@tasty-desk/charts'
+import { chartStateKey } from '@tasty-desk/core/symbols'
+import { ERR, RpcError, USER_STATE_MAX_VALUE_BYTES, type UserStateEntry } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer } from './conn'
 import { readJson, writeJson } from './persist'
 
@@ -26,107 +27,107 @@ function symbols(): Record<string, Entry> {
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
-/** What this phone drew (`base` to `mine`) on top of the server's list: neither side's edits are lost. */
-export function mergeDrawings(base: Drawing[], mine: Drawing[], theirs: Drawing[]): Drawing[] {
-  const by = (list: Drawing[]) => new Map(list.map((d) => [d.id, d]))
-  const [was, my, their] = [by(base), by(mine), by(theirs)]
-  const out: Drawing[] = []
-  for (const d of theirs) {
-    const m = my.get(d.id)
-    const b = was.get(d.id)
-    if (m) out.push(b && same(m, b) ? d : m)
-    // not here: removed on this phone, unless it is new or has changed since
-    else if (!b || !same(d, b)) out.push(d)
-  }
-  // gone there: stays only if drawn or changed here
-  for (const d of mine) if (!their.has(d.id) && !same(d, was.get(d.id))) out.push(d)
-  return out
-}
-
 interface Watcher {
   show(list: Drawing[]): void
   refused(why: string): void
 }
 const watchers = new Map<string, Set<Watcher>>()
-const each = (symbol: string, tell: (w: Watcher) => void) => [...(watchers.get(symbol) ?? [])].forEach(tell)
+const each = (key: string, tell: (w: Watcher) => void) => [...(watchers.get(key) ?? [])].forEach(tell)
 
-function put(symbol: string, e: Entry) {
+function put(key: string, e: Entry) {
   const all = symbols()
-  all[symbol] = e
+  all[key] = e
   writeJson(book!.key, all)
-  each(symbol, (w) => w.show(e.list))
+  each(key, (w) => w.show(e.list))
 }
 
-/** The server's list, as of now. */
-function receive(symbol: string, theirs: Drawing[]) {
-  const e = symbols()[symbol]
-  const list = e?.base ? mergeDrawings(e.base, e.list, theirs) : theirs
-  put(symbol, same(list, theirs) ? { list } : { list, base: theirs })
-}
-
-// ------------------------------------------------------------------ to and from the server
-
+// Only the drawings go to disk. Keep the complete document for the next
+// conditional write so other clients' fields round-trip even on older phones.
 const RETRY_MS = 5000
-/** symbols whose server list has been read on this connection (events keep them current) */
-const current = new Set<string>()
-const busy = new Set<string>()
-const online = () => conn.get().state === 'ready' && conn.get().features.includes('drawings')
+const current = new Map<string, UserStateEntry | undefined>()
+let busy = new Set<string>()
 
-async function sync(symbol: string): Promise<void> {
-  if (busy.has(symbol) || !online()) return
-  busy.add(symbol)
+function receive(key: string, entry?: UserStateEntry) {
+  current.set(key, entry)
+  const drawings = (entry?.value as { drawings?: unknown })?.drawings
+  const theirs = Array.isArray(drawings) ? drawings.filter(isDrawing) : []
+  const e = symbols()[key]
+  const list = e?.base ? mergeDrawings(e.base, e.list, theirs) : theirs
+  put(key, same(list, theirs) ? { list } : { list, base: theirs })
+}
+
+async function sync(key: string): Promise<void> {
+  if (busy.has(key) || conn.get().state !== 'ready') return
+  const connection = busy
+  connection.add(key)
   const all = symbols()
+  const active = () => connection === busy && all === symbols()
   try {
-    if (!current.has(symbol)) {
-      const { drawings } = await call('drawings.get', { symbol })
-      if (symbols() !== all) return
-      current.add(symbol)
-      receive(symbol, drawings as Drawing[])
-    }
-    while (all[symbol]?.base) {
-      const sent = all[symbol].list
-      await call('drawings.set', { symbol, drawings: sent })
-      if (symbols() !== all) return
-      const now = all[symbol].list
-      put(symbol, now === sent ? { list: now } : { list: now, base: sent })
+    while (active()) {
+      if (!current.has(key)) {
+        const { entries } = await call('state.get', { keys: [key] })
+        if (!active()) return
+        // A live update can arrive while the initial read is in flight.
+        if (!current.has(key)) receive(key, entries[0])
+      }
+      if (!all[key]?.base) return
+      const sent = all[key].list
+      const entry = current.get(key)
+      const doc = (entry?.value ?? DEFAULT_SYMBOL_STATE) as { drawings?: unknown[] }
+      // A newer engine may have tools this phone cannot display or edit.
+      const hidden = Array.isArray(doc.drawings) ? doc.drawings.filter((d) => !isDrawing(d)) : []
+      const value = { ...doc, drawings: [...sent, ...hidden] }
+      try {
+        const saved = await call('state.set', { key, value, baseRev: entry?.deleted ? 0 : entry?.rev ?? 0 })
+        if (!active()) return
+        if ((current.get(key)?.rev ?? 0) > saved.rev) continue
+        current.set(key, saved)
+        const now = all[key].list
+        put(key, now === sent ? { list: now } : { list: now, base: sent })
+      } catch (err) {
+        if (!(err instanceof RpcError && err.code === ERR.conflict)) throw err
+        if (connection === busy) current.delete(key)
+      }
     }
   } catch (err) {
+    if (!active()) return
     const code = err instanceof RpcError ? err.code : ERR.internal
     if (code === ERR.notConnected || code === ERR.connectionLost) return // sent again once connected
-    const e = all[symbol]
+    const e = all[key]
     if (code === ERR.timeout || code === ERR.rateLimited || code === ERR.internal || !e?.base) {
-      setTimeout(() => void sync(symbol), RETRY_MS)
+      setTimeout(() => void sync(key), RETRY_MS)
       return
     }
-    if (symbols() !== all) return
-    put(symbol, { list: e.base })
-    each(symbol, (w) => w.refused(`The server refused the change: ${(err as Error).message}`))
+    put(key, { list: e.base })
+    each(key, (w) => w.refused(`The server refused the change: ${(err as Error).message}`))
   } finally {
-    busy.delete(symbol)
+    connection.delete(key)
   }
 }
 
 onServer('ready', () => {
+  busy = new Set()
   current.clear()
   const all = symbols()
-  for (const symbol of watchers.keys()) each(symbol, (w) => w.show(all[symbol]?.list ?? []))
-  for (const symbol of new Set([...watchers.keys(), ...Object.keys(all).filter((s) => all[s].base)])) void sync(symbol)
+  for (const key of watchers.keys()) each(key, (w) => w.show(all[key]?.list ?? []))
+  for (const key of new Set([...watchers.keys(), ...Object.keys(all).filter((k) => all[k].base)])) void sync(key)
 })
-onServer('drawings', (d) => {
-  if (!symbols()[d.symbol] && !watchers.has(d.symbol)) return
-  receive(d.symbol, d.drawings as Drawing[])
-  void sync(d.symbol)
+onServer('userState', (e) => {
+  if (!e.key.startsWith('chart/') || (!symbols()[e.key] && !watchers.has(e.key))) return
+  if ((current.get(e.key)?.rev ?? 0) >= e.rev) return
+  receive(e.key, e)
+  void sync(e.key)
 })
 
 // ------------------------------------------------------------------ the chart's side
 
 /** Save an edit. Returns why not, when it cannot be. */
-function record(symbol: string, list: Drawing[]): string | undefined {
-  if (list.length > SYNC_LIMITS.drawingsPerSymbol || JSON.stringify(list).length > SYNC_LIMITS.drawingsBytes)
+function record(key: string, symbol: string, list: Drawing[]): string | undefined {
+  if (list.length > 500 || JSON.stringify(list).length > USER_STATE_MAX_VALUE_BYTES)
     return `${symbol} has as many drawings as it can keep. Remove some first.`
-  const e = symbols()[symbol]
-  put(symbol, { list, base: e?.base ?? e?.list ?? [] })
-  void sync(symbol)
+  const e = symbols()[key]
+  put(key, { list, base: e?.base ?? e?.list ?? [] })
+  void sync(key)
   return undefined
 }
 
@@ -135,10 +136,10 @@ function record(symbol: string, list: Drawing[]): string | undefined {
  * `save` after each edit, and `stop` when the chart goes away (it saves first).
  */
 export function bindDrawings(engine: ChartEngine, symbol: string, refused: (why: string) => void) {
+  const key = chartStateKey(symbol)
   /** what is saved, as far as this chart can show it */
   let saved: Drawing[] = []
-  const show = (list: Drawing[]) => {
-    const next = list.filter(isDrawing)
+  const show = (next: Drawing[]) => {
     if (same(next, saved)) return
     // a drag under way stays under the finger, and is saved when it ends
     engine.setDrawings(mergeDrawings(saved, engine.getDrawings(), next))
@@ -148,24 +149,24 @@ export function bindDrawings(engine: ChartEngine, symbol: string, refused: (why:
     const now = engine.getDrawings()
     if (same(now, saved)) return
     saved = now
-    const why = record(symbol, now)
+    const why = record(key, symbol, now)
     if (!why) return
-    show(symbols()[symbol]?.list ?? [])
+    show(symbols()[key]?.list ?? [])
     refused(why)
   }
   const watcher: Watcher = { show, refused }
-  let set = watchers.get(symbol)
-  if (!set) watchers.set(symbol, (set = new Set()))
+  let set = watchers.get(key)
+  if (!set) watchers.set(key, (set = new Set()))
   set.add(watcher)
   engine.setDrawings([])
-  show(symbols()[symbol]?.list ?? [])
-  void sync(symbol)
+  show(symbols()[key]?.list ?? [])
+  void sync(key)
   return {
     save,
     stop() {
       save()
       set.delete(watcher)
-      if (!set.size && watchers.get(symbol) === set) watchers.delete(symbol)
+      if (!set.size && watchers.get(key) === set) watchers.delete(key)
     }
   }
 }

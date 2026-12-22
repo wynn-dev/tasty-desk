@@ -228,7 +228,7 @@ export interface TastyApi {
   updateLock(patch: Partial<LockSettings>): Promise<LockState>
 
   /** Shared through the server with the owner's other devices; null deletes. */
-  setUserState(key: string, value: unknown): void
+  setUserState(key: string, value: unknown, source?: unknown): void
 
   on(evt: 'quotes', cb: (p: QuoteBatch) => void): () => void
   on(evt: 'candles', cb: (p: DesktopCandleUpdate) => void): () => void

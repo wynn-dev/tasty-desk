@@ -1,12 +1,11 @@
 import { ChartEngine, type Bar, type Drawing } from '@tasty-desk/charts'
-import type { SyncedDrawings } from '@tasty-desk/core/types'
 import { ERR } from '@tasty-desk/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The server, the phone's storage and the connection: they outlive the app.
 const world = vi.hoisted(() => ({
   disk: new Map<string, string>(),
-  server: new Map<string, unknown[]>(),
+  server: new Map<string, { rev: number; value: { drawings: unknown[] } }>(),
   online: true,
   serverId: 'srv1',
   refuse: null as null | { code: string; message: string },
@@ -17,26 +16,36 @@ vi.mock('../lib/persist', () => ({
   writeJson: (k: string, v: unknown) => void world.disk.set(k, JSON.stringify(v))
 }))
 vi.mock('../lib/conn', () => ({
-  conn: { get: () => ({ state: world.online ? 'ready' : 'connecting', features: ['drawings'], pairing: { serverId: world.serverId } }) },
+  conn: { get: () => ({ state: world.online ? 'ready' : 'connecting', pairing: { serverId: world.serverId } }) },
   getClient: () => ({ server: world.online ? { id: world.serverId } : null }),
   onServer: (name: string, cb: (p: unknown) => void) => {
     if (!world.bus.has(name)) world.bus.set(name, new Set())
     world.bus.get(name)!.add(cb)
     return () => world.bus.get(name)!.delete(cb)
   },
-  call: vi.fn(async (method: string, p: { symbol: string; drawings: unknown[] }) => {
+  call: vi.fn(async (method: string, p: { key: string; keys: string[]; value: { drawings: unknown[] }; baseRev: number }) => {
     // the class the app under test loaded
     const { RpcError } = await import('@tasty-desk/protocol')
     if (!world.online) throw new RpcError(ERR.notConnected, 'Not connected')
     await new Promise((r) => setTimeout(r, 20))
     if (!world.online) throw new RpcError(ERR.connectionLost, 'Connection lost')
-    if (method === 'drawings.set') {
-      if (world.refuse) throw new RpcError(world.refuse.code, world.refuse.message)
-      world.server.set(p.symbol, structuredClone(p.drawings))
-    }
-    return { symbol: p.symbol, drawings: structuredClone(world.server.get(p.symbol) ?? []), rev: 1 }
+    const key = p.key ?? p.keys[0]
+    const entry = world.server.get(key)
+    if (method === 'state.get') return { entries: entry ? [{ key, ...structuredClone(entry) }] : [] }
+    if (method !== 'state.set') throw new Error(method)
+    if (world.refuse) throw new RpcError(world.refuse.code, world.refuse.message)
+    const rev = entry?.rev ?? 0
+    if (rev !== p.baseRev) throw new RpcError(ERR.conflict, 'State changed')
+    const next = { rev: rev + 1, value: structuredClone(p.value) }
+    world.server.set(key, next)
+    return { key, ...next }
   })
 }))
+
+function seed(drawings: Drawing[]) {
+  const rev = (world.server.get('chart/SPY')?.rev ?? 0) + 1
+  world.server.set('chart/SPY', { rev, value: { drawings } })
+}
 
 type Lib = typeof import('../lib/drawings')
 let lib: Lib
@@ -134,7 +143,7 @@ describe('no way out of a chart loses a drawing', () => {
   const table = Object.keys(edits).flatMap((edit) => Object.keys(ways).map((way) => [edit, way] as const))
 
   it.each(table)('%s, then %s', async (edit, way) => {
-    world.server.set('SPY', [line('old'), { id: 'note', type: 'text', points: [{ time: T0 + 9000, price: 99.5 }], text: 'Note' }])
+    seed([line('old'), { id: 'note', type: 'text', points: [{ time: T0 + 9000, price: 99.5 }], text: 'Note' }])
     const chart = openChart()
     await settle()
     expect(chart.engine.getDrawings()).toHaveLength(2)
@@ -146,7 +155,7 @@ describe('no way out of a chart loses a drawing', () => {
     expect(next.engine.getDrawings()).toEqual(made)
     await settle()
     expect(next.engine.getDrawings()).toEqual(made)
-    expect(world.server.get('SPY')).toEqual(made)
+    expect(world.server.get('chart/SPY')?.value.drawings).toEqual(made)
     expect(chart.refused).not.toHaveBeenCalled()
   })
 })
@@ -162,11 +171,11 @@ it('sends an edit at once, and the latest one after that', async () => {
   }
   await settle()
   expect(vi.mocked(call)).toHaveBeenCalledTimes(2)
-  expect(world.server.get('SPY')).toMatchObject([{ text: 'Bought' }])
+  expect(world.server.get('chart/SPY')?.value.drawings).toMatchObject([{ text: 'Bought' }])
 })
 
 it("keeps both devices' edits when this phone was away", async () => {
-  world.server.set('SPY', [line('a'), line('b'), line('c'), line('d')])
+  seed([line('a'), line('b'), line('c'), line('d')])
   const c = openChart()
   await settle()
   world.online = false
@@ -174,27 +183,27 @@ it("keeps both devices' edits when this phone was away", async () => {
   c.engine.updateDrawing('b', { points: [{ time: T0, price: 90 }] })
   c.engine.addDrawing(line('mine'))
   // meanwhile, elsewhere: c removed, d moved, one drawn
-  world.server.set('SPY', [line('a'), line('b'), line('d', 110), line('theirs')])
+  seed([line('a'), line('b'), line('d', 110), line('theirs')])
   world.online = true
   emit('ready')
   await settle()
   const want = [line('b', 90), line('d', 110), line('theirs'), line('mine')].map((d) => (d.id === 'b' ? { ...d, points: [{ time: T0, price: 90 }] } : d))
   expect(c.engine.getDrawings()).toEqual(want)
-  expect(world.server.get('SPY')).toEqual(want)
+  expect(world.server.get('chart/SPY')?.value.drawings).toEqual(want)
 })
 
 it('shows what another device draws, even under a moving finger', async () => {
-  world.server.set('SPY', [line('old')])
+  seed([line('old')])
   const c = openChart()
   await settle()
   drag(c, false)
   const moved = c.engine.getDrawings()[0]!
-  world.server.set('SPY', [line('old'), line('theirs')])
-  emit('drawings', { symbol: 'SPY', drawings: [line('old'), line('theirs')], rev: 2 } satisfies SyncedDrawings)
+  seed([line('old'), line('theirs')])
+  emit('userState', { key: 'chart/SPY', ...world.server.get('chart/SPY') })
   expect(c.engine.getDrawings()).toEqual([moved, line('theirs')])
   c.engine.handleGesture(touch('pointer-up', 0))
   await settle()
-  expect(world.server.get('SPY')).toEqual([moved, line('theirs')])
+  expect(world.server.get('chart/SPY')?.value.drawings).toEqual([moved, line('theirs')])
 })
 
 it('takes an edit back only with a reason', async () => {
@@ -222,7 +231,7 @@ it('tries again when the server did not answer', async () => {
   expect(c.engine.getDrawings()).toEqual([line('new')])
   world.refuse = null
   await vi.advanceTimersByTimeAsync(6000)
-  expect(world.server.get('SPY')).toEqual([line('new')])
+  expect(world.server.get('chart/SPY')?.value.drawings).toEqual([line('new')])
 })
 
 it("never sends one server's drawings to another", async () => {
@@ -233,5 +242,31 @@ it("never sends one server's drawings to another", async () => {
   emit('ready')
   await settle()
   expect(c.engine.getDrawings()).toEqual([])
-  expect(world.server.get('SPY')).toBeUndefined()
+  expect(world.server.get('chart/SPY')?.value.drawings).toBeUndefined()
+})
+
+it('retries a stale revision with the entire newer document, including unknown fields', async () => {
+  seed([line('old')])
+  const c = openChart()
+  await settle()
+  c.engine.addDrawing(line('mine'))
+  // The other write won the race before its event reached this connection.
+  const newer = { v: 2, indicators: [{ type: 'ema', future: true }], unknown: { a: [1, null] } }
+  const unknown = { id: 'later', type: 'future-tool' }
+  world.server.set('chart/SPY', { rev: 2, value: { ...newer, drawings: [line('theirs'), unknown] } })
+  await settle()
+  const drawings = [line('theirs'), line('mine')]
+  expect(world.server.get('chart/SPY')).toEqual({ rev: 3, value: { ...newer, drawings: [...drawings, unknown] } })
+  emit('userState', { key: 'chart/SPY', rev: 2, value: { drawings: [] } })
+  expect(c.engine.getDrawings()).toEqual(drawings)
+  expect(c.refused).not.toHaveBeenCalled()
+})
+
+it('creates a chart the desktop can open when the phone draws first', async () => {
+  const c = openChart()
+  c.engine.addDrawing(line('first'))
+  await settle()
+  expect(world.server.get('chart/SPY')?.value).toEqual({
+    v: 1, seriesType: 'candles', priceMode: 'normal', showVolume: true, indicators: [], panes: [3], drawings: [line('first')]
+  })
 })

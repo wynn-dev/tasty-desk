@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOcc, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc, underlyingSymbol } from '../src/symbols'
+import { buildOcc, chartStateKey, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc, underlyingSymbol } from '../src/symbols'
 
 describe('OCC symbols', () => {
   it('parses and rebuilds', () => {
@@ -64,4 +64,17 @@ describe('input classification', () => {
     expect(parseFutureContract('/ESZ6')).toEqual({ product: 'ES', month: 'Z', year: '6' })
     expect(parseFutureContract('/ES')).toBeNull()
   })
+})
+
+it.each([
+  [' spy ', 'chart/SPY'],
+  ['brk.b', 'chart/BRK/B'],
+  ['BRK/B', 'chart/BRK/B'],
+  ['aapl230818c00197500', 'chart/AAPL__230818C00197500'],
+  ['AAPL  230818C00197500', 'chart/AAPL__230818C00197500'],
+  ['/es', 'chart//ES'],
+  ['/esz6', 'chart//ESZ6'],
+  ['./esz6 e3az6 261218c6000', 'chart/./ESZ6_E3AZ6_261218C6000']
+])('shares the desktop chart key for %s', (symbol, key) => {
+  expect(chartStateKey(symbol)).toBe(key)
 })

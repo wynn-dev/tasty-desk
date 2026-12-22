@@ -196,6 +196,9 @@ for (const press of ['double click', 'held Enter'] as const)
     const one = [...before, `cancel #${ids[2]}`]
     await onlySent(page, one)
     await expect(dialog).toHaveCount(0)
+    // the second click may have opened the "Add panel" menu that was behind the dialog
+    const menu = page.locator('.dv-actions', { has: page.locator('.add-menu') })
+    if (await menu.count()) await menu.getByRole('button', { name: 'Add panel' }).click()
     const confirm = dialog.getByRole('button', { name: 'Cancel orders' })
     const all = orders.getByRole('button', { name: 'Cancel all' })
     await twice(page, all, () => expect(confirm).toBeEnabled(), confirm)

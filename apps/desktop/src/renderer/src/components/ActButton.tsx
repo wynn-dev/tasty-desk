@@ -21,6 +21,8 @@ const over = (e: Event) => {
 window.addEventListener('pointerdown', down, true)
 window.addEventListener('keydown', down, true)
 for (const e of ['keyup', 'click']) window.addEventListener(e, over, true)
+// a press that makes no click ends here: a right-click, or on a button that is off. (A finger's click comes later.)
+window.addEventListener('pointerup', (e) => e.pointerType !== 'touch' && over(e), true)
 const lose = () => void (press = null)
 window.addEventListener('pointercancel', lose, true)
 // the window's own: a field that loses the focus is not one

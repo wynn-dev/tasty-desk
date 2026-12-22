@@ -1,5 +1,8 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, tryPlaceOrder, type Launched, type LaunchOptions } from './app'
+import { startSimServer } from '../scripts/sim-server.mjs'
 
 // A button that sends takes its terms when it is pressed. If they are others at
 // the release, nothing goes out and it asks for a new press. Here a phone on the
@@ -232,7 +235,6 @@ test('main sends an order, a change or a cancel only if it reads what the button
       return [
         await no(t.submitIntent({ intentId: place.id, accountNumber }, 'SELL TO CLOSE 1 MSFT')),
         await no(t.submitIntent({ intentId: change.id, accountNumber }, 'CHANGE')),
-        await no(t.submitIntent({ intentId: 'none', accountNumber }, 'anything')),
         await no(t.cancelOrder({ accountNumber, orderId: id }, 'another order'))
       ]
     },
@@ -365,4 +367,98 @@ test('New order says whether the order before it was sent: sent, not sent, or no
   await send.click()
   await expect(ticket.locator('.ok-box')).toBeVisible()
   await expect(again).toHaveAttribute('title', `This order was sent. ${then}`)
+})
+
+test('with 300 working orders from this desktop, Review and Send, and quick send, still send', async () => {
+  test.setTimeout(120_000)
+  const server = await startSimServer()
+  try {
+    // only to fill the book quickly
+    const file = join(server.configDir, 'config.json')
+    const config = JSON.parse(readFileSync(file, 'utf8'))
+    config.limits.orderActionsPerMinute = 1000
+    writeFileSync(file, JSON.stringify(config))
+    await server.restart()
+    const page = await open({ server })
+    await page.evaluate(
+      async ([accountNumber, order]) => {
+        const t = (window as any).tasty
+        const one = async () => {
+          const i = await t.preview({ accountNumber, order, clientRequestId: crypto.randomUUID() })
+          const r = await t.submitIntent({ intentId: i.id, accountNumber })
+          if (r.outcome !== 'accepted') throw new Error(r.error ?? r.outcome)
+        }
+        for (let n = 0; n < 300; n += 10) await Promise.all(Array.from({ length: 10 }, one))
+      },
+      [ACCT, order('NVDA', { timeInForce: 'GTC' })] as const
+    )
+    const working = () => page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.broker?.status === 'Live').length)
+    await expect.poll(working).toBeGreaterThanOrEqual(300)
+    const reviews = () => page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.outcome === 'reviewed').length)
+    const ticket = panel(page, 'ticket')
+    await pickSymbol(ticket, 'MSFT')
+    const [qty, price] = [ticket.getByRole('spinbutton', { name: 'Quantity' }), ticket.locator('.price-row input')]
+    const send = ticket.getByRole('button', { name: /^Send/ })
+    const out: string[] = []
+    const sends = async (n: number, quick: boolean, kept = 0) => {
+      await qty.fill(String(n))
+      await price.fill('1')
+      if (!quick) {
+        await ticket.getByRole('button', { name: /^Review/ }).click()
+        await expect(send).toBeVisible()
+        expect(await reviews()).toBe(kept)
+      }
+      await expect(send).toContainText(`BUY ${n} MSFT`)
+      await send.click()
+      await expect(ticket.locator('.ok-box')).toBeVisible()
+      out.push(`place Buy to Open ${n} MSFT`)
+      expect(await sent(page)).toEqual(out)
+      await ticket.getByRole('button', { name: 'New order' }).click()
+    }
+    const quickSend = (on: boolean) => page.evaluate((on) => (window as any).tasty.updateSettings({ confirmOrders: !on }), on)
+    await sends(1, false, 1)
+    await quickSend(true)
+    await sends(2, true)
+    // This Mac's clock is an hour ahead: a review looks expired and is not kept, so main asks the server for it.
+    await a.app.evaluate(() => {
+      const now = Date.now
+      Date.now = () => now() + 3_600_000
+    })
+    await sends(3, true)
+    await quickSend(false)
+    await sends(4, false)
+  } finally {
+    await a?.close()
+    await server.stop()
+  }
+})
+
+test('a review main cannot find is not sent, and it says so, not that it changed', async () => {
+  const page = await open()
+  const no = () => page.evaluate((accountNumber) => (window as any).tasty.submitIntent({ intentId: 'none', accountNumber }, 'anything').then(() => 'sent', (e: Error) => e.message), ACCT)
+  expect(await no()).toContain('The server has no record of this review. Nothing was sent. Review it again.')
+  await a.server.stop()
+  expect(await no()).toContain('This review could not be checked with the server. Nothing was sent. Try again.')
+  expect(await sent(page)).toEqual([])
+})
+
+test('after a right-click, or a press on a button that is off, the next click without a pointer (VoiceOver) counts', async () => {
+  const page = await open()
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  const all = orders.getByRole('button', { name: 'Cancel all' })
+  const dialog = page.getByRole('alertdialog')
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('0.000000001')
+  const off = ticket.locator('.ticket-actions button')
+  await expect(off).toBeDisabled()
+  for (const press of [() => orders.locator('tbody tr').first().click({ button: 'right' }), () => off.click({ force: true })]) {
+    await press()
+    await page.waitForTimeout(50)
+    await all.evaluate((b: HTMLButtonElement) => b.click())
+    await expect(dialog).toBeVisible({ timeout: 3000 })
+    await page.getByRole('button', { name: 'Keep' }).click()
+    await expect(dialog).toHaveCount(0)
+  }
 })

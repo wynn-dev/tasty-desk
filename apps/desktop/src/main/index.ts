@@ -124,8 +124,11 @@ function noteAccount(s: AccountSnapshot, live = true) {
 
 const ownWorkingOrder = (i: OrderIntent) => workingOrder(i) && i.principal.kind === 'device' && i.principal.id === link?.client?.deviceId
 
-/** Keep working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
-const unresolved = (i: OrderIntent) => ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
+/** A review that can still be sent. */
+const sendable = (i: OrderIntent) => i.outcome === 'reviewed' && Date.now() < i.expiresAt
+
+/** Keep reviews that can be sent, working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
+const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i, link?.client?.deviceId)
 
 /** Store an intent and show it; returns what is shown. */
 function noteIntent(raw: OrderIntent): OrderIntent {
@@ -640,24 +643,36 @@ function registerIpc() {
   })
   const allOrders = () => [...accounts.values()].flatMap((a) => a.orders)
   /** What the button stood for when it was pressed must be what goes out now. (Every button says it; only a script may leave it out.) */
-  const assertSaid = (said: string | undefined, now: string | undefined) => {
+  const assertSaid = (said: string | undefined, now: string) => {
     if (said !== undefined && said !== now) throw new Error(CHANGED)
+  }
+  /** The review to send, asked from the server if it is not at hand. */
+  const review = async (id: string): Promise<OrderIntent> => {
+    const at = intents.get(id)
+    if (at) return at
+    const c = client()
+    try {
+      return noteFrom(c, await c.call('intents.get', { intentId: id }))
+    } catch (e) {
+      throw new Error((e as RpcError).code === ERR.notFound ? 'The server has no record of this review. Nothing was sent. Review it again.' : 'This review could not be checked with the server. Nothing was sent. Try again.')
+    }
   }
   const submitIntent = async (p: SubmitParams, said?: string) => {
     const c = client()
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
-    const known = intents.get(target.intentId)
-    assertSaid(said, known && intentTerms(known, allOrders()))
+    const known = await review(target.intentId)
+    if (c !== link.client) throw new Error('The server connection changed.')
+    assertSaid(said, intentTerms(known, allOrders()))
     // Same gate as every order action: refused while locked, Touch ID per
     // policy, and the grant is for THIS intent only.
-    const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, intents))
+    const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
     grant.assertValid()
     const action = sending(c, {
       id: target.intentId,
       accountNumber: target.accountNumber,
-      operation: known?.operation ?? 'place',
-      summary: known?.summary ?? [`Order on ${target.accountNumber}`],
-      target: { accountNumber: target.accountNumber, orderId: known?.targetOrderId, complexOrderId: known?.targetComplexOrderId }
+      operation: known.operation,
+      summary: known.summary,
+      target: { accountNumber: target.accountNumber, orderId: known.targetOrderId, complexOrderId: known.targetComplexOrderId }
     })
     try {
       // The SDK retries with the same intent id across reconnects (never sends

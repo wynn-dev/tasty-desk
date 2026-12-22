@@ -7,17 +7,16 @@ import type {
   AgentSettings,
   BracketRequest,
   Instrument,
-  InstrumentType,
   OptionChain,
   Order,
   OrderIntent,
   OrderRequest,
   Quote
 } from '@tasty-desk/core/types'
-import type { CancelParams, PreviewParams, SubmitHooks, SubmitParams } from '../orders/engine'
+import { plainId, type CancelParams, type PreviewParams, type SubmitHooks, type SubmitParams } from '../orders/engine'
 import type { IntentRow } from '../orders/intents'
 import { endedDifferently } from '../orders/reconciler'
-import { checkInstrumentTypes, checkPremium } from './guards'
+import { checkIntentInstruments, checkPremium } from './guards'
 
 // MCP tool registry. No server imports: the context is injected, so the
 // permission and guard logic can be unit tested with fakes.
@@ -56,7 +55,7 @@ export interface AgentEngine {
   /** server-side row (instrument types, legs) of this agent's intent */
   row(intentId: string): IntentRow | undefined
   /** net premium in dollars, or why it cannot be valued (stale market quote, mixed units) */
-  premium(intentId: string): { premium: number } | { error: string }
+  premium(intentId: string): { premium: number; exits?: number[] } | { error: string }
   /** read-only (or similar) blocks trading right now */
   tradingBlocked(): string | undefined
   /** one owner approval per intent; a retry joins it */
@@ -81,6 +80,8 @@ export interface ToolContext {
   session(): TradingSession
   engine(): AgentEngine
   settings(): AgentSettings
+  /** throws once the agent this call was admitted as is gone (access off, new token) */
+  stillAdmitted(): void
   /** Snapshot quotes for streamer symbols, waiting up to timeoutMs for first data. */
   quotes(streamerSymbols: string[], timeoutMs: number): Promise<Map<string, Quote>>
   /** Resolves when the owner answers on a connected device (approved only with a deviceId). */
@@ -235,19 +236,25 @@ function intentView(i: OrderIntent) {
   }
 }
 
-/** Instrument-type and premium checks for an intent an agent wants to send. */
+/**
+ * Instrument-type and premium checks for an intent an agent wants to send.
+ * The cap holds for each order that would be sent, a bracket's exits included.
+ * A cancel has no premium.
+ */
 function checkLimits(ctx: ToolContext, intentId: string): number {
   const e = ctx.engine()
   const row = e.row(intentId)
   if (!row) throw new ToolError('No such intent')
   const settings = ctx.settings()
-  const types = (row.context.legs ?? []).map((l) => l.instrumentType as InstrumentType)
-  const typeErr = checkInstrumentTypes(types, settings.allowedInstrumentTypes)
+  const typeErr = checkIntentInstruments(row, settings.allowedInstrumentTypes)
   if (typeErr) throw new ToolError(typeErr, 'denied')
+  if (row.operation === 'cancel') return 0
   const v = e.premium(intentId)
   if ('error' in v) throw new ToolError(v.error, 'denied')
-  const err = checkPremium(v.premium, settings.maxNotional)
-  if (err) throw new ToolError(err, 'denied')
+  for (const premium of [v.premium, ...(v.exits ?? [])]) {
+    const err = checkPremium(premium, settings.maxNotional)
+    if (err) throw new ToolError(err, 'denied')
+  }
   return v.premium
 }
 
@@ -308,7 +315,7 @@ async function sendIntent(
   if (intent.dispatch !== undefined || intent.review === 'expired' || intent.review === 'denied') return finish(intent)
   const blocked = e.tradingBlocked()
   if (blocked) throw new ToolError(blocked, 'denied')
-  const value = intent.operation === 'cancel' ? 0 : checkLimits(ctx, intent.id)
+  const value = checkLimits(ctx, intent.id)
   if (ctx.settings().requireApproval && intent.review !== 'approved') {
     const row = e.row(intent.id)!
     const lines = [...intent.summary]
@@ -335,11 +342,9 @@ async function sendIntent(
   const res = await e.submit(
     { intentId: intent.id, accountNumber: a.accountNumber, expect: a.expect },
     {
-      // At the final dispatch boundary, after every await (approval, token,
-      // broker lookups): instrument types, a fresh quote and the premium cap (H5).
-      finalCheck: (row) => {
-        if (row.operation !== 'cancel') checkLimits(ctx, row.id)
-      }
+      // Part of the engine's final decision, made again under the claim's write
+      // lock: instrument types, a fresh quote and the premium cap (H5).
+      finalCheck: (row) => void checkLimits(ctx, row.id)
     }
   )
   return finish(res)
@@ -589,7 +594,8 @@ export const TOOLS: ToolDef[] = [
     readOnly: true,
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
-      const { accountNumber: acct, orderId, ...changes } = a
+      const { accountNumber: acct, orderId: id, ...changes } = a
+      const orderId = plainId(id)
       const intent = await ctx.engine().preview({ accountNumber: acct, operation: 'replace', orderId, changes })
       let agentLimits: { ok: boolean; netPremium?: number; reason?: string }
       try {
@@ -630,10 +636,12 @@ export const TOOLS: ToolDef[] = [
     readOnly: false,
     async run(ctx, a, signal) {
       agentAccount(ctx, a.accountNumber)
-      const intent = await ctx.engine().prepareCancel({ accountNumber: a.accountNumber, orderId: a.orderId, complexOrderId: a.complexOrderId, clientRequestId: a.requestId })
+      const orderId = a.orderId && plainId(a.orderId)
+      const complexOrderId = a.complexOrderId && plainId(a.complexOrderId)
+      const intent = await ctx.engine().prepareCancel({ accountNumber: a.accountNumber, orderId, complexOrderId, clientRequestId: a.requestId })
       return sendIntent(
         ctx,
-        { intentId: intent.id, accountNumber: a.accountNumber, expect: { operation: 'cancel', targetOrderId: a.orderId, targetComplexId: a.complexOrderId } },
+        { intentId: intent.id, accountNumber: a.accountNumber, expect: { operation: 'cancel', targetOrderId: orderId, targetComplexId: complexOrderId } },
         'modify',
         'An agent wants to cancel an order',
         signal
@@ -648,11 +656,16 @@ export const TOOLS: ToolDef[] = [
     input: z.object({ intentId: z.string().min(1).max(64) }),
     readOnly: true,
     async run(ctx, a) {
+      let intent: OrderIntent
       try {
-        return intentView(ctx.engine().get(a.intentId))
+        intent = ctx.engine().get(a.intentId)
       } catch {
         throw new ToolError(`No intent ${a.intentId} from this agent`)
       }
+      // Settings only: an unknown outcome can be followed while the server reconnects.
+      if (!ctx.settings().accounts.includes(intent.accountNumber))
+        throw new ToolError(`Account ${intent.accountNumber} is not enabled for agents. The owner can enable it in Tasty Desk → Agents.`, 'denied')
+      return intentView(intent)
     }
   }),
   tool({
@@ -664,9 +677,11 @@ export const TOOLS: ToolDef[] = [
     readOnly: true,
     async run(ctx, a) {
       if (a.accountNumber) agentAccount(ctx, a.accountNumber)
-      return ctx
-        .engine()
-        .list(a.accountNumber)
+      const e = ctx.engine()
+      // Per account, so intents of an account that is off now cannot crowd out the others.
+      return (a.accountNumber ? [a.accountNumber] : ctx.settings().accounts)
+        .flatMap((acct) => e.list(acct))
+        .sort((x, y) => y.createdAt - x.createdAt)
         .slice(0, 50)
         .map((i) => ({ intentId: i.id, accountNumber: i.accountNumber, operation: i.operation, outcome: i.outcome, summary: i.summary, broker: i.broker, createdAt: new Date(i.createdAt).toISOString() }))
     }
@@ -731,6 +746,12 @@ export async function callTool(ctx: ToolContext, name: string, args: unknown, si
     return r
   }
   if (!t) return finish(errorResult(`Unknown tool ${name}`), 'error', 'unknown tool')
+  try {
+    ctx.stillAdmitted()
+  } catch (e) {
+    const msg = (e as Error).message
+    return finish(errorResult(msg), 'denied', msg)
+  }
   if (!usable(ctx.settings(), t)) {
     const msg = `Permission denied: ${t.permission} is turned off in Tasty Desk → Agents.`
     return finish(errorResult(msg), 'denied', msg)

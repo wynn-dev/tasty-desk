@@ -26,6 +26,7 @@ import { DeskClient } from './deskClient'
 import { tradeKeyReason } from './gate'
 import { alarms, clearIntents, putIntents } from './intents'
 import { assertUnlocked, drawLock } from './lock'
+import { clearOptionsData, markSurfacesStale, setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
 import { mark, markResumeLive, markResumeStart } from './perf'
 import { applyBatch, markAllStale } from './quotes'
@@ -143,6 +144,7 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
     if (state !== 'ready') {
       markAllStale()
       markAccountsStale()
+      markSurfacesStale()
       // the server sends the ones still open again after a reconnect
       approvals.set([])
     }
@@ -196,6 +198,8 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
   c.on('candles', (u) => emit('candles', u))
   c.on('timesales', (u) => emit('timesales', u))
   c.on('drawings', (d) => emit('drawings', d))
+  c.on('metrics', setMetrics)
+  c.on('surface', setSurface)
   return c
 }
 
@@ -203,6 +207,7 @@ function forgetServerData() {
   clearAccounts()
   clearIntents()
   clearTicks()
+  clearOptionsData()
   dropCache()
 }
 

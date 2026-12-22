@@ -11,7 +11,8 @@ export interface McpHandlerOptions {
   /** Current token; read on every request so regenerating takes effect at once. */
   token(): string | null
   permissions(): Record<AgentPermission, boolean>
-  context: ToolContext
+  /** Tools for the agent holding this token: a call acts as the agent it was admitted as, or not at all */
+  context(token: string): ToolContext
   version: string
   /** Host header values to accept, or null to skip the check (TLS / proxy setups) */
   allowedHosts(): string[] | null
@@ -55,6 +56,7 @@ export class McpHandler {
 
   async handle(req: Request): Promise<Response> {
     try {
+      const token = this.opts.token()
       const url = new URL(req.url)
       const gate = gateRequest(
         {
@@ -64,7 +66,7 @@ export class McpHandler {
           origin: req.headers.get('origin'),
           authorization: req.headers.get('authorization')
         },
-        { token: this.opts.token(), allowedHosts: this.opts.allowedHosts(), allowedOrigins: this.opts.allowedOrigins() }
+        { token, allowedHosts: this.opts.allowedHosts(), allowedOrigins: this.opts.allowedOrigins() }
       )
       if (gate) {
         const extra: Record<string, string> = { connection: 'close' }
@@ -72,6 +74,8 @@ export class McpHandler {
         if (gate.status === 405) extra.allow = 'POST'
         return plain(gate.status, gate.message, extra)
       }
+      // Bound before the body is read: the token may change while it arrives.
+      const context = this.opts.context(token!)
       let body: unknown
       try {
         body = JSON.parse(await readBody(req, MAX_BODY_BYTES))
@@ -81,7 +85,7 @@ export class McpHandler {
       }
       const abort = new AbortController()
       req.signal?.addEventListener('abort', () => abort.abort())
-      const server = this.mcpServer(abort.signal)
+      const server = this.mcpServer(context, abort.signal)
       const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
       await server.connect(transport)
       try {
@@ -96,13 +100,13 @@ export class McpHandler {
     }
   }
 
-  private mcpServer(signal: AbortSignal) {
+  private mcpServer(context: ToolContext, signal: AbortSignal) {
     const server = new Server(
       { name: 'tasty-desk', title: 'Tasty Desk', version: this.opts.version },
       { capabilities: { tools: { listChanged: false } }, instructions: INSTRUCTIONS }
     )
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listTools(this.opts.permissions()) }))
-    server.setRequestHandler(CallToolRequestSchema, async (req) => callTool(this.opts.context, req.params.name, req.params.arguments ?? {}, signal))
+    server.setRequestHandler(CallToolRequestSchema, async (req) => callTool(context, req.params.name, req.params.arguments ?? {}, signal))
     return server
   }
 }

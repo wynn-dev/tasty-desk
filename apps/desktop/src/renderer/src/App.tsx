@@ -20,7 +20,7 @@ import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
 import { cancelResultText } from './orders'
-import { dismissAlarm, useAlarms, useFreshness, useIntents, useLock, useStatus } from './store/app'
+import { dismissAlarm, useAlarms, useFreshness, useIntents, useLock, useStatus, useUnsaved } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -46,6 +46,16 @@ function AlarmBar() {
           </button>
         </div>
       ))}
+    </div>
+  )
+}
+
+/** A fact about this computer, not about one order: above everything, dialogs and the lock screen too, until a save works. */
+function UnsavedNotice() {
+  if (!useUnsaved()) return null
+  return (
+    <div className="unsaved-notice" role="alert">
+      <b>Not saved</b> An order action could not be saved on this Mac. If you quit now, Tasty Desk loses track of it. Check Orders, and free up disk space.
     </div>
   )
 }
@@ -271,6 +281,7 @@ export function App({ init }: { init: DesktopInit }) {
 
   return (
     <div className={`app${locked ? ' locked' : ''}${fresh.live ? '' : ' stale'}`}>
+      <UnsavedNotice />
       {/* While locked the desk stays mounted (unlock is instant) but is not painted: no account data on screen.
           Modal.tsx makes it inert under any overlay. */}
       <div className="desk" aria-hidden={locked || undefined}>

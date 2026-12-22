@@ -374,6 +374,8 @@ export interface OptionChain {
   underlying: string
   instrumentType: 'Equity Option' | 'Future Option'
   sharesPerContract: number
+  /** every option here is known to be exercisable early; absent = European, or not known */
+  american?: true
   /** Option tick table (equity options). */
   tickSizes?: TickSize[]
   expirations: ChainExpiration[]
@@ -546,8 +548,14 @@ export interface LinkState {
 /** An order the user staged from another panel (e.g. option chain click). */
 export interface StagedOrder {
   color: LinkColor
+  /** `ratio` is the leg's full quantity (ten 1:2:1 butterflies = 10, 20, 10) */
   legs: { instrument: Instrument; side: 'buy' | 'sell'; ratio: number }[]
+  /** limit price per spread unit, a magnitude */
   price?: number
+  /** what `price` is for a multi-leg order; absent = worked out from live quotes */
+  priceEffect?: PriceEffect
+  /** set by a panel that wants to know a ticket took the draft (`stageTaken`) */
+  id?: string
   /** replace current legs (true) or append (false) */
   replace: boolean
   /**
@@ -676,6 +684,8 @@ export interface AgentStatus {
   url: string
   /** last 4 characters of the token, if one exists */
   tokenHint?: string
+  /** revoked devices that could have copied this token; it still works for whoever has it */
+  tokenMayBeKnownTo?: { id: string; name: string; revokedAt: string }[]
   forceReadOnly: boolean
   audit: AgentAuditEntry[]
   /** this device may change agent settings (admin permission) */
@@ -836,6 +846,8 @@ export interface OrderIntent {
   env: Env
   operation: IntentOperation
   principal: IntentPrincipal
+  /** the idempotency key its principal sent it with: the link between a send whose answer was lost and this record */
+  clientRequestId?: string
   createdAt: number
   expiresAt: number
   /** replace / cancel: the order acted on */
@@ -867,6 +879,12 @@ export interface OrderIntent {
    */
   acknowledgedAt?: number
   acknowledgedBy?: string
+  /** set by the desktop: this device's own action was shown as unknown before, so a failure must still be reported */
+  wasUnknown?: boolean
+  /** set by the desktop on its stand-in for a send whose answer was lost: the server's record of it */
+  replacedBy?: string
+  /** set by the desktop: an intent of a simulator that was restarted since; no server has it any more */
+  gone?: boolean
   /** every device that acknowledged the warning or result, when, and the `broker.updatedAt` it was shown (0 without one): anything newer is unseen again */
   acknowledgements?: { by: string; at: number; seen?: number }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */

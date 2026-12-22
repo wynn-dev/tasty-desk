@@ -21,6 +21,11 @@ describe('Duo layouts', () => {
     expect(chooseLayout({ ...closed, width: 402, height: 874, hinge: null, occlusions: [] })).toEqual({ mode: 'compact', occlusion: null })
   })
 
+  it("keeps nothing clear on an ordinary iPhone, whose occlusion is the whole status bar", () => {
+    const bar = { x: 0, y: 0, width: 402, height: 54 }
+    expect(chooseLayout({ ...closed, width: 402, height: 874, hinge: null, occlusions: [bar] })).toEqual({ mode: 'compact', occlusion: null })
+  })
+
   it('opens flat into a three-pane desk that keeps clear of the camera', () => {
     expect(chooseLayout(flat)).toEqual({ mode: 'desk', columns: 3, occlusion: camera })
   })

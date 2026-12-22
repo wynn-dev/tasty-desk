@@ -35,7 +35,7 @@ describe('session lifecycle', () => {
     }
   })
 
-  it('a new simulator run, whose order numbers start over, forgets what orders of an earlier one filled, and nothing else', async () => {
+  it('a new simulator run forgets what orders of an earlier one filled, and nothing else', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'tdsrv-sim-'))
     const order = { accountNumber: '5WT00001', operation: 'place' as const, order: { orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 1, priceEffect: 'Debit' as const, legs: [{ instrumentType: 'Equity' as const, symbol: 'AAPL', quantity: 2, action: 'Buy to Open' as const }] } }
     const run = async (fn: (h: Awaited<ReturnType<typeof startServer>>, orderId: string, filled: () => number | undefined) => Promise<void>) => {
@@ -60,13 +60,54 @@ describe('session lifecycle', () => {
         for (const env of ['production', 'sandbox'] as const) new IntentStore(h.store.db).raiseFill({ env, account: 'A1', orderId, leg: 'Buy to Open AAPL', filled: 3 })
       })
       await run(async (h, orderId, filled) => {
-        expect(orderId).toBe(first)
+        expect(orderId).not.toBe(first)
         expect(filled()).toBeUndefined()
-        expect(new IntentStore(h.store.db).fills('mock', order.accountNumber, orderId)).toEqual([])
-        for (const env of ['production', 'sandbox'] as const) expect(new IntentStore(h.store.db).fills(env, 'A1', orderId)).toMatchObject([{ filled: 3 }])
+        expect(new IntentStore(h.store.db).fills('mock', order.accountNumber, first)).toEqual([])
+        for (const env of ['production', 'sandbox'] as const) expect(new IntentStore(h.store.db).fills(env, 'A1', first)).toMatchObject([{ filled: 3 }])
       })
     } finally {
       rmSync(dataDir, { recursive: true, force: true })
     }
   })
+
+  it('order and group numbers never repeat between simulator runs, so a repeated cancel cannot hit an order of the next run', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'tdsrv-sim-'))
+    const accountNumber = '5WT00001'
+    const limit = (symbol: string) => ({ orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 1, priceEffect: 'Debit' as const, legs: [{ instrumentType: 'Equity' as const, symbol, quantity: 1, action: 'Buy to Open' as const }] })
+    const run = async (symbol: string, fn: (h: Awaited<ReturnType<typeof startServer>>, client: Awaited<ReturnType<typeof pairClient>>['client'], id: string) => Promise<void>) => {
+      const h = await startServer({ dataDir })
+      try {
+        await waitFor(() => h.server.session.brokerage?.isReady, 10_000, 'the simulator')
+        const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+        const p = await client.call('orders.preview', { accountNumber, operation: 'place', order: limit(symbol) })
+        await fn(h, client, (await client.submitIntent({ accountNumber, intentId: p.id })).broker!.orderId!)
+        client.close()
+      } finally {
+        await h.close()
+      }
+    }
+    const group = async (h: Awaited<ReturnType<typeof startServer>>) => {
+      const leg = (action: string) => [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', action }]
+      const body = { type: 'OTOCO', 'trigger-order': { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: leg('Buy to Open') }, orders: [] }
+      return String((await h.server.session.sim!.request('POST', `/accounts/${accountNumber}/complex-orders`, { body })).data['complex-order'].id)
+    }
+    try {
+      let cancel = { accountNumber, orderId: '', clientRequestId: 'one' }
+      let bracket = ''
+      await run('AAPL', async (h, client, orderId) => {
+        cancel = { ...cancel, orderId }
+        expect((await client.cancelOrder(cancel)).outcome).toBe('accepted')
+        bracket = await group(h)
+      })
+      await run('MSFT', async (h, client, orderId) => {
+        // the desktop asks again, with the same request id, after the restart
+        await expect(client.cancelOrder(cancel)).rejects.toThrow(/not/i)
+        expect(h.server.session.sim!.mutations.filter((m) => m.method === 'DELETE')).toEqual([])
+        expect(h.server.session.sim!.allOrders().find((o) => String(o.id) === orderId).status).toBe('Live')
+        expect(await group(h)).not.toBe(bracket)
+      })
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true })
+    }
+  }, 30_000)
 })

@@ -13,9 +13,10 @@ import { color, textCache, type GridPalette } from './textCache'
 import { TEST_HOOKS } from '../../lib/hooks'
 import { noCanvas } from '../../lib/testing'
 import { useStore } from '../../lib/store'
+import { rowAtCentre } from '../../lib/chain'
+import { useOpenAt, type OpenAt, type ScrollEvent } from './openAt'
 
 export type SkContext = Parameters<ComponentProps<typeof UI.Canvas>['draw']>[0]
-type ScrollHandle = { scrollTo(o: { x: number; y: number; animated?: boolean }): void }
 
 export interface GridColumn {
   id: string
@@ -32,6 +33,22 @@ export interface GridCell {
   bg?: string
   bold?: boolean
   size?: number
+  /** the background fills the cell, so a run of cells reads as one band */
+  fill?: boolean
+  /** move the text up or down (room for a mark in the same cell) */
+  dy?: number
+}
+
+/** What an overlay needs to place itself on the rows. */
+export interface GridGeometry {
+  top: number
+  width: number
+  height: number
+  rowHeight: number
+  /** x of each column, and the width as the last entry */
+  xs: number[]
+  first: number
+  last: number
 }
 
 export interface CanvasGridProps {
@@ -49,10 +66,11 @@ export interface CanvasGridProps {
   palette: GridPalette
   onTap?: (row: number, col: number) => void
   onLongPress?: (row: number, col: number) => void
-  /** first visible row on mount */
-  initialRow?: number
-  /** a marker line under this row (ATM) */
-  markerAfterRow?: number
+  /** the row the table opens on, in the middle (see openAt.ts) */
+  openAt?: OpenAt
+  rowId?: (row: number) => string | number
+  /** drawn over the visible rows (level lines, marks) */
+  overlay?: (canvas: SkContext, g: GridGeometry) => void
   testID?: string
   children?: ReactNode
 }
@@ -61,6 +79,8 @@ export function CanvasGrid(p: CanvasGridProps) {
   const host = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const scrollY = useValue(0)
+  // test builds: where a finger scrolled to (native writes to scrollY call no subscribers)
+  const heard = useValue(0)
   const flashClock = useValue(0)
   const propsRef = useRef(p)
   propsRef.current = p
@@ -133,19 +153,20 @@ export function CanvasGrid(p: CanvasGridProps) {
         if (cell) {
           if (cell.bg) {
             paint.setColor(color(cell.bg))
-            canvas.drawRect(D.XYWHRect(x + 1, y + 2, w - 2, q.rowHeight - 4), paint)
+            canvas.drawRect(cell.fill ? D.XYWHRect(x, y, w, q.rowHeight) : D.XYWHRect(x + 1, y + 2, w - 2, q.rowHeight - 4), paint)
           }
-          textCache.draw(canvas, cell.text, cell.color, cell.size ?? 13, cell.bold ? 700 : 500, x + 6, w - 12, y, q.rowHeight, q.columns[c].align)
+          textCache.draw(canvas, cell.text, cell.color, cell.size ?? 13, cell.bold ? 700 : 500, x + 6, w - 12, y + (cell.dy ?? 0), q.rowHeight, q.columns[c].align)
         }
         x += w
       }
       q.paintRow?.(canvas, r, y, size.w)
       paint.setColor(color(pal.line))
       canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1, size.w, 1), paint)
-      if (q.markerAfterRow === r) {
-        paint.setColor(color(pal.accent))
-        canvas.drawRect(D.XYWHRect(0, y + q.rowHeight - 1.5, size.w, 2), paint)
-      }
+    }
+    if (q.overlay) {
+      const xs = [0]
+      for (const w of widths) xs.push(xs[xs.length - 1] + w)
+      q.overlay(canvas, { top, width: size.w, height: size.h, rowHeight: q.rowHeight, xs, first, last })
     }
   }
 
@@ -185,14 +206,7 @@ export function CanvasGrid(p: CanvasGridProps) {
     )
   )
 
-  const scroller = useRef<ScrollHandle | null>(null)
-  useEffect(() => {
-    if (!p.initialRow || !size.h) return
-    const y = Math.max(0, p.initialRow * p.rowHeight - size.h / 2)
-    scroller.current?.scrollTo({ x: 0, y, animated: false })
-    scrollY.set(y)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [p.initialRow, size.h > 0])
+  const scroll = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: p.rowHeight, viewport: size.h, offset: scrollY, rowId: p.rowId })
 
   return (
     <div ref={host} data-testid={p.testID} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -203,13 +217,30 @@ export function CanvasGrid(p: CanvasGridProps) {
       ) : null}
       <UI.Scroll
         style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
-        ref={scroller as never}
         scrollOffset={scrollY}
+        {...(p.openAt ? scroll : null)}
+        {...(TEST_HOOKS && still ? { onScroll: (e: ScrollEvent) => (scroll.onScroll(e), heard.set(e.offset.y)) } : null)}
       >
         <div ref={gestures} style={{ height: Math.max(size.h, p.rows * p.rowHeight), width: '100%' }}>{p.rowLayer}</div>
       </UI.Scroll>
+      {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={p.rowHeight} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
       {p.children}
     </div>
   )
 }
 
+/** Test builds with the canvas off: the row in the middle of the view, as text. */
+function CentreRow(p: { offsets: readonly [Value<number>, Value<number>]; rows: number; rowHeight: number; height: number; rowId: (row: number) => string | number; testID: string }) {
+  const [a, b] = p.offsets
+  const [y, setY] = useState(a.get())
+  useEffect(() => {
+    const offs = [a, b].map((v) => v.subscribe(() => setY(v.get())))
+    return () => offs.forEach((o) => o())
+  }, [a, b])
+  if (!p.rows || !p.height) return null
+  return (
+    <button type="button" data-testid={p.testID} style={{ position: 'absolute', left: 4, top: 4, fontSize: 10 }}>
+      {String(p.rowId(rowAtCentre(y, p.rowHeight, p.height, p.rows)))}
+    </button>
+  )
+}

@@ -31,11 +31,15 @@ export type Layout =
   | { mode: 'desk'; columns: 2 | 3; occlusion: Rect | null }
   | { mode: 'split'; axis: 'row' | 'column'; first: Rect; second: Rect; occlusion: Rect | null }
 
-/** The occlusion in the top-right corner, if any (where top bars must end early). */
+/**
+ * The occlusion in the top-right corner, if any (where top bars must end early).
+ * An ordinary iPhone reports its whole status bar, which the safe area already
+ * keeps clear: not this.
+ */
 export function topRight(input: Pick<LayoutInput, 'width' | 'occlusions'>): Rect | null {
   let best: Rect | null = null
   for (const o of input.occlusions) {
-    if (o.y > 8 || o.x + o.width < input.width * 0.6) continue
+    if (o.y > 8 || o.x < input.width / 2) continue
     if (!best || o.width * o.height > best.width * best.height) best = o
   }
   return best

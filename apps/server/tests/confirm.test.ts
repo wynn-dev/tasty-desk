@@ -704,8 +704,11 @@ describe('trade key on order intents', () => {
       const sends = async (what: string, tool: string, intent: Record<string, string> | null) =>
         intent && (await call(tool, { intentId: intent.intentId, accountNumber: A1 }))?.outcome === 'accepted' ? [what] : []
       const can = new Map<AgentPermission[], string[]>()
-      /** 60 calls a minute would run out */
-      const rested = () => Object.assign((h.server.agents as unknown as { limiter: object }).limiter, { hits: [] }) && Object.assign((h.server.agents as unknown as { cancelLimiter: object }).cancelLimiter, { hits: [] })
+      /** 60 actions a minute would run out: forget the calls, and let the sends on record be a minute old. */
+      const rested = () => {
+        Object.assign((h.server.agents as unknown as { limiter: object }).limiter, { hits: [] })
+        h.store.db.exec("UPDATE intents SET dispatched_at = dispatched_at - 60000 WHERE principal_kind = 'agent'")
+      }
       set({ permissions: flags(names) })
       const ready = await Promise.all(
         sets.map(() =>

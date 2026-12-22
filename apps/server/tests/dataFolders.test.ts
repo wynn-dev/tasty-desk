@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
+import { REMOVED_BY_UPGRADE } from '../src/auth'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
-import { DB_FILE, LOCK_FILE, RUNTIME_FILE } from '../src/paths'
+import { LOCK_FILE, RUNTIME_FILE } from '../src/paths'
 import { makeSigner, newClient, waitFor } from './helpers'
 
 // Real server processes, as an owner starts them. The live ones have no
@@ -124,11 +125,11 @@ function sentLive(s: Store) {
   })
 }
 
-/** The data folder as an earlier version's simulator left it: everything in the folder itself, all allowed. */
-async function oldSimulator() {
+/** The data folder as an earlier version left it, whether it ran live or the simulator: all in the folder itself, all allowed. */
+async function oldFolder() {
   const s = new Store(data())
   const signer = await makeSigner()
-  const d = s.addDevice({ name: 'Sim phone', publicKey: signer.publicKey, permissions: ['read', 'preview', 'trade', 'modify', 'admin'] })
+  const d = s.addDevice({ name: 'Phone', publicKey: signer.publicKey, permissions: ['read', 'preview', 'trade', 'modify', 'admin'] })
   s.addPairingCode('AAAAABBBBB', ['read', 'trade', 'admin'], 600_000)
   s.setKv('agent', { enabled: true, requireApproval: false, accounts: ['5WT00001'], permissions: { 'orders:place': true } })
   s.setSecret('mcp_token', 'old')
@@ -208,25 +209,47 @@ describe('simulator data and live data never share a store', () => {
     expect(s.client.server!.id).not.toBe(o.client.server!.id)
   }, 60_000)
 
-  it('an existing live folder is used where it is; the simulator gets a new one beside it', async () => {
+  it("an earlier version's folder, the first time it is used for live: what was allowed in it is removed, the rest stays, and the app is told to pair again", async () => {
     await init()
-    // As an older version left it: one store, no lock, a simulator used on it.
+    const phone = await oldFolder()
     const old = new Store(data())
-    const d = old.addDevice({ name: 'Desk', publicKey: 'pk', permissions: ['read'] })
-    old.setKv('agent', { accounts: ['LIVE1'] })
     sentLive(old)
+    old.setKv('watchlists', { lists: [], rev: 7 })
+    old.setKv('drawings:AAPL', { symbol: 'AAPL', drawings: [], rev: 3 })
+    old.setKv('readOnly', true)
+    old.db.exec("DELETE FROM meta WHERE key = 'world'")
     old.close()
+    // The simulator beside it changes nothing there.
     const sim = await start(SIM)
-    expect(sim.code).toBeNull()
     expect(JSON.parse((await ok('devices', 'list', '--json', SIM)).out)).toEqual([])
     await sim.end()
+    expect(allowed().devices).toBe(1)
+
     const live = await start()
-    expect(live.log).toMatch(/devices\s+1 paired/)
-    expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toMatchObject([{ id: d.id }])
+    expect(live.log).toContain('LIVE (read-only)')
+    expect(live.log).toMatch(/can't tell which devices and agents were allowed only in the simulator/)
+    expect(live.log).toContain(`Pair each device again: tdsrv pair --config ${JSON.stringify(cfg())}`)
+    expect(allowed()).toEqual(NOTHING)
     const s = new Store(data())
-    expect(s.getKv<{ accounts: string[] }>('agent')?.accounts).toEqual(['LIVE1'])
+    expect(new IntentStore(s.db).get('sent-live')?.dispatch).toBe('acknowledged')
+    expect([s.getKv<{ rev: number }>('watchlists')?.rev, s.getKv<{ rev: number }>('drawings:AAPL')?.rev]).toEqual([7, 3])
     s.close()
-    expect(existsSync(data('simulator', DB_FILE))).toBe(true)
+
+    // The app shows this; one `tdsrv pair` and it is back, with the key it had.
+    await expect(again({ ...phone } as unknown as Owner, live.url!)).rejects.toThrow(REMOVED_BY_UPGRADE)
+    const link = JSON.parse((await ok('pair', '--json')).out) as { code: string }
+    const client = newClient(live.url!, phone.signer)
+    clients.push(client)
+    const d = await client.pair(link.code, 'Phone')
+    client.close()
+    await live.end()
+
+    // Only that once, also when the config goes to the simulator and back.
+    await ok('init', '--env', 'simulator', '--port', '0', '--yes', '--force')
+    expect((await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')).err).toBe('')
+    const next = await start()
+    expect(next.log).not.toContain('Pair each device again')
+    expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toMatchObject([{ id: d.id }])
   }, 60_000)
 
   it('a server configured as the simulator uses the same folder as --simulator, never the live one', async () => {
@@ -244,60 +267,52 @@ describe('simulator data and live data never share a store', () => {
     expect(readdirSync(data('simulator'))).not.toContain('simulator')
   }, 60_000)
 
-  it("an earlier version's simulator set up again for live: nothing it allowed counts, orders stay, and its app pairs again in one step", async () => {
-    await init('simulator')
-    const phone = await oldSimulator()
-    const s = new Store(data())
-    sentLive(s)
-    s.close()
-    const r = await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
-    expect(r.err).toContain('Pair your devices again')
-    expect(allowed()).toEqual(NOTHING)
-    const live = await start()
-    await expect(again({ ...phone } as unknown as Owner, live.url!)).rejects.toThrow(/Unknown device/)
-    const link = JSON.parse((await ok('pair', '--json')).out) as { code: string }
-    const client = newClient(live.url!, phone.signer)
-    clients.push(client)
-    const d = await client.pair(link.code, 'Phone')
-    const after = new Store(data())
-    expect(new IntentStore(after.db).get('sent-live')?.dispatch).toBe('acknowledged')
-    after.close()
-    // Only that once: what is allowed from here on is the live server's own.
-    client.close()
-    await live.end()
-    await ok('init', '--env', 'simulator', '--port', '0', '--yes', '--force')
-    expect((await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')).err).toBe('')
-    expect(JSON.parse((await ok('devices', 'list', '--json')).out)).toMatchObject([{ id: d.id }])
-  }, 60_000)
+  for (const [how, goLive] of [
+    ['init --force', () => ok('init', '--env', 'production', '--port', '0', '--yes', '--force')],
+    ['an edited config', async () => (editEnv('production'), await ok('devices', 'list'))],
+    ['a login stored by the earlier version, then an edited config', async () => {
+      const s = new Store(data())
+      s.setSecret('tastytrade_credentials:production', 'not a real one')
+      s.close()
+      editEnv('production')
+      return ok('devices', 'list')
+    }],
+    ['a run of this version, then an edited config', async () => {
+      await (await start()).end()
+      editEnv('production')
+      return ok('devices', 'list')
+    }],
+    ['login', () => {
+      const f = join(root, 'secret')
+      writeFileSync(f, 'not a real one')
+      return ok('login', '--env', 'production', '--no-verify', '--secret-file', f, '--refresh-file', f)
+    }]
+  ] as [string, () => Promise<{ err: string }>][])
+    it(`an earlier version's simulator turned live by ${how}: nothing it allowed counts`, async () => {
+      await init('simulator')
+      await oldFolder()
+      const s = new Store(data())
+      sentLive(s)
+      s.close()
+      expect((await goLive()).err).toContain('Pair each device again: tdsrv pair')
+      expect(allowed()).toEqual(NOTHING)
+    }, 60_000)
 
-  it('the same when the config was edited by hand, or a live login stored first', async () => {
-    await init('simulator')
-    await oldSimulator()
-    editEnv('production')
-    expect((await start()).log).toMatch(/Pair your devices again[^]*devices\s+0 paired/)
-    expect(allowed()).toEqual(NOTHING)
-    await running[0].end()
-
-    rmSync(root, { recursive: true, force: true })
-    await init('simulator')
-    await oldSimulator()
-    const secret = join(root, 'secret')
-    writeFileSync(secret, 'not-a-real-one')
-    expect((await ok('login', '--env', 'production', '--no-verify', '--secret-file', secret, '--refresh-file', secret)).err).toContain('Pair your devices again')
-    expect(allowed()).toEqual(NOTHING)
-  }, 60_000)
-
-  it("a live server's store of an earlier version keeps everything when the config goes to the simulator and back", async () => {
+  it("the live server refuses a simulator's folder and the simulator a live server's, running or not", async () => {
     await init()
-    await oldSimulator()
-    const s = new Store(data())
-    sentLive(s)
-    s.close()
-    const before = allowed()
-    await ok('init', '--env', 'simulator', '--port', '0', '--yes', '--force')
-    await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
-    expect(allowed()).toEqual(before)
-    expect(before.devices).toBe(1)
+    const sim = await start(SIM)
+    const s = await owner(SIM)
+    const live = ['init', '--env', 'production', '--port', '0', '--yes', '--force', '--data', data('simulator')]
+    expect((await tdsrv(...live)).err).toContain("is a simulator's data folder")
+    s.client.close()
+    await sim.end()
+    expect((await tdsrv(...live)).err).toContain("is a simulator's data folder")
+    expect(JSON.parse(readFileSync(join(cfg(), 'config.json'), 'utf8')).dataDir).toBe(data())
+    expect(JSON.parse((await ok('devices', 'list', '--json', SIM)).out)).toMatchObject([{ id: s.id }])
+
+    const folder = join(root, 'other', 'simulator')
+    await ok('init', '--env', 'production', '--port', '0', '--yes', '--force', '--data', folder)
+    expect((await tdsrv('init', '--env', 'simulator', '--port', '0', '--yes', '--force', '--data', join(root, 'other'))).err).toContain("is a live server's data folder")
   }, 60_000)
 
   it("with a public URL for live, pairing with the simulator beside it is one step, at its own address", async () => {
@@ -395,21 +410,31 @@ describe('one running server per data folder', () => {
     expect(dispatch()).toBe('unknown')
   }, 60_000)
 
-  it("a simulator of an earlier version still running on the folder keeps it from being set up for live", async () => {
+  it('while a server of an earlier version runs, its folder is not taken over for live, with devices in it or without', async () => {
     await init()
     const old = await start()
     asEarlierVersion()
-    await oldSimulator()
-    const s = new Store(data())
-    s.db.exec("DELETE FROM meta WHERE key = 'live'")
-    s.close()
+    const unclaimed = () => {
+      const s = new Store(data())
+      s.db.exec("DELETE FROM meta WHERE key = 'world'")
+      s.close()
+    }
+    unclaimed()
     editEnv('simulator')
-    const r = await tdsrv('init', '--env', 'production', '--port', '0', '--yes', '--force')
-    expect([r.code, r.err]).toEqual([1, expect.stringContaining(`pid ${old.pid}`)])
+    const goLive = ['init', '--env', 'production', '--port', '0', '--yes', '--force']
+    const refused = [1, expect.stringContaining(`already running on ${data()} (pid ${old.pid}`)]
+    const empty = await tdsrv(...goLive)
+    expect([empty.code, empty.err]).toEqual(refused)
     expect(JSON.parse(readFileSync(join(cfg(), 'config.json'), 'utf8')).env).toBe('simulator')
+    editEnv('production')
+    const pair = await tdsrv('pair', '--json')
+    expect([pair.code, pair.err, pair.out]).toEqual([...refused, ''])
+    await oldFolder()
+    const r = await tdsrv(...goLive)
+    expect([r.code, r.err]).toEqual(refused)
     expect(allowed().devices).toBe(1)
     await old.end('SIGKILL')
-    await ok('init', '--env', 'production', '--port', '0', '--yes', '--force')
+    await ok(...goLive)
     expect(allowed()).toEqual(NOTHING)
   }, 60_000)
 

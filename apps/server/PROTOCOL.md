@@ -19,7 +19,7 @@ client → {"t":"auth", …}   or   {"t":"pair", …}
 server → {"t":"ready", …}  or   {"t":"error","code":"4401","message":"…"} and close
 ```
 
-The simulator and the live server of one installation are two servers: each has its own `server.id`, devices, settings and orders, and a device paired with one is unknown to the other (4401). Clients keep what they store per `server.id`. One server runs per data folder.
+The simulator and the live server of one installation are two servers: each has its own `server.id`, devices, settings and orders, and a device paired with one is unknown to the other (4401). Clients keep what they store per `server.id`. One server runs per data folder. Earlier versions kept both in one folder: the first time such a folder is used for live, its pairings are removed, and those devices are refused with 4401 and a message that says why.
 
 A machine-readable example of every handshake message, built from the current types, is in `packages/protocol/tests/fixtures/interop-v2.json` (a test keeps it, and the examples here, in step with `PROTOCOL_VERSION`).
 

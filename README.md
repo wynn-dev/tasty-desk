@@ -74,7 +74,7 @@ The simulator never shares anything with your live server. It keeps its own devi
 
 One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
 
-*Upgrading:* a live server's data stays where it is. The simulator starts with an empty folder, so pair your devices with it again, also when the config says `simulator`. Stop the old server before you start the new version. If the config said `simulator` and you switch it to live, the simulator's devices, agent token and agent settings are removed from the live data first, and you pair your devices again. Earlier versions kept both in one place: if you ever ran `--simulator` on a live setup, check **Agents** and read-only on the live server once, as changes made in the simulator are still there.
+*Upgrading from a version where the simulator and the live server shared the data folder:* stop the old server before you start the new version. Then pair each device again, once: `tdsrv pair` for the live server, `tdsrv pair --simulator` for the simulator (add `--config <dir>` if you use it). The old data doesn't say which devices and agents were allowed only in the simulator, so the first time the folder is used for live, its devices, pairing codes, agent token and agent settings are removed. Your orders, tastytrade login, watchlists, drawings and the read-only switch stay; check read-only once, as it may have been changed in the simulator. The server's start output and the app say this too. The simulator starts with an empty folder.
 
 ### 2. Choose how clients reach it
 
@@ -128,7 +128,7 @@ tdsrv status                         # effective mode, URL and device count
 tdsrv service logs                   # follow logs; Ctrl-C to exit
 ```
 
-Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. To upgrade, verify the new download, repeat the `sudo install` command above and run `tdsrv service restart`. Don't run `init` again.
+Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. To upgrade, verify the new download, repeat the `sudo install` command above and run `tdsrv service restart`. Don't run `init` again. If the app then asks you to pair again, see *Upgrading* in step 1.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
 

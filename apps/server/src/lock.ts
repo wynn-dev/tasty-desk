@@ -9,7 +9,7 @@ import { LOCK_FILE, RUNTIME_FILE } from './paths'
  * too, and its pid may be another program's by now: every server's command
  * line has `start` in it. When that can't be read, it counts as running.
  */
-export function unlockedServer(dataDir: string): { pid: number; url: string } | null {
+function unlockedServer(dataDir: string): { pid: number; url: string } | null {
   let rt: { pid: number; url: string; locks?: boolean }
   try {
     rt = JSON.parse(readFileSync(join(dataDir, RUNTIME_FILE), 'utf8'))
@@ -32,6 +32,15 @@ export function unlockedServer(dataDir: string): { pid: number; url: string } | 
     return rt
   }
   return args.includes('start') ? rt : null
+}
+
+/** Throws when a server of an earlier version runs on this folder, naming it. */
+export function refuseUnlockedServer(dataDir: string) {
+  const old = unlockedServer(dataDir)
+  if (!old) return
+  throw new Error(
+    `A server of an earlier version is already running on ${dataDir} (pid ${old.pid}, ${old.url}). Stop that one first. (If pid ${old.pid} is another program, delete ${join(dataDir, RUNTIME_FILE)}.)`
+  )
 }
 
 /**
@@ -65,12 +74,11 @@ export function lockDataDir(dataDir: string): () => void {
     }
     throw new Error(`A server is already running on ${dataDir} (${who}). Only one can: stop that one first.`)
   }
-  const old = unlockedServer(dataDir)
-  if (old) {
+  try {
+    refuseUnlockedServer(dataDir)
+  } catch (e) {
     db.close()
-    throw new Error(
-      `A server of an earlier version is already running on ${dataDir} (pid ${old.pid}, ${old.url}). Only one can: stop that one first. (If pid ${old.pid} is another program, delete ${runtime}.)`
-    )
+    throw e
   }
   // Left by a run that crashed: from here on the file is about this server.
   rmSync(runtime, { force: true })

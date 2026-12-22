@@ -12,9 +12,9 @@ import { DEFAULT_PORT, defaultConfig, ensureDir, ENV_LABEL, loadConfig, saveConf
 import { Store } from './db'
 import { runDoctor } from './doctor'
 import { checkListen } from './listen'
-import { unlockedServer } from './lock'
+import { refuseUnlockedServer } from './lock'
 import { agentTokenBlob, agentTokenMayBeKnownTo, newAgentToken } from './mcp/token'
-import { CONFIG_FILE, DB_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
+import { CONFIG_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
 import { ask, confirm, isInteractive } from './prompt'
 import { terminalQr } from './qr'
 import { createMasterKey, loadMasterKey } from './secrets'
@@ -142,22 +142,24 @@ function otherRunning(a: Args): string | null {
   return rt && `The ${label(other)} server is running at ${rt.url}. For that one: tdsrv ${a._[0]}${other.env === 'simulator' ? ' --simulator' : ''}`
 }
 
-function openStore(cfg: ServerConfig, wasSimulator = false) {
+const configFlag = (a: Args) => (a.flags.config ? ` --config ${JSON.stringify(configDirOf(a))}` : '')
+
+/** Why every device has to pair again after the upgrade (see Store.claim). */
+const pairAgain = (a: Args) =>
+  `This server was upgraded from a version where the simulator and the live server shared this data folder, so it can't tell which devices and agents were allowed only in the simulator. Its devices, pairing codes, agent token and agent settings were removed, once; everything else was kept. Pair each device again: tdsrv pair${configFlag(a)}`
+
+function openStore(a: Args, cfg: ServerConfig) {
   let store: Store
   try {
     store = new Store(cfg.dataDir)
   } catch (e) {
     throw new Error(`Cannot open database in ${cfg.dataDir}: ${(e as Error).message}`)
   }
-  if (cfg.env === 'simulator') return store
   try {
-    const dropped = store.claimForLive(wasSimulator, () => {
-      const old = unlockedServer(cfg.dataDir)
-      if (old) throw new Error(`A server of an earlier version is still running on ${cfg.dataDir} (pid ${old.pid}, ${old.url}). Stop it first.`)
-    })
-    if (dropped) {
-      store.audit({ actor: 'cli', action: 'simulator.dropped', outcome: 'ok' })
-      err('This data folder was used by the simulator of an earlier version. For the live server its devices, agent token and agent settings were removed; its orders were kept. Pair your devices again: tdsrv pair')
+    if (store.claim(cfg.env === 'simulator' ? 'simulator' : 'live', () => refuseUnlockedServer(cfg.dataDir))) {
+      store.audit({ actor: 'cli', action: 'upgrade.grantsRemoved', outcome: 'ok' })
+      // `start` says it itself, until a device is paired
+      if (a._[0] !== 'start') err(pairAgain(a))
     }
     return store
   } catch (e) {
@@ -234,11 +236,10 @@ async function cmdInit(a: Args) {
   })
   if (cfg.tls) loadTls(cfg.tls.cert, cfg.tls.key) // fail early on unreadable files
   const listen = checkListen({ host, tls: !!cfg.tls, allowPrivateHttp: cfg.allowPrivateHttp, insecure: false })
-  // Before the config says otherwise: whose data is in the folder (see claimForLive).
-  if (prev && prev.env !== 'simulator' && existsSync(join(prev.dataDir, DB_FILE))) openStore(prev).close()
   const server = serverFor(cfg)
   ensureDir(cfg.dataDir)
-  openStore(server, prev?.env === 'simulator' && prev.dataDir === cfg.dataDir).close()
+  // Before the config names a folder it can't use.
+  openStore(a, server).close()
   ensureDir(configDir)
   const keyPathOut = createMasterKey(configDir)
   saveConfig(configDir, cfg)
@@ -284,7 +285,7 @@ async function cmdLogin(a: Args) {
       throw new Error(`tastytrade refused these credentials: ${(e as Error).message}. Nothing was saved.`)
     }
   }
-  const store = openStore({ ...cfg, env }, cfg.env === 'simulator')
+  const store = openStore(a, { ...cfg, env })
   try {
     saveCredentials(store, box, env, { clientSecret, refreshToken })
     store.audit({ actor: 'cli', action: 'login', args: env, outcome: 'ok' })
@@ -297,7 +298,7 @@ async function cmdLogin(a: Args) {
 async function cmdLogout(a: Args) {
   const cfg = serverOf(a)
   const env = toCoreEnv(cfg.env)
-  const store = openStore(cfg)
+  const store = openStore(a, cfg)
   try {
     store.deleteSecret(`${CREDENTIALS_SECRET}:${env}`)
     store.audit({ actor: 'cli', action: 'logout', args: env, outcome: 'ok' })
@@ -312,7 +313,7 @@ async function cmdStart(a: Args) {
   const cfg = serverOf(a)
   const forceReadOnly = process.env.TASTY_FORCE_READONLY === '1' || has(a, 'read-only')
   const { box } = loadMasterKey(configDir)
-  const store = openStore(cfg)
+  const store = openStore(a, cfg)
   const portFlag = flag(a, 'port')
   const server = new DeskServer({
     config: cfg,
@@ -338,7 +339,8 @@ async function cmdStart(a: Args) {
   out(`  data         ${cfg.dataDir}`)
   out(`  devices      ${store.devices(false).length} paired`)
   out(`  pid          ${process.pid}`)
-  out(`Pair a device: tdsrv pair${has(a, 'simulator') ? ' --simulator' : ''}${a.flags.config ? ` --config ${JSON.stringify(configDir)}` : ''}`)
+  if (store.removedDevices() && !store.devices(false).length) out(`\n${pairAgain(a)}\n`)
+  out(`Pair a device: tdsrv pair${has(a, 'simulator') ? ' --simulator' : ''}${configFlag(a)}`)
   let stopping = false
   const shutdown = async (sig: string) => {
     if (stopping) return
@@ -358,7 +360,7 @@ async function cmdPair(a: Args) {
   const perms: DevicePermission[] = flag(a, 'permissions') ? parsePermissionList(flag(a, 'permissions')!) : DEFAULT_DEVICE_PERMISSIONS
   const ttlMin = Number(flag(a, 'ttl') ?? cfg.pairingTtlMinutes)
   if (!(ttlMin > 0 && ttlMin <= 60)) throw new UsageError('--ttl must be 1-60 minutes')
-  const store = openStore(cfg)
+  const store = openStore(a, cfg)
   let code: string
   try {
     code = createPairingCode(store, { ttlMs: ttlMin * 60_000, permissions: perms, label: flag(a, 'name') })
@@ -425,7 +427,7 @@ async function offerNewAgentToken(a: Args, store: Store, deviceId: string) {
 async function cmdDevices(a: Args) {
   const sub = a._[1] ?? 'list'
   const cfg = serverOf(a)
-  const store = openStore(cfg)
+  const store = openStore(a, cfg)
   sayWhich(cfg)
   try {
     if (sub === 'list') {
@@ -493,7 +495,7 @@ async function cmdStatus(a: Args) {
       health = `not answering (${(e as Error).message})`
     }
   }
-  const store = openStore(cfg)
+  const store = openStore(a, cfg)
   let creds = 'n/a (simulator)'
   const env = toCoreEnv(cfg.env)
   try {

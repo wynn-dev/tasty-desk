@@ -225,6 +225,8 @@ function toDevice(r: DeviceRow): DeviceRecord {
   }
 }
 
+const REMOVED_DEVICES = 'removed_devices'
+
 export class Store {
   readonly db: Database
   private candleCaches = new Map<string, CandleCache>()
@@ -335,35 +337,39 @@ export class Store {
     this.db.query('INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value))
   }
 
-  // ------------------------------------------------------------ simulator data of earlier versions
+  // ------------------------------------------------------------ whose store it is
 
   /**
-   * Called before this store is used for live. Earlier versions kept a
-   * configured simulator's data right here, where the live server's is now:
-   * what it allowed must not count for live. So the first time, unless the
-   * store was a live server's, its devices, pairing codes, agent token and
-   * agent settings are removed; orders and the rest stay. (A revoked device
-   * would stay in the way: an app pairs again with the key it has.)
-   * `wasSimulator`: the config said so until now. Otherwise a stored login or
-   * an order sent live tells a live server's store. `before` runs only when
-   * something will be removed, and may throw to stop it. Returns whether
-   * anything was.
+   * Called before the CLI uses this store: from the first time on it is the
+   * live server's or the simulator's, never the other's. In earlier versions
+   * both used the same one, and nothing in it says what was allowed where. So
+   * the first time it is used for live, its devices, pairing codes, agent token
+   * and agent settings are removed, once; everything else stays. (A device
+   * only revoked could not pair again: an app does so with the key it has.)
+   * `before` runs before the store is claimed, and may throw to stop it.
+   * Returns whether anything was removed.
    */
-  claimForLive(wasSimulator: boolean, before: () => void): boolean {
+  claim(world: 'live' | 'simulator', before: () => void): boolean {
     return this.exclusive(() => {
-      if (this.meta('live')) return false
+      const is = this.meta('world')
+      if (is === world) return false
+      if (is) throw new Error(`${this.dataDir} is ${is === 'live' ? "a live server's" : "a simulator's"} data folder. Use another one for ${world === 'live' ? 'the live server' : 'the simulator'}.`)
+      before()
+      this.setMeta('world', world)
       const has = (sql: string) => this.db.query(`SELECT 1 FROM ${sql} LIMIT 1`).get() !== null
-      const live = !wasSimulator && (has("secrets WHERE name IN ('tastytrade_credentials:production', 'tastytrade_credentials:sandbox')") || has("intents WHERE env IN ('production', 'sandbox')"))
-      const drop = !live && (has('devices') || has('pairing_codes') || has("secrets WHERE name = 'mcp_token'") || has("kv WHERE key = 'agent'"))
-      if (drop) {
-        before()
-        this.db.exec("DELETE FROM devices; DELETE FROM pairing_codes; DELETE FROM kv WHERE key IN ('agent', 'agent_token_seen')")
-        this.deleteSecret('mcp_token')
-        this.bump('devices_rev')
-      }
-      this.setMeta('live', '1')
-      return drop
+      if (world === 'simulator' || !(has('devices') || has('pairing_codes') || has("secrets WHERE name = 'mcp_token'") || has("kv WHERE key = 'agent'"))) return false
+      // Their apps are told why (see authenticate).
+      this.setKv(REMOVED_DEVICES, this.devices().map((d) => d.id))
+      this.db.exec("DELETE FROM devices; DELETE FROM pairing_codes; DELETE FROM kv WHERE key IN ('agent', 'agent_token_seen')")
+      this.deleteSecret('mcp_token')
+      this.bump('devices_rev')
+      return true
     })
+  }
+
+  /** The devices `claim` removed; undefined when it removed nothing. */
+  removedDevices(): string[] | undefined {
+    return this.getKv<string[]>(REMOVED_DEVICES)
   }
 
   // ------------------------------------------------------------ secrets (ciphertext only)

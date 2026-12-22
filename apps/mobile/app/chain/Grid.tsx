@@ -1,7 +1,7 @@
 // The strikes: calls on the left, puts mirrored on the right. The canvas reads
 // quotes and the underlying price while it draws, so nothing here renders on a
 // tick. Tap a bid to sell, an ask to buy; that stages a leg and nothing else.
-import { chainLevels, chainMarks, type ChainMark, type ExpirationView } from '@tasty-desk/core/options'
+import { chainLevels, chainMarks, sigmaLabels, type ChainMark, type ExpirationView } from '@tasty-desk/core/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain, TickSize } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useValue } from 'one/values'
@@ -36,6 +36,8 @@ export interface ChainGridProps {
 }
 
 const stagedSide = (draft: TicketDraft, symbol: string) => draft.legs.find((l) => l.instrument.symbol === symbol)?.side
+/** Moves that fall between the same two strikes share a line and are both named. */
+const sigmaText = (s: { name: string; other?: string }) => (s.other ? `${s.name} ${s.other}` : s.name)
 const strikeText = (k: number) => String(k)
 
 /** Row the at-the-money line runs above (the middle of the list until there is a price). */
@@ -116,17 +118,21 @@ function CanvasChain(p: ChainGridProps) {
     const levels = chainLevels(p.rows, spot, p.view?.move)
     if (!levels || spot === undefined) return
     const cx = sx + sw / 2
-    for (const s of levels.sigmas) {
+    for (const s of sigmaLabels(levels.sigmas)) {
       const y = s.at * g.rowHeight - g.top - 0.5
       if (y < -8 || y > g.height + 8) continue
-      const far = Math.abs(s.sigma) === 2
+      const far = s.name.endsWith('2σ')
       dash(c, 0, y, g.width, false, far ? pal.faint : pal.muted, far ? 2 : 5, 4)
-      tag(c, `${s.sigma > 0 ? '+' : '−'}${Math.abs(s.sigma)}σ`, cx, y, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
+      tag(c, sigmaText(s), cx, y, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
     }
     const y = levels.spot * g.rowHeight - g.top
-    if (y < -10 || y > g.height + 10) return
     const live = isFresh(p.spotSym)
     const tone = live ? pal.accent : pal.stale
+    // scrolled past the money: say which way it is
+    if (y < 0 || y > g.height) {
+      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, y < 0 ? 9 : g.height - 9, tone, pal.panel2, tone, 10.5)
+      return
+    }
     box(c, 0, y - 1.25, g.width, 1.5, tone)
     const text = px(spot)
     const w = Math.min(sw, textWidth(text, 10.5, 700) + 8)
@@ -203,12 +209,9 @@ function TextChain(p: ChainGridProps) {
           {p.rows.map((r) => (
             <ChainRow key={r.call} chain={p.chain} exp={p.exp} row={r} fit={p.fit} below={spot !== undefined && r.strike < spot} above={spot !== undefined && r.strike > spot} spot={spot} t={p.view?.t} ticks={ticks} draft={p.draft} call={marks.get(r.call)} put={marks.get(r.put)} onStage={p.onStage} />
           ))}
-          {levels?.sigmas.map((s) => (
-            <div key={s.sigma} className="sigmaLine" style={{ top: s.at * ROW_H - 1 }}>
-              <span className="sigmaTag">
-                {s.sigma > 0 ? '+' : '−'}
-                {Math.abs(s.sigma)}σ
-              </span>
+          {sigmaLabels(levels?.sigmas ?? []).map((s) => (
+            <div key={s.at} className="sigmaLine" style={{ top: s.at * ROW_H - 1 }}>
+              <span className="sigmaTag">{sigmaText(s)}</span>
             </div>
           ))}
           {levels ? <div className="atmLine" style={{ top: levels.spot * ROW_H - 1 }} data-testid="chain-atm" /> : null}

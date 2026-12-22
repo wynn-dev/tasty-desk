@@ -245,7 +245,7 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
 
 /** What the marks stand for, under each chart. */
 const KEYS: Record<VolViewId, string[]> = {
-  smile: ['● mid', '┃ bid to ask', '— fitted curve', 'grey: expirations beside it'],
+  smile: ['● mid', '┃ bid to ask', '— fitted curve', 'grey: nearby dates'],
   term: ['● at-the-money IV', '┄ forward IV between expirations'],
   skew: ['● 25Δ put IV − 25Δ call IV', '┄ butterfly', 'in vol points'],
   heatmap: ['IV % by delta', 'P puts, C calls', 'touch to select'],

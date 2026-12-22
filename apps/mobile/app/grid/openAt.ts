@@ -62,8 +62,10 @@ export function useOpenAt(o: {
 
   return {
     ref: scroller as never,
+    // a tap near the clock (closing a sheet, say) would send the table to its first row
+    scrollsToTop: false,
     onScroll: (e: Pick<ScrollEvent, 'phase'>) => {
-      if (e.phase === 'drag-start' || e.phase === 'scroll-to-top') st.current.dragged = true
+      if (e.phase === 'drag-start') st.current.dragged = true
     },
     // the scroll view clamps to the content it has; once the new rows are laid out, go there again
     onContentLayout: () => {

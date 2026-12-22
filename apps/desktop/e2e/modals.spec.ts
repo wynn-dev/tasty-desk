@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched, type TestHooks } from './app'
+import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched, type LaunchOptions, type TestHooks } from './app'
+import { startSimServer } from '../scripts/sim-server.mjs'
 
 // Dialogs and the keyboard, against a simulator server. A key acts only on the
 // button that has focus, and nothing behind an open dialog hears it. What
@@ -11,8 +12,8 @@ test.afterEach(async () => {
 })
 
 /** Launch and connect; the server dialog that greets an unpaired profile may still be open. */
-async function start() {
-  a = await launch()
+async function start(opts?: LaunchOptions) {
+  a = await launch(opts)
   await expectConnected(a.page)
   const greeting = a.page.locator('.server-dialog')
   if (await greeting.count()) await greeting.getByRole('button', { name: /^(Close|Cancel)$/ }).click()
@@ -36,6 +37,46 @@ const sent = (page: Page) =>
 const settled = (page: Page) => page.waitForTimeout(800)
 const focused = (page: Page) => page.evaluate(() => document.activeElement?.textContent ?? '')
 
+type Reply = 'sent' | 'refused' | 'unknown' | 'failed'
+/**
+ * Hold the server's answer to the next `method`. `sent`: the call goes through
+ * and its real answer is held; the others never reach the server, and answer
+ * so. Returns a wait for the held call, and what lets its answer in.
+ */
+async function hold(method: string, reply: Reply) {
+  await a.app.evaluate(
+    (_e, [method, reply]) => {
+      const g = globalThis as any
+      const c = g.__tastyTest.client()
+      const call = c.call
+      g.__held ??= {}
+      delete g.__held[method]
+      c.call = async (m: string, ...args: any[]) => {
+        if (m !== method || g.__held[method]) return call.call(c, m, ...args)
+        let release = () => {}
+        const released = new Promise<void>((r) => (release = r))
+        g.__held[method] = { ready: false, release }
+        const answer = reply === 'sent' ? await call.call(c, m, ...args) : reply === 'failed' ? undefined : { ...(await call.call(c, 'intents.get', { intentId: args[0].intentId })), outcome: reply === 'refused' ? 'denied' : 'unknown' }
+        g.__held[method].ready = true
+        await released
+        if (reply === 'failed') throw new Error('No answer (test)')
+        return answer
+      }
+    },
+    [method, reply] as const
+  )
+  return {
+    held: () => expect.poll(() => a.app.evaluate((_e, m) => !!(globalThis as any).__held[m]?.ready, method)).toBe(true),
+    release: () => a.app.evaluate((_e, m) => (globalThis as any).__held[m].release(), method)
+  }
+}
+/** No button here looks available while pressing it would do nothing. */
+async function expectAllDisabled(scope: Locator, why?: string) {
+  const buttons = await scope.getByRole('button').all()
+  expect(buttons.length).toBeGreaterThan(0)
+  for (const b of buttons) await expect(b, why).toBeDisabled({ timeout: 2000 })
+}
+
 /** A working AAPL buy on the chart; `drag` moves its line, `cancel` clicks its ×. */
 async function chartOrder(page: Page) {
   const chart = panel(page, 'chart')
@@ -53,24 +94,31 @@ async function chartOrder(page: Page) {
     return { x: b.x, y: b.y + (await engine((e, p) => e.mainScale.toY(p), price)) }
   }
   return {
-    async drag() {
+    async drag(reviewed = true) {
       const { x, y } = await spot()
       await page.mouse.move(x + 100, y)
       await page.mouse.down()
       await page.mouse.move(x + 100, y + 30, { steps: 6 })
       await page.mouse.up()
       const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
-      await expect(dialog.locator('.frozen-change')).toBeVisible()
+      await expect(dialog).toBeVisible()
+      if (reviewed) await expect(dialog.locator('.frozen-change')).toBeVisible()
       return dialog
     },
     async cancel() {
       const { x, y } = await spot()
-      const dx = await engine((e, p) => {
-        const yy = e.mainScale.toY(p)
-        for (let i = e.plotWidth - 4; i > e.plotWidth - 60; i--) if (e.hitTest(i, yy).kind === 'order-cancel') return i
-        return -1
-      }, price)
-      expect(dx).toBeGreaterThan(0)
+      // The × can be hit once the chart has painted the line.
+      let dx = -1
+      await expect
+        .poll(async () => {
+          dx = await engine((e, p) => {
+            const yy = e.mainScale.toY(p)
+            for (let i = e.plotWidth - 4; i > e.plotWidth - 60; i--) if (e.hitTest(i, yy).kind === 'order-cancel') return i
+            return -1
+          }, price)
+          return dx
+        })
+        .toBeGreaterThan(0)
       await page.mouse.click(x + dx, y)
       const dialog = page.getByRole('alertdialog', { name: 'Cancel order?' })
       await expect(dialog).toBeVisible()
@@ -175,6 +223,173 @@ test('chart: once a change is being sent, Escape does not pretend it was kept', 
   await hooks((t) => t.settle!(false))
   await expect(dialog).toHaveCount(0)
   expect((await sent(page)).replace).toBe(0)
+})
+
+test('chart: Keep works until the change or cancel is sent, then nothing can be pressed until the reply, whatever it is', async () => {
+  const page = await start()
+  const line = await chartOrder(page)
+  const keep = (d: Locator) => d.getByRole('button', { name: 'Keep' })
+
+  // While the review loads, and after it failed, Keep keeps.
+  for (const failed of [false, true]) {
+    const review = await hold('orders.preview', 'failed')
+    const dialog = await line.drag(false)
+    await review.held()
+    if (failed) {
+      await review.release()
+      await expect(dialog).toContainText('No answer (test)')
+    }
+    await keep(dialog).click()
+    await expect(dialog).toHaveCount(0)
+    if (!failed) await review.release()
+  }
+
+  const inFlight = async (dialog: Locator, confirm: RegExp | string, method: string, reply: Reply) => {
+    const answer = await hold(method, reply)
+    await dialog.getByRole('button', { name: confirm }).click()
+    await answer.held()
+    await expectAllDisabled(dialog, reply)
+    // Escape and a click beside the dialog do not pretend either.
+    await page.keyboard.press('Escape')
+    await page.mouse.click(5, 5)
+    await expect(dialog).toBeVisible()
+    await answer.release()
+    await expect(dialog, reply).toHaveCount(0)
+  }
+  for (const reply of ['failed', 'refused', 'unknown'] as const) await inFlight(await line.drag(), /^Change to/, 'orders.submit', reply)
+  await inFlight(await line.cancel(), 'Cancel order', 'orders.cancel', 'failed')
+  expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 0 })
+  await inFlight(await line.cancel(), 'Cancel order', 'orders.cancel', 'sent')
+  expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 1 })
+})
+
+test('chart: a sent change holds its dialog until the reply', async () => {
+  const page = await start()
+  const line = await chartOrder(page)
+  const dialog = await line.drag()
+  const answer = await hold('orders.submit', 'sent')
+  await dialog.getByRole('button', { name: /^Change to/ }).click()
+  await answer.held()
+  expect(await sent(page)).toEqual({ place: 1, replace: 1, cancel: 0 })
+  await expectAllDisabled(dialog)
+  await answer.release()
+  await expect(dialog).toHaveCount(0)
+  expect(await sent(page)).toEqual({ place: 1, replace: 1, cancel: 0 })
+})
+
+test('orders: "Send another cancel?" cannot be kept once sent, even when another row finishes meanwhile', async () => {
+  const lost = { on: 'cancel', kind: 'fail-before' }
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([lost, lost]), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  try {
+    const page = await start({ server })
+    for (const s of ['AAPL', 'MSFT']) expect((await placeOrder(page, order(s, 1))).ok).toBe(true)
+    await showTab(page, 'Orders')
+    const orders = panel(page, 'orders')
+    await orders.getByRole('button', { name: /^Working/ }).click()
+    // the row names the order by its number: AAPL is #1000, MSFT #1001
+    const unknown = (s: string) => orders.locator('.inflight-row', { hasText: 'Outcome unknown' }).filter({ hasText: s === 'AAPL' ? '#1000' : '#1001' })
+    for (const s of ['AAPL', 'MSFT']) {
+      await orders.locator('tbody tr', { hasText: s }).getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(unknown(s)).toBeVisible()
+    }
+    const again = unknown('AAPL').getByRole('button', { name: 'Cancel again…' })
+    const dialog = page.getByRole('alertdialog', { name: 'Send another cancel?' })
+    const send = dialog.getByRole('button', { name: 'Send another cancel' })
+
+    for (const reply of ['failed', 'refused', 'unknown'] as const) {
+      await again.click()
+      const answer = await hold('orders.submit', reply)
+      await send.click()
+      await answer.held()
+      await expectAllDisabled(dialog, reply)
+      await answer.release()
+      await expect(dialog, reply).toHaveCount(0)
+    }
+    expect((await sent(page)).cancel).toBe(2)
+
+    // MSFT's Recheck starts before the dialog opens and ends while AAPL's cancel is on its way.
+    const review = await hold('orders.cancelAgain', 'sent')
+    await again.click()
+    await review.held()
+    const recheck = await hold('intents.recheck', 'sent')
+    await unknown('MSFT').getByRole('button', { name: 'Recheck' }).click()
+    await recheck.held()
+    await review.release()
+    await expect(dialog).toBeVisible()
+    const answer = await hold('orders.submit', 'sent')
+    await send.click()
+    await answer.held()
+    await recheck.release()
+    await settled(page)
+    await expectAllDisabled(dialog, 'after the other row finished')
+    await answer.release()
+    await expect(dialog).toHaveCount(0)
+    expect((await sent(page)).cancel).toBe(3)
+  } finally {
+    await a.close()
+    await server.stop()
+  }
+})
+
+test('ticket, order change, Cancel all and agent approval: while the reply is held no button is ignored, and afterwards they work', async () => {
+  const page = await start()
+  // ticket
+  const { ticket, send } = await reviewedTicket(page)
+  let answer = await hold('orders.submit', 'failed')
+  await send.click()
+  await answer.held()
+  await expectAllDisabled(ticket.locator('.ticket-actions'), 'ticket')
+  await answer.release()
+  await expect(ticket.getByRole('button', { name: 'Edit order' })).toBeEnabled()
+  answer = await hold('orders.submit', 'sent')
+  await send.click()
+  await answer.held()
+  await expectAllDisabled(ticket.locator('.ticket-actions'), 'ticket')
+  await answer.release()
+  await expect(ticket.getByRole('button', { name: /^New order/ })).toBeEnabled()
+  expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 0 })
+
+  // changing a price in Orders
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  await orders.locator('tbody tr .clickable').first().click()
+  await orders.locator('.inline-num').fill('1.05')
+  await orders.locator('.inline-num').press('Enter')
+  const change = orders.locator('.inline-confirm')
+  await expect(change).toBeVisible()
+  answer = await hold('orders.submit', 'failed')
+  await change.getByRole('button', { name: /^Send change/ }).click()
+  await answer.held()
+  await expectAllDisabled(change, 'order change')
+  await answer.release()
+  await expect(change).toHaveCount(0)
+
+  // Cancel all
+  answer = await hold('orders.cancel', 'failed')
+  page.once('dialog', (d) => void d.accept())
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await answer.held()
+  await expect(orders.getByRole('button', { name: 'Cancelling…' })).toBeDisabled()
+  await answer.release()
+  await expect(orders.getByRole('button', { name: 'Cancel all' })).toBeEnabled()
+
+  // agent approval
+  const ask = await agent(page)
+  const { answer: agentAnswer } = await ask('NVDA')
+  const modal = page.locator('.approval')
+  answer = await hold('approvals.respond', 'failed')
+  await modal.getByRole('button', { name: 'Approve' }).click()
+  await answer.held()
+  await expectAllDisabled(modal, 'approval')
+  await page.keyboard.press('Escape')
+  await expect(modal).toBeVisible()
+  await answer.release()
+  await expect(modal.locator('.error-box')).toContainText('No answer (test)')
+  await modal.getByRole('button', { name: 'Reject' }).click()
+  await expect(modal).toHaveCount(0)
+  expect(await agentAnswer).toMatch(/reject/i)
+  expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 0 })
 })
 
 test('lock screen: Enter unlocks and never reaches the dialog underneath', async () => {

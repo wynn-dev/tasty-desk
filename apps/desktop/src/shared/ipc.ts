@@ -22,6 +22,7 @@ import type {
   VolSurface,
   Watchlist,
 } from './types'
+import type { CancelTarget } from './cancels'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
@@ -47,6 +48,7 @@ export const IPC = {
   preview: 'order:preview',
   submitIntent: 'order:submitIntent',
   cancelOrder: 'order:cancel',
+  planCancels: 'order:planCancels',
   cancelOrders: 'order:cancelMany',
   reviewCancelAgain: 'order:reviewCancelAgain',
   intents: 'intent:list',
@@ -114,15 +116,14 @@ export const EVT = {
 /** A candle update; `stale` marks bars from the startup cache. */
 export type DesktopCandleUpdate = CandleUpdate & { stale?: boolean }
 
-/** One cancel of a Cancel All batch. */
-export interface CancelJob {
-  accountNumber: string
-  orderId?: string
-  complexOrderId?: string
-  /** what the authorization prompt and the result call it, e.g. "#123 Buy 1 AAPL" */
-  label: string
+/** What a batch of cancels will hit, written by main from the exact targets. Confirming its id cancels those and nothing else. */
+export interface CancelPlan {
+  id: string
+  /** one group per account, one line per order or bracket */
+  groups: { title: string; lines: string[] }[]
 }
 
+/** One per target of the plan, in its order. `error`: definitely not sent. */
 export interface CancelJobResult {
   label: string
   intent?: OrderIntent
@@ -170,9 +171,11 @@ export interface TastyApi {
   /** Send exactly that intent, at most once (retried with the same id if the link drops). */
   submitIntent(p: SubmitParams): Promise<OrderIntent>
   /** Cancel an order or a complex order (main adds the idempotency key). */
-  cancelOrder(p: { accountNumber: string; orderId?: string; complexOrderId?: string }): Promise<OrderIntent>
-  /** Cancel All: ONE authorization prompt listing every order, then one cancel each (at most 4 at a time). */
-  cancelOrders(jobs: CancelJob[]): Promise<CancelJobResult[]>
+  cancelOrder(p: CancelTarget): Promise<OrderIntent>
+  /** Cancel All or a bracket, step 1: the exact list to confirm. Sends nothing. */
+  planCancels(targets: CancelTarget[]): Promise<CancelPlan>
+  /** Step 2: ONE authorization prompt with the same list, then one cancel each (at most 4 at a time). A plan works once. */
+  cancelOrders(planId: string): Promise<CancelJobResult[]>
   /** Review another cancel after an unknown one (one of its `cancelAgain`). Sends nothing: show its summary, then submitIntent. */
   reviewCancelAgain(intentId: string, orderId?: string): Promise<OrderIntent>
   /** Recent intents (all devices and agents), newest first. */

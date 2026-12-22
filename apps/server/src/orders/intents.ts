@@ -243,6 +243,7 @@ export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderInt
     env: r.env,
     operation: r.operation,
     principal: r.principal,
+    clientRequestId: r.clientRequestId,
     createdAt: r.createdAt,
     expiresAt: r.expiresAt,
     targetOrderId: r.targetOrderId,

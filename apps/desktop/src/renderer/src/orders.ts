@@ -1,7 +1,8 @@
+import { cancelFailure, cancelWaiting, followed } from '@shared/cancels'
+import type { CancelJobResult } from '@shared/ipc'
 import type { Order, OrderIntent, OrderRequest, OrderType, TimeInForce } from '@shared/types'
 
-/** Statuses where an order is still working at the exchange (or about to be). */
-export const WORKING = new Set(['Received', 'Routed', 'In Flight', 'Live', 'Cancel Requested', 'Replace Requested', 'Contingent'])
+export { WORKING } from '@shared/cancels'
 
 /** The replacement for `o` at a new price: the stop trigger for stops, the limit otherwise. */
 export function replaceRequest(o: Order, price: number): OrderRequest {
@@ -45,4 +46,32 @@ export function cancelResultText(i: OrderIntent): string {
   const result = i.broker?.cancelResult
   const check = result === 'mixed' && i.broker?.orders.some((o) => o.filledQuantity) && 'check positions'
   return [result && (CANCEL_RESULT_TEXT[result] ?? result), ...orders, check].filter(Boolean).join(' · ')
+}
+
+/**
+ * A Cancel All as it stands now, from each cancel's latest state (never its
+ * first answer): what failed, what is unknown and what is still being
+ * cancelled. Fills and other endings have their own notice (CancelResults).
+ */
+export function batchStatus(results: CancelJobResult[], intents: ReadonlyMap<string, OrderIntent>): string[] {
+  const failed: string[] = []
+  const unknown: string[] = []
+  let waiting = 0
+  for (const r of results) {
+    const i = r.intent && (followed(intents, r.intent.id) ?? r.intent)
+    if (!i) {
+      failed.push(`${r.label}: ${r.error ?? 'not sent'}`)
+      continue
+    }
+    const why = cancelFailure(i)
+    if (why) failed.push(`${r.label}: ${why}`)
+    else if (i.outcome === 'unknown') {
+      if (!i.acknowledgedAt) unknown.push(r.label)
+    } else if (cancelWaiting(i)) waiting++
+  }
+  return [
+    failed.length && `${failed.length} of ${results.length} cancel(s) did not go through: ${failed.join('; ')}`,
+    unknown.length && `${unknown.length} cancel outcome(s) unknown (never resent automatically): ${unknown.join('; ')}`,
+    waiting && `${waiting} cancel(s) requested, not confirmed yet`
+  ].filter((x): x is string => !!x)
 }

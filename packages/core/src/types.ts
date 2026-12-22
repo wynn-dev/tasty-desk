@@ -846,6 +846,8 @@ export interface OrderIntent {
   env: Env
   operation: IntentOperation
   principal: IntentPrincipal
+  /** the idempotency key its principal sent it with: the link between a send whose answer was lost and this record */
+  clientRequestId?: string
   createdAt: number
   expiresAt: number
   /** replace / cancel: the order acted on */
@@ -877,6 +879,10 @@ export interface OrderIntent {
    */
   acknowledgedAt?: number
   acknowledgedBy?: string
+  /** set by the desktop: this device's own action was shown as unknown before, so a failure must still be reported */
+  wasUnknown?: boolean
+  /** set by the desktop on its stand-in for a send whose answer was lost: the server's record of it */
+  replacedBy?: string
   /** every device that acknowledged the warning or result, when, and the `broker.updatedAt` it was shown (0 without one): anything newer is unseen again */
   acknowledgements?: { by: string; at: number; seen?: number }[]
   /** an operator alarm about this intent (e.g. persistence failed after the broker answered) */

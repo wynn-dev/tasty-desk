@@ -328,7 +328,8 @@ export interface Methods {
   'orders.cancel': { params: CancelParams; result: OrderIntent }
   /** review another cancel after an unknown one (nothing is sent until orders.submit) */
   'orders.cancelAgain': { params: CancelAgainParams; result: OrderIntent }
-  'intents.get': { params: { intentId: string }; result: OrderIntent }
+  /** by id, or this device's own by the request id it was sent with (`not_found` = the server has no record of it) */
+  'intents.get': { params: { intentId: string } | { accountNumber: string; clientRequestId: string }; result: OrderIntent }
   /** recent intents; `unresolved: true` lists every unknown/pending one, and this device's cancels that ended with a fill (or otherwise) it has not acknowledged since, regardless of age (no recency limit) */
   'intents.list': { params: { accountNumber?: string; limit?: number; since?: number; unresolved?: boolean } | void; result: OrderIntent[] }
   /** look for evidence of an unknown outcome now */

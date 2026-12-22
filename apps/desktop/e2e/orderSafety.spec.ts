@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
-import { startSimServer } from '../scripts/sim-server.mjs'
+import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
+import { dropProxy } from './dropProxy'
 
 // Regression tests for the order-safety re-review (desktop side), against a
 // simulator server. TDSRV_SIM_FAULTS injects broker faults (simulator only).
@@ -160,8 +161,8 @@ test('H4: Cancel All asks once, listing every order, and each cancel runs under 
   const orders = panel(page, 'orders')
   await orders.getByRole('button', { name: /^Working/ }).click()
   await expect(orders.locator('tbody tr')).toHaveCount(3)
-  page.once('dialog', (d) => void d.accept())
   await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel orders' }).click()
   await expect.poll(() => hooks(a, (t) => t.prompts.length)).toBe(n0 + 1)
   const prompt = await hooks(a, (t) => t.prompts.at(-1)!)
   expect(prompt).toMatch(/^cancel 3 orders on 5WT00001/)
@@ -196,8 +197,8 @@ test('H8: Cancel All reports an unknown cancel outcome as unknown, not as failed
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
   await orders.getByRole('button', { name: /^Working/ }).click()
-  page.once('dialog', (d) => void d.accept())
   await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel orders' }).click()
   const box = orders.locator('.error-box')
   await expect(box).toContainText('outcome(s) unknown')
   await expect(box).not.toContainText('did not go through')
@@ -581,5 +582,310 @@ test('another cancel rejected because the order just filled shows the fill, and 
   await page.waitForTimeout(500)
   await expect(result).toHaveCount(0)
   await a.close()
+  await server.stop()
+})
+
+/** The Working list of the Orders panel. */
+async function workingOrders(page: Launched['page']) {
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  return orders
+}
+
+test('Cancel All lists the exact orders also when no unlock is asked; a label cannot change that, and none is dropped', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(() => (window as any).tasty.updateLock({ orderAuth: 'unlock' }))
+  const id: string[] = []
+  for (const sym of ['AAPL', 'MSFT']) id.push((await placeOrder(page, order(1, sym))).intent.broker.orderId)
+  const orders = await workingOrders(page)
+  await expect(orders.locator('tbody tr')).toHaveCount(2)
+  const n0 = await hooks(a, (t) => t.prompts.length)
+  const dialog = page.getByRole('alertdialog')
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await expect(dialog).toContainText('2 orders on 5WT00001')
+  await expect(dialog).toContainText(new RegExp(`#${id[0]} [^#]*AAPL`))
+  await expect(dialog).toContainText(new RegExp(`#${id[1]} [^#]*MSFT`))
+  await expect(dialog.getByRole('button', { name: 'Keep' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(orders.getByRole('button', { name: 'Cancel all' })).toBeFocused()
+  for (const x of id) expect(await cancelsOf(page, x)).toBe(0)
+
+  // a renderer that calls the MSFT order an AAPL one: main says, and cancels, MSFT; the list works once
+  const r = await page.evaluate(async (ids) => {
+    const { tasty } = window as any
+    const plan = await tasty.planCancels([{ accountNumber: '5WT00001', orderId: ids[1], label: `#${ids[0]} Buy to Open 1 AAPL` }])
+    const results = await tasty.cancelOrders(plan.id)
+    const again = await tasty.cancelOrders(plan.id).then(() => 'sent', (e: Error) => e.message)
+    const many = await tasty.planCancels(Array.from({ length: 501 }, (_, i) => ({ accountNumber: '5WT00001', orderId: String(900000 + i) })))
+    const all = await tasty.cancelOrders(many.id)
+    return { line: plan.groups[0].lines[0], target: results[0].intent.targetOrderId, again, lines: many.groups[0].lines.length, answered: all.filter((x: any) => x.intent || x.error).length }
+  }, id)
+  expect(r.line).toMatch(new RegExp(`^#${id[1]} .*MSFT`))
+  expect(r.target).toBe(id[1])
+  expect(r.again).toContain('out of date')
+  expect(r).toMatchObject({ lines: 501, answered: 501 })
+  expect(await cancelsOf(page, id[0])).toBe(0)
+  expect(await hooks(a, (t) => t.prompts.length)).toBe(n0)
+})
+
+test('an order that partly fills while it is cancelled is reported, with the number filled, until dismissed', async () => {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
+  a = await launch({ server })
+  const { page } = a
+  await expectConnected(page)
+  const ten = order(1, 'AAPL')
+  ten.legs[0].quantity = 10
+  await placeOrder(page, ten)
+  const orders = await workingOrders(page)
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel orders' }).click()
+  const result = page.locator('.cancel-results')
+  await expect(result).toContainText('partly filled, rest cancelled')
+  await expect(result).toContainText('filled 5 of 10')
+  await expect(orders.locator('tbody tr')).toHaveCount(0)
+  // it is not a failure, nor still waiting
+  await expect(orders.locator('.error-box')).toHaveCount(0)
+  await page.reload()
+  await expect(result).toContainText('filled 5 of 10')
+  await result.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(result).toHaveCount(0)
+  await page.reload()
+  await expectConnected(page)
+  await expect(result).toHaveCount(0)
+  await a.close()
+  await server.stop()
+})
+
+/** Review an order in the ticket, lose what `lost` says while it is sent, and give up on that connection. */
+async function sendAndLose(lost: 'answers' | 'requests') {
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  a = await launch({ server, permissions: false, env: proxy.env() })
+  const { page } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await expect(send).toBeVisible()
+  proxy.lose(lost)
+  await send.click()
+  await page.waitForTimeout(700)
+  proxy.cut()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  await expect(ticket).toContainText(/outcome unknown/i)
+  await expect(ticket).not.toContainText('did not go through')
+  await expect(send).toHaveCount(0)
+  const back = async () => {
+    proxy.restore()
+    await page.evaluate(() => void (window as any).tasty.reconnectServer())
+    await expectConnected(page)
+  }
+  /** every intent and order there is, from the server */
+  const all = () => page.evaluate(async () => (await (window as any).tasty.intents()).map((i: any) => [i.operation, i.outcome]))
+  const stop = async () => {
+    await a.close()
+    await proxy.stop()
+    await server.stop()
+  }
+  return { page, proxy, ticket, send, back, all, stop }
+}
+
+test('a send whose answer is lost is unknown with no Send, until the server shows it was accepted', async () => {
+  const { page, ticket, send, back, all, stop } = await sendAndLose('answers')
+  await back()
+  await expect(ticket).not.toContainText(/outcome unknown/i)
+  await expect(send).toHaveCount(0)
+  expect(await all()).toEqual([['place', 'accepted']])
+  const orders = await workingOrders(page)
+  await expect(orders.locator('tbody tr')).toHaveCount(1)
+  await stop()
+})
+
+test('a send that never reached the server stays unknown, with no Send, while the server could still send it', async () => {
+  const { page, ticket, send, back, all, stop } = await sendAndLose('requests')
+  await back()
+  await page.waitForTimeout(1500)
+  await expect(ticket).toContainText(/outcome unknown/i)
+  await expect(send).toHaveCount(0)
+  expect(await all()).toEqual([['place', 'unknown']])
+  await stop()
+})
+
+/** The desk behind a proxy that can lose its traffic, with one resting AAPL order. */
+async function behindProxy(faults: object[] = [], quantity = 1) {
+  const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify(faults), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  const proxy = await dropProxy(server)
+  a = await launch({ server, permissions: false, env: proxy.env() })
+  const { page } = a
+  await expectConnected(page)
+  const o = order(1, 'AAPL')
+  o.legs[0].quantity = quantity
+  const id: string = (await placeOrder(page, o)).intent.broker.orderId
+  const orders = await workingOrders(page)
+  return {
+    server,
+    page,
+    id,
+    orders,
+    unknown: orders.locator('.inflight-row', { hasText: 'Outcome unknown' }),
+    /** do `send`, but its answer never arrives and the connection stays down until back() */
+    async loseAnswer(send: () => Promise<void>) {
+      proxy.lose('answers')
+      await send()
+      await page.waitForTimeout(700)
+      proxy.cut()
+      await page.evaluate(() => void (window as any).tasty.reconnectServer())
+    },
+    async back() {
+      proxy.restore()
+      await page.evaluate(() => void (window as any).tasty.reconnectServer())
+      await expectConnected(page)
+    },
+    async stop() {
+      await a.close()
+      await proxy.stop()
+      await server.stop()
+    }
+  }
+}
+
+/** Another device cancels the order and the broker's answer is lost: any other cancel is refused from now on. */
+async function phoneHoldsCancel(server: SimServer, orderId: string) {
+  const phone = await pairPhone(server, 'read,preview,trade,modify')
+  expect((await phone.cancelOrder({ accountNumber: '5WT00001', orderId, clientRequestId: crypto.randomUUID() })).outcome).toBe('unknown')
+  return phone
+}
+
+test('a lost cancel that partly filled is found by its request id, behind 101 newer reviews', async () => {
+  const { server, page, id, orders, unknown, loseAnswer, back, stop } = await behindProxy([{ on: 'cancel', kind: 'fill-first' }], 10)
+  await loseAnswer(() => orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click())
+  await expect(unknown).toContainText(`#${id}`)
+  const phone = await pairPhone(server)
+  for (let n = 0; n < 101; n++) await phone.call('orders.preview', { accountNumber: '5WT00001', order: order(1) as any, clientRequestId: crypto.randomUUID() })
+  phone.close()
+  await back()
+  await expect(page.locator('.cancel-results .alarm')).toHaveCount(1)
+  await expect(page.locator('.cancel-results .alarm')).toContainText(`#${id} filled 5 of 10`)
+  await expect(unknown).toHaveCount(0)
+  await stop()
+})
+
+test('Cancel All shows a refusal whose answer was lost, only on the account it was confirmed on', async () => {
+  const { server, page, id, orders, unknown, loseAnswer, back, stop } = await behindProxy([{ on: 'cancel', kind: 'fail-before' }])
+  const phone = await phoneHoldsCancel(server, id)
+  await expect(unknown).toHaveCount(1)
+  await loseAnswer(async () => {
+    await orders.getByRole('button', { name: 'Cancel all' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel orders' }).click()
+  })
+  const result = orders.locator('.error-box')
+  await expect(result).toContainText('1 cancel outcome(s) unknown')
+  await back()
+  await expect(result).toHaveCount(1)
+  await expect(result).toContainText('1 of 1 cancel(s) did not go through')
+  await expect(result).toContainText('refused')
+  await expect(orders.locator('tbody tr')).toHaveCount(1)
+  // it belongs to its account
+  const select = (acct: string) => page.evaluate((x) => (window as any).tasty.selectAccount(x), acct)
+  await select('5WT00002')
+  await expect(orders.locator('tbody tr')).toHaveCount(0)
+  await expect(orders.locator('.error-box')).toHaveCount(0)
+  await select('5WT00001')
+  await expect(result).toContainText('1 of 1 cancel(s) did not go through')
+  phone.close()
+  await stop()
+})
+
+test('a single cancel whose lost answer was a refusal says so, until dismissed', async () => {
+  const { server, page, id, orders, unknown, loseAnswer, back, stop } = await behindProxy([{ on: 'cancel', kind: 'fail-before' }])
+  const phone = await phoneHoldsCancel(server, id)
+  await loseAnswer(() => orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click())
+  await expect(unknown).toHaveCount(2)
+  await back()
+  await expect(unknown).toHaveCount(1) // the phone's
+  const failed = orders.locator('.error-box')
+  await expect(failed).toContainText('did not go through: refused')
+  await page.reload()
+  await expect(failed).toContainText('did not go through: refused')
+  await failed.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(failed).toHaveCount(0)
+  phone.close()
+  await stop()
+})
+
+test('a lost cancel that never reached the server: only the exact lookup says there is no record', async () => {
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  a = await launch({ server, permissions: false, env: proxy.env() })
+  const { page } = a
+  await expectConnected(page)
+  await placeOrder(page, order(1, 'AAPL'))
+  const orders = await workingOrders(page)
+  proxy.lose('requests')
+  await orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.waitForTimeout(700)
+  proxy.cut()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  const unknown = orders.locator('.inflight-row')
+  await expect(unknown).toContainText('Outcome unknown')
+  await expect(unknown).not.toContainText('no record')
+  await unknown.getByRole('button', { name: 'Recheck' }).click()
+  await expect(unknown).toContainText('(incomplete)')
+  await expect(unknown).not.toContainText('no record')
+  proxy.restore()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  await expect(unknown).toContainText('The server has no record of this cancel.')
+  await expect(orders.locator('tbody tr')).toHaveCount(1)
+  await a.close()
+  await proxy.stop()
+  await server.stop()
+})
+
+test('a quick send whose answer is lost is unknown in the ticket, until the server record replaces it', async () => {
+  const { page, loseAnswer, back, stop } = await behindProxy()
+  await page.evaluate(() => (window as any).tasty.updateSettings({ confirmOrders: false }))
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  await loseAnswer(() => ticket.locator('button.primary').click())
+  await expect(ticket).toContainText(/outcome unknown/i)
+  await back()
+  await expect(ticket.locator('.ok-box')).toBeVisible()
+  await expect(ticket).not.toContainText(/outcome unknown/i)
+  expect(await dispatched(page, 'MSFT')).toEqual({ sent: 1, reviews: 1 })
+  await stop()
+})
+
+test('a cancel whose answer is lost is unknown, and the server record replaces it', async () => {
+  const server = await startSimServer()
+  const proxy = await dropProxy(server)
+  a = await launch({ server, permissions: false, env: proxy.env() })
+  const { page } = a
+  await expectConnected(page)
+  const id = (await placeOrder(page, order(1, 'AAPL'))).intent.broker.orderId
+  const orders = await workingOrders(page)
+  proxy.lose('answers')
+  await orders.locator('tbody tr').getByRole('button', { name: 'Cancel', exact: true }).click()
+  await page.waitForTimeout(700)
+  proxy.cut()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  await expect(orders.locator('.inflight-row')).toContainText('Outcome unknown')
+  await expect(orders.locator('.inflight-row')).toContainText(`#${id}`)
+  proxy.restore()
+  await page.evaluate(() => void (window as any).tasty.reconnectServer())
+  await expectConnected(page)
+  await expect(orders.locator('.inflight-row')).toHaveCount(0)
+  await expect(orders.locator('tbody tr')).toHaveCount(0)
+  expect(await cancelsOf(page, id)).toBe(1)
+  await a.close()
+  await proxy.stop()
   await server.stop()
 })

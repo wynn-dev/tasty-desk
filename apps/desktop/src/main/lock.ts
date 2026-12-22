@@ -1,6 +1,6 @@
 import { app, powerMonitor, systemPreferences } from 'electron'
 import type { LockSettings, LockState } from '@shared/desktop'
-import type { Order, OrderIntent, OrderRequest } from '@shared/types'
+import type { OrderIntent, OrderRequest } from '@shared/types'
 
 export const DEFAULT_LOCK: LockSettings = { enabled: true, idleMinutes: 5, orderAuth: 'every' }
 
@@ -299,8 +299,8 @@ export function describeOrder(o: Pick<OrderRequest, 'legs' | 'orderType' | 'pric
 }
 
 /** macOS shows: "Tasty Desk" is trying to <prompt>. */
-export function orderPrompt(method: string, params: unknown, orders: Order[], intents: ReadonlyMap<string, OrderIntent>): string {
-  const p = (params ?? {}) as { intentId?: string; accountNumber?: string; orderId?: string; complexOrderId?: string }
+export function orderPrompt(method: string, params: unknown, intents: ReadonlyMap<string, OrderIntent>): string {
+  const p = (params ?? {}) as { intentId?: string; accountNumber?: string }
   switch (method) {
     case 'orders.submit': {
       // Show exactly what the server will send: the frozen, reviewed request.
@@ -309,11 +309,6 @@ export function orderPrompt(method: string, params: unknown, orders: Order[], in
       const what = it.operation === 'replace' ? 'change an order' : it.operation === 'cancel' ? 'cancel an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
       // The server's summary already names the account and environment.
       return `${what}: ${it.summary.join(', ')}`
-    }
-    case 'orders.cancel': {
-      if (p.complexOrderId) return `cancel a bracket order on ${p.accountNumber ?? 'your account'}`
-      const known = p.orderId ? orders.find((o) => o.id === p.orderId) : undefined
-      return known ? `cancel an order on ${p.accountNumber}: ${describeOrder(known as unknown as OrderRequest)}` : `cancel an order on ${p.accountNumber ?? 'your account'}`
     }
     default:
       return 'send an order action'

@@ -1965,6 +1965,10 @@ body:has(.app.locked) .modal-backdrop {
   display: inline-flex;
   gap: 4px;
 }
+.cancel-list {
+  max-height: 45vh;
+  overflow: auto;
+}
 .cancel-results {
   max-height: 30vh;
   overflow: auto;

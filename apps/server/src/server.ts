@@ -1183,7 +1183,10 @@ export class DeskServer {
         orderId: p.orderId === undefined ? undefined : str(p.orderId, 'orderId', 64),
         clientRequestId: str(p.clientRequestId, 'clientRequestId', 128)
       }),
-    'intents.get': (_c, p) => this.engine.get(null, str(p.intentId, 'intentId', 64)),
+    'intents.get': (c, p) =>
+      p.clientRequestId === undefined
+        ? this.engine.get(null, str(p.intentId, 'intentId', 64))
+        : this.engine.byRequest(this.devicePrincipal(c), str(p.accountNumber, 'accountNumber', 32), str(p.clientRequestId, 'clientRequestId', 128)),
     'intents.list': (c, p) =>
       this.engine.list({
         account: p.accountNumber === undefined ? undefined : str(p.accountNumber, 'accountNumber', 32),

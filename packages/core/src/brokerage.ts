@@ -44,10 +44,12 @@ const RESYNC_RETRIES = 4
  * complex order with its members. Whatever is not one is skipped.
  */
 function ordersIn(d: any, acct: string): Order[] {
-  const group = (x: any) => (isObj(x) ? [x['trigger-order'], ...(Array.isArray(x.orders) ? x.orders : [])] : [])
+  // An order nested in a complex order belongs to it, also when it does not say so itself.
+  const group = (x: any) =>
+    isObj(x) ? [x['trigger-order'], ...(Array.isArray(x.orders) ? x.orders : [])].map((o) => (isObj(o) && hasId(x) ? { ...o, 'complex-order-id': o['complex-order-id'] ?? x.id } : o)) : []
   const found = isObj(d) ? [d, d.order, ...(Array.isArray(d.items) ? d.items : []), ...group(d), ...group(d['complex-order'])] : []
   return found.flatMap((o) => {
-    if (!isObj(o) || !hasId(o) || o['account-number'] !== acct || !Array.isArray(o.legs)) return []
+    if (!isObj(o) || !hasId(o) || o['account-number'] !== acct || (!Array.isArray(o.legs) && typeof o.status !== 'string')) return []
     try {
       return [mapOrder(o)]
     } catch {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { cancelResultText } from '../src/renderer/src/orders'
 import { acknowledgement, cancelResults, shownVersion } from '../src/shared/cancels'
 import type { OrderIntent } from '../src/shared/types'
 
@@ -42,5 +43,13 @@ describe('the notice of a cancel that ended with a fill', () => {
     expect(shown([group, cancel('b', 2, { broker: orders('1', '2', '3') })])).toEqual([['b', ['a', 'b']]])
     // one from another device takes nothing over
     expect(shown([rejected, cancel('b', 2, { principal: { kind: 'device', id: 'phone' } })])).toEqual([['a', ['a']]])
+  })
+})
+
+describe('a mixed result in words', () => {
+  const mixed = (...orders: object[]) => cancelResultText(cancel('a', 1, { broker: { cancelResult: 'mixed', updatedAt: 1, orders } }))
+  it('speaks of a fill only when an order shows one', () => {
+    expect(mixed({ id: '1', status: 'Cancelled', quantity: 1 }, { id: '2', status: 'Expired', quantity: 1 })).toBe('the orders ended differently · #1 Cancelled · #2 Expired')
+    expect(mixed({ id: '1', status: 'Cancelled', quantity: 1 }, { id: '2', status: 'Filled', quantity: 1, filledQuantity: 1 })).toBe('the orders ended differently · #1 Cancelled · #2 filled 1 of 1 (Filled) · check positions')
   })
 })

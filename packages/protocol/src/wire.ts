@@ -284,6 +284,8 @@ export interface CancelAgainParams {
   accountNumber: string
   /** the cancel whose outcome is unknown (`canCancelAgain` on it says this is available) */
   intentId: string
+  /** only this order of the group that cancel was for (default: everything of it still open) */
+  orderId?: string
   clientRequestId: string
 }
 

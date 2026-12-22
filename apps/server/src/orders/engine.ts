@@ -1,4 +1,4 @@
-import { closingAction, compareVersions, easternDate, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder } from '@tasty-desk/core'
+import { closingAction, compareVersions, easternDate, executedLeg, isBuy, isTerminal, toApiBracket, toApiOrder, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -21,8 +21,8 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
-import { IntentStore, mayCancelAgain, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
-import { Reconciler, allWorking, brokerOrder, putOrder } from './reconciler'
+import { IntentStore, isWorking, mayCancelAgain, outcomeOf, reaches, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
+import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
 // devices and agents alike:
@@ -122,6 +122,8 @@ export interface CancelParams {
 export interface CancelAgainParams {
   accountNumber: string
   intentId: string
+  /** only this order of the group the first cancel was for (default: everything of it still open) */
+  orderId?: string
   clientRequestId: string
 }
 
@@ -216,7 +218,7 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
 interface Facts {
   /** replace: the original order as it is now */
   original?: Order
-  /** another cancel after an unknown one: its targets as they are now */
+  /** cancel of a group, or another one after an unknown one: its orders as they are now */
   targets?: Order[]
 }
 
@@ -234,6 +236,18 @@ function materialOf(o: Order) {
     gtcDate: o.gtcDate ?? null,
     legs: o.legs.map((l) => ({ symbol: l.symbol, quantity: l.quantity, action: l.action }))
   }
+}
+
+/** The newer of an answer and the account store's version of the order. */
+function newest(port: BrokerPort, o: Order): Order {
+  const cached = port.store(o.accountNumber).order(o.id)
+  return cached && compareVersions(o, cached) === 'take' ? cached : o
+}
+
+/** The open orders of these are exactly the ones a cancel's review listed. */
+function sameOpen(components: string[] | undefined, orders: Order[]): boolean {
+  const open = orders.filter((o) => !isTerminal(o.status))
+  return open.length === components?.length && open.every((o) => components.includes(o.id))
 }
 
 /** Why a cancel is not sent: another one of the same order already was. */
@@ -281,7 +295,7 @@ export class OrderEngine {
       broker: () => opts.broker()?.port ?? null,
       publish: (id) => this.publishById(id),
       alarm: (a) => opts.alarm(a),
-      laterCancel: (r) => (this.intents.sentCancel(r, Date.now() - this.ttl)?.dispatchedAt ?? 0) > (r.dispatchedAt ?? 0),
+      laterCancel: (r, orderId) => this.intents.sentCancels(r, Date.now() - this.ttl).some((c) => (c.dispatchedAt ?? 0) > (r.dispatchedAt ?? 0) && reaches(c, orderId, r.context.group ?? r.targetComplexId)),
       fastMs: opts.reconcile?.fastMs,
       slowMs: opts.reconcile?.slowMs,
       fastForMs: opts.reconcile?.fastForMs,
@@ -344,6 +358,12 @@ export class OrderEngine {
 
   private auditActor(p: IntentPrincipal): Pick<AuditRow, 'actor' | 'deviceId'> {
     return p.kind === 'device' ? { actor: 'device', deviceId: p.id } : { actor: 'agent' }
+  }
+
+  /** An order as it is known now: the newer of this answer and what the account stream said, with the most ever seen filled. */
+  private effective(port: BrokerPort, o: Order): Order {
+    const { legs } = this.reconciler.legFills(o.accountNumber, o.id)
+    return withFills(newest(port, o), [...legs].map(([leg, filled]) => ({ leg, filled })))
   }
 
   /** Resolve aliases (e.g. /ES → front month), check types, normalize decimals. */
@@ -459,9 +479,10 @@ export class OrderEngine {
         throw new OrderError('bad_request', `Could not load order ${targetOrderId}: ${(e as Error).message}`)
       }
       port.store(acct.accountNumber).observeOrder(original)
+      original = this.effective(port, original)
       if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
         throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
-      const filled = original.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      const filled = original.legs.map((l) => executedLeg(original.status, l))
       if (filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
         throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
       const c = params.changes
@@ -572,15 +593,18 @@ export class OrderEngine {
   /**
    * Review another cancel of an order whose earlier cancel has an unknown
    * outcome. Never automatic and never an agent's: a device asks for it by
-   * naming that cancel, after a complete recheck since still showed exactly
-   * its target working. `submit` sends it.
+   * naming that cancel, after a complete recheck since still showed one of
+   * its orders working. It is for what is open now, a changed order's
+   * replacement included: the whole group, or one named order of it.
+   * `submit` sends it.
    */
   async prepareCancelAgain(p: EnginePrincipal, params: CancelAgainParams): Promise<OrderIntent> {
     if (p.ref.kind !== 'device') throw new OrderError('forbidden', 'Only a paired device can send another cancel after an unknown one')
     const first = this.intents.get(params.intentId)
     if (!first || first.env !== this.opts.env || first.operation !== 'cancel') throw new OrderError('not_found', 'No such cancel')
     if (first.account !== params.accountNumber) throw new OrderError('bad_request', `This cancel is for account ${first.account}, not ${params.accountNumber}. Nothing was sent.`)
-    return this.reviewCancel(p, { accountNumber: first.account, orderId: first.targetOrderId, complexOrderId: first.targetComplexId, clientRequestId: params.clientRequestId }, first)
+    const orderId = params.orderId ?? first.targetOrderId
+    return this.reviewCancel(p, { accountNumber: first.account, orderId, complexOrderId: orderId ? undefined : first.targetComplexId, clientRequestId: params.clientRequestId }, first)
   }
 
   async prepareCancel(p: EnginePrincipal, params: CancelParams): Promise<OrderIntent> {
@@ -601,12 +625,14 @@ export class OrderEngine {
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
     if (first && !mayCancelAgain(first))
-      throw new OrderError('bad_request', `Another cancel can be sent only while the outcome of the first is unknown and a complete recheck since then still shows its whole target working (intent ${first.id}). Recheck it. Nothing was sent.`)
+      throw new OrderError('bad_request', `Another cancel can be sent only while the outcome of the first is unknown and a complete recheck since then still shows an order of it working (intent ${first.id}). Recheck it. Nothing was sent.`)
     const id = crypto.randomUUID()
     const now = Date.now()
     let loaded: Order[]
     let summary: string[]
     let components: string[]
+    let done: string[] = []
+    let cancelGroup = target.targetComplexId
     let broker: IntentBroker
     if (params.orderId) {
       let o: Order | undefined
@@ -617,6 +643,9 @@ export class OrderEngine {
         throw new OrderError('bad_request', `Could not load order ${params.orderId}: ${(e as Error).message}`)
       }
       loaded = [o]
+      cancelGroup = o.complexOrderId
+      if (first && !reaches(first, o.id, o.complexOrderId) && !first.broker?.orders.some((x) => x.id === o!.id && x.role !== 'replacement'))
+        throw new OrderError('bad_request', `Order ${o.id} is not an order of ${first.targetComplexId ? `complex order ${first.targetComplexId}` : `the cancel of order ${first.targetOrderId}`}. Nothing was sent.`)
       if (isTerminal(o.status)) throw new OrderError('bad_request', `Order ${o.id} is already ${o.status}`)
       components = [o.id]
       summary = [`Cancel order #${o.id} (${o.status})`, ...o.legs.map((l) => `${l.action} ${l.quantity} ${l.symbol}`)]
@@ -633,12 +662,13 @@ export class OrderEngine {
       const open = group.orders.filter((o) => !isTerminal(o.status))
       if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
       components = open.map((o) => o.id)
+      done = group.orders.filter((o) => isTerminal(o.status)).map((o) => o.id)
       summary = [`Cancel complex order ${group.id}: ${open.map((o) => `#${o.id} (${o.status})`).join(', ')}`]
       broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     summary.push(`Account ${acct.accountNumber}`)
     if (first) {
-      this.checkStillWorking(first.context.components, loaded.filter((o) => first.context.components?.includes(o.id)))
+      this.checkStillWorking(components, loaded)
       summary.unshift(`An earlier cancel (intent ${first.id}) has an unknown outcome. This sends another one.`)
     }
     if (params.clientRequestId) {
@@ -655,7 +685,7 @@ export class OrderEngine {
       fingerprint,
       ...target,
       view: { summary, warnings: [] },
-      context: { components, resendOf: first?.id },
+      context: { components, done, group: cancelGroup, resendOf: first?.id },
       broker,
       brokerageGen: gen,
       review: 'reviewed',
@@ -669,21 +699,27 @@ export class OrderEngine {
     // the claim lets one through. One already sent is reported right away.
     broker.orders = broker.orders.map((o) => this.reconciler.known(row.account, o))
     const stored = this.insertOrJoin(p, row)
-    const sent = stored === row ? this.sentCancel(row) : undefined
+    const sent = stored === row ? this.sentCancel(row).holds : undefined
     return sent ? this.refuseRow(row, p, alreadyCancelling(sent)) : toView(stored)
   }
 
-  /** The sent cancel that holds back this one, if any. One sent again passes the unknown cancel it names, and only that one. */
-  private sentCancel(r: IntentRow): IntentRow | undefined {
-    const sent = this.intents.sentCancel(r, Date.now() - this.ttl)
+  /**
+   * The sent cancel that holds back this one, if any. One sent again passes
+   * the unknown cancel it names, and the newest one about each of its orders,
+   * if each of them may be followed by another (`passes`).
+   */
+  private sentCancel(r: IntentRow): { holds?: IntentRow; passes: IntentRow[] } {
+    const sent = this.intents.sentCancels(r, Date.now() - this.ttl)
     const first = r.context.resendOf ? this.intents.get(r.context.resendOf) : undefined
-    if (!first) return sent
-    return sent?.id === first.id && mayCancelAgain(first) ? undefined : (sent ?? first)
+    if (!first) return { holds: sent[0], passes: [] }
+    const newest = (r.context.components ?? []).flatMap((id) => sent.find((c) => reaches(c, id, r.context.group)) ?? [])
+    const passes = [...new Map([first, ...newest].map((c) => [c.id, c])).values()]
+    return { holds: passes.find((c) => !this.intents.current(c) || !mayCancelAgain(c)), passes }
   }
 
-  /** These orders all work, and no other in `orders` is open: a group's DELETE would cancel that one too. */
+  /** What another cancel is for: exactly these orders are open, and one of them is not being cancelled yet. A group's DELETE would cancel any other too. */
   private checkStillWorking(components: string[] | undefined, orders: Order[]) {
-    if (!allWorking(components, orders) || orders.some((o) => !isTerminal(o.status) && !components?.includes(o.id)))
+    if (!sameOpen(components, orders) || !orders.some(isWorking))
       throw new OrderError('bad_request', `The order changed since the recheck (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}); no other cancel was sent. Recheck it.`)
   }
 
@@ -790,13 +826,14 @@ export class OrderEngine {
     }
     let claimed: boolean
     let sent = undefined as IntentRow | undefined
+    let passed: IntentRow[] = []
     try {
       claimed = this.intents.claim(fresh.id, Date.now(), () => {
         p.authorize(fresh)
         // One DELETE per target (M1): whoever claims first sends it.
-        if (fresh.operation === 'cancel') sent = this.sentCancel(fresh)
+        if (fresh.operation === 'cancel') ({ holds: sent, passes: passed } = this.sentCancel(fresh))
         // The recheck that allowed this one is used up: yet another needs its own.
-        if (!sent && fresh.context.resendOf) this.intents.setWorkingSeen(fresh.context.resendOf, null)
+        if (!sent) for (const c of passed) this.intents.setWorkingSeen(c.id, null)
         return !sent
       })
     } catch (e) {
@@ -818,7 +855,7 @@ export class OrderEngine {
       sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
     }
     this.publishSafely(fresh.id)
-    if (fresh.context.resendOf) this.publishSafely(fresh.context.resendOf)
+    for (const c of passed) this.publishSafely(c.id)
     let res: TransmitResult
     try {
       res = await sending
@@ -842,11 +879,9 @@ export class OrderEngine {
     if (r.operation === 'replace' && r.context.original) {
       const o = await port.getOrder(r.account, r.targetOrderId!)
       port.store(r.account).observeOrder(o)
-      // the freshest version we know (the stream may be ahead of the GET)
-      const cached = port.store(r.account).order(o.id)
-      return { original: cached && compareVersions(o, cached) === 'take' ? cached : o }
+      return { original: o }
     }
-    if (r.context.resendOf) {
+    if (r.context.resendOf || r.targetComplexId) {
       const targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
       for (const o of targets) port.store(r.account).observeOrder(o)
       return { targets }
@@ -857,27 +892,23 @@ export class OrderEngine {
   /** Facts about the order itself that must still hold, checked synchronously at the boundary (H7). */
   private finalChecks(r: IntentRow, port: BrokerPort, facts: Facts) {
     if (r.operation === 'replace' && r.context.original) {
-      const o = facts.original
-      if (!o) throw new Error(`Order ${r.targetOrderId} could not be loaded; nothing was sent`)
+      if (!facts.original) throw new Error(`Order ${r.targetOrderId} could not be loaded; nothing was sent`)
+      const o = this.effective(port, facts.original)
       const before = r.context.original
       if (isTerminal(o.status) || !o.editable || !REPLACEABLE.has(o.status))
         throw new Error(`Order ${o.id} is now ${o.status}; the change was not sent. Review it again.`)
-      const filled = o.legs.map((l) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0))
+      const filled = o.legs.map((l) => executedLeg(o.status, l))
       const remaining = o.legs.map((l) => l.remainingQuantity)
       if (canonical(filled) !== canonical(before.filled) || canonical(remaining) !== canonical(before.remaining))
         throw new Error(`Order ${o.id} filled (partly) since the change was reviewed; nothing was sent. Review it again.`)
       if (before.material && canonical(materialOf(o)) !== canonical(before.material))
         throw new Error(`Order ${o.id} changed since the change was reviewed (price, type, time in force or legs); nothing was sent. Review it again.`)
     }
-    if (r.context.resendOf) {
-      const store = port.store(r.account)
-      this.checkStillWorking(
-        r.context.components,
-        (facts.targets ?? []).map((o) => {
-          const cached = store.order(o.id)
-          return cached && compareVersions(o, cached) === 'take' ? cached : o
-        })
-      )
+    if (r.operation === 'cancel' && facts.targets) {
+      const orders = facts.targets.map((o) => newest(port, o))
+      if (r.context.resendOf) this.checkStillWorking(r.context.components, orders)
+      else if (!sameOpen(r.context.components, orders))
+        throw new Error(`The orders of complex order ${r.targetComplexId} changed since the review (${orders.map((o) => `#${o.id} ${o.status}`).join(', ')}). Nothing was sent; review it again.`)
     }
     if (r.operation === 'bracket' && r.context.legs?.[0]) {
       const leg = r.context.legs[0]
@@ -1005,7 +1036,7 @@ export class OrderEngine {
     // the HTTP answer, e.g. a Rejected before an older ack, or a fill before a
     // rejected cancel) before anything is persisted or published (H9).
     try {
-      const seen = this.observed(cur, broker)
+      const seen = [...this.observed(cur, broker), ...(res.kind === 'acknowledged' && cur.operation === 'cancel' ? res.orders : [])]
       if (dispatch === 'rejected' && !seen.length) return { dispatch, broker, error }
       const folded = this.reconciler.fold({ ...cur, dispatch, broker, error }, seen)
       return { dispatch: folded.dispatch ?? dispatch, broker: folded.broker, error: folded.error, alarm: folded.alarm }
@@ -1084,6 +1115,8 @@ export class OrderEngine {
       const o = id ? store.order(id) : undefined
       if (o) out.set(o.id, o)
     }
+    // A cancel's group may have got another order, or one of its orders a replacement.
+    if (r.operation === 'cancel') for (const o of related(r, store.workingOrders())) out.set(o.id, o)
     return [...out.values()]
   }
 
@@ -1189,14 +1222,13 @@ export class OrderEngine {
     return this.intents.get(id)
   }
 
-  /** Every order in any broker answer, before any check. */
+  /** Every order in anything the broker sent, before any check. */
   onOrders(acct: string, orders: Order[]) {
     this.reconciler.onOrders(acct, orders)
   }
 
-  /** Account stream / ack: every accepted order version. */
   onOrder(acct: string, o: Order) {
-    this.reconciler.onOrder(acct, o)
+    this.onOrders(acct, [o])
   }
 
   onResynced(acct: string) {

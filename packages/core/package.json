@@ -10,6 +10,7 @@
     "./agentSettings": "./src/agentSettings.ts",
     "./symbols": "./src/symbols.ts",
     "./orders": "./src/orders.ts",
+    "./orderStatus": "./src/orderStatus.ts",
     "./quoteCodec": "./src/quoteCodec.ts",
     "./pricing": "./src/pricing.ts",
     "./options": "./src/options/index.ts"

@@ -6,7 +6,7 @@ import { tasty } from '../api'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtQty } from '../format'
-import { CANCEL_RESULT_TEXT, ENV_NAME, frozenPrice } from '../orders'
+import { CANCEL_RESULT_TEXT, ENV_NAME, cancelResultText, frozenPrice } from '../orders'
 import { putIntent, useAccount, useIntents, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -42,7 +42,9 @@ function avgFill(o: Order): string {
 
 const outcomeText = (i: OrderIntent) =>
   i.broker?.cancelResult && i.broker.cancelResult !== 'requested' && i.broker.cancelResult !== 'cancelled'
-    ? CANCEL_RESULT_TEXT[i.broker.cancelResult]
+    ? i.broker.cancelResult === 'mixed'
+      ? cancelResultText(i) // says what each order did
+      : CANCEL_RESULT_TEXT[i.broker.cancelResult]
     : i.outcome === 'accepted'
       ? (i.broker?.status ?? 'accepted')
       : i.outcome === 'unknown'

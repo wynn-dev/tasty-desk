@@ -91,6 +91,7 @@ export function mapOrder(d: any): Order {
     editable: !!d.editable,
     complexOrderId: d['complex-order-id'] !== undefined && d['complex-order-id'] !== null ? String(d['complex-order-id']) : undefined,
     complexOrderTag: d['complex-order-tag'],
+    replacesOrderId: d['replaces-order-id'] !== undefined && d['replaces-order-id'] !== null ? String(d['replaces-order-id']) : undefined,
     externalIdentifier: d['external-identifier'],
     receivedAt: d['received-at'],
     updatedAt: opt(d['updated-at']) ?? (d['updated-at'] ? Date.parse(d['updated-at']) : undefined),

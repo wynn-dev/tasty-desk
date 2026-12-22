@@ -470,6 +470,25 @@ describe('preview_order / place_order', () => {
     }
   })
 
+  it('cancel_order on a group that ended mixed says what each order did, and speaks of a fill only when there is one', async () => {
+    const c = toolContext({ ...placing, requireApproval: false, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
+    const ends = async (complexOrderId: string, statuses: string[], requestId: string) => {
+      const orders = statuses.map(() => c.f.broker.hold('A1', { 'complex-order-id': complexOrderId, 'complex-order-tag': 'OCO::order' }))
+      c.f.broker.script = () => {
+        orders.forEach((raw, k) => c.f.broker.store('A1').observeOrder({ ...c.f.broker.store('A1').order(String(raw.id))!, status: statuses[k] as 'Filled' }))
+        return { kind: 'acknowledged', orderId: complexOrderId, orders: [] }
+      }
+      const r = json(await callTool(c.ctx, 'cancel_order', { accountNumber: 'A1', complexOrderId, requestId }))
+      return { note: r.note as string, ids: orders.map((o) => String(o.id)) }
+    }
+    const none = await ends('91', ['Cancelled', 'Expired'], 'req-00000010')
+    expect(none.note).toContain(`#${none.ids[0]} Cancelled`)
+    expect(none.note).toContain(`#${none.ids[1]} Expired`)
+    expect(none.note).not.toMatch(/fill/i)
+    const one = await ends('92', ['Cancelled', 'Filled'], 'req-00000011')
+    expect(one.note).toMatch(/filled 1 of 1.*positions/)
+  })
+
   it("an agent's cancel waiting for approval does not hold up the owner's; approved too late, it is not sent", async () => {
     const c = toolContext({ ...placing, permissions: { ...DEFAULTS.permissions, 'orders:modify': true } })
     const held = c.f.broker.hold('A1')

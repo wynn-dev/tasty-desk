@@ -25,6 +25,21 @@ export function executedLeg(status: string, l: OrderLeg): number {
   return Math.max(known, useRemaining ? l.quantity - l.remainingQuantity! : 0)
 }
 
+/** Do a leg's listed fills add up to what it executed? tastytrade's last report can list fewer than are on record. */
+export const fillsCover = (status: string, l: OrderLeg) => filledOf(l) >= executedLeg(status, l) - QTY_EPS
+
+/** The average fill price of an order, or undefined when it is not known: nothing filled, or the listed fills do not cover all that did. */
+export function fillPrice(o: { status: string; legs: OrderLeg[] }): number | undefined {
+  let quantity = 0
+  let notional = 0
+  for (const l of o.legs) {
+    if (!fillsCover(o.status, l)) return undefined
+    quantity += filledOf(l)
+    for (const f of l.fills ?? []) notional += f.price * f.quantity
+  }
+  return quantity > QTY_EPS ? notional / quantity : undefined
+}
+
 export function executedOf(v: OrderVersion): number {
   if (v.legs) return v.legs.reduce((a, l) => a + executedLeg(v.status, l), 0)
   return Math.max(v.filledQuantity ?? 0, v.status === 'Filled' ? (v.quantity ?? 0) : 0)

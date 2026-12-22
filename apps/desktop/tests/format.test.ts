@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtExact, fmtPrice } from '../src/renderer/src/format'
+import { fmtExact, fmtFill, fmtPrice } from '../src/renderer/src/format'
 import { frozenPrice } from '../src/renderer/src/orders'
 
 describe('H14: prices a trader authorizes are never rounded', () => {
@@ -17,5 +17,14 @@ describe('H14: prices a trader authorizes are never rounded', () => {
     expect(frozenPrice(i({ 'order-type': 'Stop', 'stop-trigger': 95.125 }))).toBe(95.125)
     expect(frozenPrice(i({ 'trigger-order': { 'order-type': 'Limit', price: 100.0625 } }, 'bracket'))).toBe(100.0625)
     expect(frozenPrice(i({ 'order-type': 'Market' }))).toBeUndefined()
+  })
+})
+
+describe('M20: the Fill column', () => {
+  const filled = (prices: number[], status = 'Filled') => ({ status, legs: [{ symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: status === 'Filled' ? 0 : 2, fills: prices.map((price) => ({ price, quantity: 1 })) }] }) as never
+  it('shows the average only of fills that cover the order, a dash when they are short, and nothing before a fill', () => {
+    expect(fmtFill(filled([100, 102]))).toBe('101.00')
+    expect(fmtFill(filled([100]))).toBe('—')
+    expect(fmtFill(filled([], 'Live'))).toBe('')
   })
 })

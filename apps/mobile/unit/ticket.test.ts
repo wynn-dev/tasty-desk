@@ -1,7 +1,8 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { bracketWords, buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, describeOrder, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { bracketWords, buildBracket, buildOrder, describeApproval, describeCancel, describeChange, describeIntent, describeOrder, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { px } from '../lib/format'
 import { intentOf } from './intents'
 
 const AAPL: Instrument = { symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' }
@@ -308,5 +309,14 @@ describe('changes, cancels and requests of agents in words', () => {
     }
     const words = describeApproval(a)
     for (const l of [a.title, ...a.lines, a.env]) expect(words).toContain(l)
+  })
+})
+
+describe('M20: the price of a finished order', () => {
+  const done = (status: string, prices: number[]) => ({ status, price: 102, legs: [{ symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: 0, fills: prices.map((price) => ({ price, quantity: 1 })) }] }) as unknown as Order
+  it('is the average of fills that cover it, a dash when they are short, and its limit when nothing filled', () => {
+    expect(px(donePrice(done('Filled', [100, 102])))).toBe('101.00')
+    expect(px(donePrice(done('Filled', [100])))).toBe('—')
+    expect(px(donePrice(done('Cancelled', [])))).toBe('102.00')
   })
 })

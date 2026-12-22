@@ -18,7 +18,7 @@ import { getQuote, useQuoteClock } from '../lib/quotes'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { bracketWords, orderPrice, orderWords, rowWords } from '../lib/ticket'
+import { bracketWords, donePrice, orderPrice, orderWords, rowWords } from '../lib/ticket'
 import { Empty, KV } from './bits'
 import { ChangePrice } from './ChangePrice'
 import { IntentOutcome } from './IntentView'
@@ -281,7 +281,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             <CancelState order={o} />
           </div>
           <span className={o.status === 'Filled' ? 'up' : 'muted'} style={{ fontSize: 12 }}>
-            {px(o.legs[0]?.fills?.[0]?.price ?? o.price)}
+            {px(donePrice(o))}
           </span>
         </div>
       ))}

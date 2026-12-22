@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { orderStatusText } from '@tasty-desk/core'
+import { fillPrice, orderStatusText } from '@tasty-desk/core'
 import { IntentStore } from '../src/orders/intents'
 import { RUNTIME_FILE } from '../src/paths'
 import { rawOrder } from './fakeBroker'
@@ -48,7 +48,7 @@ describe('session lifecycle', () => {
       const synced = () => new Promise<void>((r) => (resynced = r))
       if (!session.brokerage || session.brokerage.accountUnavailable(account)) await synced()
       const o = rawOrder({ 'account-number': account, status: 'Rejected', editable: false, cancellable: false, 'reject-reason': 'Exchange closed' })
-      const legs = (n: number) => [{ ...o.legs[0], quantity: '2', 'remaining-quantity': '0', fills: [{ quantity: String(n), 'fill-price': '1' }] }]
+      const legs = (n: number) => [{ ...o.legs[0], quantity: '2', 'remaining-quantity': '0', fills: [100, 102].slice(0, n).map((price) => ({ quantity: '1', 'fill-price': String(price) })) }]
       const partial = { ...o, legs: legs(1) }
       const full = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 1, 'reject-reason': undefined, legs: legs(2) }
       const late = Promise.withResolvers<any>()
@@ -70,12 +70,16 @@ describe('session lifecycle', () => {
       await new Promise((r) => setTimeout(r, 100))
       published.length = 0
       late.resolve({ data: { items: [full] } })
-      await asked
+      expect(fillPrice((await asked)[0])).toBe(101)
       await new Promise((r) => setTimeout(r, 100))
       expect(published).toEqual([['Filled']])
       expect(engine.knownFills(account, String(o.id)).map((f) => f.filled)).toEqual([2])
       expect(await today()).toBe('Filled')
-      expect(orderStatusText(session.snapshot(account).orders[0])).toBe('Filled')
+      const shown = session.snapshot(account).orders[0]
+      expect(orderStatusText(shown)).toBe('Filled')
+      // M20: this session's last report lists only the $100 fill, so the price is not known (it was shown as $100, not $101)
+      expect(shown.legs[0].fills?.map((f) => f.price)).toEqual([100])
+      expect(fillPrice(shown)).toBeUndefined()
     } finally {
       await h.close()
     }

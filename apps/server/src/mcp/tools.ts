@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isTerminal, orderStatusText } from '@tasty-desk/core'
+import { executedLeg, filledOf, fillsCover, isTerminal, orderStatusText } from '@tasty-desk/core'
 import type {
   Account,
   AccountSnapshot,
@@ -531,7 +531,16 @@ export const TOOLS: ToolDef[] = [
         priceEffect: o.priceEffect,
         stopTrigger: o.stopTrigger,
         underlying: o.underlying,
-        legs: o.legs.map((l) => ({ symbol: l.symbol, instrumentType: l.instrumentType, action: l.action, quantity: l.quantity, remainingQuantity: l.remainingQuantity, fills: l.fills })),
+        legs: o.legs.map((l) => ({
+          symbol: l.symbol,
+          instrumentType: l.instrumentType,
+          action: l.action,
+          quantity: l.quantity,
+          remainingQuantity: l.remainingQuantity,
+          fills: l.fills,
+          // absent when the list is whole
+          fillsNote: fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
+        })),
         cancellable: o.cancellable,
         editable: o.editable,
         complexOrderId: o.complexOrderId,

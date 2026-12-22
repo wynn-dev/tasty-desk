@@ -561,7 +561,7 @@ export class OrderEngine {
           : await this.reviewEffects(port, acct.accountNumber, f.legs, { entry, keeps: closes, changed: original.id })
       const refused = entry && effects && this.notAnEntry(port, acct.accountNumber, effects, original)
       if (refused) throw new OrderError('bad_request', `${refused}. Order #${original.id} is the entry of a bracket; it can be cancelled instead.`)
-      summary = [`Change order #${original.id} (${original.status}) to:`, ...describeOrder(f.order), ...lines]
+      summary = [`Change order #${original.id} (${original.status}, ${orderTerms(original)}) to:`, ...describeOrder(f.order), ...lines]
       context = {
         effects,
         entry: entry || undefined,

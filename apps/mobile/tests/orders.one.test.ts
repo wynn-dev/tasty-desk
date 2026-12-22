@@ -41,7 +41,8 @@ test(
     await until(app, exists(app, 'change-send'), 'reviewed change')
     const words = await app.getByTestId('change-send').text()
     console.log('change button:', JSON.stringify(words))
-    expect(words.includes('SPY · LMT 1 → 1.05 · DAY · SIM')).toBe(true)
+    expect(words.startsWith(`Change order #${placed.orderId} to Limit $1.05 debit, Day · SIM`)).toBe(true)
+    await until(app, shows(app, `Change order #${placed.orderId} (Live, Limit $1.00 debit, Day) to:`), 'the old terms, from the review')
     await app.getByTestId('change-send').tap()
     await until(app, async () => s.intents()[0].operation === 'replace' && s.intents()[0].dispatch === 'acknowledged', 'change sent')
     const changed = s.intents()[0]

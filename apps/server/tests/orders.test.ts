@@ -376,6 +376,9 @@ describe('replace (findings #11, G)', () => {
     await expect(f.engine.preview(me, { accountNumber: 'A1', operation: 'replace', orderId: String(held.id), changes: { orderType: 'Limit', timeInForce: 'GTD', price: 1.1, priceEffect: 'Debit' } })).rejects.toThrow(/GTD needs a date/)
     const i = await f.engine.preview(me, { accountNumber: 'A1', operation: 'replace', orderId: String(held.id), changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.1 } })
     expect(i.request).not.toHaveProperty('legs')
+    // the review alone says which order, what it is now, its legs and what it becomes: clients confirm these lines, not their own copy
+    expect(i.targetOrderId).toBe(String(held.id))
+    expect(i.summary).toEqual([`Change order #${held.id} (Live, Limit $1.00 debit, Day) to:`, 'Buy to Open 1 AAPL (Equity)', 'Limit $1.10 debit, Day', 'Account A1 · SIMULATOR'])
     expect(f.broker.dryRuns.at(-1)?.kind).toBe('replace')
     const r = await f.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
     expect(r.broker).toMatchObject({ originalOrderId: String(held.id) })

@@ -616,10 +616,9 @@ function registerIpc() {
     // An older server would send it whatever is held by then.
     if (p.closes && i.outcome === 'reviewed' && !i.effects) throw new Error('This server cannot check that the order still closes the position. Nothing was sent. Update the server.')
     // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
-    const send = submit && i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i, []) === said
+    const send = submit && i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said
     return send ? submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said) : i
   })
-  const allOrders = () => [...accounts.values()].flatMap((a) => a.orders)
   /** What the button stood for when it was pressed must be what goes out now. (Every button says it; only a script may leave it out.) */
   const assertSaid = (said: string | undefined, now: string) => {
     if (said !== undefined && said !== now) throw new Error(CHANGED)
@@ -640,7 +639,7 @@ function registerIpc() {
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
     const known = await review(target.intentId)
     if (c !== link.client) throw new Error('The server connection changed.')
-    assertSaid(said, intentTerms(known, allOrders()))
+    assertSaid(said, intentTerms(known))
     // Same gate as every order action: refused while locked, Touch ID per
     // policy, and the grant is for THIS intent only.
     const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))

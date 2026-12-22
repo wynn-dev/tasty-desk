@@ -66,7 +66,7 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
           <SheetBody testID="cancel-review" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <SheetTitle>{target.after ? 'Cancel again' : target.complexOrderId ? 'Cancel bracket' : 'Cancel order'}</SheetTitle>
-              <EnvTag env={c.status?.env} />
+              <EnvTag env={canSend(phase) || sending ? phase.intent.env : c.status?.env} />
               <span className="grow" />
               <span className="muted" style={{ fontSize: pt(12) }}>
                 account {tail(target.accountNumber)}

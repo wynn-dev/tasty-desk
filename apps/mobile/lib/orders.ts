@@ -19,7 +19,7 @@ import { outcomeOf, putIntents, putLost } from './intents'
 import { createOrderFlow, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { ticket } from './state'
-import { buildBracket, buildOrder, closesFuture, describeApproval, describeChange, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
+import { buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
 const api = {
@@ -152,7 +152,7 @@ export async function reviewChange(o: Order, price: number): Promise<void> {
       },
       clientRequestId: requestId()
     },
-    (i) => describeChange(i, o)
+    describeSummary
   )
 }
 

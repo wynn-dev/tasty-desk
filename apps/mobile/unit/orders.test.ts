@@ -3,7 +3,7 @@ import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { applyAccounts } from '../lib/data'
-import { answerApproval, approvalReview, cancelPhase, editCancel, editTicket, newTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
+import { answerApproval, approvalReview, cancelPhase, changePhase, editCancel, editTicket, newTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
 import { intentOf } from './intents'
 
 const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
@@ -109,12 +109,17 @@ it('a bracket: the entry and both exits, each with its own price and time in for
   expect(prompts).toEqual([`${words} · account …0001`])
 })
 
-it('a change: every price it has and will have', async () => {
-  const o = order('90', { orderType: 'Stop Limit', stopTrigger: 95, price: 94.5, complexOrderId: undefined })
-  call.mockImplementation(async (): Promise<OrderIntent> => intentOf({ operation: 'replace', request: { 'order-type': 'Stop Limit', 'time-in-force': 'GTC', price: '94', 'price-effect': 'Credit', 'stop-trigger': '95' } }))
+it("a change: only what the server's review says, whatever this phone's copy of the order says", async () => {
+  // 10 shares here, 100 at the server: the change is for 100
+  const o = order('90', { orderType: 'Stop Limit', stopTrigger: 95, price: 94.5, complexOrderId: undefined, legs: [{ instrumentType: 'Equity', symbol: 'JPM', quantity: 10, action: 'Sell to Close' }] })
+  const summary = ['Change order #90 (Live, Stop Limit $94.75 credit, trigger $95.00, GTC) to:', 'Sell to Close 100 JPM (Equity)', 'Stop Limit $94.00 credit, trigger $95.00, GTC', 'Account SIM0001 · SIMULATOR']
+  const request = { 'order-type': 'Stop Limit', 'time-in-force': 'GTC', price: '94', 'price-effect': 'Credit', 'stop-trigger': '95' }
+  call.mockImplementation(async (): Promise<OrderIntent> => intentOf({ operation: 'replace', targetOrderId: '90', request, summary }))
   await reviewChange(o, 94)
+  const words = 'Change order #90 (Live, Stop Limit $94.75 credit, trigger $95.00, GTC) to: · Sell to Close 100 JPM (Equity) · Stop Limit $94.00 credit, trigger $95.00, GTC · Account SIM0001 · SIMULATOR'
+  expect(changePhase.get()).toMatchObject({ kind: 'reviewed', label: words })
   await sendChange()
-  expect(prompts).toEqual(['CHANGE #90 SELL CLOSE 1 JPM · STP LMT 95/94.5 → 95/94 · GTC · SIM · account …0001'])
+  expect(prompts).toEqual([`${words} · account …0001`])
 })
 
 describe('a cancel', () => {

@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { bracketWords, buildBracket, buildOrder, cancelHeadline, describeApproval, describeChange, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -255,29 +255,17 @@ describe('changes, cancels and requests of agents in words', () => {
       editable: true,
       ...x
     }) as Order
-  const spread = order({
-    price: 1.25,
-    priceEffect: 'Credit',
-    timeInForce: 'GTC',
-    legs: [
-      { instrumentType: 'Equity Option', symbol: C600.symbol, quantity: 1, action: 'Sell to Open' },
-      { instrumentType: 'Equity Option', symbol: C605.symbol, quantity: 1, action: 'Buy to Open' }
-    ]
-  })
-
-  it.each<[string, Order, Partial<OrderRequest>, string, number]>([
-    ['limit', order(), { price: 99.5 }, 'CHANGE #77 BUY OPEN 4 AAPL · LMT 100 → 99.5 · DAY · SIM', 99.5],
-    ['stop', order({ orderType: 'Stop', price: undefined, stopTrigger: 95, timeInForce: 'GTC' }), { stopTrigger: 96 }, 'CHANGE #77 BUY OPEN 4 AAPL · STP 95 → 96 · GTC · SIM', 96],
+  it.each<[string, Partial<OrderRequest>, string, number]>([
+    ['limit', { price: 99.5 }, 'Limit $99.50 debit, Day', 99.5],
+    ['stop', { orderType: 'Stop', price: undefined, priceEffect: undefined, stopTrigger: 96, timeInForce: 'GTC' }, 'Stop, trigger $96.00, GTC', 96],
     // the trigger is sent again with the new limit: both are named
-    ['stop limit', order({ orderType: 'Stop Limit', stopTrigger: 95 }), { price: 99.5 }, 'CHANGE #77 BUY OPEN 4 AAPL · STP LMT 95/100 → 95/99.5 · DAY · SIM', 99.5],
-    ['good till a date', order({ timeInForce: 'GTD', gtcDate: '2027-01-15' }), { price: 99.5 }, 'CHANGE #77 BUY OPEN 4 AAPL · LMT 100 → 99.5 · GTD 2027-01-15 · SIM', 99.5],
-    ['spread', spread, { price: 1.3 }, 'CHANGE #77 SELL OPEN 1 SPY 12/18/26 600C / BUY OPEN 1 SPY 12/18/26 605C · LMT 1.25 CR → 1.3 CR · GTC · SIM', 1.3]
-  ])('says which order a change moves, from what to what: %s', (_, o, change, words, price) => {
-    const { legs: _legs, ...request } = toApiOrder({ ...(o as unknown as OrderRequest), ...change })
+    ['stop limit', { orderType: 'Stop Limit', price: 99.5, stopTrigger: 95 }, 'Stop Limit $99.50 debit, trigger $95.00, Day', 99.5],
+    ['good till a date', { price: 99.5, timeInForce: 'GTD', gtcDate: '2027-01-15' }, 'Limit $99.50 debit, GTD until 2027-01-15', 99.5]
+  ])('the button under a change says which order and what it becomes, from the review: %s', (_, change, terms, price) => {
+    const { legs: _legs, ...request } = toApiOrder({ ...(order() as unknown as OrderRequest), ...change })
     const i = intentOf({ operation: 'replace', targetOrderId: '77', request })
-    expect(describeChange(i, o)).toBe(words)
+    expect(changeHeadline(i)).toBe(`Change order #77 to ${terms} · SIM`)
     expect(intentPrice(i)).toBe(price)
-    expectEveryPart(i, words)
   })
 
   it('a working row names the order and the bracket a swipe would cancel', () => {

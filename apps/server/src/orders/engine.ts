@@ -11,6 +11,7 @@ import type {
   IntentDispatch,
   IntentOperation,
   IntentPrincipal,
+  LegAction,
   Order,
   OrderIntent,
   OrderRequest,
@@ -259,6 +260,12 @@ function legTypes(orders: Order[]): string[] {
   return orders.flatMap((o) => (o.legs.length ? o.legs.map((l) => l.instrumentType || 'unknown') : ['unknown']))
 }
 
+/** Why a bracket's entry may not go out over these positions: it would close (part of) one, and its exits would then open one. */
+function offsetting(leg: { symbol: string; action: LegAction }, positions: (number | undefined)[]): string | undefined {
+  const held = positions.find((q) => q !== undefined && (isBuy(leg.action) ? q < 0 : q > 0))
+  return held === undefined ? undefined : `A bracket must not close a position: the account is ${held < 0 ? 'short' : 'long'} ${Math.abs(held)} ${leg.symbol}, and ${leg.action} would reduce it`
+}
+
 /** Why a cancel is not sent: another one of the same order already was. */
 function alreadyCancelling(sent: IntentRow): string {
   const state =
@@ -477,6 +484,8 @@ export class OrderEngine {
       const cached = port.store(acct.accountNumber).quantityOf(leg.symbol)
       if (cached !== pos)
         throw new OrderError('bad_request', `The ${leg.symbol} position here (${cached}) is still catching up with tastytrade's (${pos}). Review the bracket again in a moment.`)
+      const offset = offsetting(leg, [cached, pos])
+      if (offset) throw new OrderError('bad_request', offset)
       if (leg.instrumentType === 'Future' && (leg.action === 'Buy' || leg.action === 'Sell') && pos !== 0)
         throw new OrderError('bad_request', `A futures bracket must open from flat; the account holds ${pos} ${leg.symbol}`)
       const conflicting = this.workingIn(port, acct.accountNumber, leg.symbol)
@@ -736,7 +745,7 @@ export class OrderEngine {
 
   /**
    * Why another cancel of exactly these open orders may not follow `firstId`
-   * now, or nothing if it may: it must be one of the stored choices
+   * now, or nothing if it may: it must be one of the choices
    * (`cancelsAgain`), and the broker's answer just fetched for it (`read`) must
    * show each of these orders working, by itself and with all that is known.
    * What is stored may lack that answer: a save can fail, a merge can keep another version.
@@ -857,7 +866,7 @@ export class OrderEngine {
     let claimed: boolean
     let held = undefined as string | undefined
     let refusal: Error | undefined
-    let passed: IntentRow[] = []
+    let passed: string[] = []
     try {
       claimed = this.intents.claim(fresh.id, () => {
         // Getting the write lock can take seconds: whatever changed meanwhile counts.
@@ -876,9 +885,7 @@ export class OrderEngine {
         held = fresh.context.resendOf ? this.notOffered(port, fresh.context.resendOf, fresh.targetOrderId, ids, facts.answered ?? []) : sent[0] && alreadyCancelling(sent[0])
         if (held) return false
         // What the recheck showed of these orders is used up, for every cancel about them: yet another needs its own.
-        passed = sent.filter((c) => c.workingIds?.some((id) => ids.includes(id)))
-        for (const c of passed) this.intents.setWorking(c.id, c.workingIds!.filter((id) => !ids.includes(id)))
-        this.reconciler.cancelling(fresh.account, ids)
+        passed = this.reconciler.cancelling(fresh.account, ids)
         return true
       })
     } catch (e) {
@@ -898,7 +905,7 @@ export class OrderEngine {
       sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
     }
     this.publishSafely(fresh.id)
-    for (const c of passed) this.publishSafely(c.id)
+    for (const id of passed) this.publishSafely(id)
     let res: TransmitResult
     try {
       res = await sending
@@ -1026,8 +1033,11 @@ export class OrderEngine {
       const leg = r.context.legs[0]
       // The review's position has every fill known of then. One heard of since may be missing from any position read, here or at tastytrade.
       if (this.executedSince(r.account, leg.symbol, r.context.executedAtReview)) throw new Error(`An order in ${leg.symbol} filled since the review; the bracket was not sent. Review it again.`)
+      const held = [port.store(r.account).quantityOf(leg.symbol), facts.position]
+      const offset = offsetting(leg, held)
+      if (offset) throw new Error(`${offset}; nothing was sent`)
       const before = r.context.positionAtReview ?? 0
-      const now = [port.store(r.account).quantityOf(leg.symbol), facts.position].find((q) => q !== before)
+      const now = held.find((q) => q !== before)
       if (now !== undefined || facts.position === undefined) throw new Error(`The ${leg.symbol} position changed since review (${before} → ${now ?? 'unknown'}); nothing was sent. Review it again.`)
       const working = this.workingIn(port, r.account, leg.symbol)
       if (working.length) throw new Error(`There are working orders in ${leg.symbol} (${working.map((id) => `#${id}`).join(', ')}); the bracket was not sent. Cancel them first.`)

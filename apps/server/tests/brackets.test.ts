@@ -38,3 +38,15 @@ for (const known of ['the order history', 'a recheck'])
     expect(sim.mutations).toHaveLength(1) // the short
     await expect(review()).rejects.toThrow(/position .* catching up/)
   }, 20_000)
+
+it('a bracket entry that would close the shares the account holds is refused, and nothing is sent', async () => {
+  h = await startServer()
+  const { session } = h.server
+  const accountNumber = '5WT00002'
+  await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === accountNumber && r() } as never))
+  const { client } = await pairClient(h, ['read', 'preview', 'trade'])
+  expect((await session.brokerage!.positions(accountNumber)).find((p) => p.symbol === 'MSFT')?.quantity).toBe(40)
+  const entry: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 450, priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 40, action: 'Sell to Open' }] }
+  await expect(client.preview({ accountNumber, bracket: { entry, takeProfit: 410, exitTif: 'GTC' } })).rejects.toThrow(/must not close a position: the account is long 40 MSFT/)
+  expect(session.sim!.mutations).toHaveLength(0)
+}, 20_000)

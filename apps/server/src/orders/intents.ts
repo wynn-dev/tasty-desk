@@ -93,8 +93,6 @@ export interface IntentRow {
   /** per-device acknowledgements, each of the version (`broker.updatedAt`) that device was shown */
   acks?: { by: string; at: number; seen?: number }[]
   alarm?: string
-  /** unknown cancel: the orders the last complete recheck showed working, less those that ended or were being cancelled at any time since */
-  workingIds?: string[]
 }
 
 /** How much of one leg of a broker order was seen executed. */
@@ -139,7 +137,6 @@ interface Raw {
   alarm: string | null
   request_fingerprint: string | null
   acks: string | null
-  working_ids: string | null
 }
 
 const j = <T>(s: string | null): T | undefined => (s ? (JSON.parse(s) as T) : undefined)
@@ -176,8 +173,7 @@ function fromRaw(r: Raw): IntentRow {
     ackBy: u(r.ack_by),
     ackAt: u(r.ack_at),
     acks: j(r.acks),
-    alarm: u(r.alarm),
-    workingIds: j(r.working_ids)
+    alarm: u(r.alarm)
   }
 }
 
@@ -277,12 +273,6 @@ export const isWorking = (o: OrderVersion & { cancellable?: boolean }): boolean 
 export const reaches = (c: IntentRow, orderId: string, group: string | undefined): boolean =>
   c.targetOrderId === orderId || !!c.context.components?.includes(orderId) || (!!group && c.targetComplexId === group)
 
-/** What the last recheck still counts for: nothing once the outcome is known, and no order that ended or is being cancelled since. Only a new recheck puts one back. */
-const stillWorking = (from: IntentRow, to: Pick<IntentRow, 'dispatch' | 'broker'>): string | null => {
-  const ids = outcomeOf({ ...from, ...to }) === 'unknown' ? from.workingIds?.filter((id) => to.broker?.orders.some((o) => o.id === id && isWorking(o))) : undefined
-  return ids?.length ? JSON.stringify(ids) : null
-}
-
 export function toView(r: IntentRow, cancelAgain: CancelChoice[] = []): OrderIntent {
   const outcome = outcomeOf(r)
   return {
@@ -337,6 +327,14 @@ export function needsWatching(r: IntentRow): boolean {
 }
 
 export class IntentStore {
+  /**
+   * The permission to cancel again, the only one: per unknown cancel, the
+   * orders the last complete recheck showed working, less those that ended or
+   * were being cancelled at any time since. In memory only: taking it away
+   * never waits for a write, and after a restart it takes a new recheck.
+   */
+  private working = new Map<string, { account: string; ids: string[] }>()
+
   constructor(private db: Database) {}
 
   insert(r: IntentRow) {
@@ -402,13 +400,13 @@ export class IntentStore {
    * what is offered, reviewed and claimed. An order qualifies while the
    * outcome of this cancel, and of the newest one that reaches the order, is
    * unknown, and the last complete recheck of each showed it working with
-   * nothing heard since that says otherwise (`workingIds`). If every open
+   * nothing heard since that says otherwise (`working`). If every open
    * order qualifies it is the whole target again, else each that does by
    * itself. An order with a later cancel is offered there, not here.
    */
   cancelsAgain(r: IntentRow, acceptedSince: number): CancelChoice[] {
-    const counts = (c: IntentRow | undefined, id: string) => !!c && outcomeOf(c) === 'unknown' && !!c.workingIds?.includes(id)
-    if (r.operation !== 'cancel' || outcomeOf(r) !== 'unknown' || !r.workingIds?.length) return []
+    const counts = (c: IntentRow | undefined, id: string) => !!c && outcomeOf(c) === 'unknown' && !!this.working.get(c.id)?.ids.includes(id)
+    if (r.operation !== 'cancel' || outcomeOf(r) !== 'unknown' || !this.working.has(r.id)) return []
     // A replacement outside the group is out of this cancel's reach.
     const open = (r.broker?.orders ?? []).filter((o) => o.role !== 'replacement' && !isTerminal(orderStatus(o))).map((o) => o.id)
     const sent = this.sentCancels({ ...r, id: '', context: { ...r.context, components: open } }, acceptedSince)
@@ -549,10 +547,11 @@ export class IntentStore {
 
   /** Record what happened to a claimed intent, if it still is as `from` was read. */
   finish(from: IntentRow, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined): boolean {
+    this.stillWorking(from, { dispatch, broker })
     return (
       this.db
-        .query('UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ?, working_ids = ? WHERE id = ? AND dispatch IS ? AND broker IS ?')
-        .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, Date.now(), stillWorking(from, { dispatch, broker }), from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null).changes === 1
+        .query('UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ? WHERE id = ? AND dispatch IS ? AND broker IS ?')
+        .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, Date.now(), from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null).changes === 1
     )
   }
 
@@ -563,33 +562,38 @@ export class IntentStore {
    * Sending another cancel needs a new recheck for an order this one no longer counts for (`stillWorking`).
    */
   updateBroker(from: IntentRow, broker: IntentBroker, dispatch?: IntentDispatch, error?: string | null): boolean {
-    const now = Date.now()
-    const sets = ['broker = ?', 'updated_at = ?', 'working_ids = ?']
-    const args: (string | number | null)[] = [JSON.stringify(broker), now, stillWorking(from, { broker, dispatch: dispatch ?? from.dispatch })]
+    this.stillWorking(from, { broker, dispatch: dispatch ?? from.dispatch })
+    const sets = ['broker = ?', 'updated_at = ?']
+    const args: (string | number | null)[] = [JSON.stringify(broker), Date.now()]
     if (dispatch) sets.push('dispatch = ?'), args.push(dispatch)
     if (error !== undefined) sets.push('error = ?'), args.push(error)
     args.push(from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null)
     return this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ? AND dispatch IS ? AND broker IS ?`).run(...args).changes === 1
   }
 
-  /** `working`: the orders it showed working; undefined keeps the earlier ones (a failed or partial check proves nothing). */
-  markChecked(id: string, complete: boolean, working?: string[]) {
+  markChecked(id: string, complete: boolean) {
     const now = Date.now()
-    if (working) this.setWorking(id, working)
     this.db.query('UPDATE intents SET last_check_at = ?, last_check_complete = ?, checks = checks + 1, updated_at = ? WHERE id = ?').run(now, complete ? 1 : 0, now, id)
   }
 
-  setWorking(id: string, ids: string[]) {
-    this.db.query('UPDATE intents SET working_ids = ?, updated_at = ? WHERE id = ?').run(ids.length ? JSON.stringify(ids) : null, Date.now(), id)
+  /** A complete recheck of this cancel showed exactly these orders working. */
+  setWorking(r: Pick<IntentRow, 'id' | 'account'>, ids: string[]) {
+    if (ids.length) this.working.set(r.id, { account: r.account, ids })
+    else this.working.delete(r.id)
   }
 
   /** These orders ended or are being cancelled: no recheck so far counts for them any more. The intents that changed. */
-  notWorking(env: Env, account: string, orderIds: string[]): string[] {
-    const rows = this.db
-      .query('SELECT id, working_ids FROM intents WHERE env = ? AND account = ? AND EXISTS (SELECT 1 FROM json_each(working_ids) WHERE value IN (SELECT value FROM json_each(?)))')
-      .all(env, account, JSON.stringify(orderIds)) as { id: string; working_ids: string }[]
-    for (const r of rows) this.setWorking(r.id, (JSON.parse(r.working_ids) as string[]).filter((id) => !orderIds.includes(id)))
-    return rows.map((r) => r.id)
+  notWorking(account: string, orderIds: string[]): string[] {
+    const changed = [...this.working].filter(([, w]) => w.account === account && w.ids.some((id) => orderIds.includes(id)))
+    for (const [id, w] of changed) this.setWorking({ id, account }, w.ids.filter((x) => !orderIds.includes(x)))
+    return changed.map(([id]) => id)
+  }
+
+  /** What the last recheck still counts for: nothing once the outcome is known, and no order that ended or is being cancelled since. */
+  private stillWorking(from: IntentRow, to: Pick<IntentRow, 'dispatch' | 'broker'>) {
+    const unknown = outcomeOf({ ...from, ...to }) === 'unknown'
+    const ids = this.working.get(from.id)?.ids.filter((id) => unknown && to.broker?.orders.some((o) => o.id === id && isWorking(o)))
+    if (ids) this.setWorking(from, ids)
   }
 
   /**

@@ -194,6 +194,10 @@ export class Reconciler {
    * what executed counts, and the current one shows it.
    */
   onOrders(acct: string, orders: Order[], current = true) {
+    const shown = orders.filter((o) => o.status)
+    // First, and in memory: nothing that fails below may leave another cancel allowed. Also from a version that loses
+    // to a newer one, or from an earlier session: no recheck so far has seen what came after it.
+    const withdrawn = this.cancelling(acct, shown.filter((o) => !isWorking(o)).map((o) => o.id))
     const grew = new Set<string>()
     for (const o of orders)
       for (const l of executedLegs(o)) if (this.keep({ env: this.d.env, account: acct, orderId: o.id, ...l })) grew.add(o.id)
@@ -201,11 +205,7 @@ export class Reconciler {
     try {
       const port = this.d.broker()
       if (port?.account(acct)) for (const id of grew) port.store(acct).fillsGrew(id)
-      const shown = orders.filter((o) => o.status)
-      // Also from a version that loses to a newer one, or from an earlier session: no recheck so far has seen what came after it.
-      const stopped = shown.filter((o) => !isWorking(o)).map((o) => o.id)
-      this.cancelling(acct, stopped)
-      if (stopped.length) for (const id of this.d.intents.notWorking(this.d.env, acct, stopped)) this.d.publish(id)
+      for (const id of withdrawn) this.d.publish(id)
       if (!current) return
       for (const r of this.d.intents.touching(this.d.env, acct, shown)) this.apply(r.id, related(r, shown), false).catch((e) => this.d.log?.(`could not update ${r.id}: ${(e as Error).message}`))
     } catch (e) {
@@ -360,7 +360,9 @@ export class Reconciler {
       if (hits.length) await this.apply(r.id, hits, true)
       const after = this.d.intents.get(r.id)
       if (after && isUnresolved(after)) {
-        this.d.intents.markChecked(r.id, complete, complete ? (after.operation === 'cancel' && unknownAtStart.has(r.id) ? this.shownWorking(after, hits) : []) : undefined)
+        // A failed or partial check proves nothing: what an earlier one showed still counts.
+        if (complete) this.d.intents.setWorking(r, after.operation === 'cancel' && unknownAtStart.has(r.id) ? this.shownWorking(after, hits) : [])
+        this.d.intents.markChecked(r.id, complete)
         checked.push(r.id)
       }
       if (after) t.unknown = isUnresolved(after)
@@ -372,9 +374,10 @@ export class Reconciler {
     for (const id of checked) this.d.publish(id)
   }
 
-  /** These orders ended, or a cancel of them is being sent or has started: a scan that began before says nothing about them any more. */
-  cancelling(acct: string, orderIds: string[]) {
+  /** These orders ended, or a cancel of them is being sent or has started: no scan that began before says anything about them any more. The cancels that offered another one. */
+  cancelling(acct: string, orderIds: string[]): string[] {
     for (const id of orderIds) this.scanning.get(acct)?.cancelling.add(id)
+    return this.d.intents.notWorking(acct, orderIds)
   }
 
   /** The orders this cancel should have reached that a scan shows working, and nothing heard since it began says otherwise of. */

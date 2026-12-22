@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
 import { mapOrder } from '@tasty-desk/core'
@@ -354,6 +355,59 @@ describe('another cancel after an unknown one', () => {
         expect((await send(await again(first, 'three'))).outcome).toBe('accepted')
         expect(cancels()).toBe(2)
       })
+
+  // The permission does not wait for the database: another connection holds its write lock while the report arrives.
+  for (const when of ['after the recheck', 'after the review', 'during the recheck'])
+    for (const status of ['Cancel Requested', 'Cancelled', 'Filled'])
+      it(`${status} while nothing can be saved, ${when}: not offered or sent until a new recheck`, async () => {
+        const { o, first } = await unknownCancel(false)
+        f.store.db.exec('PRAGMA busy_timeout = 0')
+        const other = new Database(f.store.db.filename)
+        const orders = [mapOrder(o)]
+        const hear = () => {
+          other.exec('BEGIN IMMEDIATE')
+          f.engine.onOrders('A1', [mapOrder({ ...o, status, 'updated-at': Number(o['updated-at']) - 1 })])
+          other.exec('ROLLBACK')
+        }
+        f.broker.scanScript = () => {
+          if (when === 'during the recheck') hear()
+          return { live: { orders, complete: true }, history: { orders: [], complete: true } }
+        }
+        await f.engine.recheck(first.id)
+        const review = when === 'after the review' ? await again(first, 'early') : undefined
+        if (when !== 'during the recheck') hear()
+        other.close()
+        expect(f.engine.view(first.id)!.cancelAgain).toBeUndefined()
+        expect(f.published.findLast((i) => i.id === first.id)!.cancelAgain).toBeUndefined()
+        if (review) expect((await send(review)).outcome).toBe('refused')
+        await expect(again(first, 'two')).rejects.toThrow()
+        expect(cancels()).toBe(1)
+        if (status !== 'Cancel Requested') return
+        f.broker.scanScript = null
+        expect((await f.engine.recheck(first.id)).cancelAgain).toBeDefined()
+        expect((await send(await again(first, 'three'))).outcome).toBe('accepted')
+        expect(cancels()).toBe(2)
+      })
+
+  it('after a restart it takes a new complete recheck, also for a cancel reviewed before', async () => {
+    const { first } = await unknownCancel()
+    const review = await again(first, 'early')
+    f.engine.stop()
+    // the new server's own first check does not see everything
+    const orders = f.broker.held.get('A1')!.map(mapOrder)
+    f.broker.scanScript = () => ({ live: { orders, complete: true }, history: { orders: [], complete: false } })
+    const e = f.restart()
+    e.reconciler.stop()
+    await e.recheck(first.id)
+    expect(e.view(first.id)!.cancelAgain).toBeUndefined()
+    expect((await e.submit(owner, { intentId: review.id, accountNumber: 'A1' })).outcome).toBe('refused')
+    expect(cancels()).toBe(1)
+    f.broker.scanScript = null
+    expect((await e.recheck(first.id)).cancelAgain).toBeDefined()
+    const next = await e.prepareCancelAgain(owner, { accountNumber: 'A1', intentId: first.id, clientRequestId: 'late' })
+    expect((await e.submit(owner, { intentId: next.id, accountNumber: 'A1' })).outcome).toBe('accepted')
+    expect(cancels()).toBe(2)
+  })
 
   it('of a group, only the order a late report is about stops counting', async () => {
     f = fixture()

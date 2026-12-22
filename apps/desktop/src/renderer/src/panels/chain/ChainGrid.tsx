@@ -657,6 +657,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       dpr = nd
       atlas = tryGetNumericAtlas(dpr, theme)
       relayout()
+      // Too narrow for both sides: open where the strikes, four digits wide, are whole.
+      if (!scrollEl.scrollLeft) scrollEl.scrollLeft = layout.strikeX + layout.strikeW / 2 + 16 - panelW
       centre()
     }
 

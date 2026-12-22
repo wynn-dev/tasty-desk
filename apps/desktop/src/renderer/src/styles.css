@@ -145,6 +145,9 @@ textarea {
   flex: 1;
   min-height: 0;
   position: relative;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 .workspace > div {
   height: 100%;
@@ -539,6 +542,25 @@ table.grid {
 }
 .grid.kv td:first-child {
   color: var(--muted);
+}
+/* narrow: an amount that does not fit beside its name goes under it */
+@container (max-width: 260px) {
+  .grid.kv,
+  .grid.kv tbody {
+    display: block;
+  }
+  .grid.kv tr {
+    display: flex;
+    flex-wrap: wrap;
+    border-bottom: 1px solid #181818;
+  }
+  .grid.kv td {
+    height: auto;
+    border: none;
+  }
+  .grid.kv td.num {
+    margin-left: auto;
+  }
 }
 .clickable {
   cursor: pointer;
@@ -1138,9 +1160,12 @@ select.series-type {
 .tool-flyout {
   position: fixed;
   position-anchor: --menu;
+  /* beside its button: left of it when the right has no room, and moved up or down to stay in the window */
   left: calc(anchor(right) + 2px);
+  position-try-fallbacks: flip-inline;
   inset-block: 8px;
-  align-self: anchor-center; /* beside its button, moved up or down to stay in the window */
+  align-self: anchor-center;
+  width: max-content;
   max-height: stretch;
   overflow-y: auto;
   z-index: 1000;
@@ -1991,11 +2016,6 @@ body:has(.app.locked) .modal-backdrop {
   .conn-connected .conn-label,
   .statusbar .clock {
     display: none;
-  }
-}
-@media (max-width: 400px) {
-  .acct-select {
-    max-width: 84px;
   }
 }
 /* the plot's own legend and axis have the price */

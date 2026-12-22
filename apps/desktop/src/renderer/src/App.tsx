@@ -152,6 +152,9 @@ function makeHost(kind: PanelKind): FunctionComponent<IDockviewPanelProps<BasePa
 
 const components = Object.fromEntries(Object.keys(PANELS).map((k) => [k, makeHost(k as PanelKind)]))
 
+/** No divider makes a group smaller than this: every panel still shows a symbol and a row in it. */
+const GROUP_MIN = { minimumWidth: 160, minimumHeight: 120 }
+
 let panelSeq = 0
 const newPanelId = (kind: string) => `${kind}-${Date.now().toString(36)}-${(panelSeq++).toString(36)}`
 
@@ -238,6 +241,7 @@ function markFirstContent() {
 
 export function App({ init }: { init: DesktopInit }) {
   const apiRef = useRef<DockviewApi | null>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
   const status = useStatus()
   const lock = useLock()
   const fresh = useFreshness()
@@ -264,6 +268,8 @@ export function App({ init }: { init: DesktopInit }) {
     (e: DockviewReadyEvent) => {
       const api = e.api
       apiRef.current = api
+      // Every group, also a restored or popped-out one, is announced here before it gets its size.
+      api.onDidAddGroup((g) => g.api.setConstraints(GROUP_MIN))
       let restored = false
       if (init.layout) {
         try {
@@ -275,8 +281,15 @@ export function App({ init }: { init: DesktopInit }) {
         }
       }
       if (!restored) seedDefault(api, init.seed ?? [{ component: 'watchlist' }])
+      // More groups side by side than the window has room for: the desk scrolls, none is out of reach.
+      const fit = () => {
+        dockRef.current!.style.minWidth = `${api.minimumWidth}px`
+        dockRef.current!.style.minHeight = `${api.minimumHeight}px`
+      }
+      fit()
       let t: number | null = null
       api.onDidLayoutChange(() => {
+        fit()
         if (t !== null) clearTimeout(t)
         t = window.setTimeout(() => tasty.saveLayout(api.toJSON()), 300)
       })
@@ -297,7 +310,9 @@ export function App({ init }: { init: DesktopInit }) {
         <CancelResults />
         <ConnectionBanner />
         <div className="workspace">
-          <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+          <div className="dock" ref={dockRef}>
+            <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />
+          </div>
         </div>
         <StatusBar onOpenConnection={() => setConnectionDialog('manual')} onOpenAgents={() => setShowAgents(true)} perf={!!init.perfHud} />
         {(connectionDialog === 'prompt' || connectionDialog === 'manual') && (

@@ -31,8 +31,8 @@ function visibleOnSomeDisplay(b: Rectangle): boolean {
 }
 
 /** Smallest windows: several panels need a desk's room; one alone, a popout, works in less. */
-export const DESK_MIN = { width: 480, height: 380 }
-export const POPOUT_MIN = { width: 360, height: 380 }
+export const DESK_MIN = { width: 720, height: 480 }
+export const POPOUT_MIN = { width: 480, height: 380 }
 
 /** The minimum for a window with this saved layout, or these panels to open. */
 function minimumFor(layout: unknown, seed: PanelSeed[] = []) {

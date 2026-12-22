@@ -154,3 +154,20 @@
     display: none;
   }
 }
+/* narrower than one line of the readout: it wraps, whole */
+@container (max-width: 400px) {
+  .vs-read {
+    flex-wrap: wrap;
+    height: auto;
+  }
+  .vs-read > div {
+    height: 35px;
+  }
+}
+/* a short panel is for the graph */
+@container (max-height: 150px) or ((max-width: 400px) and (max-height: 330px)) {
+  .vs-read,
+  .vs-foot {
+    display: none;
+  }
+}

@@ -443,3 +443,13 @@
     scrollbar-width: none;
   }
 }
+/* The smallest group has room for the strikes and nothing else. */
+@container (max-height: 190px) {
+  .chain-main > .opt-header,
+  .chain-main > .exp-strip {
+    display: none;
+  }
+  .chain-body .grid-scroll {
+    scrollbar-width: none;
+  }
+}

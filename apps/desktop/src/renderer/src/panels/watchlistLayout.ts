@@ -29,8 +29,8 @@ const COLS: { id: Exclude<ColId, 'act'>; label: string; wt: number; from?: numbe
   { id: 'low', label: 'LOW', wt: 1, from: 640 }
 ]
 
-/** What goes first when the numbers don't fit. CHG goes early: % says the same. Symbol and last always stay. */
-const DROP: ColId[][] = [['high', 'low'], ['vol'], ['chg'], ['bid', 'ask'], ['pct']]
+/** What goes first when the rest doesn't fit. CHG goes early: % says the same. The symbol always stays. */
+const DROP: ColId[][] = [['high', 'low'], ['vol'], ['chg'], ['bid', 'ask'], ['pct'], ['last']]
 
 /** Columns for a grid `width`: each one holds its widest text plus a gutter, or is not shown at all. */
 export function layoutCols(width: number, text: TextWidths): ColSpec[] {
@@ -39,23 +39,22 @@ export function layoutCols(width: number, text: TextWidths): ColSpec[] {
   let shown = COLS.filter((c) => width > (c.from ?? 0))
   const need = () => shown.reduce((a, c) => a + min(c.id), 0)
   for (const ids of DROP) {
-    if (need() <= avail) break
+    // the remove button slims down before the last price goes
+    if (need() <= (ids[0] === 'last' ? width - ACT_MIN_W : avail)) break
     shown = shown.filter((c) => !ids.includes(c.id))
   }
   // Without bid and ask there is often room for CHG again.
   const chg = shown.length === 3 && need() + min('chg') <= avail
   if (chg) shown = COLS.filter((c) => c.id === 'chg' || shown.includes(c))
-  const extra = avail - need()
-  const act = Math.max(ACT_MIN_W, Math.min(ACT_W, ACT_W + extra)) // the remove button slims down first
+  const extra = Math.max(0, avail - need())
   const totalWt = shown.reduce((a, c) => a + c.wt, 0)
   const out: ColSpec[] = []
   let x = 0
   for (const c of shown) {
-    // Not even symbol + last fit: the symbol gives way, the price never does.
-    const w = extra >= 0 ? min(c.id) + Math.floor((c.wt / totalWt) * extra) : c.id === 'sym' ? Math.max(0, min('sym') + extra + (ACT_W - act)) : min(c.id)
+    const w = min(c.id) + Math.floor((c.wt / totalWt) * extra)
     out.push({ id: c.id, label: c.label, align: c.id === 'sym' ? 'left' : 'right', x, w })
     x += w
   }
-  out.push({ id: 'act', label: '', align: 'right', x, w: Math.max(act, width - x) })
+  out.push({ id: 'act', label: '', align: 'right', x, w: Math.max(ACT_MIN_W, width - x) })
   return out
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOcc, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc } from '../src/symbols'
+import { buildOcc, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc, underlyingSymbol } from '../src/symbols'
 
 describe('OCC symbols', () => {
   it('parses and rebuilds', () => {
@@ -17,6 +17,23 @@ describe('OCC symbols', () => {
   it('labels options', () => {
     expect(optionLabel('AAPL  230818C00197500')).toBe('AAPL 08/18 197.5C')
     expect(optionLabel('./ESZ2 E1AZ2 221205P3720')).toBe('ESZ2 12/05 3720P (E1AZ2)')
+  })
+})
+
+describe('underlying of a symbol', () => {
+  it.each([
+    ['AAPL  261224C00270000', 'AAPL'],
+    ['AAPL1 261224C00270000', 'AAPL'],
+    ['SPXW  261224P06000000', 'SPX'],
+    ['BRK.B 261224C00245000', 'BRK.B'],
+    ['BRKB  261224C00245000', 'BRK/B'],
+    ['./ESZ6 E1AZ6 261205P6720', '/ESZ6'],
+    ['/ESZ6', '/ESZ6'],
+    ['AAPL', 'AAPL'],
+    ['BRK/B', 'BRK/B'],
+    ['BTC/USD', 'BTC/USD']
+  ])('%s -> %s', (symbol, underlying) => {
+    expect(underlyingSymbol(symbol)).toBe(underlying)
   })
 })
 

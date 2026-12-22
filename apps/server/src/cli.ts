@@ -119,7 +119,11 @@ Info
 // ------------------------------------------------------------------ helpers
 
 function openStore(cfg: ServerConfig) {
-  return new Store(cfg.dataDir)
+  try {
+    return new Store(cfg.dataDir)
+  } catch (e) {
+    throw new Error(`Cannot open database in ${cfg.dataDir}: ${(e as Error).message}`)
+  }
 }
 
 function runtimeInfo(cfg: ServerConfig): { url: string; pid: number; port: number; env?: string; readOnly?: boolean; readOnlyLocked?: boolean } | null {
@@ -517,9 +521,9 @@ const runCmd = (cmd: string[]) => {
 async function cmdService(a: Args) {
   const sub = a._[1]
   const configDir = configDirOf(a)
-  const cfg = loadConfig(configDir)
   const uid = process.getuid?.() ?? 0
   if (sub === 'install') {
+    const cfg = loadConfig(configDir)
     const startArgs = checkServiceInstallArgs(a)
     const spec = serviceSpec(a, cfg, configDir, has(a, 'system'), true)
     const plan = planService(spec, uid)
@@ -546,6 +550,8 @@ async function cmdService(a: Args) {
   }
   const m = readManifest(configDir)
   if (!m) throw new UsageError('No service installed. Run: tdsrv service install')
+  const needsConfig = sub === 'start' || sub === 'restart' || (sub === 'logs' && m.platform === 'darwin')
+  const cfg = needsConfig ? loadConfig(configDir) : defaultConfig(configDir)
   const plan = planService(serviceSpec(a, cfg, configDir, m.scope === 'system', false), uid)
   const cmds = { start: plan.start, stop: plan.stop, restart: plan.restart, status: plan.status, logs: plan.logs }[sub as 'start']
   if (!cmds) throw new UsageError('Usage: tdsrv service install|uninstall|start|stop|restart|status|logs')

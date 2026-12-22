@@ -362,6 +362,44 @@ describe.skipIf(!haveCreds)(`live ${env} (read-only)`, () => {
     expect(ok.some(Boolean)).toBe(true)
   }, 60_000)
 
+  it('maps market metrics and chain expiration types (GET only)', async () => {
+    const metrics = await api.marketMetrics(['SPY', 'AAPL', 'SPX'])
+    for (const m of metrics) {
+      log(
+        `metrics ${m.symbol}: ivx ${m.ivIndex} rank ${m.ivRank} (${m.ivRankSource ?? '?'}) pct ${m.ivPercentile} iv30 ${m.iv30} hv30 ${m.hv30} ` +
+          `liq ${m.liquidityRating} earnings ${m.earnings?.date ?? '-'} exdiv ${m.dividendExDate ?? '-'} expIVs ${m.expirationIvs.length}`
+      )
+      // normalized to decimals: a percent slipping through would be > 2
+      for (const k of ['ivIndex', 'iv30', 'hv30', 'hv60', 'hv90'] as const) if (m[k] !== undefined) expect(m[k]!).toBeLessThan(3)
+      for (const k of ['ivRank', 'ivPercentile'] as const) if (m[k] !== undefined) expect(m[k]!).toBeLessThanOrEqual(1)
+      expect(m.expirationIvs.every((e) => e.iv > 0 && e.iv < 5 && /^\d{4}-\d{2}-\d{2}$/.test(e.date))).toBe(true)
+    }
+    expect(metrics.map((m) => m.symbol).sort()).toEqual(['AAPL', 'SPX', 'SPY'])
+
+    const spx = await api.equityChain('SPX')
+    const { enrichChain } = await import('../../src/options')
+    enrichChain(spx, { metrics: metrics.find((m) => m.symbol === 'SPX') })
+    const byRoot = new Map<string, Set<string>>()
+    for (const e of spx.expirations) {
+      const k = `${e.root} ${e.settlement}`
+      if (!byRoot.has(k)) byRoot.set(k, new Set())
+      byRoot.get(k)!.add(`${e.type}→${e.kind}`)
+    }
+    for (const [k, v] of byRoot) log(`SPX ${k}: ${[...v].join(', ')}`)
+    const withIv = spx.expirations.filter((e) => e.iv !== undefined).length
+    log(`SPX expirations ${spx.expirations.length}, with metrics IV ${withIv}, roots ${spx.roots?.join(',')}`)
+    expect(spx.expirations.every((e) => e.kind !== '?')).toBe(true)
+    expect(withIv).toBeGreaterThan(0)
+    if (spyChain) {
+      const kinds = new Set(enrichChain(spyChain).expirations.map((e) => e.kind))
+      log(`SPY kinds: ${[...kinds].join(',')}`)
+    }
+    if (esChain) {
+      const types = new Set(esChain.expirations.map((e) => `${e.root}:${e.type}`))
+      log(`/ES expiration types: ${[...types].slice(0, 12).join(', ')}`)
+    }
+  }, 30_000)
+
   it('loads remote watchlists', async () => {
     const lists = await api.watchlists()
     log(`watchlists: ${lists.length} (${lists.map((l) => `${l.name}:${l.items.length}`).join(', ')})`)

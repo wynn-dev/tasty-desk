@@ -51,7 +51,7 @@ export function renderSystemdUnit(spec: ServiceSpec): string {
     'Wants=network-online.target',
     '',
     '[Service]',
-    'Type=simple',
+    'Type=exec',
     `ExecStart=${startCommand(spec).map(sdQuote).join(' ')}`,
     'Restart=on-failure',
     'RestartSec=5',

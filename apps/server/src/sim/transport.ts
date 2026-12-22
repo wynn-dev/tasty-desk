@@ -57,6 +57,9 @@ function hash01(s: string) {
   return (h >>> 0) / 4294967296
 }
 
+/** The grid MockMarket.optionQuote prices every option on, futures options included. */
+const OPTION_TICKS = [{ threshold: '3.0', value: '0.01' }, { value: '0.05' }]
+
 /**
  * In-process emulation of the tastytrade REST API for the simulator.
  * Response bodies use the real dasherized shapes so the production mappers
@@ -591,7 +594,7 @@ export class MockTransport implements Transport {
         })
       }
     })
-    return { futures: futs.map((f) => ({ symbol: f.symbol, 'expiration-date': f.exp, 'active-month': f.active })), 'option-chains': optionChains }
+    return { futures: futs.map((f) => this.futureJson(f)), 'option-chains': optionChains }
   }
 
   private futureJson(f: ReturnType<MockMarket['futuresFor']>[number]) {

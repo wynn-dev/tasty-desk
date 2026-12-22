@@ -411,6 +411,24 @@ export class MockMarket {
     return { ...g, iv, bid, ask, theo: g.price, u }
   }
 
+  /**
+   * Open interest and day volume of an option: stable per contract, largest a
+   * little out of the money and at round strikes, puts heavier on indexes and
+   * ETFs, so totals and put/call ratios read like a real chain's.
+   */
+  optionActivity(ref: OptionRef): { openInterest: number; volume: number } {
+    const u = this.underlyingByStreamer(ref.underlying)
+    if (!u) return { openInterest: 0, volume: 0 }
+    const key = `${u.symbol}${ref.expiration}${ref.settlement ?? ''}${ref.call ? 'C' : 'P'}${ref.strike}`
+    const width = Math.max(0.02, u.vol * Math.sqrt(Math.max(1, Math.ceil(yearsToExpiry(ref.expiration, ref.settlement) * 365)) / 365))
+    const z = (Math.log(ref.strike / u.prevClose) / width) * (ref.call ? 1 : -1)
+    const shape = Math.exp(-((z - 0.6) ** 2) / 2)
+    const round = ref.strike % 50 === 0 ? 3 : ref.strike % 10 === 0 ? 1.8 : ref.strike % 5 === 0 ? 1.3 : 1
+    const side = ref.call ? 1 : 0.8 + hash(u.symbol + 'pcr') * 0.9
+    const openInterest = Math.round(12_000 * shape * round * side * (0.4 + hash(key + 'oi') * 0.8))
+    return { openInterest, volume: Math.round(openInterest * (0.05 + hash(key + 'vol') * 0.5)) }
+  }
+
   equityQuote(u: Underlying) {
     const spread = u.kind === 'future' ? u.tick : Math.max(0.01, roundTick(u.price * 0.0001, 0.01))
     const bid = roundTick(u.price - spread / 2, u.tick)

@@ -16,7 +16,7 @@ import { useFresh, useQuote } from '../lib/quotes'
 import { useQuoteSubs } from '../lib/subs'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
-import { BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
+import { arrangement, BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
 import { TEST_HOOKS } from '../lib/hooks'
 import { quoteSlots, slotWidth } from '../lib/slots'
 import { screenMoved } from '../lib/orderSheet'
@@ -59,7 +59,7 @@ export function Shell({ force }: { force?: LayoutInput }) {
   else body = <Desk columns={layout.columns} shape={shape} space={space} onSettings={openSettings} />
 
   const mode = fullscreen ? 'fullscreen' : layout.mode === 'split' ? `split-${layout.axis}` : layout.mode === 'desk' ? `desk-${layout.columns}` : 'compact'
-  useEffect(() => screenMoved, [mode, shape.width, shape.height])
+  useEffect(() => screenMoved, arrangement(layout, shape, fullscreen))
   // a split's panes stand where the fold leaves them and pad themselves
   const own = layout.mode === 'split'
   // a forced pose is as tall as the real one, at the bottom of the window, where the keyboard comes up

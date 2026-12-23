@@ -11,7 +11,7 @@ import { acknowledge, letGo, noRecord, recheck, type CancelTarget } from '../lib
 import type { SentAction } from '../lib/sent'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
-import { envLabel } from '../lib/ticket'
+import { envLabel, plainWords } from '../lib/ticket'
 import { IntentOutcome, Summary } from './IntentView'
 
 export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderIntent; testID: string; onCancel: (t: CancelTarget) => void }) {
@@ -24,7 +24,7 @@ export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderInt
     try {
       await fn(i)
     } catch (e) {
-      setError((e as Error).message)
+      setError(plainWords((e as Error).message))
     } finally {
       setBusy(false)
     }

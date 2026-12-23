@@ -30,6 +30,8 @@ export default {
         // native iPad layout (the desk) instead of the scaled iPhone app
         tablet: true,
         usesNonExemptEncryption: false,
+        // the system's own controls (the date picker) in the app's amber: --accent of app/theme.css
+        accentColor: { light: '#b97c12', dark: '#e0a336' },
         faceIdUsageDescription: 'Unlock Tasty Desk and confirm every order with Face ID.',
         diagnostics: testHooks,
         infoPlist: {

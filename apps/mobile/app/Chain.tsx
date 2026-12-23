@@ -13,7 +13,7 @@ import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
-import { aside, legName, legsName, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
+import { aside, stagedBar, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
@@ -327,31 +327,27 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
   const k = barText(useTextScale())
   if (!draft.legs.some(isOptionLeg)) return null
   const price = n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'
-  const name = legsName(draft.legs, easternDateOf(Date.now()))
-  const legs = draft.legs.map(legName).join('  ')
-  // the order's name and legs come first: the price stands beside the name only where all of it does
-  const buttons = ['RISK', 'TRADE', ...(isNew ? ['UNDO'] : [])]
-  const bare = width - 20 - buttons.reduce((w, b) => w + pageWidth(b, 11.5, 600) * k, 0)
-  const named = `${name} · ${price}`.toUpperCase()
-  const lblW = (t: string) => (pageWidth(t, 10, 600) + t.length * 0.8) * k
-  const nameW = lblW(named)
-  const legsW = (mark: string) => pageWidth(mark + legs, 11.5) * k
-  // in the narrowest pane at the largest text the buttons draw in, not the name
-  const tight = Math.max(lblW(name), legsW(isNew ? 'New ' : '')) > bare - 30 * buttons.length
-  const room = bare - (tight ? 18 : 30) * buttons.length
+  const { name, first, mark, rest, count, price: priced, oneLine, tight, drawn } = stagedBar(draft.legs, price, { width, k, slim, isNew }, pageWidth)
   const pad = tight ? { padding: '0 5px' } : undefined
-  const fresh = !isNew ? '' : legsW('New order ') <= room ? 'New order ' : 'New '
-  const oneLine = slim && nameW + 12 + legsW(fresh) <= room
+  const toTicket = () => {
+    haptic.tap()
+    if (onTrade) onTrade()
+    else ui.set((s) => ({ ...s, tab: 'trade', side: 'ticket' as SideTab }))
+  }
   return (
     <div className="row bar" style={{ flex: 'none', height, boxSizing: 'border-box', padding: '0 10px', gap: tight ? 6 : 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel-2)' }} data-testid="staged-bar">
-      <div className={oneLine ? 'row grow' : 'col grow'} style={{ gap: oneLine ? 12 : 1, overflow: 'hidden' }}>
-        <span className="lbl stagedLine" data-testid="staged-name">
+      <div
+        className={oneLine ? 'row grow' : 'col grow'}
+        style={{ gap: oneLine ? 12 : 1, overflow: 'hidden', ...(count ? { alignSelf: 'stretch', justifyContent: 'center' } : {}) }}
+        {...(count ? { role: 'button', 'aria-label': `${name}, ${rest}. Show every leg in the ticket`, onClick: toTicket, 'data-testid': 'staged-count' } : {})}
+      >
+        <span className="lbl stagedLine" style={{ fontSize: pt(10 * drawn) }} data-testid="staged-name">
           <span className="strong">{name}</span>
-          {nameW <= room ? ` · ${price}` : ''}
+          {first ? ` ${first}` : priced ? ` · ${price}` : ''}
         </span>
-        <span style={{ fontSize: pt(11.5) }} className="muted stagedLine" data-testid="staged-legs">
-          {isNew ? <span className="accent">{fresh}</span> : null}
-          {legs}
+        <span style={{ fontSize: pt(11.5 * drawn) }} className="muted stagedLine" data-testid="staged-legs">
+          {mark ? <span className="accent">{mark}</span> : null}
+          {rest}
         </span>
       </div>
       {isNew ? (
@@ -376,11 +372,7 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
         className="btn btnSm btnPrimary"
         style={pad}
         data-testid="open-ticket"
-        onClick={() => {
-          haptic.tap()
-          if (onTrade) onTrade()
-          else ui.set((s) => ({ ...s, tab: 'trade', side: 'ticket' as SideTab }))
-        }}
+        onClick={toTicket}
       >
         TRADE
       </button>

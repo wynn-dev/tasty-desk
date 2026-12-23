@@ -1,6 +1,6 @@
 // Server-fed data: accounts, agent approvals, synced watchlists. Seeded from
 // the launch cache so the first frame has content; replaced when live.
-import type { AccountSnapshot, AgentApproval, Instrument, SyncedWatchlists, Watchlist, WatchItem } from '@tasty-desk/core/types'
+import type { AccountSnapshot, AgentApproval, Instrument, Order, SyncedWatchlists, Watchlist, WatchItem } from '@tasty-desk/core/types'
 import { createStore } from './store'
 
 // ------------------------------------------------------------------ accounts
@@ -19,11 +19,14 @@ let chosen: string | undefined
 export const account = createStore<AccountSnapshot | null>(null)
 /** `account` is live: its positions can be relied on to open or close. */
 export const accountLive = createStore(false)
+/** The orders of every account on the login: a result on screen can be about another one than the chosen. */
+export const everyOrder = createStore<readonly Order[]>([])
 
 function publish() {
   const b = chosen ? books.get(chosen) : undefined
   account.set(b?.snap ?? null)
   accountLive.set(!!b?.live)
+  everyOrder.set([...books.values()].flatMap((x) => x.snap.orders))
 }
 
 /** Show and trade this account. */
@@ -47,7 +50,7 @@ export function applyAccount(s: AccountSnapshot) {
   const prev = books.get(id)
   if (prev?.live && prev.snap.epoch === s.epoch && (s.seq ?? 0) < (prev.snap.seq ?? 0)) return
   books.set(id, { snap: s, live: s.loaded !== false })
-  if (id === chosen) publish()
+  publish()
 }
 
 /** An account is shown (else ask the server which one this device chose). */

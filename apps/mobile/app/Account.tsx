@@ -6,22 +6,24 @@ import { orderStatus } from '@tasty-desk/core/orderStatus'
 import type { Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useRef, useState } from 'react'
-import { conn } from '../lib/conn'
+import { call, conn } from '../lib/conn'
 import { account, instrumentOf } from '../lib/data'
 import { compact, dir, money, pnl, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
+import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
 import { sent } from '../lib/sent'
+import { openContract } from '../lib/openContract'
 import { bracketMates, isWorking, selectAccount, type CancelTarget } from '../lib/orders'
-import { doneStatus, donePrice, doneWords, priceName, priceOf } from '../lib/orderRows'
+import { doneStatus, donePrice, doneWords, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
 import { daySlot, moneySlot } from '../lib/slots'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { bracketWords, orderPrice, orderWords, rowWords } from '../lib/ticket'
+import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { Empty, KV } from './bits'
 import { CancelReview } from './CancelReview'
@@ -99,9 +101,10 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                     delta={g.delta}
                     onPress={() => selectSymbol({ symbol: g.underlying, instrumentType: g.underlying.startsWith('/') ? 'Future' : 'Equity', streamerSymbol: g.underlying })}
                   />
-                  {g.rows.map((v) => (
+                  {g.rows.map((v, n) => (
                     <Row
                       key={v.p.key}
+                      testID={`held-${g.underlying}-${n}`}
                       text={text}
                       name={`${v.p.quantity > 0 ? '+' : ''}${signedQty(v.p.quantity)} ${nameOf(v.p.symbol, v.p.instrumentType)}`}
                       short={v.p.quantity < 0}
@@ -111,7 +114,7 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                       open={v.open}
                       delta={v.delta}
                       theta={v.theta}
-                      onPress={() => v.p.streamerSymbol && selectSymbol(instrumentOf({ symbol: v.p.symbol, instrumentType: v.p.instrumentType, streamerSymbol: v.p.streamerSymbol }))}
+                      onPress={() => openPosition(v.p)}
                     />
                   ))}
                 </div>
@@ -121,6 +124,12 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
       )}
     </div>
   )
+}
+
+/** An option opens its underlying's chain at that contract; anything else is followed itself. */
+function openPosition(p: Position) {
+  if (openContract(p, (input) => call('symbols.resolve', { input }))) haptic.select()
+  else if (p.streamerSymbol) selectSymbol(instrumentOf({ symbol: p.symbol, instrumentType: p.instrumentType, streamerSymbol: p.streamerSymbol }))
 }
 
 const signedQty = (n: number) => String(n).replace('-', '−')
@@ -138,13 +147,14 @@ interface RowProps {
   delta?: number
   theta?: number
   text: number
+  testID?: string
   onPress: () => void
 }
 
-function TableRow({ name, group, short, average, mark, day, open, delta, theta, text, onPress }: RowProps) {
+function TableRow({ name, group, short, average, mark, day, open, delta, theta, text, testID, onPress }: RowProps) {
   const weight = group ? 700 : 500
   return (
-    <button type="button" className={group ? 'tr posRow posGroup' : 'tr posRow'} onClick={onPress}>
+    <button type="button" className={group ? 'tr posRow posGroup' : 'tr posRow'} data-testid={testID} onClick={onPress}>
       <span className="col" style={{ flex: 1, gap: 1 }}>
         <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
         {!group ? (
@@ -163,9 +173,9 @@ function TableRow({ name, group, short, average, mark, day, open, delta, theta, 
 }
 
 /** For a narrow pane or large text: the name over the marks, open P/L over the day's. θ goes first, then Δ, then the average. */
-function TwoLines({ name, group, short, average, mark, day, open, delta, theta, onPress }: RowProps) {
+function TwoLines({ name, group, short, average, mark, day, open, delta, theta, testID, onPress }: RowProps) {
   return (
-    <button type="button" className={group ? 'tr posRow posGroup' : 'tr posRow'} style={{ gap: 10 }} onClick={onPress}>
+    <button type="button" className={group ? 'tr posRow posGroup' : 'tr posRow'} style={{ gap: 10 }} data-testid={testID} onClick={onPress}>
       <span className="col" style={{ flex: 1, gap: 2 }}>
         <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
         <span className="drop posLine muted" style={{ columnGap: 8 }}>
@@ -207,7 +217,7 @@ function Unresolved({ onCancel }: { onCancel: (t: CancelTarget) => void }) {
         <div key={`${a.time}:${a.message}`} className={`banner ${a.level === 'critical' ? 'bannerErr' : 'bannerWarn'}`} data-testid="alarm">
           <span className="grow">
             {a.accountNumber ? `${tail(a.accountNumber)} · ` : ''}
-            {a.message}
+            {plainWords(a.message)}
           </span>
           <button type="button" className="iconBtn" aria-label="Dismiss" onClick={() => alarms.set((l) => l.filter((x) => x !== a))}>
             ✕
@@ -232,12 +242,17 @@ function CancelState({ order }: { order: Order }) {
   return i ? <IntentOutcome intent={i} testID={`cancel-${order.id}`} /> : null
 }
 
+/** The buttons of an opened order: side by side, under each other when the text needs the room. */
+const ACTION = { flex: '1 0 auto', minHeight: 44 } as const
+
 export function Orders({ testID = 'orders' }: { testID?: string }) {
   const a = useStore(account)
   const c = useStore(conn)
   const gate = tradeGate(c)
   const [edit, setEdit] = useState<Order | null>(null)
   const [cancel, setCancel] = useState<CancelTarget | null>(null)
+  /** the working order opened in place, by a tap */
+  const [opened, setOpened] = useState<string>()
   const orders = a?.orders ?? []
   const working = orders.filter(isWorking)
   const done = orders.filter((o) => !isWorking(o)).slice(0, 50)
@@ -252,23 +267,52 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       {working.map((o) => {
         const mates = bracketMates(o, orders)
         const price = priceOf(o)
+        const open = opened === o.id
+        const can = orderActions(o, gate.canModify)
         const row = (
           <div className="tr" style={{ minHeight: 48, gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end' }} data-testid={`order-${o.id}`}>
-            <div className="col" style={{ flex: `1 1 ${pt(130)}`, gap: 1, paddingTop: 6, paddingBottom: 6 }}>
-              <span style={{ fontSize: pt(12.5), fontWeight: 600 }}>{orderWords(o)}</span>
-              <span className="faint" style={{ fontSize: pt(10.5) }}>
-                {rowWords(o)}
-              </span>
-              {o.complexOrderId ? (
+            <div className="col" style={{ flex: `1 1 ${pt(130)}`, gap: 1 }}>
+              <button
+                type="button"
+                className="col"
+                style={{ gap: 1, padding: '6px 0', textAlign: 'left', justifyContent: 'center', minHeight: 47, border: 0, backgroundColor: 'transparent', color: 'inherit' }}
+                aria-expanded={open}
+                data-testid={`open-${o.id}`}
+                onClick={() => {
+                  haptic.select()
+                  setOpened(open ? undefined : o.id)
+                }}
+              >
+                <span style={{ fontSize: pt(12.5), fontWeight: 600 }}>{orderWords(o)}</span>
                 <span className="faint" style={{ fontSize: pt(10.5) }}>
-                  {bracketWords(o, mates)}
+                  {rowWords(o)}
                 </span>
-              ) : null}
+                {o.complexOrderId ? (
+                  <span className="faint" style={{ fontSize: pt(10.5) }}>
+                    {bracketWords(o, mates)}
+                  </span>
+                ) : null}
+              </button>
               <CancelState order={o} />
             </div>
-            <button type="button" className="chip" style={{ margin: '6px 0' }} disabled={!gate.canModify || !o.editable || orderPrice(o) === undefined} onClick={() => setEdit(o)} aria-label={priceName(o)} data-testid={`price-${o.id}`}>
+            <button type="button" className="chip" style={{ margin: '6px 0' }} disabled={!can.change} onClick={() => setEdit(o)} aria-label={priceName(o)} data-testid={`price-${o.id}`}>
               {price}
             </button>
+            {open ? (
+              <div className="row" style={{ flex: '1 0 100%', gap: 8, flexWrap: 'wrap', paddingBottom: 10 }}>
+                <button type="button" className="btn" style={ACTION} disabled={!can.change} onClick={() => setEdit(o)} data-testid={`change-${o.id}`}>
+                  Change price
+                </button>
+                <button type="button" className="btn btnDanger" style={ACTION} disabled={!can.cancel} onClick={() => setCancel({ accountNumber: o.accountNumber, orderId: o.id })} data-testid={`cancel-order-${o.id}`}>
+                  Cancel order
+                </button>
+                {can.bracket ? (
+                  <button type="button" className="btn btnDanger" style={ACTION} disabled={can.bracket === 'off'} onClick={() => setCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })} data-testid={`cancel-bracket-${o.id}`}>
+                    Cancel bracket
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         )
         return gate.canModify && (o.cancellable || o.complexOrderId) ? (
@@ -302,7 +346,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             <span style={{ fontSize: pt(12.5) }}>{doneWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>
               {doneStatus(o)}
-              {o.rejectReason ? ` · ${o.rejectReason}` : ''}
+              {o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : ''}
             </span>
             <CancelState order={o} />
           </div>

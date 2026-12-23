@@ -39,6 +39,8 @@ export type SideTab = 'ticket' | 'chain' | 'positions' | 'orders'
 export interface UiState {
   /** the symbol every panel follows */
   symbol: Instrument
+  /** the option of it that was tapped: what an empty ticket offers to trade. Its `streamerSymbol` is empty until the server has said it. */
+  contract?: Instrument
   tab: CompactTab
   side: SideTab
   chainMode: ChainMode
@@ -60,6 +62,8 @@ export const ui = createStore<UiState>({
   desk: DESK_SPLIT,
   watchlist: 'Main',
   ...readJson<Partial<UiState>>('td.ui'),
+  // a contract is for the moment it was tapped
+  contract: undefined,
   // never restore into a full-screen chart
   chartFullscreen: false
 })
@@ -73,7 +77,7 @@ ui.subscribe(() => {
 })
 
 export function selectSymbol(symbol: Instrument, tab?: CompactTab) {
-  ui.set((s) => ({ ...s, symbol, tab: tab ?? s.tab }))
+  ui.set((s) => ({ ...s, symbol, contract: undefined, tab: tab ?? s.tab }))
 }
 
 /** The staged order (ticket). Kept across layouts; not persisted across launches. */

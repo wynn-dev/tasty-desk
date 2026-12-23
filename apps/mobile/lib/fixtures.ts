@@ -34,10 +34,11 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     // `fresh=1`: as if the app had just been installed
     setNewInstall(p.get('fresh') === '1')
     newTicket(emptyDraft())
-    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
+    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, contract: undefined, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
     layoutOverride.set(null)
     forcedText.set(null)
+    auditing.set(false)
   }
   const canvas = p.get('canvas')
   if (canvas === '0' || canvas === '1') noCanvas.set(canvas === '0')
@@ -54,7 +55,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
   if (p.get('full') === '1') ui.set((s) => ({ ...s, tab: 'chart', side: 'ticket', chartFullscreen: true }))
   const sym = p.get('symbol')
-  if (sym) ui.set((s) => ({ ...s, symbol: { symbol: sym, instrumentType: 'Equity', streamerSymbol: sym } }))
+  if (sym) ui.set((s) => ({ ...s, symbol: { symbol: sym, instrumentType: 'Equity', streamerSymbol: sym }, contract: undefined }))
   const side = p.get('side')
   if (side) ui.set((s) => ({ ...s, side: side as SideTab, chartFullscreen: false }))
   const vol = p.get('vol')
@@ -66,9 +67,13 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     if (!(await wait(() => conn.get().state === 'ready' && conn.get().tradeKey !== 'unknown', 8000))) throw new Error('not connected')
     if (conn.get().tradeKey === 'setup') await setUpTradeKey()
   }
-  // stages an option no screen has asked quotes for
+  // stages options no screen has asked quotes for: "SYMBOL,-SYMBOL", a minus sells
   const leg = p.get('leg')
-  if (leg) newTicket({ ...stageLeg(emptyDraft(), { symbol: leg, streamerSymbol: occToStreamer(leg) ?? leg, instrumentType: 'Equity Option', multiplier: 100 }, 'buy', false), limit: 10 })
+  if (leg) {
+    const option = (symbol: string) => ({ symbol, streamerSymbol: occToStreamer(symbol) ?? symbol, instrumentType: 'Equity Option' as const, multiplier: 100 })
+    const draft = leg.split(',').reduce((d, x) => stageLeg(d, option(x.replace(/^-/, '')), x.startsWith('-') ? 'sell' : 'buy', true), emptyDraft())
+    newTicket({ ...draft, limit: 10 })
+  }
   const l = p.get('lock')
   if (l === '0' || l === '1') {
     settings.set((s) => ({ ...s, lockOnOpen: l === '1' }))

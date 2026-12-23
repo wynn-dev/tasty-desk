@@ -1,6 +1,6 @@
 // Option math for the chain and the risk graph: Black-Scholes, strategy
 // builders and P/L curves at expiry and today. Pure; unit tested.
-import { isOption, parseOcc, underlyingSymbol } from '@tasty-desk/core/symbols'
+import { instrumentTypeOfSymbol, isOption, nameOf, parseOcc, underlyingSymbol } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain } from '@tasty-desk/core/types'
 import type { TicketLeg } from './ticket'
 
@@ -186,6 +186,13 @@ export function optionTerms(symbol: string): RiskLeg['option'] {
   // ./ESH7 ESW 270108P6325
   const [, yy, mm, dd, type, strike] = /^\.\/.*\s(\d\d)(\d\d)(\d\d)([CP])(\d+(?:\.\d+)?)$/.exec(symbol) ?? []
   return strike ? { type: type as 'C' | 'P', strike: Number(strike), expiration: `20${yy}-${mm}-${dd}` } : undefined
+}
+
+/** An option's shared name, "SPXW 01/15/27 6025C" or "ESH7 01/08/27 6325P (ESW)", word by word, for a place that sets the words apart. Undefined for every other symbol. */
+export function contractWords(symbol: string): { root: string; date: string; strike: string; series?: string } | undefined {
+  if (!optionTerms(symbol)) return undefined
+  const [root, date, strike, series] = nameOf(symbol, instrumentTypeOfSymbol(symbol)).split(' ')
+  return { root, date, strike, series }
 }
 
 export interface RiskMarket {

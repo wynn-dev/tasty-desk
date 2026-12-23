@@ -33,15 +33,18 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 - **Volatility views.** VOL, beside CHAIN: smile, term structure, 25-delta skew, a heatmap by delta, and a 3D surface you turn with a finger (double-tap to reset). They are live from the server's surface, and touching one selects a strike or an expiration for the chain too.
 - **Ticket.** Stocks, options (up to 4 legs) and futures:
   - order types LMT, MKT, STP and STP LMT;
-  - time in force DAY, GTC, EXT, GTC EXT and GTD;
+  - time in force DAY, GTC, EXT, GTC EXT and GTD, with the iPhone's own date picker. It starts a week ahead and never goes past the first expiration in the order (`lib/gtd.ts`);
   - OTOCO brackets.
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
   - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290.00 GTC / SL 270.00 GTC · LIVE`. Exits are GTC, also for a DAY or GTD entry. The same words go to the biometric prompt, but Face ID may scan without showing them: the button is where to read them.
   - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.
+  - After a price change the result follows the order through every replacement: "Working · order 1000005 · changed from 1000002". It says "Cancelled" only when nothing of the order still works, and that the order was changed while the newer one is not known here yet (`lib/changed.ts`).
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.
-  - Working orders can be cancelled (swipe) or repriced, both with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel".
+  - Tap an option to open its underlying's chain at that expiration and strike, with the ticket ready to buy or sell exactly that contract. Nothing is staged by the tap, and a staged order stays.
+  - Contracts are named in words everywhere, "SPY 12/29/26 690C", also in the server's review and in the Face ID prompt (`plainWords` in `packages/core/src/orderWords.ts`).
+  - Tap a working order to open it in place, with Change price and Cancel order. Swiping the row, or tapping its price, is the shortcut. Both are reviewed, then confirmed with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel order".
   - A cancel is reviewed first: the server lists every open order it ends (side, remaining quantity, price, stop, time in force), and Face ID / Touch ID signs that list. If one of them only has less left to fill by then, it still goes out, and the result says how much filled. If anything else changed, or a bracket's entry got its first fill, so that there is now a position the cancel would leave without its exits, nothing is sent and the new list is shown.
   - Filled and closed orders from today are listed below.
   - Orders whose outcome is unknown stay at the top until the server finds out what happened, with a "Check now" button. The app never repeats a cancel by itself: once a check shows its orders still working, the server offers another one, which is reviewed and signed like the first.
@@ -148,7 +151,8 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `ticket` (folded Duo) | A DAY buy with a take profit and a stop loss: the review scrolls into view, and Send names both exits as GTC. |
 | `ticket` (folded Duo, no stop price) | Review says "Enter a stop price" in view, also when it fails twice in a row. |
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
-| `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
+| `orders` | Place, open the order with a tap, change its price (typed as `1,04`, the way many regions' number pads do, then one tick up), see the ticket follow the change, and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
+| `orders` (positions) | A tapped option opens its chain, and the ticket, the server's review and Send all name that contract in the same words. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
 | `taps` | In the chain and in a long watchlist: a tap that stops a coasting list, or a finger that drifts, stages and picks nothing; a still tap does, and the list stays where it was. |
 | `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |

@@ -16,12 +16,13 @@ import { call, conn, getClient, onServer, signingClient } from './conn'
 import { account, accountLive, chooseAccount, positionQty } from './data'
 import { confirmTrade } from './device'
 import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
+import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { ticket } from './state'
 import { createStore } from './store'
-import { buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
+import { buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
 /**
@@ -146,7 +147,7 @@ export const ticketPhase = ticketFlow.phase
 export function editTicket(fn: (d: TicketDraft) => TicketDraft) {
   if (ticketPhase.get().kind === 'sending') return
   const before = ticket.get()
-  ticket.set(fn)
+  ticket.set((d) => withGtd(fn(d)))
   if (ticket.get() !== before) ticketFlow.edit()
 }
 
@@ -322,6 +323,9 @@ export function letGo(id: string) {
   forgetIntent(id)
 }
 
+/** What approving says, on the button and to Face ID / Touch ID. */
+export const approvalWords = (a: AgentApproval) => plainWords(describeApproval(a))
+
 /** The stored order behind an agent's request, with its review's warnings: the request leaves them out, and this phone may never have been sent the review. */
 export const approvalReview = (intentId: string) => call('intents.get', { intentId })
 
@@ -337,14 +341,14 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
     // approving sends the agent's order: this phone follows it like its own
     const from = getClient()
     if (shown)
-      return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, describeApproval(a))).catch((e) => {
+      return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, approvalWords(a))).catch((e) => {
         if (isLostAnswer(e) && from === getClient()) {
           putLost(shown)
           void askSent()
         }
         throw e
       })
-    return signingClient().approveConfirmed(a, confirmTrade, describeApproval(a))
+    return signingClient().approveConfirmed(a, confirmTrade, approvalWords(a))
   })
 }
 

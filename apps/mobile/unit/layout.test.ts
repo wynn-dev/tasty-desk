@@ -202,8 +202,9 @@ describe('notices under the bars', () => {
     const l = chooseLayout(p)
     const pane = l.mode === 'split' ? l.first : { x: 0, y: 0, width: p.width, height: p.height }
     const s = spaceIn(p, pane)
-    const { row, corner } = headerRows(s, headerLines(p.width, p.height, s), chart)
-    const head = l.mode === 'compact' ? (corner ? 2 * row : Math.max(row * headerLines(p.width, p.height, s), cornerHeight(s))) : deskBar(s).height
+    const lines = headerLines(p.width, p.height, s, 1)
+    const { row, corner } = headerRows(s, lines, chart)
+    const head = l.mode === 'compact' ? (corner ? 2 * row : Math.max(row * lines, cornerHeight(s))) : deskBar(s).height
     return { pane: { ...pane, x: pane.x + s.left, width: pane.width - s.left - s.right }, y: pane.y + s.top + head }
   }
 

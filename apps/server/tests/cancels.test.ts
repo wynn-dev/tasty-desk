@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, it } from 'bun:test'
 import type { OrderRequest } from '@tasty-desk/core/types'
-import { isTerminal, mapOrder } from '@tasty-desk/core'
+import { ApiError, isTerminal, mapOrder } from '@tasty-desk/core'
 import { acknowledgement, cancelResultText, shownVersion } from '@tasty-desk/core/cancels'
 import { device, fixture, rawOrder, until, type Fixture } from './fakeBroker'
 import { cancelOrder, pairClient, startServer, waitFor, type Harness } from './helpers'
@@ -808,6 +808,38 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
         expect(cancels()).toBe(1)
       })
     }
+
+  // tastytrade may have no record of a replaced order any more; that must not make the rest impossible to cancel.
+  for (const name of ['one exit of a bracket', 'a bracket'] as const) {
+    const without = `after this cancel that position is without ${name === 'a bracket' ? 'these exits' : 'this exit'}`
+    const answers: [string, Error, 'done' | 'working' | undefined, ((id: number) => string) | undefined][] = [
+      ['not found, but done in our record', new ApiError('Order not found', 404), 'done', (id) => `The entry #${id} filled 5 of 10 by this server's stored record (tastytrade no longer has that order): ${without}`],
+      ['not found, nor in our record', new ApiError('Order not found', 404), undefined, (id) => "What the entry #" + id + " filled before the price change couldn't be read (tastytrade no longer has that order). If it filled, " + without],
+      ['not found, and still working in our record', new ApiError('Order not found', 404), 'working', (id) => "What the entry #" + id + " filled before the price change couldn't be read (tastytrade no longer has that order). If it filled, " + without],
+      ['not to be had for now', new ApiError('Service unavailable', 503), 'done', undefined],
+      ['a timeout', new ApiError('Network error', 0), 'done', undefined]
+    ]
+    for (const [what, error, stored, line] of answers)
+      it(`${name}, whose entry before a change is ${what}: ${line ? 'the review says so, and it is sent' : 'no review'}`, async () => {
+        f = fixture()
+        reaches()
+        const { moved, of } = targets[name]()
+        const orders = f.broker.held.get('A1')!
+        const [entry] = orders
+        change(entry, { status: stored === 'working' ? 'Live' : 'Cancelled', legs: [leg(10, 5)] })
+        if (!stored) f.broker.store('A1').orders.delete(String(entry.id))
+        orders.splice(0, 1)
+        f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', 'replaces-order-id': entry.id, legs: [leg(5)] })
+        const get = f.broker.getOrder.bind(f.broker)
+        f.broker.getOrder = async (acct, id) => (id === String(entry.id) ? Promise.reject(error) : get(acct, id))
+        if (!line) return expect(prepare(of(moved))).rejects.toThrow(error.message)
+        const review = await prepare(of(moved))
+        expect(review.summary).toContain(line(entry.id))
+        expect(review.summary.join()).not.toContain(`#${entry.id}: `)
+        expect((await send(review)).outcome).toBe('accepted')
+        expect(cancels()).toBe(1)
+      })
+  }
 
   it('one exit of a bracket, whose group cannot be read right before sending: not sent', async () => {
     f = fixture()

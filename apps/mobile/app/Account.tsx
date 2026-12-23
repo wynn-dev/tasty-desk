@@ -18,7 +18,7 @@ import { sent } from '../lib/sent'
 import { openContract } from '../lib/openContract'
 import { bracketMates, isWorking, selectAccount } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
-import { dayTotal, groupPositions, headingOf, viewOf } from '../lib/pnl'
+import { groupPositions, headingOf, totals, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
 import { daySlot, moneySlot } from '../lib/slots'
 import { selectSymbol } from '../lib/state'
@@ -37,24 +37,25 @@ function usePositions(ms: number) {
   const live = useStore(accountLive)
   const streaming = useStore(conn, (c) => c.state === 'ready' && c.status?.marketData === 'connected')
   useQuoteSubs(positions.map((p) => p.streamerSymbol))
-  const book = useQuoteBook(ms, true)
+  const book = useQuoteBook(ms)
   return positions.map((p) => {
     const s = p.streamerSymbol
-    return viewOf(p, live && streaming && s && book.fresh(s) ? book.quote(s) : undefined, book.now)
+    return viewOf(p, book.quote(s), live && streaming && !!s && book.fresh(s))
   })
 }
 
 /** Net liq, day P/L and buying power, as many as the line takes. Day P/L is summed from live marks. */
 export function AccountLine() {
   const a = useStore(account)
-  const day = dayTotal(usePositions(500))
-  const b = useStore(accountLive) ? a?.balances : undefined
+  const { day, stale } = totals(usePositions(500))
+  const b = a?.balances
+  const balanceClass = useStore(accountLive) ? '' : 'stale'
   return (
     <div className="drop" style={{ flex: '1 1 0', columnGap: 16 }} data-testid="account-line">
-      <KV k="Net liq" v={moneySlot(b?.netLiq)} testID="net-liq" />
-      <KV k="Day P/L" v={daySlot(day, b?.netLiq)} cls={dir(day, 0)} testID="day-pl" />
-      <KV k="Option BP" v={moneySlot(b?.derivativeBp)} />
-      <KV k="Stock BP" v={moneySlot(b?.equityBp)} />
+      <KV k="Net liq" v={moneySlot(b?.netLiq)} cls={balanceClass} testID="net-liq" />
+      <KV k="Day P/L" v={daySlot(day, b?.netLiq)} cls={stale ? 'stale' : dir(day, 0)} testID={stale ? 'day-pl-stale' : 'day-pl'} />
+      <KV k="Option BP" v={moneySlot(b?.derivativeBp)} cls={balanceClass} />
+      <KV k="Stock BP" v={moneySlot(b?.equityBp)} cls={balanceClass} />
       {a?.accountNumber ? <KV k="Account" v={tail(a.accountNumber)} /> : null}
     </div>
   )
@@ -100,6 +101,7 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                     group
                     text={text}
                     name={g.underlying}
+                    stale={g.stale}
                     day={g.day}
                     open={g.open}
                     delta={g.delta}
@@ -114,6 +116,7 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                       name={`${v.p.quantity > 0 ? '+' : ''}${signedQty(v.p.quantity)} ${nameOf(v.p.symbol, v.p.instrumentType)}`}
                       short={v.p.quantity < 0}
                       average={v.p.averageOpenPrice}
+                      stale={v.stale}
                       mark={v.mark}
                       day={v.day}
                       open={v.open}
@@ -146,6 +149,7 @@ interface RowProps {
   name: string
   /** the underlying's own line, with its totals */
   group?: boolean
+  stale: boolean
   short?: boolean
   average?: number
   mark?: number
@@ -174,43 +178,43 @@ function RowBox({ group, testID, onPress, gap, children }: Pick<RowProps, 'group
   )
 }
 
-function TableRow({ name, group, short, average, mark, day, open, delta, theta, text, testID, onPress }: RowProps) {
+function TableRow({ name, group, short, average, mark, stale, day, open, delta, theta, text, testID, onPress }: RowProps) {
   const weight = group ? 700 : 500
   return (
     <RowBox group={group} testID={testID} onPress={onPress}>
       <span className="col" style={{ flex: 1, gap: 1 }}>
         <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
         {!group ? (
-          <span className="posLine faint">
+          <span className={stale ? 'posLine stale' : 'posLine faint'}>
             avg {px(average)}
             {theta !== undefined ? ` · θ ${plain(theta)}` : ''}
           </span>
         ) : null}
       </span>
-      <span className="c" style={{ width: pos(COL.mark, text) }}>{group ? '' : px(mark)}</span>
-      <span className={`c ${dir(day, 0)}`} style={{ width: pos(COL.day, text), fontWeight: weight }}>{pnl(day, 0)}</span>
-      <span className={`c ${dir(open, 0)}`} style={{ width: pos(COL.open, text), fontWeight: weight }}>{pnl(open, 0)}</span>
-      <span className="c muted" style={{ width: pos(COL.delta, text) }}>{plain(delta)}</span>
+      <span className={stale ? 'c stale' : 'c'} style={{ width: pos(COL.mark, text) }}>{group ? '' : px(mark)}</span>
+      <span className={`c ${stale ? 'stale' : dir(day, 0)}`} style={{ width: pos(COL.day, text), fontWeight: weight }}>{pnl(day, 0)}</span>
+      <span className={`c ${stale ? 'stale' : dir(open, 0)}`} style={{ width: pos(COL.open, text), fontWeight: weight }}>{pnl(open, 0)}</span>
+      <span className={stale ? 'c stale' : 'c muted'} style={{ width: pos(COL.delta, text) }}>{plain(delta)}</span>
     </RowBox>
   )
 }
 
 /** For a narrow pane or large text: the name over the marks, open P/L over the day's. θ goes first, then Δ, then the average. */
-function TwoLines({ name, group, short, average, mark, day, open, delta, theta, testID, onPress }: RowProps) {
+function TwoLines({ name, group, short, average, mark, stale, day, open, delta, theta, testID, onPress }: RowProps) {
   return (
     <RowBox group={group} testID={testID} onPress={onPress} gap={10}>
       <span className="col" style={{ flex: 1, gap: 2 }}>
         <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
-        <span className="drop posLine muted" style={{ columnGap: 8 }}>
+        <span className={stale ? 'drop posLine stale' : 'drop posLine muted'} style={{ columnGap: 8 }}>
           {!group ? <span>{px(mark)}</span> : null}
           {!group ? <span className="faint">avg {px(average)}</span> : null}
-          <span className="faint">Δ {plain(delta)}</span>
-          {theta !== undefined ? <span className="faint">θ {plain(theta)}</span> : null}
+          <span className={stale ? 'stale' : 'faint'}>Δ {plain(delta)}</span>
+          {theta !== undefined ? <span className={stale ? 'stale' : 'faint'}>θ {plain(theta)}</span> : null}
         </span>
       </span>
       <span className="col" style={{ flex: 'none', alignItems: 'flex-end', gap: 2 }}>
-        <span className={dir(open, 0)} style={{ fontWeight: group ? 700 : 600, fontSize: pt(13) }}>{pnl(open, 0)}</span>
-        <span className={`posLine ${dir(day, 0)}`}>{pnl(day, 0)}</span>
+        <span className={stale ? 'stale' : dir(open, 0)} style={{ fontWeight: group ? 700 : 600, fontSize: pt(13) }}>{pnl(open, 0)}</span>
+        <span className={`posLine ${stale ? 'stale' : dir(day, 0)}`}>{pnl(day, 0)}</span>
       </span>
     </RowBox>
   )

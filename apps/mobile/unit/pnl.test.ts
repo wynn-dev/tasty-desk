@@ -1,10 +1,10 @@
 // Position prices, totals and what the heading of a group opens.
 import type { Position } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { dayTotal, groupPositions, headingOf, viewOf } from '../lib/pnl'
+import { groupPositions, headingOf, totals, viewOf } from '../lib/pnl'
 
 const now = new Date('2026-12-23T12:00:00')
-const held = (symbol: string, underlying: string, instrumentType: Position['instrumentType'], streamerSymbol?: string) => ({ p: { key: symbol, symbol, underlying, instrumentType, streamerSymbol, quantity: 1 } as Position })
+const held = (symbol: string, underlying: string, instrumentType: Position['instrumentType'], streamerSymbol?: string) => ({ stale: false, p: { key: symbol, symbol, underlying, instrumentType, streamerSymbol, quantity: 1 } as Position })
 const heading = (...views: ReturnType<typeof held>[]) => {
   const [g] = groupPositions(views)
   return { name: g.underlying, opens: headingOf(g, now) }
@@ -38,20 +38,35 @@ describe('position totals', () => {
   const shares = { ...held('SPY', 'SPY', 'Equity', 'SPY'), open: 100, day: 50, delta: 10 }
   const option = held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')
 
-  it('drops the mark, both profits and greeks when prices stop or have no timestamp', () => {
-    const p = { ...option.p, averageOpenPrice: 3, closePrice: 4, multiplier: 100 }
-    const q = { bid: 4, ask: 6, delta: 0.4, theta: -0.1 }
-    expect(viewOf(p, q, now)).toEqual({ p })
-    expect(viewOf(p, { ...q, ts: now.getTime() - 120_001 }, now)).toEqual({ p })
-    expect(viewOf(p, { ...q, ts: now.getTime() }, now)).toMatchObject({ mark: 5, open: 200, day: 100, delta: 40, theta: -10 })
+  const p = { ...option.p, averageOpenPrice: 3, closePrice: 4, multiplier: 100 }
+  const q = { bid: 4, ask: 6, delta: 0.4, theta: -0.1 }
+
+  it('keeps quiet subscribed prices current with or without a change timestamp', () => {
+    for (const quote of [q, { ...q, ts: Date.now() - 3_600_000 }]) {
+      expect(viewOf(p, quote, true)).toMatchObject({ mark: 5, open: 200, day: 100, delta: 40, theta: -10, stale: false })
+    }
   })
 
-  it('never counts an unpriced leg as zero, in either order', () => {
-    for (const rows of [[shares, option], [option, shares]]) {
+  it('keeps a cached mark and dims every sum containing it until the price returns', () => {
+    const cached = viewOf(p, q, false)
+    expect(cached).toMatchObject({ mark: 5, open: 200, day: 100, stale: true })
+    expect(totals([shares, cached])).toMatchObject({ day: 150, open: 300, stale: true })
+    expect(totals([shares, viewOf(p, q, true)])).toMatchObject({ day: 150, open: 300, stale: false })
+  })
+
+  it('uses the previous close like the Mac and dims the result', () => {
+    const atClose = viewOf({ ...p, realizedDayGain: 7 }, undefined, false)
+    expect(atClose).toMatchObject({ mark: 4, open: 100, day: 7, stale: true })
+    expect(totals([shares, atClose])).toMatchObject({ day: 57, open: 200, stale: true })
+  })
+
+  it('dims the subtotal of priced holdings and leaves a dash when none have a price', () => {
+    const missing = viewOf({ ...p, closePrice: 0, realizedDayGain: 7 }, undefined, false)
+    expect(missing.mark).toBeUndefined()
+    expect(totals([missing])).toMatchObject({ day: undefined, open: undefined, stale: true })
+    for (const rows of [[shares, missing], [missing, shares]]) {
       const [group] = groupPositions(rows)
-      expect(dayTotal(rows)).toBeUndefined()
-      expect(group.day).toBeUndefined()
-      expect(group.open).toBeUndefined()
+      expect(group).toMatchObject({ day: 50, open: 100, stale: true })
       expect(group.delta).toBeUndefined()
       expect(group.theta).toBeUndefined()
     }
@@ -59,10 +74,7 @@ describe('position totals', () => {
 
   it('keeps complete totals including a real zero, without inventing missing greeks', () => {
     const [group] = groupPositions([shares, { ...option, open: -75, day: -50, theta: -1 }])
-    expect(dayTotal(group.rows)).toBe(0)
-    expect(group.day).toBe(0)
-    expect(group.open).toBe(25)
+    expect(group).toMatchObject({ day: 0, open: 25, stale: false, theta: -1 })
     expect(group.delta).toBeUndefined()
-    expect(group.theta).toBe(-1)
   })
 })

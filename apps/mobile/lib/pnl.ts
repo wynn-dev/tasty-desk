@@ -1,21 +1,11 @@
-// Position marks, P/L and greeks from live quotes.
+// Cached figures stay visible until every mark in them is current.
+import { positionPnl } from '@tasty-desk/core/pnl'
 import { isOption, parseFutureContract } from '@tasty-desk/core/symbols'
 import type { Instrument, Position, Quote } from '@tasty-desk/core/types'
 
-export function mark(q: Quote | undefined): number | undefined {
-  if (!q) return undefined
-  if (q.bid !== undefined && q.ask !== undefined && q.bid > 0 && q.ask > 0) return (q.bid + q.ask) / 2
-  return q.last
-}
-
-const isToday = (iso: string | undefined, now: Date) => {
-  if (!iso) return false
-  const d = new Date(iso)
-  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
-}
-
 export interface PositionView {
   p: Position
+  stale: boolean
   mark?: number
   open?: number
   day?: number
@@ -23,56 +13,44 @@ export interface PositionView {
   theta?: number
 }
 
-export function viewOf(p: Position, q: Quote | undefined, now = new Date()): PositionView {
-  // Like the volatility surface, stop showing a price after two minutes
-  // without a market update, even if the server connection is still up.
-  const m = q?.ts && now.getTime() - q.ts <= 120_000 ? mark(q) : undefined
+export function viewOf(p: Position, q: Quote | undefined, fresh: boolean): PositionView {
+  const { mark, open, day } = positionPnl(p, q)
   const k = p.quantity * (p.multiplier || 1)
-  if (m === undefined) return { p }
-  const openedToday = isToday(p.createdAt, now)
-  const base = openedToday ? p.averageOpenPrice : p.closePrice || p.averageOpenPrice
   const option = isOption(p.instrumentType)
   return {
-    p,
-    mark: m,
-    open: (m - p.averageOpenPrice) * k,
-    day: (m - base) * k + (p.realizedDayGain || 0),
+    p, mark, open, day,
+    stale: !fresh,
     delta: option ? (q?.delta !== undefined ? q.delta * k : undefined) : k,
     theta: option && q?.theta !== undefined ? q.theta * k : undefined
   }
 }
 
-export interface Group {
-  underlying: string
-  rows: PositionView[]
-  open?: number
-  day?: number
-  delta?: number
-  theta?: number
+/** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. */
+export function totals(rows: PositionView[]) {
+  let day: number | undefined
+  let open: number | undefined
+  let delta: number | undefined = 0
+  let theta: number | undefined = 0
+  let stale = false
+  for (const v of rows) {
+    stale ||= v.stale
+    if (v.day !== undefined) day = (day ?? 0) + v.day
+    if (v.open !== undefined) open = (open ?? 0) + v.open
+    delta = delta === undefined || v.delta === undefined ? undefined : delta + v.delta
+    if (isOption(v.p.instrumentType)) theta = theta === undefined || v.theta === undefined ? undefined : theta + v.theta
+  }
+  return { day, open, delta, theta, stale }
 }
 
-/** An absent contribution makes the entire total unknown, even when other rows have prices. */
-function add(a: number | undefined, b: number | undefined) {
-  return a === undefined || b === undefined ? undefined : a + b
-}
-
-export function dayTotal(views: PositionView[]) {
-  return views.length ? views.reduce<number | undefined>((sum, v) => add(sum, v.day), 0) : undefined
-}
-
-export function groupPositions(views: PositionView[]): Group[] {
-  const by = new Map<string, Group>()
+export function groupPositions(views: PositionView[]) {
+  const by = new Map<string, PositionView[]>()
   for (const v of views) {
     const u = v.p.underlying || v.p.symbol
-    let g = by.get(u)
-    if (!g) by.set(u, (g = { underlying: u, rows: [], open: 0, day: 0, delta: 0, theta: 0 }))
-    g.rows.push(v)
-    g.open = add(g.open, v.open)
-    g.day = add(g.day, v.day)
-    g.delta = add(g.delta, v.delta)
-    if (isOption(v.p.instrumentType)) g.theta = add(g.theta, v.theta)
+    let rows = by.get(u)
+    if (!rows) by.set(u, (rows = []))
+    rows.push(v)
   }
-  return [...by.values()].sort((a, b) => a.underlying.localeCompare(b.underlying))
+  return [...by].map(([underlying, rows]) => ({ underlying, rows, ...totals(rows) })).sort((a, b) => a.underlying.localeCompare(b.underlying))
 }
 
 /** Months from now to a future's own: "/ESH7" names its year by the last digit, or two. */
@@ -90,7 +68,7 @@ function monthsAway(symbol: string, now: Date): number {
  * nearest contract of a future. "/ES" is a product, with no quotes and no chart
  * of its own: with only options on it held, its heading opens nothing.
  */
-export function headingOf(g: Pick<Group, 'underlying' | 'rows'>, now = new Date()): Instrument | undefined {
+export function headingOf(g: { underlying: string; rows: PositionView[] }, now = new Date()): Instrument | undefined {
   const own = g.rows
     .map((v) => v.p)
     .filter((p) => !isOption(p.instrumentType) && p.streamerSymbol)

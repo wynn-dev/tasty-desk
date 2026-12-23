@@ -1,6 +1,7 @@
 // The quote book: binary batches from the server, applied off React and
 // published once per frame. Rows subscribe per symbol; canvas grids redraw from
 // one `quoteTick` value with no React render at all.
+import { quoteMid } from '@tasty-desk/core/orders'
 import { applyQuoteMask } from '@tasty-desk/core/quoteCodec'
 import type { Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { Values } from 'one/values'
@@ -17,7 +18,7 @@ export interface Moves {
 
 const quotes = new Map<string, Quote>()
 const moves = new Map<string, Moves>()
-/** symbols updated since the connection came up (everything else is cached and stale) */
+/** Symbols with a price on this subscription. A quiet price stays current. */
 const fresh = new Set<string>()
 const listeners = new Map<string, Set<() => void>>()
 const dirty = new Set<string>()
@@ -33,18 +34,17 @@ export const stats = { batches: 0, updates: 0, flushes: 0, lastFlushMs: 0 }
 
 /** The quote book as of one moment, to read while rendering. */
 export interface QuoteBook {
-  now: Date
   quote: (sym: string | undefined) => Quote | undefined
   fresh: (sym: string) => boolean
 }
-const readBook = (): QuoteBook => ({ now: new Date(), quote: (sym) => getQuote(sym), fresh: (sym) => isFresh(sym) })
+const readBook = (): QuoteBook => ({ quote: (sym) => getQuote(sym), fresh: (sym) => isFresh(sym) })
 
 /**
  * Many quotes in one render, again every `ms` while they move. Read them from
  * the book this returns, never with getQuote(): the React Compiler keeps what
  * was worked out from unchanged values, and only the book is new each time.
  */
-export function useQuoteBook(ms = 250, expire = false): QuoteBook {
+export function useQuoteBook(ms = 250): QuoteBook {
   const [book, set] = useState(readBook)
   useEffect(() => {
     let last = 0
@@ -59,15 +59,12 @@ export function useQuoteBook(ms = 250, expire = false): QuoteBook {
       if (Date.now() - last >= ms) read()
       else t ??= setTimeout(read, ms)
     }
-    // Age positions even when the entire feed falls silent.
-    const clock = expire ? setInterval(update, 1000) : null
     const offs = [quoteTick.subscribe(update), freshTick.subscribe(read)]
     return () => {
-      if (clock) clearInterval(clock)
       offs.forEach((off) => off())
       if (t) clearTimeout(t)
     }
-  }, [ms, expire])
+  }, [ms])
   return book
 }
 
@@ -110,11 +107,25 @@ export function applyBatch(b: QuoteBatch) {
     const mask = data[i++]
     const sym = ids.get(id)
     const prev = sym ? quotes.get(sym) : undefined
-    // A summary or a greek alone cannot make a cached mark live again.
-    const next: Quote = sym && fresh.has(sym) ? { ...prev } : {}
+    const next: Quote = { ...prev }
+    // A feed reconnect sends only changed fields. Keep the summary and greeks,
+    // but no price from the cache may make the first patch look live.
+    if (sym && !fresh.has(sym)) {
+      next.bid = next.ask = next.last = next.ts = undefined
+      next.bidSize = next.askSize = next.lastSize = undefined
+    }
     i = applyQuoteMask(next, data, i, mask, b.ts)
     if (!sym) continue
     stats.updates++
+    if (quoteMid(next) !== undefined) fresh.add(sym)
+    else {
+      fresh.delete(sym)
+      // No new mark yet. Keep the last one for display only.
+      next.bid = prev?.bid
+      next.ask = prev?.ask
+      next.last = prev?.last
+      next.ts = prev?.ts
+    }
     quotes.set(sym, next)
     const dl = dirOf(prev?.last, next.last)
     const db = dirOf(prev?.bid, next.bid)
@@ -123,7 +134,6 @@ export function applyBatch(b: QuoteBatch) {
       const m = moves.get(sym)
       moves.set(sym, { last: dl || (m?.last ?? 0), bid: db || (m?.bid ?? 0), ask: da || (m?.ask ?? 0), at: now })
     }
-    if (!fresh.has(sym)) fresh.add(sym)
     dirty.add(sym)
   }
   schedule()
@@ -139,7 +149,9 @@ export function seedQuotes(cached: Record<string, Quote> | undefined) {
 export function releaseQuotes(symbols: string[]) {
   const gone = new Set(symbols)
   for (const [id, sym] of ids) if (gone.has(sym)) ids.delete(id)
-  for (const sym of gone) if (fresh.delete(sym)) dirty.add(sym)
+  for (const sym of gone) {
+    if (fresh.delete(sym)) dirty.add(sym)
+  }
   if (dirty.size) schedule()
 }
 

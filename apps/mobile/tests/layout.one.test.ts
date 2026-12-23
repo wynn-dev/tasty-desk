@@ -49,12 +49,17 @@ test(
     await until(app, exists(app, 'account-line'), 'tabletop account')
     await refixture(app, { pose: 'closed', tab: 'account' })
     const future = () => app.getByTestId('held-/ES').text()
+    await until(app, exists(app, 'day-pl'), 'all positions priced')
     await until(app, async () => (await future()).includes('$'), 'live future P/L')
     const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { id: string; createdAt: string }[]
     const me = devices.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
     s.cli(['devices', 'revoke', me.id])
     await until(app, exists(app, 'refused-banner'), 'connection closed')
-    expect(await future()).toBe('/ES Δ — — —')
+    await until(app, exists(app, 'day-pl-stale'), 'the cached total is dimmed')
+    const cached = await future()
+    expect(cached.includes('$')).toBe(true)
+    await app.clock.advance(1000)
+    expect(await future()).toBe(cached)
   },
   { targets: ['ios'] }
 )

@@ -1839,10 +1839,19 @@ td.status-contingent {
   color: var(--muted);
 }
 .conn i {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--muted);
+}
+.conn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar > .conn {
+  min-width: 7px; /* its dot */
 }
 .conn-connected i {
   background: var(--up);
@@ -1853,16 +1862,32 @@ td.status-contingent {
 .conn-error i {
   background: var(--down);
 }
+/*
+ * Lock and a result's Show or Dismiss keep their size and place at any width.
+ * All else gives way, one after the other, and ends in "…": first the clock,
+ * then what other places say too, then READ-ONLY, last the buttons. Each step
+ * shrinks 10,000 times as easily as the next, so the next starts when it is gone.
+ */
 .statusbar > * {
-  flex: none;
-}
-.statusbar > .note,
-.statusbar > .perf {
   flex: 0 1 auto;
   min-width: 0;
-  padding: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.statusbar > .badge {
+  flex-shrink: 1e4;
+}
+.statusbar > :is(.note, .stale, .conn, .acct-select) {
+  flex-shrink: 1e8;
+}
+.statusbar > :is(.clock, .perf) {
+  flex-shrink: 1e12;
+}
+.statusbar > .lock-btn {
+  flex: none;
+}
+.statusbar > .note {
+  padding: 0;
 }
 .statusbar > .note.down {
   color: var(--down);
@@ -1873,8 +1898,7 @@ td.status-contingent {
   font-size: 10.5px;
 }
 .statusbar > .acct-select {
-  flex: 0 1 auto;
-  min-width: 48px;
+  min-width: 24px; /* its arrow */
 }
 .acct-select {
   padding: 0 4px;
@@ -1884,6 +1908,19 @@ td.status-contingent {
 .clock {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+/* whole or not at all, as half a time reads as another one: without room it wraps out of sight */
+.statusbar > .clock {
+  display: flex;
+  flex-wrap: wrap;
+  height: 15px;
+}
+.clock::before {
+  content: '';
+  height: 100%;
+}
+.clock > span {
+  flex: none;
 }
 .perf {
   font-variant-numeric: tabular-nums;
@@ -2263,6 +2300,7 @@ body:has(.app.locked) .modal-backdrop {
   }
   .titlebar .brand,
   .statusbar.offline .conn-label,
+  .statusbar.offline .badge.stale,
   .statusbar .as-of {
     display: none;
   }
@@ -2556,9 +2594,10 @@ body:has(.app.locked) .modal-backdrop {
   min-width: 0;
   display: flex;
   justify-content: center;
+  overflow: visible; /* its list opens over the desk */
 }
 .statusbar > .order-results.some {
-  min-width: 108px;
+  min-width: 118px; /* "2 results · Show" */
 }
 .order-results.wide {
   position: relative;
@@ -2647,8 +2686,19 @@ body:has(.app.locked) .modal-backdrop {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  max-width: 100%;
   padding: 0 8px;
+}
+.results-more .verdict {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.results-more .act {
+  flex: none;
+  color: var(--say);
+  font-weight: 600;
+  white-space: pre;
 }
 .results-more:hover:not(:disabled) {
   background: var(--tint);
@@ -2656,8 +2706,10 @@ body:has(.app.locked) .modal-backdrop {
   filter: brightness(1.25);
 }
 .results-more i {
+  flex: none;
   width: 5px;
   height: 5px;
+  margin-left: 6px;
   margin-top: -3px;
   border: solid var(--say);
   border-width: 0 1.5px 1.5px 0;
@@ -2666,23 +2718,6 @@ body:has(.app.locked) .modal-backdrop {
 .results-more i.up {
   margin-top: 3px;
   rotate: 225deg;
-}
-/* the arrow alone says that it opens, so that Lock stays inside the smallest window */
-@media (max-width: 600px) {
-  .results-more .act {
-    display: none;
-  }
-  .statusbar > .order-results.some {
-    min-width: 80px;
-  }
-  .results-more {
-    flex: 0 1 auto;
-    min-width: 0;
-  }
-  .results-more .verdict {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
 }
 /* the eye is on the ticket or the chart when it comes */
 @media (prefers-reduced-motion: no-preference) {

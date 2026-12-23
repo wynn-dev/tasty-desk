@@ -113,38 +113,110 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
   })
 }
 
-test('Lock and all else in the status bar stay inside the smallest window beside a result', async () => {
-  const server = await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' })
-  a = await launch({ server })
-  const { page, app } = a
-  await expectConnected(page)
-  const [pop] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
-  await expectConnected(pop)
-  await (await app.browserWindow(pop)).evaluate((w) => w.setBounds({ x: 0, y: 0, width: 480, height: 380 }))
-  await expect.poll(() => pop.evaluate(() => innerWidth)).toBeLessThanOrEqual(480)
-  await page.evaluate(() => (window as any).tasty.updateAgent({ enabled: true }))
-  for (const price of [1.01, 1.02]) await tryPlaceOrder(page, limit('MSFT', price) as any)
-  await page.evaluate(() => (window as any).tasty.updateSettings({ readOnly: true }))
-  const bar = pop.locator('.statusbar')
-  await expect(bar.getByText('READ-ONLY')).toBeVisible()
-  await expect(bar.locator('.badge.on')).toBeVisible()
-  await expect(bar.locator('.results-more')).toHaveText(/^2 results/)
-  /** What of the bar is outside the window, or lies over its neighbour. */
-  const astray = () =>
-    bar.evaluate((el) => {
-      const boxes = [...el.children].map((c) => ({ what: c.className || c.tagName, r: c.getBoundingClientRect() })).filter((b) => b.r.width > 0)
-      return boxes.filter((b, n) => b.r.left < 0 || b.r.right > innerWidth || (n > 0 && b.r.left < boxes[n - 1]!.r.right)).map((b) => b.what)
+/** Every width a window can have, near enough. */
+const WIDTHS = Array.from({ length: 73 }, (_, n) => 480 + n * 20)
+/** What is wrong with the status bar of the window that is `w` wide by now. Runs in that window. */
+const barFaults = (w: number, count: number) => {
+  const bar = document.querySelector('.statusbar')!
+  const faults: string[] = []
+  const box = (el: Element) => el.getBoundingClientRect()
+  const inside = (el: Element, r = box(el)) => r.left >= 0 && r.right <= innerWidth && el.contains(document.elementFromPoint(r.left + 1, r.top + r.height / 2)) && el.contains(document.elementFromPoint(r.right - 1, r.top + r.height / 2))
+  const cut = (el: Element | null) => !!el && el.scrollWidth > el.clientWidth
+
+  const lock = bar.querySelector('.lock-btn')!
+  if (!inside(lock) || box(lock).width !== 20 || innerWidth - box(lock).right !== 8) faults.push(`Lock at ${box(lock).left}-${box(lock).right}`)
+  const acts = [...bar.querySelectorAll('.results-bar .ghost, .results-bar .act')]
+  if (!count !== !acts.length) faults.push(`${acts.length} of Show and Dismiss`)
+  for (const el of acts) if (!inside(el) || cut(el)) faults.push(`${el.textContent} at ${box(el).left}-${box(el).right}`)
+
+  const all = [...bar.children].filter((c) => box(c).width > 0)
+  all.forEach((c, n) => {
+    const r = box(c)
+    if (r.left < 0 || r.right > innerWidth) faults.push(`${c.className} is outside`)
+    if (n && r.left < box(all[n - 1]!).right) faults.push(`${c.className} overlaps ${all[n - 1]!.className}`)
+  })
+  if (box(bar).height !== 22) faults.push('height')
+
+  // the order in which they give way: the clock, then the account and the notes, then READ-ONLY, then the buttons
+  const clock = bar.querySelector('.clock')!
+  const clockShown = box(clock).width > 0 && box(clock.firstElementChild!).top < box(clock).bottom
+  const second = [...bar.querySelectorAll('.note, .stale, .conn-label')].some(cut)
+  const readOnly = cut(bar.querySelector('.badge.warn'))
+  if (clockShown && cut(clock)) faults.push('half a clock')
+  if (clockShown && (second || readOnly)) faults.push('something gave way before the clock')
+  if (readOnly && box(bar.querySelector('.acct-select')!).width > 24) faults.push('READ-ONLY gave way before the account')
+  if ([...bar.querySelectorAll('.env, .reconnect, .agents-btn')].some(cut)) faults.push('a button is cut')
+  return faults.map((f) => `${w}: ${f}`)
+}
+
+const STATES = [0, 1, 3].flatMap((count) => [false, true].flatMap((agents) => [false, true].map((readOnly) => ({ count, agents, readOnly }))))
+for (const { count, agents, readOnly } of STATES) {
+  test(`at any width Lock, Show and Dismiss keep their place, and nothing in the status bar overlaps: results ${count}, Agents ${agents ? 'on' : 'off'}, read-only ${readOnly ? 'on' : 'off'}`, async () => {
+    const server = await simServer(...Array.from({ length: count }, () => ({ on: 'submit', kind: 'fail-before' })))
+    a = await launch({ server })
+    const { page, app } = a
+    await expectConnected(page)
+    const [pop] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
+    await expectConnected(pop)
+    for (let n = 1; n <= count; n++) await tryPlaceOrder(page, limit('MSFT', 1 + n / 100) as any)
+    const bar = pop.locator('.statusbar')
+    if (count) await expect(bar.locator('.results-more, .results-bar .ghost').first()).toBeVisible()
+    await page.evaluate((enabled) => (window as any).tasty.updateAgent({ enabled }), agents)
+    await expect(bar.locator('.agents-btn .badge.on')).toHaveCount(agents ? 1 : 0)
+    await page.evaluate((r) => (window as any).tasty.updateSettings({ readOnly: r }), readOnly)
+    await expect(bar.getByText('READ-ONLY')).toHaveCount(readOnly ? 1 : 0)
+    const win = await app.browserWindow(pop)
+
+    const sweep = async (state: string) => {
+      const faults = await win.evaluate(
+        async (w, { widths, check, count }) => {
+          const found: string[] = []
+          for (const width of widths) {
+            w.setBounds({ x: 0, y: 0, width, height: 380 })
+            found.push(
+              ...(await w.webContents.executeJavaScript(`(async () => {
+                const frame = () => new Promise((r) => requestAnimationFrame(r))
+                for (let n = 0; innerWidth !== ${width}; n++) { if (n > 300) return ['the window is ' + innerWidth + ', not ${width}']; await frame() }
+                await frame(); await frame()
+                return (${check})(${width}, ${count})
+              })()`))
+            )
+          }
+          return found
+        },
+        { widths: WIDTHS, check: barFaults.toString(), count }
+      )
+      expect(faults, state).toEqual([])
+    }
+    await sweep('online')
+
+    // refused says the most: OFFLINE, Reconnect and why
+    server.cli(['devices', 'revoke', JSON.parse(server.cli(['devices', 'list', '--json']))[0].id, '--yes'])
+    const reconnect = bar.getByRole('button', { name: 'Reconnect' })
+    await expect(bar.getByText('The server refused this device')).toBeAttached()
+    await expect(reconnect).toBeVisible()
+    await sweep('refused')
+
+    // "Connecting…" lasts a second and a half: here until all is measured
+    await pop.evaluate(() => {
+      const real = window.setTimeout
+      window.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => (ms === 1500 ? (Object.assign(window, { tried: f }), 0) : real(f, ms, ...rest))) as typeof setTimeout
     })
-  expect(await astray()).toEqual([])
-  // the worst a connected bar gets: every stream but the server's is down
-  await bar.locator('.conn').evaluateAll((els) => els.slice(1).forEach((e) => e.setAttribute('class', 'conn conn-error')))
-  expect(await astray()).toEqual([])
-  await server.stop()
-  servers = []
-  await expect(bar.getByRole('button', { name: 'Reconnect' })).toBeVisible()
-  expect(await astray()).toEqual([])
-  await pop.getByRole('button', { name: 'Lock Tasty Desk' }).click({ trial: true })
-})
+    await reconnect.click()
+    await expect(bar.getByRole('button', { name: 'Connecting…' })).toBeVisible()
+    await expect(bar.getByText('The server refused this device')).toBeAttached()
+    await sweep('reconnecting')
+
+    await server.stop()
+    servers = []
+    await pop.evaluate(() => (window as any).tried())
+    await reconnect.click()
+    await expect(bar.getByText('The server refused this device')).toHaveCount(0)
+    await pop.evaluate(() => (window as any).tried())
+    await expect(reconnect).toBeVisible()
+    await sweep('offline')
+  })
+}
 
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })

@@ -51,7 +51,11 @@ const Clock = memo(function Clock() {
     const t = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(t)
   }, [])
-  return <span className="clock">{fmtTimeET(now)} ET</span>
+  return (
+    <span className="clock">
+      <span>{fmtTimeET(now)} ET</span>
+    </span>
+  )
 })
 
 export function StatusBar({
@@ -102,7 +106,7 @@ export function StatusBar({
           The server refused this device
         </button>
       )}
-      {settings?.readOnly && <span className="badge warn">READ-ONLY</span>}
+      {settings?.readOnly && <span className="badge warn" title="READ-ONLY">READ-ONLY</span>}
       {!fresh.live && fresh.asOf && server.state !== 'unpaired' && (
         <span className="badge stale" title={`Showing data from ${fmtAsOf(fresh.asOf)}. Live data replaces it once the server is connected.`}>
           CACHED<span className="as-of"> {fmtAsOf(fresh.asOf)}</span>
@@ -152,6 +156,7 @@ export function StatusBar({
           {stats.ticksPerSec} ev/s · {stats.patchesPerSec} p/s · {stats.subscriptions} subs · main {stats.mainCpu.toFixed(1)}% · {stats.totalMemMB.toFixed(0)} MB
         </span>
       )}
+      <Clock />
       <button
         className={`agents-btn${agent?.running ? ' on' : ''}`}
         onClick={onOpenAgents}
@@ -166,7 +171,6 @@ export function StatusBar({
           <Icon name="lock" />
         </button>
       )}
-      <Clock />
     </div>
   )
 }

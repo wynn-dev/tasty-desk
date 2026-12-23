@@ -174,18 +174,8 @@ export function OrderResults() {
         )}
         {!none && !(line && !more.length) && (
           <button key="more" className={`results-more result-${line ? worst(more) : worst(shown)}`} aria-expanded={open !== undefined} onClick={toggle}>
-            <span className="verdict">
-              {line ? (
-                `${more.length} more`
-              ) : shown.length === 1 && newest.kind === 'ok' ? (
-                newest.text
-              ) : (
-                <>
-                  {count}
-                  <span className="act"> · {open === undefined ? 'Show' : 'Hide'}</span>
-                </>
-              )}
-            </span>
+            <span className="verdict">{line ? `${more.length} more` : shown.length === 1 && newest.kind === 'ok' ? newest.text : count}</span>
+            {!line && !(shown.length === 1 && newest.kind === 'ok') && <span className="act"> · {open === undefined ? 'Show' : 'Hide'}</span>}
             <i className={open === undefined ? 'up' : ''} />
           </button>
         )}

@@ -433,6 +433,17 @@
   color: var(--accent);
   background-color: var(--accent-dim);
 }
+/* chosen and on screen, and chosen but without room now */
+.chipFull {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  color: var(--accent-ink);
+}
+.chipWait {
+  border-color: var(--accent);
+  color: var(--accent);
+  background-color: transparent;
+}
 
 /* ------------------------------------------------------------ inputs */
 .input {
@@ -682,6 +693,12 @@
 .staged {
   background-color: var(--accent-dim);
   color: var(--accent);
+}
+
+.stagedLine {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .statDim,

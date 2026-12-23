@@ -19,7 +19,7 @@ import {
   type SlicePoint,
   type SviFit
 } from '@tasty-desk/core/options'
-import { heatDeltas } from '../../lib/vol'
+import { heatDeltas, namedRows } from '../../lib/vol'
 import type { SkContext } from '../grid/CanvasGrid'
 import { box, dash, dashed, dot, label, line, polyline, ring, tag, type Points } from '../grid/ink'
 import type { GridPalette } from '../grid/textCache'
@@ -329,10 +329,11 @@ export function paintHeat(c: SkContext, m: HeatModel, selected: string, selDelta
   frame(c, w, h, pal)
   const { cw, rh } = heatGeometry(m, w, h)
   m.cols.forEach((col, i) => label(c, col.label, HEAT.left + (i + 0.5) * cw, HEAT.top - 10, col.label === 'ATM' ? pal.text : pal.muted, 9.5, 'center', 600))
+  const named = namedRows(m.rows.length, rh, m.rows.findIndex((x) => x.key === selected))
   m.rows.forEach((row, r) => {
     const y = HEAT.top + r * rh
     const on = row.key === selected
-    label(c, row.label, HEAT.left - 8, y + rh / 2, on ? pal.accent : pal.text, 10.5, 'right', on ? 700 : 500)
+    if (named(r)) label(c, row.label, HEAT.left - 8, y + rh / 2, on ? pal.accent : pal.text, 10.5, 'right', on ? 700 : 500)
     m.cells[r].forEach((v, i) => {
       const x = HEAT.left + i * cw
       if (!v) return void line(c, x + cw / 2 - 3, y + rh / 2, x + cw / 2 + 3, y + rh / 2, pal.faint)

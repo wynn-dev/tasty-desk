@@ -1,0 +1,72 @@
+// What the option chain stages. An order has one underlying: a leg of another
+// starts a new order, and the one it took the place of waits here, whole, for
+// Undo in the staged order's bar.
+import { underlyingSymbol } from '@tasty-desk/core/symbols'
+import { expiryDate } from './chain'
+import { optionTerms } from './options'
+import { editTicket } from './orders'
+import { withMid } from './pricing'
+import { ticket } from './state'
+import { createStore } from './store'
+import { draftOf, stageLeg, type TicketDraft, type TicketLeg } from './ticket'
+import type { Instrument } from '@tasty-desk/core/types'
+
+const underlying = (l: Pick<TicketLeg, 'instrument'>) => underlyingSymbol(l.instrument.symbol)
+
+/** Every underlying these legs are on; an order staged here has one. */
+export const underlyingsOf = (legs: readonly TicketLeg[]) => [...new Set(legs.map(underlying))]
+
+/** A tapped strike joins the staged order (`append`) or takes its place; one of another underlying always starts a new order. */
+export function stageOn(d: TicketDraft, instrument: Instrument, side: 'buy' | 'sell', append: boolean): TicketDraft {
+  return d.legs.some((l) => underlying(l) !== underlying({ instrument })) ? stageLeg(d, instrument, side, false) : stageLeg(d, instrument, side, append)
+}
+
+/** Which legs a staged order is about: "META 01/08", or with two expirations "META 01/08, 02/19". */
+export function legsName(legs: readonly TicketLeg[], today: string): string {
+  const dates = [...new Set(legs.flatMap((l) => optionTerms(l.instrument.symbol)?.expiration ?? []))].sort()
+  return [underlyingsOf(legs).join(', '), dates.map((d) => expiryDate(d, today)).join(', ')].filter(Boolean).join(' ')
+}
+
+/** "+1 C660", as a leg stands in the bar. */
+export function legName(l: TicketLeg): string {
+  const t = optionTerms(l.instrument.symbol)
+  return `${l.side === 'buy' ? '+' : '−'}${l.ratio} ${t ? `${t.type}${t.strike}` : l.instrument.symbol}`
+}
+
+export interface Aside {
+  /** the order the new one took the place of */
+  before: TicketDraft
+  /** the new order's legs: while the ticket still has these, Undo can bring the other back */
+  legs: TicketLeg[]
+}
+export const aside = createStore<Aside | null>(null)
+
+/** The order waiting behind this one, if any. */
+export const waiting = (a: Aside | null, d: TicketDraft): TicketDraft | undefined => (a && d.legs.length && a.legs === d.legs ? a.before : undefined)
+
+/** What waits after an edit: the order an edit moved to another underlying, else what waited already. */
+export function setAside(a: Aside | null, was: TicketDraft, now: TicketDraft): Aside | null {
+  if (!now.legs.length) return null
+  if (was.legs.length && underlyingsOf(was.legs).join() !== underlyingsOf(now.legs).join()) return { before: was, legs: now.legs }
+  const before = waiting(a, was)
+  return before ? { before, legs: now.legs } : null
+}
+
+function stage(fn: (d: TicketDraft) => TicketDraft) {
+  const was = ticket.get()
+  editTicket((d) => withMid(fn(d)))
+  const now = ticket.get()
+  // an order being sent takes no edit
+  if (now !== was) aside.set(setAside(aside.get(), was, now))
+}
+
+export const tapStrike = (instrument: Instrument, side: 'buy' | 'sell', append: boolean) => stage((d) => stageOn(d, instrument, side, append || d.legs.some((l) => l.instrument.symbol === instrument.symbol && d.legs.length > 1)))
+export const stageStrategy = (legs: TicketLeg[]) => stage(() => draftOf(legs))
+
+/** Back to the order that was staged before. */
+export function undoNewOrder() {
+  const before = waiting(aside.get(), ticket.get())
+  if (!before) return
+  editTicket(() => before)
+  aside.set(null)
+}

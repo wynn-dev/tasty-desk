@@ -1,6 +1,6 @@
 // The order ticket model: what the user staged -> the exact OrderRequest the
 // server receives, and the words the send button shows. Pure; unit tested.
-import { isBuy, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
+import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrder } from '@tasty-desk/core/orders'
 import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
 import { describeRequest, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
@@ -116,8 +116,17 @@ export function describeOrder(d: TicketDraft, env: ShownEnv, position: PositionL
 /** The price of a finished order: its fill price (undefined when its listed fills do not cover all that filled), or its limit if nothing did. */
 export const donePrice = (o: Order) => (executedOf(o) > 0 ? fillPrice(o) : o.price)
 
-/** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · LIMIT · DAY · Live" */
-export const rowWords = (o: Order) => [`#${o.id}`, o.orderType.toUpperCase(), tifWords(o), o.status, ...(o.complexOrderTag ? [o.complexOrderTag] : [])].join(' · ')
+/** What an order is for in its bracket, when its broker tag and legs say so. */
+function roleWords(o: Order): string[] {
+  if (!o.complexOrderId && !o.complexOrderTag) return []
+  const role = orderRole(o)
+  if (role === 'take profit') return ['Take profit']
+  if (role === 'stop loss') return ['Stop loss']
+  return role === 'entry' || (role === 'part' && o.complexOrderTag?.startsWith('OTO') && isEntry(o)) ? ['Entry'] : []
+}
+
+/** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · Stop loss · STOP · GTC · Live" */
+export const rowWords = (o: Order) => [`#${o.id}`, ...roleWords(o), o.orderType.toUpperCase(), tifWords(o), o.status].join(' · ')
 
 /** An agent's request in words: every line the server wrote about the exact intent. */
 export const describeApproval = (a: AgentApproval) => `APPROVE on ${a.env}: ${[a.title, ...a.lines].join(' · ')}`

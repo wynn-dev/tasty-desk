@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { pickExpirations, pickStrikes } from '../../server/src/analytics/surface'
 import { MockTransport } from '../../server/src/sim/transport'
 import { sampleStrip, tagsMeet } from '../lib/chain'
-import { cellSelection, heatDeltas, heatReadout, missingSlice } from '../lib/vol'
+import { cellSelection, heatDeltas, heatReadout, missingSlice, namedRows } from '../lib/vol'
 
 let sim: MockTransport
 let api: TastyApi
@@ -73,6 +73,7 @@ describe('heatmap', () => {
     const [slice] = await slicesOf('NVDA')
     const point = slice.pts[0]
     expect(heatDeltas(390)).not.toContain(0.25)
+    expect(heatDeltas(232)).toEqual([0.9, 0.7, 0.5, 0.3, 0.1])
     expect(heatReadout(slice, point, 0.25, 390)).toEqual({ delta: point.delta, iv: point.iv, strike: point.strike, cell: false })
   })
 
@@ -123,4 +124,17 @@ it("a same-day sigma line on the price's row gets its own place", async () => {
   expect(shared.map((s) => s.name)).toEqual(['−1σ'])
   expect(tagsMeet(shared[0].at * 36 - 0.5, levels.spot * 36)).toBe(true)
   expect(tagsMeet((levels.spot + 1) * 36, levels.spot * 36)).toBe(false)
+})
+
+describe('the dates of the heatmap', () => {
+  const named = (height: number, selected: number) => Array.from({ length: 12 }, (_, r) => r).filter(namedRows(12, height, selected))
+
+  it('are all named where they fit, and never drawn over each other', () => {
+    expect(named(18, 3)).toHaveLength(12)
+    const low = named(6, 3)
+    expect(low).toContain(3)
+    for (let i = 1; i < low.length; i++) expect((low[i] - low[i - 1]) * 6).toBeGreaterThanOrEqual(11)
+    // nothing selected in these rows
+    expect(named(6, -1)).toContain(0)
+  })
 })

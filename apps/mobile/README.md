@@ -19,14 +19,17 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - 17 drawing tools with touch handles, notes you can write and edit, synced per symbol with the desktop. Each edit is kept on the phone until the server has it. Indicators, series type and scale stay local to the phone;
   - position and working-order lines; drag an order line to change its price, confirmed with Face ID or Touch ID;
   - quote stats underneath, where the panel is tall enough. In a low or narrow panel the plot keeps its room and the rest gives way (`lib/chartFit.ts`).
-- **Option chain.** It opens at the money: for every symbol and expiration, and again when a cached price turns live. Once your finger has moved it, it stays where you left it.
+- **Option chain.** It opens at the money: for every symbol and expiration, and again when a cached price turns live. Once your finger has moved it, it stays where you left it, and staging or clearing a leg never moves the strikes.
+  - Only a tap acts: a finger that moved, or one that stops a list still coasting, stages nothing. The watchlist follows the same rule.
   - The header scrolls sideways: IV rank and percentile, HV 30, IV − HV, earnings, ex-dividend, liquidity, and the put/call volume and open interest ratios of the chosen expiration.
   - Each expiration shows its kind (W, M, Q, EOM), AM or PM settlement, days left, IV, the expected move in $ and %, the root when a symbol has several, and E and D marks for earnings and dividends.
   - Among the strikes: the price line in amber, 1σ and 2σ expected-move lines, positions as filled tags and working orders as outlined ones.
-  - COLS picks the columns, from the desktop's list. The chain shows as many of them as the width takes, bid and ask first.
+  - COLS picks the columns, from the desktop's list. Bid and ask always show; of the rest, as many as the width takes, the one chosen last first. The picker fills the columns that show now and outlines the ones that wait for a wider chain.
   - Tap a bid to sell or an ask to buy. MULTI-LEG appends legs.
+  - The bar under the strikes names the staged order by its own underlying and dates, also after you change the symbol. An order has one underlying: tapping a strike of another one starts a new order, and UNDO in the bar brings the last one back.
+  - On its side or at large text, where the panel is low, the figures give way first and the expirations fold into a button, so the strikes and the volatility views keep their room.
   - One-tap builders: calls, puts, debit and credit verticals, straddles, strangles, iron condors.
-  - A **risk graph** for the staged trade: P/L at the first expiration and today (Black-Scholes with each leg's live IV), with breakevens and max profit/loss.
+  - A **risk graph** for the staged trade: P/L at the first expiration and today (Black-Scholes with each leg's live IV), with breakevens and max profit/loss. Its width follows the strikes, the breakevens and the expected move.
 - **Volatility views.** VOL, beside CHAIN: smile, term structure, 25-delta skew, a heatmap by delta, and a 3D surface you turn with a finger (double-tap to reset). They are live from the server's surface, and touching one selects a strike or an expiration for the chain too.
 - **Ticket.** Stocks, options (up to 4 legs) and futures:
   - order types LMT, MKT, STP and STP LMT;
@@ -147,6 +150,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
 | `orders` | Place, change the price (typed as `1,04`, the way many regions' number pads do, then one tick up) and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
+| `taps` | In the chain and in a long watchlist: a tap that stops a coasting list, or a finger that drifts, stages and picks nothing; a still tap does, and the list stays where it was. |
 | `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |
 | `readable` | In every pose of the Duo, on every tab, at 90%, 100%, 135% and 200% text: no text is cut, written over, or under the housing, the clock or the home indicator (`lib/audit.ts`). |
 | `layout` | Closed → tabs; flat → 3-pane desk; book → split row; tabletop → split column; iPhone → tabs. The staged order survives every change. |

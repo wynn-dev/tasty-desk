@@ -1,0 +1,92 @@
+import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
+import { expect, test } from 'one/test'
+import { exists, fixture, until } from './support/app'
+import { testServer } from './support/server'
+
+type App = Awaited<ReturnType<typeof fixture>>
+const tap = (app: App, x: number, y: number) =>
+  app.touch([
+    { phase: 'down', atMs: 0, point: { x, y } },
+    { phase: 'up', atMs: 60, point: { x, y } }
+  ])
+
+/** A hard fling, and a tap at x, y while the list still coasts. */
+async function flingThenTap(app: App, x: number, y: number, from: number, wait: number) {
+  await app.touch([
+    { phase: 'down', atMs: 0, point: { x, y: from } },
+    ...Array.from({ length: 8 }, (_, i) => ({ phase: 'move' as const, atMs: (i + 1) * 8, point: { x, y: from - (i + 1) * 28 } })),
+    { phase: 'up', atMs: 68, point: { x, y: from - 224 } }
+  ])
+  await new Promise((r) => setTimeout(r, wait))
+  await tap(app, x, y)
+}
+
+test(
+  'chain: a touch that stops a coasting list, or drifts, stages nothing; a tap does, and its row stays put',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'iphone', tab: 'chain', symbol: 'NVDA', pair: s.pairLink() })
+    const centre = async () => Number(await app.getByTestId('chain-canvas-centre').text())
+    const bid = { x: 100, y: 480 }
+    const staged = exists(app, 'open-risk')
+    await until(app, async () => (await centre()) > 0, 'chain')
+    await app.clock.advance(1000)
+    const opened = await centre()
+
+    for (const wait of [0, 400]) {
+      await flingThenTap(app, bid.x, bid.y, 630, wait)
+      await app.clock.advance(1500)
+      expect(await staged()).toBe(false)
+    }
+    expect((await centre()) > opened).toBe(true)
+
+    // a finger that slides off the price it landed on
+    await app.touch([
+      { phase: 'down', atMs: 0, point: bid },
+      { phase: 'move', atMs: 60, point: { x: bid.x + 9, y: bid.y + 4 } },
+      { phase: 'move', atMs: 120, point: { x: bid.x + 18, y: bid.y + 5 } },
+      { phase: 'up', atMs: 180, point: { x: bid.x + 18, y: bid.y + 5 } }
+    ])
+    await app.clock.advance(500)
+    expect(await staged()).toBe(false)
+
+    const stood = await centre()
+    await tap(app, bid.x, bid.y)
+    await until(app, staged, 'a tap on a list that stands still stages')
+    await app.clock.advance(800)
+    // the bar takes its room from the end of the list: what is in the middle moves by a row at most, and nothing else does
+    expect(stood - (await centre()) <= 2.5 && (await centre()) <= stood).toBe(true)
+  },
+  { targets: ['ios'] }
+)
+
+test(
+  'watchlist: a touch that stops a coasting list picks no symbol; a tap does',
+  async () => {
+    const s = await testServer()
+    // a list long enough to coast
+    const items = ['SPY', ...Array.from({ length: 60 }, (_, i) => `ZZ${String.fromCharCode(65 + (i % 26))}${i < 26 ? 'A' : i < 52 ? 'B' : 'C'}`)].map((symbol) => ({ symbol, instrumentType: 'Equity', streamerSymbol: symbol }))
+    const sql = (q: string) => execFileSync('sqlite3', [join(s.config, 'data', 'simulator', 'tdsrv.db'), q], { encoding: 'utf8' })
+    const was = sql("select quote(value) from kv where key = 'watchlists'").trim()
+    sql(`insert or replace into kv (key, value) values ('watchlists', '${JSON.stringify({ lists: [{ name: 'Main', items }], rev: 50 })}')`)
+    try {
+      const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'closed', tab: 'watch', pair: s.pairLink() })
+      // a picked symbol opens its chart
+      const list = exists(app, 'watch-canvas')
+      await until(app, exists(app, 'watch-swipe-SPY'), 'watchlist')
+      await app.clock.advance(1000)
+      for (const wait of [0, 400]) {
+        await flingThenTap(app, 200, 560, 720, wait)
+        await app.clock.advance(1500)
+        expect(await list()).toBe(true)
+      }
+      await tap(app, 200, 560)
+      await until(app, async () => !(await list()), 'a tap picks the symbol')
+    } finally {
+      // the suites after this one share the server
+      sql(was ? `update kv set value = ${was} where key = 'watchlists'` : "delete from kv where key = 'watchlists'")
+    }
+  },
+  { targets: ['ios'] }
+)

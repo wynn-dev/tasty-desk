@@ -163,20 +163,33 @@ test('Orders: a price change goes out once per press, and never from Review', as
   const { orders, row, before } = await ordersWith(page, [1])
   const change = orders.getByRole('button', { name: 'Send change' })
   const review = orders.locator('.price-change').getByRole('button', { name: 'Review' })
-  const edit = async (from: string, to: string) => {
-    await row(0).getByText(from).click()
+  // The review already shows the proposed price. Wait for the editable price on the working order.
+  const price = row(0).getByTitle('Click to change the limit price')
+  const edit = async (to: string) => {
+    await price.click()
     await orders.getByLabel('New limit price').fill(to)
   }
-  await edit('1.00 db', '1.5')
+  await expect(price).toHaveText('1.00 db')
+  await edit('1.5')
   await doubleClick(page, review, () => expect(change).toBeVisible())
   await onlySent(page, before)
-  await doubleClick(page, change, () => expect(row(0)).toContainText('1.50'))
+  await doubleClick(page, change, () => expect(price).toHaveText('1.50 db'))
   await onlySent(page, [...before, 'replace 1.5'])
-  await edit('1.50', '1.75')
+  await edit('1.75')
   await heldEnter(page, review, () => expect(change).toBeVisible(), change)
   await onlySent(page, [...before, 'replace 1.5'])
-  await heldEnter(page, change, () => expect(row(0)).toContainText('1.75'))
+  await heldEnter(page, change, () => expect(price).toHaveText('1.75 db'))
   await onlySent(page, [...before, 'replace 1.5', 'replace 1.75'])
+})
+
+test('Orders: a second click landing on a cancel button behind a confirmation opens no new review', async () => {
+  const page = await open()
+  const { orders, row } = await ordersWith(page, [1])
+  // The dialog can close while the account still shows working orders. Exercise both landing spots.
+  for (const button of [orders.getByRole('button', { name: 'Cancel all' }), row(0).getByRole('button', { name: 'Cancel', exact: true })]) {
+    await button.dispatchEvent('click', { detail: 2 })
+    await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  }
 })
 
 for (const press of ['double click', 'held Enter'] as const)
@@ -190,7 +203,7 @@ for (const press of ['double click', 'held Enter'] as const)
     const single = dialog.getByRole('button', { name: 'Cancel order', exact: true })
     await twice(page, cancel(0), () => expect(single).toBeEnabled(), single)
     await onlySent(page, before)
-    if (!(await dialog.count())) await cancel(0).click()
+    await expect(dialog).toHaveCount(1)
     // the next order moves up under the pointer (and takes the focus here)
     await twice(page, single, () => expect(rows).toHaveCount(2), cancel(0))
     const one = [...before, `cancel #${ids[2]}`]
@@ -203,10 +216,10 @@ for (const press of ['double click', 'held Enter'] as const)
     const all = orders.getByRole('button', { name: 'Cancel all' })
     await twice(page, all, () => expect(confirm).toBeEnabled(), confirm)
     await onlySent(page, one)
-    // the second click of a double click next to the dialog closes it, as any click there
-    if (!(await dialog.count())) await all.click()
+    await expect(dialog).toHaveCount(1)
     await twice(page, confirm, () => expect(dialog).toHaveCount(0), cancel(0).or(all).first())
     await expect(rows).toHaveCount(0)
+    await expect(dialog).toHaveCount(0)
     expect((await sent(page)).filter((s: string) => s.startsWith('cancel')).sort()).toEqual(ids.map((id) => `cancel #${id}`).sort())
   })
 

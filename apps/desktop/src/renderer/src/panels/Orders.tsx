@@ -480,7 +480,8 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   }, [orders, filter, account])
 
   return (
-    <div className="panel">
+    // The second click belongs to the first target, even if a dialog closed or a row moved under it.
+    <div className="panel" onClickCapture={(e) => { if (e.detail > 1) e.stopPropagation() }}>
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <Seg

@@ -12,7 +12,7 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { sheetRoom } from '../lib/layout'
 import { changePhase, editChange, isWorking, reviewChange, sendChange } from '../lib/orders'
-import { closeOrderSheet } from '../lib/orderSheet'
+import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
 import { parsePrice } from '../lib/priceText'
 import { useStore } from '../lib/store'
@@ -49,7 +49,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   useEffect(() => {
     if (!accepted) return
     haptic.success()
-    closeOrderSheet()
+    closeAnswered()
   }, [accepted])
 
   const edit = (t: string) => {

@@ -10,7 +10,7 @@ import { haptic } from '../lib/haptics'
 import { intents, outcomeOf, unknownCancels } from '../lib/intents'
 import { sheetRoom } from '../lib/layout'
 import { cancelPhase, reviewCancel, sendCancel, type CancelTarget } from '../lib/orders'
-import { closeOrderSheet } from '../lib/orderSheet'
+import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
@@ -44,7 +44,7 @@ export function CancelReview({ target }: { target: CancelTarget }) {
     if (done !== 'ok') return
     // the order's row follows the cancel from here
     haptic.success()
-    closeOrderSheet()
+    closeAnswered()
   }, [done])
 
   return (

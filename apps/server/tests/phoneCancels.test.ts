@@ -119,7 +119,8 @@ interface Phone {
   openCancel(t: Target): void
   openChange(o: Order, price?: number): void
   closeOrderSheet(): void
-  unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
+  closeAnswered(): void
+  unseen: { get(): { words: string; intent: OrderIntent; notSent?: string; place?: string }[] }
   showInTicket(p: Phase): () => void
   answerSeen(id: string): void
   reviewChange(o: Order, price: number): Promise<void>
@@ -498,6 +499,45 @@ describe('the answer to a confirmed action is told although its screen went away
     app.closeOrderSheet()
     expect(app.changePhase.get().kind).toBe('editing')
     expect(app.orderSheet.get()).toBeNull()
+  }, 15_000)
+
+  it('a cancel and a price change that went as asked: their sheet closes by itself, and the result is kept for a screen without the order', async () => {
+    const w = await single()
+    const order = await inAccount(w.target.orderId!)
+    app.openChange(order, 1.05)
+    await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
+    await app.sendChange()
+    const change = app.changePhase.get().intent
+    expect(change.outcome).toBe('accepted')
+    app.closeAnswered()
+    expect(app.orderSheet.get()).toBeNull()
+    expect(app.unseen.get()).toMatchObject([{ intent: { id: change.id }, place: 'chart' }])
+    app.answerSeen(change.id)
+
+    app.openCancel({ accountNumber: A1, orderId: change.broker!.orderId })
+    await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
+    const { id } = phase().intent
+    await app.sendCancel()
+    app.closeAnswered()
+    expect(app.orderSheet.get()).toBeNull()
+    expect(app.unseen.get()).toMatchObject([{ words: expect.stringMatching(/^Cancel .*account …0001$/), intent: { id }, place: 'orders' }])
+    app.answerSeen(id)
+  }, 15_000)
+
+  it('an order whose Face ID was cancelled first: "Not sent" is over as soon as it is sent again', async () => {
+    await waitFor(() => app.accountLive.get(), 3000, 'the account')
+    app.newTicket(AMD)
+    await app.review()
+    ios.onFaceId = () => Promise.reject(new Error('Cancelled. Nothing was sent.'))
+    await app.send()
+    expect(app.unseen.get()).toMatchObject([{ notSent: expect.stringContaining('Nothing was sent') }])
+    let during: unknown
+    await asItLeaves(() => app.send(), () => (during = app.unseen.get()))
+    expect(during).toEqual([])
+    expect(app.unseen.get()).toMatchObject([{ intent: { outcome: 'accepted' } }])
+    expect(app.unseen.get()[0].notSent).toBeUndefined()
+    app.answerSeen(app.unseen.get()[0].intent.id)
+    app.newTicket()
   }, 15_000)
 
   it('an order from the ticket: through a new order on it, until it is closed', async () => {

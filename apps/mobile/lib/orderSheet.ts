@@ -1,6 +1,7 @@
 // The one sheet that changes or cancels a working order. What it is about, its
 // review and its answer are the app's: whatever a fold, a turn or another tab
 // does to the screen it was opened from, it is there as it was.
+import { keepAnswer } from './answers'
 import { conn, onServer } from './conn'
 import { tradeGate } from './gate'
 import { cancelPhase, changePhase, editCancel, editChange, reviewCancel, reviewChange, type CancelTarget } from './orders'
@@ -40,6 +41,14 @@ export function closeOrderSheet() {
   editChange()
   editCancel()
   orderSheet.set(null)
+}
+
+/** It went as asked, so its sheet closes by itself. What came of it is seen where it was opened from, and told anywhere else while that is off the screen. */
+export function closeAnswered() {
+  const s = orderSheet.get()
+  const p = (s?.kind === 'cancel' ? cancelPhase : changePhase).get()
+  if (s && p.kind === 'sent') keepAnswer(p, p, s.kind === 'change' && s.price !== undefined ? 'chart' : 'orders')
+  closeOrderSheet()
 }
 
 onServer('left', () => orderSheet.set(null))

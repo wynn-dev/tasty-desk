@@ -1,6 +1,6 @@
 // What became of an order stays in the app until it was seen, whatever takes the ticket off the screen.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { SEEN_MS, answerSeen, goOn, inTicket, keepAnswer, showInTicket, ticketShown, unseen } from '../lib/answers'
+import { SEEN_MS, answerSeen, goOn, inTicket, keepAnswer, placesShown, showInPlace, showInTicket, ticketShown, unseen } from '../lib/answers'
 import type { Phase } from '../lib/ticketMachine'
 import { intentOf } from './intents'
 
@@ -68,6 +68,19 @@ describe('seen', () => {
     vi.advanceTimersByTime(60_000)
     expect(ids()).toEqual(['i1'])
     off()
+  })
+
+  it('a change or a cancel: where its order is, not in the ticket, nor on the other screen', () => {
+    keepAnswer({ intent, label }, sent('i1', 'accepted'), 'orders')
+    const offs = [showInTicket(sent('i2')), showInPlace('chart'), showInPlace('orders', false)]
+    expect(placesShown.get()).toEqual({ orders: 1, chart: 1 })
+    vi.advanceTimersByTime(60_000)
+    expect(ids()).toEqual(['i1'])
+    offs.push(showInPlace('orders'))
+    vi.advanceTimersByTime(SEEN_MS)
+    expect(ids()).toEqual([])
+    offs.forEach((off) => off())
+    expect(placesShown.get()).toEqual({ orders: 0, chart: 0 })
   })
 
   it('when the person goes on from the ticket that says it', () => {

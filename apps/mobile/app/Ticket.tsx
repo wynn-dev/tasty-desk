@@ -6,7 +6,7 @@ import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import { One } from 'one'
 import * as UI from 'one/ui'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { showInTicket, unseen } from '../lib/answers'
 import { orderNow } from '../lib/changed'
 import { conn } from '../lib/conn'
@@ -17,7 +17,6 @@ import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { useKeyboardHeight } from '../lib/keyboard'
-import { lock } from '../lib/lock'
 import { tradable } from '../lib/openContract'
 import { signedWords, tail } from '../lib/orderFlow'
 import { editTicket, newTicket, review, send, ticketPhase } from '../lib/orders'
@@ -30,6 +29,7 @@ import { useNetPrices, useQuoteSubs, useTicks } from '../lib/subs'
 import { ORDER_TYPES, TIFS, describeChanged, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, plainWords, withOrderType, type TicketDraft } from '../lib/ticket'
 import { isLost, type Sent } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
+import { useVisible } from './Answers'
 import { EnvTag, Seg } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
 import { PriceBox } from './PriceBox'
@@ -437,13 +437,6 @@ function Bracket({ draft, disabled, onChange }: { draft: TicketDraft; disabled: 
 function SentOrder({ phase: p }: { phase: Sent }) {
   const now = orderNow(p.intent, { orders: useStore(everyOrder), intents: useStore(intents) })
   return <>{signedWords(now ? { ...p, label: describeChanged(p.intent, now) } : p)}</>
-}
-
-/** Nobody reads the screen of an app that is locked or not in front. */
-function useVisible(): boolean {
-  const locked = useStore(lock, (l) => l.locked)
-  const active = useSyncExternalStore((l) => One.AppState.subscribe(l), () => One.AppState.current() === 'active')
-  return active && !locked
 }
 
 function ReviewPanel({ gate }: { gate: Gate }) {

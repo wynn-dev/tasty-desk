@@ -22,7 +22,7 @@ import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
-import { goOn, keepAnswer, unseen } from './answers'
+import { answerSeen, goOn, keepAnswer, unseen } from './answers'
 import { createStore } from './store'
 import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
 import { canSend, type Phase } from './ticketMachine'
@@ -195,6 +195,7 @@ let reviewedFrom = ''
 
 /** Have the server check and store the current draft as an intent for the chosen account. */
 export async function review(): Promise<void> {
+  goOn(ticketPhase.get())
   ticket.set(pinEffect)
   const d = ticket.get()
   const errs = validateDraft(d, positionQty)
@@ -210,6 +211,8 @@ export async function review(): Promise<void> {
 /** Sign the reviewed intent with Face ID / Touch ID and send it, once. What came of it is kept until it was seen. */
 export async function send(): Promise<void> {
   const p = ticketPhase.get()
+  // a second try: that the first one did not go out says nothing of this one
+  if (canSend(p)) answerSeen(p.intent.id)
   const answer = await ticketFlow.send()
   if (answer && canSend(p)) keepAnswer(p, answer)
 }

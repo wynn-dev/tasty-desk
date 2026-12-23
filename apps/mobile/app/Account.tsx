@@ -26,6 +26,7 @@ import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
+import { useTells } from './Answers'
 import { Empty, KV } from './bits'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
@@ -269,6 +270,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const gate = tradeGate(c)
   /** the working order opened in place, by a tap */
   const [opened, setOpened] = useState<string>()
+  useTells('orders')
   const orders = a?.orders ?? []
   const working = orders.filter(isWorking)
   const done = orders.filter((o) => !isWorking(o)).slice(0, 50)

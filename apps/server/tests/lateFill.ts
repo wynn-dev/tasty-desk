@@ -1,8 +1,10 @@
 // A simulator server for the desktop's orderResults.spec.ts, where nothing fills
 // by itself: a cancel fills five of its ten first, and each line on stdin is a
 // later report: `more` of one more fill of that order, `fill` or `reject` of the
-// one that still works, `lose` that the next order gets no answer and only
-// `arrive` has it reach the broker.
+// one that still works (`reject Stop`: the one of that type), `short` a report of
+// it without its price, `plain` that no cancel fills anything first any more,
+// `lose` that the next order gets no answer and only `arrive` has it reach the
+// broker.
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
 import { createPairingCode } from '../src/auth'
 import { startServer } from './helpers'
@@ -17,7 +19,7 @@ try {
   const link = () => formatPairingLink({ url: h.url, code: createPairingCode(h.store, { ttlMs: 600_000, permissions: ['read', 'preview', 'trade', 'modify'] }) })
   console.log(JSON.stringify({ link: link(), again: link() }))
   for await (const chunk of Bun.stdin.stream()) {
-    const command = new TextDecoder().decode(chunk).trim()
+    const [command, type] = new TextDecoder().decode(chunk).trim().split(' ')
     if (command === 'lose' || command === 'arrive') {
       if (command === 'lose') sim.faults.push({ on: 'submit', kind: 'fail-before' })
       else {
@@ -27,7 +29,17 @@ try {
       console.log(JSON.stringify(command))
       continue
     }
-    const order = sim.allOrders().find((o) => o.status === (command === 'more' ? 'Cancelled' : 'Live'))!
+    if (command === 'plain') {
+      sim.faults.length = 0
+      console.log(JSON.stringify(command))
+      continue
+    }
+    const order = sim.allOrders().find((o) => o.status === (command === 'more' ? 'Cancelled' : 'Live') && (!type || o['order-type'] === type))!
+    if (command === 'short') {
+      ;(sim as any).push('Order', { ...order, price: undefined, 'updated-at': Date.now() + 1 })
+      console.log(JSON.stringify(command))
+      continue
+    }
     if (command === 'reject') {
       ;(order as any)['reject-reason'] = 'Exchange closed'
       ;(sim as any).setStatus(order, 'Rejected')

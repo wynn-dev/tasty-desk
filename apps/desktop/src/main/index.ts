@@ -26,17 +26,18 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
+import { bracketFacts } from '@tasty-desk/core/brackets'
 import { orderWords } from '@tasty-desk/core/orderWords'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
 import { cancelPrompt, cancelTargets, fourAtATime } from './cancels'
-import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant } from './lock'
+import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant, type Press } from './lock'
 import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, sentAction, sentTo, shownIntent, standIn } from './uncertain'
+import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, withExits, type SentAction } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -120,6 +121,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
   accounts.set(acct, s)
   if (acct === selected) broadcast(EVT.account, s)
   if (live) {
+    lookAtExits()
     updateFreshness()
     cache.touch()
   }
@@ -134,7 +136,7 @@ const sentHere = () => sentTo(store.sent, store.server?.serverId)
 const sendable = (i: OrderIntent) => i.outcome === 'reviewed' && Date.now() < i.expiresAt
 
 /** Keep reviews that can be sent, working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
-const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i)
+const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i) || !!i.lostExits
 
 /** Store an intent and show it; returns what is shown. */
 function noteIntent(raw: OrderIntent): OrderIntent {
@@ -154,8 +156,42 @@ function noteIntent(raw: OrderIntent): OrderIntent {
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
-  if (results.some((r) => r.intent?.id === i.id)) setResults(results)
+  noteResult(prev, i)
+  if (i.operation !== 'place') lookAtExits()
   return i
+}
+
+/** Has everything the server knows of the actions so far arrived on this connection? */
+let listed = false
+let looking = false
+/**
+ * Which exits the brackets sent from here lost, after anything that may say so
+ * or explain it: their own state, a change or a cancel, the account's orders.
+ * Once for all that came together, and only while all of it is here: a stop
+ * that somebody cancelled is not lost.
+ */
+function lookAtExits() {
+  if (looking) return
+  looking = true
+  queueMicrotask(() => {
+    looking = false
+    if (!listed) return
+    for (const a of sentHere()) {
+      const i = intents.get(a.id)
+      if (a.operation !== 'bracket' || !i?.broker || !liveAccounts.has(i.accountNumber)) continue
+      noteExits(withExits(a, i, bracketFacts(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)), i)
+    }
+  })
+}
+
+/** Store what is known of a bracket's exits by now, and show it everywhere. */
+function noteExits(a: SentAction, i: OrderIntent) {
+  store.updateSent(a.id, (was) => (was === a ? a : keptSend(a, i)))
+  const lostExits = a.lost?.length ? a.lost : undefined
+  if (JSON.stringify(lostExits) === JSON.stringify(i.lostExits)) return
+  const next = { ...i, lostExits }
+  intents.set(i.id, next)
+  broadcast(EVT.intent, next)
 }
 
 /** The next version of a stand-in, shown everywhere. */
@@ -190,6 +226,15 @@ function report(server: typeof store.server, ...add: Omit<OrderResult, 'at' | 's
   const ids = add.flatMap((r) => [r.id, r.intent?.clientRequestId])
   setResults([...add.map((r) => ({ ...r, serverId: server.serverId, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
 }
+/** Is known what became of it? */
+const known = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))
+/** `i` as it is now, after `prev`. What it came to is news from the moment that is known here, however long ago it was asked; hearing the same again is not. */
+function noteResult(prev: OrderIntent | undefined, i: OrderIntent) {
+  const news = !!prev && !known(prev) && known(i)
+  if (results.some((r) => r.intent?.id === i.id)) setResults(news ? results.map((r) => (r.intent?.id === i.id ? { ...r, at: Date.now() } : r)) : results)
+  // shown as unknown since an earlier start of this app
+  else if (news && prev.outcome === 'unknown' && i.own) report(store.server, { id: i.id, accountNumber: i.accountNumber, intent: i })
+}
 const dropResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
 
 /** Dismissed where they were read. A failure of a send is then no longer to be reported either. */
@@ -201,6 +246,11 @@ function dismissResults(ids: string[]) {
     intents.set(i.id, seen)
     store.updateSent(i.id, (a) => keptSend(a, seen))
     broadcast(EVT.intent, seen)
+  }
+  for (const a of sentHere()) {
+    const i = intents.get(a.id)
+    const seen = seenLost(a, ids)
+    if (i && seen !== a) noteExits(seen, i)
   }
 }
 
@@ -376,9 +426,9 @@ async function call<M extends MethodName>(method: M, ...args: Params<M> extends 
 const tradingEnv = () => link?.connectionStatus().env
 
 /** A Touch ID grant for exactly one order action (see AppLock.authorize). */
-async function authorize(scope: string, what: string): Promise<OrderGrant> {
+async function authorize(scope: string, what: string, pressed?: Press): Promise<OrderGrant> {
   const c = client()
-  const grant = await lock.authorize(scope, what, tradingEnv())
+  const grant = await lock.authorize(scope, what, tradingEnv(), pressed)
   if (c !== link.client) throw new Error('The server connection changed.')
   return grant
 }
@@ -479,18 +529,24 @@ function setupLink() {
       updateFreshness()
       broadcast(EVT.results, resultsHere())
       // Recent intents, and separately every unresolved one however old (H10).
-      void call('intents.list', { limit: 100 }).then(
+      listed = false
+      const recent = call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
         },
         () => {}
       )
-      void call('intents.list', { unresolved: true }).then(
+      const open = call('intents.list', { unresolved: true }).then(
         (list) => {
           for (const i of list) noteIntent(i)
         },
         () => {}
       )
+      void Promise.all([recent, open]).then(() => {
+        if (c !== link.client) return
+        listed = true
+        lookAtExits()
+      })
       // Sent to this server before the app was paired again, or paired with another one.
       for (const a of sentHere())
         if (!intents.has(a.id)) {
@@ -502,7 +558,7 @@ function setupLink() {
       // Wake replaces the SDK client, so it may not know our working orders.
       const tracked = new Set(c.pendingIntents)
       for (const i of [...intents.values()])
-        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || (ownWorkingOrder(i) && !tracked.has(i.id)))
+        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || ((ownWorkingOrder(i) || (i.followed && i.operation === 'bracket')) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
       pushStatus()
     })
@@ -660,6 +716,8 @@ function registerIpc() {
   }
   handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
     if (!submit) return review(p)
+    // the review takes a moment: a lock meanwhile ends this send
+    const pressed = lock.press()
     const server = store.server
     const i = await review(p).catch((e: Error) => {
       // the account is said beside it
@@ -667,7 +725,7 @@ function registerIpc() {
       throw e
     })
     // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
-    if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said)
+    if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said, pressed)
     report(server, { id: i.id, accountNumber: i.accountNumber, intent: i, error: 'the order differs from what the button said.' })
     return i
   })
@@ -686,7 +744,7 @@ function registerIpc() {
       throw new Error((e as RpcError).code === ERR.notFound ? 'The server has no record of this review. Nothing was sent. Review it again.' : 'This review could not be checked with the server. Nothing was sent. Try again.')
     }
   }
-  const submitIntent = async (p: SubmitParams, said?: string) => {
+  const submitIntent = async (p: SubmitParams, said?: string, pressed = lock.press()) => {
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
     const server = store.server
     let known: OrderIntent | undefined
@@ -697,7 +755,7 @@ function registerIpc() {
       assertSaid(said, intentTerms(known))
       // Same gate as every order action: refused while locked, Touch ID per
       // policy, and the grant is for THIS intent only.
-      const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
+      const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])), pressed)
       const sent = await send(c, known, grant)
       report(server, { id: sent.id, accountNumber: sent.accountNumber, intent: sent })
       return sent

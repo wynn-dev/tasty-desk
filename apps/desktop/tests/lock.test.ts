@@ -57,6 +57,16 @@ describe('H4: order authorization', () => {
     expect(t.maxOpen()).toBe(1)
   })
 
+  it('a send that needs something else first ends with a lock since its press, also once unlocked again', async () => {
+    const lock = make(async () => ({ ok: true }), 'unlock')
+    const pressed = lock.press()
+    lock.lockNow()
+    const whileLocked = lock.press()
+    await lock.unlock()
+    for (const press of [pressed, whileLocked]) await expect(lock.authorize('intent:A', 'send order A', 'mock', press)).rejects.toThrow('was locked')
+    await expect(lock.authorize('intent:A', 'send order A', 'mock', lock.press())).resolves.toMatchObject({ scope: 'intent:A' })
+  })
+
   it('a declined prompt refuses only its own action', async () => {
     const t = scripted()
     const lock = make(t.auth)

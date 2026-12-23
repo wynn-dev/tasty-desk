@@ -1,6 +1,7 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
+import { bracketFacts } from '@tasty-desk/core/brackets'
+import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, seenLost, sentTo, shownIntent, standIn, withExits, withLostAnswer, type SentAction } from '../src/main/uncertain'
 import { unseenCancelResult, unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
@@ -298,5 +299,54 @@ describe('an order action whose answer was lost (finding 13)', () => {
       }
     // what is known already stands, on the simulator too
     for (const env of ['production', 'mock']) expect(noRecord(intent({ env, outcome: 'rejected' }), env)).toEqual({})
+  })
+})
+
+describe('a bracket is followed until none of its exits can be lost', () => {
+  const sent: SentAction = { ...action, operation: 'bracket', serverId: 's1' }
+  const at = (entry: string, tp: string, sl?: string) =>
+    intent({ operation: 'bracket', outcome: 'accepted', updatedAt: 8, request: { orders: [{ 'order-type': 'Limit' }, { 'order-type': 'Stop' }] }, broker: { orderId: '1', complexOrderId: '50', status: entry, orders: [{ id: '1', status: entry, quantity: 1 }, { id: '2', status: tp, quantity: 1 }, ...(sl ? [{ id: '3', status: sl, quantity: 1 }] : [])] } })
+  /** as main does it: the state is noted, then its exits are looked at with the account's orders */
+  const hear = (a: SentAction | undefined, i: any) => {
+    const shown = shownIntent(undefined, i, 'me', a)
+    const noted = keptSend(a, shown, 's1', 50)
+    if (!noted) return undefined
+    const looked = withExits(noted, shown, bracketFacts(shown, { orders: [], intents: [] }, noted.exits))
+    return looked === noted ? noted : keptSend(looked, shown, 's1', 50)
+  }
+
+  it('also once its entry filled, and while an exit is not listed yet', () => {
+    for (const i of [at('Filled', 'Live', 'Live'), at('Filled', 'Live'), at('Filled', 'Filled')]) expect(hear(sent, i)).toMatchObject({ id: 'i1' })
+    for (const i of [at('Filled', 'Filled', 'Cancelled'), at('Cancelled', 'Cancelled', 'Cancelled'), at('Expired', 'Expired', 'Expired')]) expect(hear(sent, i)).toBeUndefined()
+  })
+
+  it('a lost exit is stored until it is dismissed: over a restart, without the server, and when the server forgot it', () => {
+    const lost = hear(sent, at('Filled', 'Cancelled', 'Rejected'))!
+    expect(lost.lost!.map((x) => x.orderId)).toEqual(['2', '3'])
+    expect(standIn(lost)).toMatchObject({ outcome: 'accepted', lostExits: lost.lost })
+    expect(unseenFailure(standIn(lost))).toBe(false)
+    expect(keptSend(lost, 'not found', 's1')).toBe(lost)
+    expect(hear(lost, at('Filled', 'Cancelled', 'Rejected'))).toBe(lost)
+
+    // each by itself
+    const one = seenLost(lost, ['i1/3'])
+    expect(one.lost!.map((x) => x.orderId)).toEqual(['2'])
+    expect(hear(one, at('Filled', 'Cancelled', 'Rejected'))!.lost!.map((x) => x.orderId)).toEqual(['2'])
+    expect(seenLost(lost, ['i2/3', 'i1'])).toBe(lost)
+    // and then nothing is left of it
+    expect(hear(seenLost(one, ['i1/2']), at('Filled', 'Cancelled', 'Rejected'))).toBeUndefined()
+  })
+
+  it('one that was dismissed stays so, and the other one shows when it is lost too', () => {
+    const seen = seenLost(hear(sent, at('Filled', 'Live', 'Rejected'))!, ['i1/3'])
+    const works = hear(seen, at('Filled', 'Live', 'Rejected'))!
+    expect(works.lost).toEqual([])
+    expect(hear(works, at('Filled', 'Expired', 'Rejected'))!.lost!.map((x) => x.orderId)).toEqual(['2'])
+  })
+
+  it('one that turns out to be cancelled by the other one filling is no longer lost', () => {
+    const early = hear(sent, at('Filled', 'Live', 'Cancelled'))!
+    expect(early.lost).toHaveLength(1)
+    expect(hear(early, at('Filled', 'Filled', 'Cancelled'))).toBeUndefined()
   })
 })

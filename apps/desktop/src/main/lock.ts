@@ -20,6 +20,9 @@ export interface OrderGrant {
   assertValid(): void
 }
 
+/** When a button that sends was pressed, for `authorize`: a lock since then ends that send, however far it got. */
+export type Press = { epoch: number | undefined }
+
 const LOCKED = 'Tasty Desk is locked. Unlock it first.'
 const VOIDED = 'Tasty Desk was locked, or its lock settings changed, after this was requested. Try again.'
 
@@ -147,6 +150,11 @@ export class AppLock {
     return this.state()
   }
 
+  /** Taken when a button is pressed whose send needs something else first. One made while locked never sends. */
+  press(): Press {
+    return { epoch: this.locked ? undefined : this.epoch }
+  }
+
   /**
    * Before an order is sent, changed or cancelled: a grant for exactly this
    * action (`scope`: an intent id, a cancel target, an enumerated batch).
@@ -157,10 +165,11 @@ export class AppLock {
    * - when user presence cannot be established (no Touch ID and no password)
    *   it fails closed, except against the simulator (`env` 'mock'), and that
    *   exception covers this one action only.
+   * `pressed`: when the action was asked for, if that is not now.
    * Throws when the user declines or the app is locked.
    */
-  authorize(scope: string, what: string, env: string | undefined): Promise<OrderGrant> {
-    return this.request(scope, what, async () => {
+  authorize(scope: string, what: string, env: string | undefined, pressed = this.press()): Promise<OrderGrant> {
+    return this.request(scope, what, pressed, async () => {
       const recent = this.settings.orderAuth === 'unlock' && this.lastAuthAt && Date.now() - this.lastAuthAt < reuseMs(this.settings)
       if (recent) return () => {}
       const r = await this.promptFor(what)
@@ -184,7 +193,7 @@ export class AppLock {
    * the order policy or environment. It never counts as an order's check.
    */
   confirm(what: string): Promise<OrderGrant> {
-    return this.request(`confirm:${what}`, what, async () => {
+    return this.request(`confirm:${what}`, what, this.press(), async () => {
       const r = await this.promptFor(what)
       if (!r.ok) throw new Error(`Not changed: ${r.error === 'Cancelled' ? 'Touch ID was cancelled.' : r.error}`)
       return () => {}
@@ -198,12 +207,11 @@ export class AppLock {
 
   /**
    * Queue `check` behind earlier prompts and turn its success into a grant.
-   * Lock and epoch are taken now, when the action is requested, not when its
+   * Lock and epoch are those of when the action was requested, not of when its
    * turn comes. `check` returns what to record once the grant holds.
    */
-  private async request(scope: string, what: string, check: () => Promise<() => void>): Promise<OrderGrant> {
+  private async request(scope: string, what: string, { epoch }: Press, check: () => Promise<() => void>): Promise<OrderGrant> {
     this.assertUnlocked()
-    const epoch = this.epoch
     const valid = () => !this.locked && this.epoch === epoch
     const alive = () => {
       if (!valid()) throw new Error(this.locked ? LOCKED : VOIDED)

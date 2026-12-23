@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cancelHeadline, describeIntent, describeRequest, describeSummary, plainWords, priceText, workingWords } from '../src/orderWords'
+import { cancelHeadline, describeIntent, describeRequest, describeSummary, orderPrices, plainWords, priceText, unknownPrices, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
@@ -78,4 +78,25 @@ describe('contracts by name, never by code', () => {
     expect(describeSummary(i)).toBe([...i.summary.map(plainWords), 'SIM'].join(' · '))
     expect(describeSummary(i)).not.toContain('261229C')
   })
+})
+
+describe('the prices of an order in the account', () => {
+  for (const [order, said, unknown] of [
+    [{ orderType: 'Market' }, ['MKT'], []],
+    [{ orderType: 'Notional Market' }, ['MKT'], []],
+    [{ orderType: 'Limit', price: 400, priceEffect: 'Debit' }, ['400.00 db'], []],
+    [{ orderType: 'Limit', priceEffect: 'Debit' }, ['limit unknown'], ['limit unknown']],
+    [{ orderType: 'Stop', stopTrigger: 95 }, ['stop 95.00'], []],
+    [{ orderType: 'Stop' }, ['stop unknown'], ['stop unknown']],
+    [{ orderType: 'Stop Limit', stopTrigger: 95, price: 94.5, priceEffect: 'Credit' }, ['stop 95.00', '94.50 cr'], []],
+    [{ orderType: 'Stop Limit', stopTrigger: 95 }, ['stop 95.00', 'limit unknown'], ['limit unknown']],
+    [{ orderType: 'Stop Limit', price: 94.5 }, ['stop unknown', '94.50'], ['stop unknown']],
+    [{ orderType: 'Stop Limit' }, ['stop unknown', 'limit unknown'], ['stop unknown', 'limit unknown']],
+    [{ orderType: 'Trailing Stop', stopTrigger: 95 }, ['stop 95.00'], []],
+    [{ orderType: 'Trailing Stop' }, ['price unknown'], ['price unknown']]
+  ] as const)
+    it(`${JSON.stringify(order)}: ${said.join(' / ')}`, () => {
+      expect(orderPrices(order)).toEqual(said)
+      expect(unknownPrices(order)).toEqual(unknown)
+    })
 })

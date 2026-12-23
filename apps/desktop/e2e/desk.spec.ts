@@ -206,6 +206,13 @@ test('a new desk opens with the first watchlist symbol, room for it, and a brack
   // The middle as wide as on a new desk of 1500, also where the screen let the window open no wider than itself.
   await resize(inner < 1500 ? 1760 : 1500, 940)
   await expect.poll(covered).toEqual({ rows: 3, hidden: [] })
+  // In columns at every width from there: where their edges fall between two pixels made no difference once they fit.
+  const width = await page.evaluate(() => innerWidth)
+  for (let w = width; w < width + 16; w++) {
+    await resize(w, 940)
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    expect(await orders.locator('table').getAttribute('class'), `Orders in a window of ${w}`).toBe('grid orders')
+  }
 })
 
 test('on a new desk the strategy builder shows all four legs of an iron condor', async () => {

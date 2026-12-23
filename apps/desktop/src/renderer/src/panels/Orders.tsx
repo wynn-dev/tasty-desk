@@ -47,12 +47,16 @@ function arrange(box: HTMLElement) {
   const table = box.querySelector('table')!
   const { clientWidth: width, clientHeight: height } = box.closest('.panel')!
   const top = box.scrollTop
+  const was = table.classList.contains('stacked')
   table.classList.remove('stacked')
   const last = table.querySelector<HTMLElement>('th.fill')!
   const buttons = table.querySelector<HTMLElement>('th:last-child')!
-  const covered = last.offsetLeft + last.offsetWidth > box.clientWidth - buttons.offsetWidth
-  table.classList.toggle('stacked', width <= 440 || (height <= 190 && width <= 640) || covered)
+  // from the painted edges: each rounded by itself, columns that only touch the buttons would count as under them
+  const covered = last.getBoundingClientRect().right > buttons.getBoundingClientRect().left + 1
+  const stacked = table.classList.toggle('stacked', width <= 440 || (height <= 190 && width <= 640) || covered)
   box.scrollTop = top
+  // rows of another height would push an open change, and its Send, out of sight
+  if (stacked !== was) intoView(box.querySelector('.frozen-change-row'))
 }
 
 function priceText(o: Order) {
@@ -70,7 +74,7 @@ function useNoChanges(): string | undefined {
 }
 
 /** A row that opens under an order comes into view with its buttons, wherever in the list that order is. */
-const intoView = (row: HTMLElement | null) => row?.scrollIntoView({ block: 'nearest' })
+const intoView = (row: Element | null) => row?.scrollIntoView({ block: 'nearest' })
 
 const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
   const [editing, setEditing] = useState(false)

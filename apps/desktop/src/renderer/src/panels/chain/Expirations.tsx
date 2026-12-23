@@ -1,5 +1,6 @@
-import { memo, useLayoutEffect, useRef } from 'react'
+import { memo } from 'react'
 import type { ExpirationView } from '@shared/options'
+import { SideScroll } from '../../components/SideScroll'
 import { fmtPrice } from '../../format'
 
 const day = (date: string, opts: Intl.DateTimeFormatOptions) => new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', ...opts })
@@ -39,31 +40,8 @@ export function ExpirationPick({ views, selected, onSelect }: { views: Expiratio
 }
 
 export const Expirations = memo(function Expirations({ views, selected, onSelect }: { views: ExpirationView[]; selected?: string; onSelect: (key: string) => void }) {
-  const ref = useRef<HTMLDivElement>(null)
-  // The chosen date is in view when it changes, and when the strip appears or changes size.
-  useLayoutEffect(() => {
-    const strip = ref.current
-    if (!strip) return
-    const show = () => {
-      const on = strip.querySelector<HTMLElement>('button.on')
-      if (!on) return
-      const { scrollLeft, clientWidth } = strip
-      if (on.offsetLeft < scrollLeft || on.offsetLeft + on.offsetWidth > scrollLeft + clientWidth) strip.scrollLeft = on.offsetLeft - (clientWidth - on.offsetWidth) / 2
-    }
-    // It also calls back once when it starts, before the next paint.
-    const ro = new ResizeObserver(show)
-    ro.observe(strip)
-    return () => ro.disconnect()
-  }, [selected])
   return (
-    <div
-      className="exp-strip"
-      ref={ref}
-      // a plain mouse wheel moves along the strip
-      onWheel={(e) => {
-        if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY
-      }}
-    >
+    <SideScroll className="exp-strip" chosen={selected ?? ''}>
       {views.map((v) => (
         <button key={v.key} className={v.key === selected ? 'on' : ''} onClick={() => onSelect(v.key)} title={describe(v)}>
           <span className="exp-date">{label(v.date)}</span>
@@ -80,6 +58,6 @@ export const Expirations = memo(function Expirations({ views, selected, onSelect
           <span className="num">{v.movePct === undefined ? '—' : `±${pct(v.movePct)}`}</span>
         </button>
       ))}
-    </div>
+    </SideScroll>
   )
 })

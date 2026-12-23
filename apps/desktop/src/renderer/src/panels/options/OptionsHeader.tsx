@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { easternDateOf, daysBetween, putCallRatio } from '@shared/options'
 import type { ChainExpiration, Instrument, MarketMetrics, OptionChain } from '@shared/types'
+import { SideScroll } from '../../components/SideScroll'
 import { fmtInt } from '../../format'
 import { useMetrics } from '../../store/analytics'
 import { useExpirationScan, useSettled } from './scan'
@@ -87,7 +88,7 @@ export function OptionsHeader({ chain, exp, under }: { chain: OptionChain | null
       : `Reading every strike of ${exp?.date ?? 'the expiration'}…`
 
   return (
-    <div className={`opt-header${future ? ' future' : ''}`} aria-label={`Options overview for ${symbol}`}>
+    <SideScroll className={`opt-header${future ? ' future' : ''}`} aria-label={`Options overview for ${symbol}`}>
       {future ? (
         <div className="oh-none">
           <b>{symbol}</b> Futures have no IV rank, historical volatility, earnings or dividend data.
@@ -120,6 +121,6 @@ export function OptionsHeader({ chain, exp, under }: { chain: OptionChain | null
       )}
       <Cell label="P/C vol" {...pc(pcVol)} note={<span className="oh-exp">{expName}</span>} title={pcTitle('volume', scan?.putVolume, scan?.callVolume)} />
       <Cell label="P/C OI" {...pc(pcOi)} note={<span className="oh-exp">{expName}</span>} title={pcTitle('open interest', scan?.putOi, scan?.callOi)} />
-    </div>
+    </SideScroll>
   )
 }

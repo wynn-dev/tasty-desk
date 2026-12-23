@@ -5,6 +5,8 @@
   flex: none;
   border-bottom: 1px solid var(--line);
   overflow: hidden;
+  /* wrapped, it hides nothing */
+  animation-name: none;
   font-variant-numeric: tabular-nums;
 }
 .oh-cell {
@@ -90,8 +92,10 @@
   align-items: stretch;
   height: 27px;
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
-  scrollbar-width: none;
+}
+.sb-tabs > .side-scroll {
+  flex: 1;
+  min-width: 0;
 }
 .sb-tabs button {
   flex: none;
@@ -108,11 +112,6 @@
 .sb-tabs button.on {
   color: var(--text-strong);
   box-shadow: inset 0 -1px 0 var(--accent);
-}
-.sb-tabs .icon {
-  position: sticky;
-  right: 0;
-  background: var(--panel);
 }
 .sb-controls {
   display: flex;
@@ -442,7 +441,12 @@
   .opt-header:not(.future) {
     flex-wrap: nowrap;
     overflow-x: auto;
-    scrollbar-width: none;
+    animation-name: side-cut-left, side-cut-right;
+  }
+  /* its divider under the clipped edge would count as something hidden */
+  .opt-header:not(.future) > .oh-cell:last-child {
+    border-right: 0;
+    margin-right: 0;
   }
 }
 /* The lowest panels have room for the strikes and nothing else; the date is in the toolbar. */

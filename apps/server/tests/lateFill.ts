@@ -4,9 +4,11 @@
 // one that still works (`reject Stop`: the one of that type), `short` a report of
 // it without its price, `elsewhere` that one (`elsewhere Stop`) or all orders
 // (`elsewhere all`) were cancelled on tastytrade's own site, `moveStop` or
-// `moveEntry` that the working one was changed there, `nextDay` that more than 24
+// `moveEntry` that the working one was changed there, `retype Stop` or `retype
+// Market` that it was changed to that type there, `refuse` that a change made there
+// was rejected (`refuse gone`: and the order it was for ended too), `nextDay` that more than 24
 // hours went by, `plain` that no cancel fills anything first any more,
-// `lose` that the next order (`lose cancel`: the next cancel) gets no answer and
+// `lose` that the next order (`lose cancel`, `lose replace`: the next cancel or change) gets no answer and
 // only `arrive` has it reach the broker.
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
 import { createPairingCode } from '../src/auth'
@@ -24,7 +26,7 @@ try {
   for await (const chunk of Bun.stdin.stream()) {
     const [command, type] = new TextDecoder().decode(chunk).trim().split(' ')
     if (command === 'lose' || command === 'arrive') {
-      if (command === 'lose') sim.faults.unshift({ on: type === 'cancel' ? 'cancel' : 'submit', kind: 'fail-before' })
+      if (command === 'lose') sim.faults.unshift({ on: type === 'cancel' || type === 'replace' ? type : 'submit', kind: 'fail-before' })
       else {
         const { method, path, body } = sim.mutations.at(-1)!
         await sim.request(method, path, { body })
@@ -42,6 +44,19 @@ try {
       const [type, changes] = command === 'moveStop' ? ['Stop', { 'time-in-force': 'GTC', 'stop-trigger': '295' }] : ['Limit', { 'time-in-force': 'Day', price: '550', 'price-effect': 'Debit' }]
       const order = sim.allOrders().find((o) => o.status === 'Live' && o['order-type'] === type)!
       await sim.request('PUT', `/accounts/5WT00001/orders/${order.id}`, { body: { 'order-type': type, ...changes } })
+      console.log(JSON.stringify(command))
+      continue
+    }
+    if (command === 'retype' || command === 'refuse') {
+      const order = sim.allOrders().find((o) => o.status === 'Live')!
+      if (command === 'retype') await sim.request('PUT', `/accounts/5WT00001/orders/${order.id}`, { body: { 'order-type': type, 'time-in-force': 'Day', ...(type === 'Stop' && { 'stop-trigger': '295' }) } })
+      else {
+        const id = (sim as any).number('order', 1000)
+        const refused = { ...order, id, status: 'Rejected', 'reject-reason': 'Exchange closed', 'replaces-order-id': order.id, 'updated-at': Date.now() + 1 }
+        ;(sim as any).orders.set(id, refused)
+        if (type === 'gone') (sim as any).setStatus(order, 'Cancelled')
+        ;(sim as any).push('Order', refused)
+      }
       console.log(JSON.stringify(command))
       continue
     }

@@ -112,7 +112,7 @@ test(
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     // the server's own line, and what is signed
     await until(app, shows(app, `Buy to Close 1 ${name} (Equity Option)`), 'the review names it in words')
-    expect((await app.getByTestId('ticket-send').text()).startsWith(`BUY TO CLOSE 1 ${name} · LMT 1 · DAY · SIM`)).toBe(true)
+    expect((await app.getByTestId('ticket-send').text()).startsWith(`BUY TO CLOSE 1 ${name} · LMT 1.00 · DAY · SIM`)).toBe(true)
   },
   { targets: ['ios'] }
 )

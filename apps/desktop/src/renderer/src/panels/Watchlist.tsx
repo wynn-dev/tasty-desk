@@ -130,6 +130,23 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
     }
   }, [linked?.symbol])
 
+  /** ↑ and ↓ pick the row above or below the picked one, as a click on it would; from no row, the first or the last. */
+  const onKey = (e: React.KeyboardEvent) => {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+    // Without a link no row is ever picked: the keys scroll.
+    if (params.link === 'none' || !items.length) return
+    e.preventDefault()
+    const down = e.key === 'ArrowDown'
+    const at = items.findIndex((i) => i.symbol === selectedSymRef.current)
+    const r = at < 0 ? (down ? 0 : items.length - 1) : Math.min(items.length - 1, Math.max(0, at + (down ? 1 : -1)))
+    // The whole row comes into view, below the heading.
+    const box = scrollRef.current!
+    const top = r * ROW_H
+    box.scrollTop = Math.min(top, Math.max(box.scrollTop, top + HEADER_H + ROW_H - box.clientHeight))
+    if (r !== at) pickRow(items[r])
+  }
+  const pickRow = ({ symbol, instrumentType, streamerSymbol }: WatchItem) => setLinked(params.link, { symbol, instrumentType, streamerSymbol })
+
   useLayoutEffect(() => {
     const scrollEl = scrollRef.current
     const canvas = canvasRef.current
@@ -578,7 +595,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
         key: JSON.stringify([item.symbol, item.instrumentType, remove]),
         act: () => {
           if (remove && current) void edit({ op: 'remove', list: current.name, symbol: item.symbol })
-          else setLinked(params.link, { symbol: item.symbol, instrumentType: item.instrumentType, streamerSymbol: item.streamerSymbol })
+          else pickRow(item)
         }
       }
     }
@@ -699,7 +716,7 @@ export function Watchlist({ params, update, setTitle }: PanelProps<WatchlistPara
       {!current?.items.length ? (
         <Empty>Type a symbol above: AAPL, /ES, /CL, SPY…</Empty>
       ) : (
-        <div className="scroll grid-scroll" ref={scrollRef}>
+        <div className="scroll grid-scroll" ref={scrollRef} tabIndex={0} aria-label="Watchlist rows: up and down pick the next one" onKeyDown={onKey}>
           <div className="grid-sticky">
             <canvas className="grid-canvas" ref={canvasRef} aria-label="Watchlist" />
           </div>

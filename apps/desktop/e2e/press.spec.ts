@@ -353,3 +353,71 @@ test('Orders: a held symbol cannot select in a different link group', async () =
   await symbol.click()
   await expect.poll(links).not.toEqual(before)
 })
+
+test('ticket: up and down in the price box step it like the buttons beside it, and send nothing', async () => {
+  const page = await open({ quick: true })
+  const { ticket, send } = await msftTicket(page)
+  const price = ticket.locator('.price-row input')
+  await price.fill('498')
+  await price.press('ArrowUp')
+  await expect(price).toHaveValue('498.01')
+  await ticket.getByRole('button', { name: 'Up one tick' }).click()
+  await expect(price).toHaveValue('498.02')
+  await price.press('ArrowDown')
+  await price.press('ArrowDown')
+  await expect(price).toHaveValue('498.00')
+  await expect(send).toContainText('LMT 498.00')
+  // never below zero, and text that is no price stays as typed
+  await price.fill('0.0001')
+  await price.press('ArrowDown')
+  await price.press('ArrowDown')
+  await expect(price).toHaveValue('0.00')
+  await price.fill('abc')
+  await price.press('ArrowUp')
+  await expect(price).toHaveValue('abc')
+  // elsewhere in the ticket the keys leave the price alone
+  await price.fill('5')
+  await ticket.locator('.symbol-input input').press('ArrowUp')
+  await ticket.getByRole('button', { name: 'Down one tick' }).press('ArrowUp')
+  await expect(price).toHaveValue('5')
+  await onlySent(page, [])
+})
+
+test('watchlist: up and down pick the next row for the linked panels, only while the list has the focus', async () => {
+  const page = await open({ quick: true })
+  await msftTicket(page)
+  const watchlist = panel(page, 'watchlist')
+  const [chart, ticket] = [panel(page, 'chart').locator('.symbol-input input'), panel(page, 'ticket').locator('.symbol-input input')]
+  const shows = async (symbol: string) => {
+    await expect(ticket).toHaveValue(symbol)
+    await expect(chart).toHaveValue(symbol)
+  }
+  const box = (await watchlist.locator('canvas.grid-canvas').boundingBox())!
+  await page.mouse.click(box.x + 20, box.y + 24 + 22 + 11) // SPY, QQQ, IWM, AAPL…
+  await shows('QQQ')
+  await page.keyboard.press('ArrowDown')
+  await shows('IWM')
+  await page.keyboard.press('ArrowDown')
+  await shows('AAPL')
+  for (const symbol of ['IWM', 'QQQ', 'SPY', 'SPY']) {
+    await page.keyboard.press('ArrowUp')
+    await shows(symbol)
+  }
+  // the picked row is always whole, below the heading
+  const names: string[] = await watchlist.locator('canvas.grid-canvas').evaluate((el: any) => Array.from({ length: el.__grid.rowCount() }, (_, i) => el.__grid.getRow(i).symbol))
+  for (const [i, symbol] of names.entries()) {
+    if (i) await page.keyboard.press('ArrowDown')
+    await shows(symbol)
+    const at = await watchlist.locator('.grid-scroll').evaluate((s, i) => ({ top: i * 22 - s.scrollTop, bottom: 24 + (i + 1) * 22 - s.scrollTop - s.clientHeight }), i)
+    expect(at.top, symbol).toBeGreaterThanOrEqual(0)
+    expect(at.bottom, symbol).toBeLessThanOrEqual(0)
+  }
+  await page.keyboard.press('ArrowDown')
+  await shows(names.at(-1)!)
+  // typing elsewhere, also in the watchlist's own symbol box, picks no row
+  for (const input of [watchlist.locator('.symbol-input input'), panel(page, 'ticket').getByRole('spinbutton', { name: 'Quantity' })]) {
+    await input.press('ArrowUp')
+    await shows(names.at(-1)!)
+  }
+  await onlySent(page, [])
+})

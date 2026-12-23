@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
-import { nameOf } from '@shared/symbols'
-import { describeRequest } from '@tasty-desk/core/orderWords'
+import { nameOf, nameOfSymbol } from '@shared/symbols'
+import { describeRequest, plainWords, priceText } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { resultVerdict } from '@shared/results'
 import { intentTerms } from '@shared/terms'
@@ -20,7 +20,7 @@ import type {
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET } from '../format'
+import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals } from '../format'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox, resultsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
@@ -51,7 +51,9 @@ function legActions(leg: TicketLeg, single: boolean): LegAction[] {
 }
 
 /** A quote as field text, without binary noise (504.15000000000003 is 504.15). */
-const priceText = (v: number) => String(Number(v.toPrecision(12)))
+const quoteText = (v: number) => priceText(Number(v.toPrecision(12)))
+/** The same where a quote is shown, with every decimal it has: a click on Bid fills in the price it says. */
+const shownQuote = (v: number | undefined) => fmtPrice(v, v === undefined ? 2 : priceDecimals(v, 8))
 
 function ActionSelect({ leg, single = true, onChange }: { leg: TicketLeg; single?: boolean; onChange: (l: TicketLeg) => void }) {
   const action = legAction(leg, single)
@@ -85,7 +87,7 @@ function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; 
         {nameOf(leg.instrument.symbol, leg.instrument.instrumentType)}
       </td>
       <td className="num">
-        {fmtPrice(q?.bid)} × {fmtPrice(q?.ask)}
+        {shownQuote(q?.bid)} × {shownQuote(q?.ask)}
       </td>
       <td className="num muted">{q?.delta !== undefined ? q.delta.toFixed(2) : ''}</td>
       <td className="actions">
@@ -114,17 +116,17 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
       </div>
       <div className="qs-cell">
         <span>Bid</span>
-        <b>{fmtPrice(q?.bid)}</b>
+        <b>{shownQuote(q?.bid)}</b>
         <em>{q?.bidSize !== undefined ? `× ${q.bidSize}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Ask</span>
-        <b>{fmtPrice(q?.ask)}</b>
+        <b>{shownQuote(q?.ask)}</b>
         <em>{q?.askSize !== undefined ? `× ${q.askSize}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Last</span>
-        <b>{fmtPrice(q?.last)}</b>
+        <b>{shownQuote(q?.last)}</b>
         <em className={dir}>{q?.change !== undefined ? `${fmtSigned(q.change)}${pct !== undefined ? ` (${fmtPct(pct)})` : ''}` : ''}</em>
       </div>
       <div className="qs-cell">
@@ -283,13 +285,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       ? { ...staged, tickSizes: full.tickSizes, tickSize: full.tickSize, multiplier: staged.multiplier ?? full.multiplier }
       : staged
 
-  useEffect(() => setTitle(first ? `Ticket · ${first.symbol}${legs.length > 1 ? ` +${legs.length - 1}` : ''}` : 'Order Ticket'), [first?.symbol, legs.length, setTitle])
+  useEffect(() => setTitle(first ? `Ticket · ${nameOfSymbol(first.symbol)}${legs.length > 1 ? ` +${legs.length - 1}` : ''}` : 'Order Ticket'), [first?.symbol, legs.length, setTitle])
 
   // Follow the link group for single-instrument tickets, also when it picked its own symbol again during a lookup here.
   useEffect(() => {
     if (!linked || legs.length > 1) return
     if (!lookup && legs[0]?.instrument.symbol === linked.symbol) return
-    if (closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)) setNotice(`The linked symbol changed to ${linked.symbol}: the closing order for ${legs[0]?.instrument.symbol} was cleared.`)
+    if (closeSrc && !goingOut && !(phase.kind === 'outcome' && phase.sent)) setNotice(`The linked symbol changed to ${nameOfSymbol(linked.symbol)}: the closing order for ${nameOfSymbol(legs[0]?.instrument.symbol ?? '')} was cleared.`)
     startDraft([{ instrument: linked, side: 'buy', ratio: 1 }])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linked?.symbol, !!lookup?.newerPick])
@@ -306,7 +308,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           const t = ticketLegs(o.legs)
           startDraft(t.legs, t.qty)
           if (o.replace && o.price !== undefined) {
-            setPrice(priceText(o.price))
+            setPrice(quoteText(o.price))
             setEffect(o.priceEffect)
           }
           if (o.replace && o.source?.kind === 'close') setCloseSrc({ positionKey: o.source.positionKey, quantity: o.source.quantity })
@@ -357,19 +359,26 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const tick = tickFor(first, limitPrice ?? mid ?? 0)
   const tickDown = limitPrice !== undefined ? tickFor(first, Math.max(0, limitPrice - tick / 2) - 1e-9) : tick
 
+  /** The − and + buttons, and the arrow keys in the price box: one tick, never below zero. Text that is no price stays. */
+  const stepPrice = (dir: 1 | -1) => {
+    if (lookup || (limitPrice !== undefined && !Number.isFinite(limitPrice))) return
+    const by = dir > 0 ? tick : tickDown
+    setPrice(priceText(Math.max(0, roundToTick((limitPrice ?? 0) + dir * by, by))))
+  }
+
   /** Natural (cross the market) and far side, per spread unit, signed. */
   const sidePrice = (which: 'natural' | 'far') => (single ? undefined : naturalNet(apiLegs, quotes, which))
   const setFromSide = (which: 'bid' | 'ask') => {
     if (single) {
       const v = quotes[0]?.[which]
-      if (v !== undefined) setPrice(priceText(v))
+      if (v !== undefined) setPrice(quoteText(v))
       return
     }
     // Ask = natural (pay up / sell down), Bid = far side. Keep the sign: a
     // spread can flip between debit and credit.
     const p = sidePrice(which === 'ask' ? 'natural' : 'far')
     if (!p) return
-    setPrice(String(roundToTick(p.magnitude, tickFor(first, p.magnitude))))
+    setPrice(priceText(roundToTick(p.magnitude, tickFor(first, p.magnitude))))
     setEffect(p.effect)
   }
 
@@ -427,7 +436,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
   const missingPrice = priced && !(limitPrice !== undefined && Number.isFinite(limitPrice) && limitPrice >= 0)
-  const waitHint = lookup ? (lookup.error ? 'No symbol to order' : `Looking up ${lookup.standIn.symbol}…`) : !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : tooSmall(useBracket ? bracketReq() : request())[0]
+  const waitHint = lookup ? (lookup.error ? 'No symbol to order' : `Looking up ${nameOfSymbol(lookup.standIn.symbol)}…`) : !dataLive ? 'Waiting for live account data…' : missingPrice ? (price === '' ? 'Waiting for a live bid and ask… or enter a limit price' : 'Enter a valid limit price') : tooSmall(useBracket ? bracketReq() : request()).map(plainWords)[0]
   const notReady = noReview || busy || qty <= 0 || !!waitHint
 
   /** What is sent keeps its actions: its own fill changes the position, and "Sell to Close" must not turn into a new "Sell to Open" draft. */
@@ -473,7 +482,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     reviewLock.current = true
     // Freeze an auto (mid) price into the field so the reviewed request cannot drift.
     const px = priced ? limitPrice : undefined
-    if (priced && price === '' && px !== undefined) setPrice(String(px))
+    if (priced && price === '' && px !== undefined) setPrice(priceText(px))
     const frozenKey = draftKey({ acct, closes, bracket: useBracket ? bracketReq(px) : null, order: useBracket ? null : request(px) })
     lastKey.current = frozenKey
     const token = ++reviewSeq.current
@@ -579,6 +588,13 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     void doReview()
   }
 
+  /** ↑ and ↓ step the price, as the buttons beside it do. They only edit the draft. */
+  const onPriceKey = (e: React.KeyboardEvent) => {
+    if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return onFieldKey(e)
+    e.preventDefault()
+    stepPrice(e.key === 'ArrowUp' ? 1 : -1)
+  }
+
   /** ⌘↵ / Ctrl+Enter anywhere in the ticket (except on a button, which keeps its own activation) sends a reviewed order. */
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return
@@ -651,7 +667,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           {lookup ? (
             <div className="quote-strip">
               <div className="qs-name">
-                <b>{lookup.standIn.symbol}</b>
+                <b>{nameOfSymbol(lookup.standIn.symbol)}</b>
                 <span className={lookup.error ? 'down' : 'muted'}>{lookup.error ? 'Not loaded' : 'Looking up…'}</span>
               </div>
             </div>
@@ -660,7 +676,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
           ) : null}
           {lookup?.error && (
             <div className="error-box">
-              {lookup.standIn.symbol} was not loaded: {lookup.error}. Enter a symbol to start an order.
+              {nameOfSymbol(lookup.standIn.symbol)} was not loaded: {plainWords(lookup.error)}. Enter a symbol to start an order.
             </div>
           )}
 
@@ -757,11 +773,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   Limit price{!single && ' (net per spread unit)'} <em className="faint">tick {tick}</em>
                 </span>
                 <div className="price-row">
-                  <button className="step" title="Down one tick" aria-label="Down one tick" disabled={!!lookup} onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) - tickDown, tickDown)))}>
+                  <button className="step" title="Down one tick" aria-label="Down one tick" disabled={!!lookup} onClick={() => stepPrice(-1)}>
                     <Icon name="minus" />
                   </button>
-                  <input className="num" value={price} placeholder={autoPrice !== undefined ? String(autoPrice) : '0.00'} onKeyDown={onFieldKey} onChange={(e) => setPrice(e.target.value)} />
-                  <button className="step" title="Up one tick" aria-label="Up one tick" disabled={!!lookup} onClick={() => setPrice(String(roundToTick((limitPrice ?? 0) + tick, tick)))}>
+                  <input className="num" value={price} placeholder={autoPrice !== undefined ? priceText(autoPrice) : '0.00'} onKeyDown={onPriceKey} onChange={(e) => setPrice(e.target.value)} />
+                  <button className="step" title="Up one tick" aria-label="Up one tick" disabled={!!lookup} onClick={() => stepPrice(1)}>
                     <Icon name="plus" />
                   </button>
                   <div className="seg chips">
@@ -770,7 +786,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                       disabled={!!lookup}
                       onClick={() => {
                         if (autoPrice === undefined) return
-                        setPrice(String(autoPrice))
+                        setPrice(priceText(autoPrice))
                         if (!single && midSigned) setEffect(midSigned.effect)
                       }}
                     >
@@ -806,7 +822,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <dl className="facts">
             <dt>{priceEffect === 'Credit' ? 'Est. credit' : 'Est. cost'}</dt>
-            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
+            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${priceText(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
             {review?.ok && (
               <>
                 <dt>Buying power effect</dt>
@@ -831,7 +847,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             <div className="review-frozen" title={`Exactly what the server will send to ${BROKER_NAME[reviewed.env] ?? 'the broker'}`}>
               {reviewed.summary.map((l, i) => (
                 <div key={i} className={i === reviewed.summary.length - 1 ? 'muted' : ''}>
-                  {l}
+                  {plainWords(l)}
                 </div>
               ))}
               {reviewed.effectivePrice && (
@@ -846,30 +862,30 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             <div className={`review ${reviewed.dryRun?.ok ? 'ok' : 'bad'}`}>
               {reviewed.dryRun?.errors.map((e, i) => (
                 <div key={i} className="down">
-                  {e.message}
+                  {plainWords(e.message)}
                 </div>
               ))}
               {reviewed.warnings.map((w, i) => (
                 <div key={i} className="warn">
-                  {w.message}
+                  {plainWords(w.message)}
                 </div>
               ))}
             </div>
           )}
           {reviewed?.dryRun?.ok && reviewed.warnings.length === 0 && <div className="review ok">Order checked by {BROKER_NAME[reviewed.env] ?? 'the server'}. No warnings.</div>}
-          {phase.kind === 'outcome' && phase.error && !phase.intentId && <div className="review bad">{phase.error}</div>}
+          {phase.kind === 'outcome' && phase.error && !phase.intentId && <div className="review bad">{plainWords(phase.error)}</div>}
           {phase.kind === 'outcome' && current?.outcome === 'denied' && current.dispatch === undefined ? (
             <div className="review bad">
               {(current.dryRun?.errors.length ? current.dryRun.errors.map((e) => e.message) : [current.error ?? 'Did not pass review']).map((m, i) => (
                 <div key={i} className="down">
-                  {m}
+                  {plainWords(m)}
                 </div>
               ))}
             </div>
           ) : (
             phase.kind === 'outcome' && (phase.intentId || !phase.error) && (phase.error || current) && <OutcomeBox intent={current} error={current && current.outcome !== 'reviewed' ? undefined : phase.error} />
           )}
-          {sendError && <div className="error-box">{sendError}</div>}
+          {sendError && <div className="error-box">{plainWords(sendError)}</div>}
 
           <div className="ticket-actions">
             {latched ? (
@@ -918,11 +934,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: string }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  if (error || !intent) return <div className="error-box">{error ?? 'Failed'}</div>
+  if (error || !intent) return <div className="error-box">{plainWords(error ?? 'Failed')}</div>
   const o = intent.outcome
   const id = intent.broker?.orderId
   const text = `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
-  if (intent.gone) return <div className="warn-box">{intent.error}</div>
+  if (intent.gone) return <div className="warn-box">{plainWords(intent.error ?? '')}</div>
   if (o === 'accepted' || o === 'pending')
     return <div className="ok-box">{text}</div>
   if (o === 'unknown')
@@ -953,5 +969,5 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
       </div>
     )
   const why = intent.error || intent.broker?.rejectReason || intent.dryRun?.errors.map((e) => e.message).join('. ')
-  return <div className="error-box">{`${text}${why ? `: ${why}` : ''}`}</div>
+  return <div className="error-box">{plainWords(`${text}${why ? `: ${why}` : ''}`)}</div>
 }

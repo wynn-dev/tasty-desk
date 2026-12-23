@@ -92,7 +92,7 @@ for (const quick of [false, true])
 
       const box = page.locator(what === 'accepted' ? '.order-done' : '.order-results .alarm')
       await expect(box).toContainText(says)
-      await expect(box).toContainText('BUY 1 MSFT · LMT 1')
+      await expect(box).toContainText('BUY 1 MSFT · LMT 1.00')
       await expect(box).toContainText('5WT00001')
       await page.screenshot({ path: test.info().outputPath('late.png') })
       // and the order on the ticket is nobody's result

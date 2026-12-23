@@ -1,5 +1,6 @@
 // An order action as the server stored it: what it will send (review) and
 // what became of it. Used by the ticket, price changes and the Orders screen.
+import { plainWords } from '@tasty-desk/core/orderWords'
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { One } from 'one'
 import { biometry } from '../lib/device'
@@ -33,13 +34,13 @@ export function IntentReview({ intent: i }: { intent: OrderIntent }) {
   )
 }
 
-/** What the server stored, line by line. A cancel lists whole orders, each over several lines, so those stand further apart. */
+/** What the server stored, line by line, with every contract by its name: the words that are signed say it the same. A cancel lists whole orders, each over several lines, so those stand further apart. */
 export function Summary({ intent: i }: { intent: OrderIntent }) {
   return (
     <div className="col" style={{ gap: i.operation === 'cancel' ? 8 : 3 }}>
       {i.summary.map((l, n) => (
         <span key={n} className="mono" style={{ fontSize: pt(12) }}>
-          {l}
+          {plainWords(l)}
         </span>
       ))}
     </div>
@@ -51,7 +52,7 @@ export function Warnings({ intent }: { intent: OrderIntent }) {
     <>
       {intent.warnings.map((w, n) => (
         <span key={n} className="accent" style={{ fontSize: pt(12) }}>
-          {w.message}
+          {plainWords(w.message)}
         </span>
       ))}
     </>

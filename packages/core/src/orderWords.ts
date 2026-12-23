@@ -21,6 +21,17 @@ export function envLabel(env: ShownEnv): string {
   return env === 'production' ? 'LIVE' : env === 'sandbox' ? 'SANDBOX' : env === 'mock' ? 'SIM' : env === 'unknown' ? 'UNKNOWN' : 'OFFLINE'
 }
 
+/** An option contract's code: `SPY   261229C00690000`, or `./ESZ2 E1AZ2 221205P3720`. */
+const CONTRACT = /\.\/[A-Z0-9]+\s+[A-Z0-9]+\s+\d{6}[CP]\d+(?:\.\d+)?|\b[A-Z0-9][A-Z0-9.]{0,5}\s*\d{6}[CP]\d{8}\b/g
+
+/**
+ * Text that names contracts by code, for a person: "Buy to Open 1 SPY
+ * 12/29/26 690C (Equity Option)". The name says everything the code does. The
+ * one place where the words of a server or of tastytrade are changed: what is
+ * shown and what is signed both go through it, so they stay the same text.
+ */
+export const plainWords = (text: string) => text.replace(CONTRACT, (code) => nameOf(code, code.startsWith('.') ? 'Future Option' : 'Equity Option'))
+
 /**
  * The name of an option strategy, and whether it is bought or sold. Only when
  * the legs prove it: one option root, and the strikes, expirations, sides and
@@ -84,8 +95,14 @@ function legsWords(o: OrderRequest): string {
 
 type Priced = Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger'>
 
+/** A price with the decimals of a quote, at least two, and always exactly the number `v`: 498.00, 278.10, 1.23456789. */
+export function priceText(v: number): string {
+  const text = v.toFixed(8).replace(/0{1,6}$/, '')
+  return Number(text) === v ? text : String(v)
+}
+
 /** A price as it is sent; "?" where there is none (yet). */
-const px = (v: number | undefined) => (Number.isFinite(v) ? String(v) : '?')
+const px = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? priceText(v) : '?')
 
 /** Every price of an order: a stop limit has two, and a spread's net price is paid (DB) or received (CR). */
 function pricesOf(o: Priced, net: boolean): string {
@@ -93,7 +110,7 @@ function pricesOf(o: Priced, net: boolean): string {
   return o.orderType === 'Market' ? '' : o.orderType === 'Stop' ? px(o.stopTrigger) : o.orderType === 'Stop Limit' ? `${px(o.stopTrigger)}/${limit}` : limit
 }
 
-/** "LMT 277.95", "STP LMT 95/94.5", "LMT 1.25 CR", "MKT" */
+/** "LMT 277.95", "STP LMT 95.00/94.50", "LMT 1.25 CR", "MKT" */
 const priceWords = (o: Priced, net: boolean) => `${typeLabel(o.orderType)} ${pricesOf(o, net)}`.trim()
 
 /** "DAY", "GTC", "GTD 2026-12-24" */
@@ -110,7 +127,7 @@ function exitWords(x: OrderRequest, entry: OrderRequest): string {
  * An exact order in words: what the send button says, and what Face ID /
  * Touch ID shows when it is signed. Every part with its own price, type and
  * time in force.
- * "BUY 1 AAPL · LMT 277.95 · DAY · TP 300 GTC / SL 260 GTC · LIVE"
+ * "BUY 1 AAPL · LMT 277.95 · DAY · TP 300.00 GTC / SL 260.00 GTC · LIVE"
  * "SELL 2 SPY 12/19/26 590/600P VERTICAL · LMT 1.25 CR · GTC · SIM"
  */
 function inWords(o: OrderRequest, env: ShownEnv, exits: string[] = []): string {
@@ -166,7 +183,7 @@ export const orderPrice = (o: Pick<Order, 'orderType' | 'price' | 'stopTrigger'>
 /** The price a reviewed change will send, exactly as stored. */
 export const intentPrice = (i: OrderIntent) => (i.request ? orderPrice(requestOf(i.request)) : undefined)
 
-/** A working order in words: "#77 BUY OPEN 4 AAPL · STP LMT 95/94.5 · GTC" */
+/** A working order in words: "#77 BUY OPEN 4 AAPL · STP LMT 95.00/94.50 · GTC" */
 export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, o.legs.length > 1)} · ${tifWords(o)}`
 
 /** What "Cancel bracket" ends: the bracket's number and its other working orders. */
@@ -174,10 +191,10 @@ export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexO
 
 /**
  * A stored cancel or price change in words: every line the server stored of
- * it, never this client's own copy of the order, which can be behind. (The
+ * it, contracts by name, never this client's own copy of the order, which can be behind. (The
  * last line of a change already names the environment.)
  */
-export const describeSummary = (i: OrderIntent) => [...i.summary, ...(i.operation === 'replace' ? [] : [envLabel(i.env)])].join(' · ')
+export const describeSummary = (i: OrderIntent) => plainWords([...i.summary, ...(i.operation === 'replace' ? [] : [envLabel(i.env)])].join(' · '))
 
 /** What the button under a reviewed change says: which order, and what it becomes. Its legs and old price stand right above, in the summary. */
 export function changeHeadline(i: OrderIntent): string {
@@ -188,5 +205,5 @@ export function changeHeadline(i: OrderIntent): string {
 /** What the button under that list says: the server's headline, "Cancel complex order 88: 3 open orders · SIM". The orders themselves stand right above it. */
 export function cancelHeadline(i: OrderIntent): string {
   const headline = i.summary.find((l) => l.startsWith('Cancel '))
-  return headline ? `${headline} · ${envLabel(i.env)}` : describeSummary(i)
+  return headline ? `${plainWords(headline)} · ${envLabel(i.env)}` : describeSummary(i)
 }

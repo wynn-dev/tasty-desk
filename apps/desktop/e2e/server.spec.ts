@@ -112,6 +112,38 @@ async function launchSelected() {
   return a
 }
 
+test('Enter in any field of the pairing window pairs, once per press', async () => {
+  a = await launch({ permissions: false })
+  const { page, server } = a
+  const modal = page.locator('.modal.server-dialog')
+  const input = modal.locator('input[name="pair-input"]')
+  await page.evaluate(() => {
+    // the button says so each time a code is tried
+    let busy = false
+    ;(window as any).tries = 0
+    new MutationObserver(() => {
+      const now = document.querySelector('.server-dialog .primary')?.textContent === 'Pairing…'
+      if (now && !busy) (window as any).tries++
+      busy = now
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  const tries = () => page.evaluate(() => (window as any).tries)
+  await input.press('Enter')
+  expect(await tries()).toBe(0)
+  await input.fill('AAAAA-AAAAA')
+  await modal.locator('input[name="server-url"]').fill(server.url)
+  await page.keyboard.down('Enter')
+  await expect(modal.locator('.error-box')).toContainText(/Wrong or expired/)
+  for (let n = 0; n < 5; n++) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  expect(await tries()).toBe(1)
+  await input.fill(server.pair('read,preview').link)
+  await modal.locator('input[name="device-name"]').fill('by key')
+  await modal.locator('input[name="device-name"]').press('Enter')
+  await expect(modal.locator('.ok-box')).toContainText('Paired')
+  expect((JSON.parse(server.cli(['devices', 'list', '--json'])) as { name: string }[]).map((d) => d.name)).toEqual(['by key'])
+})
+
 test('Pair again drops the previous desk, including late replies and the offline cache', async () => {
   const { page, home, app } = await launchSelected()
   const account = page.locator('.acct-select')

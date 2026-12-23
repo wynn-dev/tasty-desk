@@ -109,7 +109,7 @@ it('a bracket: the entry and both exits, each with its own price and time in for
   call.mockImplementation(async (_: string, p: { bracket: BracketRequest }) => intentOf({ operation: 'bracket', request: toApiBracket(p.bracket, 'td-1') }))
   editTicket((d) => ({ ...d, legs: [{ instrument: { symbol: 'JPM', instrumentType: 'Equity', streamerSymbol: 'JPM' }, side: 'buy', ratio: 1 }], limit: 315.83, bracket: { takeProfit: 340, stopLoss: 290 } }))
   await review()
-  const words = 'BUY 1 JPM · LMT 315.83 · DAY · TP 340 GTC / SL 290 GTC · SIM'
+  const words = 'BUY 1 JPM · LMT 315.83 · DAY · TP 340.00 GTC / SL 290.00 GTC · SIM'
   expect(ticketPhase.get()).toMatchObject({ kind: 'reviewed', label: words })
   await send()
   expect(prompts).toEqual([`${words} · account …0001`])

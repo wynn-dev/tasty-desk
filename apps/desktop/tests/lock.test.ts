@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { LockSettings } from '../src/shared/desktop'
+import type { OrderIntent } from '../src/shared/types'
 
 const events = vi.hoisted(() => new Map<string, () => void>())
 vi.mock('electron', () => ({
@@ -8,7 +9,7 @@ vi.mock('electron', () => ({
   systemPreferences: { canPromptTouchID: () => true, promptTouchID: async () => {} }
 }))
 
-const { AppLock } = await import('../src/main/lock')
+const { AppLock, orderPrompt } = await import('../src/main/lock')
 
 type Result = { ok: true } | { ok: false; error: string; unavailable?: boolean }
 
@@ -288,4 +289,9 @@ describe('requests never outlive a lock (round 3, finding 5)', () => {
     await tick()
     expect(refused).toHaveBeenCalledTimes(1)
   })
+})
+
+it('Touch ID names an option as the ticket does, not by its code', () => {
+  const intent = { operation: 'place', summary: ['Sell to Open 1 AAPL  261224C00267500 (Equity Option)', 'Limit $1.50 credit, Day'] } as unknown as OrderIntent
+  expect(orderPrompt('orders.submit', { intentId: 'i' }, new Map([['i', intent]]))).toBe('send an order: Sell to Open 1 AAPL 12/24/26 267.5C (Equity Option), Limit $1.50 credit, Day')
 })

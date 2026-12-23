@@ -5,7 +5,7 @@ const widths = (last: number, prevClose = 98.5) => Object.values(quoteSlots({ la
 
 describe('the header holds still', () => {
   it('whatever a price ticks to within 10% of the last close, its places keep their width', () => {
-    for (const prev of [0.35, 4.02, 98.5, 690, 9999]) {
+    for (const prev of [0.35, 0.95, 1, 1.05, 1.1, 4.02, 98.5, 690, 9999]) {
       const at = widths(prev, prev)
       for (const move of [-0.099, -0.05, -0.0001, 0.0001, 0.02, 0.099]) expect(widths(prev * (1 + move), prev), `${prev} ${move}`).toEqual(at)
     }

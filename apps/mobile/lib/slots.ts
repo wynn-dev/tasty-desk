@@ -20,7 +20,8 @@ export function quoteSlots(q: { last?: number; prevClose?: number; change?: numb
   const prev = q?.prevClose || q?.last
   const ch = dayChange(q)
   return {
-    last: slot(px(q?.last), px(prev), px(prev && prev * 1.1)),
+    // below $1 a price has two more decimals
+    last: slot(px(q?.last), px(prev), px(prev && prev * 1.1), px(prev && prev * 0.9)),
     change: slot(signed(ch), prev ? `+${(prev * 0.1).toFixed(2)}` : '+0.00'),
     percent: slot(pct(dayChangePct(q)), '+00.00%')
   }

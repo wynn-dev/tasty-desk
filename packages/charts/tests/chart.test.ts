@@ -86,6 +86,25 @@ describe('ChartEngine rendering', () => {
     // the last price stays at its price
     expect(tags.some((g) => g.h === 30 && g.y === Math.round(chart.mainScale.toY(last) - 9))).toBe(true)
   })
+  it('a price pane too low for every tag never puts the last price on the pane below', () => {
+    const { chart, p } = makeChart()
+    chart.resize(330, 210)
+    chart.addIndicator('rsi')
+    const last = chart.series.close[499]!
+    chart.setPositions([{ id: 'p', price: last + 0.02, quantity: 100 }])
+    chart.setOrders([{ id: 'a', price: last + 0.01, side: 'sell', quantity: 1 }])
+    chart.render(p)
+    const y = chart.mainPane.bottom
+    chart.handleGesture(down(100, y))
+    chart.handleGesture(move(100, 5))
+    chart.handleGesture(up(100, 5))
+    chart.render(p)
+    expect(chart.mainPane.height).toBeLessThanOrEqual(40)
+    const tags = p.overlay.ops.flatMap((o) => (o.op === 'fillRect' && o.x === chart.plotWidth ? [o] : []))
+    expect(tags.map((g) => g.h)).toEqual([30]) // the last price with its countdown
+    expect(tags[0]!.y).toBeGreaterThanOrEqual(chart.mainPane.top)
+    expect(tags[0]!.y + 30).toBeLessThanOrEqual(chart.mainPane.bottom)
+  })
   it('batches candles into one fill per color', () => {
     const { p } = makeChart()
     const fills = p.main.ops.filter((o) => o.op === 'fill')

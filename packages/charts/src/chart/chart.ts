@@ -1271,7 +1271,8 @@ export class ChartEngine {
 
   /**
    * The prices of positions, orders, alerts and the last trade on the axis. They are laid out
-   * together, so two close prices stand one above the other and both can be read.
+   * together, so two close prices stand one above the other and both can be read. In a pane too low for all,
+   * the last price stays, then positions, orders and alerts in that order.
    */
   private paintPriceTags(p: Painter): void {
     const t = this.theme
@@ -1285,8 +1286,8 @@ export class ChartEngine {
     const at = (l: { id: string; price: number }) =>
       this.drag?.kind === 'order' && this.isDragging(l.id) ? this.drag.price : (this.pending.get(l.id) ?? l.price)
     for (const pos of this.positions) add(pos.price, this.formatPrice(pos.price), pos.quantity >= 0 ? t.up : t.down)
-    for (const a of this.alerts) add(at(a), this.linePrice(at(a)), t.alert)
     for (const o of this.orders) add(at(o), this.linePrice(at(o)), o.side === 'buy' ? t.up : t.down)
+    for (const a of this.alerts) add(at(a), this.linePrice(at(a)), t.alert)
 
     // the last price, with its countdown, is the one the others make room for
     let pin = -1
@@ -1296,7 +1297,7 @@ export class ChartEngine {
       const y = this.mainScale.toY(last)
       if (y >= mp.top && y <= mp.bottom) {
         const remaining = barCloseTime(this.series.time[n - 1]!, this.interval, this.tz) - this.now() / 1000
-        const showCd = this.showCountdown && isIntraday(this.interval) && remaining >= 0 && remaining <= this.step
+        const showCd = this.showCountdown && isIntraday(this.interval) && remaining >= 0 && remaining <= this.step && mp.height >= TAG_H + 12
         const up = n < 2 || last >= this.series.close[n - 2]!
         pin = tags.push({
           y,
@@ -1311,7 +1312,8 @@ export class ChartEngine {
     const tops = placeTags(tags, pin, mp.top, mp.bottom)
     const x = this.plotWidth
     for (let i = 0; i < tags.length; i++) {
-      const g = tags[i]!, top = tops[i]!
+      const g = tags[i]!, top = tops[i] ?? null
+      if (top === null) continue // no room: its own label still says the price
       p.setFillColor(g.bg)
       p.fillRect(x, top, this.axisWidth, g.h)
       p.setFillColor(t.background)

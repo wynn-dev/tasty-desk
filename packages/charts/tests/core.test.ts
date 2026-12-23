@@ -210,8 +210,8 @@ describe('scales', () => {
 
 describe('price tags on the axis', () => {
   const tag = (y: number, h = 18) => ({ y, h })
-  const clear = (tags: { y: number; h: number }[], tops: number[]) => {
-    const rows = tags.map((t, i) => ({ top: tops[i]!, end: tops[i]! + t.h })).sort((a, b) => a.top - b.top)
+  const clear = (tags: { y: number; h: number }[], tops: (number | null)[]) => {
+    const rows = tags.flatMap((t, i) => (tops[i] === null ? [] : [{ top: tops[i]!, end: tops[i]! + t.h }])).sort((a, b) => a.top - b.top)
     for (let i = 1; i < rows.length; i++) expect(rows[i]!.top).toBeGreaterThanOrEqual(rows[i - 1]!.end)
   }
   it('leaves tags with room between them where their prices are', () => {
@@ -231,9 +231,15 @@ describe('price tags on the axis', () => {
       const tags = [tag(y), tag(Math.min(400, y + 1)), tag(Math.max(0, y - 1)), tag(y, 30)]
       const tops = placeTags(tags, 3, 0, 400)
       clear(tags, tops)
-      expect(Math.min(...tops)).toBeGreaterThanOrEqual(0)
-      expect(Math.max(...tops.map((t, i) => t + tags[i]!.h))).toBeLessThanOrEqual(400)
+      expect(tops).not.toContain(null)
+      expect(Math.min(...tops.map(Number))).toBeGreaterThanOrEqual(0)
+      expect(Math.max(...tops.map((t, i) => t! + tags[i]!.h))).toBeLessThanOrEqual(400)
     }
+  })
+  it('a pane too low for all keeps the last price inside, then the first ones given', () => {
+    expect(placeTags([tag(18), tag(19), tag(20, 30)], 2, 0, 40)).toEqual([null, null, 10])
+    expect(placeTags([tag(18), tag(19), tag(20, 30)], 2, 0, 50)).toEqual([0, null, 18])
+    expect(placeTags([tag(5)], 0, 0, 10)).toEqual([null])
   })
   it('works without a last price, and without tags', () => {
     expect(placeTags([], -1, 0, 400)).toEqual([])

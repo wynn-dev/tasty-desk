@@ -20,6 +20,7 @@ import {
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
+import { nameOf } from '@tasty-desk/core/symbols'
 import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
@@ -103,6 +104,7 @@ const savedInterval = (symbol: string) => (chartPrefs(symbol).interval as Interv
 /** `space`: full screen, where the panel itself goes round the housing. `corner`: only its first rows do, beside the rest of one. */
 export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compact?: boolean; space?: Space; corner?: Size; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
+  const title = nameOf(symbol.symbol, symbol.instrumentType)
   const still = useStore(noCanvas)
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
   const dark = useDark()
@@ -136,7 +138,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
 
   const surface = useMemo(() => {
     const engine = new ChartEngine({
-      symbol: symbol.symbol,
+      symbol: title,
       interval: engineInterval(interval),
       session: symbol.instrumentType === 'Future' ? CME_SESSION : US_EQUITY_SESSION,
       theme: dark ? darkTheme : lightTheme,
@@ -321,7 +323,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
             aria-label="Change symbol"
           >
             <span className="sym" style={{ fontSize: pt(15) }} data-testid="chart-symbol">
-              {symbol.symbol}
+              {title}
             </span>
             <Last inst={symbol} room={titleRoom(width, text, fit)} />
           </button>
@@ -500,7 +502,7 @@ function Last({ inst, room }: { inst: Instrument; room: number }) {
   // the places keep their width while the numbers tick
   const { last, change, percent } = quoteSlots(q)
   const text = barText(useTextScale())
-  const show = changeFits(room - (fresh ? 0 : 42), inst.symbol, last.widest, change.widest, percent.widest)
+  const show = changeFits(room - (fresh ? 0 : 42), nameOf(inst.symbol, inst.instrumentType), last.widest, change.widest, percent.widest)
   return (
     <span className="row" style={{ gap: 6, whiteSpace: 'nowrap', flex: 'none' }}>
       <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: pt(14), minWidth: slotWidth(last, 14 * text) }}>

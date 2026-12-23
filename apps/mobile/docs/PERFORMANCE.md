@@ -98,7 +98,7 @@ Raw data: [bench/grid-duo-sim.txt](bench/grid-duo-sim.txt).
 
 **Decision:** the canvas grid is the default (`AUTO_GRID` in `app/theme.ts`). It is the only renderer that holds every frame under streaming, and frame pacing is what the user sees at 120 Hz.
 
-- **Override:** Settings › Display › Dense tables switches to text rows.
+- **With VoiceOver or Switch Control on, the tables are text rows:** a canvas is one picture to them, and a text row has a button for each bid and ask. Test builds can choose with `grid=text|canvas`.
 - **If hardware shows the canvas CPU is too high,** the next steps are:
   - redraw only tables whose visible rows changed;
   - record one picture per row band.

@@ -102,9 +102,10 @@ test('dragging the price axis up stretches the chart about its middle, down sque
     return (q.high - q.low) / (p.high - p.low)
   }
   // a first small drag ends auto-scale, which follows each tick and would move the middle by itself
-  await page.mouse.move(b.x + (await pane()).axis + 20, b.y + 200)
+  const s = await pane()
+  await page.mouse.move(b.x + s.axis + 20, b.y + s.top + s.height * 0.5)
   await page.mouse.down()
-  await page.mouse.move(b.x + (await pane()).axis + 20, b.y + 210, { steps: 4 })
+  await page.mouse.move(b.x + s.axis + 20, b.y + s.top + s.height * 0.55, { steps: 4 })
   await page.mouse.up()
   // from 0.5 to 0.2 of the pane: (0.5 + 0.2) / (0.8 + 0.2) of the prices are left
   expect(await dragAxis(0.5, 0.2)).toBeCloseTo(0.7, 2)

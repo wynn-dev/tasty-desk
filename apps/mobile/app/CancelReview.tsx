@@ -13,7 +13,7 @@ import { cancelPhase, editCancel, reviewCancel, sendCancel, type CancelTarget } 
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
-import { cancelHeadline } from '../lib/ticket'
+import { cancelHeadline, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { EnvTag } from './bits'
 import { IntentNotice } from './IntentNotice'
@@ -74,8 +74,8 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
             </div>
             {phase.kind === 'reviewing' ? <span className="muted">Asking the server what is open…</span> : null}
             {canSend(phase) || sending ? <IntentReview intent={phase.intent} /> : null}
-            {phase.kind === 'failed' ? phase.messages.map((m, n) => <span key={n} className="down">{m}</span>) : null}
-            {'note' in phase && phase.note ? <span className="accent" data-testid="cancel-note">{phase.note}</span> : null}
+            {phase.kind === 'failed' ? phase.messages.map((m, n) => <span key={n} className="down">{plainWords(m)}</span>) : null}
+            {'note' in phase && phase.note ? <span className="accent" data-testid="cancel-note">{plainWords(phase.note)}</span> : null}
             {sent && !unknown.includes(sent) ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
             {unknown.map((i) => (
               <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} onCancel={setTarget} />

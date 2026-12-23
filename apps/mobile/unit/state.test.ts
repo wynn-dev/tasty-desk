@@ -1,6 +1,6 @@
 import type { AccountSnapshot, Order, Quote } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { account, accountLive, applyAccount, applyAccounts, chooseAccount, clearAccounts, hasAccount, markAccountsStale, positionQty, seedAccount } from '../lib/data'
+import { account, accountLive, applyAccount, applyAccounts, chooseAccount, clearAccounts, everyOrder, hasAccount, markAccountsStale, positionQty, seedAccount } from '../lib/data'
 import { cancelOf, clearIntents, intents, isOpen, outcomeOf, putIntents, putLost } from '../lib/intents'
 import { atPrice, effectOf, netPrices, pinEffect, withMid } from '../lib/pricing'
 import { emptyDraft, type TicketDraft } from '../lib/ticket'
@@ -25,6 +25,16 @@ describe('accounts', () => {
     expect(account.get()?.accountNumber).toBe('B')
     chooseAccount('A')
     expect(account.get()).toMatchObject({ accountNumber: 'A', seq: 2 })
+  })
+
+  it('knows the orders of every account: a result on screen can be about another one than is shown', () => {
+    const order = (id: string) => [{ id }] as Order[]
+    applyAccounts([snap('A', { orders: order('1') }), snap('B', { orders: order('2') })], 'B')
+    applyAccount(snap('A', { seq: 2, orders: order('3') }))
+    expect(everyOrder.get().map((o) => o.id)).toEqual(['3', '2'])
+    expect(account.get()?.orders.map((o) => o.id)).toEqual(['2'])
+    clearAccounts()
+    expect(everyOrder.get()).toEqual([])
   })
 
   it('is live only once the server sent it on this connection', () => {

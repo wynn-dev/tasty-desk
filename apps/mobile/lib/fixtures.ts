@@ -34,7 +34,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     // `fresh=1`: as if the app had just been installed
     setNewInstall(p.get('fresh') === '1')
     newTicket(emptyDraft())
-    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
+    ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, contract: undefined, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
     layoutOverride.set(null)
     forcedText.set(null)
@@ -54,7 +54,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   if (tab) ui.set((s) => ({ ...s, tab: tab as CompactTab, chartFullscreen: false }))
   if (p.get('full') === '1') ui.set((s) => ({ ...s, tab: 'chart', side: 'ticket', chartFullscreen: true }))
   const sym = p.get('symbol')
-  if (sym) ui.set((s) => ({ ...s, symbol: { symbol: sym, instrumentType: 'Equity', streamerSymbol: sym } }))
+  if (sym) ui.set((s) => ({ ...s, symbol: { symbol: sym, instrumentType: 'Equity', streamerSymbol: sym }, contract: undefined }))
   const side = p.get('side')
   if (side) ui.set((s) => ({ ...s, side: side as SideTab, chartFullscreen: false }))
   const vol = p.get('vol')

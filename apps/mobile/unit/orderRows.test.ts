@@ -1,7 +1,7 @@
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { cancelOf } from '../lib/intents'
-import { donePrice, doneStatus, doneWords, priceName, priceOf } from '../lib/orderRows'
+import { donePrice, doneStatus, doneWords, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { intentOf } from './intents'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
@@ -68,5 +68,16 @@ describe('whose cancel it is', () => {
   it('an entry that filled while its own cancel was on the way still says so', () => {
     const list = [intentOf({ operation: 'cancel', targetOrderId: '77', outcome: 'accepted', broker: { orders: [{ id: '77', status: 'Filled' }], cancelResult: 'filled' } })]
     expect(cancelOf(list, entry)).toBe(list[0])
+  })
+
+  it('an opened order offers its reviews only where they can be had', () => {
+    expect(orderActions(order(), true)).toEqual({ change: true, cancel: true, bracket: undefined })
+    expect(orderActions(order({ complexOrderId: '88' }), true).bracket).toBe('on')
+    // this phone may not trade now, whatever tastytrade allows
+    expect(orderActions(order({ complexOrderId: '88' }), false)).toEqual({ change: false, cancel: false, bracket: 'off' })
+    expect(orderActions(order({ editable: false }), true)).toMatchObject({ change: false, cancel: true })
+    expect(orderActions(order({ cancellable: false }), true)).toMatchObject({ change: true, cancel: false })
+    // a market order has no price to change
+    expect(orderActions(order({ orderType: 'Market', price: undefined }), true).change).toBe(false)
   })
 })

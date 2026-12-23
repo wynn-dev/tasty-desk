@@ -10,17 +10,20 @@ import { account } from '../lib/data'
 import { exactPx } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
+import { sheetRoom } from '../lib/layout'
 import { changePhase, editChange, isWorking, reviewChange, sendChange } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
-import { parsePrice, priceText } from '../lib/priceText'
+import { parsePrice } from '../lib/priceText'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
-import { changeHeadline, orderPrice, orderWords } from '../lib/ticket'
+import { changeHeadline, orderPrice, orderWords, plainWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { stepOf } from '../lib/ticks'
-import { pt } from '../lib/textScale'
+import { pt, useTextScale } from '../lib/textScale'
 import { EnvTag } from './bits'
 import { IntentOutcome, IntentReview, SendButton, Summary } from './IntentView'
+import { PriceBox } from './PriceBox'
+import { windowShape } from './reserve'
 import { SheetBody, SheetTitle } from './SheetBody'
 
 /** `price`: where the line was dragged to; reviewed at once. */
@@ -43,6 +46,7 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
   const inst = order.legs[0]
   const table = useTicks([inst])
   const sending = phase.kind === 'sending'
+  const shape = useStore(windowShape)
 
   useEffect(() => {
     editChange()
@@ -72,12 +76,16 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
   // From the review on, everything here is what the server stored: this phone's copy of the order can be behind it.
   const stored = shown ?? (phase.kind === 'sent' ? phase.intent : undefined)
 
+  // with large text the box takes a line of its own, and the steps stand under it, both whole
+  const large = useTextScale() > 1.3
+  const field = <PriceBox value={text} onChange={edit} label="New price" testID="change-input" style={{ ...(large ? {} : { flex: 1 }), minWidth: 0, textAlign: 'center' }} />
+
   return (
     <UI.Sheet.Root open onOpenChange={(v) => !v && !sending && onDone()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody testID="change-price" style={{ padding: 16, gap: 12 }}>
-            <div className="row" style={{ gap: 8 }}>
+          <SheetBody testID="change-price" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <SheetTitle>Change price</SheetTitle>
               <EnvTag env={stored?.env ?? c.status?.env} />
               <span className="grow" />
@@ -95,27 +103,20 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
             ) : (
               <>
                 <span className="strong">{orderWords(o)}</span>
+                {large ? field : null}
                 <div className="row" style={{ gap: 8 }}>
-                  <button type="button" className="btn" disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>
+                  <button type="button" className="btn" style={large ? { flex: 1 } : undefined} disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>
                     −{down ? exactPx(down.by) : ''}
                   </button>
-                  <input
-                    className="input"
-                    style={{ flex: 1, textAlign: 'center' }}
-                    inputMode="decimal"
-                    value={text}
-                    aria-label="New price"
-                    data-testid="change-input"
-                    onChange={(e) => edit(priceText((e.target as HTMLInputElement).value))}
-                  />
-                  <button type="button" className="btn" disabled={!up} aria-label={`Up one tick${up ? `, ${exactPx(up.by)}` : ''}`} data-testid="change-up" onClick={() => up && edit(String(up.to))}>
+                  {large ? null : field}
+                  <button type="button" className="btn" style={large ? { flex: 1 } : undefined} disabled={!up} aria-label={`Up one tick${up ? `, ${exactPx(up.by)}` : ''}`} data-testid="change-up" onClick={() => up && edit(String(up.to))}>
                     +{up ? exactPx(up.by) : ''}
                   </button>
                 </div>
               </>
             )}
-            {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{m}</span>) : null}
-            {'note' in phase && phase.note ? <span className="accent">{phase.note}</span> : null}
+            {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{plainWords(m)}</span>) : null}
+            {'note' in phase && phase.note ? <span className="accent">{plainWords(phase.note)}</span> : null}
             {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
             {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}

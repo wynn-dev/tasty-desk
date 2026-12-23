@@ -3,7 +3,9 @@
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
 import { isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { plainWords } from '@tasty-desk/core/orderWords'
 import type { Order, OrderIntent, ServerAlarm } from '@tasty-desk/core/types'
+import { followed, type Result, type Seen } from './changed'
 import { isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
 
@@ -132,9 +134,12 @@ export function cancelOf(list: OrderIntent[], o: Order): OrderIntent | undefined
 export const unknownCancels = (list: OrderIntent[], orders: Order[], ids: (string | undefined)[]) =>
   list.filter((i) => i.outcome === 'unknown' && (ids.includes(i.id) || orders.some((o) => about(i, o))))
 
-/** What a sent action came to, in words, and whether it went as asked. (`reviewed`: sent, and the answer was lost.) */
-export function outcomeOf(i: OrderIntent): { text: string; tone: 'ok' | 'wait' | 'bad' } {
-  const why = i.error ? `: ${i.error}` : ''
+/**
+ * What a sent action came to, in words, and whether it went as asked. (`reviewed`: sent, and the answer was lost.)
+ * `seen`: what else is known here, to follow an order that was changed since.
+ */
+export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: [] }): Result {
+  const why = i.error ? `: ${plainWords(i.error)}` : ''
   const cancel = i.operation === 'cancel'
   const result = cancel ? i.broker?.cancelResult : undefined
   // whatever is not known of the cancel itself: what has filled is
@@ -148,6 +153,9 @@ export function outcomeOf(i: OrderIntent): { text: string; tone: 'ok' | 'wait' |
   if (i.outcome === 'accepted') {
     if (cancel) return { text: `Cancel requested${fills}`, tone: 'ok' }
     const b = i.broker
+    // its own report counts too, also when it is newer than the list's
+    const changed = b?.orderId && followed(i.accountNumber, b.orderId, { ...seen, intents: [i, ...seen.intents] })
+    if (changed) return changed
     const order = b?.orders.find((o) => o.id === b.orderId)
     const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
     const status = order ? orderStatus(order) : b?.status
@@ -155,7 +163,7 @@ export function outcomeOf(i: OrderIntent): { text: string; tone: 'ok' | 'wait' |
     if (order?.filledQuantity) return { text: `${order.filledQuantity}${order.quantity ? ` of ${order.quantity}` : ''} filled${suffix}`, tone: 'wait' }
     return { text: `Sent${suffix}`, tone: 'ok' }
   }
-  if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${i.broker.rejectReason}` : '')}${fills}`, tone: 'bad' }
+  if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${plainWords(i.broker.rejectReason)}` : '')}${fills}`, tone: 'bad' }
   // shown as unknown until now: that it never left the server is the news
   const not = i.wasUnknown ? 'Never went out' : 'Not sent'
   if (i.outcome === 'expired') return { text: `${not}: the review expired`, tone: 'bad' }

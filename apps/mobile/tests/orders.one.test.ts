@@ -24,8 +24,12 @@ test(
     await app.getByTestId('tab-account').tap()
     await until(app, exists(app, 'tab-orders'), 'account')
     await app.getByTestId('tab-orders').tap()
-    await until(app, exists(app, `price-${placed.orderId}`), 'working order')
-    await app.getByTestId(`price-${placed.orderId}`).tap()
+    // a tap opens the order in place, with everything that can be done to it
+    await until(app, exists(app, `open-${placed.orderId}`), 'working order')
+    expect(await app.getByTestId(`change-${placed.orderId}`).count()).toBe(0)
+    await app.getByTestId(`open-${placed.orderId}`).tap()
+    await until(app, exists(app, `cancel-order-${placed.orderId}`), 'the order opened')
+    await app.getByTestId(`change-${placed.orderId}`).tap()
     await until(app, exists(app, 'change-input'), 'change price sheet')
     // The order came without its tick: a step says how far it goes once the server
     // has said it. The order is at $1, where the tick changes: finer below, a cent above.
@@ -49,6 +53,14 @@ test(
     const changed = s.intents()[0]
     // accepted: the sheet closes by itself
     await until(app, async () => (await app.getByTestId('change-price').count()) === 0, 'change sheet closed')
+
+    // the ticket that sent it follows the order: tastytrade cancelled the old one, and the new one works
+    await app.clock.advance(1000)
+    await app.getByTestId('tab-trade').tap()
+    await until(app, shows(app, `Working · order ${changed.orderId} · changed from ${placed.orderId}`), 'the ticket follows the change')
+    await app.getByTestId('tab-account').tap()
+    await until(app, exists(app, 'tab-orders'), 'account again')
+    await app.getByTestId('tab-orders').tap()
 
     const row = `order-${changed.orderId}`
     await until(app, exists(app, row), 'replacement order')
@@ -74,6 +86,33 @@ test(
     console.log('signed:', signed.join(', '))
     expect(signed.join()).toBe('orders.submit,orders.submit,orders.submit')
     expect(rows.filter((a) => a.action === 'orders.submit' || a.action === 'orders.cancel').every((a) => a.outcome === 'ok')).toBe(true)
+  },
+  { targets: ['ios'] }
+)
+
+// An option that is held opens where it can be traded, and is named the same way from the tap to Send.
+test(
+  'positions: a tapped option opens its chain, and the ticket is ready for exactly it',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'account', pair: s.pairLink() })
+    await until(app, exists(app, 'held-NVDA-0'), 'the option that is held')
+    await app.getByTestId('held-NVDA-0').tap()
+    await until(app, exists(app, 'chain-multi'), 'its chain')
+    await app.getByTestId('tab-trade').tap()
+    await until(app, exists(app, 'ticket-buy-symbol'), 'ticket')
+    const name = /NVDA \d\d\/\d\d\/\d\d [\d.]+P/.exec(await app.getByTestId('ticket-buy-symbol').text())?.[0]
+    console.log('the ticket offers:', name)
+    expect(!!name).toBe(true)
+    await app.getByTestId('ticket-buy-symbol').tap()
+    await until(app, exists(app, 'ticket-limit'), 'limit field')
+    await scrollTicket(app, 'down')
+    await type(app, 'ticket-limit', '1')
+    await app.getByTestId('ticket-review').tap()
+    await until(app, exists(app, 'ticket-send'), 'reviewed order')
+    // the server's own line, and what is signed
+    await until(app, shows(app, `Buy to Close 1 ${name} (Equity Option)`), 'the review names it in words')
+    expect((await app.getByTestId('ticket-send').text()).startsWith(`BUY TO CLOSE 1 ${name} · LMT 1 · DAY · SIM`)).toBe(true)
   },
   { targets: ['ios'] }
 )

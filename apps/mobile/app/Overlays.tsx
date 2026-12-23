@@ -14,10 +14,10 @@ import { tradeKeyReason } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
-import { answerApproval, approvalReview } from '../lib/orders'
+import { answerApproval, approvalReview, approvalWords } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
-import { describeApproval, type ShownEnv } from '../lib/ticket'
+import { plainWords, type ShownEnv } from '../lib/ticket'
 import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
@@ -108,12 +108,12 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             </div>
             {cannot ? <CannotApprove id={a.id} why={cannot} /> : null}
             <span className="strong" style={{ fontSize: pt(17) }}>
-              {a.title}
+              {plainWords(a.title)}
             </span>
             <div className="col" style={{ gap: 4 }}>
               {a.lines.map((l, i) => (
                 <span key={i} className="mono">
-                  {l}
+                  {plainWords(l)}
                 </span>
               ))}
             </div>
@@ -124,7 +124,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
               <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject
               </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onClick={() => void respond(true)} aria-label={`${describeApproval(a)} · ${biometry().name}`} data-testid="approval-approve">
+              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onClick={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
               </button>
             </div>

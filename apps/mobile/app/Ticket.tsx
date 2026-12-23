@@ -5,32 +5,40 @@
 import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import { One } from 'one'
+import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { conn } from '../lib/conn'
 import { account, positionQty } from '../lib/data'
 import { exactPx, px } from '../lib/format'
 import { tradeGate, type Gate } from '../lib/gate'
+import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { signedWords, tail } from '../lib/orderFlow'
 import { editTicket, newTicket, review, send, ticketPhase } from '../lib/orders'
-import { parsePrice, parseQuantity, priceText } from '../lib/priceText'
+import { parsePrice, parseQuantity } from '../lib/priceText'
 import { atPrice, effectOf, pinEffect, withMid } from '../lib/pricing'
 import { useFresh, useQuote } from '../lib/quotes'
 import { ticket, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs, useTicks } from '../lib/subs'
-import { ORDER_TYPES, TIFS, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, withOrderType, type TicketDraft } from '../lib/ticket'
+import { ORDER_TYPES, TIFS, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, plainWords, withOrderType, type TicketDraft } from '../lib/ticket'
 import { isLost } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
+import { PriceBox } from './PriceBox'
+
+/** Buy or sell it: side by side, under each other when its name needs the room. */
+const EITHER = { flex: '1 0 auto', maxWidth: '100%', padding: '8px 14px' } as const
 
 export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   const d = useStore(ticket)
   const phase = useStore(ticketPhase)
   const c = useStore(conn)
-  const symbol = useStore(ui, (s) => s.symbol)
+  // a position that was tapped, else what every panel follows
+  const symbol = useStore(ui, (s) => s.contract ?? s.symbol)
+  const name = nameOf(symbol.symbol, symbol.instrumentType)
   const gate = tradeGate(c)
   // the number pad has no Done key: Review and Send stay above it
   const keys = useKeyboardHeight()
@@ -65,24 +73,24 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
       <div className="panel grow" data-testid={testID}>
         <TicketHead env={c.status?.env} />
         <div className="col scroll" style={{ flex: 1, minHeight: 0, padding: 16, gap: 12 }}>
-          <span className="muted">Stage an order from the chain (tap a bid to sell, an ask to buy), or trade {symbol.symbol}:</span>
-          <div className="row" style={{ gap: 10 }}>
+          <span className="muted">Stage an order from the chain (tap a bid to sell, an ask to buy), or trade {name}:</span>
+          <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn"
-              style={{ flex: 1, borderColor: 'var(--up)', color: 'var(--up)' }}
+              style={{ ...EITHER, borderColor: 'var(--up)', color: 'var(--up)' }}
               data-testid="ticket-buy-symbol"
               onClick={() => editTicket(() => withMid(draftOf([{ instrument: symbol, side: 'buy', ratio: 1 }])))}
             >
-              BUY {symbol.symbol}
+              BUY {name}
             </button>
             <button
               type="button"
               className="btn"
-              style={{ flex: 1, borderColor: 'var(--down)', color: 'var(--down)' }}
+              style={{ ...EITHER, borderColor: 'var(--down)', color: 'var(--down)' }}
               onClick={() => editTicket(() => withMid(draftOf([{ instrument: symbol, side: 'sell', ratio: 1 }])))}
             >
-              SELL {symbol.symbol}
+              SELL {name}
             </button>
           </div>
           {gate.reason ? <Why text={gate.reason} /> : null}
@@ -170,17 +178,10 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               value={d.tif}
               testID="ticket-tif"
               options={TIFS.filter((t) => d.orderType !== 'Market' || !t.id.startsWith('GTC')).map((t) => ({ id: t.id, label: t.label }))}
-              onChange={(t) => set((x) => ({ ...x, tif: t, gtdDate: t === 'GTD' ? (x.gtdDate ?? nextWeek()) : undefined }))}
+              onChange={(t) => set((x) => ({ ...x, tif: t, gtdDate: undefined }))}
             />
             {d.tif === 'GTD' ? (
-              <input
-                className="input"
-                aria-label="Good till date"
-                style={{ width: pt(118) }}
-                value={d.gtdDate ?? ''}
-                placeholder="YYYY-MM-DD"
-                onChange={(e) => set((x) => ({ ...x, gtdDate: (e.target as HTMLInputElement).value }))}
-              />
+              <GtdDate draft={d} disabled={locked} onChange={(gtdDate) => set((x) => ({ ...x, gtdDate }))} />
             ) : null}
           </div>
           {single && d.orderType !== 'Market' ? <Bracket draft={d} disabled={locked} onChange={set} /> : null}
@@ -221,8 +222,22 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   )
 }
 
-function nextWeek() {
-  return new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10)
+/** The last day the order is good for, from the system's own picker: no day past the options' expiration can be picked. */
+function GtdDate({ draft, disabled, onChange }: { draft: TicketDraft; disabled: boolean; onChange: (day: string) => void }) {
+  const { min, max } = gtdRange(draft)
+  const day = draft.gtdDate ?? gtdDefault(draft)
+  return (
+    <UI.DateField
+      type="date"
+      aria-label="Good till date"
+      data-testid="ticket-gtd"
+      disabled={disabled}
+      value={dayToDate(day)}
+      min={dayToDate(day < min ? day : min)}
+      max={max ? dayToDate(max) : undefined}
+      onValueChange={(v) => v && onChange(dateToDay(v))}
+    />
+  )
 }
 
 function Why({ text }: { text: string }) {
@@ -367,16 +382,13 @@ function PriceInput({ label, value, disabled, onChange, testID }: { label: strin
   return (
     <div className="field" style={{ flex: `1 1 ${pt(100)}` }}>
       <span className="lbl">{label}</span>
-      <input
-        className="input"
-        data-testid={testID}
-        aria-label={label}
-        inputMode="decimal"
-        disabled={disabled}
+      <PriceBox
         value={text}
+        label={label}
+        testID={testID}
+        disabled={disabled}
         placeholder="0.00"
-        onChange={(e) => {
-          const t = priceText((e.target as HTMLInputElement).value)
+        onChange={(t) => {
           setText(t)
           onChange(parsePrice(t))
         }}
@@ -419,7 +431,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
         <span className="lbl down">Not sent{p.intent ? ` · account ${tail(p.intent.accountNumber)}` : ''}</span>
         {p.messages.map((m, i) => (
           <span key={i} className="down" style={{ fontSize: pt(12) }}>
-            {m}
+            {plainWords(m)}
           </span>
         ))}
       </div>
@@ -433,7 +445,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
         <IntentOutcome intent={p.intent} testID="ticket-outcome" />
         {isLost(p) && p.note ? (
           <span className="muted" style={{ fontSize: pt(12) }}>
-            {p.note}
+            {plainWords(p.note)}
           </span>
         ) : null}
       </div>
@@ -447,7 +459,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
       </span>
       {p.kind === 'reviewed' && p.note ? (
         <span className="accent" style={{ fontSize: pt(12) }} data-testid="ticket-note">
-          {p.note}
+          {plainWords(p.note)}
         </span>
       ) : null}
       {gate.reason ? <Why text={gate.reason} /> : null}

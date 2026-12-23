@@ -12,6 +12,16 @@ export const priceOf = (o: Order) =>
 /** That button's name: enough to tell it from every other one. "Change price, SELL CLOSE 1 JPM, Stop 290.00" */
 export const priceName = (o: Order) => `Change price, ${orderWords(o)}, ${o.orderType} ${priceOf(o)}, ${tifWords(o)}`
 
+/**
+ * What an opened order offers, each of them only a way to its review. `canModify`: this phone may change orders now.
+ * `bracket`: none when it is in no bracket, and off when it cannot be cancelled from here.
+ */
+export const orderActions = (o: Order, canModify: boolean) => ({
+  change: canModify && !!o.editable && orderPrice(o) !== undefined,
+  cancel: canModify && !!o.cancellable,
+  bracket: o.complexOrderId ? (canModify ? ('on' as const) : ('off' as const)) : undefined
+})
+
 /** An order that is done, in what it was for: nothing of it remains to be named by. */
 export const doneWords = (o: Order) => orderWords({ ...o, legs: o.legs.map((l) => ({ ...l, remainingQuantity: l.quantity })) })
 

@@ -3,11 +3,13 @@
 import { plainWords } from '@tasty-desk/core/orderWords'
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { One } from 'one'
+import { everyOrder } from '../lib/data'
 import { biometry } from '../lib/device'
 import { money } from '../lib/format'
 import { haptic } from '../lib/haptics'
-import { outcomeOf } from '../lib/intents'
+import { intents, outcomeOf } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
+import { useStore } from '../lib/store'
 import type { Phase } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
 
@@ -86,8 +88,11 @@ export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Ex
   )
 }
 
+/** What became of it, followed through every later change of its order. */
 export function IntentOutcome({ intent, testID }: { intent: OrderIntent; testID?: string }) {
-  const o = outcomeOf(intent)
+  const orders = useStore(everyOrder)
+  const known = useStore(intents)
+  const o = outcomeOf(intent, { orders, intents: known })
   return (
     <span className={TONE[o.tone]} style={{ fontSize: pt(12.5), fontWeight: 600 }} data-testid={testID}>
       {o.text}

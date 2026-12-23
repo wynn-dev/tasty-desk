@@ -24,7 +24,7 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
-import { resultVerdict, type OrderResult } from '@shared/results'
+import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { orderWords } from '@tasty-desk/core/orderWords'
@@ -360,10 +360,23 @@ function updateFreshness() {
 
 // ------------------------------------------------------------------ app lock
 
+let lockedAt: number | undefined
 const lock = new AppLock(
   { ...DEFAULT_LOCK, ...(store.lock ?? {}) },
   (s: LockSettings) => store.setLock(s),
-  (s) => broadcast(EVT.lock, s)
+  (s) => {
+    // Prompt changes and another lock while hidden must not move the start of the lock.
+    if (s.locked) lockedAt ??= Date.now()
+    else if (lockedAt !== undefined) {
+      const start = lockedAt
+      lockedAt = undefined
+      const unlockedAt = Date.now()
+      const visible = results.filter((r) => (resultFadeAt(r) ?? 0) > start)
+      for (const r of visible) r.unlockedAt = unlockedAt
+      if (visible.length) broadcast(EVT.results, resultsHere())
+    }
+    broadcast(EVT.lock, s)
+  }
 )
 
 // A renderer owns local tickets, charts, quote IDs and pending approvals. Only

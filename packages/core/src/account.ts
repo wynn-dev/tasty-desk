@@ -60,27 +60,36 @@ export function legsOf(o: Order): LegKnown[] {
   return [...legs.values()]
 }
 
+/** The legs that a known one is about. One without a symbol says what all of them together are for, or all of its type. */
+const about = (k: LegKnown, legs: readonly LegKnown[]) => legs.filter((l) => (k.symbol ? sameLeg(l, k) : !k.instrumentType || !l.instrumentType || l.instrumentType === k.instrumentType))
+const inAll = (legs: readonly LegKnown[]) => legs.reduce((a, l) => a + l.quantity, 0)
+
 /** How a report falls short of the legs an order is known to have, if it does: those never change. */
 function lacks(o: Order, known: readonly LegKnown[]): string | undefined {
   const cannot = unreadOf(o, ['legs', 'quantity'])
   if (known.length && cannot.length) return `one can't be read (${cannot.join(', ')})`
   const legs = legsOf(o)
   for (const k of known) {
-    const as = legs.filter((l) => sameLeg(l, k))
-    const quantity = as.reduce((a, l) => a + l.quantity, 0)
-    if (!as.length) return `one leaves out ${legName(k)}`
+    const as = about(k, legs)
+    const quantity = inAll(as)
+    const name = k.symbol ? legName(k) : `all ${k.instrumentType || 'of it'}`
+    if (!as.length) return `one leaves out ${name}`
     const other = as.find((l) => k.instrumentType && l.instrumentType && l.instrumentType !== k.instrumentType)
-    if (other) return `${legName(k)} is ${other.instrumentType} in one and ${k.instrumentType} in another`
-    if (quantity < k.quantity - QTY_EPS) return `${legName(k)} is for ${quantity} in one and ${k.quantity} in another`
+    if (other) return `${name} is ${other.instrumentType} in one and ${k.instrumentType} in another`
+    if (quantity < k.quantity - QTY_EPS) return `${name} is for ${quantity} in one and ${k.quantity} in another`
   }
   return undefined
 }
 
 /** A report that is the account's record of an order, marked with what the reports disagree in and the known legs it leaves out, or has as another type. */
 function inDoubt(o: Order, uncertain: string, known: readonly LegKnown[]): Order {
-  const same = (k: LegKnown) => (l: LegKnown) => sameLeg(l, k) && (l.instrumentType ?? k.instrumentType) === (k.instrumentType ?? l.instrumentType)
+  const same = (k: LegKnown) => (l: LegKnown) => sameLeg(l, k) && (l.instrumentType || k.instrumentType) === (k.instrumentType || l.instrumentType)
   const legs = legsOf(o)
-  const missing = known.filter((k, i) => !legs.some(same(k)) && !known.slice(0, i).some(same(k))).map(({ placed: _p, ...l }) => l)
+  const missing = known.filter((k, i) => k.symbol && !legs.some(same(k)) && !known.slice(0, i).some(same(k))).map(({ placed: _p, ...l }) => l)
+  for (const k of known) {
+    const as = about(k, [...legs, ...missing])
+    if (!k.symbol && (!as.length || inAll(as) < k.quantity - QTY_EPS)) missing.push(k)
+  }
   return { ...o, uncertain, missingLegs: missing.length ? missing : undefined }
 }
 
@@ -614,7 +623,10 @@ export class AccountStore {
     const take = !prev || clears || (o.status !== prev.status || !short === !wasShort ? verdict === 'take' && !early : !short)
     let merged = take ? o : withFacts(prev, o)
     const behind = past && source === 'rest' && prev && !isTerminal(prev.status) ? unlike(prev, o) : undefined
-    const why = clears ? undefined : (wasShort ?? short ?? (past ? behind : tied ? differ(prev, o) : undefined) ?? this.unsized(merged, legs))
+    // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
+    const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
+    const lacking = wasShort ?? short
+    const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? this.unsized(merged, legs))
     if (why) merged = inDoubt(merged, why, legs)
     else if (doubt && !clears && take) merged = { ...merged, uncertain: doubt, missingLegs: prev.missingLegs }
     let settled = false
@@ -710,9 +722,9 @@ export class AccountStore {
     return this.records().filter((o) => unreadOf(o, PROGRESS).length && (unreadOf(o, ['legs']).length || o.legs.some((l) => l.symbol === symbol)))
   }
 
-  /** Orders, listed or not, that are `uncertain` and that have or should have a leg in a symbol. */
+  /** Orders, listed or not, that are `uncertain` and that have or should have a leg in a symbol, as one nobody can name may be. */
   uncertainIn(symbol: string): Order[] {
-    return this.records().filter((o) => o.uncertain && [...(o.missingLegs ?? []), ...o.legs].some((l) => l.symbol === symbol))
+    return this.records().filter((o) => o.uncertain && [...(o.missingLegs ?? []), ...o.legs].some((l) => !l.symbol || l.symbol === symbol))
   }
 
   /**

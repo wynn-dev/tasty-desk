@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { UNREAD } from '@tasty-desk/core'
+import { isTerminal, UNREAD } from '@tasty-desk/core'
 import type { Order } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
@@ -137,7 +137,7 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
       const intents = new IntentStore(s.db)
       expect(intents.get('i-unknown')).toMatchObject({ dispatch: 'unknown' })
       expect(intents.fills('mock', 'A1', '7')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
-      expect(intents.legs('mock', 'A1', '7')).toEqual([])
+      expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, instrumentType: '' as never, quantity: 2 }])
       for (const quantity of [3, 5, 4]) intents.raiseLeg({ env: 'mock', account: 'A1', orderId: '7', leg: { ...leg, quantity } })
       expect(intents.savedOrder('mock', 'A1', '7')).toBeUndefined()
       for (const o of [{ ...order, status: 'Live' as const }, order]) intents.saveOrder('mock', 'A1', { order: o, newest: 5, sized: true })
@@ -145,7 +145,7 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
     // and it stays, for that order only
     open((s) => {
       const intents = new IntentStore(s.db)
-      expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, quantity: 5 }])
+      expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, instrumentType: '' as never, quantity: 5 }])
       const { localAt: _, ...last } = order
       expect(intents.savedOrder('mock', 'A1', '7')).toEqual({ order: last, newest: 5, sized: true })
       expect(intents.openOrders('mock', 'A1')).toEqual(['7'])
@@ -167,7 +167,7 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
     const at = Date.now() - 60_000
     oldDatabase(dir, at)
     const stock = (action: string, quantity = 1) => ({ action, symbol: 'AAPL', instrumentType: 'Equity', quantity, fills: [] })
-    const records: Record<string, object> = {
+    const records: Record<string, { status: string; updatedAt?: number; [field: string]: unknown }> = {
       '101': { status: 'Cancelled', legs: [] },
       '102': { status: 'Cancel Requested', legs: [] },
       '201': { status: 'Cancelled', legs: [], complexOrderId: '88' },
@@ -176,16 +176,16 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
       '401': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-placed' },
       '402': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-changed', replacesOrderId: '401' },
       '501': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::trigger-order' },
-      '502': { status: 'Contingent', legs: [stock('Sell to Close')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::order' },
-      '503': { status: 'Cancelled', updatedAt: at + 5, legs: [stock('Sell to Close')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::order' }
+      '502': { status: 'Contingent', legs: [stock('Sell to Close')], complexOrderId: '77', complexOrderTag: 'OTOCO::order' },
+      '503': { status: 'Cancelled', updatedAt: at + 5, legs: [stock('Sell to Close')], complexOrderId: '77', complexOrderTag: 'OTOCO::order' }
     }
-    const lacking = { orderType: '', timeInForce: '', underlying: '', [UNREAD]: ['order-type', 'time-in-force', 'price'] }
+    const lacking = (status: string) => ({ orderType: '', timeInForce: '', underlying: '', [UNREAD]: isTerminal(status as never) ? undefined : ['order-type', 'time-in-force', 'price'] })
     const ids = (s: Store) => (s.db.query('SELECT order_id AS id FROM order_records').all() as { id: string }[]).map((x) => x.id)
     open((s) => {
       const intents = new IntentStore(s.db)
       expect(ids(s)).toEqual(Object.keys(records))
       for (const [id, has] of Object.entries(records)) {
-        const order = { id, accountNumber: 'A1', updatedAt: at, ...lacking, ...has }
+        const order = { id, accountNumber: 'A1', updatedAt: at, ...lacking(has.status), ...has }
         expect(intents.savedOrder('mock', 'A1', id)).toEqual({ order, newest: order.updatedAt } as never)
       }
       expect(intents.openOrders('mock', 'A1')).toEqual(['402', '501', '502'])

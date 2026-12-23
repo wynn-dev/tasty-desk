@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import { closingAction, compareVersions, isDone, isTerminal, ORDER_STATUS_RANK, orderStatus, orderStatusText, PROGRESS, QTY_EPS, spell, UNREAD, unreadOf, type LegKnown, type OrderVersion, type SavedOrder } from '@tasty-desk/core'
+import { closingAction, compareVersions, isDone, isTerminal, legsOf, ORDER_STATUS_RANK, orderStatus, orderStatusText, PROGRESS, QTY_EPS, sameLeg, spell, UNREAD, unreadOf, type LegKnown, type OrderVersion, type SavedOrder } from '@tasty-desk/core'
 import type {
   CancelChoice,
   DryRunResult,
@@ -63,6 +63,13 @@ export interface IntentContext extends Partial<Reviewed> {
   resendOf?: string
   /** agent: token generation the intent was made under */
   agentGen?: string
+}
+
+type LegThen = { action: string; symbol: string; quantity?: number; instrumentType?: string }
+/** What a server from before the records of orders kept of what a request was reviewed on (`listed` first had `material` without types): see `fillRecords`. */
+interface ContextThen extends Omit<IntentContext, 'listed'> {
+  original?: { status: string; updatedAt?: number; legs: (LegThen & { quantity: number })[] }
+  listed?: { orders: { id: string; meaning?: { legs: LegThen[]; types: string[] }; material?: { legs: LegThen[] } }[]; entries: { id: string }[] }
 }
 
 export interface IntentApproval {
@@ -502,26 +509,101 @@ export class IntentStore {
   }
 
   /**
-   * For a database from before these records, once: each order as the intents
-   * last heard of it. They kept less than a record does: what they lack reads
-   * as unknown until tastytrade reports the order again. Its legs are those we
-   * sent, if it was reported for as many; one without any may be anything
-   * (`recordsOf` in the engine).
+   * For a database from before these records and legs, once: everything in it
+   * about an order, whichever request holds it and whether that was sent. All of
+   * it was reported and counts as if it were reported now: legs and quantities
+   * only add up, an order that ended stays so, and what is not in it reads as
+   * unknown until tastytrade says it.
+   *
+   * | place | proves | carried as |
+   * |---|---|---|
+   * | `broker.orders`, any role | status and its date, not cancellable | the version that wins, dated or not |
+   * | its `quantity` | what all its legs are for | `order_legs`: all of it, one without a symbol |
+   * | role `original`, Replace Requested without date and quantity | nothing: what we expected | left out |
+   * | role `trigger`, `context.entry` | the entry of a bracket | its tag |
+   * | role `exit` | in the group, but a changed entry has it too | group; as an exit only while Contingent, which no entry is |
+   * | role `target`, `member` | in the group of the cancel, if any | group |
+   * | role `replacement` | took the place of the target, or of one of the orders of the cancel | that order; in doubt while it works if it may be another |
+   * | `context.legs`, `external_id` | what we sent | identifier, legs; how much of each unknown for an order of another size |
+   * | `context.original` | a report of the order to change | a version, legs |
+   * | `context.listed.orders` | the legs of an open order | legs |
+   * | `context.listed.entries` | an entry in the group | group; its status is unknown, so it is asked for |
+   * | `context.done` | in the group, ended | group; Cancelled without a date: the next report says how |
+   * | `context.targetTypes` | the types of the legs of the target and then of what is around it | `order_legs`: all of a type, one without a symbol, where it is clear whose |
+   * | `order_fills`, `unsavedFills` (`filledQuantity` is their sum) | a leg, and the least it is for | legs; as fills they stay where they are |
+   * | `working_ids` | worked at the last check | stays, for `cancelsAgain` |
+   * | `broker.status`, `originalOrderId`, `components` | nothing that its orders don't | not read |
+   * | terms in `original` and `listed`; `view`, `error` | the terms and words of then | unknown: the terms are read again before anything goes out on them |
    */
   fillRecords() {
-    const heard = new Map<string, { r: IntentRow; o: IntentBrokerOrder }[]>()
-    for (const r of (this.db.query('SELECT * FROM intents WHERE broker IS NOT NULL ORDER BY updated_at').all() as Raw[]).map(fromRaw))
-      for (const o of r.broker!.orders) {
-        // The order a change replaces starts with what we expect of it: nobody reported that.
-        if (o.role === 'original' && !o.updatedAt) continue
-        const key = JSON.stringify([r.env, r.account, o.id])
-        heard.set(key, [...(heard.get(key) ?? []), { r, o }])
+    type Report = OrderVersion & Pick<IntentBrokerOrder, 'rejectReason' | 'cancellable'>
+    const all = new Map<string, { env: Env; account: string; id: string; facts: Partial<Order>; legs: LegKnown[]; reports: Report[] }>()
+    const learn = ({ env, account }: { env: Env; account: string }, id: string, facts: Partial<Order>, legs: LegThen[] = [], report?: Report) => {
+      const key = JSON.stringify([env, account, id])
+      const known = all.get(key) ?? { env, account, id, facts: {}, legs: [], reports: [] }
+      all.set(key, known)
+      Object.assign(known.facts, Object.fromEntries(Object.entries(facts).filter(([, x]) => x !== undefined)))
+      if (report) known.reports.push(report)
+      for (const leg of legsOf({ legs: legs.map((l) => ({ ...l, symbol: spell(l.symbol), quantity: l.quantity ?? 0, instrumentType: l.instrumentType === 'unknown' ? '' : (l.instrumentType ?? '') })) } as Order)) {
+        const same = known.legs.find((l) => sameLeg(l, leg))
+        if (same) Object.assign(same, { quantity: Math.max(same.quantity, leg.quantity), instrumentType: same.instrumentType || leg.instrumentType })
+        else known.legs.push(leg)
       }
-    for (const all of heard.values()) {
-      const known = <T>(fact: (r: IntentRow, o: IntentBrokerOrder) => T | undefined) => all.map(({ r, o }) => fact(r, o)).find((x) => x !== undefined)
-      const { id, status, updatedAt, rejectReason, cancellable } = all.map(({ o }) => o).reduce((a, b) => (compareVersions(a, b) === 'keep' ? a : b))
-      const { env, account } = all[0].r
+    }
+    const filled = (f: { leg: string; filled: number }): LegThen[] => {
+      const [, action, symbol] = /^(\w+(?: to \w+)?) (.+)$/.exec(f.leg) ?? []
+      return symbol ? [{ action, symbol, quantity: f.filled }] : []
+    }
+    const inAll = (legs: { quantity: number }[]) => legs.reduce((a, l) => a + l.quantity, 0)
+
+    for (const r of (this.db.query('SELECT * FROM intents ORDER BY updated_at').all() as Raw[]).map(fromRaw)) {
+      const { original, listed, legs: sent = [], entry, done = [], group, components = [], targetTypes = [] } = r.context as ContextThen
+      const orders = r.broker?.orders ?? []
+      const complexOrderId = r.targetComplexId ?? group ?? r.broker?.complexOrderId
+      const part = (name: string) => `${r.request?.type ?? 'OTO'}::${name}`
+      for (const o of orders) {
+        const { id, role } = o
+        if (role === 'original' && o.status === 'Replace Requested' && !o.updatedAt && !o.quantity) continue
+        const exit = role === 'exit' && o.status === 'Contingent'
+        const ours = role === 'order' || role === 'trigger' || (role === 'replacement' && r.operation === 'replace')
+        // One that takes the place of another is for what was left of that.
+        const asSent = (id === r.broker!.orderId && role !== 'replacement') || Math.abs(inAll(sent) - (o.quantity ?? 0)) < QTY_EPS
+        const legs = !ours && !exit ? [] : sent.map((l) => ({ ...l, action: exit ? closingAction(l.action) : l.action, quantity: asSent ? l.quantity : 0 }))
+        const before = role !== 'replacement' ? [] : ours ? [r.targetOrderId!] : orders.flatMap((x) => (x === o ? [] : [x.id]))
+        const facts = {
+          externalIdentifier: ours ? r.externalId : undefined,
+          complexOrderId: role === 'target' || role === 'member' || r.operation === 'bracket' ? complexOrderId : undefined,
+          complexOrderTag: role === 'trigger' || entry ? part('trigger-order') : exit ? part('order') : undefined,
+          replacesOrderId: before.length === 1 ? before[0] : undefined,
+          uncertain: before.length > 1 ? `nothing says which of ${before.join(', ')} it took the place of` : undefined
+        }
+        learn(r, id, facts, [...legs, ...(o.unsavedFills ?? []).flatMap(filled)], o)
+      }
+      if (original) {
+        const legs = original.legs.map((l) => ({ ...l, instrumentType: sent.find((x) => x.symbol === l.symbol)?.instrumentType }))
+        learn(r, r.targetOrderId!, { complexOrderTag: entry ? part('trigger-order') : undefined }, legs, { status: original.status, updatedAt: original.updatedAt, quantity: inAll(legs) })
+      }
+      // One for each leg, of these orders in turn and then of what is around them.
+      if (components.length === 1 || components.length === targetTypes.length)
+        components.forEach((id, i) => {
+          const types = components.length === 1 && !group ? targetTypes : targetTypes.slice(i, i + 1)
+          learn(r, id, {}, types.filter((t) => t !== 'unknown').map((t) => ({ action: t, symbol: '', instrumentType: t })))
+        })
+      for (const { id, meaning, material } of listed?.orders ?? []) learn(r, id, {}, (meaning ?? material)?.legs.map((l, i) => ({ ...l, instrumentType: meaning?.types[i] })))
+      for (const { id } of listed?.entries ?? []) learn(r, id, { complexOrderId })
+      for (const id of done) learn(r, id, { complexOrderId, status: 'Cancelled' })
+    }
+    for (const { env, account, id, ...f } of this.db.query('SELECT env, account, order_id AS id, leg, filled FROM order_fills').all() as (LegFill & { id: string })[]) learn({ env, account }, id, {}, filled(f))
+
+    for (const { env, account, id, facts, legs: known, reports } of all.values()) {
+      const legs = known.filter((l) => l.symbol || !known.some((k) => k.symbol && k.instrumentType === l.instrumentType))
+      const quantity = Math.max(0, ...reports.map((o) => o.quantity ?? 0))
+      const whole = !!quantity && legs.every((l) => l.quantity) && inAll(legs) > quantity - QTY_EPS
+      for (const leg of [...legs, ...(whole || !quantity ? [] : [{ action: '', symbol: '', instrumentType: '', quantity } as unknown as LegKnown])]) this.raiseLeg({ env, account, orderId: id, leg })
+      if (!reports.length && !facts.complexOrderId) continue
+      const { status, updatedAt, rejectReason, cancellable } = reports.reduce((a, b) => (compareVersions(a, b) === 'keep' ? a : b), { status: facts.status ?? '', updatedAt: 0 })
       const order = {
+        ...facts,
         id,
         accountNumber: account,
         status,
@@ -531,19 +613,12 @@ export class IntentStore {
         orderType: '',
         timeInForce: '',
         underlying: '',
-        legs:
-          known((r, o) => {
-            const sent = r.operation === 'cancel' || o.role === 'original' ? [] : (r.context.legs ?? [])
-            if (!o.quantity || Math.abs(sent.reduce((a, l) => a + l.quantity, 0) - o.quantity) > QTY_EPS) return undefined
-            return sent.map(({ action, symbol, instrumentType, quantity }) => ({ action: o.role === 'exit' ? closingAction(action) : action, symbol: spell(symbol), instrumentType, quantity, fills: [] }))
-          }) ?? [],
-        complexOrderId: known((r, o) => (r.operation === 'bracket' ? r.broker!.complexOrderId : o.role === 'target' || o.role === 'member' ? (r.targetComplexId ?? r.context.group) : undefined)),
-        complexOrderTag: known((r, o) => (r.operation === 'bracket' && r.request ? `${r.request.type}::${o.role === 'trigger' ? 'trigger-order' : 'order'}` : undefined)),
-        replacesOrderId: known((r, o) => (r.operation === 'replace' && o.role === 'replacement' ? r.targetOrderId : undefined)),
-        externalIdentifier: known((r, o) => (r.operation !== 'cancel' && o.role !== 'original' ? r.externalId : undefined)),
-        [UNREAD]: ['order-type', 'time-in-force', 'price']
+        // One without any may be anything (`recordsOf` in the engine).
+        legs: !whole ? [] : legs.map((l) => ({ ...l, fills: [] })),
+        uncertain: isTerminal(status) || facts.replacesOrderId ? undefined : facts.uncertain,
+        [UNREAD]: isTerminal(status) ? undefined : ['order-type', 'time-in-force', 'price']
       } as unknown as Order
-      this.saveOrder(env, account, { order, newest: Math.max(...all.map(({ o }) => o.updatedAt ?? 0)) || undefined })
+      this.saveOrder(env, account, { order, newest: Math.max(...reports.map((o) => o.updatedAt ?? 0)) || undefined })
     }
   }
 

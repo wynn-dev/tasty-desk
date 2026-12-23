@@ -9,7 +9,7 @@ import { checkIntentInstruments } from '../src/mcp/guards'
 import { OrderEngine, type EnginePrincipal } from '../src/orders/engine'
 import { IntentStore, toView } from '../src/orders/intents'
 import { device, limitBuy, rawOrder, until } from './fakeBroker'
-import { oldDatabase } from './oldDatabase'
+import { madeOld, oldDatabase } from './oldDatabase'
 
 // The order engine on the real Brokerage and AccountStore, over a scripted
 // transport and account-stream socket: nothing goes out on account data from
@@ -212,10 +212,11 @@ afterEach(() => {
 })
 
 /** The server stops and starts again on the same database; tastytrade then lists `orders`. */
-async function restart(orders: any[]) {
+async function restart(orders: any[], between?: (dir: string) => void) {
   const { dir, broker } = d!
   d!.close(true)
   d = undefined
+  between?.(dir)
   d = await desk(orders, dir, broker.positions)
 }
 
@@ -2774,6 +2775,15 @@ describe('there is one record of an order, of what tastytrade reported; where it
     'another leg, which tastytrade leaves out again': { before: [{ legs: [buys] }, { legs: [sells] }], after: [{ legs: [other] }, { legs: [sells] }], why: /110C \(missing from tastytrade's last report\)/ },
     'one of its two legs is left out': { before: [{ legs: [buys, sells] }], after: [{ legs: [sells] }], why: /Live, unconfirmed\. Nothing was sent/ },
     'the leg it left out is back': { before: [{ legs: [buys] }, { legs: [sells] }], after: [{ legs: [buys, sells] }], why: /Changed since the review/ },
+    'the same again, without its legs each time': { before: [{ legs: [stock('4')] }, { legs: undefined }], after: [{ legs: undefined }] },
+    ...Object.fromEntries(
+      Object.entries({ price: '3', 'price-effect': 'Credit', 'time-in-force': 'GTC', 'order-type': 'Stop Limit', 'stop-trigger': '2' }).map(([field, value]) => [
+        `another ${field}, without its legs each time`,
+        { before: [{ legs: [stock('4')] }, { legs: undefined }], after: [{ legs: undefined, [field]: value }], why: /Live, unconfirmed\. Nothing was sent/ }
+      ])
+    ),
+    'one more price, without its legs each time': { before: [{ legs: [stock('4')] }, { legs: undefined, price: '3' }], after: [{ legs: undefined, price: '4' }], why: /Live, unconfirmed\. Nothing was sent/ },
+    'more of a leg, while tastytrade leaves out the other': { before: [{ legs: [buys, sells] }, { legs: [sells] }], after: [{ legs: [call(105, 'Sell to Open', 3)] }], why: /Changed since the review/ },
     'another price, from the same moment': { before: [{ legs: [stock('4')] }], after: [{ legs: [stock('4')], price: '3', tied: true }], why: /\$3\.00/ },
     'nothing left to fill of a smaller order, which nothing confirms': { before: [{ legs: [stock('4')] }], after: [{ legs: [stock('2', '2')] }], why: /Live, unconfirmed\. Nothing was sent/ }
   }
@@ -3073,6 +3083,181 @@ describe('the first start after an upgrade from before the records of orders', (
   })
 })
 
+/** The table at `IntentStore.fillRecords`, place by place: what that server saved of order #5000 in it counts, whatever tastytrade then leaves out or says of before. */
+describe('the first start after an upgrade: every place that said something of an order', () => {
+  type Leg = { action: string; symbol: string; quantity: number; instrumentType: string }
+  type Row = { status?: string; role?: string; quantity?: number; updatedAt?: number; filledQuantity?: number; unsavedFills?: object[] }
+  type Save = NonNullable<Parameters<typeof oldDatabase>[2]>
+  const STOCK: Leg = { action: 'Buy to Open', symbol: 'AAPL', quantity: 1, instrumentType: 'Equity' }
+  const OPTION: Leg = { action: 'Sell to Open', symbol: 'AAPL  270115C00105000', quantity: 1, instrumentType: 'Equity Option' }
+  const raw = (legs: Leg[], over = {}) =>
+    rawOrder({ id: 5000, legs: legs.map((l) => ({ 'instrument-type': l.instrumentType, symbol: l.symbol, action: l.action, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] })), ...over })
+  /** The request that an order has a role in: `context` and `broker` as that server saved them. */
+  const REQUEST: Record<string, (o: object, context?: object, broker?: object) => Parameters<Parameters<Save>[0]>> = {
+    order: (o, context = {}) => ['i', 'place', {}, {}, context, { orderId: '5000', orders: [o] }],
+    target: (o, context = {}, broker = {}) => ['i', 'cancel', { order: '5000' }, null, { components: ['5000'], done: [], ...context }, { orderId: '5000', orders: [o], ...broker }, undefined, null],
+    member: (o, context = {}) => ['i', 'cancel', { order: '4999' }, null, { components: ['4999'], done: [], ...context }, { orderId: '4999', orders: [{ id: '4999', status: 'Cancelled', role: 'target' }, o] }],
+    replacement: (o, context = {}) => ['i', 'replace', { order: '4999' }, {}, context, { orderId: '5000', originalOrderId: '4999', orders: [o, { id: '4999', status: 'Replace Requested', role: 'original' }] }],
+    original: (o, context = {}) => ['i', 'replace', { order: '5000' }, {}, context, { orderId: '5001', originalOrderId: '5000', orders: [{ id: '5001', status: 'Rejected', role: 'replacement' }, o] }],
+    trigger: (o, context = {}, broker = {}) => ['i', 'bracket', {}, { type: 'OTOCO' }, context, { orderId: '5000', orders: [o], ...broker }],
+    exit: (o, context = {}, broker = {}) => ['i', 'bracket', {}, { type: 'OTOCO' }, context, { orderId: '4999', orders: [{ id: '4999', status: 'Filled', role: 'trigger' }, o], ...broker }]
+  }
+  const ROLES = Object.keys(REQUEST)
+  const row = (role: string, over: Row = {}) => ({ id: '5000', status: 'Live', role, ...over })
+  const saved = (role: string, over: Row, context?: object, broker?: object): Save => (intent) => void intent(...REQUEST[role](row(role, over), context, broker))
+  const inAll = (legs: Leg[]) => legs.reduce((a, l) => a + l.quantity, 0)
+  const bare = (legs: Leg[]) => legs.map(({ instrumentType: _, ...l }) => l)
+  const terms = { orderType: 'Limit', timeInForce: 'Day', price: 1 }
+
+  /** The server starts on that database; `by`: how much later than what is in there tastytrade updated the order. It lists `others` in group 88 too. */
+  async function upgrade(o: any, by: number | undefined, save: (at: number) => Save, others: any[] = []) {
+    const at = Date.now() - 60_000
+    const dir = mkdtempSync(join(tmpdir(), 'td-reconnect-'))
+    oldDatabase(dir, at, save(at))
+    d = await desk([{ ...o, 'updated-at': by === undefined ? undefined : at + by }], dir)
+    intercept((m, p, _q, _usual, body) => (m === 'GET' && p === 'complex-orders/88' ? group([o, ...others].map((x) => ({ ...x, 'complex-order-id': 88 }))) : p.endsWith('/dry-run') && { data: { order: { ...o, ...body }, 'buying-power-effect': { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' } } }))
+  }
+  /** What was sent, or why nothing was. */
+  const sends = async (request: () => Promise<{ error?: string }>) => {
+    const before = d!.sent.length
+    const why = await request().then((i) => i.error, (e: Error) => e.message)
+    return d!.sent.slice(before).join() || why
+  }
+  const changed = () => sends(() => d!.engine.preview(device(), change('5000')).then(sendNow))
+  const cancelled = (who = device()) => sends(() => d!.engine.prepareCancel(who, { accountNumber: 'A1', orderId: '5000' }).then((i) => sendNow(i, who)))
+  /** The reports of it disagree, or it has a leg nobody named, of a type the agent may not trade. */
+  const NOT_STOCK = /Equity Option|unknown/
+  const NO_CHANGE = /reports of order #5000 disagree|did not say how much of order 5000 remains|can't be read/
+  const DATES = [['dated', true], ['without a date', false]] as const
+  /** When what tastytrade answers with was updated: before what was saved, with it, after it, or it doesn't say. */
+  const WHEN = [-10, 0, 10, undefined]
+
+  /** Places that say what legs it has. */
+  const LEGS: Record<string, (legs: Leg[], updatedAt?: number) => Save> = {
+    ...Object.fromEntries(ROLES.map((role) => [`the quantity of an order as ${role}`, (legs: Leg[], updatedAt?: number) => saved(role, { quantity: inAll(legs), updatedAt })])),
+    'context.legs of an order we placed': (legs, updatedAt) => saved('order', { status: 'Received', updatedAt }, { legs }),
+    'context.legs of a change, for the order in its place': (legs, updatedAt) => saved('replacement', { status: 'Received', updatedAt }, { legs }),
+    'context.original, sent or not': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null),
+    'context.listed.orders': (legs, updatedAt) => saved('target', { updatedAt }, { targetTypes: legs.map(() => 'unknown'), listed: { orders: [{ id: '5000', meaning: { ...terms, line: '', types: legs.map((l) => l.instrumentType), legs: bare(legs) }, filled: [] }], entries: [] } }),
+    'context.listed.orders, as it was at first': (legs, updatedAt) => saved('target', { updatedAt }, { targetTypes: legs.map(() => 'unknown'), listed: { orders: [{ id: '5000', material: { ...terms, legs: bare(legs) }, filled: [] }], entries: [] } }),
+    'context.targetTypes': (legs, updatedAt) => saved('target', { updatedAt }, { targetTypes: legs.map((l) => l.instrumentType) }),
+    'context.targetTypes of two orders of a group': (legs, updatedAt) => (intent) =>
+      void intent('i', 'cancel', { group: '88' }, null, { components: ['4999', '5000'], targetTypes: ['Equity', legs.at(-1)!.instrumentType], done: [] }, { complexOrderId: '88', orders: [{ id: '4999', status: 'Cancelled', role: 'target' }, row('target', { updatedAt })] }, undefined, null)
+  }
+  for (const [place, save] of Object.entries(LEGS))
+    for (const [dated, has] of DATES) {
+      for (const by of WHEN)
+        it(`${place}, ${dated}: two legs, and tastytrade leaves out the option (${by ?? 'no'} ms): no agent for stock cancels it, and nobody changes it`, async () => {
+          await upgrade(raw([STOCK]), by, (at) => save([STOCK, OPTION], has ? at : undefined))
+          expect(await cancelled(stockAgent())).toMatch(NOT_STOCK)
+          expect(await changed()).toMatch(NO_CHANGE)
+          // Whoever may trade all may still cancel it.
+          expect(await cancelled()).toBe('DELETE orders/5000')
+        })
+      it(`${place}, ${dated}: two legs, and tastytrade lists both later: a change goes out`, async () => {
+        await upgrade(raw([STOCK, OPTION]), 10, (at) => save([STOCK, OPTION], has ? at : undefined))
+        expect(await cancelled(stockAgent())).toMatch(/Equity Option/)
+        expect(await changed()).toBe('PUT orders/5000')
+      })
+      it(`${place}, ${dated}: one leg, and tastytrade says the same: the agent's cancel goes out`, async () => {
+        await upgrade(raw([STOCK]), 0, (at) => save([STOCK], has ? at : undefined))
+        expect(await cancelled(stockAgent())).toBe('DELETE orders/5000')
+      })
+    }
+
+  /** Fills are of a leg. */
+  const FILLS: Record<string, Save> = {
+    order_fills: (_, fills) => void fills('5000', 'Sell to Open AAPL  270115C00105000', 1),
+    unsavedFills: saved('target', { unsavedFills: [{ leg: 'Sell to Open AAPL 270115C00105000', filled: 1 }] })
+  }
+  for (const [place, save] of Object.entries(FILLS))
+    for (const by of WHEN)
+      it(`${place}: its option filled, and tastytrade leaves that out (${by ?? 'no'} ms): no agent for stock cancels it, and nobody changes it`, async () => {
+        await upgrade(raw([STOCK]), by, () => save)
+        expect(await cancelled(stockAgent())).toMatch(NOT_STOCK)
+        expect(await changed()).toMatch(NO_CHANGE)
+      })
+
+  /** Places that say that it ended. */
+  const ENDED: Record<string, (updatedAt?: number) => Save> = {
+    ...Object.fromEntries(ROLES.map((role) => [`the status of an order as ${role}`, (updatedAt?: number) => saved(role, { status: 'Cancelled', quantity: 1, updatedAt })])),
+    'context.done': () => (intent) => void intent('i', 'cancel', { group: '88' }, null, { components: ['4999'], targetTypes: ['Equity'], done: ['5000'] }, { complexOrderId: '88', orders: [{ id: '4999', status: 'Live', role: 'target' }] })
+  }
+  for (const [place, save] of Object.entries(ENDED))
+    for (const [dated, has] of DATES) {
+      for (const by of WHEN)
+        it(`${place}, ${dated}: it ended, and tastytrade says that it works (${by ?? 'no'} ms): nothing is sent for it`, async () => {
+          await upgrade(raw([STOCK]), by, (at) => save(has ? at : undefined))
+          d!.socket().push('Order', structuredClone(d!.broker.orders[0]))
+          expect(await changed()).toMatch(/is Cancelled/)
+          expect(await cancelled()).toMatch(/already Cancelled/)
+          expect(d!.brokerage.store('A1').openOrders()).toEqual([])
+        })
+      it(`${place}, ${dated}: it ended, and tastytrade says later that it filled: that counts`, async () => {
+        await upgrade(raw([STOCK], { status: 'Filled' }), 10, (at) => save(has ? at : undefined))
+        await until(() => d!.brokerage.store('A1').recordOf('5000')!.status === 'Filled', 1000, 'that to count')
+      })
+    }
+
+  /** Places that say that it is in group 88, or took the place of one that was. */
+  const others = [{ id: '4999', status: 'Cancelled', role: 'target' }]
+  const GROUP: Record<string, (updatedAt?: number) => Save> = {
+    'target_complex_id': (updatedAt) => (intent) => void intent('i', 'cancel', { group: '88' }, null, { components: ['5000'], targetTypes: ['Equity'], done: [] }, { complexOrderId: '88', orders: [row('target', { updatedAt })] }, undefined, null),
+    'context.group, for the target': (updatedAt) => saved('target', { updatedAt }, { group: '88' }),
+    'context.group, for another one in it': (updatedAt) => saved('member', { updatedAt }, { group: '88' }),
+    'broker.complexOrderId, for the entry': (updatedAt) => saved('trigger', { updatedAt }, {}, { complexOrderId: '88' }),
+    'broker.complexOrderId, for any other': (updatedAt) => saved('exit', { updatedAt }, {}, { complexOrderId: '88' }),
+    'context.listed.entries': () => (intent) => void intent('i', 'cancel', { order: '4999' }, null, { components: ['4999'], done: [], group: '88', listed: { orders: [], entries: [{ id: '5000' }] } }, { orderId: '4999', orders: others }),
+    'the target of a change': (updatedAt) => (intent) => {
+      intent('c', 'cancel', { order: '4999' }, null, { components: ['4999'], done: [], group: '88' }, { orderId: '4999', orders: others })
+      intent(...REQUEST.replacement(row('replacement', { updatedAt })))
+    },
+    'the target of a cancel': (updatedAt) => (intent) => void intent('i', 'cancel', { order: '4999' }, null, { components: ['4999'], done: [], group: '88' }, { orderId: '4999', orders: [...others, row('replacement', { updatedAt })] })
+  }
+  for (const [place, save] of Object.entries(GROUP))
+    for (const [dated, has] of DATES)
+      for (const by of [...WHEN, 'all stock'] as const)
+        it(`${place}, ${dated}: its group, which tastytrade doesn't say (${by ?? 'no'} ms): ${by === 'all stock' ? 'with stock only an agent for that cancels it' : 'with an option in there no agent for stock cancels it'}`, async () => {
+          await upgrade(raw([STOCK]), by === 'all stock' ? 10 : by, (at) => save(has ? at : undefined), [raw([by === 'all stock' ? STOCK : OPTION], { id: 5005 })])
+          expect(await cancelled(stockAgent())).toMatch(by === 'all stock' ? /^DELETE orders.5000$/ : /Equity Option/)
+        })
+
+  /** Places that say that it is or may be the entry of group 88: whoever cancels an exit is told what is known of it. */
+  const ENTRY: Record<string, (updatedAt?: number) => Save> = {
+    'an order as trigger': (updatedAt) => saved('trigger', { status: 'Cancelled', quantity: 2, updatedAt }, {}, { complexOrderId: '88' }),
+    'an order as exit, which a changed entry was too': (updatedAt) => saved('exit', { status: 'Cancelled', quantity: 2, updatedAt }, { legs: [{ ...STOCK, quantity: 2 }] }, { complexOrderId: '88' }),
+    'an order as original of the change of an entry': (updatedAt) => (intent) => {
+      intent('c', 'cancel', { order: '5000' }, null, { components: ['5000'], done: [], group: '88' }, { orderId: '5000', orders: [row('target')] })
+      intent(...REQUEST.original(row('original', { status: 'Cancelled', updatedAt }), { entry: true }))
+    },
+    'context.listed.entries': GROUP['context.listed.entries'],
+    'context.done': ENDED['context.done']
+  }
+  for (const [place, save] of Object.entries(ENTRY))
+    for (const [dated, has] of DATES)
+      for (const [says, what] of [[undefined, /What the entry #5000 filled.* couldn't be read/], [1, /The entry #5000 filled 1 of 2/]] as const)
+        it(`${place}, ${dated}: the entry, and tastytrade ${says ? 'says what filled when asked' : 'has it no more'}: the cancel of an exit says so`, async () => {
+          const exit = raw([{ ...STOCK, action: 'Sell to Close' }], { id: 5004, 'complex-order-id': 88, 'price-effect': 'Credit' })
+          const entry = raw([{ ...STOCK, quantity: 2 }], { status: 'Cancelled', 'updated-at': Date.now() })
+          Object.assign(entry.legs[0], { 'remaining-quantity': '1', fills: [{ quantity: '1', 'fill-price': '1' }] })
+          await upgrade(exit, 0, (at) => save(has ? at : undefined))
+          intercept((m, p) => says && m === 'GET' && p === 'orders/5000' && { data: entry })
+          expect((await d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: '5004' })).summary.join('\n')).toMatch(what)
+        })
+
+  it('the entry of a bracket that was changed at tastytrade is saved as an exit: whoever cancels a real exit is told what it filled', async () => {
+    const part = (id: number, status: string, over = {}) => raw([{ ...STOCK, action: 'Sell to Close', quantity: 2 }], { id, status, 'complex-order-id': 88, 'price-effect': 'Credit', ...over })
+    const [exit, other] = [part(5000, 'Contingent'), part(5005, 'Contingent')]
+    const first = raw([{ ...STOCK, quantity: 2 }], { id: 5006, status: 'Cancelled', 'updated-at': Date.now() })
+    Object.assign(first.legs[0], { 'remaining-quantity': '1', fills: [{ quantity: '1', 'fill-price': '1' }] })
+    const saved = (at: number) => [['4999', 'Cancelled', 'trigger'], ['5000', 'Contingent', 'exit'], ['5005', 'Contingent', 'exit'], ['5006', 'Cancelled', 'exit'], ['5007', 'Live', 'exit']].map(([id, status, role]) => ({ id, status, role, quantity: 2, updatedAt: at }))
+    await upgrade(exit, 0, (at) => (intent) => void intent('i', 'bracket', {}, { type: 'OTOCO' }, { legs: [{ ...STOCK, quantity: 2 }] }, { orderId: '4999', complexOrderId: '88', orders: saved(at) }))
+    intercept((m, p) => m === 'GET' && (p === 'orders/5006' ? { data: first } : p === 'complex-orders/88' && group([exit, other, raw([STOCK], { id: 5007, 'complex-order-id': 88 })])))
+    const { summary } = await d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: '5000' })
+    expect(summary.join('\n')).toMatch(/The entry #5006 filled 1 of 2.*: after this cancel that position is without this exit/)
+  })
+})
+
 /**
  * Any history of the account at tastytrade, told to the server in any order,
  * late, twice, in part and in another spelling. `ORDER_HISTORIES=<first
@@ -3092,6 +3277,8 @@ describe('whatever happens at tastytrade and however it is told', () => {
     newest: number
     /** What was heard in this session, in turn; `asked`: for a read, how much had been heard of anything when it was asked for; `late`: by an earlier session. */
     heard: { at: number; asked?: number; late: boolean; raw: Raw }[]
+    /** What main had saved of it, and the reports since may leave out: what all legs are for together, the types of legs, how much filled. */
+    main?: { quantity: number; types: string[]; filled: number }
   }
   const GROUP = 88
   /** Shares the account holds all the while: fills are told as orders only. */
@@ -3209,6 +3396,8 @@ describe('whatever happens at tastytrade and however it is told', () => {
     /** How many reports the server has heard. */
     let words = 0
     let quiet = false
+    /** Whether every report leaves out the option beside a stock, as they may from an upgrade on. */
+    let thin = false
     /**
      * One version of an order as it is told this time. The tag in it says
      * which. Only what filled can be told as if that were all of it, but not
@@ -3221,6 +3410,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
         const filled = said.legs.filter((l: Raw) => executed(said, l))
         if (!read && said.status !== 'Filled' && filled.length && chance(noise)) said.legs = filled.map((l: Raw) => ({ ...l, quantity: String(executed(said, l)), 'remaining-quantity': '0' }))
         if (said.legs.length > 1 && chance(noise)) said.legs = [pick(said.legs)]
+        if (thin && said.legs.some((l: Raw) => l.symbol === 'AAPL')) said.legs = said.legs.filter((l: Raw) => l.symbol === 'AAPL')
         for (let n = 4; n && chance(noise); n--) delete said[pick(['complex-order-id', 'complex-order-id', 'complex-order-tag', 'editable', 'cancellable', 'price', 'external-identifier', 'time-in-force', 'status', 'updated-at', 'replaces-order-id'])]
         if (chance(noise / 4)) for (const l of said.legs) delete l[pick(['fills', 'remaining-quantity'])]
         if (chance(noise / 4)) for (const l of said.legs) (delete l.fills, delete l['remaining-quantity'])
@@ -3232,11 +3422,15 @@ describe('whatever happens at tastytrade and however it is told', () => {
       sentOut.push({ raw: said, version: truth.get(id)!.indexOf(raw), session: read?.session ?? session, read })
       return said
     }
+    const toldOf = (id: string) => {
+      const t: Told = told.get(id) ?? { legs: new Map(), whole: false, says: {}, mute: -1, newest: 0, heard: [] }
+      told.set(id, t)
+      return t
+    }
     /** An order has arrived, and the server has it in its state in this same turn. */
     const hear = (o: Order) => {
       const { raw, version, session: of, read } = sentOut[Number(o.receivedAt)]
-      const t: Told = told.get(o.id) ?? { legs: new Map(), whole: false, says: {}, mute: -1, newest: 0, heard: [] }
-      told.set(o.id, t)
+      const t = toldOf(o.id)
       for (const l of raw.legs) {
         const was = t.legs.get(legKey(l))
         // Nothing remaining of an order that ended may have been dropped.
@@ -3272,7 +3466,9 @@ describe('whatever happens at tastytrade and however it is told', () => {
     /** The orders the server was told of that work, as far as it was told, also before this session. */
     const working = () => [...told.keys()].filter((id) => says(id, 'status') && ![says(id, 'status'), before(id)?.status].some((s) => ENDED.includes(s!)))
     /** Was all of it told to have filled? A leg that no report ever named can't be missed. */
-    const filled = (id: string) => told.get(id)!.whole || [...told.get(id)!.legs].every(([name, l]) => l.filled >= Number(now(id).legs.find((x: Raw) => legKey(x as any) === name)?.quantity))
+    const filled = (id: string) => told.get(id)!.whole || (!unnamed(id) && [...told.get(id)!.legs].every(([name, l]) => l.filled >= Number(now(id).legs.find((x: Raw) => legKey(x as any) === name)?.quantity)))
+    /** Did main know of more than the legs that were named? */
+    const unnamed = (id: string) => (told.get(id)!.main?.quantity ?? 0) > [...told.get(id)!.legs.values()].reduce((a, l) => a + l.quantity, 0)
     /**
      * Is there a read of an order that nothing heard since it was asked for
      * contradicts? What came with an older date, or shows it less far along, is no news.
@@ -3338,7 +3534,8 @@ describe('whatever happens at tastytrade and however it is told', () => {
         const was = context.orders![0]!.meaning as Raw
         same(id!, was)
         if (says(id!, 'editable') === false) no('it cannot be changed')
-        if (filledOf(id!)) no('it filled')
+        if (filledOf(id!) || told.get(id!)!.main?.filled) no('it filled')
+        if (unnamed(id!)) no('it has a leg that nobody named')
         for (const [name, l] of told.get(id!)!.legs) if (!was.legs.some((x: any) => legKey(x) === name && x.quantity === l.quantity)) no(`${name} was not reviewed`)
         if (doubt(id!)) no('its reports disagree')
       }
@@ -3370,6 +3567,9 @@ describe('whatever happens at tastytrade and however it is told', () => {
       if (row.principal.kind === 'agent')
         for (const x of [id, ...(context.components ?? []), ...members(row.targetComplexId ?? (id && says(id, 'complex-order-id')) ?? 'none')])
           for (const l of told.get(x!)?.legs.values() ?? []) if (l.symbol !== 'AAPL') no(`#${x} has ${l.symbol}, and the agent may only trade stock`)
+      if (row.principal.kind === 'agent')
+        for (const x of [id, ...(context.components ?? [])])
+          if (x && told.has(x) && (unnamed(x) || told.get(x)!.main?.types.includes('Equity Option'))) no(`#${x} has or may have an option, and the agent may only trade stock`)
       if (row.operation !== 'cancel')
         for (const { symbol } of context.legs!) for (const [x, t] of told) if (doubt(x) && [...t.legs.values()].some((l) => l.symbol === symbol)) no(`the reports of #${x} disagree`)
       for (const { symbol, effect, executed, quantity } of context.effects ?? []) {
@@ -3482,6 +3682,75 @@ describe('whatever happens at tastytrade and however it is told', () => {
       }
     }
 
+    // ---- an upgrade from main
+    /** The order each change was reviewed on. */
+    const originals = new Map<string, Order>()
+    /**
+     * The orders in the place of others that had filled one of their legs
+     * whole. Main saved with those that this leg was sent, and nothing that
+     * says that they don't have it: they stay in doubt.
+     */
+    const lessLegs = () => [...truth.values()].some(([raw]) => raw['replaces-order-id'] && raw.legs.length < now(String(raw['replaces-order-id'])).legs.length)
+    /** The server is replaced by this one while main's data is there: what it was told is what that data says, and all else is forgotten. */
+    const upgraded = (dir: string) => {
+      count('an upgrade')
+      log.push('  that was main')
+      const dates = new Map<string, boolean>()
+      const { requests, fills } = madeOld(dir, originals, (id) => dates.get(id) ?? (dates.set(id, chance(0.3)), dates.get(id)!))
+      thin = chance(0.5)
+      told.clear()
+      saved.clear()
+      const versions = new Map<string, { status: string; at?: number }[]>()
+      const legs = (id: string, of: { symbol: string; action: string; quantity?: number; filled?: number }[] = []) => {
+        const t = toldOf(id)
+        for (const l of of) {
+          const was = t.legs.get(legKey(l))
+          t.legs.set(legKey(l), { symbol: l.symbol.replace(/ +/, '  '), quantity: Math.max(was?.quantity ?? 0, l.quantity ?? 0, l.filled ?? 0), filled: Math.max(was?.filled ?? 0, l.filled ?? 0) })
+        }
+      }
+      const was = (id: string, status: string, at?: number, of: { quantity?: number; filledQuantity?: number; types?: string[] } = {}) => {
+        const { main = { quantity: 0, types: [], filled: 0 } } = toldOf(id)
+        toldOf(id).main = { quantity: Math.max(main.quantity, of.quantity ?? 0), types: [...main.types, ...(of.types ?? [])], filled: Math.max(main.filled, of.filledQuantity ?? 0) }
+        if (status) versions.set(id, [...(versions.get(id) ?? []), { status, at }])
+      }
+      /** Such a fact of an order never changes. */
+      const fact = (id: string, field: string, value: unknown) => value && (toldOf(id).says[field] = { version: 0, value: Number(value), at: words })
+      for (const { operation, target_order_id: target, target_complex_id, broker, context } of requests) {
+        const { components = [], targetTypes = [], legs: sent, original, listed, done = [] } = context
+        const group = target_complex_id ?? context.group ?? broker?.complexOrderId
+        const orders = broker?.orders ?? []
+        for (const o of orders) {
+          if (o.role === 'original' && o.status === 'Replace Requested' && !o.updatedAt && !o.quantity) continue // only what main expected
+          was(o.id, o.status, o.updatedAt, o)
+          if (o.id === broker!.orderId && o.role !== 'target') legs(o.id, sent?.map((l) => (operation === 'replace' ? { ...l, quantity: 0 } : l)))
+          if (o.role === 'target' || o.role === 'member' || operation === 'bracket') fact(o.id, 'complex-order-id', group)
+          if (o.role === 'replacement' && (operation === 'replace' || orders.length === 2)) fact(o.id, 'replaces-order-id', operation === 'replace' ? target : orders.find((x) => x !== o)!.id)
+        }
+        if (original) was(target!, original.status, original.updatedAt), legs(target!, original.legs)
+        if ((components.length === 1 && !group) || components.length === targetTypes.length) components.forEach((id, i) => was(id, '', undefined, { types: components.length === 1 && !group ? targetTypes : [targetTypes[i]] }))
+        for (const o of listed?.orders ?? []) legs(o.id, o.meaning.legs)
+        for (const { id } of listed?.entries ?? []) fact(id, 'complex-order-id', group)
+        for (const id of done) was(id, 'Cancelled'), fact(id, 'complex-order-id', group)
+      }
+      for (const { id, leg, filled } of fills) legs(id, [{ action: leg.slice(0, leg.indexOf(' ', leg.indexOf(' to ') + 4)), symbol: leg.slice(leg.indexOf(' ', leg.indexOf(' to ') + 4) + 1), filled }])
+      for (const [id, all] of versions) {
+        const t = toldOf(id)
+        const ended = all.filter((x) => ENDED.includes(x.status))
+        // One without a date says nothing of when: of those the furthest along counts.
+        const { status, at } = (ended.length ? ended : all).reduce((a, b) => ((b.at ?? 0) > (a.at ?? 0) || (b.at === a.at && ORDER_STATUS_RANK(b.status) > ORDER_STATUS_RANK(a.status)) ? b : a))
+        const known = truth.get(id)!
+        const exact = known.findLastIndex((v) => v.status === status && v['updated-at'] === at)
+        const version = ended.length ? known.length - 1 : exact < 0 ? known.findIndex((v) => v.status === status) : exact
+        t.says.status = { version, value: status, at: words }
+        t.newest = at ?? 0
+        t.whole = status === 'Filled'
+        const rows = requests.flatMap((r) => (r.broker?.orders ?? []).flatMap((x) => (x.id === id && gone.has(r.id) ? [{ r, status: x.status }] : [])))
+        if (ended.length || new Set(all.map((x) => !x.at)).size === 1)
+          saved.set(id, { status, at: at ?? 0, cancelling: rows.some(({ r, status }) => r.operation === 'cancel' && r.dispatch === 'acknowledged' && status === 'Cancel Requested'), by: new Map(rows.map(({ r, status }) => [r.id, status])) })
+        log.push(`  main had #${id}: ${status} ${at ?? 'without a date'}, ${[...t.legs].map(([name, l]) => `${name} ${l.filled}/${l.quantity}`)} of ${t.main!.quantity}`)
+      }
+    }
+
     // ---- what people do, and what must be true all the while
     const doing = new Set<Promise<unknown>>()
     const start = (what: string, p: Promise<unknown>) => {
@@ -3550,6 +3819,8 @@ describe('whatever happens at tastytrade and however it is told', () => {
     const review = (ask: (who: EnginePrincipal) => Promise<{ id: string; review: string }>, who = chance(0.2) ? stockAgent() : device()) =>
       ask(who).then((i) => {
         reviews.push(i.id)
+        const { operation, targetOrderId } = d!.engine.row(i.id)!
+        if (operation === 'replace') originals.set(i.id, structuredClone(store().recordOf(targetOrderId!)!))
         by.set(i.id, who)
         log.push(`  reviewed ${i.id.slice(0, 4)}: ${i.review}`)
         return i.id
@@ -3649,7 +3920,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
       else if (what < 43) reading()
       else if (what < 55) held.splice(below(held.length), 1)[0]?.()
       else if (what < 75) reviewing()
-      else if (what < 97) {
+      else if (what < 96) {
         const ready = reviews.filter((id) => d!.engine.view(id)?.outcome === 'reviewed')
         if (ready.length) {
           const id = ready.at(-1)!
@@ -3666,7 +3937,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
         saved.clear()
         for (const [id, t] of told) {
           t.heard = []
-          const { order: o, newest } = d.engine.orderBook('A1').load!(id)!
+          const { order: o, newest } = d.engine.orderBook('A1').load!(id) ?? { order: {} as Order } // main may have had less than a record of it
           const ours = d.engine.list().filter((i) => gone.has(i.id)).flatMap((i) => (i.broker?.orders ?? []).flatMap((x) => (x.id === id && x.status ? [{ i, status: x.status }] : [])))
           if (o.status) saved.set(id, { status: o.status, at: newest ?? 0, cancelling: ours.some(({ i, status }) => i.operation === 'cancel' && i.outcome === 'accepted' && status === 'Cancel Requested'), by: new Map(ours.map(({ i, status }) => [i.id, status])) })
         }
@@ -3679,7 +3950,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
           held.length = 0
           doing.clear()
           errors.length = 0
-          await restart([...truth.keys()].map((id) => tell(answers(id), { session, words })))
+          await restart([...truth.keys()].map((id) => tell(answers(id), { session, words })), chance(0.6) && !lessLegs() ? upgraded : undefined)
           wire()
         } else {
           log.push('a new session')
@@ -3750,7 +4021,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
       }
       if (process.env.ORDER_HISTORIES) console.log(JSON.stringify(counts))
       expect(failed).toEqual([])
-      for (const what of ['place', 'a close', 'bracket', 'replace', 'cancel', 'a group cancel', 'another cancel']) expect(counts[what] ?? 0).toBeGreaterThan(0)
+      for (const what of ['place', 'a close', 'bracket', 'replace', 'cancel', 'a group cancel', 'another cancel', 'an upgrade']) expect(counts[what] ?? 0).toBeGreaterThan(0)
     },
     3_600_000
   )

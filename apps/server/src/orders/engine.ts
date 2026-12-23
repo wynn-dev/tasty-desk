@@ -307,7 +307,7 @@ const cancelReads = (again: unknown) => (again ? CANCEL_AGAIN : ['status'])
 
 /** Why an order can't be changed: also when what is left of it is not known. */
 function unchangeable(orders: Order[]): string | undefined {
-  const partly = orders.find((o) => o.legs.some((l) => l.remainingQuantity === undefined))
+  const partly = orders.find((o) => !isTerminal(o.status) && o.legs.some((l) => l.remainingQuantity === undefined))
   return unreadable(orders) ?? (partly && `Tastytrade did not say how much of order ${partly.id} remains`)
 }
 

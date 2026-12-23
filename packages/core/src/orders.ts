@@ -262,7 +262,7 @@ export function describeOpenOrder(o: Order): string {
     const left = Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
     return `${l.action || '(action unknown)'} ${left === l.quantity ? `${left} ${nameOf(l.symbol, l.instrumentType)}` : `${left} of ${l.quantity} ${nameOf(l.symbol, l.instrumentType)} remaining`}`
   })
-  for (const l of o.missingLegs ?? []) legs.push(`${l.action} ${nameOf(l.symbol, l.instrumentType)} (missing from tastytrade's last report)`)
+  for (const l of o.missingLegs ?? []) legs.push(`${l.symbol ? `${l.action} ${nameOf(l.symbol, l.instrumentType)}` : 'another leg'} (missing from tastytrade's last report)`)
   return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatusText(o)].join(' · ')}`
 }
 

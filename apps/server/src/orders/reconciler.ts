@@ -201,7 +201,7 @@ export class Reconciler {
   /** The known legs that a report of a filled order leaves out: they filled too. */
   private leftOut(account: string, o: Order): { leg: string; filled: number }[] {
     const known = this.legs(account, o)
-    return known.filter((k, i) => ![...o.legs, ...known.slice(0, i)].some((l) => sameLeg(l, k))).map((k) => ({ leg: legName(k), filled: k.quantity }))
+    return known.filter((k, i) => k.symbol && ![...o.legs, ...known.slice(0, i)].some((l) => sameLeg(l, k))).map((k) => ({ leg: legName(k), filled: k.quantity }))
   }
 
   /**

@@ -48,7 +48,9 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
   const grid = p.get('grid')
   if (grid === 'text' || grid === 'canvas') settings.set((s) => ({ ...s, grid }))
   const pose = p.get('pose')
-  if (pose) layoutOverride.set(pose === 'auto' ? null : ((DUO_POSES as Record<string, LayoutInput>)[pose] ?? null))
+  const fold = () => layoutOverride.set(pose === 'auto' ? null : ((DUO_POSES as Record<string, LayoutInput>)[pose!] ?? null))
+  // `posein`: folds later, when what the test opened meanwhile is over the desk
+  if (pose) Number(p.get('posein')) > 0 ? setTimeout(fold, Number(p.get('posein'))) : fold()
   const text = p.get('text')
   if (text) forcedText.set(Number(text) || null)
   const tab = p.get('tab')

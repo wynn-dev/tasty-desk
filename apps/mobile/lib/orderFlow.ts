@@ -2,6 +2,7 @@
 // server), one signed send, then whatever the server reports. Never resends.
 import type { OrderIntent } from '@tasty-desk/core/types'
 import { ERR, RpcError, type PreviewParams } from '@tasty-desk/protocol'
+import { saysOutcome } from './intents'
 import { createStore, type Store } from './store'
 import { canSend, step, type FlowEvent, type Phase } from './ticketMachine'
 
@@ -29,7 +30,8 @@ export interface OrderFlow<P> {
   review(params: P, label: (i: OrderIntent) => string, note?: string): Promise<void>
   /** the review could not even be asked for */
   fail(messages: string[]): void
-  send(): Promise<void>
+  /** what came of it; undefined: nothing to send, or the phone left the server meanwhile */
+  send(): Promise<Phase | undefined>
   /** the server reported an intent */
   note(i: OrderIntent): void
   /** the phone left the server this is about: start empty, and drop every answer still to come from there. A send in flight is only let go here: it was sent */
@@ -72,7 +74,7 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
       if (at !== left) return
       sink.put(i)
       dispatch({ type: 'intent', intent: i })
-      if (i.outcome !== 'reviewed') return
+      if (i.outcome !== 'reviewed' && saysOutcome(i)) return
     } catch (e) {
       if (at !== left) return
       if (e instanceof RpcError && e.code === ERR.notFound) return sink.notFound()
@@ -80,10 +82,10 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
     setTimeout(() => void ask(id, at), RECHECK_MS)
   }
 
-  const start = () => {
+  const start = (note?: string) => {
     clearTimeout(expiry)
     const n = ++seq
-    dispatch({ type: 'review', seq: n })
+    dispatch({ type: 'review', seq: n, note })
     return n
   }
 
@@ -101,7 +103,7 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
     },
     async review(params, label, note) {
       if (sending) return
-      const n = start()
+      const n = start(note)
       const started = Date.now()
       try {
         const i = await api.preview(params)
@@ -118,19 +120,22 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
     },
     async send() {
       const p = phase.get()
-      if (sending || !canSend(p)) return
+      if (sending || !canSend(p)) return undefined
       clearTimeout(expiry)
-      if (Date.now() >= until) return dispatch({ type: 'expired', id: p.intent.id })
+      if (Date.now() >= until) {
+        dispatch({ type: 'expired', id: p.intent.id })
+        return phase.get()
+      }
       const at = left
       sending = true
       dispatch({ type: 'send' })
       try {
         const i = await api.submit(p.intent, signedWords(p))
-        if (at !== left) return
+        if (at !== left) return undefined
         sink.put(i)
         dispatch({ type: 'answered', intent: i })
       } catch (e) {
-        if (at !== left) return
+        if (at !== left) return undefined
         const message = (e as Error)?.message ?? String(e)
         if (isLostAnswer(e)) {
           sink.lost(p.intent)
@@ -143,6 +148,7 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
       } finally {
         if (at === left) sending = false
       }
+      return phase.get()
     }
   }
 }

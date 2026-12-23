@@ -1,0 +1,58 @@
+// What became of a confirmed order, until it was seen. The ticket shows it
+// where it was sent; a fold, a turn, another tab or a new order can take the
+// ticket off the screen first, so the app keeps it here (app/Answers.tsx).
+import type { OrderIntent } from '@tasty-desk/core/types'
+import { signedWords } from './orderFlow'
+import { createStore } from './store'
+import type { Phase } from './ticketMachine'
+
+export interface Answer {
+  /** the order in the words that were signed */
+  words: string
+  intent: OrderIntent
+  /** why nothing went out; else what became of it is the intent's to say */
+  notSent?: string
+}
+
+export const unseen = createStore<readonly Answer[]>([])
+/** The ticket is on the screen. */
+export const ticketShown = createStore(false)
+
+/** On screen this long, it was seen: less can be the last moment of a screen being folded away. */
+export const SEEN_MS = 1000
+
+const reasons = (p: Extract<Phase, { kind: 'failed' }>) => p.messages.join(' · ')
+
+/** The order `sent` was confirmed, and `p` is what came of it. */
+export function keepAnswer(sent: { label: string; intent: OrderIntent }, p: Phase) {
+  const why = p.kind === 'failed' ? reasons(p) : p.kind === 'reviewed' ? p.note : undefined
+  if (p.kind !== 'sent' && !why) return
+  const a: Answer = { words: signedWords(sent), intent: p.kind === 'sent' ? p.intent : sent.intent, ...(why ? { notSent: why } : {}) }
+  unseen.set((l) => [...l.filter((x) => x.intent.id !== a.intent.id), a])
+}
+
+export function answerSeen(id: string) {
+  unseen.set((l) => (l.some((a) => a.intent.id === id) ? l.filter((a) => a.intent.id !== id) : l))
+}
+
+/** The ticket says it itself. */
+export const inTicket = (a: Answer, p: Phase) =>
+  p.kind === 'failed' ? a.notSent === reasons(p) : (p.kind === 'sent' || (p.kind === 'reviewed' && !!p.note)) && p.intent.id === a.intent.id
+const said = (p: Phase) => unseen.get().find((a) => inTicket(a, p))?.intent.id
+
+/** The ticket is on the screen and says `p`; `visible`: to somebody. Returns what to do when that changes. */
+export function showInTicket(p: Phase, visible = true): () => void {
+  ticketShown.set(true)
+  const id = visible ? said(p) : undefined
+  const seen = id ? setTimeout(() => answerSeen(id), SEEN_MS) : undefined
+  return () => {
+    clearTimeout(seen)
+    ticketShown.set(false)
+  }
+}
+
+/** The person goes on from what the ticket says: seen, if it was on the screen. */
+export function goOn(p: Phase) {
+  const id = ticketShown.get() ? said(p) : undefined
+  if (id) answerSeen(id)
+}

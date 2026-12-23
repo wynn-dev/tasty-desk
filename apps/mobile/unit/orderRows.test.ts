@@ -1,7 +1,8 @@
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { cancelOf } from '../lib/intents'
-import { donePrice, doneStatus, doneWords, orderActions, priceName, priceOf } from '../lib/orderRows'
+import { donePrice, doneStatus, orderActions, priceName, priceOf } from '../lib/orderRows'
+import { orderWords } from '../lib/ticket'
 import { intentOf } from './intents'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
@@ -12,12 +13,12 @@ const order = (x: Partial<Order> = {}): Order => ({ id: '77', accountNumber: 'SI
 describe('order rows', () => {
   it('names a filled order by what filled, not by what remains', () => {
     const o = order({ status: 'Filled', legs: [leg({ remainingQuantity: 0, fills: [{ price: 315.8, quantity: 1 } as never] })] })
-    expect([doneWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 1 JPM', 'Filled', '315.80'])
+    expect([orderWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 1 JPM', 'Filled', '315.80'])
   })
 
   it('says how much of a cancelled order filled, and at what average', () => {
     const o = order({ status: 'Cancelled', legs: [leg({ quantity: 3, remainingQuantity: 0, fills: [{ price: 10, quantity: 1 } as never, { price: 11, quantity: 1 } as never] })] })
-    expect([doneWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 3 JPM', 'Cancelled, 2 of 3 filled', '10.50'])
+    expect([orderWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 3 JPM', 'Cancelled, 2 of 3 filled', '10.50'])
     expect(donePrice(order({ status: 'Cancelled' }))).toBe('315.83')
     expect(donePrice(order({ status: 'Cancelled', orderType: 'Market', price: undefined, priceEffect: undefined }))).toBe('—')
   })

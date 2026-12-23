@@ -51,6 +51,7 @@ vi.mock('../lib/conn', () => {
     conn: { get: () => ({ state: 'ready', device: { id: world.device }, pairing: { serverId: world.server.id }, status: { env: world.server.env } }) },
     getClient: () => world.client,
     signingClient: () => world.client,
+    takeIntents: async (_: unknown, i: OrderIntent) => (await import('../lib/intents')).putIntents(i),
     onServer: (name: string, fn: () => void) => (name === 'ready' ? world.ready : name === 'intent' ? world.events : []).push(fn),
     call: async (method: string, p: { intentId: string }) => {
       const { server } = world

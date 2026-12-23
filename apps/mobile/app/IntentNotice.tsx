@@ -7,14 +7,15 @@ import { conn } from '../lib/conn'
 import { tradeGate } from '../lib/gate'
 import { isOpen, NO_RECORD } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
-import { acknowledge, letGo, noRecord, recheck, type CancelTarget } from '../lib/orders'
+import { acknowledge, letGo, noRecord, recheck } from '../lib/orders'
+import { openCancel } from '../lib/orderSheet'
 import type { SentAction } from '../lib/sent'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { envLabel, plainWords } from '../lib/ticket'
 import { IntentOutcome, Summary } from './IntentView'
 
-export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderIntent; testID: string; onCancel: (t: CancelTarget) => void }) {
+export function IntentNotice({ intent: i, testID }: { intent: OrderIntent; testID: string }) {
   const c = useStore(conn)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -51,7 +52,7 @@ export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderInt
             type="button"
             className="btn btnSm"
             disabled={busy || !tradeGate(c).canModify}
-            onClick={() => onCancel({ accountNumber: i.accountNumber, orderId: x.orderId, after: i.id })}
+            onClick={() => openCancel({ accountNumber: i.accountNumber, orderId: x.orderId, after: i.id })}
             data-testid={`${testID}-again-${x.orderId ?? 'all'}`}
           >
             Cancel {x.orders.map((id) => `#${id}`).join(', ')} again

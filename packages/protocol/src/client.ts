@@ -1,5 +1,5 @@
 import { isTerminal } from '@tasty-desk/core/orderStatus'
-import type { AgentApproval, ConnectionStatus, DeviceInfo, OrderIntent, QuoteBatch } from '@tasty-desk/core/types'
+import { INTENT_OUTCOMES, type AgentApproval, type ConnectionStatus, type DeviceInfo, type OrderIntent, type QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
 import { approvalContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
 import { challengePayload, randomBase64Url, toBase64Url, type DeviceSigner } from './crypto'
@@ -611,7 +611,7 @@ export class TastyDeskClient {
   }
 
   private noteIntent(i: OrderIntent) {
-    if (!this.inflight.has(i.id)) return
+    if (!this.inflight.has(i?.id)) return
     if (FINAL_OUTCOMES.has(i.outcome) && !workingOrder(i)) this.inflight.delete(i.id)
   }
 
@@ -640,9 +640,7 @@ export class TastyDeskClient {
   /** Send a reviewed intent. At most once, whatever happens to the connection. */
   async submitIntent(params: SubmitParams, opts?: OrderCallOptions): Promise<OrderIntent> {
     this.inflight.set(params.intentId, params.accountNumber)
-    const i = await this.submitCall(params, opts)
-    this.noteIntent(i)
-    return i
+    return this.answered(params.intentId, await this.submitCall(params, opts))
   }
 
   /**
@@ -652,7 +650,16 @@ export class TastyDeskClient {
    */
   async submitConfirmed(intent: OrderIntent, confirm: TradeConfirmer, summary: string): Promise<OrderIntent> {
     const params = { intentId: intent.id, accountNumber: intent.accountNumber }
-    const i = await this.confirmedCall('orders.submit', params, intentContent(intent), confirm, summary, () => this.inflight.set(intent.id, intent.accountNumber))
+    return this.answered(
+      intent.id,
+      await this.confirmedCall('orders.submit', params, intentContent(intent), confirm, summary, () => this.inflight.set(intent.id, intent.accountNumber))
+    )
+  }
+
+  /** The answer to a send. One that does not say what became of this intent is a lost answer: it went out, and more is not known. */
+  private answered(intentId: string, i: OrderIntent): OrderIntent {
+    if (i?.id !== intentId || !INTENT_OUTCOMES.includes(i.outcome))
+      throw new RpcError(ERR.connectionLost, "The server's answer did not say what became of this order action, so its outcome is unknown. It is never sent twice; check Orders before trying again.")
     this.noteIntent(i)
     return i
   }

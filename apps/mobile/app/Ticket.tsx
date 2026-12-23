@@ -6,7 +6,8 @@ import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import { One } from 'one'
 import * as UI from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { showInTicket, unseen } from '../lib/answers'
 import { orderNow } from '../lib/changed'
 import { conn } from '../lib/conn'
 import { account, everyOrder, positionQty } from '../lib/data'
@@ -16,6 +17,7 @@ import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { useKeyboardHeight } from '../lib/keyboard'
+import { lock } from '../lib/lock'
 import { tradable } from '../lib/openContract'
 import { signedWords, tail } from '../lib/orderFlow'
 import { editTicket, newTicket, review, send, ticketPhase } from '../lib/orders'
@@ -437,8 +439,18 @@ function SentOrder({ phase: p }: { phase: Sent }) {
   return <>{signedWords(now ? { ...p, label: describeChanged(p.intent, now) } : p)}</>
 }
 
+/** Nobody reads the screen of an app that is locked or not in front. */
+function useVisible(): boolean {
+  const locked = useStore(lock, (l) => l.locked)
+  const active = useSyncExternalStore((l) => One.AppState.subscribe(l), () => One.AppState.current() === 'active')
+  return active && !locked
+}
+
 function ReviewPanel({ gate }: { gate: Gate }) {
   const p = useStore(ticketPhase)
+  const visible = useVisible()
+  const kept = useStore(unseen)
+  useEffect(() => showInTicket(p, visible), [p, visible, kept])
   if (p.kind === 'editing') return <div className="section"><span className="muted" style={{ fontSize: pt(12) }}>Review shows the buying-power effect and fees before anything is sent.</span></div>
   if (p.kind === 'reviewing') return <div className="section"><span className="muted">Dry run…</span></div>
   if (p.kind === 'failed')

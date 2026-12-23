@@ -24,6 +24,7 @@ import { useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
 import { barText, useTextScale } from '../lib/textScale'
 import { AccountLine, AccountPicker, AccountScreen, Orders, Positions } from './Account'
+import { Answers } from './Answers'
 import { EnvTag } from './bits'
 import { Chain } from './Chain'
 import { ChartPanel } from './ChartPanel'
@@ -50,7 +51,7 @@ export function Shell({ force }: { force?: LayoutInput }) {
     body = (
       <>
         <ChartPanel testID="chart-full" space={space} />
-        <FailedBanner />
+        <Banners />
       </>
     )
   else if (layout.mode === 'compact') body = <Compact shape={shape} space={space} onSettings={openSettings} />
@@ -138,6 +139,14 @@ export function ConnBadge() {
   )
 }
 
+/** What belongs on every screen: a refused connection, and what became of an order whose ticket is gone from the screen. */
+const Banners = () => (
+  <>
+    <FailedBanner />
+    <Answers />
+  </>
+)
+
 function FailedBanner() {
   const c = useStore(conn)
   if (c.state !== 'failed') return null
@@ -205,7 +214,7 @@ function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Spac
           </>
         )}
       </PaneTop>
-      <FailedBanner />
+      <Banners />
       <div className="col grow" style={{ '--below': `${TABBAR + 1 + space.bottom}px` }}>
         {tab === 'watch' ? <Watchlist openTab="chart" /> : null}
         {tab === 'chart' ? <ChartPanel compact corner={corner} /> : null}
@@ -439,7 +448,7 @@ function Desk({ columns, shape, space, onSettings }: { columns: 2 | 3; shape: La
   return (
     <div className="col grow" style={{ paddingBottom: space.bottom, '--below': `${space.bottom}px` }}>
       <DeskBar width={room} space={space} onSettings={onSettings} withAccount />
-      <FailedBanner />
+      <Banners />
       <div className="row grow" style={{ alignItems: 'stretch' }}>
         {columns === 3 ? (
           <>
@@ -486,9 +495,9 @@ function Split({ first, second, axis, shape, fullscreen, onSettings }: { first: 
     <div className="grow" style={{ position: 'relative', backgroundColor: 'var(--bg)' }} data-testid={`split-${axis}`}>
       <div className="col" style={place(first, a)} data-testid="segment-first">
         {fullscreen ? null : <DeskBar width={first.width - a.left - a.right} space={a} onSettings={onSettings} withAccount={!roomy} />}
-        {fullscreen ? null : <FailedBanner />}
+        {fullscreen ? null : <Banners />}
         {fullscreen ? <ChartPanel key="full" testID="chart-full" space={{ ...a, bottom: 0 }} /> : <ChartPanel compact={axis === 'column'} />}
-        {fullscreen ? <FailedBanner /> : null}
+        {fullscreen ? <Banners /> : null}
       </div>
       <div className="col" style={place(second, b)} data-testid="segment-second">
         <SidePanel width={second.width - b.left - b.right} space={{ ...b, left: 0, right: 0 }} withWatch withAccount={roomy} />

@@ -1,8 +1,9 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
 import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
+import { executedLeg, isDone } from './orderStatus'
 import { nameOf, parseOcc } from './symbols'
-import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
+import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
 export const ORDER_TYPES: { id: OrderType; label: string }[] = [
   { id: 'Limit', label: 'LMT' },
@@ -204,9 +205,17 @@ export function describeChanged(i: OrderIntent, now: Changed): string {
   return inWords({ ...terms, legs: terms.legs.length ? terms.legs : order.legs }, i.env, exits?.map(exit))
 }
 
-/** A working order's legs in words, with what is left to fill. */
+/**
+ * The size a leg of an order goes by, everywhere: what is left of it while the
+ * order works, and its original size once the order is done. What is left is
+ * what is not known to have filled; a report can come without its remaining quantity.
+ */
+export const leftOf = (o: Pick<Order, 'status' | 'legs'>, l: OrderLeg): number =>
+  isDone(o) ? l.quantity : Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
+
+/** An order's legs in words, each with the size it goes by (`leftOf`). */
 export function orderWords(o: Order): string {
-  return o.legs.map((l) => `${l.action.replace(' to ', ' ').toUpperCase()} ${l.remainingQuantity ?? l.quantity} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
+  return o.legs.map((l) => `${l.action.replace(' to ', ' ').toUpperCase()} ${leftOf(o, l)} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
 }
 
 /** The price a change moves: the trigger of a stop, else the limit. */

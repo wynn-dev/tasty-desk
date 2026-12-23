@@ -177,6 +177,14 @@ describe('marks on strikes', () => {
     expect(m.get('A P95')!.orders).toMatchObject([{ id: '3', side: 'sell', quantity: 2, legs: 1 }])
   })
 
+  it('says what is left of an order whose report lacks the remaining quantity, and nothing of one that filled', () => {
+    const filled = (id: string, quantity: number) => {
+      const o = order(id, 'Live', [['A C100', 'Buy to Open', 10]])
+      return { ...o, legs: [{ ...o.legs[0], fills: [{ price: 1, quantity }] }] } as Order
+    }
+    expect(chainMarks([], [filled('1', 6), filled('2', 10)]).get('A C100')!.orders).toMatchObject([{ id: '1', quantity: 4 }])
+  })
+
   it('nets strategy legs on the expiration on screen', () => {
     const l = (strike: number, right: 'call' | 'put', side: 'buy' | 'sell', ratio: number, expKey = 'e') => ({ expKey, strike, right, side, ratio })
     const m = legMarksOn([l(95, 'call', 'buy', 1), l(100, 'call', 'sell', 2), l(105, 'call', 'buy', 1), l(105, 'call', 'sell', 1), l(100, 'put', 'buy', 1, 'far')], 'e')

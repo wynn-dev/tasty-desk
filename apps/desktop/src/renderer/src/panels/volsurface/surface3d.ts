@@ -529,7 +529,8 @@ export class Surface3D implements View {
     if (on && sel?.point) {
       drop(on, 'rgba(224, 163, 54, 0.5)')
       const [x, y] = ring(on, c.accent)
-      if (!over) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
+      // out of the picture, zoomed in: its tag would be cut
+      if (!over && y > 0 && y < h) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
     }
     if (over && hover) {
       drop(over, 'rgba(255, 255, 255, 0.55)')

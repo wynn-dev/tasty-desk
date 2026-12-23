@@ -826,7 +826,8 @@ td.clickable:hover {
   mask:
     linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent),
     linear-gradient(#000 0 0) bottom / 100% 1px no-repeat;
-  animation: side-cut-left linear both, side-cut-right linear both;
+  /* the timeline is the scroll: any time but none will do */
+  animation: side-cut-left 1s linear both, side-cut-right 1s linear both;
   animation-timeline: scroll(self inline);
   animation-range: 0 24px, calc(100% - 24px) 100%;
 }

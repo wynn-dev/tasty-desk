@@ -140,6 +140,52 @@ test('a slip across two expiration labels in the heatmap leaves the selection al
   await surface.getByRole('button', { name: 'Surface' }).click()
 })
 
+test('no IV label is cut at the edge, at any size of the panel, turned or zoomed', async () => {
+  test.slow()
+  const { page } = a
+  const surface = panel(page, 'surface')
+  const canvas = surface.locator('.vs-main canvas')
+  let named = 0
+  for (const view of ['Smile', 'Term', 'Skew', 'Heatmap', 'Surface']) {
+    await surface.getByRole('button', { name: view, exact: true }).click()
+    await expect.poll(() => frames(canvas)).toBeGreaterThan(0)
+    const { cut, whole } = await surface.locator('.panel').first().evaluate(async (panel: HTMLElement, turns) => {
+      const c = panel.querySelector('.vs-main canvas') as any
+      const ctx = c.getContext('2d') as CanvasRenderingContext2D
+      const cut = new Set<string>()
+      let whole = 0
+      let turn = ''
+      ctx.fillText = function (s: string, x: number, y: number) {
+        const w = this.measureText(s).width
+        const l = this.textAlign === 'center' ? x - w / 2 : this.textAlign === 'right' ? x - w : x
+        const { w: W, h: H } = c.__stage
+        // a label is in the picture, whole, or not in it at all
+        if (/%$|^IV/.test(s) && l < W && l + w > 0 && y > -5 && y < H + 5) {
+          if (l < 0 || l + w > W || y < 4 || y > H - 4) cut.add(`${W}x${H}${turn}: ${s}`)
+          else whole++
+        }
+        CanvasRenderingContext2D.prototype.fillText.call(this, s, x, y)
+      }
+      const was = c.__stage.current.pose
+      for (const [yaw, zoom] of turns)
+        for (let w = 160; w <= innerWidth; w += 48)
+          for (const h of [120, 200, 300, 440, innerHeight]) {
+            if (yaw !== undefined) c.__stage.current.pose = { ...was, yaw, zoom }
+            panel.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:${h}px`
+            for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done))
+            if (yaw !== undefined) turn = ` yaw ${yaw} zoom ${zoom}`
+          }
+      if (was) c.__stage.current.pose = was
+      delete (ctx as any).fillText
+      panel.style.cssText = ''
+      return { cut: [...cut], whole }
+    }, view === 'Surface' ? [[-0.62, 1], [0.8, 1], [2.4, 1], [-2.2, 1], [-0.62, 2.2]] : [[undefined, undefined]])
+    expect(cut, view).toEqual([])
+    named += whole
+  }
+  expect(named).toBeGreaterThan(200)
+})
+
 test('draws only while it is seen, shares one WebGL context and gives it back', async () => {
   const { page } = a
   const canvas = panel(page, 'surface').locator('.vs-main canvas')

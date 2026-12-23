@@ -45,7 +45,7 @@ const GUTTER_WIDE = 84
 /** Fits between the digits of two neighbouring strikes. */
 const TAG_H = 11
 /** Around the text of spot's tag, both sides together. */
-const SPOT_PAD = 8
+const SPOT_PAD = 6
 /** Position, order and leg marks: they clear the level names on the lines above and below. */
 const MARK_H = 11
 const MARK_GAP = 2
@@ -106,17 +106,18 @@ interface Layout {
 /** Column widths by id, the strike column's and that of spot's tag: each as wide as its widest text so far. */
 type WidthId = ChainColumnId | 'strike' | 'spot'
 type Widths = Map<WidthId, number>
-const PRICE_W = 48
-const startWidths = (): Widths => new Map<WidthId, number>([...CHAIN_COLUMNS.map((c) => [c.id, c.width] as const), ['bid', PRICE_W], ['ask', PRICE_W], ['strike', 0], ['spot', 0]])
+const startWidths = (): Widths => new Map<WidthId, number>([...CHAIN_COLUMNS.map((c) => [c.id, c.width] as const), ['strike', 0], ['spot', 0]])
 
 /** Nothing is squeezed below its text: a panel narrower than `w` scrolls sideways, under the strikes. */
-function layoutColumns(panelW: number, chosen: readonly ChainColumnId[], widths: Widths, roomyStrike: number): Layout & { w: number } {
+function layoutColumns(panelW: number, chosen: readonly ChainColumnId[], widths: Widths, roomyStrike: number, wideStrike: number): Layout & { w: number } {
   const quotes = 2 * (widths.get('bid')! + widths.get('ask')!)
-  // What a panel has to spare goes to the strikes first (for the levels' names), then to every column.
-  const strikeW = Math.max(widths.get('strike')!, Math.min(roomyStrike, panelW - quotes))
+  // What a panel has to spare goes to the strikes first (for marks and the levels' names), then to more columns,
+  // and what these leave half to the strikes again, up to `wideStrike`, and half to every column.
+  let strikeW = Math.max(widths.get('strike')!, Math.min(roomyStrike, panelW - quotes))
   const w = Math.max(panelW, strikeW + quotes)
+  const fit = visibleChainColumns(chosen, Math.floor((w - strikeW) / 2), 0, widths)
+  strikeW += Math.max(0, Math.min(wideStrike - strikeW, (w - strikeW) / 2 - fit.reduce((sum, c) => sum + c.width, 0)))
   const strikeX = Math.floor((w - strikeW) / 2)
-  const fit = visibleChainColumns(chosen, strikeX, 0, widths)
   const place = (cols: ChainColumn[], right: Right, from: number, to: number): Col[] => {
     const extra = (to - from - cols.reduce((s, c) => s + c.width, 0)) / cols.length
     let x = from
@@ -731,8 +732,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       atlas = tryGetNumericAtlas(dpr, theme)
       // the narrowest strike column: its text and room for marks, or spot over it
       const least = Math.max(widths.get('strike')!, widestStrike + 2 * GUTTER_LEAST)
-      const spare = Math.ceil(Math.max(nameRoom, twoMarks, widths.get('spot')!, Math.min(GUTTER_WIDE, panelW * 0.07)))
-      ;({ w, ...layout } = layoutColumns(panelW, live.current.columns, new Map(widths).set('strike', least), widestStrike + 2 * spare))
+      const spare = Math.ceil(Math.max(nameRoom, twoMarks, widths.get('spot')!))
+      ;({ w, ...layout } = layoutColumns(panelW, live.current.columns, new Map(widths).set('strike', least), widestStrike + 2 * spare, widestStrike + 2 * GUTTER_WIDE))
       gutter = Math.floor((layout.strikeW - widestStrike) / 2)
       // Measured with the grid in it: a scrollbar under the columns takes some of the height.
       scrollEl.style.overflow = ''

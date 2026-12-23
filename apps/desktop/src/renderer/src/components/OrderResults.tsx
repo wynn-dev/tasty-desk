@@ -8,7 +8,6 @@ import { ActButton } from './ActButton'
 import { AskDismiss } from './AskDismiss'
 import { cleanError } from './common'
 
-const FADE_MS = 4000
 /** as long as the `result-new` animation */
 const ARRIVES_MS = 1600
 /** Where the bar has this much for it, the newest is on a line of its own; with less, only how many there are. */
@@ -20,6 +19,7 @@ const LINE_WINDOW_PX = 720
 interface Shown extends Verdict {
   id: string
   at: number
+  fadeAt?: number
   /** its account, or that it is an alarm */
   head: string
   about: string
@@ -38,6 +38,7 @@ function useShown(): Shown[] {
     .map((r) => ({
       id: r.ids[0],
       at: r.at,
+      fadeAt: r.fadeAt,
       kind: r.kind,
       text: r.text,
       brief: r.brief,
@@ -79,8 +80,8 @@ export function OrderResults() {
   const [open, setOpen] = useState<number>()
   const [, setNow] = useState(0)
   const now = Date.now()
-  const shown = all.filter((r) => r.kind !== 'ok' || r.at + FADE_MS > Math.min(now, open ?? now))
-  const fades = shown.filter((r) => r.kind === 'ok').map((r) => r.at + FADE_MS)
+  const shown = all.filter((r) => r.fadeAt === undefined || r.fadeAt > Math.min(now, open ?? now))
+  const fades = shown.flatMap((r) => r.fadeAt ?? [])
   const next = open === undefined && fades.length ? Math.min(...fades) : undefined
   useEffect(() => {
     if (next === undefined) return

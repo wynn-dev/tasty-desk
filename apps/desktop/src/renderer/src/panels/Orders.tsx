@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { nameOf } from '@shared/symbols'
@@ -64,13 +65,6 @@ function arrange(box: HTMLElement) {
   if (stacked !== was || resized) intoView(box.querySelector('.frozen-change-row'))
 }
 
-function priceText(o: Order) {
-  const parts: string[] = []
-  if (o.stopTrigger !== undefined) parts.push(`stop ${fmtExact(o.stopTrigger)}`)
-  if (o.price !== undefined) parts.push(`${fmtExact(o.price)}${o.priceEffect ? ` ${o.priceEffect === 'Debit' ? 'db' : 'cr'}` : ''}`)
-  return parts.join(' / ') || 'MKT'
-}
-
 /** Why this device can neither change nor cancel orders, when it cannot. */
 function useNoChanges(): string | undefined {
   const readOnly = !!useSettings()?.readOnly
@@ -100,6 +94,8 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
   const [err, setErr] = useState<string | null>(null)
   const [change, setChange] = useState<OrderIntent | null>(null)
   const [busy, setBusy] = useState(false)
+  const shown = withKnownEffect(o, useIntents().values())
+  const prices = orderPrices(shown)
   const working = !isDone(o)
   const noChanges = useNoChanges()
   /** bumps whenever a review becomes outdated: an answer for an older token is dropped */
@@ -225,7 +221,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
           )
         ) : (
           <span className={editable ? 'clickable' : ''} onClick={() => editable && startEdit()} title={editable ? `Click to change the ${priceName}` : o.editable && working ? noChanges : undefined}>
-            {priceText(o).split(' / ').map((p, i) => (
+            {prices.map((p, i) => (
               <Fragment key={i}>
                 {i > 0 && ' / '}
                 <span className="whole">{p}</span>
@@ -240,10 +236,10 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err && !(editing && !change) ? <span className="down"> · {err}</span> : null}
       </td>
-      <td className="num">{fmtFill(o)}</td>
+      <td className="num">{fmtFill(shown)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${priceText(o)}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
+          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${prices.join(' / ')}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
             Cancel
           </button>
         )}

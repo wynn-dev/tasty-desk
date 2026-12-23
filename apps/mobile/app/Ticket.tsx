@@ -2,13 +2,13 @@
 // stop, stop-limit; DAY / GTC / EXT / GTC EXT / GTD; OTOCO brackets.
 // Always reviewed first: the server dry-runs and stores the exact order. The
 // send button spells out that stored order, and Face ID / Touch ID signs it.
+import { orderNow } from '@tasty-desk/core/changed'
 import { isOption, nameOf } from '@tasty-desk/core/symbols'
 import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
 import { One } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { showInTicket, unseen } from '../lib/answers'
-import { orderNow } from '../lib/changed'
 import { conn } from '../lib/conn'
 import { account, everyOrder, positionQty } from '../lib/data'
 import { exactPx, px } from '../lib/format'
@@ -174,7 +174,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
             />
             {!single ? (
               <Seg<PriceEffect>
-                value={effectOf(d)}
+                value={phase.kind === 'sent' ? d.priceEffect : effectOf(d)}
                 options={[
                   { id: 'Debit', label: 'DEBIT' },
                   { id: 'Credit', label: 'CREDIT' }

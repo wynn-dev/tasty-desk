@@ -11,7 +11,7 @@ export function Seg<T extends string>({
   onChange,
   testID
 }: {
-  value: T
+  value: T | undefined
   options: readonly { id: T; label: string }[]
   onChange: (v: T) => void
   testID?: string

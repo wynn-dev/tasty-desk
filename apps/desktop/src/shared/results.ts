@@ -1,3 +1,4 @@
+import type { LostExit } from '@tasty-desk/core/brackets'
 import { cancelResultText } from '@tasty-desk/core/cancels'
 import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
@@ -10,6 +11,8 @@ export interface OrderResult {
   /** the intent's id, or the id a quick send asked with when it did not even get one */
   id: string
   at: number
+  /** A success interrupted by the lock or received during it gets its full time from unlock. Keep `at` for ordering. */
+  unlockedAt?: number
   accountNumber: string
   /** its latest state is in the app's intents; this one is what was answered */
   intent?: OrderIntent
@@ -75,6 +78,9 @@ export function resultVerdict(r: OrderResult, i = r.intent): Verdict {
   return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', ...parts(outcomeWords('Not sent', r.error), ': ') } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
 }
 
+/** Only successes fade. A later check of the same outcome changes neither time. */
+export const resultFadeAt = (r: OrderResult, v = resultVerdict(r)) => v.kind === 'ok' ? Math.max(r.at, r.unlockedAt ?? 0) + 4000 : undefined
+
 /** The stored results that can be read; anything else is left out. */
 export const readResults = (raw: unknown): OrderResult[] =>
   (Array.isArray(raw) ? raw : []).filter(
@@ -85,17 +91,21 @@ export interface ResultLine extends Verdict {
   /** the ids it goes by: its intent's, and the one it was asked with */
   ids: string[]
   at: number
+  fadeAt?: number
   accountNumber: string
   asked: string
   /** dismissing it tells the server these were seen; without any it is only this app's */
   seen?: OrderIntent[]
 }
 
+/** A lost exit is a result of its own: no ticket or New order that has its bracket's result hides or ends it. With another order that ended it is a new one. */
+export const lostId = (intentId: string, x: LostExit) => [intentId, x.exit, ...x.ended].join('/')
+
 const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, i?.clientRequestId].filter((x): x is string => !!x)
 
 /**
- * Every result there is to show, newest first. Unknown outcomes, fills, and
- * failures of what was sent come from the intents, so they also survive
+ * Every result there is to show, newest first. Unknown outcomes, fills,
+ * lost exits and failures of what was sent come from the intents, so they also survive
  * a restart; everything else from what main was asked for.
  */
 export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>): ResultLine[] {
@@ -105,13 +115,15 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
   const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: at(i), accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
   const lines = [
     ...cancelResults(all).map(({ intent, covers }) => line(intent, covers)),
-    ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i]))
+    ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i])),
+    ...all.flatMap((i) => (i.lostExits ?? []).map((x): ResultLine => ({ ids: [lostId(i.id, x)], at: x.at, accountNumber: i.accountNumber, asked: askedWords(i), kind: 'bad', text: x.text, brief: x.brief })))
   ]
   for (const r of results) {
     const i = r.intent && (intents.get(r.intent.id) ?? r.intent)
     // listed above, or dismissed
     if (i && (endedOtherwise(i) || i.outcome === 'unknown' || sendFailure(i))) continue
-    lines.push({ ids: idsOf(r, i), at: r.at, accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...resultVerdict(r, i) })
+    const v = resultVerdict(r, i)
+    lines.push({ ids: idsOf(r, i), at: r.at, fadeAt: resultFadeAt(r, v), accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...v })
   }
   return lines.sort((a, b) => b.at - a.at)
 }

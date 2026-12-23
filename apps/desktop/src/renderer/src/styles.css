@@ -68,7 +68,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 0 12px 0 80px; /* clear the macOS traffic lights */
+  padding: 0 12px 0 calc(80px / var(--titlebar-zoom, 1)); /* clear the macOS traffic lights */
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
@@ -2296,6 +2296,10 @@ body:has(.app.locked) .modal-backdrop {
 .app.stale .workspace .chart-host canvas {
   opacity: 0.62;
   transition: opacity 0.2s;
+}
+/* a sum with prices in it that are not live: as quiet, by itself */
+.app:not(.stale) .not-current {
+  opacity: 0.62;
 }
 .badge.stale {
   border: 1px dashed var(--line-strong);

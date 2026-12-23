@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { QF_ASK, QF_BID, QF_IV, QF_LAST, encodeQuote } from '@shared/ipc'
-import type { Quote, QuoteBatch } from '@shared/types'
+import { QF_ASK, QF_BID, QF_IV, QF_LAST, QF_OLD_LAST, encodeQuote } from '@shared/ipc'
+import type { Position, Quote, QuoteBatch } from '@shared/types'
 import { strictMid } from '@tasty-desk/core/pricing'
 
 // Finding 9 (order safety, round 3): only a bid or ask that arrived on the
@@ -22,10 +22,10 @@ beforeEach(async () => {
   store = await import('../src/renderer/src/store/quotes')
 })
 
-function batch(q: Quote, reset = false): QuoteBatch {
+function batch(q: Quote, reset = false, old = 0): QuoteBatch {
   const buf = new Float64Array(16)
   const mask = ('bid' in q ? QF_BID : 0) | ('ask' in q ? QF_ASK : 0) | ('last' in q ? QF_LAST : 0) | ('iv' in q ? QF_IV : 0)
-  const n = encodeQuote(buf, 0, 1, mask, q)
+  const n = encodeQuote(buf, 0, 1, mask | old, q)
   return { reset, defs: [[1, 'AAPL']], ts: 1, data: buf.slice(0, n) }
 }
 
@@ -100,4 +100,63 @@ it('bounds inactive snapshots after browsing many chains without evicting live q
   await Promise.resolve()
   expect(store.getQuote(symbols[0])).toBeUndefined()
   expect(store.getLiveQuote('AAPL')).toMatchObject({ bid: 10, ask: 12 })
+})
+
+describe('the sum of the positions', () => {
+  it('is not called current until every price in it is live, and again once one is not', async () => {
+    const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
+    const p = (symbol: string) => ({ key: symbol, accountNumber: 'SIM', symbol, streamerSymbol: symbol, instrumentType: 'Equity', underlying: symbol, quantity: 10, multiplier: 1, averageOpenPrice: 90, closePrice: 100, realizedDayGain: 0 }) as unknown as Position
+    const both = [p('AAPL'), p('MSFT')]
+    store.retain(['AAPL', 'MSFT'])
+    store.seedQuotes([['AAPL', { bid: 104, ask: 106 }]])
+    // a remembered price and a closing price: a number to show, not a current one
+    expect(positionTotals(both)).toMatchObject({ day: 50, open: 250, waiting: 'Not current: waiting for the price of AAPL, MSFT' })
+    push(batch({ bid: 109, ask: 111 }, true))
+    expect(positionTotals([both[0]!])).toEqual({ day: 100, open: 200, waiting: undefined })
+    expect(positionTotals(both).waiting).toBe('Not current: waiting for the price of MSFT')
+    // the stream was lost: main takes back both sides
+    push(batch({ bid: undefined, ask: undefined }))
+    expect(positionTotals([both[0]!]).waiting).toBe('Not current: waiting for the price of AAPL')
+  })
+
+  it('is not current on a last trade from before the feed was lost or the symbol was let go, until the feed says it again', async () => {
+    const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
+    const held = [{ key: 'AAPL', symbol: 'AAPL', streamerSymbol: 'AAPL', instrumentType: 'Equity', quantity: 10, multiplier: 1, averageOpenPrice: 90, closePrice: 100, realizedDayGain: 0 } as unknown as Position]
+    const waiting = 'Not current: waiting for the price of AAPL'
+    store.retain(['AAPL'])
+    push(batch({ bid: 109, ask: 111, last: 105 }, true))
+    expect(positionTotals(held)).toEqual({ day: 100, open: 200, waiting: undefined })
+    push(batch({ bid: undefined, ask: undefined }, false, QF_OLD_LAST))
+    expect(positionTotals(held).waiting).toBe(waiting)
+    push(batch({ last: 105 }))
+    expect(positionTotals(held).waiting).toBeUndefined()
+    await Promise.resolve()
+    store.release(['AAPL'])
+    await Promise.resolve()
+    store.retain(['AAPL'])
+    await Promise.resolve()
+    push(batch({ last: 105 }, false, QF_OLD_LAST))
+    expect(positionTotals(held).waiting).toBe(waiting)
+    push(batch({ bid: 109, ask: 111 }))
+    expect(positionTotals(held)).toEqual({ day: 100, open: 200, waiting: undefined })
+  })
+
+  it('stays current however long the market is quiet, also with only a last trade', async () => {
+    const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
+    const held = [{ key: 'AAPL', symbol: 'AAPL', streamerSymbol: 'AAPL', instrumentType: 'Equity', quantity: 10, multiplier: 1, averageOpenPrice: 90, closePrice: 100, realizedDayGain: 0 } as unknown as Position]
+    vi.useFakeTimers()
+    try {
+      store.retain(['AAPL'])
+      push(batch({ bid: 109, ask: 111, last: 105 }, true))
+      vi.advanceTimersByTime(60 * 3600_000)
+      expect(positionTotals(held)).toEqual({ day: 100, open: 200, waiting: undefined })
+      // an option after the close: nobody bids, then nobody offers either
+      push(batch({ bid: 0 }))
+      expect(positionTotals(held)).toEqual({ day: 50, open: 150, waiting: undefined })
+      push(batch({ bid: undefined, ask: undefined }))
+      expect(positionTotals(held)).toEqual({ day: 50, open: 150, waiting: undefined })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

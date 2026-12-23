@@ -269,6 +269,8 @@ export function SymbolInput({
     }
     closeHits()
     setText(said)
+    // the next symbol typed replaces this one, also when its text stays as it was typed
+    if (box.current?.matches(':focus')) box.current.select()
     setBusy(true)
     setErr(null)
     try {
@@ -297,6 +299,13 @@ export function SymbolInput({
         title={err ?? undefined}
         onChange={(e) => type(e.target.value.toUpperCase())}
         onFocus={(e) => e.target.select()}
+        // A click would put the cursor in the text, and typing would join the two: it takes the whole text, unless that is being typed.
+        onMouseDown={(e) => {
+          if (e.button !== 0 || typing.current) return
+          e.preventDefault()
+          e.currentTarget.focus()
+          e.currentTarget.select()
+        }}
         onBlur={() => {
           closeHits()
           typing.current = false

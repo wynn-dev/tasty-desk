@@ -272,7 +272,11 @@ export class MarketDataHub {
       const k = `${s.type}\u0001${s.symbol}`
       const c = this.refs.get(k) ?? 0
       this.refs.set(k, c + 1)
-      if (c === 0) add.push(s)
+      if (c > 0) continue
+      add.push(s)
+      // Nothing streamed it until now: what is left of it is old, whoever asks first (a client, a surface, a snapshot).
+      if (s.type === 'Quote') this.fan.clearSides(s.symbol)
+      else if (s.type === 'Trade') this.fan.ageLast(s.symbol)
     }
     if (add.length) this.dx.add(add)
   }
@@ -307,7 +311,12 @@ export class MarketDataHub {
   subscribeQuotes(sink: MarketSink, symbols: string[]) {
     this.interest(sink)
     // A snapshot nobody streamed since is old: a new watcher must not get its bid and ask as current.
-    for (const s of symbols) if (!this.refs.has(`Quote\u0001${s}`)) this.fan.clearSides(s)
+    for (const s of symbols) {
+      // before `subscribe` sends what is known
+      if (!this.refs.has(`Quote\u0001${s}`)) this.fan.clearSides(s)
+      // the server itself streams the quotes of options for a surface, but not their trades
+      else if (!this.refs.has(`Trade\u0001${s}`)) this.fan.ageLast(s)
+    }
     const { added } = this.fan.subscribe(sink, this.quoteSink(sink), symbols)
     if (added.length) this.retain(added.flatMap((s) => this.quoteSubs(s)))
   }
@@ -599,6 +608,8 @@ export class MarketDataHub {
         const q = this.fan.snapshot(sym)
         const m =
           setField(q, 'last', QF_LAST, row[o + col.price]) |
+          // the same price again, after the stream was lost: it is current now
+          (this.fan.hasOldLast(sym) ? QF_LAST : 0) |
           setField(q, 'change', QF_CHANGE, row[o + col.change]) |
           setField(q, 'lastSize', QF_LAST_SIZE, row[o + col.size]) |
           setField(q, 'volume', QF_VOLUME, row[o + col.dayVolume])

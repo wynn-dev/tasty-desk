@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { EVT, QF_ASK, QF_BID, applyQuoteMask, encodeQuote } from '@shared/ipc'
+import { EVT, QF_ASK, QF_BID, QF_LAST, QF_OLD_LAST, applyQuoteMask, encodeQuote } from '@shared/ipc'
 import type { CandleUpdate, Quote, QuoteBatch } from '@shared/types'
 import { DesktopAnalytics } from '../src/main/analytics'
 import { DesktopMarket } from '../src/main/market'
@@ -80,6 +80,36 @@ function decode(win: ReturnType<typeof fakeWindow>) {
 }
 
 describe('DesktopMarket', () => {
+  it('passes on that a last trade is old: from the server, on a lost connection, and on a new look at the symbol', () => {
+    const m = new DesktopMarket(10)
+    const c = fakeClient()
+    m.attach(c as never)
+    const w = fakeWindow(1)
+    const old = () => {
+      ;(m as any).fan.flush()
+      const b = w.sent.filter(([ch]) => ch === EVT.quotes).at(-1)?.[1] as QuoteBatch
+      return !!(b.data[1]! & QF_OLD_LAST)
+    }
+    const last = (mask: number, q: Quote, defs?: [number, string][]) => {
+      const buf = new Float64Array(8)
+      c.emit('quotes', { ts: 1, defs, data: buf.slice(0, encodeQuote(buf, 0, 7, mask, q)) })
+    }
+    m.subscribeQuotes(w as never, ['AAPL'])
+    last(QF_LAST, { last: 105 }, [[7, 'AAPL']])
+    expect(old()).toBe(false)
+    // the server lost its feed, and got it back
+    last(QF_OLD_LAST, {})
+    expect(old()).toBe(true)
+    last(QF_LAST, { last: 105 })
+    expect(old()).toBe(false)
+    c.emit('state', { state: 'connecting' })
+    expect(old()).toBe(true)
+    last(QF_LAST, { last: 105 })
+    m.unsubscribeQuotes(w as never, ['AAPL'])
+    m.subscribeQuotes(w as never, ['AAPL'])
+    expect(old()).toBe(true)
+  })
+
   it('sends the server only the union of window interest and re-packs per window', async () => {
     vi.useFakeTimers()
     const m = new DesktopMarket(10)

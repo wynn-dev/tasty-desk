@@ -25,7 +25,7 @@ import { applyAccount, applyAccounts, approvals, clearAccounts, hasAccount, mark
 import { confirmTrade, deviceKey, dropTradeKey, forgetDeviceKeys, hasTradeHardware, localTradeKey, tradePublicKey } from './device'
 import { DeskClient } from './deskClient'
 import { tradeKeyReason } from './gate'
-import { alarms, clearIntents, putIntents, saysOutcome } from './intents'
+import { alarms, clearIntents, intentsListed, putIntents, saysOutcome } from './intents'
 import { assertUnlocked, drawLock } from './lock'
 import { clearOptionsData, markSurfacesStale, setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
@@ -148,6 +148,7 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
       markAllStale()
       markAccountsStale()
       markSurfacesStale()
+      intentsListed.set(false)
       // the server sends the ones still open again after a reconnect
       approvals.set([])
     }
@@ -242,8 +243,21 @@ function loadAccounts(c: TastyDeskClient): Promise<void> {
 export async function loadIntents() {
   const c = client
   if (!c) return
-  const [open, recent] = await Promise.all([c.call('intents.list', { unresolved: true }), c.call('intents.list', { limit: 50 })])
-  if (c === client) takeIntents(c, ...recent, ...open)
+  const [open, recent] = await Promise.all([c.call('intents.list', { unresolved: true }), c.call('intents.list', { limit: 100 })])
+  if (c !== client) return
+  takeIntents(c, ...recent, ...open)
+  intentsListed.set(c.state === 'ready')
+}
+
+/** On connecting: until it is done, what became of a bracket's exits is not known. */
+async function listIntents(c: TastyDeskClient): Promise<void> {
+  if (c !== client || c.state !== 'ready' || intentsListed.get()) return
+  try {
+    await loadIntents()
+  } catch (e) {
+    console.warn('intents', e)
+    setTimeout(() => void listIntents(c), 5000)
+  }
 }
 
 /** Take in what server `c` reported. A report that does not say what became of its intent has it asked for again, once. */
@@ -261,7 +275,7 @@ export function takeIntents(c: TastyDeskClient, ...list: OrderIntent[]) {
 }
 
 async function afterReady(c: TastyDeskClient) {
-  await Promise.all([loadAccounts(c), loadIntents().catch((e) => console.warn('intents', e))])
+  await Promise.all([loadAccounts(c), listIntents(c)])
   if (c.features.includes('watchlists')) {
     try {
       const w = await c.call('watchlists.get')

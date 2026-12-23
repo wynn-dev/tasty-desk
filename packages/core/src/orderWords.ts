@@ -97,18 +97,61 @@ function legsWords(o: OrderRequest): string {
 
 type Priced = Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger'>
 
+/** For display only. A replacement has its own order number and can have the opposite effect. */
+export function withKnownEffect(o: Order, intents: Iterable<OrderIntent>): Order {
+  if (o.legs.length < 2 || o.priceEffect) return o
+  for (const i of intents) {
+    if (i.accountNumber !== o.accountNumber || i.broker?.orderId !== o.id || i.outcome !== 'accepted' || i.gone) continue
+    if (i.operation !== 'place' && i.operation !== 'replace') continue
+    const priceEffect = i.request?.['price-effect']
+    if (priceEffect === 'Credit' || priceEffect === 'Debit') return { ...o, priceEffect }
+  }
+  return o
+}
+
+export const spreadEffect = (effect?: PriceEffect) => effect === 'Credit' ? ' CR' : effect === 'Debit' ? ' DB' : ' credit or debit unknown'
+
 /** A price with the decimals of a quote, at least two, and always exactly the number `v`: 498.00, 278.10, 1.23456789. */
 export function priceText(v: number): string {
   const text = v.toFixed(8).replace(/0{1,6}$/, '')
   return Number(text) === v ? text : String(v)
 }
 
+/** The prices an order of this type has. A type we do not know has whatever it came with. */
+function pricesFor(o: Priced): ('stop' | 'limit' | 'price')[] {
+  if (/\bMarket$/.test(o.orderType)) return []
+  if (o.orderType === 'Limit') return ['limit']
+  if (o.orderType === 'Stop') return ['stop']
+  if (o.orderType === 'Stop Limit') return ['stop', 'limit']
+  const known = [...(o.stopTrigger !== undefined ? (['stop'] as const) : []), ...(o.price !== undefined ? (['limit'] as const) : [])]
+  return known.length ? known : ['price']
+}
+const priceOf = (o: Priced, which: 'stop' | 'limit' | 'price') => (which === 'stop' ? o.stopTrigger : o.price)
+
+/** The prices of an order that its report does not say: "limit unknown". */
+export const unknownPrices = (o: Priced): string[] => pricesFor(o).flatMap((p) => (priceOf(o, p) === undefined ? `${p} unknown` : []))
+
+/**
+ * What an order in the account asks for, one text per price: "stop 95.00", "94.50 db".
+ * "MKT" is a market order and nothing else: a price its report lacks is said to be unknown.
+ */
+export function orderPrices(o: Priced & Partial<Pick<Order, 'legs'>>): string[] {
+  const prices = pricesFor(o).map((p) => {
+    const v = priceOf(o, p)
+    if (v === undefined) return `${p} unknown`
+    if (p === 'stop') return `stop ${priceText(v)}`
+    const effect = o.priceEffect || (o.legs?.length ?? 0) > 1 ? spreadEffect(o.priceEffect).toLowerCase() : ''
+    return `${priceText(v)}${effect}`
+  })
+  return prices.length ? prices : ['MKT']
+}
+
 /** A price as it is sent; "?" where there is none (yet). */
 const px = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? priceText(v) : '?')
 
 /** Every price of an order: a stop limit has two, and a spread's net price is paid (DB) or received (CR). */
-function pricesOf(o: Priced, net: boolean): string {
-  const limit = `${px(o.price)}${net ? (o.priceEffect === 'Credit' ? ' CR' : ' DB') : ''}`
+export function pricesOf(o: Priced, net: boolean): string {
+  const limit = `${px(o.price)}${net ? spreadEffect(o.priceEffect) : ''}`
   return o.orderType === 'Market' ? '' : o.orderType === 'Stop' ? px(o.stopTrigger) : o.orderType === 'Stop Limit' ? `${px(o.stopTrigger)}/${limit}` : limit
 }
 
@@ -194,8 +237,11 @@ export interface Changed {
   stopLoss?: Terms
 }
 
-/** The terms a stored price change sets. */
-export const changedTerms = (i: OrderIntent): Terms | undefined => (i.request ? requestOf(i.request) : undefined)
+/** The replacement's own report, or the terms of the change until that report arrives. */
+export function changedTerms(i: OrderIntent, report?: Order): Terms | undefined {
+  if (report) return withKnownEffect(report, [i])
+  return i.request ? requestOf(i.request) : undefined
+}
 
 /** A sent order in the same words, on the terms it has `now`, after a change of it. */
 export function describeChanged(i: OrderIntent, now: Changed): string {

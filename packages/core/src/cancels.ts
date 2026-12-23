@@ -1,4 +1,5 @@
 // What a cancel came to, by the same rules and in the same words in every app.
+import { quantityText } from './orderStatus'
 import type { CancelResult, OrderIntent } from './types'
 
 /** The orders ended (or partly ended) some other way than "all cancelled unfilled". */
@@ -36,7 +37,7 @@ const CANCEL_RESULT_TEXT: Record<CancelResult, string> = {
 type BrokerOrder = NonNullable<OrderIntent['broker']>['orders'][number]
 
 /** An order of a cancel as it is: "#1000 filled 5 of 10 (Cancelled)", or "#1001 Expired" when nothing filled. */
-export const cancelledOrderText = (o: BrokerOrder) => `#${o.id} ${o.filledQuantity ? `filled ${o.filledQuantity}${o.quantity ? ` of ${o.quantity}` : ''} (${o.status})` : o.status}`
+export const cancelledOrderText = (o: BrokerOrder) => `#${o.id} ${o.filledQuantity ? `filled ${quantityText(o.filledQuantity)}${o.quantity ? ` of ${quantityText(o.quantity)}` : ''} (${o.status})` : o.status}`
 export const hasFill = (o: BrokerOrder) => !!o.filledQuantity || o.status === 'Filled'
 
 /** What happened to the orders of a cancel: "partly filled, rest expired · #1000 filled 5 of 10 (Expired)". */

@@ -8,21 +8,23 @@
 //
 // Every call names its account. A lost answer means "unknown" until the server
 // reports the intent (lib/orderFlow.ts, lib/intents.ts).
+import { bracketExits } from '@tasty-desk/core/brackets'
 import { shownVersion } from '@tasty-desk/core/cancels'
+import { orderNow } from '@tasty-desk/core/changed'
 import { isDone } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer, signingClient, takeIntents } from './conn'
-import { account, accountLive, chooseAccount, everyOrder, positionQty } from './data'
-import { orderNow } from './changed'
+import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty } from './data'
+import { brackets, dropBracket, followBracket, judged, listedOf, recorded, saveBrackets } from './brackets'
 import { confirmTrade } from './device'
-import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome } from './intents'
+import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome } from './intents'
 import { withGtd } from './gtd'
-import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
+import { createOrderFlow, isLostAnswer, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
-import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
+import { dropSent, isSent, noteNotSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
-import { answerSeen, goOn, keepAnswer, unseen } from './answers'
+import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
 import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
 import { canSend, type Phase } from './ticketMachine'
@@ -31,18 +33,24 @@ import { canSend, type Phase } from './ticketMachine'
  * Sign an order action and send it, once. Its id is saved in between: from
  * then on this phone asks about it until the server has said what became of it.
  */
-async function signed<T>(i: Pick<OrderIntent, 'id' | 'env'>, run: (c: TastyDeskClient, confirm: TradeConfirmer) => Promise<T>): Promise<T> {
+async function signed<T>(i: Pick<OrderIntent, 'id' | 'env' | 'operation' | 'accountNumber'>, run: (c: TastyDeskClient, confirm: TradeConfirmer) => Promise<T>): Promise<T> {
   const c = signingClient()
   const before = isSent(i.id)
   try {
     return await run(c, async (payload, prompt) => {
       const signature = await confirmTrade(payload, prompt)
-      if (!before && c.server && c.deviceId) noteSent({ id: i.id, serverId: c.server.id, env: i.env, deviceId: c.deviceId, sentAt: Date.now() })
+      if (!before && c.server && c.deviceId) {
+        noteSent({ id: i.id, serverId: c.server.id, env: i.env, deviceId: c.deviceId, sentAt: Date.now() })
+        if (i.operation === 'bracket') followBracket({ id: i.id, serverId: c.server.id, env: i.env, accountNumber: i.accountNumber })
+      }
       return signature
     })
   } catch (e) {
-    // refused, or never left the phone
-    if (!before && !isLostAnswer(e)) dropSent(i.id)
+    // refused, or never left the phone: its id stays saved until that was seen (`sendKept`)
+    if (!before && !isLostAnswer(e)) {
+      noteNotSent(i.id, (e as Error).message)
+      dropBracket(i.id)
+    }
     throw e
   }
 }
@@ -134,6 +142,65 @@ async function askSent() {
 }
 onServer('ready', () => void askSent())
 
+/** The brackets sent to this server, as it is now. */
+const bracketsHere = () => sentTo(brackets.get(), getClient()?.server?.id, conn.get().status?.env)
+
+/** Brackets their server has no record of any more. */
+const unrecorded = new Set<string>()
+
+/** Ask what became of each bracket still followed: it can be older than what the server lists. One it has no record of any more is followed by the account alone. */
+async function askBrackets() {
+  if (!intentsListed.get()) return
+  const c = getClient()
+  let again = false
+  for (const { id } of bracketsHere()) {
+    try {
+      const i = await call('intents.get', { intentId: id })
+      if (c !== getClient()) return
+      putIntents(i)
+    } catch (e) {
+      if (c !== getClient()) return
+      if (!(e instanceof RpcError) || e.code !== ERR.notFound) again = true
+      else {
+        unrecorded.add(id)
+        lookAtExits()
+      }
+    }
+  }
+  if (again) setTimeout(() => c === getClient() && void askBrackets(), ASK_AGAIN_MS)
+}
+intentsListed.subscribe(() => void askBrackets())
+
+let lookAgain: ReturnType<typeof setTimeout> | undefined
+/**
+ * Which exits of the brackets sent from here are gone, after anything that may say so or explain it: a report of any
+ * action, or of the account's orders. Only while all of it is here: a working exit is one the live account lists.
+ */
+function lookAtExits() {
+  clearTimeout(lookAgain)
+  if (!intentsListed.get()) return
+  const waits: number[] = []
+  const here = bracketsHere()
+  const known = intents.get()
+  saveBrackets(
+    brackets.get().flatMap((b) => {
+      const orders = here.includes(b) ? ordersOf(b.accountNumber) : undefined
+      if (!orders) return b
+      const gone = unrecorded.has(b.id)
+      // nothing to follow it by, or a simulator that was restarted, which forgets the orders too
+      if (gone && (!b.record || (b.env === 'mock' && !listedOf(b, orders)))) return b.lost.length ? b : []
+      const i = known.find((x) => x.id === b.id) ?? (gone ? (b.record as OrderIntent) : undefined)
+      if (!i) return b
+      if (['refused', 'expired', 'denied'].includes(i.outcome)) return []
+      const x = bracketExits(i, { orders, intents: known }, b.facts)
+      if (x.wait) waits.push(x.wait)
+      return judged(recorded(b, i), x) ?? []
+    })
+  )
+  if (waits.length) lookAgain = setTimeout(lookAtExits, Math.min(...waits))
+}
+for (const s of [intents, everyOrder, intentsListed]) s.subscribe(lookAtExits)
+
 intents.subscribe(() => {
   const serverId = getClient()?.server?.id
   if (serverId) saveSent(keptSends(sent.get(), intents.get(), serverId, conn.get().device?.id))
@@ -208,14 +275,23 @@ export async function review(): Promise<void> {
   await ticketFlow.review({ ...params, clientRequestId: requestId() }, describeIntent)
 }
 
-/** Sign the reviewed intent with Face ID / Touch ID and send it, once. What came of it is kept until it was seen. */
-export async function send(): Promise<void> {
-  const p = ticketPhase.get()
+/**
+ * Sign what this flow has reviewed with Face ID / Touch ID and send it, once.
+ * What came of it is kept until it was seen. `sheet`: the open sheet says it, not the ticket.
+ */
+async function sendKept(flow: Pick<OrderFlow<never>, 'phase' | 'send'>, sheet = false): Promise<void> {
+  const p = flow.phase.get()
   // a second try: that the first one did not go out says nothing of this one
-  if (canSend(p)) answerSeen(p.intent.id)
-  const answer = await ticketFlow.send()
-  if (answer && canSend(p)) keepAnswer(p, answer)
+  if (canSend(p)) {
+    if (sheet) sheetSeen()
+    answerSeen(p.intent.id)
+  }
+  const answer = await flow.send()
+  if (answer && canSend(p)) keepAnswer(p, answer, sheet)
 }
+
+/** Send the ticket's order. */
+export const send = () => sendKept(ticketFlow)
 
 // A fill or another account can turn "open" into "close": the reviewed order
 // is then no longer what this ticket means.
@@ -235,7 +311,7 @@ export function selectAccount(accountNumber: string) {
 // ------------------------------------------------------------------ price changes
 
 export const changePhase = changeFlow.phase
-export const sendChange = () => changeFlow.send()
+export const sendChange = () => sendKept(changeFlow, true)
 
 /** What a change was reviewed against. */
 const materialOf = (o: Order) => JSON.stringify([o.status, o.orderType, o.timeInForce, o.gtcDate, o.price, o.priceEffect, o.stopTrigger, o.legs.map((l) => [l.symbol, l.action, l.quantity, l.remainingQuantity])])
@@ -313,7 +389,7 @@ export async function reviewCancel(target: CancelTarget, note?: string): Promise
  */
 export async function sendCancel(): Promise<void> {
   const target = cancelling
-  await cancelFlow.send()
+  await sendKept(cancelFlow, true)
   const p = cancelPhase.get()
   if (target && target === cancelling && p.kind === 'sent' && p.intent.outcome === 'refused') await reviewCancel(target, outcomeOf(p.intent).text)
 }
@@ -374,9 +450,13 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
     if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
     // approving sends the agent's order: this phone follows it like its own
     const from = getClient()
+    const before = !!shown && isSent(shown.id)
     if (shown)
       return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, approvalWords(a))).catch((e) => {
-        if (isLostAnswer(e) && from === getClient()) {
+        // one that did not go out is said by the request itself, which still waits for its answer
+        if (!isLostAnswer(e)) {
+          if (!before) dropSent(shown.id)
+        } else if (from === getClient()) {
           putLost(shown)
           void askSent()
         }

@@ -1,4 +1,4 @@
-import { QF_ASK, QF_ASK_SIZE, QF_BID, QF_BID_SIZE, QF_MAX_FLOATS_PER_QUOTE, encodeQuote, quoteFieldMask } from '../quoteCodec'
+import { QF_ASK, QF_ASK_SIZE, QF_BID, QF_BID_SIZE, QF_LAST, QF_MAX_FLOATS_PER_QUOTE, QF_OLD_LAST, encodeQuote, quoteFieldMask } from '../quoteCodec'
 import type { Quote, QuoteBatch } from '../types'
 
 /** Where packed quote batches go: a renderer window, a network connection, ... */
@@ -43,6 +43,8 @@ export class QuoteFanout {
   /** symbol -> number of sinks watching it */
   private watchers = new Map<string, number>()
   private dirty = new Map<string, number>()
+  /** snapshots whose last trade is from before the stream was lost or started again */
+  private oldLast = new WeakSet<Quote>()
   private scratch = new Float64Array(4096)
   /** quote entries sent since the counter was last reset (perf stats) */
   patches = 0
@@ -60,11 +62,25 @@ export class QuoteFanout {
   /** Mark fields of `sym` as changed since the last flush. */
   touch(sym: string, mask: number) {
     if (!mask) return
+    if (mask & QF_OLD_LAST) this.oldLast.add(this.snapshot(sym))
+    else if (mask & QF_LAST) this.oldLast.delete(this.snapshot(sym))
     this.dirty.set(sym, (this.dirty.get(sym) ?? 0) | mask)
+  }
+
+  /** The last trade of `sym` is kept, but nothing streams it any more: it is marked old until the stream says it again. */
+  ageLast(sym: string) {
+    const q = this.quotes.get(sym)
+    if (q?.last !== undefined && !this.oldLast.has(q)) this.touch(sym, QF_OLD_LAST)
+  }
+
+  hasOldLast(sym: string) {
+    const q = this.quotes.get(sym)
+    return !!q && this.oldLast.has(q)
   }
 
   /** Forget the bid and ask of `sym`: nothing streams them any more, so they must not look current. */
   clearSides(sym: string) {
+    this.ageLast(sym)
     const q = this.quotes.get(sym)
     if (!q || (q.bid === undefined && q.ask === undefined && q.bidSize === undefined && q.askSize === undefined)) return
     q.bid = q.ask = q.bidSize = q.askSize = undefined
@@ -206,7 +222,9 @@ export class QuoteFanout {
         s.symToId.set(sym, id)
         ;(defs ??= []).push([id, sym])
       }
-      pos = encodeQuote(buf, pos, id, mask, q)
+      // as it is now: it can have changed since it was marked
+      const old = mask & (QF_LAST | QF_OLD_LAST) && this.oldLast.has(q) ? QF_OLD_LAST : 0
+      pos = encodeQuote(buf, pos, id, (mask & ~QF_OLD_LAST) | old, q)
       count++
     }
     if (!count) return 0

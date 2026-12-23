@@ -204,9 +204,9 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   }, [chain, metrics, beat])
   const stripSyms = useMemo(() => {
     const syms = new Set(samples.values())
-    for (const e of chain?.expirations ?? []) if (e.underlyingStreamer) syms.add(e.underlyingStreamer)
+    for (const e of chain?.expirations ?? []) syms.add(streamerOf(e) ?? '')
     return [...syms].sort()
-  }, [chain, samples])
+  }, [chain, samples, under?.symbol, under?.streamerSymbol])
   useQuoteSubscriptions(stripSyms)
   const views = useMemo(
     () => (chain ? expirationViews(chain, { metrics, spot: spotOf, iv: (e) => getQuote(samples.get(e))?.iv }) : []),

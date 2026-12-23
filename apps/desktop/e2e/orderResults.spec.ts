@@ -312,7 +312,7 @@ for (const what of ['change', 'cancel'] as const)
   })
 
 /** The server of lateFill.ts: `say` has its broker report something, `reopen` starts the app again on the same profile. */
-async function withLateReports(run: (t: { links: { link: string; again: string }; say: (command: string) => Promise<string>; quit: () => Promise<unknown>; reopen: (env?: Record<string, string>) => Promise<void> }) => Promise<void>) {
+async function withLateReports(run: (t: { links: { link: string; again: string }; say: (command: string) => Promise<string>; quit: () => Promise<unknown>; reopen: (env?: Record<string, string>, auth?: 'allow' | 'wait') => Promise<void> }) => Promise<void>) {
   const child = spawn('bun', ['../server/tests/lateFill.ts'], { stdio: ['pipe', 'pipe', 'inherit'] })
   const exited = once(child, 'exit')
   try {
@@ -327,9 +327,9 @@ async function withLateReports(run: (t: { links: { link: string; again: string }
       links,
       say: (command) => (child.stdin.write(`${command}\n`), read()),
       quit: () => a.close({ keepHome: true, keepServer: true }),
-      reopen: async (env) => {
-        a = await launch({ server, home, env })
-        await expectConnected(a.page)
+      reopen: async (env, auth = 'allow') => {
+        a = await launch({ server, home, env, auth })
+        if (auth === 'allow') await expectConnected(a.page)
       }
     })
   } finally {
@@ -490,3 +490,614 @@ for (const again of [false, true])
       await expect(stays(a.page)).toHaveCount(0)
     })
   })
+
+/** The other window of the app. */
+async function secondWindow() {
+  const [second] = await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(() => window.tasty.newWindow())])
+  await expectConnected(second)
+  return second
+}
+
+/** A bracket for MSFT is sent from the ticket. */
+async function sentBracket() {
+  const ticket = panel(a.page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('600')
+  await ticket.getByRole('checkbox', { name: /Attach take-profit/ }).check()
+  await ticket.locator('label', { hasText: 'Take profit' }).locator('input').fill('900')
+  await ticket.locator('label', { hasText: 'Stop loss' }).locator('input').fill('300')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.locator('.ok-box')).toContainText('Sent')
+  return ticket
+}
+/** And its entry fills. */
+async function filledBracket(say: (command: string) => Promise<string>) {
+  const ticket = await sentBracket()
+  expect(await say('fill')).toBe('Filled')
+  await expect(ticket.locator('.ok-box')).toContainText('Filled')
+  return ticket
+}
+const exitStates = () => a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'bracket')?.broker?.orders.filter((o) => o.role === 'exit').map((o) => o.status))
+
+for (const [name, type, reopened] of [
+  ['stop loss', 'Stop', false],
+  ['take profit', 'Limit', false],
+  ['stop loss', 'Stop', true]
+] as const)
+  test(`a filled bracket whose ${name} is rejected${reopened ? ' while the app is closed' : ''} says so until dismissed`, async () => {
+    await withLateReports(async ({ say, quit, reopen }) => {
+      const ticket = await filledBracket(say)
+      const said = new RegExp(`${ACCOUNT}.*MSFT.*No ${name} is working for bracket #\\d+ \\(MSFT, …0001\\)\\. Ended: #\\d+ Rejected: Exchange closed\\.`)
+      const shows = async (page: Page) => {
+        await expect(stays(page)).toHaveCount(1)
+        await openResults(page)
+        await expect(page.locator('.results-list .result-bad')).toContainText(said)
+        await page.keyboard.press('Escape')
+      }
+      if (reopened) await quit()
+      expect(await say(`reject ${type}`)).toBe('Rejected')
+      if (!reopened) {
+        // the entry keeps its own result, and the ticket shows only that one
+        await shows(a.page)
+        await expect(ticket.locator('.ok-box')).toContainText('Filled')
+        await ticket.getByRole('button', { name: 'New order' }).click()
+        await shows(a.page)
+        await shows(await secondWindow())
+        await quit()
+      }
+      await reopen()
+      await shows(a.page)
+      const second = await secondWindow()
+      await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+      for (const page of [a.page, second]) await expect(stays(page)).toHaveCount(0)
+      await quit()
+      await reopen()
+      await expect.poll(exitStates).toContain('Rejected')
+      await quiet()
+    })
+  })
+
+const lostExits = () => a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'bracket')?.lostExits?.map((x) => x.exit).sort())
+const both = ['stop loss', 'take profit']
+/** and what it says became of the orders */
+const saidEnded = () => a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'bracket')?.lostExits?.[0]?.text.match(/Ended: (.*)\.$/)?.[1].replace(/#\d+ /g, ''))
+/** The exits of the bracket are cancelled as a group, from `page`. */
+const cancelGroup = (page: Page) =>
+  page.evaluate(async () => {
+    const complexOrderId = (await window.tasty.intents()).find((i) => i.operation === 'bracket')!.broker!.complexOrderId!
+    await window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', complexOrderId }])).id)
+  })
+/** The working order of that type in the account, once `page` lists it. */
+async function listed(page: Page, type: string, price?: number) {
+  const find = () => page.evaluate(async ([type, price]) => (await window.tasty.accountSnapshot()).orders.find((o) => o.orderType === type && o.status === 'Live' && (!price || o.price === price))?.id, [type, price] as const)
+  await expect.poll(find).toBeTruthy()
+  return (await find())!
+}
+/** The stop is changed to a limit of 905, from `page`. */
+const toLimit = async (page = a.page) =>
+  page.evaluate(async (orderId) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Limit', timeInForce: 'GTC', price: 905, priceEffect: 'Credit' } })
+    return (await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
+  }, await listed(page, 'Stop'))
+/** The bracket's own take profit of 900 is made a stop of 310 from this computer: its new number. */
+const takeProfitToStop = async () => {
+  const changed = await a.page.evaluate(async (orderId) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Stop', timeInForce: 'GTC', stopTrigger: 310 } })
+    return t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })
+  }, await listed(a.page, 'Limit', 900))
+  expect(changed.outcome).toBe('accepted')
+  return changed.broker.orderId as string
+}
+/** The bracket's own take profit of 900 is cancelled from this computer. */
+const cancelTakeProfit = async () =>
+  a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), await listed(a.page, 'Limit', 900))
+const noStop = /No stop loss working · #\d+/
+
+test('offline restart: an undismissed rejected stop is said without the server too, until dismissed', async () => {
+  await withLateReports(async ({ say, quit }) => {
+    await filledBracket(say)
+    expect(await say('reject Stop')).toBe('Rejected')
+    await expect(stays(a.page)).toContainText(noStop)
+    await quit()
+  })
+  // its server is gone by now
+  const { home, server } = a
+  a = await launch({ home, server })
+  await expect(stays(a.page)).toHaveCount(1)
+  await expect(stays(a.page)).toContainText(noStop)
+  await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(stays(a.page)).toHaveCount(0)
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ home, server })
+  await expect(a.page.locator('.statusbar')).toBeVisible()
+  await a.page.waitForTimeout(500)
+  await expect(stays(a.page)).toHaveCount(0)
+})
+
+test('entry changed while offline, new entry filled and exits rejected: both are said', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await sentBracket()
+    const orderId = await a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'bracket')!.broker!.orderId!)
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      const outcome = await other.page.evaluate(async (orderId) => {
+        const i = await window.tasty.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Limit', timeInForce: 'Day', price: 550, priceEffect: 'Debit' } })
+        return (await (window as any).tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
+      }, orderId)
+      expect(outcome).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    expect(await say('fill')).toBe('Filled')
+    expect(await say('reject Stop')).toBe('Rejected')
+    expect(await say('reject Limit')).toBe('Rejected')
+    await reopen()
+    await expect.poll(lostExits).toEqual(both)
+    expect(await saidEnded()).toBe('Rejected: Exchange closed, Rejected: Exchange closed')
+  })
+})
+
+test('entry changed on another site while the app was closed for more than a day: the rejected stop is said', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await sentBracket()
+    await quit()
+    await say('moveEntry')
+    expect(await say('fill')).toBe('Filled')
+    expect(await say('reject Stop')).toBe('Rejected')
+    await say('nextDay')
+    await reopen()
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    expect(await saidEnded()).toBe('Rejected: Exchange closed')
+    await expect(stays(a.page)).toContainText(noStop)
+    await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+    await expect(stays(a.page)).toHaveCount(0)
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toContain('Rejected')
+    await quiet()
+  })
+})
+
+test('external stop cancellation followed by cancelling remaining order as a group: the stop is still said', async () => {
+  await withLateReports(async ({ say }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    expect(await say('elsewhere Stop')).toBe('Cancelled')
+    await expect(stays(a.page)).toContainText(noStop)
+    await cancelGroup(a.page)
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await a.page.waitForTimeout(500)
+    expect(await lostExits()).toContain('stop loss')
+  })
+})
+
+test('late fill after external bracket cancellation: the position has no exits', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await sentBracket()
+    await say('elsewhere all')
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled'])
+    // no position, nothing lost; also after a restart
+    expect(await lostExits()).toBeUndefined()
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled'])
+    await quiet()
+    await say('more')
+    await expect.poll(lostExits).toEqual(both)
+    expect(await saidEnded()).toBe('Cancelled, Cancelled')
+  })
+})
+
+test('late cancel after restart: Cancelled is said', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    const { intent } = await placeOrder(a.page, buy({ symbol: 'MSFT', price: 400 }))
+    await say('plain')
+    await say('lose cancel')
+    await a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), intent.broker!.orderId!)
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    await quit()
+    await reopen()
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    const said = expect(doneResult(a.page)).toContainText(/MSFT.*Cancelled/)
+    await say('arrive')
+    await said
+    await expect(a.page.locator('.results-bar > *')).toHaveCount(0)
+  })
+})
+
+test('a later replacement is not a target of an earlier group cancel', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await say('lose cancel')
+    await cancelGroup(a.page)
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    await quit()
+    await say('moveStop')
+    expect(await say('elsewhere Stop')).toBe('Cancelled')
+    expect(await say('elsewhere Limit')).toBe('Cancelled')
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Cancelled'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await expect.poll(lostExits).toContain('stop loss')
+    expect(await saidEnded()).toBe('Cancelled, Cancelled, Cancelled')
+  })
+})
+
+test('a stop rejected after a group cancel that never arrived is said', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await say('lose cancel')
+    await cancelGroup(a.page)
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    expect(await say('reject Stop')).toBe('Rejected')
+    await expect.poll(exitStates).toEqual(['Live', 'Rejected'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await quit()
+    await reopen()
+    await expect.poll(() => outcomes('cancel')).toEqual(['unknown'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+  })
+})
+
+test('a failed group cancel on another device cannot hide stop rejection', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      await say('lose cancel')
+      await cancelGroup(other.page)
+      await expect(stays(other.page)).toContainText('Outcome unknown')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    expect(await say('reject Stop')).toBe('Rejected')
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Live', 'Rejected'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['unknown'])
+    await expect(stays(a.page)).toContainText(noStop)
+    expect(await saidEnded()).toBe('Rejected: Exchange closed')
+  })
+})
+
+test('a change from stop to limit then rejection must not mislabel order type', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    expect(await toLimit()).toBe('accepted')
+    await quit()
+    expect(await say('reject Limit')).toBe('Rejected')
+    await reopen()
+    // the new limit works: that is the take profit
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await expect.poll(saidEnded).toBe('Rejected: Exchange closed, Cancelled')
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
+test('a stop that became a limit is not reported as a rejected stop', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    expect(await toLimit()).toBe('accepted')
+    await cancelTakeProfit()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await quit()
+    expect(await say('reject Limit')).toBe('Rejected')
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Rejected'])
+    await expect.poll(lostExits).toEqual(both)
+    expect(await saidEnded()).toBe('Cancelled, Cancelled, Rejected: Exchange closed')
+  })
+})
+
+test('a stop that became a limit stays said when the take profit is cancelled, also after a restart', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    expect(await toLimit()).toBe('accepted')
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await cancelTakeProfit()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await a.page.waitForTimeout(500)
+    expect(await lostExits()).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await a.page.waitForTimeout(500)
+    expect(await lostExits()).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
+test('a stop changed to a limit on another device is said, though the take profit was cancelled from here', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await cancelTakeProfit()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Live'])
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      expect(await toLimit(other.page)).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+    expect(await saidEnded()).toBe('Cancelled, Cancelled')
+  })
+})
+
+test('a cancel of the first stop does not hide that a newer one was changed to a limit on another device', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), await listed(a.page, 'Stop'))
+    await expect.poll(exitStates).toEqual(['Live', 'Cancelled'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    // the take profit becomes the new stop
+    await takeProfitToStop()
+    await listed(a.page, 'Stop')
+    await expect.poll(lostExits).toEqual(['take profit'])
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      expect(await toLimit(other.page)).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
+test('a cancel of the newer of two stops does not hide that the older one was changed to a limit on another device', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    // the take profit becomes a second stop
+    const newer = await takeProfitToStop()
+    const stops = () => a.page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.filter((o) => o.orderType === 'Stop').map((o) => [o.stopTrigger, o.status]).sort())
+    await expect.poll(stops).toEqual([[300, 'Live'], [310, 'Live']])
+    await a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), newer)
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await expect.poll(stops).toEqual([[300, 'Live'], [310, 'Cancelled']])
+    await expect.poll(lostExits).toEqual(['take profit'])
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      expect(await toLimit(other.page)).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
+test('a replaced stop rejected on the broker site over a day ago does not report only the old cancellation', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await quit()
+    await say('moveStop')
+    expect(await say('reject Stop')).toBe('Rejected')
+    await say('nextDay')
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Live', 'Cancelled', 'Rejected'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    expect(await saidEnded()).toBe('Cancelled, Rejected: Exchange closed')
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
+test('a bracket whose exits were changed and cancelled from here lost none, also after a restart', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    // whatever is said meanwhile, for however short
+    await a.page.evaluate(() => {
+      const seen: string[] = ((window as any).problems = [])
+      new MutationObserver(() => document.querySelectorAll('.results-bar .result-bad .verdict').forEach((x) => seen.push(x.textContent ?? ''))).observe(document.querySelector('.order-results')!, { subtree: true, childList: true, characterData: true })
+    })
+    const exits = () => a.page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.filter((o) => ['Live', 'Contingent'].includes(o.status)).map((o) => ({ id: o.id, type: o.orderType })))
+    await expect.poll(async () => (await exits()).length).toBe(2)
+    const stop = (await exits()).find((o) => o.type === 'Stop')!.id
+    await a.page.evaluate(async (orderId) => {
+      const t = (window as any).tasty
+      const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Stop', timeInForce: 'GTC', stopTrigger: 310 } })
+      await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })
+    }, stop)
+    await expect.poll(async () => (await exits()).find((o) => o.type === 'Stop')?.id ?? stop).not.toBe(stop)
+    const changed = (await exits()).find((o) => o.type === 'Stop')!.id
+    await a.page.evaluate(async (orderId) => (window as any).tasty.cancelOrders((await (window as any).tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), changed)
+    await expect.poll(async () => (await exits()).map((o) => o.type)).toEqual(['Limit'])
+    await a.page.waitForTimeout(500)
+    expect(await a.page.evaluate(() => (window as any).problems)).toEqual([])
+    await expect(stays(a.page)).toHaveCount(0)
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toContain('Cancelled')
+    await quiet()
+    // what is left of it still counts
+    expect(await say('reject Limit')).toBe('Rejected')
+    await expect(stays(a.page)).toContainText(/No take profit working · #\d+/)
+  })
+})
+
+/** An order from the ticket whose answer is lost. */
+async function lostOrder(say: (command: string) => Promise<string>) {
+  const ticket = panel(a.page, 'ticket')
+  await say('lose')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('400')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(ticket.locator('.outcome-unknown')).toBeVisible()
+  return ticket
+}
+
+for (const [when, restart] of [
+  ['long after the order was sent', false],
+  ['after a restart', true]
+] as const)
+  test(`an unknown order accepted ${when} is shown as sent for a few seconds, in every window`, async () => {
+    await withLateReports(async ({ say, quit, reopen }) => {
+      await pickSymbol(await lostOrder(say), 'AMD')
+      await expect(stays(a.page)).toContainText('Outcome unknown')
+      if (restart) {
+        await quit()
+        await reopen()
+      } else await a.page.waitForTimeout(5000)
+      const second = await secondWindow()
+      for (const page of [a.page, second]) await expect(stays(page)).toContainText('Outcome unknown')
+      const shown = [a.page, second].map((page) => expect(doneResult(page)).toContainText(/MSFT.*Sent #\d+/))
+      await say('arrive')
+      await Promise.all(shown)
+      // asked again, it is no news
+      await a.page.evaluate(async () => {
+        const t = (window as any).tasty
+        await t.recheckIntent((await t.intents()).find((i: { operation: string }) => i.operation === 'place').id)
+      })
+      for (const page of [a.page, second]) await expect(page.locator('.results-bar > *')).toHaveCount(0)
+      expect(await outcomes('place')).toEqual(['accepted'])
+    })
+  })
+
+for (const launchLocked of [false, true])
+  test(`an order accepted behind the ${launchLocked ? 'launch' : 'manual'} lock gets its full time after unlock`, async () => {
+    await withLateReports(async ({ say, quit, reopen }) => {
+      const ticket = await lostOrder(say)
+      await ticket.getByRole('button', { name: 'New order' }).click()
+      await expect(stays(a.page)).toContainText('Outcome unknown')
+      if (launchLocked) {
+        await quit()
+        await reopen(undefined, 'wait')
+        await prompted()
+      }
+      const pages = launchLocked ? [a.page] : [a.page, await secondWindow()]
+      if (!launchLocked) await hooks((t) => t.lockNow())
+      for (const page of pages) await expect(page.locator('.lock-screen')).toBeVisible()
+      await say('arrive')
+      await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+      await a.page.waitForTimeout(4500)
+      for (const page of pages) await expect(page.locator('.results-bar')).toBeHidden()
+      await a.page.screenshot({ path: test.info().outputPath('accepted-while-locked.png') })
+      if (launchLocked) await hooks((t) => t.settle!(true))
+      else await a.page.getByRole('button', { name: /^Unlock with/ }).click()
+      for (const page of pages) {
+        await expect(page.locator('.lock-screen')).toHaveCount(0)
+        await expect(doneResult(page)).toContainText(/MSFT.*Sent #\d+/, { timeout: 1000 })
+      }
+      await a.page.waitForTimeout(3000)
+      for (const page of pages) await expect(doneResult(page)).toBeVisible()
+      await a.page.screenshot({ path: test.info().outputPath('accepted-after-unlock.png') })
+      // Hearing it again cannot extend that time.
+      await a.page.evaluate(async () => window.tasty.recheckIntent((await window.tasty.intents())[0].id))
+      for (const page of pages) await expect(doneResult(page)).toHaveCount(0, { timeout: 2500 })
+    })
+  })
+
+test('locking halfway through a success gives it another four seconds, locking after it faded leaves it gone', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await place(buy())
+  await expect(doneResult(page)).toBeVisible()
+  await page.waitForTimeout(2000)
+  const lockAndUnlock = async () => {
+    await hooks((t) => t.lockNow())
+    await page.getByRole('button', { name: /^Unlock with/ }).click()
+    await expect(page.locator('.lock-screen')).toHaveCount(0)
+  }
+  await lockAndUnlock()
+  await page.waitForTimeout(3000)
+  await expect(doneResult(page)).toBeVisible({ timeout: 1000 })
+  await expect(doneResult(page)).toHaveCount(0, { timeout: 2500 })
+  await lockAndUnlock()
+  await quiet()
+})
+
+test('a limit order whose report lacks the price is no market order', async () => {
+  await withLateReports(async ({ say }) => {
+    await place(buy({ symbol: 'MSFT', price: 400 }))
+    const row = (await workingOrders(a.page)).locator('tbody tr', { hasText: 'MSFT' })
+    await expect(row).toContainText('400.00 db')
+    await say('short')
+    await expect(row).toContainText('limit unknown')
+    await expect(row).not.toContainText('MKT')
+    await expect(row.getByRole('button', { name: 'Cancel', exact: true })).toHaveAttribute('title', /MSFT, limit unknown$/)
+  })
+})
+
+test('a part of a fractional order never reads as all of it', async () => {
+  await withLateReports(async () => {
+    await place(buy({ price: 300, quantity: 1.0000004 }))
+    const orders = await workingOrders(a.page)
+    await orders.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await a.page.getByRole('button', { name: 'Cancel order', exact: true }).click()
+    await expect(stays(a.page)).toContainText('filled 1 of 1.0000004')
+    await orders.getByRole('button', { name: 'All', exact: true }).click()
+    await expect(orders.locator('tbody')).toContainText('Cancelled, 1 of 1.0000004 filled')
+  })
+})
+
+test('a lock ends a quick send that is still being reviewed: only a press after the unlock sends', async () => {
+  a = await launch()
+  const { page } = a
+  const ticket = panel(page, 'ticket')
+  await expectConnected(page)
+  await page.evaluate(async () => {
+    await window.tasty.updateLock({ orderAuth: 'unlock' })
+    await window.tasty.updateSettings({ confirmOrders: false })
+  })
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('400')
+  // the review is answered only when the test says so
+  await hooks((t) => {
+    const c = t.client!()
+    const call = c.call.bind(c)
+    c.call = async (method: string, ...args: unknown[]) => {
+      const answer = await call(method, ...args)
+      if (method === 'orders.preview') await new Promise<void>((r) => (t.release = r))
+      return answer
+    }
+  })
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await send.click()
+  await expect.poll(() => hooks((t) => !!t.release)).toBe(true)
+  await page.getByRole('button', { name: 'Lock Tasty Desk' }).click()
+  await expect(page.locator('.lock-screen')).toBeVisible()
+  await page.getByRole('button', { name: /^Unlock with/ }).click()
+  await expect(page.locator('.lock-screen')).toHaveCount(0)
+  const asked = await hooks((t) => t.prompts.length)
+  await hooks((t) => {
+    t.release!()
+    t.release = undefined
+  })
+  await expect(ticket).toContainText('was locked')
+  expect(await outcomes('place')).toEqual(['reviewed'])
+  expect(await hooks((t) => t.prompts.length)).toBe(asked)
+})

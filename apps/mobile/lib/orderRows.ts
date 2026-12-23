@@ -1,16 +1,31 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
 import { executedOf, fillPrice, orderStatusText } from '@tasty-desk/core/orderStatus'
-import type { Order } from '@tasty-desk/core/types'
+import { orderPrices, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { exactPx } from './format'
 import { orderPrice, orderWords, tifWords } from './ticket'
 
-/** "95.00/94.50", "1.25 CR": a working order's price as the row's button shows it. */
-export const priceOf = (o: Order) =>
-  `${o.orderType === 'Stop Limit' ? `${exactPx(o.stopTrigger)}/` : ''}${exactPx(orderPrice(o))}${o.priceEffect === 'Credit' ? ' CR' : o.legs.length > 1 ? ' DB' : ''}`
+/** "95.00/94.50", "1.25 CR": a working order's price as the row's button shows it. One its report lacks is said to be unknown, and only a market order is "MKT". */
+export function priceOf(order: Order, intents: readonly OrderIntent[] = []): string {
+  const o = withKnownEffect(order, intents)
+  if (orderPrices(o)[0] === 'MKT') return 'MKT'
+  const stop = o.stopTrigger === undefined ? 'stop unknown' : exactPx(o.stopTrigger)
+  const own = linePrice(o)
+  const effect = o.legs.length > 1 ? spreadEffect(o.priceEffect) : o.priceEffect === 'Credit' ? ' CR' : ''
+  if (o.orderType === 'Stop Limit') return `${stop}/${o.price === undefined ? 'limit unknown' : `${exactPx(o.price)}${effect}`}`
+  return unknownPrices(o)[0] ?? `${exactPx(own)}${effect}`
+}
+
+/** Where an order's line stands on the chart: at its own price, else at the one that is known of it. */
+export const linePrice = (o: Order) => orderPrice(o) ?? o.stopTrigger ?? o.price
+
+const LINE: Record<string, string> = { Limit: 'LMT', Stop: 'STP', 'Stop Limit': 'STP LMT', Market: 'MKT' }
+/** "LMT", or "STP LMT, limit unknown" for one whose report lacks a price. */
+export const lineLabel = (o: Order) => [LINE[o.orderType] ?? o.orderType, ...unknownPrices(o)].join(', ')
 
 /** That button's name: enough to tell it from every other one. "Change price, SELL CLOSE 1 JPM, Stop 290.00" */
-export const priceName = (o: Order) => `Change price, ${orderWords(o)}, ${o.orderType} ${priceOf(o)}, ${tifWords(o)}`
+export const priceName = (o: Order, price = priceOf(o)) => `Change price, ${orderWords(o)}, ${o.orderType} ${price}, ${tifWords(o)}`
 
 /**
  * What an opened order offers, each of them only a way to its review. `canModify`: this phone may change orders now.
@@ -28,11 +43,12 @@ export const doneStatus = (o: Order) => orderStatusText(o)
 const decimals = (v: number) => (String(Number(v.toFixed(8))).split('.')[1] ?? '').length
 
 /** What a done order traded at, per unit: a dash when its fills do not say. The price it asked for when nothing filled. */
-export function donePrice(o: Order): string {
-  if (executedOf(o) <= 0) return orderPrice(o) === undefined ? '—' : priceOf(o)
+export function donePrice(order: Order, intents: readonly OrderIntent[] = []): string {
+  const o = withKnownEffect(order, intents)
+  if (executedOf(o) <= 0) return priceOf(o)
   const at = fillPrice(o)
   if (at === undefined) return '—'
   // the price of one fill is exact (/ZB trades in 0.03125); an average is rounded, to no less than its fills have
   const places = Math.max(4, ...o.legs.flatMap((l) => (l.fills ?? []).map((f) => decimals(f.price))))
-  return `${exactPx(Number(at.toFixed(places)))}${o.legs.length > 1 ? (o.priceEffect === 'Credit' ? ' CR' : ' DB') : ''}`
+  return `${exactPx(Number(at.toFixed(places)))}${o.legs.length > 1 ? spreadEffect(o.priceEffect) : ''}`
 }

@@ -1,7 +1,7 @@
 import type { ChartState, OrderLine, PositionLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order, Position } from '@shared/types'
 import { isDone } from '@tasty-desk/core/orderStatus'
-import { leftOf } from '@tasty-desk/core/orderWords'
+import { leftOf, unknownPrices } from '@tasty-desk/core/orderWords'
 
 /** Chart intervals (the engine's notation) and what is asked from the server for each. */
 export const INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w', '1M'] as const
@@ -129,8 +129,9 @@ export function positionLines(positions: Position[], symbol: string | undefined,
 /**
  * Working single-leg orders in the charted symbol as order lines. Limit and
  * stop orders can be dragged (one price to move); stop-limits show both
- * prices but stay put. Drags and cancels need `modify`, a writable server and
- * an unlocked app.
+ * prices but stay put, and one that lacks a price in its report says which, on
+ * the line of the other. Drags and cancels need `modify`, a writable server
+ * and an unlocked app.
  */
 export function orderLines(orders: Order[], symbol: string | undefined, rights: OverlayRights): OrderLine[] {
   if (!symbol) return []
@@ -145,9 +146,9 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     const base = { quantity, side, cancellable: may && o.cancellable } as const
     if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: 'STP', draggable: may && o.editable })
     else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: 'LMT', draggable: may && o.editable })
-    else if (o.orderType === 'Stop Limit' && o.price !== undefined) {
-      out.push({ ...base, id: o.id, price: o.price, label: 'STP LMT', draggable: false })
-      if (o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
+    else if (o.orderType === 'Stop Limit' && (o.price ?? o.stopTrigger) !== undefined) {
+      out.push({ ...base, id: o.id, price: (o.price ?? o.stopTrigger)!, label: ['STP LMT', ...unknownPrices(o)].join(', '), draggable: false })
+      if (o.price !== undefined && o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
     } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: ORDER_LABEL[o.orderType] ?? o.orderType, draggable: false })
   }
   return out

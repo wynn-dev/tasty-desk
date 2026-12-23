@@ -2,24 +2,31 @@
 // reported (sent, unknown, settled) and its alarms. The server decides each
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
-import { isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { followed, type Result, type Seen } from '@tasty-desk/core/changed'
+import { isDone, isTerminal, orderStatus, orderStatusText, quantityText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
-import { followed, type Result, type Seen } from './changed'
-import { isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
+import { isFollowed } from './brackets'
+import { dropSent, heardEarlier, isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
 
 /** Newest first. */
 export const intents = createStore<OrderIntent[]>([])
 export const alarms = createStore<ServerAlarm[]>([])
+/** Everything the server knows of the actions so far, of every device, has arrived on this connection. */
+export const intentsListed = createStore(false)
 
 const KEEP = 200
 /** Whether a report says what became of its intent: with an outcome this app knows. Any other says nothing, and is asked for again (lib/conn.ts). */
 export const saysOutcome = (i: OrderIntent) => INTENT_OUTCOMES.includes(i.outcome)
 /** Intents known only from a report without a known outcome. The first one that says it counts as the first report. */
 const unsaid = new Set<string>()
+/** Why a send never went out that its server only has the review of: also once that was dismissed, and its review expires. */
+const turnedAway = new Map<string, string>()
 const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
 const neverSent = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied'].includes(i.outcome)
+/** The answer is that it did not happen: nothing was sent, or tastytrade said no. */
+export const failed = (i: OrderIntent) => i.outcome === 'rejected' || (neverSent(i) && i.outcome !== 'reviewed')
 
 /**
  * A result its owner has to be told: a cancel that did not simply cancel (an
@@ -34,11 +41,18 @@ const exceptional = (i: OrderIntent) =>
 /**
  * `reviewed` also comes back while a send is on its way or its answer was lost:
  * that never replaces the outcome shown here, only what this phone hid of it.
+ * One this phone knows was turned away never went out, for that reason and not
+ * because its review then expired.
  */
 function stillReviewed(old: OrderIntent | undefined, i: OrderIntent): OrderIntent {
-  if (i.outcome !== 'reviewed') return i
-  if (old && old.outcome !== 'reviewed') return { ...old, gone: undefined, acknowledgements: i.acknowledgements, updatedAt: i.updatedAt }
-  return sentEarlier(i.id) ? { ...i, outcome: 'unknown' } : i
+  if (i.outcome !== 'reviewed' && i.outcome !== 'expired') return i
+  if (i.outcome === 'reviewed' && old && old.outcome !== 'reviewed') return { ...old, gone: undefined, acknowledgements: i.acknowledgements, updatedAt: i.updatedAt }
+  const error = heardEarlier(i.id)?.notSent ?? turnedAway.get(i.id)
+  if (error) {
+    turnedAway.set(i.id, error)
+    return { ...i, outcome: 'refused', error }
+  }
+  return i.outcome === 'reviewed' && sentEarlier(i.id) ? { ...i, outcome: 'unknown' } : i
 }
 
 /** Take in what the server reported. An older state never replaces a newer one, and one without a known outcome replaces none: alone, it is unknown. */
@@ -56,12 +70,14 @@ export function putIntents(...list: OrderIntent[]) {
       }
       const old = unsaid.delete(i.id) ? undefined : known
       const now = old && i.updatedAt < old.updatedAt ? old : stillReviewed(old, i)
-      const told = { ...now, wasUnknown: old?.wasUnknown || i.wasUnknown || sentEarlier(i.id) || (old?.outcome === 'unknown' && isSent(i.id)) || undefined }
+      // that it went out was known before the app was closed: only what is new since is news
+      const asKnown = now.outcome === 'accepted' && !!heardEarlier(i.id)?.settledAt
+      const told = { ...now, wasUnknown: old?.wasUnknown || i.wasUnknown || (sentEarlier(i.id) && !asKnown) || (old?.outcome === 'unknown' && isSent(i.id)) || undefined }
       // a cancel that simply cancelled ends it: what the order does later is no news of this send
       by.set(i.id, waiting(told) || exceptional(told) ? told : { ...told, wasUnknown: undefined })
     }
     const all = [...by.values()].sort((a, b) => b.createdAt - a.createdAt)
-    return all.filter((i, n) => n < KEEP || unresolved(i) || exceptional(i))
+    return all.filter((i, n) => n < KEEP || unresolved(i) || exceptional(i) || isFollowed(i.id))
   })
 }
 
@@ -100,20 +116,34 @@ const waiting = (i: OrderIntent) => unresolved(i) || i.outcome === 'reviewed' ||
 const FORGET_MS = 30 * 24 * 3600_000
 
 /**
- * What stays saved of a send `a`, the same rule as the desktop's. `heard`: the
- * intent as its server has it now, or that the server does not know it.
+ * What stays saved of a send `a`. `heard`: the intent as its server has it now,
+ * or that the server does not know it.
  *
- * tastytrade can report a fill long after it said "cancelled". So a cancel
- * that ended without one goes only when it was dismissed, when its server no
- * longer knows it, or after 30 days. An unknown one never goes by itself.
+ * One that failed stays until its owner has seen that, on the screen it was
+ * made on (`sendSeen`) or as the notice that tells it after a restart.
+ * tastytrade can still reject an order after it was accepted, and report a fill
+ * long after it said "cancelled". So one that went as asked stays too, without a
+ * notice: an order or a change until that was seen, and any until its server no
+ * longer knows it, or for 30 days. An unknown one never goes by itself.
  */
 export function keptSend(a: SentAction, heard: OrderIntent | 'not found', deviceId: string | undefined, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a.settledAt ? undefined : a
   const seen = !!acknowledgement(heard, deviceId)
-  if (waiting(heard) || (exceptional(heard) && !seen)) return a.settledAt ? { ...a, settledAt: undefined } : a
-  if (heard.operation !== 'cancel' || neverSent(heard) || seen) return undefined
+  if (waiting(heard) || ((exceptional(heard) || failed(heard)) && !seen)) return a.settledAt ? { ...a, settledAt: undefined } : a
+  if (neverSent(heard) || seen) return undefined
   if (!a.settledAt) return { ...a, settledAt: now }
   return now - a.settledAt > FORGET_MS ? undefined : a
+}
+
+/**
+ * Its owner has seen the answer where the action was made. It stays saved only
+ * for what can still change, or has a notice of its own to dismiss.
+ * `notSent`: it is known here that it never went out, and its server only has the review.
+ */
+export function sendSeen(id: string, notSent: boolean) {
+  const i = intents.get().find((x) => x.id === id)
+  const over = i && (failed(i) || (i.outcome === 'accepted' && i.operation !== 'cancel')) && !exceptional(i)
+  if (i && i.outcome !== 'reviewed' ? over : notSent) dropSent(id)
 }
 
 /** What stays saved, now that this server's intents are `known`. A cancel of this phone's own with a result nobody dismissed is saved again if it was not. */
@@ -178,7 +208,7 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
     const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
     const status = order ? orderStatus(order) : b?.status
     if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status === 'Filled' ? 'ok' : 'bad' }
-    if (order?.filledQuantity) return { text: `${order.filledQuantity}${order.quantity ? ` of ${order.quantity}` : ''} filled${suffix}`, tone: 'wait' }
+    if (order?.filledQuantity) return { text: `${quantityText(order.filledQuantity)}${order.quantity ? ` of ${quantityText(order.quantity)}` : ''} filled${suffix}`, tone: 'wait' }
     return { text: `Sent${suffix}`, tone: 'ok' }
   }
   if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${plainWords(i.broker.rejectReason)}` : '')}${fills}`, tone: 'bad' }
@@ -197,6 +227,7 @@ export const forgetIntent = (id: string) => intents.set((l) => l.filter((i) => i
 export function clearIntents() {
   leaveSent()
   unsaid.clear()
+  turnedAway.clear()
   intents.set([])
   alarms.set([])
 }

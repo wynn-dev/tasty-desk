@@ -1,6 +1,7 @@
+import type { BracketExits, BracketFacts, ExitName, LostExit } from '@tasty-desk/core/brackets'
 import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
-import type { OrderResult } from '@shared/results'
+import { lostId, type OrderResult } from '@shared/results'
 import type { CancelResult, Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
@@ -35,6 +36,14 @@ export interface SentAction {
   failed?: { outcome: OrderIntent['outcome']; error?: string }
   /** the result the owner last dismissed: only something newer is shown again, whichever device this computer is by then */
   dismissed?: { at: number; outcome: OrderIntent['outcome']; result?: CancelResult; filled: number }
+  /** a bracket: since when its entry is known to have ended without a fill, and nothing works any more */
+  endedAt?: number
+  /** a bracket: what is known of its orders beside its own record */
+  exits?: BracketFacts
+  /** the exits it lost, not dismissed yet */
+  lost?: LostExit[]
+  /** and those whose loss was dismissed, with the orders that had ended by then: another one is news */
+  lostSeen?: Partial<Record<ExitName, string[]>>
 }
 
 const filledOf = (i: OrderIntent) => (i.broker?.orders ?? []).reduce((sum, o) => sum + (o.filledQuantity ?? 0), 0)
@@ -53,6 +62,8 @@ export const oldRequest = (id: string) => (id.startsWith(OLD_CANCEL) ? id.slice(
 /** The sends (or results) of this server. One with no server named belongs to whichever is paired. */
 export const sentTo = <A extends SentAction | OrderResult>(sent: A[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
 
+const shownLost = (a: SentAction | undefined) => (a?.lost?.length ? a.lost : undefined)
+
 /** The stand-in for a send until the server shows what happened: how it failed if that is known, else unknown. */
 export function standIn(a: SentAction, error = 'Its outcome is not known until the server says what became of it. It is never sent again by itself.'): OrderIntent {
   const i: OrderIntent = {
@@ -68,8 +79,10 @@ export function standIn(a: SentAction, error = 'Its outcome is not known until t
     summary: a.summary,
     warnings: [],
     review: 'reviewed',
-    outcome: a.failed?.outcome ?? 'unknown',
-    error: a.failed ? a.failed.error : error,
+    // a bracket that lost an exit was accepted
+    outcome: a.failed?.outcome ?? (a.lost?.length ? 'accepted' : 'unknown'),
+    error: a.failed ? a.failed.error : a.lost?.length ? undefined : error,
+    lostExits: shownLost(a),
     own: true,
     followed: true,
     // the oldest possible version: whatever the server says later replaces it
@@ -111,7 +124,7 @@ export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me:
   const ack = acknowledgement(i, me)
   const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
   const dismissed = [sent?.dismissed, prev?.acknowledgedAt ? dismissal(prev, prev.acknowledgedAt) : undefined].find((d) => covers(d, i))
-  return { ...i, acknowledgedAt: ack?.at ?? dismissed?.at, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
+  return { ...i, acknowledgedAt: ack?.at ?? dismissed?.at, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, lostExits: shownLost(sent), wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 
 /**
@@ -130,6 +143,31 @@ export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial
 
 /** What became of a send is known, and the owner has seen what needs to be: a failure, or a cancel whose order filled or ended otherwise. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i)) && !unseenFailure(i) && !unseenCancelResult(i)
+
+/**
+ * The stored bracket `a`, by what is known of its exits now: `x` (undefined: nothing is
+ * stored of it any more). While more is about to be heard of them nothing new is said.
+ * What was said stays, whatever came since, until it is dismissed, an order of that exit
+ * works again or an exit filled in full.
+ * It is kept while an exit can still be lost, or was and nobody dismissed it. When it ended
+ * without a fill nothing is lost, but a fill can be heard of late, so it is then kept for as
+ * long as a cancel is. `sure`: all there is to know was read; without that none is forgotten.
+ */
+export function followed(a: SentAction, x: BracketExits, sure: boolean, now = Date.now()): SentAction | undefined {
+  const said = (l: LostExit) => !!a.lost?.some((y) => y.exit === l.exit)
+  const seen = (l: LostExit) => !!a.lostSeen?.[l.exit] && l.ended.every((id) => a.lostSeen![l.exit]!.includes(id))
+  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
+  const over = x.over && !x.wait && !lost.length && !a.failed
+  const endedAt = over && !x.filled ? (a.endedAt ?? now) : undefined
+  if (over && sure && (x.filled || now - endedAt! > FORGET_MS)) return undefined
+  return JSON.stringify([x.facts, lost, endedAt]) === JSON.stringify([a.exits, a.lost, a.endedAt]) ? a : { ...a, exits: x.facts, lost, endedAt }
+}
+
+/** These losses were seen, as they were said then. */
+export const seenLost = (a: SentAction, ids: string[]): SentAction => {
+  const seen = (a.lost ?? []).filter((x) => ids.includes(lostId(a.id, x)))
+  return seen.length ? { ...a, lost: a.lost!.filter((x) => !seen.includes(x)), lostSeen: { ...a.lostSeen, ...Object.fromEntries(seen.map((x) => [x.exit, x.ended])) } } : a
+}
 
 /** What is stored of a send of the reviewed intent `i`, sent as `deviceId`. */
 export const sentAction = (i: OrderIntent, serverId: string | undefined, deviceId: string, sentAt: number): SentAction => ({
@@ -158,16 +196,17 @@ const FORGET_MS = 30 * 24 * 3600_000
  * the server it went to no longer knows it.
  *
  * An accepted order or change can still be rejected, so it is stored until the
- * order has ended, and a failure until it is dismissed.
+ * order has ended, and a failure until it is dismissed. When a bracket is no
+ * longer needed is for `followed` to say.
  */
 export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
-  if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
+  if (heard === 'not found') return a?.settledAt && a.serverId && !a.lost?.length ? undefined : a
   if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
   if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: dismissal(heard, now) }
   const failed = unseenFailure(heard) ? { outcome: heard.outcome, error: heard.error ?? heard.broker?.rejectReason } : undefined
   if (a && (a.failed?.outcome !== failed?.outcome || a.failed?.error !== failed?.error)) a = { ...a, failed }
   if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
-  if (heard.operation === 'cancel' ? neverSent(heard) : !workingOrder(heard)) return undefined
+  if (heard.operation === 'cancel' || heard.operation === 'bracket' ? neverSent(heard) : !workingOrder(heard)) return undefined
   if (a && !a.settledAt) return { ...a, settledAt: now }
   return heard.operation === 'cancel' && a?.settledAt && !a.dismissed?.filled && now - a.settledAt > FORGET_MS ? undefined : a
 }

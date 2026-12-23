@@ -1,28 +1,18 @@
-import { useMemo } from 'react'
 import { Empty, Toolbar } from '../components/common'
 import { fmtMoney, signClass } from '../format'
 import { useAccount } from '../store/app'
-import { getQuote, useThrottledQuotes } from '../store/quotes'
-import { pnl } from './Positions'
+import { usePositionTotals } from '../store/positionTotals'
 import type { PanelProps } from './types'
 
 export function Account(_: PanelProps) {
   const { balances, positions, selected, accounts } = useAccount()
-  const syms = useMemo(() => positions.map((p) => p.streamerSymbol ?? ''), [positions])
-  useThrottledQuotes(syms, 500)
-  let day = 0
-  let open = 0
-  for (const p of positions) {
-    const r = pnl(p, getQuote(p.streamerSymbol))
-    day += r.day ?? 0
-    open += r.open ?? 0
-  }
+  const { day, open, waiting } = usePositionTotals(positions, 500)
   const acct = accounts.find((a) => a.accountNumber === selected)
   if (!balances) return <Empty>No account data yet</Empty>
-  const rows: [string, number, string?][] = [
+  const rows: [string, number, string?, string?][] = [
     ['Net liquidating value', balances.netLiq],
-    ['Day P/L (marks)', day, signClass(day)],
-    ['Open P/L', open, signClass(open)],
+    ['Day P/L (marks)', day, signClass(day), waiting],
+    ['Open P/L', open, signClass(open), waiting],
     ['Cash', balances.cash],
     ['Equity buying power', balances.equityBp],
     ['Derivative buying power', balances.derivativeBp],
@@ -42,10 +32,10 @@ export function Account(_: PanelProps) {
       <div className="scroll">
         <table className="grid kv">
           <tbody>
-            {rows.map(([k, v, cls]) => (
-              <tr key={k}>
+            {rows.map(([k, v, cls, old]) => (
+              <tr key={k} title={old}>
                 <td>{k}</td>
-                <td className={`num ${cls ?? ''}`}>{fmtMoney(v)}</td>
+                <td className={`num ${cls ?? ''}${old ? ' not-current' : ''}`}>{fmtMoney(v)}</td>
               </tr>
             ))}
           </tbody>

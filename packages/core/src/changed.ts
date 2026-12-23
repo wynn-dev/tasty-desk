@@ -2,13 +2,13 @@
 // putting another in its place, under a new number, so an order that was
 // changed reads "Cancelled" while it still works. Here the whole chain of
 // changes is followed, through what the account lists and what the server says
-// of each change. Pure; unit tested.
-import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
-import { orderRole } from '@tasty-desk/core/orders'
-import { changedTerms, partsOf, type Changed, type Terms } from '@tasty-desk/core/orderWords'
-import type { Order, OrderIntent } from '@tasty-desk/core/types'
+// of each change. One place for every app; pure, unit tested.
+import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, type OrderVersion } from './orderStatus'
+import { orderRole } from './orders'
+import { changedTerms, partsOf, pricesOf, type Changed, type Terms } from './orderWords'
+import type { Order, OrderIntent } from './types'
 
-/** What this phone knows to follow an order with: every account's orders, and every order action. */
+/** What an app knows to follow an order with: every account's orders, and every order action. */
 export interface Seen {
   orders: readonly Order[]
   intents: readonly OrderIntent[]
@@ -20,9 +20,8 @@ export interface Result {
 }
 
 const quantity = (v: OrderVersion) => (v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity)
-const n = (x: number) => String(Number(x.toFixed(6)))
 /** "1 of 3 filled", or nothing when nothing did. */
-const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${n(executedOf(v))}${quantity(v) ? ` of ${n(quantity(v)!)}` : ''} filled` : '')
+const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${quantityText(executedOf(v))}${quantity(v) ? ` of ${quantityText(quantity(v)!)}` : ''} filled` : '')
 /** "1000002", or "1000002 (1 of 3 filled)": each order says its own fills, which are never added up. */
 const named = (id: string, v: OrderVersion | undefined) => (fillWords(v) ? `${id} (${fillWords(v)})` : id)
 
@@ -89,7 +88,7 @@ function termsNow(accountNumber: string, id: string, seen: Seen): Terms | undefi
   const own = orders.find((o) => o.id === shown)
   if (shown === id && !own?.replacesOrderId) return undefined
   const change = changes.find((x) => x.broker?.orderId === shown)
-  return own ?? (change && changedTerms(change))
+  return change ? changedTerms(change, own) : own
 }
 
 /** The exits of a bracket the account lists, each once: what took the place of another is that same exit. */
@@ -105,6 +104,20 @@ function exitsOf(accountNumber: string, group: string, seen: Seen): Order[] {
   })
 }
 
+/** Every exit a bracket was sent with, and the first order of it the account lists. */
+function sentExits(i: OrderIntent, seen: Seen) {
+  const group = i.operation === 'bracket' && i.request ? i.broker?.complexOrderId : undefined
+  if (!group) return []
+  const listed = exitsOf(i.accountNumber, group, seen)
+  const sent = (partsOf(i).exits ?? []).map((x) => {
+    const isLimit = x.orderType === 'Limit'
+    return { x, name: isLimit ? ('takeProfit' as const) : ('stopLoss' as const), first: listed.find((o) => orderRole(o) === (isLimit ? 'take profit' : 'stop loss')) }
+  })
+  // an exit whose first order is not listed any more can be of the other type by now
+  const rest = listed.filter((o) => !sent.some((s) => s.first === o))
+  return sent.map((s) => ({ ...s, first: s.first ?? rest.shift() }))
+}
+
 /**
  * What a sent order was changed to, by whoever changed it, from the records
  * Orders shows too; for a bracket its exits as well. Undefined while all of it
@@ -116,22 +129,58 @@ export function orderNow(i: OrderIntent, seen: Seen): Changed | undefined {
   const all = { ...seen, intents: [i, ...seen.intents] }
   const now: Changed = { order: termsNow(i.accountNumber, id, all) }
   let changed = !!now.order
-  const group = i.operation === 'bracket' && i.request ? i.broker?.complexOrderId : undefined
-  if (group) {
-    const listed = exitsOf(i.accountNumber, group, all)
-    const sent = (partsOf(i).exits ?? []).map((x) => {
-      const isLimit = x.orderType === 'Limit'
-      return { x, name: isLimit ? ('takeProfit' as const) : ('stopLoss' as const), first: listed.find((o) => orderRole(o) === (isLimit ? 'take profit' : 'stop loss')) }
-    })
-    // an exit whose first order is not listed any more can be of the other type by now
-    const rest = listed.filter((o) => !sent.some((s) => s.first === o))
-    for (const { x, name, first = rest.shift() } of sent) {
-      const terms = first && termsNow(i.accountNumber, first.id, all)
-      changed ||= !!terms
-      now[name] = terms ?? x
-    }
+  for (const { x, name, first } of sentExits(i, all)) {
+    const terms = first && termsNow(i.accountNumber, first.id, all)
+    changed ||= !!terms
+    now[name] = terms ?? x
   }
   return changed ? now : undefined
+}
+
+/** Where order `id` stands: the order in its place now, those it came from, newest first, and a change of it that has no order yet. */
+function standing(accountNumber: string, id: string, seen: Seen) {
+  const chain = chainOf(accountNumber, id, seen)
+  const { changes, targetOf, stateOf, before, shown } = chain
+  const path: string[] = []
+  for (let x = before.get(shown); x !== undefined; x = before.get(x)) path.push(x)
+  const v = stateOf(shown)
+  const replaced = [...before.values()].includes(shown)
+  const change = replaced ? undefined : changes.find((i) => targetOf(i) === shown && !i.broker?.orderId)
+  // an order that filled did, whatever was asked of it
+  return { ...chain, path, v, change: v && orderStatus(v) === 'Filled' ? undefined : change }
+}
+
+/**
+ * The same of an accepted order in one line for its ticket: "Changed to 277.10
+ * · Live · order #1000005, was #1000002". Undefined while the order itself
+ * works on or ended, and nothing took its place.
+ */
+export function changedLine(i: OrderIntent, seen: Seen): string | undefined {
+  const id = i.outcome === 'accepted' && i.operation !== 'cancel' ? i.broker?.orderId : undefined
+  if (!id) return undefined
+  return lineOf(i.accountNumber, id, { ...seen, intents: [i, ...seen.intents] }, !!i.request && partsOf(i).order.legs.length > 1)
+}
+
+/** The same of each exit of a bracket that was changed, whether or not its entry was: "Take profit: Changed to 905.00 · Live · order #1000003, was #1000001". */
+export function changedExits(i: OrderIntent, seen: Seen): string[] {
+  if (i.outcome !== 'accepted') return []
+  const all = { ...seen, intents: [i, ...seen.intents] }
+  return sentExits(i, all).flatMap(({ x, name, first }) => {
+    // the order it replaced can be gone from the list by now
+    const line = first && lineOf(i.accountNumber, first.replacesOrderId ?? first.id, all, x.legs.length > 1)
+    return line ? `${name === 'takeProfit' ? 'Take profit' : 'Stop loss'}: ${line}` : []
+  })
+}
+
+function lineOf(accountNumber: string, id: string, all: Seen, net: boolean): string | undefined {
+  const { path, v, change, shown, stateOf } = standing(accountNumber, id, all)
+  if (!path.length && !change) return undefined
+  const order = `order #${shown}${path.length ? `, was ${path.map((x) => `#${named(x, stateOf(x))}`).join(', ')}` : ''}`
+  if (change) return `${change.outcome === 'accepted' || change.outcome === 'settled' ? 'Changed, the new order is not known yet' : 'Change sent, result not known yet'} · ${order}`
+  const terms = termsNow(accountNumber, id, all)
+  const price = terms && pricesOf(terms, net)
+  const state = !v ? 'not known yet' : isDone(v) || !fillWords(v) ? orderStatusText(v) : `${orderStatusText(v)}, ${fillWords(v)}`
+  return `Changed${price ? ` to ${price}` : ''} · ${state} · ${order}`
 }
 
 /**
@@ -140,16 +189,9 @@ export function orderNow(i: OrderIntent, seen: Seen): Changed | undefined {
  * change is known: the order then speaks for itself.
  */
 export function followed(accountNumber: string, id: string, seen: Seen): Result | undefined {
-  const { changes, targetOf, stateOf, before, all, shown } = chainOf(accountNumber, id, seen)
-  const path: string[] = []
-  for (let x = before.get(shown); x !== undefined; x = before.get(x)) path.push(x)
+  const { path, v, change, stateOf, before, all, shown } = standing(accountNumber, id, seen)
   const from = path.length ? ` · changed from ${path.map((x) => named(x, stateOf(x))).join(', ')}` : ''
-  const v = stateOf(shown)
-
-  const replaced = [...before.values()].includes(shown)
-  const change = replaced ? undefined : changes.find((i) => targetOf(i) === shown && !i.broker?.orderId)
-  // an order that filled did, whatever was asked of it
-  if (change && !(v && orderStatus(v) === 'Filled')) {
+  if (change) {
     const order = `order ${named(shown, v)}${from}`
     if (change.outcome === 'accepted' || change.outcome === 'settled') return { text: `Changed · ${order} · the new order is not known yet`, tone: 'wait' }
     return { text: `Change sent, result not known yet · ${order}`, tone: 'wait' }

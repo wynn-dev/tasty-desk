@@ -6,6 +6,7 @@ import { executedOf, orderStatus } from '@tasty-desk/core/orderStatus'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useRef, useState, type ReactNode } from 'react'
+import { brackets, lostOf } from '../lib/brackets'
 import { call, conn } from '../lib/conn'
 import { account, accountLive, instrumentOf } from '../lib/data'
 import { compact, dir, money, pnl, px } from '../lib/format'
@@ -14,7 +15,7 @@ import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, replacementOf, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
 import { openCancel, openChange } from '../lib/orderSheet'
-import { sent } from '../lib/sent'
+import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
 import { bracketMates, isWorking, selectAccount } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
@@ -269,6 +270,18 @@ function CancelState({ order }: { order: Order }) {
   return i ? <IntentOutcome intent={i} testID={`cancel-${order.id}`} /> : null
 }
 
+/** That its bracket has no such exit any more, until the notice of it is dismissed. */
+function LostState({ order }: { order: Order }) {
+  const list = useStore(brackets)
+  const serverId = useStore(conn, (c) => c.pairing?.serverId)
+  const env = useStore(conn, (c) => c.status?.env)
+  return lostOf(sentTo(list, serverId, env), order).map((words) => (
+    <span key={words} className="down" style={{ fontSize: pt(11), fontWeight: 600 }} data-testid={`lost-${order.id}`}>
+      {words}
+    </span>
+  ))
+}
+
 /** The buttons of an opened order: side by side, under each other when the text needs the room. */
 const ACTION = { flex: '1 0 auto', minHeight: 44 } as const
 
@@ -278,9 +291,9 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const gate = tradeGate(c)
   /** the working order opened in place, by a tap */
   const [opened, setOpened] = useState<string>()
+  const known = useStore(intents)
   const orders = a?.orders ?? []
   const working = orders.filter(isWorking)
-  const known = useStore(intents)
   const done = orders.filter((o) => !isWorking(o)).slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
     <div className="col scroll grow" data-testid={testID}>
@@ -292,7 +305,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       {!working.length ? <Empty>No working orders.</Empty> : null}
       {working.map((o) => {
         const mates = bracketMates(o, orders)
-        const price = priceOf(o)
+        const price = priceOf(o, known)
         const open = opened === o.id
         const can = orderActions(o, gate.canModify)
         const row = (
@@ -319,9 +332,10 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
                   </span>
                 ) : null}
               </button>
+              <LostState order={o} />
               <CancelState order={o} />
             </div>
-            <button type="button" className="chip" style={{ margin: '6px 0' }} disabled={!can.change} onClick={() => openChange(o)} aria-label={priceName(o)} data-testid={`price-${o.id}`}>
+            <button type="button" className="chip" style={{ margin: '6px 0', whiteSpace: 'normal', maxWidth: '100%' }} disabled={!can.change} onClick={() => openChange(o)} aria-label={priceName(o, price)} data-testid={`price-${o.id}`}>
               {price}
             </button>
             {open ? (
@@ -374,10 +388,11 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
               {replacement?.text ?? doneStatus(o)}
               {o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : ''}
             </span>
+            <LostState order={o} />
             <CancelState order={o} />
           </div>
-          <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', fontSize: pt(12) }}>
-            {replacement ? `${executedOf(o) ? 'Fill' : 'Was'} ${donePrice(o)}` : donePrice(o)}
+          <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', maxWidth: '50%', fontSize: pt(12) }}>
+            {replacement ? `${executedOf(o) ? 'Fill' : 'Was'} ${donePrice(o, known)}` : donePrice(o, known)}
           </span>
         </div>
       ))}

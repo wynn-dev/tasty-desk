@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cancelHeadline, describeIntent, describeRequest, describeSummary, leftOf, orderWords, plainWords, priceText, workingWords } from '../src/orderWords'
+import { cancelHeadline, describeChanged, describeIntent, describeRequest, describeSummary, leftOf, orderPrices, orderWords, plainWords, priceText, unknownPrices, withKnownEffect, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
@@ -51,6 +51,43 @@ describe('an order in words', () => {
   })
 })
 
+describe('credit or debit on a reported limit', () => {
+  const legs: Order['legs'] = [
+    { instrumentType: 'Equity Option', symbol: 'SPY   270115C00660000', quantity: 2, action: 'Sell to Open' },
+    { instrumentType: 'Equity Option', symbol: 'SPY   270115C00665000', quantity: 2, action: 'Buy to Open' }
+  ]
+  const accepted = { accountNumber: 'A', operation: 'place', outcome: 'accepted', broker: { orderId: '7', orders: [] }, request: { 'price-effect': 'Credit' } } as unknown as OrderIntent
+  const report: Order = { id: '7', accountNumber: 'A', status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 4.95, underlying: 'SPY', legs, editable: true, cancellable: true }
+
+  for (const orderType of ['Limit', 'Stop Limit']) {
+    for (const count of [1, 2]) {
+      it.each([
+        ['credit', 'Credit', [], ' CR', ' cr'],
+        ['debit despite an earlier credit', 'Debit', [accepted], ' DB', ' db'],
+        ['missing but known', undefined, [accepted], ' CR', ''],
+        ['missing and unknown', undefined, [], ' credit or debit unknown', '']
+      ] as const)(`${orderType}, ${count} legs, %s`, (_, priceEffect, intents, spread, single) => {
+        const stop = orderType === 'Stop Limit'
+        const o = withKnownEffect({ ...report, orderType, stopTrigger: stop ? 5 : undefined, legs: legs.slice(0, count), priceEffect }, intents)
+        const words = `${stop ? 'STP LMT 5.00/' : 'LMT '}4.95${count === 2 ? spread : ''} · DAY`
+        expect(workingWords(o)).toContain(words)
+        expect(describeChanged(accepted, { order: o })).toContain(words)
+        expect(orderPrices(o)).toEqual([...(stop ? ['stop 5.00'] : []), `4.95${count === 2 ? spread.toLowerCase() : single}`])
+      })
+    }
+  }
+
+  it('only uses the accepted request for this account and this order number', () => {
+    expect(withKnownEffect(report, [
+      { ...accepted, accountNumber: 'B' },
+      { ...accepted, operation: 'replace', targetOrderId: '7', broker: { orderId: '8', orders: [] } },
+      { ...accepted, operation: 'cancel' },
+      { ...accepted, outcome: 'refused' },
+      { ...accepted, gone: true }
+    ])).toBe(report)
+  })
+})
+
 describe('the size of an order', () => {
   const of = (status: string, leg: Partial<Order['legs'][0]>) => ({ status, legs: [{ instrumentType: 'Equity', symbol: 'AMD', quantity: 10, action: 'Buy to Open', ...leg }] }) as Order
   const fills = [2, 4].map((quantity) => ({ price: 1, quantity }) as never)
@@ -99,4 +136,25 @@ describe('contracts by name, never by code', () => {
     expect(describeSummary(i)).toBe([...i.summary.map(plainWords), 'SIM'].join(' · '))
     expect(describeSummary(i)).not.toContain('261229C')
   })
+})
+
+describe('the prices of an order in the account', () => {
+  for (const [order, said, unknown] of [
+    [{ orderType: 'Market' }, ['MKT'], []],
+    [{ orderType: 'Notional Market' }, ['MKT'], []],
+    [{ orderType: 'Limit', price: 400, priceEffect: 'Debit' }, ['400.00 db'], []],
+    [{ orderType: 'Limit', priceEffect: 'Debit' }, ['limit unknown'], ['limit unknown']],
+    [{ orderType: 'Stop', stopTrigger: 95 }, ['stop 95.00'], []],
+    [{ orderType: 'Stop' }, ['stop unknown'], ['stop unknown']],
+    [{ orderType: 'Stop Limit', stopTrigger: 95, price: 94.5, priceEffect: 'Credit' }, ['stop 95.00', '94.50 cr'], []],
+    [{ orderType: 'Stop Limit', stopTrigger: 95 }, ['stop 95.00', 'limit unknown'], ['limit unknown']],
+    [{ orderType: 'Stop Limit', price: 94.5 }, ['stop unknown', '94.50'], ['stop unknown']],
+    [{ orderType: 'Stop Limit' }, ['stop unknown', 'limit unknown'], ['stop unknown', 'limit unknown']],
+    [{ orderType: 'Trailing Stop', stopTrigger: 95 }, ['stop 95.00'], []],
+    [{ orderType: 'Trailing Stop' }, ['price unknown'], ['price unknown']]
+  ] as const)
+    it(`${JSON.stringify(order)}: ${said.join(' / ')}`, () => {
+      expect(orderPrices(order)).toEqual(said)
+      expect(unknownPrices(order)).toEqual(unknown)
+    })
 })

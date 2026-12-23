@@ -1,7 +1,7 @@
 import { enableCompileCache } from 'node:module'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
@@ -24,19 +24,20 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
-import { resultVerdict, type OrderResult } from '@shared/results'
+import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
+import { bracketExits } from '@tasty-desk/core/brackets'
 import { orderWords } from '@tasty-desk/core/orderWords'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
 import { cancelPrompt, cancelTargets, fourAtATime } from './cancels'
-import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant } from './lock'
+import { AppLock, DEFAULT_LOCK, orderPrompt, testHooksEnabled, type Authenticator, type OrderGrant, type Press } from './lock'
 import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, sentAction, sentTo, shownIntent, standIn } from './uncertain'
+import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, type SentAction } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -120,6 +121,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
   accounts.set(acct, s)
   if (acct === selected) broadcast(EVT.account, s)
   if (live) {
+    lookAtExits()
     updateFreshness()
     cache.touch()
   }
@@ -134,7 +136,7 @@ const sentHere = () => sentTo(store.sent, store.server?.serverId)
 const sendable = (i: OrderIntent) => i.outcome === 'reviewed' && Date.now() < i.expiresAt
 
 /** Keep reviews that can be sent, working orders, unknown or in-flight actions, unseen cancel results and late failures through eviction (H10). */
-const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i)
+const unresolved = (i: OrderIntent) => sendable(i) || ownWorkingOrder(i) || i.outcome === 'unknown' || i.outcome === 'pending' || unseenFailure(i) || unseenCancelResult(i) || !!i.lostExits
 
 /** Store an intent and show it; returns what is shown. */
 function noteIntent(raw: OrderIntent): OrderIntent {
@@ -154,8 +156,52 @@ function noteIntent(raw: OrderIntent): OrderIntent {
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
-  if (results.some((r) => r.intent?.id === i.id)) setResults(results)
+  noteResult(prev, i)
+  if (i.operation !== 'place') lookAtExits()
   return i
+}
+
+/** Has everything the server knows of the actions so far arrived on this connection? */
+let listed = false
+/** and was none of it missed? Only then is a bracket that needs nothing more forgotten. */
+let allRead = false
+let looking = false
+let lookAgain: NodeJS.Timeout | undefined
+/**
+ * Which exits of the brackets sent from here are gone, after anything that may say so
+ * or explain it: their own state, a change or a cancel, the account's orders.
+ * Once for all that came together, and only while all of it is here: a working
+ * exit is one the account lists.
+ */
+function lookAtExits() {
+  if (looking) return
+  looking = true
+  queueMicrotask(() => {
+    looking = false
+    clearTimeout(lookAgain)
+    if (!listed) return
+    let wait = 0
+    for (const a of sentHere()) {
+      const i = intents.get(a.id)
+      // a stand-in does not say what was asked for
+      if (a.operation !== 'bracket' || !i?.request || !liveAccounts.has(i.accountNumber)) continue
+      const x = bracketExits(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)
+      wait = wait && x.wait ? Math.min(wait, x.wait) : wait || x.wait
+      const next = followed(a, x, allRead)
+      store.updateSent(a.id, () => next)
+      showLost(i, next?.lost)
+    }
+    if (wait) lookAgain = setTimeout(lookAtExits, wait)
+  })
+}
+
+/** The exits `i` lost, as shown everywhere. */
+function showLost(i: OrderIntent, lost: OrderIntent['lostExits']) {
+  const lostExits = lost?.length ? lost : undefined
+  if (JSON.stringify(lostExits) === JSON.stringify(i.lostExits)) return
+  const next = { ...i, lostExits }
+  intents.set(i.id, next)
+  broadcast(EVT.intent, next)
 }
 
 /** The next version of a stand-in, shown everywhere. */
@@ -190,6 +236,15 @@ function report(server: typeof store.server, ...add: Omit<OrderResult, 'at' | 's
   const ids = add.flatMap((r) => [r.id, r.intent?.clientRequestId])
   setResults([...add.map((r) => ({ ...r, serverId: server.serverId, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
 }
+/** Is known what became of it? */
+const known = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))
+/** `i` as it is now, after `prev`. What it came to is news from the moment that is known here, however long ago it was asked; hearing the same again is not. */
+function noteResult(prev: OrderIntent | undefined, i: OrderIntent) {
+  const news = !!prev && !known(prev) && known(i)
+  if (results.some((r) => r.intent?.id === i.id)) setResults(news ? results.map((r) => (r.intent?.id === i.id ? { ...r, at: Date.now() } : r)) : results)
+  // shown as unknown since an earlier start of this app
+  else if (news && i.wasUnknown) report(store.server, { id: i.id, accountNumber: i.accountNumber, intent: i })
+}
 const dropResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
 
 /** Dismissed where they were read. A failure of a send is then no longer to be reported either. */
@@ -202,6 +257,14 @@ function dismissResults(ids: string[]) {
     store.updateSent(i.id, (a) => keptSend(a, seen))
     broadcast(EVT.intent, seen)
   }
+  for (const a of sentHere()) {
+    const i = intents.get(a.id)
+    const seen = seenLost(a, ids)
+    if (!i || seen === a) continue
+    store.updateSent(a.id, () => seen)
+    showLost(i, seen.lost)
+  }
+  lookAtExits()
 }
 
 /** Hide a stand-in for good: the server has no such intent. */
@@ -297,10 +360,23 @@ function updateFreshness() {
 
 // ------------------------------------------------------------------ app lock
 
+let lockedAt: number | undefined
 const lock = new AppLock(
   { ...DEFAULT_LOCK, ...(store.lock ?? {}) },
   (s: LockSettings) => store.setLock(s),
-  (s) => broadcast(EVT.lock, s)
+  (s) => {
+    // Prompt changes and another lock while hidden must not move the start of the lock.
+    if (s.locked) lockedAt ??= Date.now()
+    else if (lockedAt !== undefined) {
+      const start = lockedAt
+      lockedAt = undefined
+      const unlockedAt = Date.now()
+      const visible = results.filter((r) => (resultFadeAt(r) ?? 0) > start)
+      for (const r of visible) r.unlockedAt = unlockedAt
+      if (visible.length) broadcast(EVT.results, resultsHere())
+    }
+    broadcast(EVT.lock, s)
+  }
 )
 
 // A renderer owns local tickets, charts, quote IDs and pending approvals. Only
@@ -376,9 +452,9 @@ async function call<M extends MethodName>(method: M, ...args: Params<M> extends 
 const tradingEnv = () => link?.connectionStatus().env
 
 /** A Touch ID grant for exactly one order action (see AppLock.authorize). */
-async function authorize(scope: string, what: string): Promise<OrderGrant> {
+async function authorize(scope: string, what: string, pressed?: Press): Promise<OrderGrant> {
   const c = client()
-  const grant = await lock.authorize(scope, what, tradingEnv())
+  const grant = await lock.authorize(scope, what, tradingEnv(), pressed)
   if (c !== link.client) throw new Error('The server connection changed.')
   return grant
 }
@@ -425,10 +501,13 @@ function client() {
   return c
 }
 
+/** Is there nothing to show of this send until its server says something new of it? */
+const nothingToShow = (a: SentAction) => !!a.settledAt && !a.lost?.length
+
 function setupLink() {
   link = new ServerLink(pushStatus, resetDesk)
   // Sends of an earlier run whose result nobody has seen: unknown again, and looked up on `ready`. Never sent again.
-  if (store.server) for (const a of sentHere()) if (!a.settledAt) intents.set(a.id, standIn(a))
+  if (store.server) for (const a of sentHere()) if (!nothingToShow(a)) intents.set(a.id, standIn(a))
   link.onClient((c) => {
     // Wake → live: the first quotes from a connection made after the wake.
     const born = Date.now()
@@ -479,22 +558,31 @@ function setupLink() {
       updateFreshness()
       broadcast(EVT.results, resultsHere())
       // Recent intents, and separately every unresolved one however old (H10).
-      void call('intents.list', { limit: 100 }).then(
+      listed = false
+      const recent = call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
+          return true
         },
-        () => {}
+        () => false
       )
-      void call('intents.list', { unresolved: true }).then(
+      const open = call('intents.list', { unresolved: true }).then(
         (list) => {
           for (const i of list) noteIntent(i)
+          return true
         },
-        () => {}
+        () => false
       )
+      void Promise.all([recent, open]).then((read) => {
+        if (c !== link.client) return
+        listed = true
+        allRead = read.every(Boolean)
+        lookAtExits()
+      })
       // Sent to this server before the app was paired again, or paired with another one.
       for (const a of sentHere())
         if (!intents.has(a.id)) {
-          if (a.settledAt) void ask(c, a.id, 'intents.get').catch(() => {})
+          if (nothingToShow(a)) void ask(c, a.id, 'intents.get').catch(() => {})
           else noteIntent(standIn(a))
         }
       // What this app still shows as open, asked for one by one: it may have
@@ -502,7 +590,7 @@ function setupLink() {
       // Wake replaces the SDK client, so it may not know our working orders.
       const tracked = new Set(c.pendingIntents)
       for (const i of [...intents.values()])
-        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || (ownWorkingOrder(i) && !tracked.has(i.id)))
+        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || ((ownWorkingOrder(i) || (i.followed && i.operation === 'bracket')) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
       pushStatus()
     })
@@ -660,6 +748,8 @@ function registerIpc() {
   }
   handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
     if (!submit) return review(p)
+    // the review takes a moment: a lock meanwhile ends this send
+    const pressed = lock.press()
     const server = store.server
     const i = await review(p).catch((e: Error) => {
       // the account is said beside it
@@ -667,7 +757,7 @@ function registerIpc() {
       throw e
     })
     // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
-    if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said)
+    if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said, pressed)
     report(server, { id: i.id, accountNumber: i.accountNumber, intent: i, error: 'the order differs from what the button said.' })
     return i
   })
@@ -686,7 +776,7 @@ function registerIpc() {
       throw new Error((e as RpcError).code === ERR.notFound ? 'The server has no record of this review. Nothing was sent. Review it again.' : 'This review could not be checked with the server. Nothing was sent. Try again.')
     }
   }
-  const submitIntent = async (p: SubmitParams, said?: string) => {
+  const submitIntent = async (p: SubmitParams, said?: string, pressed = lock.press()) => {
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
     const server = store.server
     let known: OrderIntent | undefined
@@ -697,7 +787,7 @@ function registerIpc() {
       assertSaid(said, intentTerms(known))
       // Same gate as every order action: refused while locked, Touch ID per
       // policy, and the grant is for THIS intent only.
-      const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
+      const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])), pressed)
       const sent = await send(c, known, grant)
       report(server, { id: sent.id, accountNumber: sent.accountNumber, intent: sent })
       return sent
@@ -926,7 +1016,7 @@ const PANEL_MENU: [PanelKind, string, string][] = [
   ['positions', 'Positions', 'CmdOrCtrl+5'],
   ['orders', 'Orders', 'CmdOrCtrl+6'],
   ['account', 'Account', 'CmdOrCtrl+7'],
-  ['timesales', 'Time & Sales', 'CmdOrCtrl+8'],
+  ['timesales', 'Time && Sales', 'CmdOrCtrl+8'],
   ['surface', 'Vol Surface', 'CmdOrCtrl+9']
 ]
 
@@ -962,6 +1052,7 @@ function buildMenu() {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin') nativeTheme.themeSource = 'dark'
   // Packaged builds get the icon from the bundle; show it in dev too.
   if (!app.isPackaged && process.platform === 'darwin') {
     const icon = join(import.meta.dirname, '../../../../assets/icon.png')

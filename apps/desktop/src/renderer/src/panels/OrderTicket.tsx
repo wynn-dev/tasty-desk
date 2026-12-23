@@ -451,10 +451,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }, [])
   const mine = phase.kind === 'editing' || phase.key !== key ? undefined : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent.id : phase.kind === 'outcome' && phase.intentId ? phase.intentId : quickOp.current?.id
   useHold(seen && mine ? [mine] : [])
-  /** Back to the draft. A failure was read here; anything else can still become one, which the app's results then say. */
+  /** Back to the draft. A send that failed at once was read here. A later failure can come just as this is pressed, so the app's results say it. */
   const startOver = () => {
+    const late = !!latchedIntent?.broker?.orderId || !!latchedIntent?.wasUnknown
     const result = resultsBox.get().find((r) => r.id === mine || (!!mine && r.intent?.clientRequestId === mine))
-    if (mine && result && resultVerdict(result, latchedIntent).kind === 'bad') void tasty.dismissResults([mine]).catch(() => {})
+    if (mine && !late && result && resultVerdict(result, latchedIntent).kind === 'bad') void tasty.dismissResults([mine]).catch(() => {})
     setPhase({ kind: 'editing' })
   }
 

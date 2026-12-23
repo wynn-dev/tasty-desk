@@ -99,18 +99,20 @@ test('a change refused after its row is gone says which change, on which account
   phone.close()
 })
 
-test('an order rejected after New order was clicked says so', async () => {
-  a = await launch({ server: await simServer({ on: 'submit', kind: 'reject-later' }) })
-  const { page } = a
-  await expectConnected(page)
-  const ticket = panel(page, 'ticket')
-  await pickSymbol(ticket, 'MSFT')
-  await ticket.locator('.price-row input').fill('1')
-  await ticket.getByRole('button', { name: 'Review' }).click()
-  await ticket.getByRole('button', { name: /^Send/ }).click()
-  await ticket.getByRole('button', { name: 'New order' }).click()
-  await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*MSFT.*Did not go through: rejected`))
-})
+for (const [when, first] of [['as', false], ['before', true]] as const)
+  test(`an order rejected later, ${when} New order is clicked, is said by the app`, async () => {
+    a = await launch({ server: await simServer({ on: 'submit', kind: 'reject-later' }) })
+    const { page } = a
+    await expectConnected(page)
+    const ticket = panel(page, 'ticket')
+    await pickSymbol(ticket, 'MSFT')
+    await ticket.locator('.price-row input').fill('1')
+    await ticket.getByRole('button', { name: 'Review' }).click()
+    await ticket.getByRole('button', { name: /^Send/ }).click()
+    if (first) await expect(ticket.locator('.ticket-body')).toContainText('Simulated late rejection')
+    await ticket.getByRole('button', { name: 'New order' }).click()
+    await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*MSFT.*Did not go through: rejected`))
+  })
 
 test('dismissing an unknown close says that another one can then go out, and only then lets it', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }) })

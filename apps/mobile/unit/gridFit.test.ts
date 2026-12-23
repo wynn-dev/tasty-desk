@@ -46,7 +46,7 @@ describe('tables at every text size and pane width', () => {
   it('names an option on two lines that fit beside the price, in every pane at every text size', () => {
     expect(watchName('SPY   261224C00660000')).toEqual({ name: 'SPY 660C', sub: '12/24/26' })
     expect(watchName('GOOGL 270115P00292500')).toEqual({ name: 'GOOGL 292.5P', sub: '01/15/27' })
-    expect(watchName('./ESH7 ESW 270108P6325')).toEqual({ name: '/ESH7 6325P', sub: '01/08/27 ESW' })
+    expect(watchName('./ESH7 ESW 270108P6325')).toEqual({ name: 'ESH7 6325P', sub: '01/08/27 (ESW)' })
     expect(watchName('BRK/B')).toEqual({ name: 'BRK/B' })
     for (const text of TEXT)
       for (const w of PANES)
@@ -56,7 +56,7 @@ describe('tables at every text size and pane width', () => {
           expect((f.name + WATCH.pad + cols) * f.zoom).toBeLessThanOrEqual(w + 0.5)
           // on lines of 1.3, as laid out, and off the hairline: never into the next row
           expect((WATCH.name + WATCH.sub) * 1.3).toBeLessThan(f.row - 1)
-          for (const s of ['SPY 660C', 'GOOGL 292.5P', '/ESH7 6325P', 'DOGE/USD', '01/08/27 ESW']) {
+          for (const s of ['SPY 660C', 'GOOGL 292.5P', 'ESH7 6325P', 'DOGE/USD', '01/08/27 (ESW)']) {
             const size = nameSize(s, f.name, 13.5)
             // SF Pro bold's widest figure is 0.65 of its size
             expect(s.length * 0.5 * size).toBeLessThanOrEqual(f.name)

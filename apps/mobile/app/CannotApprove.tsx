@@ -1,5 +1,6 @@
 // On an agent's request that this phone cannot approve: why, said before any
 // choice, and what can be done about it here.
+import { plainWords } from '@tasty-desk/core/orderWords'
 import { useState } from 'react'
 import { setAside } from '../lib/approvals'
 import { conn, setUpTradeKey } from '../lib/conn'
@@ -33,7 +34,7 @@ export function CannotApprove({ id, why }: { id: string; why: string }) {
       <span className="muted" style={{ fontSize: pt(12) }}>
         Leave it to approve it on another device. Only Reject turns it down.
       </span>
-      {error ? <span className="down" style={{ fontSize: pt(12) }}>{error}</span> : null}
+      {error ? <span className="down" style={{ fontSize: pt(12) }}>{plainWords(error)}</span> : null}
       <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {setup && bio.available ? (
           <button type="button" className="btn" disabled={busy} onClick={() => void turnOn()} data-testid="approval-setup">

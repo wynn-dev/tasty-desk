@@ -119,7 +119,7 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             </div>
             {intent ? <Warnings intent={intent} /> : missing && !error ? <span className="muted">Loading its warnings…</span> : null}
             {more ? <span className="muted">+{more} more waiting</span> : null}
-            {error ? <span className="down">{error}</span> : null}
+            {error ? <span className="down">{plainWords(error)}</span> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
                 Reject

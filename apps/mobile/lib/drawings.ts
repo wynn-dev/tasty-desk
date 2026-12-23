@@ -3,6 +3,7 @@
 // app or losing the server never loses it. Unsent edits go out on the next
 // connection, merged with what other devices drew meanwhile.
 import { DEFAULT_SYMBOL_STATE, isDrawing, mergeDrawings, type ChartEngine, type Drawing } from '@tasty-desk/charts'
+import { plainWords } from '@tasty-desk/core/orderWords'
 import { chartStateKey } from '@tasty-desk/core/symbols'
 import { ERR, RpcError, USER_STATE_MAX_VALUE_BYTES, type UserStateEntry } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer } from './conn'
@@ -124,7 +125,7 @@ onServer('userState', (e) => {
 /** Save an edit. Returns why not, when it cannot be. */
 function record(key: string, symbol: string, list: Drawing[]): string | undefined {
   if (list.length > 500 || JSON.stringify(list).length > USER_STATE_MAX_VALUE_BYTES)
-    return `${symbol} has as many drawings as it can keep. Remove some first.`
+    return `${plainWords(symbol)} has as many drawings as it can keep. Remove some first.`
   const e = symbols()[key]
   put(key, { list, base: e?.base ?? e?.list ?? [] })
   void sync(key)

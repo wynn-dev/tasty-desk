@@ -2,8 +2,7 @@
 // starts a new order, and the one it took the place of waits here, whole, for
 // Undo in the staged order's bar.
 import { underlyingSymbol } from '@tasty-desk/core/symbols'
-import { expiryDate } from './chain'
-import { optionTerms } from './options'
+import { contractWords } from './options'
 import { editTicket } from './orders'
 import { withMid } from './pricing'
 import { ticket } from './state'
@@ -21,16 +20,24 @@ export function stageOn(d: TicketDraft, instrument: Instrument, side: 'buy' | 's
   return d.legs.some((l) => underlying(l) !== underlying({ instrument })) ? stageLeg(d, instrument, side, false) : stageLeg(d, instrument, side, append)
 }
 
-/** Which legs a staged order is about: "META 01/08", or with two expirations "META 01/08, 02/19". */
-export function legsName(legs: readonly TicketLeg[], today: string): string {
-  const dates = [...new Set(legs.flatMap((l) => optionTerms(l.instrument.symbol)?.expiration ?? []))].sort()
-  return [underlyingsOf(legs).join(', '), dates.map((d) => expiryDate(d, today)).join(', ')].filter(Boolean).join(' ')
-}
-
-/** "+1 C660", as a leg stands in the bar. */
-export function legName(l: TicketLeg): string {
-  const t = optionTerms(l.instrument.symbol)
-  return `${l.side === 'buy' ? '+' : '−'}${l.ratio} ${t ? `${t.type}${t.strike}` : l.instrument.symbol}`
+/**
+ * A staged order in its bar. The words of the contracts' shared names that all
+ * legs have in common stand once, in `name`: "SPXW 01/15/27" over "+1 6025C".
+ * A leg says the others itself, so no two contracts read alike.
+ */
+export function stagedWords(legs: readonly TicketLeg[]): { name: string; legs: string[] } {
+  const words = legs.map((l) => contractWords(l.instrument.symbol))
+  const options = words.flatMap((w) => w ?? [])
+  const common = (k: 'root' | 'date' | 'series') => options.length > 0 && options.every((w) => w[k] === options[0][k])
+  const [root, date, series] = [common('root'), common('date'), common('series')]
+  const say = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(' ')
+  return {
+    name: say(root ? options[0].root : underlyingsOf(legs).join(', '), date && options[0].date, series && options[0].series),
+    legs: legs.map((l, i) => {
+      const w = words[i]
+      return say(`${l.side === 'buy' ? '+' : '−'}${l.ratio}`, ...(w ? [!root && w.root, !date && w.date, w.strike, !series && w.series] : [l.instrument.symbol]))
+    })
+  }
 }
 
 export interface Aside {

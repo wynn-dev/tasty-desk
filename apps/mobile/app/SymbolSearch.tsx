@@ -1,5 +1,6 @@
 // Symbol search with live suggestions (symbols.search, debounced), then
 // symbols.resolve for the exact instrument (stocks, ETFs, /futures, options).
+import { plainWords } from '@tasty-desk/core/orderWords'
 import { instrumentTypeOfSymbol, nameOf } from '@tasty-desk/core/symbols'
 import type { Instrument } from '@tasty-desk/core/types'
 import { useEffect, useRef, useState } from 'react'
@@ -93,7 +94,7 @@ export function SymbolSearch({
             }}
           />
           {!online ? <span className="bannerWarn" style={{ fontSize: pt(12) }}>Offline: search needs the server.</span> : null}
-          {error ? <span className="down" style={{ fontSize: pt(12) }}>{error}</span> : null}
+          {error ? <span className="down" style={{ fontSize: pt(12) }}>{plainWords(error)}</span> : null}
         </div>
       }
     >

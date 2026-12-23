@@ -13,7 +13,7 @@ import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
-import { aside, legName, legsName, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
+import { aside, stagedWords, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
@@ -327,8 +327,9 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
   const k = barText(useTextScale())
   if (!draft.legs.some(isOptionLeg)) return null
   const price = n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'
-  const name = legsName(draft.legs, easternDateOf(Date.now()))
-  const legs = draft.legs.map(legName).join('  ')
+  const words = stagedWords(draft.legs)
+  const name = words.name
+  const legs = words.legs.join('  ')
   // the order's name and legs come first: the price stands beside the name only where all of it does
   const buttons = ['RISK', 'TRADE', ...(isNew ? ['UNDO'] : [])]
   const bare = width - 20 - buttons.reduce((w, b) => w + pageWidth(b, 11.5, 600) * k, 0)

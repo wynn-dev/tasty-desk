@@ -1,6 +1,9 @@
+import { TastyApi } from '@tasty-desk/core'
 import type { Instrument } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { aside, legName, legsName, setAside, stageOn, stageStrategy, tapStrike, underlyingsOf, undoNewOrder, waiting } from '../lib/staging'
+import { FUTURE_PRODUCTS } from '../../server/src/sim/market'
+import { MockTransport } from '../../server/src/sim/transport'
+import { aside, setAside, stagedWords, stageOn, stageStrategy, tapStrike, underlyingsOf, undoNewOrder, waiting } from '../lib/staging'
 import { ticket } from '../lib/state'
 import { draftOf } from '../lib/ticket'
 
@@ -65,14 +68,36 @@ describe('a staged order has one underlying', () => {
 })
 
 describe('the staged bar names its own legs', () => {
-  it('by underlying and dates, whatever symbol is followed', () => {
-    const legs = (...l: Instrument[]) => l.map((instrument) => ({ instrument, side: 'buy' as const, ratio: 1 }))
-    expect(legsName(legs(meta), '2026-12-22')).toBe('META 01/08 ’27')
-    expect(legsName(legs(spy660, spy665), '2026-12-22')).toBe('SPY 12/29')
-    expect(legsName(legs(spy660, option('SPY   270219C00660000')), '2026-12-22')).toBe('SPY 12/29, 02/19 ’27')
-    expect(legName({ instrument: spy660, side: 'sell', ratio: 2 })).toBe('−2 C660')
-    const es: Instrument = { symbol: './ESH7 ESW 270108P6325', streamerSymbol: './ESW2F27P6325:XCME', instrumentType: 'Future Option', multiplier: 50 }
-    expect(legsName(legs(es), '2026-12-22')).toBe('/ESH7 01/08 ’27')
-    expect(legName({ instrument: es, side: 'buy', ratio: 1 })).toBe('+1 P6325')
+  const legs = (...l: Instrument[]) => l.map((instrument, i) => ({ instrument, side: i % 2 ? ('sell' as const) : ('buy' as const), ratio: 1 }))
+  const future = (symbol: string): Instrument => ({ symbol, streamerSymbol: symbol, instrumentType: 'Future Option', multiplier: 50 })
+
+  it('in the words of the contract names, whatever symbol is followed', () => {
+    expect(stagedWords(legs(meta))).toEqual({ name: 'META 01/08/27', legs: ['+1 700C'] })
+    expect(stagedWords(legs(spy660, spy665))).toEqual({ name: 'SPY 12/29/26', legs: ['+1 660C', '−1 665C'] })
+    expect(stagedWords([{ instrument: spy660, side: 'sell', ratio: 2 }]).legs).toEqual(['−2 660C'])
+    expect(stagedWords(legs(future('./ESH7 ESW 270108P6325')))).toEqual({ name: 'ESH7 01/08/27 (ESW)', legs: ['+1 6325P'] })
+  })
+
+  it('a leg says itself what the legs do not share', () => {
+    expect(stagedWords(legs(spy660, option('SPY   270219C00660000')))).toEqual({ name: 'SPY', legs: ['+1 12/29/26 660C', '−1 02/19/27 660C'] })
+    expect(stagedWords(legs(option('SPX   270115C06025000'), option('SPXW  270115C06025000')))).toEqual({ name: 'SPX 01/15/27', legs: ['+1 SPX 6025C', '−1 SPXW 6025C'] })
+    expect(stagedWords(legs(future('./ESH7 ESW 270108P6325'), future('./ESH7 ES 270115P6325')))).toEqual({ name: 'ESH7', legs: ['+1 01/08/27 6325P (ESW)', '−1 01/15/27 6325P (ES)'] })
+    expect(stagedWords(legs({ symbol: 'SPY', streamerSymbol: 'SPY', instrumentType: 'Equity' }, spy660))).toEqual({ name: 'SPY 12/29/26', legs: ['+1 SPY', '−1 660C'] })
+  })
+
+  it("no two contracts of the simulator's chains read alike, alone or beside another leg", async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-22T14:00:00Z') })
+    const api = new TastyApi(new MockTransport())
+    const chains = await Promise.all([...['SPX', 'SPY', 'QQQ', 'IWM', 'NVDA', 'AAPL', 'TSLA'].map((s) => api.equityChain(s)), ...FUTURE_PRODUCTS.map((p) => api.futuresChain(p.code))]).finally(() => vi.useRealTimers())
+    const contracts = [...new Set(chains.flatMap((c) => c.expirations.flatMap((e) => e.strikes.flatMap((k) => [k.call, k.put]))))].map((s) => (s.startsWith('.') ? future(s) : option(s)))
+    const text = (l: Instrument[]) => {
+      const w = stagedWords(legs(...l))
+      return `${w.name} ${w.legs.join('  ')}`
+    }
+    expect(contracts.length).toBeGreaterThan(1000)
+    expect(contracts.some((c) => c.symbol.startsWith('SPXW')) && contracts.some((c) => c.instrumentType === 'Future Option')).toBe(true)
+    expect(new Set(contracts.map((c) => text([c]))).size).toBe(contracts.length)
+    const spx = contracts.filter((c) => underlyingsOf(legs(c))[0] === 'SPX')
+    expect(new Set(spx.map((c) => text([spx[0], c]))).size).toBe(spx.length)
   })
 })

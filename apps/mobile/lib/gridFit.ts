@@ -2,8 +2,7 @@
 // text, rows and columns alike, as far as the columns it must show still fit;
 // the others are left out first.
 
-import { formatStrike, parseOcc } from '@tasty-desk/core/symbols'
-import { optionTerms } from './options'
+import { contractWords } from './options'
 
 /** Below this the text is too small to read: a pane that narrow cuts instead. */
 const SMALLEST = 0.85
@@ -43,19 +42,10 @@ export function watchFit(width: number, text: number, dense: boolean): WatchFit 
   return { zoom, row, pct, spark, name: wide - WATCH.last - (pct ? WATCH.pct : 0) - (spark ? WATCH.spark : 0) - WATCH.pad }
 }
 
-/** What names an option; undefined for every other symbol. */
-function optionName(symbol: string) {
-  const t = optionTerms(symbol)
-  if (!t) return undefined
-  const [root, series] = symbol.startsWith('./') ? symbol.slice(1).split(/\s+/) : [parseOcc(symbol)!.root]
-  const [yy, mm, dd] = t.expiration.slice(2).split('-')
-  return { root, series, day: `${mm}/${dd}`, yy, strike: `${formatStrike(t.strike)}${t.type}` }
-}
-
 /** An option's name on two lines, "SPY 660C" over "12/24/26"; every other symbol is its own. */
 export function watchName(symbol: string): { name: string; sub?: string } {
-  const o = optionName(symbol)
-  return o ? { name: `${o.root} ${o.strike}`, sub: `${o.day}/${o.yy}${o.series ? ` ${o.series}` : ''}` } : { name: symbol }
+  const o = contractWords(symbol)
+  return o ? { name: `${o.root} ${o.strike}`, sub: `${o.date}${o.series ? ` ${o.series}` : ''}` } : { name: symbol }
 }
 
 /**
@@ -78,11 +68,11 @@ export function editText(names: readonly string[], room: number, text: number): 
  * names then need a wider list.
  */
 export function editNames(symbols: string[], room: number): { names: string[]; fits: boolean } {
-  const options = symbols.map(optionName)
+  const options = symbols.map(contractWords)
   const named = (year: boolean) =>
     symbols.map((s, i) => {
       const o = options[i]
-      return o ? [o.root, o.series, year ? `${o.day}/${o.yy}` : o.day, o.strike].filter(Boolean).join(' ') : s
+      return o ? [o.root, year ? o.date : o.date.slice(0, 5), o.strike, o.series].filter(Boolean).join(' ') : s
     })
   const differ = (names: string[]) => new Set(names).size === new Set(symbols).size
   const full = named(true)

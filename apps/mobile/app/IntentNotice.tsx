@@ -82,8 +82,8 @@ export function UnansweredNotice({ sent: a }: { sent: SentAction }) {
       <span className="lbl accent">
         Order action · sent {new Date(a.sentAt).toLocaleString()} · {envLabel(a.env)}
       </span>
-      <span className="accent" style={{ fontSize: pt(12.5), fontWeight: 600 }}>
-        {lost ? NO_RECORD : 'Outcome unknown until the server answers. It is never resent.'}
+      <span className={a.notSent ? 'down' : 'accent'} style={{ fontSize: pt(12.5), fontWeight: 600 }}>
+        {a.notSent ? `Never went out: ${plainWords(a.notSent)}` : lost ? NO_RECORD : 'Outcome unknown until the server answers. It is never resent.'}
       </span>
       {lost ? (
         <button type="button" className="btn btnSm" style={{ alignSelf: 'flex-start' }} onClick={() => letGo(a.id)} data-testid={`sent-${a.id}-hide`}>

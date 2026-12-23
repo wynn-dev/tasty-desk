@@ -96,6 +96,7 @@ interface Phone {
   pair(p: { url: string; code: string; name: string }): Promise<void>
   unpair(): Promise<void>
   setUpTradeKey(): Promise<void>
+  start(): Promise<void>
   watchAppState(): () => void
   loadIntents(): Promise<void>
   lock: { get(): { locked: boolean } }
@@ -125,6 +126,7 @@ interface Phone {
   dismissLost(id: string, l: object): void
   unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
   showInTicket(p: Phase): () => void
+  showInSheet(): () => void
   answerSeen(id: string): void
   reviewChange(o: Order, price: number): Promise<void>
   account: { get(): { accountNumber: string; orders: Order[] } | null }
@@ -139,6 +141,29 @@ let h: Harness
 let desk: TestClient
 let app: Phone
 
+async function launch() {
+  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('orderSheet'), await load('answers'), await load('state'), await load('brackets'))
+  app.watchAppState()
+}
+/** Nothing of the app that ran until now goes on: its calls stay without an answer. */
+function quit() {
+  const phone = app?.getClient()
+  if (phone) phone.call = () => new Promise(() => {})
+  phone?.close()
+  ios.listeners.clear()
+}
+/** iOS ended the app in the background, and its owner opens it again: only what is on disk is left. */
+async function relaunch() {
+  quit()
+  for (const file of Object.keys(require.cache)) if (file.startsWith(join(MOBILE, 'lib/'))) delete require.cache[file]
+  ios.state = 'active'
+  const before = app
+  await launch()
+  expect(app.getClient).not.toBe(before.getClient)
+  await app.start()
+  await waitFor(() => app.conn.get().state === 'ready' && app.accountLive.get(), 5000, 'the phone to be connected')
+}
+
 async function pairWith(server: Harness) {
   await app.pair({ url: server.url, code: createPairingCode(server.store, { ttlMs: 60_000, permissions: ['read', 'preview', 'trade', 'modify'] }), name: 'iPhone' })
   await app.setUpTradeKey()
@@ -149,16 +174,13 @@ beforeAll(async () => {
   h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
   await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
   desk = await pairClient(h, ['read', 'preview', 'trade', 'modify'], 'darwin')
-  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('orderSheet'), await load('answers'), await load('state'), await load('brackets'))
-  app.watchAppState()
+  await launch()
   await pairWith(h)
 })
 afterAll(async () => {
   // The app asks about a lost answer every 5 s until the server knows. With the server gone that would go on into
   // the next test files, where Bun blames each refusal, though the app catches it, on an `expect().rejects` running then.
-  const phone = app?.getClient()
-  if (phone) phone.call = () => new Promise(() => {})
-  phone?.close()
+  quit()
   desk?.client.close()
   await h?.close()
   mock.restore()
@@ -490,6 +512,140 @@ describe('the answer to a confirmed action is told although its screen went away
     app.closeOrderSheet()
     expect(app.changePhase.get().kind).toBe('editing')
   }, 15_000)
+
+  describe('and also when iOS ends the app before its owner is back', () => {
+    interface Confirmed {
+      /** the order it is about, as its notice names it */
+      names: RegExp
+      intent: OrderIntent
+      send(): Promise<void>
+      show(): () => void
+      /** the order changes at the desk as this is signed */
+      changed(): void
+    }
+    const confirmed: Record<string, () => Promise<Confirmed>> = {
+      'a cancel of a stop': async () => {
+        const w = await bracket()
+        const stop = w.orders().find((o) => o['order-type'] === 'Stop')
+        app.openCancel({ accountNumber: A1, orderId: String(stop.id) })
+        await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
+        const { intent } = phase()
+        return { names: new RegExp(`#${stop.id}.*AMD`), intent, send: app.sendCancel, show: app.showInSheet, changed: () => sim().fillNow(w.orders()[0].id, 1) }
+      },
+      'a price change': async () => {
+        const w = await single()
+        app.openChange(await inAccount(w.target.orderId!), 1.05)
+        await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
+        const { intent } = app.changePhase.get()
+        return { names: /AMD/, intent, send: app.sendChange, show: app.showInSheet, changed: () => sim().fillNow(w.orders()[0].id, 0.5) }
+      }
+    }
+    for (const [name, make] of Object.entries(confirmed)) {
+      /** Refused while the app is in the background. */
+      async function refused() {
+        const c = await make()
+        const { id } = c.intent
+        const before = sim().mutations.length
+        ios.onFaceId = c.changed
+        await asItLeaves(c.send, () => go('background'))
+        expect(known(id).outcome).toBe('refused')
+        expect(sim().mutations).toHaveLength(before)
+        // the app is still there: its sheet says it, and nothing else does
+        expect(app.orderSheet.get()).not.toBeNull()
+        expect(notices()).toEqual([])
+        return { ...c, id, before }
+      }
+
+      it(`${name}: restart with refusal received in background`, async () => {
+        const { id, before, names } = await refused()
+        const device = mine()
+        for (let starts = 0; starts < 2; starts++) {
+          await relaunch()
+          expect(mine()).toBe(device)
+          await waitFor(() => notices().length, 3000, 'the notice')
+          expect(notices().map((i) => i.id)).toEqual([id])
+          expect(app.outcomeOf(known(id)).text).toMatch(/^Never went out: .*since/)
+          expect(known(id).summary.join(' ')).toMatch(names)
+        }
+        await app.acknowledge(known(id))
+        expect(notices()).toEqual([])
+        await relaunch()
+        await app.loadIntents()
+        expect(notices()).toEqual([])
+        expect(sim().mutations).toHaveLength(before)
+      }, 20_000)
+
+      it(`${name}: seen in its sheet first, it is not said again`, async () => {
+        const { show } = await refused()
+        go('active')
+        const away = show()
+        await Bun.sleep(1100)
+        away()
+        await relaunch()
+        await app.loadIntents()
+        expect(notices()).toEqual([])
+      }, 20_000)
+    }
+  })
+
+  describe('an order from the ticket, and iOS ends the app before its owner is back', () => {
+    /** Sent as the app goes to the background. */
+    async function sendAway() {
+      await waitFor(() => app.accountLive.get(), 3000, 'the account')
+      app.newTicket(AMD)
+      await app.review()
+      const { id } = app.ticketPhase.get().intent
+      await asItLeaves(() => app.send(), () => go('background'))
+      expect(app.unseen.get()).toMatchObject([{ intent: { id } }])
+      return id
+    }
+
+    it('accepted, and then rejected in the background', async () => {
+      sim().faults.push({ on: 'submit', kind: 'reject-later' })
+      const id = await sendAway()
+      await waitFor(() => known(id).outcome === 'rejected', 3000, 'the late rejection')
+      await relaunch()
+      await app.loadIntents()
+      expect(notices().map((i) => [i.id, i.outcome])).toEqual([[id, 'rejected']])
+      await app.acknowledge(known(id))
+      await relaunch()
+      await app.loadIntents()
+      expect(notices()).toEqual([])
+    }, 20_000)
+
+    it('accepted, and nothing else: no notice', async () => {
+      await sendAway()
+      await relaunch()
+      await app.loadIntents()
+      expect(notices()).toEqual([])
+    }, 20_000)
+
+    it('turned away by read-only mode: it never went out, whatever becomes of its review', async () => {
+      const before = sim().mutations.length
+      ios.onFaceId = () => desk.client.call('server.setReadOnly', { readOnly: true })
+      const id = await sendAway()
+      try {
+        expect(app.unseen.get()).toMatchObject([{ notSent: expect.stringMatching(/^Read-only mode is on/) }])
+        const says = () => app.outcomeOf(known(id)).text
+        await relaunch()
+        await app.loadIntents()
+        expect(notices().map((i) => i.id)).toEqual([id])
+        expect(says()).toMatch(/^Never went out: Read-only mode is on/)
+        h.store.db.query('UPDATE intents SET expires_at = 1 WHERE id = ?').run(id)
+        await relaunch()
+        await app.loadIntents()
+        expect(says()).toMatch(/^Never went out: Read-only mode is on/)
+        await app.acknowledge(known(id))
+        expect(notices()).toEqual([])
+        await relaunch()
+        await app.loadIntents()
+        expect(notices()).toEqual([])
+        expect(sim().mutations).toHaveLength(before)
+      } finally {
+        (h.server as any).session.setReadOnly(false, () => true)
+      }
+    }, 20_000)
+  })
 
   it('a sheet closed before anything was confirmed forgets its review', async () => {
     const w = await single()

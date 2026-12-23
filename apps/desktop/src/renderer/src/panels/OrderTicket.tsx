@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
 import { nameOf, nameOfSymbol } from '@shared/symbols'
@@ -113,7 +113,7 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
   const [bid, ask, last] = [shownQuote(q?.bid), shownQuote(q?.ask), fmtPrice(q?.last, decimals)]
   const held = `${position > 0 ? '+' : ''}${position}`
   return (
-    <div className="quote-strip legs">
+    <div className="quote-strip legs" style={{ '--chars': Math.max(...[bid, ask, last, held].map((s) => s.length)) } as CSSProperties}>
       <div className="qs-name">
         <b>{name}</b>
         <span className="muted">{inst.description ?? inst.instrumentType}</span>

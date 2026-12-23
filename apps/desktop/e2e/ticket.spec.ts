@@ -453,6 +453,31 @@ test('a quote in 1/32 shows every decimal that a click on it fills in', async ()
     expect(long).toBeGreaterThan(2)
   }).toPass({ timeout: 20_000, intervals: [150] })
   for (const name of ['Bid', 'Ask', 'Last']) expect(await cell(name).evaluate((b) => b.scrollWidth - b.clientWidth)).toBeLessThanOrEqual(0)
+
+  // in the smallest desk too, and with the ticket as narrow as it gets; the last price always has all five decimals
+  await (await a.app.browserWindow(page)).evaluate((w) => w.setBounds({ x: 0, y: 0, width: 720, height: 480 }))
+  const group = page.locator('.dv-groupview').filter({ has: page.locator('[data-panel="ticket"]') })
+  const width = async () => (await group.boundingBox())!.width
+  await expect.poll(width).toBeLessThan(200)
+  const whole = () =>
+    t.ticket.locator('.quote-strip').evaluate((strip) =>
+      [...strip.querySelectorAll<HTMLElement>('.qs-cell b')].filter((b) => {
+        b.style.letterSpacing = '0.02em' // letters are wider on macOS
+        const cut = b.scrollWidth > b.clientWidth
+        b.style.letterSpacing = ''
+        return cut
+      }).map((b) => `${b.textContent} ${b.clientWidth} of ${b.scrollWidth}`)
+    )
+  await expect(cell('Last')).toHaveText(/^\d+\.\d{5}$/)
+  expect(await whole(), 'smallest desk').toEqual([])
+  const box = (await group.boundingBox())!
+  await page.mouse.move(box.x, box.y + 200)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 100, box.y + 200, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(width).toBe(160)
+  await expect(cell('Last')).toHaveText(/^\d+\.\d{5}$/)
+  expect(await whole(), 'narrowest ticket').toEqual([])
 })
 
 test('the last price has the decimals of its quote, and no number runs into the next', async () => {

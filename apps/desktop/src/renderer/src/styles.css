@@ -1527,8 +1527,13 @@ select.series-type {
   letter-spacing: 0.06em;
   color: var(--muted);
 }
+.qs-cell {
+  container-type: inline-size;
+}
 .qs-cell b {
-  font-size: 14px;
+  /* the longest of the four (--chars) fits its cell: a price of eight decimals too, in the narrowest ticket */
+  font-size: clamp(9px, calc((100cqw + 8px) / (var(--chars) * 0.57)), 14px);
+  line-height: 18.9px;
   font-weight: 600;
   color: var(--text-strong);
   font-variant-numeric: tabular-nums;
@@ -2314,10 +2319,24 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
-/* room for a result: a dot that is fine is not missed, and OFFLINE says it for all of them */
+/* room for a result: OFFLINE says it for every dot and for CACHED */
+@media (max-width: 1000px) {
+  .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
+    display: none;
+  }
+}
+/* and a dot that is fine is not missed */
 @media (max-width: 900px) {
-  .statusbar:has(.order-results.some) .conn-connected,
-  .statusbar.offline:has(.order-results.some) .conn {
+  .statusbar:has(.order-results.some) .conn-connected {
+    display: none;
+  }
+  .statusbar:has(.order-results.some) {
+    column-gap: 8px;
+  }
+}
+/* nothing is sent while OFFLINE, READ-ONLY or not */
+@media (max-width: 800px) {
+  .statusbar.offline:has(.order-results.some) > .badge.warn {
     display: none;
   }
 }
@@ -2634,12 +2653,36 @@ body:has(.app.locked) .modal-backdrop {
 .frozen-change > .inline-confirm {
   flex: none;
 }
+.panel:has(> .notices:not(:empty) ~ .scroll .under-review) {
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
 .panel:has(.under-review) > .notices {
   flex-shrink: 1;
   min-height: 0;
 }
 .panel:has(.under-review) > .scroll {
   min-height: min(64px, 100cqh - 31px);
+}
+/*
+ * Too low for the toolbar, a notice's buttons and the review: the review stays
+ * at the foot, and above it the notices, then the toolbar, scroll with the panel.
+ */
+@container panel (max-height: 116px) {
+  .notices:not(:empty):has(~ .scroll .under-review) {
+    flex: none;
+    max-height: none;
+    order: -1;
+  }
+  .notices:not(:empty) ~ .scroll:has(.under-review) {
+    flex: 0 0 min(64px, 100cqh - 31px);
+    position: sticky;
+    bottom: 0;
+    background: var(--panel);
+  }
+  .panel:has(.under-review) > :is(.notices, .toolbar) button {
+    scroll-margin-bottom: 64px; /* what the review covers */
+  }
 }
 .cancel-list {
   max-height: 45vh;
@@ -2776,6 +2819,21 @@ body:has(.app.locked) .modal-backdrop {
   .results-bar .words > .about {
     min-width: 0;
   }
+}
+@media (min-width: 720px) and (max-width: 840px) {
+  .statusbar:has(.order-results.some) {
+    column-gap: 6px;
+  }
+  .results-bar .words {
+    gap: 3px;
+    padding: 0 4px;
+  }
+  .order-results.some :is(button.ghost, .results-more) {
+    padding: 0 5px;
+  }
+}
+/* its account too, but not at the cost of READ-ONLY or a button */
+@media (min-width: 801px) {
   .statusbar:not(.offline) .results-bar .words > b:not(.outcome) {
     min-width: max-content;
   }

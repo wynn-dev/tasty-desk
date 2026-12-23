@@ -46,7 +46,8 @@ function Legs({ o }: { o: Order }) {
 function arrange(box: HTMLElement) {
   const table = box.querySelector('table')!
   const { clientWidth: width, clientHeight: height } = box.closest('.panel')!
-  const top = box.scrollTop
+  // where the list is read, and the text of each review in it
+  const read = [box, ...box.querySelectorAll('.says')].map((el) => [el, el.scrollTop] as const)
   const was = table.classList.contains('stacked')
   table.classList.remove('stacked')
   const last = table.querySelector<HTMLElement>('th.fill')!
@@ -54,7 +55,7 @@ function arrange(box: HTMLElement) {
   // from the painted edges: each rounded by itself, columns that only touch the buttons would count as under them
   const covered = last.getBoundingClientRect().right > buttons.getBoundingClientRect().left + 1
   const stacked = table.classList.toggle('stacked', width <= 440 || (height <= 190 && width <= 640) || covered)
-  box.scrollTop = top
+  for (const [el, top] of read) el.scrollTop = top
   // a review is never higher than the list
   const room = `${box.clientHeight}px`
   const resized = table.style.getPropertyValue('--room') !== room
@@ -83,8 +84,8 @@ function useNoChanges(): string | undefined {
  */
 function intoView(row: Element | null) {
   if (!row) return
-  row.scrollIntoView({ block: 'nearest' })
   const box = row.closest('.scroll')!
+  row.scrollIntoView({ block: 'nearest' })
   const order = row.previousElementSibling!.getBoundingClientRect()
   const top = Math.max(box.getBoundingClientRect().top, box.querySelector('th')!.getBoundingClientRect().bottom)
   box.scrollTop += Math.max(0, Math.min(order.bottom - row.getBoundingClientRect().top, order.top - top))

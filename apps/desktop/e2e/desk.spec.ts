@@ -266,7 +266,7 @@ test('what happened is whole in the status bar at every width a desk can have, w
       const faults = await win.evaluate(
         async (w, said) => {
           const found: string[] = []
-          for (const width of [720, 740, 760, 780, 820, 900, 1000, 1024, 1100, 1120, 1280, 1440, 1512, 1920]) {
+          for (const width of [720, 740, 760, 761, 780, 800, 801, 820, 840, 841, 900, 901, 1000, 1024, 1100, 1120, 1280, 1440, 1512, 1920]) {
             w.setBounds({ x: 0, y: 0, width, height: 480 })
             found.push(
               ...(await w.webContents.executeJavaScript(`(async () => {
@@ -281,7 +281,7 @@ test('what happened is whole in the status bar at every width a desk can have, w
                 words.selectNodeContents(el)
                 const need = words.getBoundingClientRect()
                 const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
-                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
+                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn, .badge.warn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
                 return [...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
               })()`))
             )
@@ -296,7 +296,7 @@ test('what happened is whole in the status bar at every width a desk can have, w
   await sweep('a calm desk')
 
   // The most the bar can say, in letters 7% wider than here.
-  await page.addStyleTag({ content: '.statusbar { letter-spacing: 0.4px !important }' })
+  await page.addStyleTag({ content: '.statusbar, .statusbar * { letter-spacing: 0.4px !important }' })
   await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
   await expect(page.locator('.statusbar').getByText('READ-ONLY')).toBeAttached()
   await expect(page.locator('.agents-btn .badge.on')).toBeAttached()
@@ -469,6 +469,21 @@ for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1
     await expect(orders.locator('tbody tr', { hasText: 'AMD' })).toHaveCount(1)
     expect(await reviewFaults(at), 'with another order').toEqual([])
     phone.close()
+    if (width === 720) {
+      // the list as low as its divider goes: the review stays, and all above it is reached by scrolling the panel
+      const g = await orders.evaluate((el) => el.closest('.dv-groupview')!.getBoundingClientRect().toJSON())
+      await page.mouse.move(g.x + g.width / 2, g.y)
+      await page.mouse.down()
+      await page.mouse.move(g.x + g.width / 2, g.y + 300, { steps: 6 })
+      await page.mouse.up()
+      await expect.poll(() => orders.locator('.panel').evaluate((el) => el.clientHeight)).toBeLessThan(100)
+      // the first notice is seen without scrolling
+      for (const name of ['Recheck', 'Dismiss']) await expect(orders.locator('.inflight-row').first().getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+      for (const b of await orders.locator('.notices button, .toolbar button').all()) {
+        await b.click({ trial: true, timeout: 2000 })
+        expect(await reviewFaults(at), `lowest, at ${await b.textContent()}`).toEqual([])
+      }
+    }
     await orders.getByRole('button', { name: 'Send change' }).click()
     await expect(orders.locator('.frozen-change')).toHaveCount(0)
     await expect(orders.locator('tbody tr', { hasText: '1.50 db' })).toHaveCount(1)

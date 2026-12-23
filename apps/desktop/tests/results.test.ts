@@ -26,6 +26,28 @@ describe('what came of an order, said once', () => {
   })
 })
 
+describe('the one line of the status bar', () => {
+  const cancel = (cancelResult: string, orders: object[] = [], extra: object = {}) => order({ operation: 'cancel', outcome: 'settled', broker: { cancelResult, orders }, ...extra })
+  it('has what happened apart from the rest, and both are the whole text', () => {
+    const said: [OrderIntent, string, string | undefined][] = [
+      [order({ outcome: 'rejected', error: 'Margin: too low' }), 'Rejected', ': Margin: too low'],
+      [order({ outcome: 'refused' }), 'Refused', undefined],
+      [order({ operation: 'cancel', broker: { cancelResult: 'requested' } }), 'Cancel requested', ', not confirmed yet'],
+      [cancel('filled', [{ id: '7', status: 'Filled' }]), 'FILLED before the cancel took effect', ' · #7 Filled'],
+      [cancel('partial', [{ id: '7', status: 'Cancelled', quantity: 10, filledQuantity: 5 }]), 'partly filled, rest cancelled', ' · #7 filled 5 of 10 (Cancelled)'],
+      [cancel('mixed', [{ id: '7', status: 'Filled' }]), 'the orders ended differently', ' · #7 Filled · check positions'],
+      [cancel('other', [{ id: '7', status: 'Expired' }]), 'ended without a confirmed cancel', ' · #7 Expired']
+    ]
+    for (const [i, brief, why] of said) {
+      const v = verdict(i)
+      expect([v.brief ?? v.text, v.why]).toEqual([brief, why])
+      expect(`${brief}${why ?? ''}`).toBe(v.text)
+    }
+    const gone = 'The simulator was restarted; this order no longer exists.'
+    expect(verdict(order({ outcome: 'unknown', gone: true, error: gone }))).toEqual({ kind: 'warn', text: gone, brief: 'No longer exists' })
+  })
+})
+
 describe('the order in a notice', () => {
   it('is short, without its account', () => {
     expect(noticeWords(order())).toBe('Buy to Open 1 MSFT, limit 1.01')

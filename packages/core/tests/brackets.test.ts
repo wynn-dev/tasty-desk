@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { bracketExits, type BracketFacts } from '../src/brackets'
 import { isDone } from '../src/orderStatus'
+import { keepTakenOn } from '../src/replaced'
 import type { IntentBrokerOrder, Order, OrderIntent } from '../src/types'
 
 // A bracket of 10 MSFT: entry 1, take profit 2, stop loss 3. What takes the place of one is numbered from 4.
@@ -142,6 +143,57 @@ describe('the exits a bracket asked for and no longer has', () => {
   it('one that was only asked for one exit has only that one to lose', () => {
     const i = bracket([row(entry('Filled')), row(sl('Rejected'))], [{ 'order-type': 'Stop', legs: [leg({})] }])
     expect(bracketExits(i, { orders: [], intents: [] }).lost.map((l) => l.exit)).toEqual([SL])
+  })
+  // tastytrade's report that the changed order was cancelled comes late
+  describe('an exit that was replaced protects nothing, whatever it still reads', () => {
+    const works = [entry('Filled'), tp('Live'), sl('Live')]
+    const five = (type: Is['type'], status: string, extra: Partial<Is> = {}): Is => ({ id: '5', type, status, from: '3', ...extra })
+    /** as an app keeps it that saw each of these, one after the other */
+    const after = (...steps: Is[][]) => {
+      const seen = new Set<string>()
+      return look(steps.at(-1)!, [], steps.map((all) => keepTakenOn(seen, all.map((o) => inAccount(o)))).at(-1))
+    }
+    const says = (x: ReturnType<typeof look>) => x.lost.map((l) => l.text)
+    const text = (rest: string) => [`No stop loss is working for bracket #50 (MSFT, …0001).${rest}`]
+
+    it('the new stop was cancelled elsewhere', () => {
+      const x = after(works, [...works, five('Stop', 'Live')], [...works, five('Stop', 'Cancelled')])
+      expect(says(x)).toEqual(text(' Ended: #5 Cancelled. #3 was replaced by #5; its end is not reported yet.'))
+      expect(x.wait).toBe(0)
+      // the late report changes the words, not which loss it is: one that was dismissed stays so
+      const reported = after(works, [...works, five('Stop', 'Live')], [entry('Filled'), tp('Live'), sl('Cancelled'), five('Stop', 'Cancelled')])
+      expect(says(reported)).toEqual(text(' Ended: #3 Cancelled, #5 Cancelled.'))
+      expect(reported.lost[0]!.ended).toEqual(x.lost[0]!.ended)
+    })
+    it('the new order is a limit', () => {
+      const x = after(works, [...works, five('Limit', 'Live')])
+      expect(says(x)).toEqual(text(' #3 was replaced by #5; its end is not reported yet.'))
+      expect(x.lost[0]!.ended).toEqual(['3'])
+    })
+    it('two changes in a row, of which only the last is a limit', () => {
+      const all = [...works, five('Stop', 'Live'), five('Limit', 'Live', { id: '6', from: '5' })]
+      expect(says(after(works, all))).toEqual(text(' #3 was replaced by #5; its end is not reported yet. #5 was replaced by #6; its end is not reported yet.'))
+    })
+    it('the new stop filled in part before it was cancelled', () => {
+      expect(says(after([...works, five('Stop', 'Cancelled', { filled: 4 })]))).toEqual(text(' Ended: #5 Cancelled, 4 of 10 filled. #3 was replaced by #5; its end is not reported yet.'))
+    })
+    it('nothing is lost while the new stop works, or once it filled', () => {
+      expect(says(after(works, [...works, five('Stop', 'Live')]))).toEqual([])
+      expect(says(after(works, [...works, five('Stop', 'Filled')]))).toEqual([])
+    })
+    it('the old stop still works after a change that was rejected or has no answer', () => {
+      expect(says(after(works, [...works, five('Limit', 'Received')], [...works, five('Limit', 'Rejected')]))).toEqual([])
+      for (const outcome of ['pending', 'unknown', 'rejected', 'refused', 'reviewed']) expect(look(works, [change('3', outcome === 'unknown' ? '5' : undefined, outcome)]).lost).toEqual([])
+      // accepted, and nothing is reported of the new order yet
+      expect(look(works, [change('3', '5')]).lost).toEqual([])
+    })
+    it('warns when it is unknown whether the old stop still works', () => {
+      expect(says(after([...works, five('Stop', 'Cancelled')]))).toEqual(text(' Ended: #5 Cancelled. It is not known whether #3 still works: it was changed to #5, which is Cancelled.'))
+    })
+    it('a stop that became a limit, all of it cancelled from here, is no news', () => {
+      const all = [entry('Filled'), tp('Cancelled'), sl('Live'), five('Limit', 'Cancelled')]
+      expect(look(all, [change('3', '5'), cancel(['2', '5'])])).toMatchObject({ lost: [], excused: [{ exit: TP }, { exit: SL }] })
+    })
   })
   it('a plain order and a bracket that never went out have none', () => {
     expect(look([]).lost).toEqual([])

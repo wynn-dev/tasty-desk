@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, isTerminal, orderStatus, QTY_EPS, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, isDone, isTerminal, orderStatus, QTY_EPS, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 
@@ -461,6 +461,8 @@ export class AccountStore {
     // Everyone who follows the order hears how a conflict ended, also when the kept version was right.
     if (settled) merged = { ...merged, settled: true }
     else if (merged.settled && this.orderConflicts.has(o.id)) merged = { ...merged, settled: undefined }
+    // The apps get only how an order is now: that a change's new order was taken on, and so ended the old one, stays on it.
+    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v && !isDone(v)))) merged = { ...merged, takenOn: true }
     // An order that is not listed gets there only by news: the stream, or a read
     // asked for since it left and since the last resync, and once it left only by
     // a version that is not older. Tastytrade's answer to our own request always

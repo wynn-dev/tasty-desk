@@ -3,6 +3,7 @@
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
 import { executedOf, orderStatus } from '@tasty-desk/core/orderStatus'
+import { replacements, unsureText } from '@tasty-desk/core/replaced'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useRef, useState, type ReactNode } from 'react'
@@ -17,7 +18,7 @@ import { tail } from '../lib/orderFlow'
 import { openCancel, openChange } from '../lib/orderSheet'
 import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
-import { bracketMates, isWorking, selectAccount } from '../lib/orders'
+import { bracketMates, selectAccount } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
@@ -27,6 +28,7 @@ import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
+import { useOrders } from '../lib/useOrders'
 import { Empty, KV } from './bits'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
@@ -293,8 +295,9 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const [opened, setOpened] = useState<string>()
   const known = useStore(intents)
   const orders = a?.orders ?? []
-  const working = orders.filter(isWorking)
-  const done = orders.filter((o) => !isWorking(o)).slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
+  const { working, done: over } = useOrders()
+  const { maybeReplacedBy } = replacements({ orders, intents: known })
+  const done = over.slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
     <div className="col scroll grow" data-testid={testID}>
       <Unresolved />
@@ -304,10 +307,11 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       </span>
       {!working.length ? <Empty>No working orders.</Empty> : null}
       {working.map((o) => {
-        const mates = bracketMates(o, orders)
+        const mates = bracketMates(o, working)
         const price = priceOf(o, known)
         const open = opened === o.id
         const can = orderActions(o, gate.canModify)
+        const maybeBy = maybeReplacedBy(o)
         const row = (
           <div className="tr" style={{ minHeight: 48, gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end' }} data-testid={`order-${o.id}`}>
             <div className="col" style={{ flex: `1 1 ${pt(130)}`, gap: 1 }}>
@@ -324,7 +328,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
               >
                 <span style={{ fontSize: pt(12.5), fontWeight: 600 }}>{orderWords(o)}</span>
                 <span className="faint" style={{ fontSize: pt(10.5) }}>
-                  {rowWords(o)}
+                  {rowWords(o, maybeBy && unsureText(maybeBy))}
                 </span>
                 {o.complexOrderId ? (
                   <span className="faint" style={{ fontSize: pt(10.5) }}>
@@ -422,7 +426,7 @@ export function AccountPicker() {
 export function AccountScreen() {
   const [tab, setTab] = useState<'positions' | 'orders'>('positions')
   const a = useStore(account)
-  const working = (a?.orders ?? []).filter(isWorking).length
+  const working = useOrders().working.length
   const deviceId = useStore(conn, (c) => c.device?.id)
   const open = useStore(intents, (l) => l.some((i) => isOpen(i, deviceId)))
   const unresolved = useUnanswered().length > 0 || open

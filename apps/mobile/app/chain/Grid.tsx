@@ -17,6 +17,7 @@ import { freshTick, getQuote, isFresh, quoteTick, useFresh, useQuote } from '../
 import { useStore } from '../../lib/store'
 import type { TicketDraft } from '../../lib/ticket'
 import { pt } from '../../lib/textScale'
+import { useOrders } from '../../lib/useOrders'
 import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
 import { box, dash, rbox, tag, textWidth, label } from '../grid/ink'
 import { useOpenAt, type ScrollEvent } from '../grid/openAt'
@@ -59,10 +60,11 @@ function openRow(p: ChainGridProps): number {
 
 function useMarks(): Map<string, ChainMark> {
   const a = useStore(account)
+  const { working } = useOrders()
   return useMemo(() => {
     const mine = a?.accountNumber ?? a?.selected
-    return chainMarks((a?.positions ?? []).filter((x) => !mine || x.accountNumber === mine), a?.orders ?? [])
-  }, [a])
+    return chainMarks((a?.positions ?? []).filter((x) => !mine || x.accountNumber === mine), working)
+  }, [a, working])
 }
 
 export function ChainGrid(p: ChainGridProps) {

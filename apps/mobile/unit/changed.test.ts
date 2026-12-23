@@ -1,12 +1,13 @@
 // The result of an order that was changed after it was sent: it follows every
 // change of it, and never says more than is known.
 import { orderNow } from '@tasty-desk/core/changed'
-import type { Order, OrderIntent } from '@tasty-desk/core/types'
+import type { AccountSnapshot, Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, load: () => undefined, save: () => {} }))
 
-import { outcomeOf } from '../lib/intents'
+import { account, applyAccount, chooseAccount, clearAccounts } from '../lib/data'
+import { outcomeOf, replacementOf } from '../lib/intents'
 import { asChanged, describeChanged, describeIntent, draftOf } from '../lib/ticket'
 import { toApiOrder } from '@tasty-desk/core/orders'
 import { donePrice, priceOf } from '../lib/orderRows'
@@ -130,6 +131,39 @@ describe('the result of an order that was changed', () => {
 
   it('ends on orders that name each other', () => {
     expect(text([order('1000002', 'Cancelled', { replacesOrderId: '1000005' }), order('1000005', 'Live', { replacesOrderId: '1000002' })])).toBe('Working · order 1000005 · changed from 1000002')
+  })
+})
+
+describe('an order whose end is reported late', () => {
+  // the account lists only how each order is now: that the new one worked is remembered by the phone
+  const reports = (...lists: Order[][]) => {
+    clearAccounts()
+    chooseAccount('SIM0001')
+    for (const [n, orders] of lists.entries()) applyAccount({ accountNumber: 'SIM0001', accounts: [], positions: [], orders, epoch: 'e', seq: n } as unknown as AccountSnapshot)
+    return account.get()!.orders
+  }
+  const next = (status: string, filled = 0) => order('1000005', status, { filled, replacesOrderId: '1000002' })
+
+  it('never works again once the new one did', () => {
+    const orders = reports([order('1000002', 'Live'), next('Live')], [order('1000002', 'Live'), next('Cancelled')])
+    expect(text(orders)).toBe('Cancelled · order 1000005 · changed from 1000002 (end not reported yet)')
+    expect(replacementOf(orders[0], { orders, intents: [] })?.text).toBe('Cancelled · order 1000005 · changed from 1000002 (end not reported yet)')
+  })
+
+  it('never works again once the new one filled', () => {
+    const orders = reports([order('1000002', 'Live'), next('Filled', 1)])
+    expect(text(orders)).toBe('Filled · order 1000005 · changed from 1000002 (end not reported yet)')
+  })
+
+  it('is not said to work when the new one ended and nobody saw that one work', () => {
+    const orders = reports([order('1000002', 'Live'), next('Cancelled')])
+    expect(outcomeOf(sent(), { orders, intents: [] })).toEqual({ text: 'Not known whether it still works · order 1000002 · change 1000005 Cancelled', tone: 'wait' })
+  })
+
+  it('works on after a change that was rejected, and its row names no other order', () => {
+    const orders = reports([order('1000002', 'Live'), next('Rejected')])
+    expect(text(orders)).toBe('Working · order 1000002 · change 1000005 Rejected')
+    expect(replacementOf(orders[0], { orders, intents: [] })).toBeUndefined()
   })
 })
 

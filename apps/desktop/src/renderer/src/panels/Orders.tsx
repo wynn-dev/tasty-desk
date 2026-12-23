@@ -1,6 +1,7 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import { replacedText, replacements, unsureText } from '@tasty-desk/core/replaced'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { nameOf } from '@shared/symbols'
@@ -85,7 +86,8 @@ function intoView(row: Element | null) {
   box.scrollTop += Math.max(0, Math.min(order.bottom - row.getBoundingClientRect().top, order.top - top))
 }
 
-const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
+/** `replacedBy`: the order in its place, while its own end is not reported yet; `maybeBy`: the one of which that is not known. */
+const Row = memo(function Row({ o, replacedBy, maybeBy, link, onCancel }: { o: Order; replacedBy?: string; maybeBy?: string; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState('')
   /** the one price a change edits: the trigger of a stop, the limit of anything else */
@@ -96,13 +98,13 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
   const [busy, setBusy] = useState(false)
   const shown = withKnownEffect(o, useIntents().values())
   const prices = orderPrices(shown)
-  const working = !isDone(o)
+  const working = !isDone(o) && !replacedBy
   const noChanges = useNoChanges()
   /** bumps whenever a review becomes outdated: an answer for an older token is dropped */
   const reviewToken = useRef(0)
   // The order changed materially (status, price, type, time in force, fills):
   // a review of what it was is void, whether shown or still on its way (H13).
-  const material = `${o.status}|${o.price}|${o.stopTrigger}|${o.orderType}|${o.timeInForce}|${o.legs.map((l) => `${l.quantity}/${l.remainingQuantity}`).join(',')}`
+  const material = `${o.status}|${replacedBy}|${o.price}|${o.stopTrigger}|${o.orderType}|${o.timeInForce}|${o.legs.map((l) => `${l.quantity}/${l.remainingQuantity}`).join(',')}`
   const lastMaterial = useRef(material)
   /** a confirmed change is on its way: the order changing is its expected result */
   const sending = useRef(false)
@@ -117,6 +119,13 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
     })
     setBusy(false)
   }, [material])
+  // one that ended or was replaced cannot be changed; what is on its way is answered first
+  useEffect(() => {
+    if (working || busy) return
+    if (!change) setErr(null)
+    setChange(null)
+    setEditing(false)
+  }, [working, busy])
 
   const startEdit = () => {
     setPrice(String((isStop ? o.stopTrigger : o.price) ?? ''))
@@ -231,8 +240,8 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
         )}
       </td>
       <td className="wrap">{o.timeInForce} {o.timeInForce === 'GTD' && <span className="whole">{o.gtcDate?.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$2/$3/$1') ?? '?'}</span>}</td>
-      <td className={`status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
-        {orderStatusText(o)}
+      <td className={replacedBy || maybeBy ? 'status' : `status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
+        {replacedBy ? replacedText(o, replacedBy) : maybeBy ? unsureText(maybeBy) : orderStatusText(o)}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err && !(editing && !change) ? <span className="down"> · {err}</span> : null}
       </td>
@@ -454,12 +463,14 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const { orders, accountNumber, selected } = useAccount()
   const account = accountNumber ?? selected
   const filter = params.filter ?? 'working'
+  const intents = useIntents()
+  const { replacedBy, maybeReplacedBy, works } = useMemo(() => replacements({ orders, intents: [...intents.values()] }), [orders, intents])
   /** what the cancel dialog asks about */
   const [asking, setAsking] = useState<CancelTarget[] | null>(null)
-  const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? !isDone(o) : orderStatus(o) === 'Filled'))
+  const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? works(o) : orderStatus(o) === 'Filled'))
   // The server lists the last changed first. Rows with buttons keep their place: none may move under a press.
   if (filter === 'working') shown.sort((a, b) => Number(b.id) - Number(a.id))
-  const working = orders.filter((o) => !isDone(o) && o.cancellable && o.status !== 'Cancel Requested')
+  const working = orders.filter((o) => works(o) && o.cancellable && o.status !== 'Cancel Requested')
   const noChanges = useNoChanges()
 
   // One request per bracket (its complex id), one per standalone order: never a sibling twice (main drops repeats).
@@ -484,7 +495,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           value={filter}
           onChange={(f) => update({ filter: f })}
           options={[
-            { v: 'working', label: `Working (${orders.filter((o) => !isDone(o)).length})` },
+            { v: 'working', label: `Working (${orders.filter(works).length})` },
             { v: 'filled', label: 'Filled' },
             { v: 'all', label: 'All' }
           ]}
@@ -517,7 +528,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Row key={`${o.accountNumber}:${o.id}`} o={o} link={params.link} onCancel={setAsking} />
+                <Row key={`${o.accountNumber}:${o.id}`} o={o} replacedBy={replacedBy(o)} maybeBy={maybeReplacedBy(o)} link={params.link} onCancel={setAsking} />
               ))}
             </tbody>
           </table>

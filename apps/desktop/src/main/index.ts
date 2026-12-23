@@ -28,6 +28,7 @@ import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { orderWords } from '@tasty-desk/core/orderWords'
+import { keepTakenOn } from '@tasty-desk/core/replaced'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -70,6 +71,8 @@ let link: ServerLink
 const EMPTY_ACCOUNT: AccountSnapshot = { accounts: [], positions: [], orders: [] }
 /** every account's latest state, from the server's per-account events */
 const accounts = new Map<string, AccountSnapshot>()
+/** orders that took the place of another and were seen working (`keepTakenOn`) */
+const takenOn = new Set<string>()
 /** the account this app shows: view state only (orders always carry their account) */
 let selected: string | undefined
 /** recent order intents (all devices and agents), newest state wins */
@@ -118,6 +121,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
       refreshedAt.set(acct, Date.now())
     }
   }
+  s = { ...s, orders: keepTakenOn(takenOn, s.orders) }
   accounts.set(acct, s)
   if (acct === selected) broadcast(EVT.account, s)
   if (live) {
@@ -404,6 +408,7 @@ if (cached.account) noteAccount(cached.account, false)
 
 function resetDesk() {
   accounts.clear()
+  takenOn.clear()
   intents.clear()
   listed = false
   cancelPlans.clear()

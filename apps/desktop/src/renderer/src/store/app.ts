@@ -1,6 +1,7 @@
-import { useLayoutEffect, useSyncExternalStore } from 'react'
+import { useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { workingOrders } from '@tasty-desk/core/replaced'
 import type { Freshness, LockState } from '@shared/desktop'
-import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, Order, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
 import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
@@ -219,6 +220,17 @@ export const useFreshness = () => freshnessBox.use()
 export const useUnsaved = () => unsavedBox.use()
 export const useWatchlists = () => watchlistsBox.use()
 export const useIntents = () => intentsBox.use()
+/** The account's orders that work: neither ended nor replaced. The same list until one of them changes. */
+export function useWorkingOrders(): Order[] {
+  const { orders } = useAccount()
+  const intents = useIntents()
+  const last = useRef<Order[]>([])
+  return useMemo(() => {
+    const now = workingOrders({ orders, intents: [...intents.values()] })
+    if (now.length !== last.current.length || now.some((o, n) => o !== last.current[n])) last.current = now
+    return last.current
+  }, [orders, intents])
+}
 export const useResults = () => resultsBox.use()
 export const useHeld = () => heldBox.use()
 

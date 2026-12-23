@@ -6,6 +6,7 @@
 // Which of those was the stop, and why it ended, is left to who reads it.
 import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText } from './orderStatus'
 import { plainWords } from './orderWords'
+import { replacements, type Successor } from './replaced'
 import { nameOf } from './symbols'
 import type { InstrumentType, IntentBrokerOrder, Order, OrderIntent } from './types'
 
@@ -126,6 +127,9 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const asked = (i.request?.orders ?? []) as Json[]
   const closing = new Set(asked.flatMap(actionsOf))
   const working = new Set<ExitName | undefined>()
+  // One that was replaced protects nothing, whatever it still reads. Nor is one relied on of which that is unknown.
+  const { successor } = replacements({ orders: account, intents: actions })
+  const late = new Map<string, Successor>()
   for (const o of inAccount) {
     if (!actionsOf(o).some((a) => closing.has(a))) {
       if (o.legs.length) entries.add(o.id)
@@ -133,7 +137,10 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     }
     const kind = kindOf(o.orderType)
     if (kind) kinds[o.id] ??= kind
-    if (!ended(o.id)) working.add(kind)
+    if (ended(o.id)) continue
+    const by = successor(o)
+    if (by) late.set(o.id, by)
+    else working.add(kind)
   }
 
   const rows = [...all.values()]
@@ -156,7 +163,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   /** cancelled from here, or another one (that is `as`) took its place */
   const accounted = (id: string, as?: ExitName) =>
     (cancelled.has(id) && (all.get(id)?.status ?? 'Cancelled') === 'Cancelled') || !!replacedBy[id]?.some((to) => all.get(to)?.status !== 'Rejected' && (!as || kinds[to] === as))
-  const allOff = heard && rows.every((o) => isDone(o) || entries.has(o.id)) && were.every((id) => accounted(id))
+  const allOff = heard && rows.every((o) => isDone(o) || entries.has(o.id) || late.get(o.id)?.accepted) && were.every((id) => accounted(id))
   /** the orders that were this exit, or may have been, and are not accounted for */
   const open = (exit: ExitName) => were.filter((id) => !kinds[id] || (kinds[id] === exit && !accounted(id, exit)))
   const excuses = (exit: ExitName) => !mayHaveFilled || allOff || (were.some((id) => kinds[id] === exit) && !open(exit).length)
@@ -166,6 +173,13 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const leg = (i.request?.['trigger-order'] as Json | undefined)?.legs?.[0]
   const about = [...(leg ? [nameOf(leg.symbol, leg['instrument-type'] as InstrumentType)] : []), `…${i.accountNumber.slice(-4)}`].join(', ')
   const list = gone.map((o) => `#${o.id} ${orderStatusText(o)}${o.rejectReason ? `: ${plainWords(o.rejectReason).replace(/\.$/, '')}` : ''}`).join(', ')
+  const unsure = [...late]
+    .map(([id, by]) =>
+      by.accepted
+        ? ` #${id} was replaced by #${by.id}; its end is not reported yet.`
+        : ` It is not known whether #${id} still works: it was changed to #${by.id}, which is ${orderStatusText(all.get(by.id)!)}.`
+    )
+    .join('')
   const said = (exit: ExitName): LostExit => {
     const ended = open(exit)
     return {
@@ -173,7 +187,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
       complexOrderId: group,
       at: Math.max(0, ...ended.map((id) => all.get(id)?.updatedAt ?? 0)) || i.updatedAt,
       ended,
-      text: `No ${exit} is working for bracket #${group ?? '?'} (${about})${filled ? '' : ' if its entry filled'}.${list ? ` Ended: ${list}.` : ''}`,
+      text: `No ${exit} is working for bracket #${group ?? '?'} (${about})${filled ? '' : ' if its entry filled'}.${list ? ` Ended: ${list}.` : ''}${unsure}`,
       brief: `No ${exit} working · #${group ?? '?'}`
     }
   }

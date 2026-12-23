@@ -251,6 +251,8 @@ export interface Order {
   localAt?: number
   /** server-local: two conflicting versions were settled as this one (never sent by tastytrade) */
   settled?: boolean
+  /** set by the account store and the apps (replaced.ts), never by tastytrade: it ended, and another report showed that tastytrade had taken it on */
+  takenOn?: boolean
 }
 
 /**

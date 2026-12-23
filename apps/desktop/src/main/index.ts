@@ -375,6 +375,7 @@ const lock = new AppLock(
       for (const r of visible) r.unlockedAt = unlockedAt
       if (visible.length) broadcast(EVT.results, resultsHere())
     }
+    for (const item of deskCommands) item.enabled = !s.locked
     broadcast(EVT.lock, s)
   }
 )
@@ -1020,35 +1021,51 @@ const PANEL_MENU: [PanelKind, string, string][] = [
   ['surface', 'Vol Surface', 'CmdOrCtrl+9']
 ]
 
+// The menu is shared by every window, just like the app lock.
+let deskCommands: Electron.MenuItem[] = []
+
 function buildMenu() {
+  const dev: MenuItemConstructorOptions[] = app.isPackaged ? [] : [
+    { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }
+  ]
   const template: MenuItemConstructorOptions[] = [
     { role: 'appMenu' },
     {
       label: 'File',
       submenu: [
-        { label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => windows.create(undefined, [{ component: 'watchlist' }]) },
+        { id: 'newWindow', label: 'New Window', accelerator: 'CmdOrCtrl+N', click: () => !lock.isLocked && windows.create(undefined, [{ component: 'watchlist' }]) },
         { type: 'separator' },
-        { label: 'Lock Tasty Desk', accelerator: 'CmdOrCtrl+Shift+L', click: () => lock.lockNow('manual') },
+        { id: 'lock', label: 'Lock Tasty Desk', accelerator: 'CmdOrCtrl+Shift+L', click: () => !lock.isLocked && lock.lockNow('manual') },
         { type: 'separator' },
         { role: 'close' }
       ]
     },
     { role: 'editMenu' },
     {
+      id: 'panels',
       label: 'Panels',
       submenu: PANEL_MENU.map(([component, label, accelerator]) => ({
         label,
         accelerator,
-        click: () => windows.addPanelToFocused({ component })
+        click: () => !lock.isLocked && windows.addPanelToFocused({ component })
       }))
     },
     {
+      id: 'view',
       label: 'View',
-      submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }]
+      submenu: [...dev, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }]
     },
     { role: 'windowMenu' }
   ]
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  const menu = Menu.buildFromTemplate(template)
+  deskCommands = [
+    menu.getMenuItemById('newWindow')!,
+    menu.getMenuItemById('lock')!,
+    ...menu.getMenuItemById('panels')!.submenu!.items,
+    ...menu.getMenuItemById('view')!.submenu!.items.slice(0, dev.length)
+  ]
+  for (const item of deskCommands) item.enabled = !lock.isLocked
+  Menu.setApplicationMenu(menu)
 }
 
 app.whenReady().then(async () => {
@@ -1075,11 +1092,11 @@ app.whenReady().then(async () => {
     return
   }
   lock.start()
-  // Start key decryption + WebSocket connect in parallel with window creation,
-  // and build the native menu right after windows are queued.
+  // Install our shortcuts before the first window can use Electron's default menu.
+  buildMenu()
+  // Start key decryption + WebSocket connect in parallel with window creation.
   const linkBoot = autoPair().then((paired) => (paired ? undefined : link.start()))
   windows.restore()
-  setImmediate(buildMenu)
   await linkBoot
 
   powerMonitor.on('resume', () => {

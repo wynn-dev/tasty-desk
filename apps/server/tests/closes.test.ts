@@ -302,6 +302,17 @@ describe('the server holds a close to the position it closes', () => {
       expect(f.broker.transmits).toHaveLength(sent)
     })
 
+  for (const known of [true, false])
+    it(`a close that was changed elsewhere still only closes, ${known ? 'with' : 'also without'} the order before it in the account`, async () => {
+      hold(1)
+      const first = (await send(await close())).broker!.orderId!
+      const elsewhere = working({ 'replaces-order-id': Number(first) })
+      if (known) f.broker.store('A1').orders.set(first, mapOrder({ ...f.broker.held.get('A1')!.find((o) => String(o.id) === first), status: 'Cancelled', 'updated-at': Date.now() + 5 }))
+      else f.broker.store('A1').orders.delete(first)
+      hold(0)
+      await expect(change(elsewhere.id)).rejects.toThrow(/You hold 0 \/ESZ6, so this would open a short. Order #\d+ .*can be cancelled instead/)
+    })
+
   it('a plain futures order that opens is not sent once it would close, or while a fill does not show in the position', async () => {
     const sell = () => f.engine.preview(me, { accountNumber: 'A1', order: order('Sell') })
     let i = await sell()

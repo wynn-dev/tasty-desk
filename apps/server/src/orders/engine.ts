@@ -1115,8 +1115,8 @@ export class OrderEngine {
     const role = bracketRole(o) ?? (own ? (isEntryIntent(own) ? 'entry' : undefined) : sent.some((r) => r.operation === 'bracket' && r.broker?.orders.some((x) => x.id === o.id && x.role === 'exit')) ? 'exit' : undefined)
     if (role) return { entry: role === 'entry', closes: role === 'exit' ? o.legs.filter(isPlain).map((l) => l.symbol) : [] }
     // changed somewhere else: still what the order before it was for
-    const before = own || !o.replacesOrderId ? undefined : port.store(o.accountNumber).order(o.replacesOrderId)
-    if (before) return this.purposeOf(port, before)
+    // (once the account forgot that one, the intents still know it by its id)
+    if (!own && o.replacesOrderId) return this.purposeOf(port, port.store(o.accountNumber).order(o.replacesOrderId) ?? { ...o, id: o.replacesOrderId, replacesOrderId: undefined })
     return { entry: false, closes: (own?.context.effects ?? []).filter((e) => isPlain(e) && (e.effect === 'reduces' || e.effect === 'closes')).map((e) => e.symbol) }
   }
 

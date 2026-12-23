@@ -174,7 +174,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
             />
             {!single ? (
               <Seg<PriceEffect>
-                value={effectOf(d)}
+                value={phase.kind === 'sent' ? d.priceEffect : effectOf(d)}
                 options={[
                   { id: 'Debit', label: 'DEBIT' },
                   { id: 'Credit', label: 'CREDIT' }

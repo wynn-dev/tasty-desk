@@ -282,6 +282,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const gate = tradeGate(c)
   /** the working order opened in place, by a tap */
   const [opened, setOpened] = useState<string>()
+  const known = useStore(intents)
   const orders = a?.orders ?? []
   const working = orders.filter(isWorking)
   const done = orders.filter((o) => !isWorking(o)).slice(0, 50)
@@ -295,7 +296,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       {!working.length ? <Empty>No working orders.</Empty> : null}
       {working.map((o) => {
         const mates = bracketMates(o, orders)
-        const price = priceOf(o)
+        const price = priceOf(o, known)
         const open = opened === o.id
         const can = orderActions(o, gate.canModify)
         const row = (
@@ -325,7 +326,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
               <LostState order={o} />
               <CancelState order={o} />
             </div>
-            <button type="button" className="chip" style={{ margin: '6px 0' }} disabled={!can.change} onClick={() => openChange(o)} aria-label={priceName(o)} data-testid={`price-${o.id}`}>
+            <button type="button" className="chip" style={{ margin: '6px 0', whiteSpace: 'normal', maxWidth: '100%' }} disabled={!can.change} onClick={() => openChange(o)} aria-label={priceName(o, price)} data-testid={`price-${o.id}`}>
               {price}
             </button>
             {open ? (
@@ -381,8 +382,8 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             <LostState order={o} />
             <CancelState order={o} />
           </div>
-          <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', fontSize: pt(12) }}>
-            {donePrice(o)}
+          <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', maxWidth: '50%', fontSize: pt(12) }}>
+            {donePrice(o, known)}
           </span>
         </div>
       ))}

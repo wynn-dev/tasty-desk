@@ -8,6 +8,8 @@ vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {
 import { orderNow } from '../lib/changed'
 import { outcomeOf } from '../lib/intents'
 import { asChanged, describeChanged, describeIntent, draftOf } from '../lib/ticket'
+import { toApiOrder } from '@tasty-desk/core/orders'
+import { donePrice, priceOf } from '../lib/orderRows'
 import { intentOf } from './intents'
 
 const order = (id: string, status: string, x: Partial<Order> & { quantity?: number; filled?: number } = {}): Order => {
@@ -148,6 +150,31 @@ describe('the ticket of an order that was changed', () => {
     return now ? describeChanged(strangle, now) : describeIntent(strangle)
   }
   const old = works('1000002', 4.1, { status: 'Cancelled' })
+
+  it('credit spread with one omitted price effect after a fill', () => {
+    const legs: Order['legs'] = [
+      { symbol: 'SPY   270115C00660000', instrumentType: 'Equity Option', quantity: 2, action: 'Sell to Open' },
+      { symbol: 'SPY   270115C00665000', instrumentType: 'Equity Option', quantity: 2, action: 'Buy to Open' }
+    ]
+    const request = toApiOrder({ orderType: 'Limit', timeInForce: 'Day', priceEffect: 'Credit', price: 4.99, legs })
+    const placed = sent({ request })
+    const replacement = change('i2', '1000002', {
+      broker: became('1000005', '1000002'),
+      request: { 'order-type': 'Limit', 'time-in-force': 'Day', 'price-effect': 'Credit', price: '4.95' }
+    })
+    const filled = legs.map((l, n) => ({ ...l, remainingQuantity: 1, fills: [{ quantity: 1, price: n ? 1 : 5.95 }] }))
+    const o = order('1000005', 'Live', { underlying: 'SPY', replacesOrderId: '1000002', price: 4.95, legs: filled })
+    const seen = { orders: [o], intents: [replacement, placed] }
+    const ticket = () => describeChanged(placed, orderNow(placed, seen)!)
+    expect(outcomeOf(placed, seen).text).toContain('2 of 4 filled')
+    expect([priceOf(o, seen.intents), ticket()]).toEqual(['4.95 CR', 'SELL 2 SPY 01/15/27 660/665C VERTICAL · LMT 4.95 CR · DAY · SIM'])
+    expect(donePrice({ ...o, status: 'Cancelled' }, seen.intents)).toBe('4.95 CR')
+
+    // The order it replaced cannot tell us whether this one is a credit.
+    seen.intents = [placed]
+    expect(priceOf(o, seen.intents)).toBe('4.95 credit or debit unknown')
+    expect(ticket()).toContain('LMT 4.95 credit or debit unknown')
+  })
 
   it('says the price it works at now, from the record Orders shows, whoever changed it', () => {
     expect(said([works('1000002', 4.1)])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.10 CR · DAY · SIM')

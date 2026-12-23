@@ -140,6 +140,27 @@ test('a slip across two expiration labels in the heatmap leaves the selection al
   await surface.getByRole('button', { name: 'Surface' }).click()
 })
 
+test('the line under the graph is whole in every view, however narrow the panel', async () => {
+  const { page } = a
+  const surface = panel(page, 'surface')
+  const box = surface.locator('.panel').first()
+  for (const view of ['Smile', 'Term', 'Skew', 'Heatmap', 'Surface']) {
+    await surface.getByRole('button', { name: view, exact: true }).click()
+    for (const width of [250, 300, 340, 420, 560]) {
+      const cut = await box.evaluate(async (el: HTMLElement, width) => {
+        el.style.width = `${width}px`
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        const foot = el.querySelector('.vs-foot')!
+        const f = foot.getBoundingClientRect()
+        const out = [...foot.children].filter((c) => c.getClientRects().length).filter((c) => { const r = c.getBoundingClientRect(); return r.right > f.right + 0.5 || r.bottom > f.bottom + 0.5 })
+        return { shown: f.height > 0, out: out.map((c) => c.textContent) }
+      }, width)
+      expect(cut, `${view} at ${width}`).toEqual({ shown: true, out: [] })
+    }
+  }
+  await box.evaluate((el: HTMLElement) => (el.style.width = ''))
+})
+
 test('no IV label is cut at the edge, at any size of the panel, turned or zoomed', async () => {
   test.slow()
   const { page } = a

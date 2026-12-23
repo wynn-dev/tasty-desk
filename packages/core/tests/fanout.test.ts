@@ -1,8 +1,9 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { QF_ASK, QF_BID, QF_LAST, QF_TS, applyQuoteMask } from '../src/quoteCodec'
+import { QF_ASK, QF_BID, QF_LAST, QF_OLD_LAST, QF_TS, applyQuoteMask } from '../src/quoteCodec'
 import { QuoteFanout } from '../src/stream/fanout'
+import { MarketDataHub } from '../src/stream/marketData'
 import type { Quote, QuoteBatch } from '../src/types'
 
 /** Decode batches like a client would: per-sink id table, reset on `reset`. */
@@ -104,6 +105,80 @@ describe('QuoteFanout', () => {
     f.flush()
     expect(got[1].reset).toBe(true)
     expect(got[1].defs).toEqual([[0, 'SPY']])
+  })
+})
+
+const trade = { eventSymbol: 0, price: 1, change: 2, size: 3, dayVolume: 4 }
+const quote = { eventSymbol: 0, bidPrice: 1, askPrice: 2, bidSize: 3, askSize: 4 }
+function feed() {
+  const hub = new MarketDataHub(async () => ({ token: 't', url: 'ws://127.0.0.1:1', level: 'api' }), () => {}, 10) as any
+  hub.onConnState('connected', { level: 'api' })
+  const masks: number[] = []
+  const sink = { quotes: (b: QuoteBatch) => masks.push(b.data[1]!), candles() {}, timesales() {} }
+  /** whether the last batch had the last trade, and whether it called it old */
+  const said = () => {
+    hub.fan.flush()
+    const mask = masks.splice(0).at(-1) ?? 0
+    return { last: !!(mask & QF_LAST), old: !!(mask & QF_OLD_LAST) }
+  }
+  return { hub, sink, said, trade: (sym: string, p: number) => hub.onRow('Trade', [sym, p, 1, 1, 1], 0, trade), quote: (sym: string, b: number, a: number) => hub.onRow('Quote', [sym, b, a, 1, 1], 0, quote) }
+}
+
+describe('a last trade from before the feed was lost', () => {
+  it('is marked old when the feed drops, also without a quote, and current once the feed says it again at the same price', () => {
+    const f = feed()
+    f.hub.subscribeQuotes(f.sink, ['AAPL'])
+    f.trade('AAPL', 105)
+    expect(f.said()).toEqual({ last: true, old: false })
+    f.hub.onConnState('disconnected')
+    expect(f.said()).toEqual({ last: false, old: true })
+    f.hub.onConnState('connected', { level: 'api' })
+    f.trade('AAPL', 105)
+    expect(f.said()).toEqual({ last: true, old: false })
+  })
+
+  it('stays current when only the quote goes away, as after the close', () => {
+    const f = feed()
+    f.hub.subscribeQuotes(f.sink, ['AAPL'])
+    f.trade('AAPL', 105)
+    f.quote('AAPL', 109, 111)
+    f.said()
+    f.quote('AAPL', NaN, NaN)
+    expect(f.said().old).toBe(false)
+  })
+
+  it('is sent as old to who asks for the symbol again, also where the server kept only its quote for a surface', () => {
+    for (const headless of [false, true]) {
+      const f = feed()
+      const sym = '.AAPL261230C200'
+      if (headless) f.hub.retainHeadless([sym])
+      f.hub.subscribeQuotes(f.sink, [sym])
+      f.trade(sym, 5)
+      f.said()
+      f.hub.unsubscribeQuotes(f.sink, [sym])
+      f.hub.subscribeQuotes(f.sink, [sym])
+      expect(f.said().old).toBe(true)
+      f.trade(sym, 5)
+      expect(f.said()).toEqual({ last: true, old: false })
+    }
+  })
+})
+
+describe('a price from before nobody streamed the symbol', () => {
+  it('is not sent as current when a surface or a snapshot started the symbol first', () => {
+    for (const first of ['retainHeadless', 'snapshotQuotes']) {
+      const f = feed()
+      f.hub.subscribeQuotes(f.sink, ['AAPL'])
+      f.trade('AAPL', 105)
+      f.quote('AAPL', 109, 111)
+      f.said()
+      f.hub.unsubscribeQuotes(f.sink, ['AAPL'])
+      f.hub[first](['AAPL'], 1)
+      const got = decoder()
+      f.hub.subscribeQuotes({ ...f.sink, quotes: (b: QuoteBatch) => (f.sink.quotes(b), got.apply(b)) }, ['AAPL'])
+      expect(f.said().old).toBe(true)
+      expect(got.quotes.get('AAPL')).toMatchObject({ bid: undefined, ask: undefined, last: 105 })
+    }
   })
 })
 

@@ -70,6 +70,7 @@ export type QuotePatch = [string, Partial<Quote>]
  * - `ts`: batch timestamp (ms epoch) applied to entries whose bitmask sets QF_TS.
  * - `data`: flat Float64Array of repeated `[symId, mask, ...values]` with one float64 per set bit
  *   (0..20) in `mask`, in ascending bit order.
+ * A last trade that nothing streams any more is marked with QF_OLD_LAST.
  */
 export interface QuoteBatch {
   reset?: boolean

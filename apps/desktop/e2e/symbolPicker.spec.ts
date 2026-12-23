@@ -180,6 +180,33 @@ test('arrow keys, mouse and Escape', async () => {
   await expect(watchlist.hits).toHaveCount(0)
 })
 
+test('the next symbol typed after Enter or a click into the box replaces the last one, in every panel', async () => {
+  const { page, ticket, chart, watchlist } = await start()
+  for (const [name, at] of Object.entries({ ticket, chart, watchlist })) {
+    // `keyboard.type` types where the cursor is, as a person does; `fill` would clear the box first.
+    const next = async (symbol: string) => {
+      await page.keyboard.type(symbol)
+      await expect(at.input, name).toHaveValue(symbol)
+      await page.keyboard.press('Enter')
+      await expect(page.locator('.symbol-input .spinner')).toHaveCount(0)
+      await expect(at.input, name).toHaveValue(symbol)
+    }
+    await at.input.click()
+    await next('AAPL')
+    await next('MSFT')
+    // a click into the box while it still has the cursor, and one after it was left
+    await at.input.click()
+    await next('FDX')
+    await at.input.blur()
+    await at.input.click()
+    await next('AAPL')
+  }
+  // while typing, a click still puts the cursor where it was made
+  await page.keyboard.type('MSFT')
+  await watchlist.input.click({ position: { x: 4, y: 8 } })
+  expect(await watchlist.input.evaluate((el: HTMLInputElement) => el.selectionStart === el.selectionEnd)).toBe(true)
+})
+
 test('futures and option symbols', async () => {
   const { ticket } = await start()
   await ticket.input.fill('/ES')

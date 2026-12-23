@@ -150,7 +150,7 @@ export function orderPrices(o: Priced & Partial<Pick<Order, 'legs'>>): string[] 
 const px = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? priceText(v) : '?')
 
 /** Every price of an order: a stop limit has two, and a spread's net price is paid (DB) or received (CR). */
-function pricesOf(o: Priced, net: boolean): string {
+export function pricesOf(o: Priced, net: boolean): string {
   const limit = `${px(o.price)}${net ? spreadEffect(o.priceEffect) : ''}`
   return o.orderType === 'Market' ? '' : o.orderType === 'Stop' ? px(o.stopTrigger) : o.orderType === 'Stop Limit' ? `${px(o.stopTrigger)}/${limit}` : limit
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react'
-import { QF_ASK, QF_BID, applyQuoteMask, skipQuoteMask } from '@shared/ipc'
+import { QF_ASK, QF_BID, QF_LAST, QF_OLD_LAST, applyQuoteMask, skipQuoteMask } from '@shared/ipc'
+import { quoteMid } from '@shared/orders'
 import type { Quote, QuoteBatch } from '@shared/types'
 import { tasty } from '../api'
 
@@ -66,7 +67,7 @@ export function release(symbols: string[]) {
 }
 
 /**
- * Which sides (QF_BID / QF_ASK) of each watched symbol came from the stream
+ * Which sides (QF_BID / QF_ASK), and whether a last trade (QF_LAST), of each watched symbol came from the stream
  * since it was subscribed on this connection. Everything else in `quotes` may
  * be old (startup cache, an earlier subscription): display only, it never
  * prices an order (H3).
@@ -78,6 +79,18 @@ export function getLiveQuote(sym: string | undefined): Quote | undefined {
   const sides = sym ? liveSides.get(sym) : undefined
   const q = sides === undefined ? undefined : quotes.get(sym!)
   return q && { ...q, bid: sides! & QF_BID ? q.bid : undefined, ask: sides! & QF_ASK ? q.ask : undefined }
+}
+
+/**
+ * Whether the price shown for `sym` came from the stream since it was
+ * subscribed. Its age says nothing: in a quiet or closed market the last quote
+ * stands. A last trade counts where there is no quote.
+ */
+export function isLiveQuote(sym: string | undefined): boolean {
+  const q = getQuote(sym)
+  const shown = quoteMid(q)
+  const live = getLiveQuote(sym)
+  return shown !== undefined && shown === quoteMid(live && { ...live, last: liveSides.get(sym!)! & QF_LAST ? live.last : undefined })
 }
 
 /**
@@ -238,7 +251,10 @@ tasty.on(
           i = applyQuoteMask(next, data, i, mask, ts)
           quotes.set(sym, next)
         }
-        if (refs.has(sym)) liveSides.set(sym, (liveSides.get(sym) ?? 0) | (mask & (QF_BID | QF_ASK)))
+        if (refs.has(sym)) {
+          const sides = (liveSides.get(sym) ?? 0) | (mask & (QF_BID | QF_ASK | QF_LAST))
+          liveSides.set(sym, mask & QF_OLD_LAST ? sides & ~QF_LAST : sides)
+        }
         notify(sym)
         count++
       }

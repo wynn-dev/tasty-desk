@@ -2,11 +2,11 @@
 // reported (sent, unknown, settled) and its alarms. The server decides each
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
+import { followed, type Result, type Seen } from '@tasty-desk/core/changed'
 import { isDone, isTerminal, orderStatus, orderStatusText, quantityText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
 import { isFollowed } from './brackets'
-import { followed, type Result, type Seen } from './changed'
 import { dropSent, heardEarlier, isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
 

@@ -1,29 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isOption, nameOf } from '@shared/symbols'
-import { quoteMid } from '@shared/orders'
 import type { Position, Quote } from '@shared/types'
+import { positionPnl } from '@tasty-desk/core/pnl'
 import { ActButton } from '../components/ActButton'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
 import { fmtMoney, fmtPrice, fmtQty, fmtSigned, priceDecimals, signClass } from '../format'
 import { linkTo, stageOrder, useAccount, useFreshness } from '../store/app'
-import { getQuote, subscribeQuote, useQuoteSubscriptions, useThrottledQuotes } from '../store/quotes'
+import { usePositionTotals } from '../store/positionTotals'
+import { getQuote, subscribeQuote } from '../store/quotes'
 import type { PanelProps } from './types'
-
-export function markOf(p: Position, q: Quote | undefined): number | undefined {
-  return quoteMid(q) ?? (p.closePrice || undefined)
-}
-
-const today = () => new Date().toISOString().slice(0, 10)
-
-export function pnl(p: Position, q: Quote | undefined) {
-  const mark = markOf(p, q)
-  if (mark === undefined) return { mark, open: undefined, day: undefined, value: undefined }
-  const open = (mark - p.averageOpenPrice) * p.quantity * p.multiplier
-  const openedToday = p.createdAt?.slice(0, 10) === today()
-  const ref = openedToday || !p.closePrice ? p.averageOpenPrice : p.closePrice
-  const day = (mark - ref) * p.quantity * p.multiplier + p.realizedDayGain
-  return { mark, open, day, value: mark * p.quantity * p.multiplier }
-}
 
 function setCellText(td: HTMLTableCellElement, text: string) {
   const n = td.firstChild
@@ -50,7 +35,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
     const decimals = priceDecimals(p.averageOpenPrice)
 
     const apply = (q: Quote | undefined) => {
-      const { mark, open, day } = pnl(p, q)
+      const { mark, open, day } = positionPnl(p, q)
       const delta = opt
         ? q?.delta !== undefined
           ? q.delta * p.quantity * p.multiplier
@@ -140,18 +125,11 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
   )
 })
 
+/** Also asks for the prices the rows show. */
 function Totals({ positions }: { positions: Position[] }) {
-  const syms = useMemo(() => positions.map((p) => p.streamerSymbol ?? ''), [positions])
-  useThrottledQuotes(syms, 300)
-  let day = 0
-  let open = 0
-  for (const p of positions) {
-    const r = pnl(p, getQuote(p.streamerSymbol))
-    day += r.day ?? 0
-    open += r.open ?? 0
-  }
+  const { day, open, waiting } = usePositionTotals(positions, 300)
   return (
-    <span className="totals">
+    <span className={`totals${waiting ? ' not-current' : ''}`} title={waiting}>
       Day <b className={signClass(day)}>{fmtMoney(day)}</b> · Open <b className={signClass(open)}>{fmtMoney(open)}</b>
     </span>
   )
@@ -170,7 +148,6 @@ export function Positions({ params, update }: PanelProps) {
     }
     return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0]))
   }, [positions])
-  useQuoteSubscriptions(positions.map((p) => p.streamerSymbol ?? ''))
 
   const select = (p: Position) => linkTo(params.link, p.underlying)
 

@@ -2297,6 +2297,10 @@ body:has(.app.locked) .modal-backdrop {
   opacity: 0.62;
   transition: opacity 0.2s;
 }
+/* a sum with prices in it that are not live: as quiet, by itself */
+.app:not(.stale) .not-current {
+  opacity: 0.62;
+}
 .badge.stale {
   border: 1px dashed var(--line-strong);
   border-radius: var(--radius);

@@ -118,12 +118,14 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 14px;
-  min-height: 23px;
+  /* what does not fit beside the rest goes on a line of its own, whole */
+  flex-wrap: wrap;
+  gap: 0 14px;
   padding: 0 8px;
   border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 10.5px;
+  line-height: 22px;
   white-space: nowrap;
   overflow: hidden;
 }

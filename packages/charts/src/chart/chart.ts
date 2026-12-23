@@ -1269,8 +1269,8 @@ export class ChartEngine {
     const q = `${o.quantity}`
     const texts = [this.orderText(o, price), `${side} ${q} ${o.label ?? 'LMT'}`, `${side} ${q}`, `${side[0]} ${q}`]
     // decimals may be cut, and show it; a whole number never is
-    if (q.includes('.')) for (let n = q.length - 1; n > q.indexOf('.') + 1; n--) texts.push(`${side[0]} ${q.slice(0, n)}…`)
-    texts.push(q)
+    const cut = q.includes('.') ? Array.from({ length: q.length - q.indexOf('.') - 2 }, (_, i) => `${q.slice(0, -1 - i)}…`) : []
+    texts.push(...cut.map((c) => `${side[0]} ${c}`), q, ...cut, `${side[0]} …`)
     return this.paintFitting(p, texts, x, y, o.side === 'buy' ? this.theme.up : this.theme.down, this.theme.background)
   }
 
@@ -1289,14 +1289,17 @@ export class ChartEngine {
     return orders.some((o) => o.cancellable !== false && p.measureText(`${o.side === 'buy' ? 'B' : 'S'} ${o.quantity}`) + 10 > room)
   }
 
-  /** The × of these orders, if any can be cancelled, beside their label or `apart` from it, under it or, at the bottom, above; returns where the label ends. */
+  /** The × of these orders, if any can be cancelled, beside their label or, `apart` and with room in the pane, on the row under or above it; returns where the label ends. */
   private paintCross(p: Painter, orders: readonly OrderLine[], y: number, apart: boolean, box?: (x0: number, x1: number, y: number) => void): number {
     const right = this.plotWidth - 8
     if (!orders.some((o) => o.cancellable !== false)) return right
-    if (apart) y += y + ORDER_LABEL_H * 1.5 > this.mainPane.bottom ? -ORDER_LABEL_H : ORDER_LABEL_H
+    const { top, bottom } = this.mainPane
+    const reach = ORDER_LABEL_H * 1.5
+    const row = !apart ? 0 : y + reach <= bottom ? ORDER_LABEL_H : y - reach >= top ? -ORDER_LABEL_H : 0
+    y += row
     const w = labelBox(p, '×', right, y, 'right', this.theme.labelBackground, this.theme.textStrong, 11)
     box?.(right - w, right, y)
-    return apart ? right : right - w - 1
+    return row ? right : right - w - 1
   }
 
   /**

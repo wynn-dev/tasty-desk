@@ -468,6 +468,36 @@ describe('interaction', () => {
         }
       }
     })
+    it.each([63, 80, 120, 200])('a chart %d px high keeps every label and a × that works, wherever the line is', (height) => {
+      const { chart, p } = stacked([])
+      for (const indicators of [0, 2]) {
+        if (indicators) (chart.addIndicator('rsi'), chart.addIndicator('macd'))
+        chart.resize(128, height)
+        chart.render(p)
+        const { top, bottom } = chart.mainPane
+        for (const quantity of [1, 1.234567, 1.23456789, 100.12345678, 1_000_000])
+          for (const gap of [0, 20])
+            for (let y = top + 1; y + gap < bottom; y += 2) {
+              const orders = gap ? ['a', 'b'] : ['a']
+              chart.setOrders(orders.map((id, i) => ({ id, side: 'buy', quantity, price: chart.mainScale.fromY(y + i * gap) })))
+              chart.render(p)
+              const what = `${quantity} at ${y} of ${bottom}, ${gap} apart`
+              const boxes = p.main.ops.flatMap((o, i) => {
+                const box = p.main.ops[i - 1]
+                return o.op === 'text' && box?.op === 'fillRect' && /^B|^\d|^×$/.test(o.text) ? [{ text: o.text, x: box.x, top: Math.max(top, box.y), bottom: Math.min(bottom, box.y + box.h) }] : []
+              })
+              expect(boxes.some((b) => b.text !== '×'), what).toBe(true)
+              // at least half of each shows, as the line itself does
+              for (const b of boxes) expect([b.x >= 0, b.bottom - b.top >= 8], `${b.text}: ${what}`).toEqual([true, true])
+              const cancels = new Set<string>()
+              for (let cy = top; cy < bottom; cy++) {
+                const hit = chart.hitTest(chart.plotWidth - 16, cy)
+                if (hit.kind === 'order-cancel') for (const id of hit.ids) cancels.add(id)
+              }
+              expect([...cancels].sort(), what).toEqual(orders)
+            }
+      }
+    })
     it.each([0, 6, 12].flatMap((gap) => (['mouse', 'touch'] as const).map((pointer) => [gap, pointer] as const)))('a drag by “2 orders”, %d px apart, by %s, asks which one', (gap, pointer) => {
       const dragCount = (fixed: boolean) => {
         const { chart, p, onOrderDrag } = narrow([{ id: 'day', draggable: !fixed }, { id: 'gtc', at: gap }], 260)

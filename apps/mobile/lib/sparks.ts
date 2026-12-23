@@ -6,12 +6,16 @@ import { Values } from 'one/values'
 import { getClient, onServer } from './conn'
 import { readJson, writeJson } from './persist'
 import { getQuote } from './quotes'
+import { nextSparks } from './sparkQueue'
 
 const PERIOD = '15m'
 const POINTS = 32
 const series = new Map<string, number[]>(Object.entries(readJson<Record<string, number[]>>('td.sparks') ?? {}))
 const loadedAt = new Map<string, number>()
+const triedAt = new Map<string, number>()
+const shownAt = new Map<string, number>()
 const inflight = new Set<string>()
+let wanted: readonly string[] = []
 
 /** Bumped when any sparkline's history changes. */
 export const sparkTick = Values.value(0)
@@ -28,6 +32,7 @@ onServer('candles', (u) => {
     getClient()?.unsubscribeCandles(sym, PERIOD, false)
     sparkTick.set(sparkTick.get() + 1)
     persist()
+    more()
   }
 })
 
@@ -40,22 +45,31 @@ function persist() {
   }, 3000)
 }
 
-/** Load (or refresh after 15 minutes) the sparklines for these symbols, a few at a time. */
+/** The list whose sparklines to load, and to refresh after 15 minutes: the rows on screen first. */
 export function ensureSparks(symbols: readonly string[]) {
+  wanted = symbols
+  more()
+}
+
+function more() {
   const c = getClient()
   if (!c || c.state !== 'ready') return
   const now = Date.now()
-  for (const s of symbols) {
-    if (inflight.size >= 6) break
-    if (inflight.has(s) || now - (loadedAt.get(s) ?? 0) < 15 * 60_000) continue
+  for (const s of nextSparks({ wanted, shownAt, inflight, loadedAt, triedAt }, now)) {
     inflight.add(s)
+    triedAt.set(s, now)
     c.subscribeCandles(s, PERIOD, now - 2 * 86400_000, false)
     // never hold a subscription if the snapshot does not come
     setTimeout(() => {
-      if (inflight.delete(s)) c.unsubscribeCandles(s, PERIOD, false)
+      if (!inflight.delete(s)) return
+      c.unsubscribeCandles(s, PERIOD, false)
+      more()
     }, 8000)
   }
 }
+
+/** A row on screen draws this symbol's line. */
+export const sparkShown = (sym: string) => void shownAt.set(sym, Date.now())
 
 /** Closes for the sparkline, with the live last price as the final point. */
 export function sparkline(sym: string): number[] | undefined {

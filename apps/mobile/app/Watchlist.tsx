@@ -12,9 +12,10 @@ import { listsLocked, moveSymbol, removeSymbol } from '../lib/lists'
 import { optionTerms } from '../lib/options'
 import { getMoves, getQuote, isFresh, quoteTick, useFresh, useQuote, useQuoteBook, freshTick } from '../lib/quotes'
 import { selectSymbol, ui, type CompactTab } from '../lib/state'
+import { sheetWidth } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
-import { ensureSparks, sparkTick, sparkline } from '../lib/sparks'
+import { ensureSparks, sparkShown, sparkTick, sparkline } from '../lib/sparks'
 import { clientRef, conn } from '../lib/conn'
 import { FixedList } from './FixedList'
 import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
@@ -22,13 +23,14 @@ import type { GridPalette } from './grid/textCache'
 import { useDark, usePalette, useGridMode } from './theme'
 import { ListSheet, ManageLists, type ListSheetOf } from './ManageLists'
 import { TallSheet } from './SheetBody'
+import { windowShape } from './reserve'
 import { useSize } from './size'
 import { WatchEditor } from './WatchEditor'
 import { SymbolSearch } from './SymbolSearch'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
 import { editNext, editView, followEdits } from '../lib/editMode'
-import { EDIT, editNames, nameSize, WATCH, watchFit, watchName, type WatchFit } from '../lib/gridFit'
+import { EDIT, editNames, editText, nameSize, WATCH, watchFit, watchName, type WatchFit } from '../lib/gridFit'
 import { barText, pt, useTextScale } from '../lib/textScale'
 
 const FLASH_MS = 350
@@ -72,12 +74,6 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   }, [locked])
   const streamers = useMemo(() => items.map((i) => i.streamerSymbol), [items])
   useQuoteSubs(streamers)
-  useEffect(() => {
-    ensureSparks(streamers)
-    const t = setInterval(() => ensureSparks(streamers), 60_000)
-    return () => clearInterval(t)
-  }, [streamers, client?.state])
-
   const select = useCallback(
     (it: WatchItem) => {
       haptic.select()
@@ -91,12 +87,19 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   const text = useTextScale()
   const fit = useMemo(() => watchFit(w, text, !!dense), [w, text, dense])
   const rowH = fit.row * fit.zoom
-  const edit = useMemo(() => editNames(items.map((i) => i.symbol), EDIT.room(w)), [items, w])
+  useEffect(() => {
+    const load = () => ensureSparks(fit.spark ? streamers : [])
+    load()
+    const t = setInterval(load, 60_000)
+    return () => clearInterval(t)
+  }, [streamers, client?.state, fit.spark])
+  const shape = useStore(windowShape)
+  const edit = useMemo(() => editNames(items.map((i) => i.symbol), EDIT.room(w, text)), [items, w, text])
   // too narrow to tell two contracts apart: the rows are edited in a sheet, never over another
   const view = editView(mode, items.length, !w || edit.fits, !!sheet || search)
   const inPane = view.editor === 'pane'
   const inSheet = view.editor === 'sheet'
-  const editor = view.editor && list ? <Editor key={`${refused} ${list.name}`} list={list.name} items={items} names={edit.names} selected={selected} run={run} onRemove={remove} /> : null
+  const editor = view.editor && list ? <Editor key={`${refused} ${list.name}`} list={list.name} items={items} names={edit.names} scale={editText(edit.names, EDIT.room(inSheet && shape ? sheetWidth(shape) : w, text), text)} selected={selected} run={run} onRemove={remove} /> : null
   // drawn once, where the editor is
   const notice = failed ?? lockedFor ? (
     <div className="banner" data-testid="watch-notice">
@@ -210,6 +213,7 @@ function Editor({
   list,
   items,
   names,
+  scale,
   selected,
   run,
   onRemove
@@ -218,6 +222,8 @@ function Editor({
   items: WatchItem[]
   /** the native rows know a symbol by the name they show */
   names: string[]
+  /** the rows' text size */
+  scale: number
   selected: string
   run: (edit: Promise<void>) => void
   onRemove: (symbol: string) => void
@@ -237,6 +243,7 @@ function Editor({
       rows={rows}
       selected={names[items.findIndex((i) => i.symbol === selected)] ?? ''}
       dark={dark}
+      scale={scale}
       onReorder={(name, anchor, after) => {
         const [symbol, to] = [symbolOf(name), symbolOf(anchor)]
         if (!symbol || !to) return
@@ -362,6 +369,7 @@ function Spark({ zoom, sym, last, prevClose }: { zoom: number; sym: string; last
 
 let sparkPaint: ReturnType<typeof UI.Drawing.Paint> | null = null
 function drawSpark(c: SkContext, sym: string, x: number, y: number, w: number, h: number, base: number | undefined, pal: GridPalette) {
+  sparkShown(sym)
   const pts = sparkline(sym)
   if (!pts || pts.length < 2) return
   let lo = Math.min(...pts)

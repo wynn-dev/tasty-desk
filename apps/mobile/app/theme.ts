@@ -1,4 +1,5 @@
 import { useSystemScheme } from 'one'
+import { TEST_HOOKS } from '../lib/hooks'
 import { settings } from '../lib/state'
 import { useStore } from '../lib/store'
 import { DARK, LIGHT, type GridPalette } from './grid/textCache'
@@ -16,7 +17,8 @@ export function usePalette(): GridPalette {
 /** Which dense-table renderer to use; 'auto' is the benchmark winner (docs/PERFORMANCE.md). */
 export function useGridMode(): 'text' | 'canvas' {
   const g = useStore(settings, (s) => s.grid)
-  return g === 'auto' ? AUTO_GRID : g
+  // no setting: the tests choose
+  return TEST_HOOKS && g !== 'auto' ? g : AUTO_GRID
 }
 
 /** Set from the measurements in docs/PERFORMANCE.md. */

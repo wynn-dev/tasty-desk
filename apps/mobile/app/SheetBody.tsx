@@ -4,7 +4,7 @@
 import { One, useKeyboardValues } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { sheetRoom, sheetSpace } from '../lib/layout'
+import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { windowShape } from './reserve'
@@ -35,10 +35,19 @@ export function SheetBody({ testID, style, tall, children }: { testID?: string; 
   const shape = useStore(windowShape)
   const keyboard = useKeyboardHeight()
   const clear = shape && h ? sheetSpace(shape, h, keyboard) : { left: 0, right: 0, deep: 0, foot: 0 }
+  const fills = shape && sheetFills(shape)
   const pad = typeof style?.padding === 'number' ? style.padding : 0
-  const own = tall
-    ? { '--left': `${clear.left}px`, '--right': `${clear.right}px`, '--deep': `${clear.deep}px`, '--end': `${Math.max(clear.foot, keyboard)}px` }
-    : { paddingLeft: pad + clear.left, paddingRight: pad + clear.right, paddingBottom: pad + clear.foot }
+  const own = fills
+    ? {
+        height: shape.height,
+        maxHeight: 'none',
+        paddingLeft: pad + clear.left,
+        paddingRight: pad + clear.right,
+        ...(tall ? { '--end': `${Math.max(clear.foot, keyboard)}px` } : { overflowY: 'auto' as const, paddingBottom: pad + Math.max(clear.foot, keyboard) })
+      }
+    : tall
+      ? { '--left': `${clear.left}px`, '--right': `${clear.right}px`, '--deep': `${clear.deep}px`, '--end': `${Math.max(clear.foot, keyboard)}px` }
+      : { paddingLeft: pad + clear.left, paddingRight: pad + clear.right, paddingBottom: pad + clear.foot }
   return (
     <div ref={ref} className={useDark() ? 'td sheetBody' : 'td td-light sheetBody'} style={{ ...style, ...own }} data-testid={testID}>
       {children}
@@ -82,7 +91,7 @@ export function TallSheet({
   children: ReactNode
 }) {
   const shape = useStore(windowShape)
-  const height = shape ? Math.round(Math.min(760, shape.height * share, sheetRoom(shape))) : 460
+  const height = !shape ? 460 : sheetFills(shape) ? shape.height : Math.round(Math.min(760, shape.height * share, sheetRoom(shape)))
   return (
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[height]}>
       <UI.Sheet.Viewport>

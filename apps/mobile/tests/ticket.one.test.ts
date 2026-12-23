@@ -126,8 +126,13 @@ test(
     await until(app, exists(app, 'open-settings'), 'app')
     const before = s.audit(50).filter((a) => a.action === 'orders.submit').length
     await app.getByTestId('open-settings').tap()
-    await until(app, shows(app, 'Turn on'), 'read-only control')
-    await app.getByText('Turn on').tap()
+    await until(app, exists(app, 'readonly'), 'read-only control')
+    await app.getByTestId('readonly').tap()
+    // it asks first: nothing is on until the second tap
+    await until(app, exists(app, 'readonly-confirm'), 'the question')
+    expect(await app.getByText('READ-ONLY').count()).toBe(0)
+    await app.clock.advance(1000)
+    await app.getByTestId('readonly-confirm').tap()
     await until(app, async () => (await app.getByText('READ-ONLY').count()) > 0, 'read-only badge')
     await app.getByText('DONE').tap()
     await app.clock.advance(600)

@@ -10,13 +10,15 @@
 import { useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
+import { nameOf } from '@tasty-desk/core/symbols'
+import { dayChange, dir } from '../lib/format'
 import { useFresh, useQuote } from '../lib/quotes'
 import { useQuoteSubs } from '../lib/subs'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
-import { BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
+import { BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
 import { TEST_HOOKS } from '../lib/hooks'
+import { quoteSlots, slotWidth } from '../lib/slots'
 import { ui, type CompactTab, type SideTab } from '../lib/state'
 import { useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
@@ -35,10 +37,11 @@ export function Shell({ force }: { force?: LayoutInput }) {
   useLayoutEffect(() => windowShape.set(shape), [shape])
   const win = useWindowSize()
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
-  const [settingsOpen, setSettings] = useState(false)
+  // `times` opened: each time anew, from the top and with nothing asked
+  const [settings, setSettings] = useState({ open: false, times: 0 })
+  const openSettings = () => setSettings((s) => ({ open: true, times: s.times + 1 }))
   const layout = useMemo(() => chooseLayout(shape), [shape])
   const space = useMemo(() => spaceIn(shape), [shape])
-  const openSettings = () => setSettings(true)
 
   let body: ReactNode
   // half open, the fold between the parts can be neither seen nor touched: full screen fills the chart's part
@@ -72,23 +75,23 @@ export function Shell({ force }: { force?: LayoutInput }) {
           {mode}
         </button>
       ) : null}
-      <SettingsSheet open={settingsOpen} onClose={() => setSettings(false)} />
+      <SettingsSheet key={settings.times} open={settings.open} onClose={() => setSettings((s) => ({ ...s, open: false }))} />
     </div>
   )
 }
 
 /** A pane's first rows: beside the housing or clock, and at least as deep. */
-function PaneTop({ space, height = 0, className = 'col', testID, children }: { space: Space; height?: number; className?: string; testID?: string; children: ReactNode }) {
+function PaneTop({ space, height = 0, pack = 'space-evenly', testID, children }: { space: Space; height?: number; pack?: 'space-evenly' | 'flex-start'; testID?: string; children: ReactNode }) {
   return (
     <div
-      className={`${className} bar`}
+      className="col bar"
       style={{
         flex: 'none',
         // the hairline is the last of it
         minHeight: Math.max(height, cornerHeight(space)) - 1,
         paddingLeft: space.tl?.width ?? 0,
         paddingRight: space.tr?.width ?? 0,
-        justifyContent: 'space-evenly',
+        justifyContent: pack,
         borderBottom: '1px solid var(--line)',
         backgroundColor: 'var(--panel)'
       }}
@@ -159,18 +162,27 @@ const TABBAR = 50
 function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Space; onSettings: () => void }) {
   const tab = useStore(ui, (s) => s.tab)
   const lines = headerLines(shape.width, shape.height, space, barText(useTextScale()))
-  // the chart's own title has the symbol
-  const symbol = tab !== 'chart' ? <SymbolStrip onPress={() => ui.set((s) => ({ ...s, tab: 'chart' }))} /> : null
-  const line = (children: ReactNode) => <div className="row headLine">{children}</div>
+  const failed = useStore(conn, (c) => c.state === 'failed')
+  const chart = tab === 'chart'
+  const { row, corner } = headerRows(space, lines, chart && !failed)
+  // every line has its place on every tab. The symbol comes last: the chart's own title has it
+  const symbol = <SymbolStrip onPress={() => ui.set((s) => ({ ...s, tab: 'chart' }))} hidden={chart} shared={lines < 3} />
+  const line = (children: ReactNode) => (
+    <div className="row" style={{ height: row, flex: 'none' }}>
+      <div className="row headLine" style={{ flex: 1 }}>
+        {children}
+      </div>
+    </div>
+  )
   return (
     <div className="col grow">
-      <PaneTop space={space} testID="compact-header">
+      <PaneTop space={corner ? { ...space, tr: { ...corner, height: 2 * row } } : space} pack="flex-start" testID="compact-header">
         {lines === 1 ? (
           line(
             <>
               <ConnBadge />
-              {symbol}
               <AccountLine />
+              {symbol}
               <Gear onPress={onSettings} />
             </>
           )
@@ -183,20 +195,20 @@ function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Spac
                 <Gear onPress={onSettings} />
               </>
             )}
-            {lines === 3 && symbol ? line(symbol) : null}
             {line(
               <>
-                {lines === 2 ? symbol : null}
                 <AccountLine />
+                {lines === 2 ? symbol : null}
               </>
             )}
+            {lines === 3 && !chart ? line(symbol) : null}
           </>
         )}
       </PaneTop>
       <FailedBanner />
       <div className="col grow" style={{ '--below': `${TABBAR + 1 + space.bottom}px` }}>
         {tab === 'watch' ? <Watchlist openTab="chart" /> : null}
-        {tab === 'chart' ? <ChartPanel compact /> : null}
+        {tab === 'chart' ? <ChartPanel compact corner={corner} /> : null}
         {tab === 'chain' ? <Chain /> : null}
         {tab === 'trade' ? <Ticket /> : null}
         {tab === 'account' ? <AccountScreen /> : null}
@@ -226,24 +238,43 @@ function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Spac
   )
 }
 
-/** The followed symbol with its live price. Where the chart is a tab of its own, a tap opens it. The change in points goes first, then the percentage. */
-function SymbolStrip({ onPress }: { onPress?: () => void }) {
+/**
+ * The followed symbol with its live price. Where the chart is a tab of its own, a tap opens it. The change in points
+ * goes first, then the percentage. `hidden` keeps its place beside the account and shows nothing.
+ * `shared`: a contract's long name leaves the account half the line.
+ */
+function SymbolStrip({ onPress, hidden, shared }: { onPress?: () => void; hidden?: boolean; shared?: boolean }) {
+  const maxWidth = shared ? '50%' : undefined
   const inst = useStore(ui, (s) => s.symbol)
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   useQuoteSubs([inst.streamerSymbol])
   const ch = dayChange(q)
   const tone = fresh ? dir(ch) : 'stale'
+  const text = barText(useTextScale())
+  const { last, change, percent } = quoteSlots(q)
   const line = (
     <>
-      <span className="sym">{inst.symbol}</span>
-      <span className={fresh ? 'strong' : 'stale'}>{px(q?.last)}</span>
-      <span className={`stripChg ${tone}`}>{pct(dayChangePct(q))}</span>
-      <span className={`stripChg ${tone}`}>{signed(ch)}</span>
+      <span className="sym">{nameOf(inst.symbol, inst.instrumentType)}</span>
+      <span className={fresh ? 'strong' : 'stale'} style={{ minWidth: slotWidth(last, 16 * text) }}>
+        {last.text}
+      </span>
+      <span className={`stripChg ${tone}`} style={{ minWidth: slotWidth(percent, 13 * text) }}>
+        {percent.text}
+      </span>
+      <span className={`stripChg ${tone}`} style={{ minWidth: slotWidth(change, 13 * text) }}>
+        {change.text}
+      </span>
     </>
   )
+  if (hidden)
+    return (
+      <div className="drop strip" style={{ opacity: 0, maxWidth }} aria-hidden="true">
+        {line}
+      </div>
+    )
   return onPress ? (
-    <button type="button" className="drop strip" onClick={onPress} data-testid="symbol-strip">
+    <button type="button" className="drop strip" style={{ maxWidth }} onClick={onPress} data-testid="symbol-strip">
       {line}
     </button>
   ) : (

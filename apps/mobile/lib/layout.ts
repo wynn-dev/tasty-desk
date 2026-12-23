@@ -210,6 +210,9 @@ export function dragSash(width: number, columns: 2 | 3, from: DeskSplit, sash: '
 
 // ------------------------------------------------------------------ compact
 
+/** a line of the header */
+const LINE = 40
+
 /** A window this low shares its header's lines: the panel under it needs the height. */
 const LOW = 520
 
@@ -223,6 +226,19 @@ export function headerLines(width: number, height: number, s: Space, text: numbe
   const low = height < LOW
   if (low && cornerHeight(s) <= BAR && free >= 700 * text) return 1
   return low || free >= 540 * text ? 2 : 3
+}
+
+/**
+ * How tall each line of the compact header is: the same on every tab, so the
+ * account and Settings stay where they are. On the chart the last line of a
+ * header as deep as the housing is the chart's own title: `corner` is what it
+ * stands beside.
+ */
+export function headerRows(s: Space, lines: 1 | 2 | 3, chart: boolean): { row: number; corner?: Size } {
+  const deep = cornerHeight(s)
+  const row = Math.max(LINE, Math.floor((deep - 1) / lines))
+  const rest = deep - 2 * row
+  return chart && lines === 3 && s.tr && !s.tl && rest > 0 ? { row, corner: { width: s.tr.width, height: rest } } : { row }
 }
 
 // ------------------------------------------------------------------ tabs
@@ -242,15 +258,23 @@ export function tabText(room: number, labels: readonly string[], text: number): 
 /** iOS centres a sheet, no wider than `max`, `edge` from the window's sides and bottom. */
 const SHEET = { max: 652, edge: 8 }
 
+/** An iPhone on its side gives every sheet the whole window, whatever height it asks for. The Duo's stand over the desk both ways. */
+export const sheetFills = (w: Pick<LayoutInput, 'width' | 'height' | 'hinge'>) => !w.hinge && w.width > w.height && w.height < 500
+
+type SheetWindow = Window & Pick<LayoutInput, 'hinge'>
+
 /** What a sheet has to keep clear, in its own points. */
 export interface SheetSpace {
-  /** housing or clock beside its first `deep` points: how much of each side they take */
+  /** housing or clock beside its first `deep` points, or a sheet that fills the window down its sides: how much of each they take */
   left: number
   right: number
   deep: number
-  /** more room at its end, for a housing at the bottom */
+  /** more room at its end, for a housing at the bottom or the home indicator */
   foot: number
 }
+
+/** How wide a sheet is. */
+export const sheetWidth = (w: SheetWindow) => (sheetFills(w) ? w.width - w.insets.left - w.insets.right : Math.min(SHEET.max, w.width - 2 * SHEET.edge))
 
 /** The corners a sheet's sides reach into. */
 function sheetCorners(w: Window): { r: Rect; at: { top: boolean; left: boolean }; width: number }[] {
@@ -263,14 +287,16 @@ function sheetCorners(w: Window): { r: Rect; at: { top: boolean; left: boolean }
   })
 }
 
-/** The most a sheet's content can take, without the home indicator, and still end under the clock and housing. */
-export function sheetRoom(w: Window): number {
+/** The most a sheet's content can take, without the home indicator, and still end under the clock and housing; all of a window it fills. */
+export function sheetRoom(w: SheetWindow): number {
+  if (sheetFills(w)) return w.height
   const top = Math.max(SHEET.edge, ...sheetCorners(w).map((c) => (c.at.top ? c.r.y + c.r.height + GAP : 0)), spaceIn(w).top)
   return Math.floor(w.height - top - SHEET.edge - w.insets.bottom)
 }
 
 /** For a sheet now `height` tall. The keyboard pushes one up to the window's top, whatever covers that. */
-export function sheetSpace(w: Window, height: number, keyboard = 0): SheetSpace {
+export function sheetSpace(w: SheetWindow, height: number, keyboard = 0): SheetSpace {
+  if (sheetFills(w)) return { left: w.insets.left, right: w.insets.right, deep: 0, foot: w.insets.bottom }
   const top = Math.max(SHEET.edge, w.height - Math.max(SHEET.edge, keyboard) - height)
   const out: SheetSpace = { left: 0, right: 0, deep: 0, foot: 0 }
   for (const { r, at, width } of sheetCorners(w)) {

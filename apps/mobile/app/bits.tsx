@@ -1,8 +1,9 @@
 // Small shared pieces: segmented control, labelled values, status dot, env tag.
 import type { ReactNode } from 'react'
 import { haptic } from '../lib/haptics'
+import { slotWidth, type Slot } from '../lib/slots'
 import { envLabel, type ShownEnv } from '../lib/ticket'
-import { pt } from '../lib/textScale'
+import { barText, pt, useTextScale } from '../lib/textScale'
 
 export function Seg<T extends string>({
   value,
@@ -37,16 +38,21 @@ export function Seg<T extends string>({
   )
 }
 
-export function KV({ k, v, cls, testID }: { k: string; v: ReactNode; cls?: string; testID?: string }) {
+/** `v` as a slot: a number that ticks, in a place that keeps its width. */
+export function KV({ k, v, cls, testID }: { k: string; v: ReactNode | Slot; cls?: string; testID?: string }) {
+  const size = barText(useTextScale()) * 13
+  const held = isSlot(v)
   return (
-    <div className="kv">
+    <div className="kv" style={held ? { minWidth: slotWidth(v, size) } : undefined}>
       <span className="lbl">{k}</span>
       <span className={`kv-v ${cls ?? ''}`} data-testid={testID}>
-        {v}
+        {held ? v.text : v}
       </span>
     </div>
   )
 }
+
+const isSlot = (v: ReactNode | Slot): v is Slot => !!v && typeof v === 'object' && 'widest' in v
 
 export function Stat({ k, v, cls }: { k: string; v: ReactNode; cls?: string }) {
   return (

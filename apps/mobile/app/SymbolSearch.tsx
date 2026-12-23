@@ -111,15 +111,15 @@ function ResultRow({ symbol, description, onPick, busy }: { symbol: string; desc
     <button
       type="button"
       className="tr"
-      style={{ minHeight: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', gap: 12 }}
+      style={{ flex: 'none', minHeight: 48, border: 0, borderBottom: '1px solid var(--line)', width: '100%', columnGap: 12, flexWrap: 'wrap' }}
       disabled={busy}
       data-testid={`search-result-${symbol}`}
       onClick={() => onPick(symbol)}
     >
-      <span className="sym" style={{ width: 90 }}>
+      <span className="sym" style={{ minWidth: 90, whiteSpace: 'nowrap' }}>
         {symbol}
       </span>
-      <span className="muted" style={{ flex: 1, textAlign: 'left', fontSize: pt(12), overflow: 'hidden', whiteSpace: 'nowrap' }}>
+      <span className="muted" style={{ flex: `1 1 ${pt(110)}`, textAlign: 'left', fontSize: pt(12), overflow: 'hidden', whiteSpace: 'nowrap' }}>
         {description}
       </span>
     </button>

@@ -1,18 +1,18 @@
 // Settings: server and device (permissions, trade key), read-only, lock,
-// appearance, tables, diagnostics (startup budgets), about, unpair.
-import { useState } from 'react'
+// appearance, diagnostics (startup budgets), about, unpair.
+import { useEffect, useRef, useState } from 'react'
 import { APP_VERSION, conn, setReadOnly, setUpTradeKey, unpair } from '../lib/conn'
 import { biometry } from '../lib/device'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { changeSettings } from '../lib/lock'
 import { budgets, perf } from '../lib/perf'
+import { permissionWords, readOnlyWords } from '../lib/permissions'
 import { stats } from '../lib/quotes'
-import { settings, type Appearance, type GridRenderer } from '../lib/state'
+import { settings, type Appearance } from '../lib/state'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
-import { AUTO_GRID } from './theme'
 import { TallSheet } from './SheetBody'
 
 export function SettingsSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -36,19 +36,56 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
   )
 }
 
+/** Asked where the button was, and in view whole. The tap that opened it, made twice, answers nothing. */
+function Ask({ words, no, yes, testID, onNo, onYes }: { words: string[]; no: string; yes: string; testID: string; onNo: () => void; onYes: () => void }) {
+  const box = useRef<HTMLDivElement | null>(null)
+  const since = useRef(Date.now()).current
+  useEffect(() => {
+    requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'center' }))
+  }, [])
+  return (
+    <div ref={box} className="col" style={{ gap: 8 }} data-testid={`${testID}-ask`}>
+      {words.map((w) => (
+        <span key={w} style={{ fontSize: pt(12.5) }}>
+          {w}
+        </span>
+      ))}
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="btn" style={{ flex: 1, minHeight: 44 }} onClick={onNo} data-testid={`${testID}-keep`}>
+          {no}
+        </button>
+        <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 44 }} onClick={() => Date.now() - since > 500 && onYes()} data-testid={`${testID}-confirm`}>
+          {yes}
+        </button>
+      </div>
+    </div>
+  )
+}
+
 export function Settings() {
   const c = useStore(conn)
   const s = useStore(settings)
   const p = useStore(perf)
   const gate = tradeGate(c)
   const bio = biometry()
-  const [confirmUnpair, setConfirmUnpair] = useState(false)
+  const [ask, setAsk] = useState<'readOnly' | 'unpair' | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const b = budgets(p)
   const perms = c.device?.permissions ?? []
+  const allowed = permissionWords(perms)
+  // another device may turn it on while this one asks
+  const asksReadOnly = ask === 'readOnly' && c.state === 'ready' && !c.status?.readOnly
+  const switchReadOnly = async (on: boolean) => {
+    try {
+      await setReadOnly(on)
+      haptic.success()
+    } catch (e) {
+      setMsg((e as Error).message)
+    }
+  }
 
   return (
-    <div className="col scroll" style={{ flex: 1 }} data-testid="settings">
+    <div className="col" style={{ flex: 'none' }} data-testid="settings">
       {msg ? <div className="banner bannerWarn">{msg}</div> : null}
       <div className="section">
         <span className="lbl">Server</span>
@@ -75,24 +112,21 @@ export function Settings() {
           <span className={c.status?.readOnly ? 'accent' : 'muted'} data-testid="settings-readonly">
             {c.status?.readOnly ? (c.status.readOnlyLocked ? 'On (locked on the server)' : 'On') : 'Off'}
           </span>
-          {c.state === 'ready' && !c.status?.readOnlyLocked ? (
+          {c.state === 'ready' && !c.status?.readOnlyLocked && !asksReadOnly ? (
             <button
               type="button"
               className="btn btnSm"
+              data-testid="readonly"
               disabled={!!c.status?.readOnly && !perms.includes('admin')}
-              onClick={async () => {
-                try {
-                  await setReadOnly(!c.status?.readOnly)
-                  haptic.success()
-                } catch (e) {
-                  setMsg((e as Error).message)
-                }
-              }}
+              onClick={() => (c.status?.readOnly ? void switchReadOnly(false) : setAsk('readOnly'))}
             >
               {c.status?.readOnly ? (perms.includes('admin') ? 'Turn off' : 'Turn off (needs admin)') : 'Turn on'}
             </button>
           ) : null}
         </Row>
+        {asksReadOnly ? (
+          <Ask words={readOnlyWords(perms)} no="Keep trading" yes="Turn on" testID="readonly" onNo={() => setAsk(null)} onYes={() => (setAsk(null), void switchReadOnly(true))} />
+        ) : null}
       </div>
 
       <div className="section">
@@ -102,11 +136,8 @@ export function Settings() {
           <span className="faint mono">{c.device?.id ?? c.pairing?.deviceId}</span>
         </Row>
         <Row k="Permissions">
-          {['read', 'preview', 'trade', 'modify', 'admin'].map((x) => (
-            <span key={x} className={perms.includes(x as never) ? 'chip chipOn' : 'chip'} style={{ opacity: perms.includes(x as never) ? 1 : 0.45 }}>
-              {x.toUpperCase()}
-            </span>
-          ))}
+          <span data-testid="settings-permissions">{allowed.has}</span>
+          {allowed.not ? <span className="faint">{allowed.not}</span> : null}
         </Row>
         <Row k="Device key">
           <span>{c.secureEnclave ? 'Secure Enclave' : 'Keychain (no Secure Enclave)'}</span>
@@ -203,17 +234,6 @@ export function Settings() {
             onChange={(v) => changeSettings({ chainStrikes: Number(v) })}
           />
         </Row>
-        <Row k="Dense tables">
-          <Seg<GridRenderer>
-            value={s.grid}
-            options={[
-              { id: 'auto', label: `AUTO (${AUTO_GRID.toUpperCase()})` },
-              { id: 'text', label: 'TEXT' },
-              { id: 'canvas', label: 'CANVAS' }
-            ]}
-            onChange={(v) => changeSettings({ grid: v })}
-          />
-        </Row>
       </div>
 
       <div className="section" data-testid="diagnostics">
@@ -249,24 +269,19 @@ export function Settings() {
       </div>
 
       <div className="section">
-        {!confirmUnpair ? (
-          <button type="button" className="btn btnDanger" onClick={() => setConfirmUnpair(true)} data-testid="unpair">
+        {ask === 'unpair' ? (
+          <Ask
+            words={[`Deletes both keys on this iPhone. To stop the server trusting it now, also run tdsrv devices revoke ${c.device?.id ?? '<id>'}.`]}
+            no="Keep"
+            yes="Unpair"
+            testID="unpair"
+            onNo={() => setAsk(null)}
+            onYes={() => void unpair()}
+          />
+        ) : (
+          <button type="button" className="btn btnDanger" onClick={() => setAsk('unpair')} data-testid="unpair">
             Unpair this iPhone
           </button>
-        ) : (
-          <div className="col" style={{ gap: 8 }}>
-            <span className="muted" style={{ fontSize: pt(12) }}>
-              Deletes both keys on this iPhone. To stop the server trusting it now, also run tdsrv devices revoke {c.device?.id ?? '<id>'}.
-            </span>
-            <div className="row" style={{ gap: 8 }}>
-              <button type="button" className="btn" style={{ flex: 1 }} onClick={() => setConfirmUnpair(false)}>
-                Keep
-              </button>
-              <button type="button" className="btn btnDanger" style={{ flex: 1 }} onClick={() => void unpair()} data-testid="unpair-confirm">
-                Unpair
-              </button>
-            </div>
-          </div>
         )}
       </div>
     </div>

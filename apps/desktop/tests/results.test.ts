@@ -84,6 +84,16 @@ it('an exit a bracket lost is a problem of its own, whatever its entry came to',
 })
 
 describe('the order of results', () => {
+  it('a saved success waits for display and follows the latest order until then', () => {
+    const sent = { id: 'a', at: 10, unseen: true, accountNumber: 'A1', intent: order({ broker: { orderId: '7', status: 'Live' } }) }
+    const filled = order({ broker: { orderId: '7', status: 'Filled' } })
+    const latest = new Map([['a', filled]])
+    expect(orderResults([sent], latest)).toMatchObject([{ text: 'Sent #7 · Filled', fadeAt: undefined }])
+    expect(orderResults([{ ...sent, unseen: false, unlockedAt: 9000 }], latest)).toMatchObject([{ text: 'Sent #7 · Filled', fadeAt: 13000 }])
+    latest.set('a', order({ followed: true, outcome: 'rejected' }))
+    expect(orderResults([sent], latest)).toMatchObject([{ kind: 'bad', text: 'Rejected' }])
+  })
+
   it('unlock gives a success four seconds without putting it ahead of a newer failure or unknown order', () => {
     const sent = { id: 'a', at: 10, unlockedAt: 9000, accountNumber: 'A1', intent: order() }
     const failed = { id: 'b', at: 20, accountNumber: 'A1', error: 'Refused' }

@@ -3,7 +3,7 @@ import { shownVersion } from '@shared/cancels'
 import { orderResults, type Verdict } from '@shared/results'
 import { tasty } from '../api'
 import { mayBeOut } from '../orders'
-import { dismissAlarm, useAlarms, useHeld, useIntents, useResults } from '../store/app'
+import { dismissAlarm, useAlarms, useHeld, useIntents, useLock, useResults, windowVisibleBox } from '../store/app'
 import { ActButton } from './ActButton'
 import { AskDismiss } from './AskDismiss'
 import { cleanError } from './common'
@@ -33,7 +33,16 @@ const worst = (rs: Shown[]): Verdict['kind'] => (rs.some((r) => r.kind === 'bad'
 /** Every result there is to say here, newest first. One a ticket or a cancel dialog is showing waits until it no longer does. */
 function useShown(): Shown[] {
   const held = useHeld()
-  const results = orderResults(useResults(), useIntents())
+  const answers = useResults()
+  const locked = useLock()?.locked
+  const visible = windowVisibleBox.use()
+  // A ticket or cancel dialog can be showing the answer instead of the bar.
+  useEffect(() => {
+    if (locked || !visible) return
+    const ids = answers.filter((r) => r.unseen).map((r) => r.id)
+    if (ids.length) tasty.resultsShown(ids)
+  }, [answers, locked, visible])
+  const results = orderResults(answers, useIntents())
     .filter((r) => !held.some((ids) => ids.some((id) => r.ids.includes(id))))
     .map((r) => ({
       id: r.ids[0],

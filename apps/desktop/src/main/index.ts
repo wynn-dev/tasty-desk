@@ -214,7 +214,7 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
   return next
 }
 
-/** What came of what this app was asked to send, to any server, newest first: every failure until it is dismissed, and the last successes. Stored here is only what never went out: `store.sent` has the rest. */
+/** Results across servers, newest first. Failures after dispatch are already kept in store.sent. */
 let results: OrderResult[] = store.failed
 const RESULTS = 50
 function setResults(next: OrderResult[]) {
@@ -222,28 +222,45 @@ function setResults(next: OrderResult[]) {
   results = next
     .map((r) => {
       const now = r.intent && intents.get(r.intent.id)
-      return now && now !== r.intent ? { ...r, intent: now } : r
+      if (!now || now === r.intent) return r
+      return { ...r, intent: now, unseen: r.unseen && resultVerdict(r, now).kind === 'ok' }
     })
-    .filter((r, n) => n < RESULTS || failed(r))
-  store.setFailed(results.filter((r) => failed(r) && !(r.intent && sendFailure(r.intent))))
+    .filter((r, n) => n < RESULTS || r.unseen || failed(r))
+  store.setFailed(results.filter((r) => r.unseen || (failed(r) && !(r.intent && sendFailure(r.intent)))))
   broadcast(EVT.results, resultsHere())
 }
-/** Those of the server this app is paired with: another one can have the same accounts and order numbers. */
-const resultsHere = () => (store.server ? sentTo(results, store.server.serverId) : [])
+/** On restart give the server a chance to replace a saved success with a later fill or rejection before showing it. */
+const offline = () => link.client?.state === 'offline' || link.client?.state === 'failed'
+function resultsHere() {
+  if (!store.server) return []
+  return sentTo(results, store.server.serverId).filter((r) => !r.unseen || intents.has(r.id) || listed || offline())
+}
+/** A receipt the server no longer lists, or cannot be reached to check, still belongs to this desk. */
+function showSavedResults() {
+  const here = resultsHere()
+  if (here.some((r) => r.unseen && !intents.has(r.id))) broadcast(EVT.results, here)
+}
+/** Is known what became of it? */
+const known = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))
+/** Only a new answer can be unseen. Locking during an existing success never saves it again. */
+function received(r: OrderResult): OrderResult {
+  return lock.isLocked && r.intent && known(r.intent) && resultVerdict(r).kind === 'ok' ? { ...r, unseen: true } : r
+}
 /** `server`: the one paired when it was asked. The newest result of an order takes the place of an earlier one, also of a quick send that had no intent yet. */
 function report(server: typeof store.server, ...add: Omit<OrderResult, 'at' | 'serverId'>[]) {
   if (!server) return
   const ids = add.flatMap((r) => [r.id, r.intent?.clientRequestId])
-  setResults([...add.map((r) => ({ ...r, serverId: server.serverId, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
+  setResults([...add.map((r) => received({ ...r, serverId: server.serverId, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
 }
-/** Is known what became of it? */
-const known = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))
 /** `i` as it is now, after `prev`. What it came to is news from the moment that is known here, however long ago it was asked; hearing the same again is not. */
 function noteResult(prev: OrderIntent | undefined, i: OrderIntent) {
   const news = !!prev && !known(prev) && known(i)
-  if (results.some((r) => r.intent?.id === i.id)) setResults(news ? results.map((r) => (r.intent?.id === i.id ? { ...r, at: Date.now() } : r)) : results)
-  // shown as unknown since an earlier start of this app
-  else if (news && i.wasUnknown) report(store.server, { id: i.id, accountNumber: i.accountNumber, intent: i })
+  if (results.some((r) => r.intent?.id === i.id)) {
+    setResults(news ? results.map((r) => (r.intent?.id === i.id ? received({ ...r, intent: i, at: Date.now() }) : r)) : results)
+  } else if (news && (i.wasUnknown || (lock.isLocked && i.followed))) {
+    // A lost answer, or a result behind the lock even before the whole batch answers.
+    report(store.server, { id: i.id, accountNumber: i.accountNumber, intent: i })
+  }
 }
 const dropResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
 
@@ -388,6 +405,7 @@ if (cached.account) noteAccount(cached.account, false)
 function resetDesk() {
   accounts.clear()
   intents.clear()
+  listed = false
   cancelPlans.clear()
   selected = undefined
   liveAccounts.clear()
@@ -429,6 +447,7 @@ function pushStatus() {
   lastStatusJson = json
   broadcast(EVT.status, st)
   broadcast(EVT.settings, settingsView())
+  if (offline()) showSavedResults()
 }
 
 /**
@@ -557,9 +576,9 @@ function setupLink() {
       accountSession = undefined
       liveAccounts.clear()
       updateFreshness()
-      broadcast(EVT.results, resultsHere())
       // Recent intents, and separately every unresolved one however old (H10).
       listed = false
+      broadcast(EVT.results, resultsHere())
       const recent = call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
@@ -578,6 +597,7 @@ function setupLink() {
         if (c !== link.client) return
         listed = true
         allRead = read.every(Boolean)
+        showSavedResults()
         lookAtExits()
       })
       // Sent to this server before the app was paired again, or paired with another one.
@@ -873,6 +893,13 @@ function registerIpc() {
     }
   })
   handle(IPC.dismissResults, (_e, ids: string[]) => dismissResults(ids))
+  ipcMain.on(SEND.resultsShown, (e, ids: string[]) => {
+    if (lock.isLocked || reloading.has(e.sender) || !Array.isArray(ids)) return
+    const shown = resultsHere().filter((r) => r.unseen && ids.includes(r.id))
+    if (!shown.length) return
+    const unlockedAt = Date.now()
+    setResults(results.map((r) => (shown.includes(r) ? { ...r, unseen: undefined, unlockedAt } : r)))
+  })
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
 

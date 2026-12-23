@@ -39,6 +39,8 @@ export default {
           // Plain HTTP only to local-network and tailnet addresses (the server
           // itself refuses plain HTTP anywhere else); TLS everywhere else.
           NSAllowsLocalNetworking: true,
+          // iOS does not count Tailscale's 100.x addresses as local.
+          NSExceptionDomains: { '100.64.0.0/10': { NSExceptionAllowsInsecureHTTPLoads: true } },
         },
       },
     },

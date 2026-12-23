@@ -353,7 +353,8 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
                   key={k}
                   type="button"
                   className="chip"
-                  style={{ flex: '1 0 auto', justifyContent: 'center' }}
+                  // digits of one width: a tick never moves the buttons to another line
+                  style={{ flex: '1 0 auto', justifyContent: 'center', fontVariantNumeric: 'tabular-nums' }}
                   data-testid={`ticket-${k}`}
                   disabled={disabled || (k === 'mid' && !n.onTick)}
                   onClick={() => {

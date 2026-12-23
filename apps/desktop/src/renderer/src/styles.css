@@ -2250,7 +2250,9 @@ body:has(.app.locked) .modal-backdrop {
 /* a dot says "connected"; anything else keeps its name */
 @media (max-width: 1100px) {
   .conn-connected .conn-label,
-  .conn-detail {
+  .conn-detail,
+  /* OFFLINE says it: a result needs the room, for its words and Dismiss */
+  .statusbar.offline:has(.order-results.some) .conn-label {
     display: none;
   }
 }

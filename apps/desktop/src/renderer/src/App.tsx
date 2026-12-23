@@ -138,7 +138,9 @@ function seedDefault(api: DockviewApi, seed: PanelSeed[]): boolean {
     try {
       wl.group.api.setSize({ width: Math.min(380, Math.round(api.width * 0.28)) })
       ticket.group.api.setSize({ width: Math.min(340, Math.round(api.width * 0.27)) })
-      pos.group.api.setSize({ height: Math.round(api.height * 0.36) })
+      // a chain shows its dates, and a vol surface its curves, from about 280 px: some to spare, as the
+      // window can still lose a menu bar's height; a low window keeps more for the chart
+      pos.group.api.setSize({ height: Math.round(Math.max(Math.min(300, api.height * 0.47), api.height * 0.36)) })
     } catch {
       /* sizing is best-effort */
     }

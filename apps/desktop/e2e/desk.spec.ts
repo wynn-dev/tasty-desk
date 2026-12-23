@@ -99,7 +99,7 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
     // in the space right beside OFFLINE
     const [off, re] = [await page.locator('.statusbar .env').boundingBox(), await reconnect.boundingBox()]
     expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
-    await expect(more).toHaveText(width < 1500 ? '2 results · Show' : '1 more')
+    await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
     expect(await desk(page), 'offline').toEqual(before)
   })
 }
@@ -180,6 +180,9 @@ test('a new desk opens with the first watchlist symbol, room for it, and a brack
   const inner = await page.evaluate(() => innerWidth)
   expect(Math.abs((await groupWidth(page, 'watchlist')) - Math.min(380, inner * 0.28))).toBeLessThanOrEqual(2)
   expect(Math.abs((await groupWidth(page, 'ticket')) - Math.min(340, inner * 0.27))).toBeLessThanOrEqual(2)
+  // the dock below is high enough for a chain's dates and a vol surface's curves, wherever the window is
+  const [tall, dock] = await page.evaluate(() => [innerHeight, document.querySelector('.dv-groupview:has([data-panel="positions"])')!.getBoundingClientRect().height])
+  if (tall! >= 675) expect(dock).toBeGreaterThanOrEqual(278)
   // the plot says the last price itself
   await expect(chart.locator('.quote-head')).toHaveCount(0)
 

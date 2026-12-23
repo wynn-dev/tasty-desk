@@ -162,13 +162,13 @@ function useFirstSymbol(newDesk: boolean) {
 
 function HeaderActions(props: IDockviewHeaderActionsProps) {
   const [open, setOpen] = useState(false)
-  /** this group is all the window holds: moved out, it would leave an empty one behind */
-  const [alone, setAlone] = useState(props.containerApi.groups.length === 1)
+  /** its panel is all the window holds: moved out, it would leave an empty one behind */
+  const [alone, setAlone] = useState(props.containerApi.panels.length === 1)
   useEffect(() => {
-    const count = () => setAlone(props.containerApi.groups.length === 1)
+    const count = () => setAlone(props.containerApi.panels.length === 1)
     count()
-    const added = props.containerApi.onDidAddGroup(count)
-    const removed = props.containerApi.onDidRemoveGroup(count)
+    const added = props.containerApi.onDidAddPanel(count)
+    const removed = props.containerApi.onDidRemovePanel(count)
     return () => (added.dispose(), removed.dispose())
   }, [props.containerApi])
   const moveTitle = props.activePanel?.api.component === 'ticket'

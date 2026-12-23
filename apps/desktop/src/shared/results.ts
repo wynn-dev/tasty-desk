@@ -1,7 +1,6 @@
 import { cancelResultText } from '@tasty-desk/core/cancels'
-import { describeIntent } from '@tasty-desk/core/orderWords'
+import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
-import { nameOf } from './symbols'
 import type { OrderIntent } from './types'
 
 /** One send, change or cancel this app was asked for, and what came of it. Main keeps them: no window, panel or account switch loses one. */
@@ -32,24 +31,26 @@ export type Verdict = {
 export function askedWords(i: OrderIntent): string {
   if (i.request && (i.operation === 'place' || i.operation === 'bracket')) return describeIntent(i)
   const lines = i.summary.slice(0, i.summary.length > 1 ? -1 : undefined)
-  if (i.operation !== 'cancel') return `${lines[0]} ${lines.slice(1).join(' · ')}`.trim()
+  if (i.operation !== 'cancel') return plainWords(`${lines[0]} ${lines.slice(1).join(' · ')}`.trim())
   // another cancel after an unknown one says so first
   const [headline, ...orders] = lines.slice(Math.max(0, lines.findIndex((l) => l.startsWith('Cancel '))))
-  return i.targetOrderId && orders.length ? `Cancel ${orders.join(', ')}` : [headline, ...orders].join(', ')
+  return plainWords(i.targetOrderId && orders.length ? `Cancel ${orders.join(', ')}` : [headline, ...orders].join(', '))
 }
 
-const LEG = /^(.+ [\d.]+) (.+) \((Equity|Equity Option|Future|Future Option|Cryptocurrency)\)$/
-/** The same for a notice about that order alone, without its account: "Buy to Open 1 MSFT, limit 1.01". */
+const LEG = /^(.+ [\d.]+ .+) \((Equity|Equity Option|Future|Future Option|Cryptocurrency)\)$/
+/** The same for a notice about that order alone, without its account: "Buy to Open 1 MSFT, limit 1.01". A bracket says so, with its exits. */
 export function noticeWords(i: OrderIntent): string {
   if (i.operation === 'cancel') return askedWords(i)
   const lines = i.summary.slice(0, i.summary.length > 1 ? -1 : undefined)
-  const [change, order] = i.operation === 'replace' ? [`${lines[0]} `, lines.slice(1)] : ['', lines]
+  const exits = i.operation === 'bracket' && /\nExits (.+?) →/.exec(lines.join('\n'))
+  const [change, order] = i.operation === 'replace' ? [`${lines[0]} `, lines.slice(1)] : [i.operation === 'bracket' ? 'Bracket: ' : '', lines]
   const at = order.findIndex((l) => !LEG.test(l))
-  const legs = order.slice(0, at < 0 ? undefined : at).map((l) => l.replace(LEG, (_, what, symbol, type) => `${what} ${nameOf(symbol, type)}`))
-  if (at < 0 || !legs.length) return change + order.join(', ')
-  const terms = order[at].replace(/\$(?=\d)/g, '').replace(/, Day$/, '')
+  const legs = order.slice(0, at < 0 ? undefined : at).map((l) => plainWords(l.replace(LEG, '$1')))
+  if (at < 0 || !legs.length) return plainWords(change + order.join(', '))
+  const bare = (text: string) => text.replace(/\$(?=\d)/g, '')
+  const terms = bare(order[at]).replace(/, Day$/, '')
   // paid or received is said of a spread; one leg says it by itself
-  return `${change}${legs.join(' / ')}, ${terms[0].toLowerCase()}${(legs.length > 1 ? terms : terms.replace(/ (debit|credit)\b/, '')).slice(1)}`
+  return `${change}${legs.join(' / ')}, ${terms[0].toLowerCase()}${(legs.length > 1 ? terms : terms.replace(/ (debit|credit)\b/, '')).slice(1)}${exits ? `, exits ${bare(exits[1])}` : ''}`
 }
 
 export function verdict(i: OrderIntent): Verdict {

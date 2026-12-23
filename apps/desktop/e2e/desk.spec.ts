@@ -101,8 +101,71 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
     expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
     await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
     expect(await desk(page), 'offline').toEqual(before)
+    // it cannot be dismissed now: the list opens and says why, whole
+    if (small) await openResults(page)
+    await results(page).filter({ hasText: 'Rejected: ' }).getByRole('button', { name: 'Dismiss' }).click()
+    const why = page.locator('.results-list .result', { hasText: 'Rejected: ' }).locator('.down')
+    await expect(why).toHaveText(' · Dismiss failed: Not connected to the Tasty Desk server')
+    await expect(why).toBeInViewport({ ratio: 1 })
+    expect(await desk(page), 'a failed Dismiss').toEqual(before)
+    await page.keyboard.press('Escape')
+    if (!small) await expect(results(page)).toContainText('Rejected: ')
   })
 }
+
+test('Lock and all else in the status bar stay inside the smallest window beside a result', async () => {
+  const server = await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' })
+  a = await launch({ server })
+  const { page, app } = a
+  await expectConnected(page)
+  const [pop] = await Promise.all([app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
+  await expectConnected(pop)
+  await (await app.browserWindow(pop)).evaluate((w) => w.setBounds({ x: 0, y: 0, width: 480, height: 380 }))
+  await expect.poll(() => pop.evaluate(() => innerWidth)).toBeLessThanOrEqual(480)
+  await page.evaluate(() => (window as any).tasty.updateAgent({ enabled: true }))
+  for (const price of [1.01, 1.02]) await tryPlaceOrder(page, limit('MSFT', price) as any)
+  await page.evaluate(() => (window as any).tasty.updateSettings({ readOnly: true }))
+  const bar = pop.locator('.statusbar')
+  await expect(bar.getByText('READ-ONLY')).toBeVisible()
+  await expect(bar.locator('.badge.on')).toBeVisible()
+  await expect(bar.locator('.results-more')).toHaveText(/^2 results/)
+  /** What of the bar is outside the window, or lies over its neighbour. */
+  const astray = () =>
+    bar.evaluate((el) => {
+      const boxes = [...el.children].map((c) => ({ what: c.className || c.tagName, r: c.getBoundingClientRect() })).filter((b) => b.r.width > 0)
+      return boxes.filter((b, n) => b.r.left < 0 || b.r.right > innerWidth || (n > 0 && b.r.left < boxes[n - 1]!.r.right)).map((b) => b.what)
+    })
+  expect(await astray()).toEqual([])
+  // the worst a connected bar gets: every stream but the server's is down
+  await bar.locator('.conn').evaluateAll((els) => els.slice(1).forEach((e) => e.setAttribute('class', 'conn conn-error')))
+  expect(await astray()).toEqual([])
+  await server.stop()
+  servers = []
+  await expect(bar.getByRole('button', { name: 'Reconnect' })).toBeVisible()
+  expect(await astray()).toEqual([])
+  await pop.getByRole('button', { name: 'Lock Tasty Desk' }).click({ trial: true })
+})
+
+test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {
+  a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
+  const { page } = a
+  await expectConnected(page)
+  await page.evaluate(async (entry) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', clientRequestId: crypto.randomUUID(), bracket: { entry, takeProfit: 500, stopLoss: 0.5, exitTif: 'GTC' } })
+    return t.submitIntent({ intentId: i.id, accountNumber: '5WT00001' })
+  }, limit('MSFT', 1.01))
+  await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
+  await showTab(page, 'Orders')
+  const notices = panel(page, 'orders').locator('.inflight-row')
+  await expect(notices).toHaveCount(2)
+  const bracket = 'Bracket: Buy to Open 1 MSFT, limit 1.01, exits (GTC): take profit 500.00, stop loss 0.50'
+  const one = notices.filter({ has: page.getByText(bracket, { exact: true }) })
+  await expect(one).toHaveCount(1)
+  await expect(notices.filter({ has: page.getByText('Buy to Open 1 MSFT, limit 1.01', { exact: true }) })).toHaveCount(1)
+  await one.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(page.getByRole('alertdialog')).toContainText(bracket)
+})
 
 test('dismissing an unknown order asks, and is the same in Orders and in the status bar', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
@@ -279,7 +342,7 @@ test('a saved desk comes back exactly as it was, and no symbol is picked for it'
   await expect(panel(page, 'chart').locator('.symbol-input input')).toHaveValue('')
 })
 
-test('a window with one group has no button that would leave it empty', async () => {
+test('only the last panel of a window has no button that would leave it empty', async () => {
   a = await launch()
   const { page } = a
   await expectConnected(page)
@@ -288,10 +351,12 @@ test('a window with one group has no button that would leave it empty', async ()
   await expect(pop.locator('.dv-groupview')).toHaveCount(1)
   await expect(pop.getByRole('button', { name: 'Add panel' })).toBeVisible()
   await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
-  // two tabs are still one group; the desk it came from still has its buttons
+  // with a second tab one of them can go, and the other stays
   await pop.getByRole('button', { name: 'Add panel' }).click()
   await pop.locator('.add-menu').getByText('Watchlist').click()
   await expect(pop.locator('.dv-tab')).toHaveCount(2)
+  await Promise.all([a.app.waitForEvent('window'), pop.getByRole('button', { name: 'Move to a new window' }).click()])
+  await expect(pop.locator('.dv-tab')).toHaveCount(1)
   await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Move to a new window' }).first()).toBeVisible()
 })

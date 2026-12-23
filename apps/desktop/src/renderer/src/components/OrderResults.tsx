@@ -114,14 +114,16 @@ export function OrderResults() {
   const dismiss = (r: Shown) => {
     const failed = (why?: string) => setErrs((e) => ({ ...e, [r.id]: why }))
     failed()
-    void r.dismiss().catch((e) => failed(`Dismiss failed: ${cleanError(e)}`))
+    void r.dismiss().catch((e) => {
+      failed(`Dismiss failed: ${cleanError(e)}`)
+      setOpen(Date.now()) // only the list has room to say why
+    })
   }
   const ask = shown.find((r) => r.id === asking && r.asks)
 
   const words = (r: Shown, text = r.text) => (
     <>
       <b>{r.head}</b> <span className="about">{r.about}</span> · <span className="verdict">{text}</span>
-      {errs[r.id] && <span className="down"> · {errs[r.id]}</span>}
     </>
   )
   // Another result can take its place while it is pressed: keyed by its own, only the one pressed is dismissed.
@@ -152,7 +154,10 @@ export function OrderResults() {
         <div className="results-list" role="group" aria-label="Order results">
           {shown.map((r) => (
             <div key={r.id} className={`result result-${r.kind}`} data-intent={r.id}>
-              <span className="words">{words(r)}</span>
+              <span className="words">
+                {words(r)}
+                {errs[r.id] && <span className="down"> · {errs[r.id]}</span>}
+              </span>
               {button(r)}
             </div>
           ))}
@@ -170,7 +175,16 @@ export function OrderResults() {
         {!none && !(line && !more.length) && (
           <button key="more" className={`results-more result-${line ? worst(more) : worst(shown)}`} aria-expanded={open !== undefined} onClick={toggle}>
             <span className="verdict">
-              {line ? `${more.length} more` : shown.length === 1 && newest.kind === 'ok' ? newest.text : `${count} · ${open === undefined ? 'Show' : 'Hide'}`}
+              {line ? (
+                `${more.length} more`
+              ) : shown.length === 1 && newest.kind === 'ok' ? (
+                newest.text
+              ) : (
+                <>
+                  {count}
+                  <span className="act"> · {open === undefined ? 'Show' : 'Hide'}</span>
+                </>
+              )}
             </span>
             <i className={open === undefined ? 'up' : ''} />
           </button>

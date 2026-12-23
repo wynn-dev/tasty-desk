@@ -2273,7 +2273,10 @@ body:has(.app.locked) .modal-backdrop {
 @media (max-width: 600px) {
   .statusbar.offline .conn,
   .statusbar .badge.stale,
-  .statusbar .clock {
+  .statusbar .clock,
+  /* room for a result: a dot that is fine is not missed, and one that is not says so by its colour */
+  .statusbar:has(.order-results.some) .conn-connected,
+  .statusbar:has(.order-results.some) .conn-label {
     display: none;
   }
 }
@@ -2663,6 +2666,23 @@ body:has(.app.locked) .modal-backdrop {
 .results-more i.up {
   margin-top: 3px;
   rotate: 225deg;
+}
+/* the arrow alone says that it opens, so that Lock stays inside the smallest window */
+@media (max-width: 600px) {
+  .results-more .act {
+    display: none;
+  }
+  .statusbar > .order-results.some {
+    min-width: 80px;
+  }
+  .results-more {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .results-more .verdict {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 /* the eye is on the ticket or the chart when it comes */
 @media (prefers-reduced-motion: no-preference) {

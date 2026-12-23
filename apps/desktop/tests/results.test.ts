@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { outcomeWords } from '../src/shared/cancels'
-import { noticeWords, orderResults, resultVerdict, verdict, type OrderResult } from '../src/shared/results'
+import { askedWords, noticeWords, orderResults, resultVerdict, verdict, type OrderResult } from '../src/shared/results'
 import type { OrderIntent } from '../src/shared/types'
 
 const order = (extra: object = {}) =>
@@ -32,6 +32,21 @@ describe('the order in a notice', () => {
     expect(noticeWords(order({ summary: ['Buy to Open 1 MSFT (Equity)', 'Limit $1.01 debit, GTC', 'Account A1'] }))).toBe('Buy to Open 1 MSFT, limit 1.01, GTC')
     const spread = ['Sell to Open 1 AAPL  261218P00100000 (Equity Option)', 'Buy to Open 1 AAPL  261218P00095000 (Equity Option)', 'Limit $1.20 credit, Day', 'Account A1']
     expect(noticeWords(order({ summary: spread }))).toMatch(/^Sell to Open 1 .*100.* \/ Buy to Open 1 .*95.*, limit 1\.20 credit$/)
+  })
+
+  it('of a bracket says so, with its exits', () => {
+    const summary = ['Buy to Open 1 MSFT (Equity)', 'Limit $1.01 debit, Day', 'Exits (GTC): take profit $500.00, stop loss $0.50 → Sell to Close 1', 'Account A1']
+    expect(noticeWords(order({ operation: 'bracket', summary }))).toBe('Bracket: Buy to Open 1 MSFT, limit 1.01, exits (GTC): take profit 500.00, stop loss 0.50')
+  })
+})
+
+describe('the order in a result', () => {
+  it('names an option in a change and in a cancel as everywhere else', () => {
+    const leg = 'Buy to Open 1 SPY 271215C00900000 (Equity Option)'
+    const change = order({ operation: 'replace', summary: ['Change order #7 (Live, Limit $0.01 debit, Day) to:', leg, 'Limit $0.02 debit, Day', 'Account A1'] })
+    expect(askedWords(change)).toBe('Change order #7 (Live, Limit $0.01 debit, Day) to: Buy to Open 1 SPY 12/15/27 900C (Equity Option) · Limit $0.02 debit, Day')
+    expect(noticeWords(change)).toBe('Change order #7 (Live, Limit $0.01 debit, Day) to: Buy to Open 1 SPY 12/15/27 900C, limit 0.02')
+    expect(askedWords(order({ operation: 'cancel', targetOrderId: '7', summary: ['Cancel order #7', `#7 ${leg}`, 'Account A1'] }))).toBe('Cancel #7 Buy to Open 1 SPY 12/15/27 900C (Equity Option)')
   })
 })
 

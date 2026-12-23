@@ -24,6 +24,7 @@ import type {
 } from './types'
 import type { WatchlistEdit, WatchlistsView } from './watchlists'
 import type { CancelItem, CancelTarget } from './cancels'
+import type { OrderResult } from './results'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
@@ -54,6 +55,7 @@ export const IPC = {
   intents: 'intent:list',
   recheckIntent: 'intent:recheck',
   acknowledgeIntent: 'intent:acknowledge',
+  dismissResults: 'intent:dismissResults',
   remoteWatchlists: 'wl:remote',
   editWatchlists: 'wl:edit',
   linkGet: 'link:get',
@@ -112,6 +114,7 @@ export const EVT = {
   freshness: 'fresh:update',
   unsaved: 'state:unsaved',
   intent: 'intent:update',
+  results: 'intent:results',
   alarm: 'server:alarm',
   metrics: 'an:metrics',
   surface: 'an:surface'
@@ -185,6 +188,8 @@ export interface TastyApi {
   recheckIntent(intentId: string): Promise<OrderIntent>
   /** `seen`: the `broker.updatedAt` that was on screen (0 without one); anything newer is shown again. */
   acknowledgeIntent(intentId: string, seen: number, outcome: OrderIntent['outcome']): Promise<OrderIntent>
+  /** These results were seen: this app shows them nowhere any more. By intent id, or the id a quick send asked with. */
+  dismissResults(ids: string[]): Promise<void>
 
   /** The owner's lists at tastytrade, to import. */
   remoteWatchlists(): Promise<Watchlist[]>
@@ -248,6 +253,7 @@ export interface TastyApi {
   on(evt: 'freshness', cb: (p: Freshness) => void): () => void
   on(evt: 'unsaved', cb: (unsaved: boolean) => void): () => void
   on(evt: 'intent', cb: (p: OrderIntent) => void): () => void
+  on(evt: 'results', cb: (p: OrderResult[]) => void): () => void
   on(evt: 'alarm', cb: (p: ServerAlarm) => void): () => void
   on(evt: 'metrics', cb: (p: MarketMetrics) => void): () => void
   on(evt: 'surface', cb: (p: VolSurface) => void): () => void

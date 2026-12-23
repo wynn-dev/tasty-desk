@@ -18,7 +18,7 @@ import {
 } from '@tasty-desk/charts'
 import { chartStateKey } from '@tasty-desk/core/symbols'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
-import { endedOtherwise, type CancelItem, type CancelTarget } from '@shared/cancels'
+import type { CancelTarget } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
 import { intentTerms } from '@shared/terms'
 import { isDone } from '@tasty-desk/core/orderStatus'
@@ -31,7 +31,7 @@ import { getGridTheme } from '../components/canvasGrid'
 import { Modal } from '../components/Modal'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtPct, fmtPrice } from '../format'
-import { cancelResultText, ENV_NAME, frozenPrice } from '../orders'
+import { ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
 import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
@@ -198,7 +198,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   /** server review of a dragged order line: the exact change Confirm will send */
   const [review, setReview] = useState<{ for: Pending; intent?: OrderIntent; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [editText, setEditText] = useState<{ id: string; text: string } | null>(null)
 
   const stateKey = useRef<string | null>(null)
@@ -468,7 +468,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
 
   useEffect(() => {
     if (!notice) return
-    const t = setTimeout(() => setNotice(null), notice.ok ? 3500 : 8000)
+    const t = setTimeout(() => setNotice(null), 8000)
     return () => clearTimeout(t)
   }, [notice])
 
@@ -504,17 +504,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     }
   }, [pending])
 
-  const cancelled = ([{ intent: r, error }]: CancelItem[]) =>
-    setNotice(
-      !r
-        ? { ok: false, text: error ?? 'The cancel was not sent' }
-        : endedOtherwise(r)
-          ? { ok: false, text: `Cancel: ${cancelResultText(r)}` }
-          : r.outcome === 'accepted' || r.outcome === 'pending'
-            ? { ok: true, text: 'Cancel requested' }
-            : { ok: false, text: r.outcome === 'unknown' ? 'Cancel outcome unknown: see Orders' : (r.error ?? `Cancel ${r.outcome}`) }
-    )
-
+  /** Send the reviewed change. What came of it is in the app's results; a line that did not move goes back. */
   const settle = async (terms: string) => {
     const p = pending
     if (!p || !engine || busy) return
@@ -524,13 +514,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       if (!it) return
       const r = await tasty.submitIntent({ intentId: it.id, accountNumber: it.accountNumber }, terms)
       putIntent(r)
-      if (r.outcome === 'accepted' || r.outcome === 'pending') setNotice({ ok: true, text: `Order change sent: ${engine.formatPrice(p.price)}` })
-      else {
-        setNotice({ ok: false, text: r.error ?? `The change was ${r.outcome}` })
-        engine.setOrders(linesRef.current)
-      }
-    } catch (e) {
-      setNotice({ ok: false, text: cleanError(e) })
+      if (r.outcome !== 'accepted' && r.outcome !== 'pending') engine.setOrders(linesRef.current)
+    } catch {
       engine.setOrders(linesRef.current)
     } finally {
       setBusy(false)
@@ -557,7 +542,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     setPending(null)
     setReview(null)
     engine?.setOrders(linesRef.current)
-    setNotice({ ok: false, text: 'The order changed (or the chart moved) before you confirmed: nothing was sent.' })
+    setNotice(`The change of #${o.id} on ${o.accountNumber} was not sent: the order changed (or the chart moved) before you confirmed.`)
   }, [pending, orders, symbol, engine, busy])
 
   const keep = () => {
@@ -687,7 +672,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           <div className="chart-canvas" ref={hostRef} />
           {!streamer && <Empty>Enter a symbol</Empty>}
           {streamer && loading && <div className="overlay-note">Loading history…</div>}
-          {notice && <div className={`chart-notice ${notice.ok ? 'ok' : 'bad'}`}>{notice.text}</div>}
+          {notice && <div className="chart-notice">{notice}</div>}
           {editText && (
             <div className="chart-text-edit">
               <input
@@ -712,7 +697,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
         </div>
       </div>
       {ask && <WhichOrder orders={orders.filter((o) => ask.ids.includes(o.id) && !isDone(o))} onPick={(o) => start(o, ask.price)} onKeep={keep} />}
-      {cancelling && <CancelDialog targets={cancelling} onDone={cancelled} onClose={() => setCancelling(null)} />}
+      {cancelling && <CancelDialog targets={cancelling} onClose={() => setCancelling(null)} />}
       {pending && engine && (
         <Confirm
           title="Change order price?"

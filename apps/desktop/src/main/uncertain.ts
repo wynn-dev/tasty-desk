@@ -1,6 +1,7 @@
-import { ERR, RpcError } from '@tasty-desk/protocol'
+import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
-import type { Env, OrderIntent } from '@shared/types'
+import type { OrderResult } from '@shared/results'
+import type { CancelResult, Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
 // until the server shows it: never "not sent", and never offered again.
@@ -12,7 +13,7 @@ const REFUSALS = new Set<string>([ERR.forbidden, ERR.readOnly, ERR.rateLimited, 
 export const notSent = (e: unknown) => !(e instanceof RpcError) || REFUSALS.has(e.code)
 
 /**
- * A send as it went out: kept on disk until its result is known and seen. It
+ * A send as it went out: kept on disk until its order has ended and a failure is seen. It
  * belongs to the server and the device it was sent as, so a restart, pairing
  * again and a time with another server do not lose it.
  */
@@ -28,21 +29,33 @@ export interface SentAction {
   deviceId: string
   summary: string[]
   target?: CancelTarget
-  /** when nothing was left to wait for or to see; see `keptSend` */
+  /** when nothing was left to wait for or to see, though the order may still work, or a cancel turn out to have filled; see `keptSend` */
   settledAt?: number
+  /** how it failed, not dismissed yet */
+  failed?: { outcome: OrderIntent['outcome']; error?: string }
+  /** the result the owner last dismissed: only something newer is shown again, whichever device this computer is by then */
+  dismissed?: { at: number; outcome: OrderIntent['outcome']; result?: CancelResult; filled: number }
 }
+
+const filledOf = (i: OrderIntent) => (i.broker?.orders ?? []).reduce((sum, o) => sum + (o.filledQuantity ?? 0), 0)
+
+/** What dismissing `i` as it is shown dismisses. */
+const dismissal = (i: OrderIntent, at: number): SentAction['dismissed'] => ({ at, outcome: i.outcome, result: i.broker?.cancelResult, filled: filledOf(i) })
+
+/** Is this what was dismissed: the same outcome, and no more filled? The one rule for what a dismissal hides. */
+const covers = (d: SentAction['dismissed'], i: OrderIntent) => !!d && d.outcome === i.outcome && (i.outcome === 'unknown' || d.result === i.broker?.cancelResult) && filledOf(i) <= d.filled
 
 /** A one-call cancel of an older version, whose answer was lost: that knew only its own request id, not the server's id. */
 const OLD_CANCEL = 'local-'
 /** The request id it was sent with, if it is one of those. */
 export const oldRequest = (id: string) => (id.startsWith(OLD_CANCEL) ? id.slice(OLD_CANCEL.length) : undefined)
 
-/** The sends that went out to this server. One with no server named belongs to whichever is paired. */
-export const sentTo = (sent: SentAction[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
+/** The sends (or results) of this server. One with no server named belongs to whichever is paired. */
+export const sentTo = <A extends SentAction | OrderResult>(sent: A[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
 
-/** The stand-in for a send this app has no answer to: unknown until the server shows what happened. */
+/** The stand-in for a send until the server shows what happened: how it failed if that is known, else unknown. */
 export function standIn(a: SentAction, error = 'Its outcome is not known until the server says what became of it. It is never sent again by itself.'): OrderIntent {
-  return {
+  const i: OrderIntent = {
     id: a.id,
     accountNumber: a.accountNumber,
     env: a.env,
@@ -55,11 +68,14 @@ export function standIn(a: SentAction, error = 'Its outcome is not known until t
     summary: a.summary,
     warnings: [],
     review: 'reviewed',
-    outcome: 'unknown',
-    error,
+    outcome: a.failed?.outcome ?? 'unknown',
+    error: a.failed ? a.failed.error : error,
+    own: true,
+    followed: true,
     // the oldest possible version: whatever the server says later replaces it
     updatedAt: 0
   }
+  return { ...i, acknowledgedAt: covers(a.dismissed, i) ? a.dismissed!.at : undefined }
 }
 
 /**
@@ -87,30 +103,32 @@ export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent,
  * What the server just reported, as this app shows it after `prev`. This
  * device's acknowledgement (`me`) is of what it was shown, so it is held
  * against that: hiding "unknown" hides neither a refusal nor an expiry after it.
- * `sent`: this computer sent it, maybe as the device it was before it was paired again.
+ * `sent`: this computer sent it, maybe as the device it was before it was paired again;
+ * what was dismissed then stays dismissed.
  */
-export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: boolean, now = Date.now()): OrderIntent {
+export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: SentAction | undefined, now = Date.now()): OrderIntent {
   const i = withLostAnswer(prev, raw, now)
   const ack = acknowledgement(i, me)
-  const own = sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
-  return { ...i, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by, own: own || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
+  const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
+  const dismissed = [sent?.dismissed, prev?.acknowledgedAt ? dismissal(prev, prev.acknowledgedAt) : undefined].find((d) => covers(d, i))
+  return { ...i, acknowledgedAt: ack?.at ?? dismissed?.at, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 
 /**
  * What to show when the server answers that it has no intent with an id it
- * gave out itself (never so for an older version's cancel). The simulator
- * forgets them when it is restarted: nothing is left to wait for. On a real account this proves nothing about the order, and
- * an outcome already known stands.
+ * gave out itself (never so for an older version's cancel). An outcome already
+ * known stands. The simulator forgets them when it is restarted: nothing is
+ * left to wait for. On a real account this proves nothing about the order.
  */
 export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial<OrderIntent> {
+  if (!['unknown', 'pending'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))) return {}
   if (i.env === 'mock' && serverEnv === 'mock' && !oldRequest(i.id))
     return { gone: true, outcome: 'unknown', error: 'The simulator was restarted; this order no longer exists.', cancelAgain: undefined, acknowledgedAt: undefined }
-  if (!['unknown', 'pending'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))) return {}
   const what = i.operation === 'cancel' ? 'cancel' : i.operation === 'replace' ? 'change' : 'order'
   return { outcome: 'unknown', error: `What became of this ${what} can't be checked from this pairing. Look at the order's own status in Orders.`, cancelAgain: undefined, lastCheckAt: Date.now(), lastCheckComplete: false }
 }
 
-/** What became of a send is known, and the owner has seen what needs to be: a failure after it was unknown, or a cancel whose order filled or ended otherwise. */
+/** What became of a send is known, and the owner has seen what needs to be: a failure, or a cancel whose order filled or ended otherwise. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i)) && !unseenFailure(i) && !unseenCancelResult(i)
 
 /** What is stored of a send of the reviewed intent `i`, sent as `deviceId`. */
@@ -134,17 +152,24 @@ const FORGET_MS = 30 * 24 * 3600_000
  * server does not know it. Without an answer nothing changes.
  *
  * The server can learn of a fill long after it said "cancelled", however often
- * it said so. So a cancel whose fill nobody dismissed is always stored, and
- * one that ended without a fill goes only when it is dismissed, when the server
- * it went to no longer knows it, or when it still says so after 30 days.
+ * it said so, or more of it after it was dismissed. So a cancel that filled is
+ * always stored, with what was dismissed of it, and one that ended without a
+ * fill until it still says so after 30 days; either goes once it settled and
+ * the server it went to no longer knows it.
+ *
+ * An accepted order or change can still be rejected, so it is stored until the
+ * order has ended, and a failure until it is dismissed.
  */
 export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
   if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
+  if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: dismissal(heard, now) }
+  const failed = unseenFailure(heard) ? { outcome: heard.outcome, error: heard.error ?? heard.broker?.rejectReason } : undefined
+  if (a && (a.failed?.outcome !== failed?.outcome || a.failed?.error !== failed?.error)) a = { ...a, failed }
   if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
-  if (heard.operation !== 'cancel' || neverSent(heard) || heard.acknowledgedAt) return undefined
+  if (heard.operation === 'cancel' ? neverSent(heard) : !workingOrder(heard)) return undefined
   if (a && !a.settledAt) return { ...a, settledAt: now }
-  return a?.settledAt && now - a.settledAt > FORGET_MS ? undefined : a
+  return heard.operation === 'cancel' && a?.settledAt && !a.dismissed?.filled && now - a.settledAt > FORGET_MS ? undefined : a
 }
 
 /** The stored sends that can be read; anything else is left out. */

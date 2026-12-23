@@ -1070,18 +1070,16 @@ td.clickable:hover {
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
+  width: max-content;
   max-width: 70%;
   padding: 4px 10px;
   border-radius: var(--radius);
   background: var(--panel-2);
   border: 1px solid var(--line-strong);
-  border-left: 2px solid var(--up);
-  font-size: 11px;
-  user-select: text;
-}
-.chart-notice.bad {
-  border-left-color: var(--down);
+  border-left: 2px solid var(--down);
   color: #ff9aa1;
+  font-size: 11px;
+  pointer-events: none; /* an order line under it can still be dragged */
 }
 .chart-text-edit {
   position: absolute;
@@ -1688,27 +1686,6 @@ button.icon {
   border-color: var(--warn);
   color: #f0c878;
 }
-/* the result of an order the ticket no longer shows: above the ticket, apart from its own order */
-.late-results {
-  flex: none;
-  max-height: 40%;
-  overflow-y: auto;
-  border-bottom: 1px solid var(--line);
-}
-.late-result {
-  position: relative;
-  padding: 6px 28px 2px 0;
-  user-select: text;
-}
-.late-result > div:first-child {
-  margin: 0 8px;
-}
-.late-result > button.icon {
-  position: absolute;
-  top: 4px;
-  right: 6px;
-}
-
 /* orders */
 td.status-filled {
   color: var(--up);
@@ -2456,9 +2433,44 @@ body:has(.app.locked) .modal-backdrop {
   text-align: left;
   white-space: normal;
 }
-.cancel-results {
+/* what came of the orders sent: the account and the verdict stand out, the rest is what was asked */
+.order-results {
   max-height: 30vh;
   overflow: auto;
+  border-bottom-color: var(--line-strong);
+  user-select: text;
+}
+.order-results .alarm > span:first-child {
+  flex: 1;
+}
+.result-ok .verdict {
+  color: var(--up);
+}
+.result-warn .verdict {
+  color: var(--warn);
+}
+.result-bad .verdict {
+  color: #ff9aa1;
+}
+/* what worked, over the desk so that nothing moves for it */
+.order-done {
+  position: fixed;
+  left: 8px;
+  bottom: 30px; /* above the status bar */
+  z-index: 900;
+  max-width: min(70vw, 720px);
+  padding: 4px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-left: 2px solid var(--up);
+  border-radius: var(--radius);
+  font-size: 12px;
+  pointer-events: none;
+}
+.cancel-done {
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
 }
 .price-change {
   display: flex;

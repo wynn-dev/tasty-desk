@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 're
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { intentTerms } from '@shared/terms'
 import { nameOf } from '@shared/symbols'
-import { cancelFailure, cancelWaiting, shownVersion, unseenFailure, type CancelItem, type CancelTarget } from '@shared/cancels'
+import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
@@ -10,7 +10,7 @@ import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtFill, fmtQty, fmtTimeET } from '../format'
-import { batchStatus, ENV_NAME, frozenPrice } from '../orders'
+import { CHECK_FIRST, ENV_NAME, frozenPrice } from '../orders'
 import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -145,7 +145,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
     }
   }
 
-  // Step 2: send exactly the reviewed change.
+  // Step 2: send exactly the reviewed change. What came of it is in the app's results.
   const sendChange = async (terms: string) => {
     if (!change || busy || sending.current) return
     sending.current = true
@@ -155,9 +155,8 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
       putIntent(r)
       // an unknown one has its own row until the server says what happened
       if (['accepted', 'pending', 'unknown'].includes(r.outcome)) setEditing(false)
-      else setErr(r.error ?? `Change ${r.outcome}`)
-    } catch (e) {
-      setErr(cleanError(e))
+    } catch {
+      // the price stays, to try again
     } finally {
       sending.current = false
       setChange(null)
@@ -289,8 +288,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
  * Order actions sent but not settled: pending, or unknown and not acknowledged.
  * An unknown cancel whose order a recheck still shows working stays even when
  * acknowledged: this is the only place another cancel can be sent from.
- * One that was unknown and then turned out to have failed is reported until
- * dismissed.
+ * What came of the rest is in the app's results.
  */
 function InFlight({ account }: { account?: string }) {
   const intents = useIntents()
@@ -299,10 +297,10 @@ function InFlight({ account }: { account?: string }) {
   const [actErrs, setActErrs] = useState<Record<string, string | undefined>>({})
   /** another cancel under review, the unknown one it follows, and which of its choices it is */
   const [again, setAgain] = useState<{ first: string; orderId?: string; review: OrderIntent } | null>(null)
-  /** per account: the other cancel, once sent (followed until it settles: an unknown one has its row, a fill its own notice), or why there was none */
-  const [notes, setNotes] = useState<Record<string, { sentId?: string; failed?: string }>>({})
-  const { sentId, failed } = notes[account ?? ''] ?? {}
-  const note = (acct: string, n: { sentId?: string; failed?: string }) => setNotes((all) => ({ ...all, [acct]: n }))
+  /** per account: why there was no other cancel to confirm */
+  const [notes, setNotes] = useState<Record<string, string | undefined>>({})
+  const err = notes[account ?? '']
+  const note = (acct: string, failed?: string) => setNotes((all) => ({ ...all, [acct]: failed }))
   const sending = useRef(false)
   /** `sending` for the dialog; not `busy`, which another row's Recheck clears when it ends */
   const [submitting, setSubmitting] = useState(false)
@@ -310,29 +308,25 @@ function InFlight({ account }: { account?: string }) {
   const open = [...intents.values()]
     .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.cancelAgain))))
     .sort((a, b) => b.createdAt - a.createdAt)
-  const late = [...intents.values()].filter((i) => i.accountNumber === account && i.id !== sentId && unseenFailure(i))
-  const last = sentId ? intents.get(sentId) : undefined
-  const lastFailed = last && cancelFailure(last)
-  const err = failed ?? (lastFailed ? `Cancel: ${lastFailed}` : null)
   // The offer is withdrawn as soon as the server takes it back (the order changed, or a later recheck could not confirm it).
   const withdrawn = !!again && !intents.get(again.first)?.cancelAgain?.some((c) => c.orderId === again.orderId) && !sending.current
   useEffect(() => {
     if (!withdrawn) return
     setAgain(null)
-    note(again.review.accountNumber, { failed: 'It is no longer confirmed what still works, so the other cancel was not sent. Recheck to see it.' })
+    note(again.review.accountNumber, 'It is no longer confirmed what still works, so the other cancel was not sent. Recheck to see it.')
   }, [withdrawn])
-  if (!open.length && !late.length && !again && !err) return null
+  if (!open.length && !again && !err) return null
   const reviewAgain = async (first: OrderIntent, orderId?: string) => {
     if (busy) return
     setBusy(first.id)
-    note(first.accountNumber, {})
+    note(first.accountNumber)
     try {
       const review = await tasty.reviewCancelAgain(first.id, orderId)
       putIntent(review)
       if (review.outcome === 'reviewed') setAgain({ first: first.id, orderId, review })
-      else note(first.accountNumber, { failed: review.error ?? `Cancel ${review.outcome}` })
+      else note(first.accountNumber, review.error ?? `Cancel ${review.outcome}`)
     } catch (e) {
-      note(first.accountNumber, { failed: cleanError(e) })
+      note(first.accountNumber, cleanError(e))
     } finally {
       setBusy(null)
     }
@@ -344,11 +338,9 @@ function InFlight({ account }: { account?: string }) {
     setSubmitting(true)
     setBusy(again.first)
     try {
-      const r = await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber }, terms)
-      putIntent(r)
-      note(r.accountNumber, { sentId: r.id })
-    } catch (e) {
-      note(again.review.accountNumber, { failed: cleanError(e) })
+      putIntent(await tasty.submitIntent({ intentId: again.review.id, accountNumber: again.review.accountNumber }, terms))
+    } catch {
+      // in the app's results
     } finally {
       sending.current = false
       setSubmitting(false)
@@ -379,7 +371,7 @@ function InFlight({ account }: { account?: string }) {
                   </button>
                 )}
                 {!i.acknowledgedAt && (
-                  <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
+                  <button className="small ghost" disabled={busy === i.id} title={i.operation === 'cancel' || i.gone ? 'Hide this warning (the record stays)' : CHECK_FIRST} onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
                     Acknowledge
                   </button>
                 )}
@@ -405,19 +397,10 @@ function InFlight({ account }: { account?: string }) {
           {i.outcome === 'unknown' && i.error && <div className="muted">{i.error}</div>}
         </div>
       ))}
-      {late.map((i) => (
-        <div key={i.id} className="error-box" data-intent={i.id}>
-          {i.summary[0]} did not go through: {cancelFailure(i)}
-          {actErrs[i.id] && ` · ${actErrs[i.id]}`}
-          <button className="small ghost" disabled={busy === i.id} onClick={() => act(i.id, 'Dismiss', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
-            Dismiss
-          </button>
-        </div>
-      ))}
       {err && (
         <div className="error-box">
           {err}
-          <button className="small ghost" onClick={() => note(account ?? '', {})}>
+          <button className="small ghost" onClick={() => note(account ?? '')}>
             Dismiss
           </button>
         </div>
@@ -440,9 +423,6 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const filter = params.filter ?? 'working'
   /** what the cancel dialog asks about */
   const [asking, setAsking] = useState<CancelTarget[] | null>(null)
-  /** per account, the cancels confirmed last and earlier ones still on their way; what it shows follows each cancel's latest state */
-  const [batches, setBatches] = useState<Record<string, CancelItem[]>>({})
-  const batch = batches[account ?? ''] ?? []
   const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? !isDone(o) : orderStatus(o) === 'Filled'))
   // The server lists the last changed first. Rows with buttons keep their place: none may move under a press.
   if (filter === 'working') shown.sort((a, b) => Number(b.id) - Number(a.id))
@@ -451,8 +431,6 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
 
   // One request per bracket (its complex id), one per standalone order: never a sibling twice (main drops repeats).
   const all: CancelTarget[] = working.map((o) => ({ accountNumber: o.accountNumber, ...(o.complexOrderId ? { complexOrderId: o.complexOrderId } : { orderId: o.id }) }))
-  const intents = useIntents()
-  const status = batchStatus(batch, intents)
   const list = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const box = list.current
@@ -463,8 +441,6 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     ro.observe(box.querySelector('th.price')!)
     return () => ro.disconnect()
   }, [orders, filter, account])
-  const done = (acct: string, r: CancelItem[]) =>
-    setBatches((all) => ({ ...all, [acct]: [...(all[acct] ?? []).filter(({ intent: i }) => i && cancelWaiting(intents.get(i.id) ?? i)), ...r] }))
 
   return (
     <div className="panel">
@@ -486,9 +462,8 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
       </Toolbar>
       <div className="notices">
         <InFlight account={account} />
-        {status.length > 0 && <div className="error-box">{status.join(' · ')}</div>}
       </div>
-      {asking && <CancelDialog targets={asking} onDone={(r) => done(asking[0].accountNumber, r)} onClose={() => setAsking(null)} />}
+      {asking && <CancelDialog targets={asking} onClose={() => setAsking(null)} />}
       {!shown.length ? (
         <Empty>No {filter === 'all' ? '' : filter} orders</Empty>
       ) : (

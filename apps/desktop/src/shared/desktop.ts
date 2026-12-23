@@ -1,6 +1,7 @@
 // Types only the desktop app uses (main <-> renderer). Shared brokerage and
 // protocol types live in @tasty-desk/core and @tasty-desk/protocol.
 import type { UserStateEntry } from '@tasty-desk/protocol'
+import type { OrderResult } from './results'
 import type { WatchlistsView } from './watchlists'
 import type { AccountSnapshot, AgentStatus, ConnectionStatus, LinkState, Quote, Settings, WindowInit } from './types'
 
@@ -49,6 +50,8 @@ export interface BootState {
   watchlists: WatchlistsView
   freshness: Freshness
   lock: LockState
+  /** what came of the orders, changes and cancels sent from this app */
+  results: OrderResult[]
   /** an order action could not be written to disk, and still is not */
   unsaved: boolean
   /** e2e only: expose test handles in the renderer */

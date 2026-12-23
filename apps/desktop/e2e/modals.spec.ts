@@ -90,18 +90,23 @@ async function chartOrder(page: Page) {
   expect((await placeOrder(page, order('AAPL', price, 3))).ok).toBe(true)
   await expect.poll(() => engine((e, p) => e.hitTest(100, e.mainScale.toY(p)).kind, price)).toBe('order')
   const spot = async () => {
+    // A result above the desk may just have moved the chart: it resizes in the next frame, and the hit test lays it out.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
     const b = (await canvas.boundingBox())!
-    return { x: b.x, y: b.y + (await engine((e, p) => e.mainScale.toY(p), price)) }
+    return { x: b.x, y: b.y + (await engine((e, p) => (e.hitTest(0, 0), e.mainScale.toY(p)), price)) }
   }
   return {
     async drag(reviewed = true) {
-      const { x, y } = await spot()
-      await page.mouse.move(x + 100, y)
-      await page.mouse.down()
-      await page.mouse.move(x + 100, y + 30, { steps: 6 })
-      await page.mouse.up()
       const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
-      await expect(dialog).toBeVisible()
+      // a quote may rescale the chart between the look and the press, which then misses the line
+      await expect(async () => {
+        const { x, y } = await spot()
+        await page.mouse.move(x + 100, y)
+        await page.mouse.down()
+        await page.mouse.move(x + 100, y + 30, { steps: 6 })
+        await page.mouse.up()
+        await expect(dialog).toBeVisible({ timeout: 2000 })
+      }).toPass({ timeout: 15_000 })
       if (reviewed) await expect(dialog.locator('.frozen-change')).toBeVisible()
       return dialog
     },
@@ -261,7 +266,11 @@ test('chart: Keep works until the change or cancel is sent, then nothing can be 
     }
     await expect(dialog, reply).toHaveCount(0)
   }
-  for (const reply of ['failed', 'refused', 'unknown'] as const) await inFlight(await line.drag(), /^Change to/, 'orders.submit', reply)
+  for (const [n, reply] of (['failed', 'refused', 'unknown'] as const).entries()) {
+    await inFlight(await line.drag(), /^Change to/, 'orders.submit', reply)
+    // each stays above the desk, which moves the chart
+    await expect(page.locator('.order-results .alarm')).toHaveCount(n + 1)
+  }
   await inFlight(await line.cancel(), 'Cancel order', 'orders.submit', 'failed', true)
   expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 0 })
   await inFlight(await line.cancel(), 'Cancel order', 'orders.submit', 'sent')

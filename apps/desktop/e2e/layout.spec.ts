@@ -1259,23 +1259,36 @@ test('Close stays whole and in view in Positions at any width, and no number bes
     const rows = await positions.locator('.scroll').evaluate(async (s) => {
       const b = s.getBoundingClientRect()
       const right = b.left + s.clientWidth
-      const bottom = b.top + s.clientHeight
+      // a scroll bar that floats lies on the last 11 px
+      const bottom = b.bottom - 12
+      const painted = () => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(ok))))
+      const shown = (tr: Element) => [...tr.children].slice(1, -1).filter((c) => getComputedStyle(c).visibility === 'visible')
+      const cutIn = (tr: Element) => {
+        const edge = tr.lastElementChild!.getBoundingClientRect().left
+        return shown(tr).filter((c) => c.getBoundingClientRect().right > edge + 1).map((c) => c.textContent)
+      }
       const seen = []
       // at every scroll sideways, not only where it starts
       for (let left = 0; ; left += 23) {
         s.scrollLeft = left
-        await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))
+        await painted()
         for (const td of s.querySelectorAll<HTMLElement>('td.actions')) {
           const r = td.querySelector('button')!.getBoundingClientRect()
           const y = r.top + r.height / 2
-          const edge = td.getBoundingClientRect().left
-          const shown = [...td.parentElement!.children].slice(1, -1).filter((c) => getComputedStyle(c).visibility === 'visible')
+          const tr = td.parentElement!
+          const quantity = left > 0 || shown(tr).includes(tr.children[1]!)
+          // a price that came after the last paint may have widened its column: what counts is what gets painted
+          let cut = cutIn(tr)
+          for (let i = 0; i < 2 && cut.length; i++) {
+            await painted()
+            cut = cutIn(tr)
+          }
           seen.push({
             inView: r.left >= b.left && r.right <= right,
-            onTop: y >= bottom || td.contains(document.elementFromPoint(r.right - 3, y)),
-            cut: shown.filter((c) => c.getBoundingClientRect().right > edge + 1).map((c) => c.textContent),
+            onTop: y >= bottom || td.contains(document.elementFromPoint(r.left + r.width / 2, y)),
+            cut,
             // the quantity has its place without a scroll
-            quantity: left > 0 || shown.includes(td.parentElement!.children[1])
+            quantity
           })
         }
         if (left >= s.scrollWidth - s.clientWidth) break

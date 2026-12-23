@@ -586,6 +586,12 @@ table.grid {
   .grid.positions {
     --close-w: 52px;
   }
+  .grid.positions :is(th, td.sym):first-child {
+    padding-right: 2px;
+  }
+  .grid.positions tr:not(.group-row) > :nth-child(2) {
+    padding-left: 0;
+  }
 }
 /* so narrow, a contract's name takes more lines and leaves the quantity its place */
 @container (max-width: 260px) {

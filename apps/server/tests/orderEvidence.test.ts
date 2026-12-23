@@ -882,4 +882,25 @@ describe('7. a send ends only with the answer to its own request, or with a rest
         await sending
         expect(engine.view(i.id)).toMatchObject({ outcome: seen.includes('Rejected') ? 'rejected' : 'accepted', broker: { orderId: String(raw.id) } })
       })
+
+  for (const seen of [true, false])
+    it(`a new order ${seen ? 'seen before its answer is not looked up' : 'without an answer is looked up'} right after it`, async () => {
+      f.close()
+      f = fixture({ fastMs: 30, slowMs: 60_000, fastForMs: 5000 })
+      let checks = 0
+      f.broker.scanScript = () => {
+        checks++
+        return { live: { orders: [], complete: false }, history: { orders: [], complete: false } }
+      }
+      const call = hold()
+      const i = await f.engine.preview(me, { accountNumber, operation: 'place', order: limitBuy() })
+      const sending = submit(i)
+      await call.started
+      const raw = rawOrder({ 'external-identifier': f.engine.row(i.id)!.externalId })
+      if (seen) heard(raw)
+      call.end(seen ? { kind: 'acknowledged', orderId: String(raw.id), orders: [] } : lost())
+      expect(await sending).toMatchObject({ outcome: seen ? 'accepted' : 'unknown' })
+      await Bun.sleep(300)
+      expect(checks > 0).toBe(!seen)
+    })
 })

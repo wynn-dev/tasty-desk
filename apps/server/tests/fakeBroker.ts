@@ -244,7 +244,7 @@ export function device(id = 'dev_a', opts: { can?: () => boolean; take?: () => b
   }
 }
 
-export function fixture(): Fixture {
+export function fixture(reconcile = { fastMs: 30, slowMs: 200, fastForMs: 5000 }): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'td-engine-'))
   const store = new Store(dir)
   const broker = new FakeBroker()
@@ -268,7 +268,7 @@ export function fixture(): Fixture {
       publish: (v) => published.push(v),
       alarm: (a) => alarms.push(a),
       audit: (r) => audits.push(r),
-      reconcile: { fastMs: 30, slowMs: 200, fastForMs: 5000 }
+      reconcile
     })
     engines.push(e)
     for (const [acct, s] of broker.stores) s.book = e.orderBook(acct)

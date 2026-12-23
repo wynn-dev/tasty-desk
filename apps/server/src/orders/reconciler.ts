@@ -468,7 +468,8 @@ export class Reconciler {
     this.d.publish(r.id)
     const after = this.d.intents.get(r.id)
     if (after && outcomeOf(after) !== 'unknown') this.scanning.get(r.account)?.unknown.delete(r.id)
-    if (after) this.track(after)
+    // One still being sent is watched from its answer on (engine): what was seen before it is no reason for a check then.
+    if (after && after.dispatch !== 'dispatching') this.track(after)
   }
 }
 

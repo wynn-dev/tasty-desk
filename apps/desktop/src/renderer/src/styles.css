@@ -2620,7 +2620,7 @@ body:has(.app.locked) .modal-backdrop {
 /* what was asked gives way to what came of it */
 .results-bar .words > .about {
   flex-shrink: 100;
-  min-width: 40px;
+  min-width: min(86px, 24%); /* side, size and symbol, wherever they fit */
   color: var(--text);
 }
 .results-bar .verdict {

@@ -159,14 +159,6 @@ test('the chart and a position can be read in the smallest desk, and every toolb
     await expect.poll(() => candles(chart), { message: `candles at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true, tall: true })
     // A row's text is 12 px in the middle of its 21.
     await expect.poll(() => seen(positions.locator('tbody tr:not(.group-row)').first()), { message: `first position at ${w}` }).toBeGreaterThan(17)
-    // The quote beside the buttons is whole or not there.
-    const quote = await chart.locator('.quote-head').evaluate((q) => {
-      const bar = q.closest('.toolbar')!
-      const r = q.getBoundingClientRect()
-      const b = bar.getBoundingClientRect()
-      return r.width === 0 || (r.left >= b.left && r.right <= b.left + bar.clientWidth)
-    })
-    expect(quote, `quote at ${w}x${h}`).toBe(true)
     await allReachable(chart.locator('.toolbar button, .draw-rail button.tool'), `at ${w}`)
     await chart.getByRole('button', { name: 'More tools' }).last().click()
     for (const t of await page.locator('.tool-flyout button').all()) expect(await reachable(t), `${await t.textContent()} at ${w}`).toBe(true)
@@ -690,6 +682,9 @@ test('no blue in the link groups, and the hints can be read', async () => {
   expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!)).toBeLessThan(10)
   await expect(dot).toHaveAccessibleName('Link group white')
 
+  // the white group has no symbol yet
+  await panel(page, 'chart').locator('.link-picker > button').click()
+  await panel(page, 'chart').locator('.link-menu .link-blue').click()
   const contrast = await page.locator('.empty').first().evaluate((el) => {
     const lum = (css: string) => {
       const [r, g, b] = css.match(/[\d.]+/g)!.map((v) => Number(v) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { confirmCancel, expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched, type TestHooks } from './app'
+import { confirmCancel, expectConnected, launch, openResults, panel, pickSymbol, placeOrder, results, showTab, type LaunchOptions, type Launched, type TestHooks } from './app'
 import { startSimServer } from '../scripts/sim-server.mjs'
 
 // Dialogs and the keyboard, against a simulator server. A key acts only on the
@@ -268,8 +268,11 @@ test('chart: Keep works until the change or cancel is sent, then nothing can be 
   }
   for (const [n, reply] of (['failed', 'refused', 'unknown'] as const).entries()) {
     await inFlight(await line.drag(), /^Change to/, 'orders.submit', reply)
-    // each stays above the desk, which moves the chart
-    await expect(page.locator('.order-results .alarm')).toHaveCount(n + 1)
+    // each stays, and says so
+    if (n) await openResults(page)
+    await expect(results(page)).toHaveCount(n + 1)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.results-list')).toHaveCount(0)
   }
   await inFlight(await line.cancel(), 'Cancel order', 'orders.submit', 'failed', true)
   expect(await sent(page)).toEqual({ place: 1, replace: 0, cancel: 0 })

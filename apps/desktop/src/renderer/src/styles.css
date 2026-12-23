@@ -630,6 +630,12 @@ table.grid {
     margin-left: auto;
   }
 }
+/* beside a bracket's two buttons, columns closer together leave Status and Fill in sight */
+@container (max-width: 900px) {
+  .grid.orders:not(.stacked) :is(th, td) {
+    padding-inline: 4px;
+  }
+}
 /* the two buttons of a bracket's order take the room of one */
 @container (max-width: 520px) {
   .grid.orders td.actions button {
@@ -726,6 +732,10 @@ table.grid {
   }
   .grid.orders.stacked td.actions:not(:empty) {
     width: 52px;
+  }
+  /* "bracket" stays whole in a Mac's wider letters: broken, the button gets a third line and goes under the next row */
+  .grid.orders.stacked td.actions button {
+    padding-inline: 2px;
   }
 }
 /* and with room for one row only, one line where it fits */
@@ -1012,7 +1022,7 @@ td.clickable:hover {
   position-anchor: --menu;
   top: anchor(bottom);
   left: min(anchor(left), 100vw - 100px);
-  z-index: 50;
+  z-index: 1000;
   display: flex;
   gap: 4px;
   padding: 6px;
@@ -1039,7 +1049,7 @@ td.clickable:hover {
 .search-hits {
   left: min(anchor(left), 100vw - 268px);
   margin-top: 4px;
-  z-index: 60;
+  z-index: 1000; /* over the dividers between groups too */
   width: 260px;
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -1177,7 +1187,18 @@ select.iv-more.on {
   color: var(--text-strong);
   border-color: var(--accent);
 }
+/* all of its tools on one row of a starting desk's chart */
+.chart-panel > .toolbar {
+  column-gap: 5px;
+}
+.chart-panel .symbol-input input {
+  width: 80px;
+}
+.chart-panel .seg button {
+  padding-inline: 6px;
+}
 select.series-type {
+  width: 88px;
   padding: 2px 4px;
 }
 .scale-seg button:disabled {
@@ -1772,13 +1793,14 @@ td.status-contingent {
 }
 
 /* status bar */
+/* one line of one height, whatever it says: a result, a warning or a lost connection never moves the desk */
 .statusbar {
   flex: none;
-  min-height: 22px;
+  position: relative;
+  height: 22px;
   display: flex;
-  flex-wrap: wrap; /* never push Agents or Lock out of the window */
   align-items: center;
-  gap: 1px 12px;
+  gap: 0 12px;
   padding: 0 8px;
   white-space: nowrap;
   border-top: 1px solid var(--line);
@@ -1821,10 +1843,19 @@ td.status-contingent {
   color: var(--muted);
 }
 .conn i {
+  flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--muted);
+}
+.conn-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar > .conn {
+  min-width: 7px; /* its dot */
 }
 .conn-connected i {
   background: var(--up);
@@ -1835,15 +1866,65 @@ td.status-contingent {
 .conn-error i {
   background: var(--down);
 }
+/*
+ * Lock and a result's Show or Dismiss keep their size and place at any width.
+ * All else gives way, one after the other, and ends in "…": first the clock,
+ * then what other places say too, then READ-ONLY, last the buttons. Each step
+ * shrinks 10,000 times as easily as the next, so the next starts when it is gone.
+ */
+.statusbar > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar > .badge {
+  flex-shrink: 1e4;
+}
+.statusbar > :is(.note, .stale, .conn, .acct-select) {
+  flex-shrink: 1e8;
+}
+.statusbar > :is(.clock, .perf) {
+  flex-shrink: 1e12;
+}
+.statusbar > .lock-btn {
+  flex: none;
+}
+.statusbar > .note {
+  padding: 0;
+}
+.statusbar > .note.down {
+  color: var(--down);
+}
+.statusbar .reconnect {
+  padding: 0 6px;
+  margin-left: -6px; /* belongs to OFFLINE */
+  font-size: 10.5px;
+}
+.statusbar > .acct-select {
+  min-width: 24px; /* its arrow */
+}
 .acct-select {
   padding: 0 4px;
   font-size: 11px;
-  min-width: 0;
   max-width: 170px;
 }
 .clock {
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+/* whole or not at all, as half a time reads as another one: without room it wraps out of sight */
+.statusbar > .clock {
+  display: flex;
+  flex-wrap: wrap;
+  height: 15px;
+}
+.clock::before {
+  content: '';
+  height: 100%;
+}
+.clock > span {
+  flex: none;
 }
 .perf {
   font-variant-numeric: tabular-nums;
@@ -2203,53 +2284,45 @@ body:has(.app.locked) .modal-backdrop {
   padding: 0 4px;
   font-size: 10px;
 }
-.conn-banner {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  min-height: 24px;
-  padding: 2px 10px;
-  background: var(--panel-2);
-  border-bottom: 1px solid var(--line);
-  font-size: 11px;
-}
-.conn-banner > i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-}
-.conn-banner-error > i,
-.conn-banner-disconnected > i {
-  background: var(--down);
-}
 .statusbar .lock-btn {
   padding: 0 4px;
 }
 
+/* a dot says "connected"; anything else keeps its name */
+@media (max-width: 1100px) {
+  .conn-connected .conn-label,
+  .conn-detail,
+  /* OFFLINE and CACHED say it: a result needs the room, for its words and Dismiss */
+  .statusbar.offline:has(.order-results.some) :is(.conn-label, .as-of) {
+    display: none;
+  }
+}
 /* small windows: the account, connection, Agents and Lock always stay */
 @media (max-width: 760px) {
   .toolbar .seg button {
     padding: 2px 5px;
   }
   .titlebar .brand,
-  .conn-detail {
+  .statusbar.offline .conn-label,
+  .statusbar.offline .badge.stale,
+  .statusbar .as-of {
     display: none;
   }
-}
-@media (max-width: 600px) {
   .statusbar {
     column-gap: 8px;
   }
-  /* a dot says "connected"; anything else keeps its name */
-  .conn-connected .conn-label,
-  .statusbar .clock {
+}
+@media (max-width: 600px) {
+  .statusbar.offline .conn,
+  .statusbar .badge.stale,
+  .statusbar .clock,
+  /* room for a result: a dot that is fine is not missed, and one that is not says so by its colour */
+  .statusbar:has(.order-results.some) .conn-connected,
+  .statusbar:has(.order-results.some) .conn-label {
     display: none;
   }
 }
-/* the plot's own legend and axis have the price */
+/* no room for the price beside the symbol */
 @container (max-width: 190px) {
   .quote-head {
     display: none !important; /* over the canvas's own style */
@@ -2415,17 +2488,29 @@ body:has(.app.locked) .modal-backdrop {
 .inflight .error-box button {
   margin-left: 6px;
 }
+/* what happened as one sentence, its buttons at the right */
 .inflight-row {
-  padding: 4px 8px;
-}
-.inflight-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 2px 8px;
+  padding: 4px 8px;
+}
+.inflight-what {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inflight-what > * + *::before {
+  content: ' · ';
+}
+.inflight-acts {
+  display: flex;
+  flex-wrap: wrap;
   gap: 3px 6px;
 }
-.inflight-head b {
-  margin-right: 4px;
+.inflight-row > .down {
+  flex: 0 0 100%;
 }
 /* a low panel: the notice is its one line of buttons, and the rows need the room of the column names */
 @container panel (max-height: 190px) {
@@ -2448,21 +2533,21 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
-/* a scroll bar that takes up space would push Acknowledge off that line; narrower it is off anyway, and the bar leads to it */
-@container panel (max-height: 190px) and (min-width: 236px) and (max-width: 260px) {
-  .notices {
-    scrollbar-width: none;
+/* what to do comes first: it stays in view where the panel leaves this block one line */
+@container panel (max-height: 190px) or (max-width: 440px) {
+  .inflight-acts {
+    order: -1;
+    flex: 0 0 100%;
+  }
+  .inflight-what {
+    flex-basis: 100%;
   }
 }
 @container panel (max-height: 190px) and (max-width: 260px) {
-  .inflight-head .if-room {
-    display: none;
+  .notices {
+    scrollbar-width: none;
   }
-  .inflight-head b {
-    margin-right: 0;
-    text-transform: capitalize;
-  }
-  .inflight-head button.small {
+  .inflight-acts button.small {
     padding-inline: 5px;
   }
 }
@@ -2503,39 +2588,194 @@ body:has(.app.locked) .modal-backdrop {
   text-align: left;
   white-space: normal;
 }
-/* what came of the orders sent: the account and the verdict stand out, the rest is what was asked */
-.order-results {
-  max-height: 30vh;
-  overflow: auto;
-  border-bottom-color: var(--line-strong);
-  user-select: text;
+/*
+ * What came of the orders sent, in the middle of the status bar: the newest on
+ * one line, all of them in a list over the desk. The account and the verdict
+ * stand out, the rest is what was asked.
+ */
+.statusbar > .order-results {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  overflow: visible; /* its list opens over the desk */
 }
-.order-results .alarm > span:first-child {
-  flex: 1;
+.statusbar > .order-results.some {
+  min-width: 118px; /* "2 results · Show" */
 }
-.result-ok .verdict {
-  color: var(--up);
+.order-results.wide {
+  position: relative;
 }
-.result-warn .verdict {
-  color: var(--warn);
+.result-ok {
+  --mark: var(--up);
+  --say: var(--up);
+  --tint: #10231b;
 }
-.result-bad .verdict {
-  color: #ff9aa1;
+.result-warn {
+  --mark: var(--warn);
+  --say: #f0b84e;
+  --tint: #2c2210;
 }
-/* what worked, over the desk so that nothing moves for it */
-.order-done {
-  position: fixed;
-  left: 8px;
-  bottom: 30px; /* above the status bar */
-  z-index: 900;
-  max-width: min(70vw, 720px);
-  padding: 4px 10px;
+.result-bad {
+  --mark: var(--down);
+  --say: #ff9aa1;
+  --tint: #371619;
+}
+.order-results .verdict {
+  color: var(--say);
+}
+.order-results b {
+  color: var(--text-strong);
+}
+.results-bar {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  max-width: 920px;
+}
+.results-bar .result {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.results-bar .result,
+.results-more {
+  height: 18px;
+  background: var(--tint);
+  border: 0;
+  border-left: 3px solid var(--mark);
+  border-radius: var(--radius);
+}
+.results-bar .words {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 7px;
+  background: none !important;
+  border: 0;
+}
+.results-bar .words > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.results-bar .words > b {
+  flex: none;
+}
+/* what was asked gives way to what came of it */
+.results-bar .words > .about {
+  flex-shrink: 100;
+  min-width: min(86px, 24%); /* side, size and symbol, wherever they fit */
+  color: var(--text);
+}
+.results-bar .verdict {
+  font-weight: 600;
+}
+.order-results button.ghost {
+  flex: none;
+  padding: 0 7px;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: #ffffff50;
+  text-underline-offset: 2px;
+}
+.order-results button.ghost:hover {
+  background: #ffffff1c;
+}
+.results-bar button:focus-visible {
+  outline-offset: -1px;
+}
+.results-more {
+  flex: none;
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 8px;
+}
+.results-more .verdict {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.results-more .act {
+  flex: none;
+  color: var(--say);
+  font-weight: 600;
+  white-space: pre;
+}
+.results-more:hover:not(:disabled) {
+  background: var(--tint);
+  border-color: var(--mark);
+  filter: brightness(1.25);
+}
+.results-more i {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-left: 6px;
+  margin-top: -3px;
+  border: solid var(--say);
+  border-width: 0 1.5px 1.5px 0;
+  rotate: 45deg;
+}
+.results-more i.up {
+  margin-top: 3px;
+  rotate: 225deg;
+}
+/* the eye is on the ticket or the chart when it comes */
+@media (prefers-reduced-motion: no-preference) {
+  .results-bar .result.new {
+    animation: result-new 1.6s ease-out;
+  }
+}
+@keyframes result-new {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--mark) 40%, var(--tint));
+    box-shadow: 0 0 0 2px var(--mark);
+  }
+}
+.results-list {
+  position: absolute;
+  z-index: 950;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 4px);
+  max-width: 920px;
+  max-height: min(60vh, 480px);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column-reverse; /* the newest nearest the bar, and in view first */
+  overflow: hidden auto;
   background: var(--panel-2);
   border: 1px solid var(--line-strong);
-  border-left: 2px solid var(--up);
-  border-radius: var(--radius);
+  border-radius: 4px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.75);
   font-size: 12px;
-  pointer-events: none;
+  line-height: 1.45;
+  white-space: normal;
+  user-select: text;
+}
+.order-results:not(.wide) .results-list {
+  left: 8px;
+  right: 8px;
+}
+.results-list .result {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 6px 6px 10px;
+  border-left: 3px solid var(--mark);
+}
+.results-list .result + .result {
+  border-bottom: 1px solid var(--line);
+}
+.results-list .words {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .cancel-done {
   margin-bottom: 10px;
@@ -2557,27 +2797,11 @@ body:has(.app.locked) .modal-backdrop {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-.alarm-bar {
-  border-bottom: 1px solid var(--down);
-}
-.alarm {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  padding: 4px 10px;
-  font-size: 12px;
-}
-.alarm-critical {
-  color: var(--down);
-}
-.alarm-warning {
-  color: var(--warn);
-}
-/* over dialogs and the lock screen; it stands where the title bar was, so the same room for the traffic lights */
+/* over dialogs and the lock screen; it stands over the title bar, so the same room for the traffic lights */
 .unsaved-notice {
-  position: relative;
+  position: fixed;
+  inset: 0 0 auto;
   z-index: 6000;
-  flex: none;
   min-height: 30px;
   padding: 7px 12px 6px 80px;
   background: #3a1518;

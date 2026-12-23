@@ -33,10 +33,17 @@ export function cancelGroups(intents: OrderIntent[]): { title: string; lines: st
   })
 }
 
-/** Why an order action did not happen, if it definitely did not (unknown and still-being-cancelled are not failures, nor is a cancel whose order ended). */
+/** "Refused: Too late": what happened, then why, and neither twice. */
+export function outcomeWords(what: string, why?: string): string {
+  const reason = why?.trim().replace(new RegExp(`^${what}: *`, 'i'), '').replace(/\.$/, '')
+  return reason && reason.toLowerCase() !== what.toLowerCase() ? `${what}: ${reason}` : what
+}
+
+/** What an order action came to that did not happen, if it definitely did not (unknown and still-being-cancelled are not failures, nor is a cancel whose order ended). */
 export function cancelFailure(i: OrderIntent): string | undefined {
   if (['accepted', 'pending', 'unknown', 'settled'].includes(i.outcome) || endedOtherwise(i)) return undefined
-  return `${i.outcome}${i.error ? `: ${i.error}` : i.broker?.rejectReason ? `: ${i.broker.rejectReason}` : ''}`
+  if (i.outcome === 'expired') return 'Expired before it was sent'
+  return outcomeWords(i.outcome === 'reviewed' ? 'Not sent' : i.outcome[0].toUpperCase() + i.outcome.slice(1), i.error || i.broker?.rejectReason)
 }
 
 /** A send of this computer that it still follows, or that was shown as unknown, turned out to have failed. */

@@ -151,6 +151,16 @@ async function closeApp(app: ElectronApplication, child: ChildProcess, quitLog: 
 /** A panel by kind: watchlist, positions, orders, account, ticket, chain, chart, timesales. */
 export const panel = (page: Page, kind: string) => page.locator(`[data-panel="${kind}"]`).first()
 
+/** What came of orders and stays until dismissed: the line in the status bar shows the newest, `openResults` all. */
+export const results = (page: Page) => page.locator('.order-results .result:not(.result-ok)')
+/** What worked, which fades by itself. */
+export const doneResult = (page: Page) => page.locator('.order-results .result.result-ok')
+/** Opens the list of every result; it closes by itself once the last one is dismissed. */
+export async function openResults(page: Page) {
+  await page.locator('.results-bar .words, .results-more').last().click()
+  await expect(page.locator('.results-list')).toBeVisible()
+}
+
 /** Bring a tabbed panel to the front by its tab title. */
 export async function showTab(page: Page, title: string) {
   await page.locator('.dv-tab', { hasText: title }).first().click()

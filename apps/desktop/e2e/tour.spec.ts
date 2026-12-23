@@ -93,7 +93,7 @@ test('tour', async () => {
   await server.stop()
   a = await launch({ home, server })
   await a.page.setViewportSize({ width: 1680, height: 1000 }).catch(() => {})
-  await expect(a.page.locator('.conn-banner')).toBeVisible({ timeout: 5000 })
+  await expect(a.page.getByRole('button', { name: 'Reconnect' })).toBeVisible({ timeout: 5000 })
   await a.page.waitForTimeout(500)
   await a.page.screenshot({ path: `${out}/12-cached-offline.png` })
 })

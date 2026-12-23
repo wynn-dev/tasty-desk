@@ -27,8 +27,9 @@ const CONTRACT = /\.\/[A-Z0-9]+\s+[A-Z0-9]+\s+\d{6}[CP]\d+(?:\.\d+)?|\b[A-Z0-9][
 /**
  * Text that names contracts by code, for a person: "Buy to Open 1 SPY
  * 12/29/26 690C (Equity Option)". The name says everything the code does. The
- * one place where the words of a server or of tastytrade are changed: what is
- * shown and what is signed both go through it, so they stay the same text.
+ * one function that changes the words of a server or of tastytrade, for the
+ * callers that use it: the ticket's reviews, order results, and what Touch ID
+ * or Face ID says. A line shown without it keeps its codes.
  */
 export const plainWords = (text: string) => text.replace(CONTRACT, (code) => nameOf(code, code.startsWith('.') ? 'Future Option' : 'Equity Option'))
 

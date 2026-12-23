@@ -278,7 +278,7 @@ test('offline restarts preserve the last account refresh time', async () => {
   const cache = () => JSON.parse(readFileSync(join(home, 'cache.json'), 'utf8'))
   const first = cache()
   a = await launch({ home, server })
-  await expect(a.page.locator('.conn-banner')).toContainText('Showing data from')
+  await expect(a.page.locator('.statusbar .badge.stale')).toHaveAttribute('title', /Showing data from/)
   const restarted = await a.page.evaluate(async () => (await window.tasty.init()).boot.freshness)
   await a.close({ keepHome: true })
   const second = cache()

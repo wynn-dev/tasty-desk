@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
 import { dropProxy } from './dropProxy'
-import { confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, showTab, type LaunchOptions, type Launched } from './app'
+import { confirmCancel, doneResult, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, results, showTab, type LaunchOptions, type Launched } from './app'
 
 // Positions, Orders and the ticket always say what happened (desktop sweep
 // D7-D11, D13, P3-P5), against a simulator server.
@@ -262,7 +262,7 @@ test('P4: the review countdown never exceeds the time the review is valid', asyn
   expect(Math.min(...seen)).toBeLessThan(Math.max(...seen))
 })
 
-test('D13: a failed Recheck or Acknowledge says so and keeps the outcome unresolved', async () => {
+test('D13: a failed Recheck or Dismiss says so and keeps the outcome unresolved', async () => {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'submit', kind: 'fail-before' }]), TDSRV_SIM_RECONCILE: '600000,600000' } })
   try {
     const page = await open({ server })
@@ -280,8 +280,9 @@ test('D13: a failed Recheck or Acknowledge says so and keeps the outcome unresol
     await box.getByRole('button', { name: 'Recheck' }).click()
     await expect(box).toContainText('Recheck failed')
     await expect(box).toContainText('Outcome unknown')
-    for (const name of ['Recheck', 'Acknowledge']) {
+    for (const name of ['Recheck', 'Dismiss']) {
       await row.getByRole('button', { name }).click()
+      if (name === 'Dismiss') await page.getByRole('button', { name: 'I checked, dismiss' }).click()
       await expect(row).toContainText(`${name} failed`)
       await expect(row).toContainText('Outcome unknown')
       await expect(row.getByRole('button', { name })).toBeEnabled()
@@ -380,7 +381,7 @@ for (const how of ['answered', 'lost'] as const)
     await held[how === 'lost' ? 'lose' : 'release'](0)
     // what happened to it is said, under its own order; the new values are a new order
     // (the answer that was lost is known from the server: it did go out)
-    await expect(page.locator('.order-done')).toContainText(/BUY 1 AAPL · LMT 1\.00.*Sent #\d+/)
+    await expect(doneResult(page)).toContainText(/BUY 1 AAPL · LMT 1\.00.*Sent #\d+/)
     await expect(send).toBeEnabled()
     await onlyOrders(page, [1])
   })
@@ -431,7 +432,7 @@ test('D13: a failed Dismiss of a late failure says so and keeps the notice', asy
     await expect(orders.locator('.inflight-row')).toHaveCount(2)
     proxy.restore()
     await page.evaluate(() => void (window as any).tasty.reconnectServer())
-    const notice = page.locator('.order-results .alarm', { hasText: 'Did not go through: refused' })
+    const notice = results(page).filter({ hasText: 'Refused: ' })
     await expect(notice).toHaveCount(1)
     await cut(page)
     await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/)

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CME_SESSION,
   DEFAULT_SYMBOL_STATE,
@@ -27,13 +27,12 @@ import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
-import { getGridTheme } from '../components/canvasGrid'
 import { Modal } from '../components/Modal'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtExact, fmtPct, fmtPrice } from '../format'
+import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
 import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
-import { cancelTrailingFlush, getQuote, release, retain, scheduleTrailingFlush, subscribeQuote } from '../store/quotes'
+import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
 import {
@@ -75,71 +74,6 @@ const SERIES_LABEL: Record<SeriesType, string> = {
 
 const MORE_INTERVALS = INTERVALS.filter((i) => !FAVORITE_INTERVALS.includes(i))
 const sessionFor = (streamer: string | undefined) => (streamer?.startsWith('/') ? CME_SESSION : US_EQUITY_SESSION)
-
-const ChartQuoteHead = memo(function ChartQuoteHead({ streamer }: { streamer: string | undefined }) {
-  const ref = useRef<HTMLCanvasElement>(null)
-  useLayoutEffect(() => {
-    const canvas = ref.current
-    if (!canvas) return
-    if (!streamer) {
-      canvas.style.display = 'none'
-      return
-    }
-    const ctx = canvas.getContext('2d', { alpha: false })
-    if (!ctx) return
-    const theme = getGridTheme()
-    const dpr = window.devicePixelRatio || 1
-    const cssW = 165
-    const cssH = 18
-    canvas.width = Math.round(cssW * dpr)
-    canvas.height = Math.round(cssH * dpr)
-    canvas.style.width = `${cssW}px`
-    canvas.style.height = `${cssH}px`
-
-    retain([streamer])
-    let prevTxt = ''
-    let prevColor = ''
-    let shown = false
-    const apply = (q: import('@shared/types').Quote | undefined) => {
-      const last = q?.last
-      if (last === undefined) {
-        if (shown) {
-          canvas.style.display = 'none'
-          shown = false
-        }
-        return
-      }
-      const chg = q?.prevClose ? last - q.prevClose : undefined
-      const color = chg === undefined || !Number.isFinite(chg) || chg === 0 ? theme.text : chg > 0 ? theme.up : theme.down
-      const txt =
-        chg !== undefined && q?.prevClose
-          ? `${fmtPrice(last)} ${chg > 0 ? '+' : ''}${chg.toFixed(2)} (${fmtPct(chg / q.prevClose)})`
-          : fmtPrice(last)
-      if (shown && txt === prevTxt && color === prevColor) return
-      prevTxt = txt
-      prevColor = color
-      if (!shown) {
-        canvas.style.display = 'inline-block'
-        shown = true
-      }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      ctx.fillStyle = theme.panel
-      ctx.fillRect(0, 0, cssW, cssH)
-      ctx.font = theme.fontBold
-      ctx.fillStyle = color
-      ctx.textBaseline = 'middle'
-      ctx.textAlign = 'right'
-      ctx.fillText(txt, cssW, cssH / 2)
-    }
-    apply(getQuote(streamer))
-    const off = subscribeQuote(streamer, apply)
-    return () => {
-      off()
-      release([streamer])
-    }
-  }, [streamer])
-  return <canvas ref={ref} className="quote-head" style={{ display: 'none', verticalAlign: 'middle' }} />
-})
 
 /** a dragged order line, waiting for its review and confirmation */
 type Pending = { order: Order; price: number; from?: number }
@@ -650,8 +584,6 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
             Auto
           </button>
         </div>
-        <span className="spacer" />
-        <ChartQuoteHead streamer={streamer} />
       </Toolbar>
       <div className="chart-body">
         <DrawingRail

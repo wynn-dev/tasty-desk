@@ -363,16 +363,17 @@ describe('a bracket is followed until none of its exits can be lost', () => {
     expect(hear(seenLost(one, ids(one, 'take profit')), at('Filled', 'Cancelled', 'Rejected'))).toBeUndefined()
   })
 
-  it('one that was dismissed stays so until another order ends', () => {
+  it('one that was dismissed stays so until another order of it ends', () => {
     const said = hear(sent, at('Filled', 'Live', 'Rejected'))!
     const seen = hear(seenLost(said, ids(said, 'stop loss')), at('Filled', 'Live', 'Rejected'))!
     expect(seen.lost).toEqual([])
-    // the take profit is cancelled from here: no news of the stop
+    // the take profit is cancelled from here: no news of either, and nothing is left to lose
     const cancel = intent({ id: 'c', operation: 'cancel', outcome: 'accepted', broker: { orders: [{ id: '2', role: 'target' }] } })
-    expect(lost(hear(seen, at('Filled', 'Cancelled', 'Rejected'), 50, { intents: [cancel] }))).toEqual(['take profit'])
-    expect(lost(hear(seen, at('Filled', 'Expired', 'Rejected')))).toEqual(['take profit', 'stop loss'])
+    expect(lost(hear(seen, at('Filled', 'Cancelled', 'Rejected'), 50, { intents: [cancel] }))).toBeUndefined()
+    // it is lost elsewhere: that is news, and the stop is not
+    expect(lost(hear(seen, at('Filled', 'Expired', 'Rejected')))).toEqual(['take profit'])
     // dismissed as it was said a moment before the other one ended
-    expect(lost(seenLost(hear(said, at('Filled', 'Expired', 'Rejected'))!, ids(said, 'stop loss')))).toEqual(['take profit', 'stop loss'])
+    expect(lost(seenLost(hear(said, at('Filled', 'Expired', 'Rejected'))!, ids(said, 'stop loss')))).toEqual(['take profit'])
   })
 
   it('one that was dismissed is news again when it worked meanwhile, also while nobody looked', () => {

@@ -73,14 +73,14 @@ const CASES: [string, Is[], OrderIntent[], { lost: string[]; ended?: string; ifF
   ['the entry was changed here, and the stop was rejected', [entry('Cancelled'), tp('Live'), sl('Rejected'), entry('Filled', { id: '4', from: '1' })], [change('1', '4')], { lost: [SL], ended: '#3 Rejected' }],
   ['the entry was changed here and waits, and the stop was rejected', [entry('Cancelled'), tp('Contingent'), sl('Rejected'), entry('Live', { id: '4', from: '1' })], [change('1', '4')], { lost: [SL], ended: '#3 Rejected', ifFilled: true }],
   // what a cancel from here was not for (M9)
-  ['a new stop came after the group was cancelled from here, and was cancelled elsewhere', [entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Cancelled', { id: '5', from: '3' })], [cancel(['2', '3'], 'accepted', ['5'])], { lost: [TP, SL], ended: '#2 Cancelled, #3 Cancelled, #5 Cancelled' }],
+  ['a new stop came after the group was cancelled from here, and was cancelled elsewhere', [entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Cancelled', { id: '5', from: '3' })], [cancel(['2', '3'], 'accepted', ['5'])], { lost: [SL], ended: '#2 Cancelled, #3 Cancelled, #5 Cancelled' }, { lost: [TP, SL], ended: '#2 Cancelled, #3 Cancelled, #5 Cancelled' }],
   ['the new stop was cancelled from here', [entry('Filled'), tp('Live'), sl('Cancelled'), sl('Cancelled', { id: '5', from: '3' })], [cancel(['5'])], { lost: [] }, { lost: [SL], ended: '#3 Cancelled, #5 Cancelled' }],
   // a cancel nobody knows the outcome of excuses nothing, sent from this computer or from another device (M10, M11)
   ...(['unknown', 'settled', 'rejected', 'refused', 'pending'] as const).flatMap((outcome): (typeof CASES)[number][] => [
     [`the stop was rejected, and a cancel of both is ${outcome}`, [entry('Filled'), tp('Live'), sl('Rejected')], [cancel(['2', '3'], outcome)], { lost: [SL], ended: '#3 Rejected' }],
     [`the stop was cancelled, and a cancel of both is ${outcome}`, [entry('Filled'), tp('Live'), sl('Cancelled')], [cancel(['2', '3'], outcome)], { lost: [SL], ended: '#3 Cancelled' }]
   ]),
-  ['the stop was rejected or expired, whatever was cancelled from here', [entry('Filled'), tp('Cancelled'), sl('Rejected')], [cancel(['2', '3'])], { lost: [TP, SL], ended: '#2 Cancelled, #3 Rejected' }],
+  ['the stop was rejected or expired, whatever was cancelled from here', [entry('Filled'), tp('Cancelled'), sl('Rejected')], [cancel(['2', '3'])], { lost: [SL], ended: '#2 Cancelled, #3 Rejected' }, { lost: [TP, SL], ended: '#2 Cancelled, #3 Rejected' }],
   // the stop became a limit (M12)
   ['the stop became a limit, which works, and the take profit was rejected', [entry('Filled'), tp('Rejected', rejected), sl('Cancelled'), tp('Live', { id: '5', from: '3' })], [change('3', '5')], { lost: [SL], ended: '#2 Rejected: Exchange closed, #3 Cancelled' }],
   ['the stop became a limit, and both work', [entry('Filled'), tp('Live'), sl('Cancelled'), tp('Live', { id: '5', from: '3' })], [change('3', '5')], { lost: [SL], ended: '#3 Cancelled' }],
@@ -121,6 +121,20 @@ describe('the exits a bracket asked for and no longer has', () => {
     const before = look([entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Live', { id: '4', from: '2' })], [cancel(['3']), change('2', '4')]).facts
     const all = [entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Cancelled', { id: '4', from: '2' }), tp('Live', { id: '5', from: '4' })]
     for (const orders of [all, all.slice(-1)]) expect(look(all, [cancel(['3']), change('2', '4')], orders.map((o) => inAccount(o)), before)).toMatchObject({ lost: [{ exit: SL }], excused: [] })
+  })
+  it('nor an earlier one that worked beside it (M16)', () => {
+    const at = (three: Is, ...more: Is[]) => [entry('Filled'), tp('Cancelled'), three, sl('Cancelled', { id: '4', from: '2' }), ...more]
+    const here = [change('2', '4'), cancel(['4'])]
+    const before = look(at(sl('Live')), here).facts
+    const limit = tp('Live', { id: '5', from: '3' })
+    for (const orders of [at(sl('Cancelled'), limit), [limit]]) expect(look(at(sl('Cancelled'), limit), here, orders.map((o) => inAccount(o)), before)).toMatchObject({ lost: [{ exit: SL, ended: ['3'] }] })
+    // both cancelled from here
+    expect(look(at(sl('Cancelled')), [...here, cancel(['3'])])).toMatchObject({ lost: [], excused: [{ exit: TP }, { exit: SL }] })
+  })
+  it('of two orders that took the place of one, one that is that exit and was not rejected is enough', () => {
+    const all = (five: string) => [entry('Filled'), tp('Live'), sl('Cancelled'), tp('Rejected', { id: '4', from: '3' }), sl(five, { id: '5', from: '3' })]
+    expect(look(all('Cancelled'), [cancel(['5'])])).toMatchObject({ lost: [], excused: [{ exit: SL }] })
+    expect(look(all('Rejected'), [cancel(['5'])])).toMatchObject({ lost: [{ exit: SL, ended: ['3', '5'] }] })
   })
   it('all exits taken off from here says nothing of one that was never heard of', () => {
     expect(look([entry('Filled'), tp('Cancelled')], [cancel(['2'])]).lost.map((l) => l.exit)).toEqual([SL])

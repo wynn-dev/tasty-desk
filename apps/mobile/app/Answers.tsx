@@ -36,10 +36,10 @@ function useBrackets(): SentBracket[] {
   return sentTo(list, serverId, env)
 }
 
-/** Whether either of the two below shows anything. */
-export function useTold(): boolean {
-  const answers = useAnswers().length > 0
-  return useBrackets().some((b) => b.lost.length > 0) || answers
+/** How many the two below show. */
+export function useTold(): number {
+  const answers = useAnswers().length
+  return useBrackets().reduce((n, b) => n + b.lost.length, answers)
 }
 
 export const Answers = () => (

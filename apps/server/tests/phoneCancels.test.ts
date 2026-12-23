@@ -645,6 +645,23 @@ describe('an entry that filled does not hide that its bracket lost an exit', () 
     expect(lost(b.id)[0]).toMatchObject({ exit: 'stop loss', ended: [String(b.stop.id)] })
   }, 15_000)
 
+  it('the server dropped its record after 90 days, and then the stop is cancelled elsewhere', async () => {
+    const b = await sentBracket()
+    sim().fillNow(b.entry.id, 1)
+    await waitFor(() => app.account.get()?.orders.find((o) => o.id === String(b.stop.id))?.status === 'Live', 3000, 'the exits to work')
+    await app.unpair()
+    h.store.db.query('UPDATE intents SET created_at = ? WHERE id = ?').run(Date.now() - 91 * 86400_000, b.id)
+    h.server.engine.intents.prune()
+    await pairWith(h)
+    await waitFor(() => app.accountLive.get(), 5000, 'the account')
+    await expect(app.getClient().call('intents.get', { intentId: b.id })).rejects.toThrow()
+    expect(known(b.id)).toBeUndefined()
+    expect(lost(b.id)).toEqual([])
+    sim().setStatus(b.stop, 'Cancelled')
+    await waitFor(() => lost(b.id).length, 8000, 'the loss')
+    expect(lost(b.id).map((l) => l.text)).toEqual([`No stop loss is working for bracket #${b.complexOrderId} (AMD, …0001). Ended: #${b.stop.id} Cancelled.`])
+  }, 25_000)
+
   for (const [name, end] of Object.entries({
     'the bracket is cancelled from the phone': async (b: Awaited<ReturnType<typeof sentBracket>>) => {
       await app.reviewCancel({ accountNumber: A1, complexOrderId: b.complexOrderId })

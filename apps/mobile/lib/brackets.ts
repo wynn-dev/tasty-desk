@@ -5,9 +5,11 @@
 // When an exit is gone, and the words for it, are packages/core/src/brackets.ts;
 // lib/orders.ts looks at it after every report that may say so.
 import type { BracketExits, BracketFacts, ExitName, LostExit } from '@tasty-desk/core/brackets'
-import type { Env, Order } from '@tasty-desk/core/types'
+import type { Env, Order, OrderIntent } from '@tasty-desk/core/types'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
+
+type BracketRecord = Pick<OrderIntent, 'id' | 'accountNumber' | 'env' | 'operation' | 'outcome' | 'updatedAt' | 'request' | 'broker'>
 
 export interface SentBracket {
   /** its intent */
@@ -17,6 +19,8 @@ export interface SentBracket {
   accountNumber: string
   /** what is known of its orders beside its own record, which the server and the account forget */
   facts?: BracketFacts
+  /** the last its server said of it, which drops its record after 90 days, whatever still works */
+  record?: BracketRecord
   /** the exits it lost, not dismissed yet */
   lost: LostExit[]
   /** those whose loss was dismissed, with the orders that had ended by then: another one is news */
@@ -62,6 +66,18 @@ export function judged(b: SentBracket, x: BracketExits, now = Date.now()): SentB
   if (over && (x.filled || now - endedAt! > FORGET_MS)) return undefined
   const next = { ...b, facts: x.facts, lost, endedAt }
   return JSON.stringify([next.facts, lost, endedAt]) === JSON.stringify([b.facts, b.lost, b.endedAt]) ? b : next
+}
+
+/** `b`, with what its server says of it now. */
+export function recorded(b: SentBracket, { id, accountNumber, env, operation, outcome, updatedAt, request, broker }: BracketRecord): SentBracket {
+  const record = { id, accountNumber, env, operation, outcome, updatedAt, request, broker }
+  return JSON.stringify(record) === JSON.stringify(b.record) ? b : { ...b, record }
+}
+
+/** Whether the account still lists an order of `b`. */
+export const listedOf = (b: SentBracket, orders: readonly Order[]) => {
+  const { complexOrderId, orders: own = [] } = b.record?.broker ?? {}
+  return orders.some((o) => (!!complexOrderId && o.complexOrderId === complexOrderId) || own.some((x) => x.id === o.id))
 }
 
 /** This loss was seen, as it was said then. */

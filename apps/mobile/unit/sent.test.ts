@@ -582,6 +582,41 @@ describe('a bracket this phone sent loses an exit', () => {
     expect(app.brackets.get()).toEqual([])
   })
 
+  it.each(['mock', 'production'])('its server dropped its old record while the exits still work (%s): it is followed by the account, also after a restart', async (env) => {
+    await arrive()
+    world.disk.set('td.brackets', world.disk.get('td.brackets')!.replaceAll('"mock"', `"${env}"`))
+    world.server = { ...serverOf('home'), env }
+    await forceQuit()
+    await arrive()
+    await wait()
+    expect(app.intents.get()).toEqual([])
+    expect(app.brackets.get()).toHaveLength(1)
+    expect(said()).toEqual([])
+    await arrive([held('2', 'Live'), held('3', 'Cancelled')])
+    await wait()
+    expect(said()).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.'])
+  })
+
+  it('its server dropped its old record and an exit was gone before the phone was back: told on a real account', async () => {
+    await arrive()
+    world.disk.set('td.brackets', world.disk.get('td.brackets')!.replaceAll('"mock"', '"production"'))
+    world.server = { ...serverOf('home'), env: 'production' }
+    await forceQuit()
+    await arrive([held('2', 'Live')])
+    await wait()
+    expect(said()).toEqual([expect.stringMatching(/^No stop loss is working for bracket #50/)])
+  })
+
+  it('a simulator that was restarted forgets the orders too: nothing is said, and it is not followed any more', async () => {
+    await arrive()
+    world.server.intents.clear()
+    await forceQuit()
+    await arrive([])
+    await wait()
+    expect(said()).toEqual([])
+    expect(app.brackets.get()).toEqual([])
+  })
+
   it('away at another server nothing of it changes', async () => {
     await arrive(REJECTED)
     app.clearIntents()

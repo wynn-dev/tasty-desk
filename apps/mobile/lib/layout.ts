@@ -134,14 +134,18 @@ export const cornerHeight = (s: Space) => Math.max(s.tl?.height ?? 0, s.tr?.heig
 /** The width left between the corners. */
 export const besideCorners = (width: number, s: Space) => width - s.left - s.right - (s.tl?.width ?? 0) - (s.tr?.width ?? 0)
 
+/** How high the notices get in `height`: at least one with the button that closes it. */
+export const noticesMost = (height: number) => Math.max(56, Math.floor(height / 3))
+
 /**
- * What notices keep clear at their sides, standing across `pane` from `y` down:
- * a housing deeper than the bar above them reaches into them, and would cover
- * the button that closes one.
+ * The room of the notices that stand across `pane` from `y` down. At the sides
+ * they keep clear of a housing deeper than the bar above them, which would
+ * cover the button that closes one. However many there are, they take a third
+ * of the height (`most`) and scroll, so the screen under them stays in use.
  */
-export function noticeSides(w: Window, pane: Rect, y: number): { left: number; right: number } {
+export function noticeRoom(w: Window, pane: Rect, y: number): { left: number; right: number; most: number } {
   const s = spaceIn(w, { ...pane, y, height: pane.y + pane.height - y })
-  return { left: s.tl?.width ?? 0, right: s.tr?.width ?? 0 }
+  return { left: s.tl?.width ?? 0, right: s.tr?.width ?? 0, most: noticesMost(pane.y + pane.height - y) }
 }
 
 /**

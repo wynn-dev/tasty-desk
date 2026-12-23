@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerRows, noticeSides, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
+import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerRows, noticeRoom, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, closedLeft, closedRight, flat, upright, book, tabletop, iphone, iphoneSide } = DUO_POSES
@@ -212,15 +212,30 @@ describe('notices under the bars', () => {
     for (const [name, p] of Object.entries(DUO_POSES))
       for (const chart of [false, true]) {
         const { pane, y } = under(p, chart)
-        const { left, right } = noticeSides(p, pane, y)
+        const { left, right } = noticeRoom(p, pane, y)
         const at = { x: pane.x + left, right: pane.x + pane.width - right }
         for (const o of p.occlusions) if (y < o.y + o.height && y + 54 > o.y) expect(at.right <= o.x || at.x >= o.x + o.width, `${name} ${chart}`).toBe(true)
         expect(at.right - at.x, name).toBeGreaterThanOrEqual(320)
       }
   })
 
+  it('however many there are, leave the screen under them and the tab bar in view', () => {
+    const turned = { ...iphone, width: 874, height: 402, insets: { top: 0, right: 62, bottom: 20, left: 62 }, occlusions: [] }
+    for (const [name, p] of Object.entries({ ...DUO_POSES, iphone, turned })) {
+      const { pane, y } = under(p, false)
+      const { most } = noticeRoom(p, pane, y)
+      const tabs = chooseLayout(p).mode === 'compact' ? 51 + p.insets.bottom : 0
+      expect(most, name).toBeGreaterThanOrEqual(56)
+      // 28 for the line that counts them
+      expect(pane.y + pane.height - y - 28 - most - tabs, name).toBeGreaterThanOrEqual(140)
+    }
+  })
+
   it('go in beside a housing that reaches past the bar, and take the whole width under one that does not', () => {
-    const sides = (p: LayoutInput, chart = false) => noticeSides(p, under(p, chart).pane, under(p, chart).y)
+    const sides = (p: LayoutInput, chart = false) => {
+      const { left, right } = noticeRoom(p, under(p, chart).pane, under(p, chart).y)
+      return { left, right }
+    }
     expect(sides(flat)).toEqual({ left: 0, right: 90 })
     expect(sides(closed)).toEqual({ left: 0, right: 0 })
     expect(sides(closed, true)).toEqual({ left: 0, right: 90 })

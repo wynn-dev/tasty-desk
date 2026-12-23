@@ -15,7 +15,7 @@ import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer, signingClient, takeIntents } from './conn'
 import { account, accountLive, chooseAccount, everyOrder, ordersOf, positionQty } from './data'
-import { brackets, dropBracket, followBracket, judged, saveBrackets } from './brackets'
+import { brackets, dropBracket, followBracket, judged, listedOf, recorded, saveBrackets } from './brackets'
 import { orderNow } from './changed'
 import { confirmTrade } from './device'
 import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome } from './intents'
@@ -145,7 +145,10 @@ onServer('ready', () => void askSent())
 /** The brackets sent to this server, as it is now. */
 const bracketsHere = () => sentTo(brackets.get(), getClient()?.server?.id, conn.get().status?.env)
 
-/** Ask what became of each bracket still followed: it can be older than what the server lists. One it has no record of loses nothing more. */
+/** Brackets their server has no record of any more. */
+const unrecorded = new Set<string>()
+
+/** Ask what became of each bracket still followed: it can be older than what the server lists. One it has no record of any more is followed by the account alone. */
 async function askBrackets() {
   if (!intentsListed.get()) return
   const c = getClient()
@@ -158,7 +161,10 @@ async function askBrackets() {
     } catch (e) {
       if (c !== getClient()) return
       if (!(e instanceof RpcError) || e.code !== ERR.notFound) again = true
-      else if (!brackets.get().find((b) => b.id === id)?.lost.length) dropBracket(id)
+      else {
+        unrecorded.add(id)
+        lookAtExits()
+      }
     }
   }
   if (again) setTimeout(() => c === getClient() && void askBrackets(), ASK_AGAIN_MS)
@@ -178,13 +184,17 @@ function lookAtExits() {
   const known = intents.get()
   saveBrackets(
     brackets.get().flatMap((b) => {
-      const i = here.includes(b) ? known.find((x) => x.id === b.id) : undefined
-      const orders = i && ordersOf(i.accountNumber)
-      if (!i || !orders) return b
+      const orders = here.includes(b) ? ordersOf(b.accountNumber) : undefined
+      if (!orders) return b
+      const gone = unrecorded.has(b.id)
+      // nothing to follow it by, or a simulator that was restarted, which forgets the orders too
+      if (gone && (!b.record || (b.env === 'mock' && !listedOf(b, orders)))) return b.lost.length ? b : []
+      const i = known.find((x) => x.id === b.id) ?? (gone ? (b.record as OrderIntent) : undefined)
+      if (!i) return b
       if (['refused', 'expired', 'denied'].includes(i.outcome)) return []
       const x = bracketExits(i, { orders, intents: known }, b.facts)
       if (x.wait) waits.push(x.wait)
-      return judged(b, x) ?? []
+      return judged(recorded(b, i), x) ?? []
     })
   )
   if (waits.length) lookAgain = setTimeout(lookAtExits, Math.min(...waits))

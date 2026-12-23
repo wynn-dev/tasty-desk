@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched } from './app'
+import { clickOption, expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // Only a new, deliberate press on a button sends, changes or cancels an order:
 // not the second click of a double click, not a held key, and not a press that
@@ -299,6 +299,171 @@ test('chain: crossing a quote boundary or scrolling one row during a press never
   await expect(panel(page, 'ticket').locator('.legs')).toContainText(/SPY .*C/)
   expect(await staged()).toEqual([next.symbol])
   await page.screenshot({ path: test.info().outputPath('chain-picked.png') })
+})
+
+/** Runs in the page, so that a press can come between two frames: `press` is one whole click, `cell` a call's ask, at the money or in a line of what is in view. */
+const chainHands = () => {
+  const el = document.querySelector('[data-panel="chain"] canvas.grid-canvas') as any
+  const w = window as any
+  w.hands = {
+    frames: async (n: number) => {
+      for (; n > 0; n--) await new Promise(requestAnimationFrame)
+    },
+    // a task of its own right after a frame, as a click is
+    afterFrame: async () => {
+      await w.hands.frames(1)
+      await w.hands.task()
+    },
+    task: () =>
+      new Promise((r) => {
+        const c = new MessageChannel()
+        c.port1.onmessage = r
+        c.port2.postMessage(0)
+      }),
+    cell: (line?: number) => {
+      const g = el.__grid
+      const r = line === undefined ? g.levels().atm : g.visibleRows()[0] + line
+      const { left, top } = el.getBoundingClientRect()
+      const { x, y } = g.cellPoint(r, 'cAsk')
+      return { x: left + x, y: top + y, symbol: g.getRow(r).call as string }
+    },
+    press: ({ x, y }: { x: number; y: number }) => {
+      for (const type of ['pointerdown', 'pointerup']) document.elementFromPoint(x, y)!.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0, pointerId: 1, isPrimary: true }))
+    },
+    /** how much is written where the prices are */
+    ink: () => {
+      const d = el.getContext('2d').getImageData(0, 60, el.width / 3, 120).data as Uint8ClampedArray
+      return d.filter((v, i) => i % 4 === 0 && v > 150).length
+    }
+  }
+}
+const drawnAtMoney = (chain: Locator) => expect.poll(() => chain.locator('canvas.grid-canvas').evaluate((el: any) => el.__grid?.still() && el.__grid.drawn(el.__grid.levels().atm, 'cAsk'))).toMatch(/\d/)
+
+test('chain: a new size never blanks the prices, and a click right then stages the option under it', async () => {
+  const { page, chain, staged } = await openChain()
+  await drawnAtMoney(chain)
+  await page.evaluate(chainHands)
+  for (const grow of [7, 40, 0]) {
+    const { ink, symbol } = await page.evaluate(async (grow) => {
+      const { hands } = window as any
+      ;(document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = `${grow}px`
+      await hands.afterFrame()
+      const at = hands.cell()
+      hands.press(at)
+      return { ink: hands.ink(), symbol: at.symbol }
+    }, grow)
+    expect.soft(ink, `${grow} px`).toBeGreaterThan(100)
+    await expect.poll(async () => (await staged()).at(-1), `${grow} px`).toBe(symbol)
+  }
+  expect(await staged()).toHaveLength(3)
+})
+
+test('chain: scrolled to the bottom, a grid that grows shows and stages the option that stays there', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: '±40', exact: true }).click()
+  await drawnAtMoney(chain)
+  await page.evaluate(chainHands)
+  const { before, first, later } = await page.evaluate(async () => {
+    const { hands } = window as any
+    const header = document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement
+    const scroller = document.querySelector('[data-panel="chain"] .grid-scroll') as HTMLElement
+    header.style.marginBottom = '88px'
+    await hands.frames(3)
+    scroller.scrollTop = scroller.scrollHeight
+    await hands.frames(3)
+    const before = scroller.scrollTop
+    // within a frame, as a window's new size is: the scroll event only comes with the next one
+    header.style.marginBottom = '0px'
+    await hands.task()
+    const at = hands.cell(2)
+    hands.press(at)
+    const first = { top: scroller.scrollTop, symbol: at.symbol }
+    await hands.frames(3)
+    return { before, first, later: { top: scroller.scrollTop, symbol: hands.cell(2).symbol } }
+  })
+  // the browser moved the rows down: there is no more to scroll
+  expect(first.top).toBeLessThan(before)
+  expect(first).toEqual(later)
+  await expect.poll(staged).toEqual([first.symbol])
+})
+
+test('chain: another tab and back keeps the chain at the money, or where the reader scrolled to', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: '±40', exact: true }).click()
+  await drawnAtMoney(chain)
+  const canvas = chain.locator('canvas.grid-canvas')
+  const place = () => canvas.evaluate((el: any) => ({ row: el.__grid.visibleRows()[0] as number, money: el.__grid.levels().atm as number, top: el.closest('.grid-scroll').scrollTop as number }))
+  await page.evaluate(() => ((document.querySelector('[data-panel="chain"]')!.closest('.dv-groupview') as HTMLElement).dataset.t = 'x'))
+  const tabs = page.locator('.dv-groupview[data-t=x] .dv-tab')
+  const awayAndBack = async () => {
+    await tabs.filter({ hasNotText: /chain/i }).first().click()
+    await expect(page.locator('[data-panel="chain"]')).toHaveCount(0)
+    await tabs.filter({ hasText: /chain/i }).click()
+    await drawnAtMoney(chain)
+  }
+  const before = await place()
+  expect(before.row).toBeGreaterThan(0)
+  await awayAndBack()
+  const after = await place()
+  // the price may have moved a row meanwhile: the money keeps its place
+  expect(Math.abs(after.row - after.money - (before.row - before.money))).toBeLessThanOrEqual(1)
+
+  await canvas.hover()
+  await page.mouse.wheel(0, 66)
+  await expect.poll(async () => (await place()).row).toBe(after.row + 3)
+  const scrolled = await place()
+  await awayAndBack()
+  expect(await place()).toMatchObject({ row: scrolled.row, top: scrolled.top })
+  const { symbol } = await clickOption(page, chain, 'cAsk', { rows: 1 })
+  await expect.poll(staged).toEqual([symbol])
+})
+
+test('chain: a press before moved rows are on the screen stages nothing, not the neighbour that comes there', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: '±40', exact: true }).click()
+  await drawnAtMoney(chain)
+  await page.evaluate(chainHands)
+  for (const how of ['the header grows', 'back to the money', 'another expiration'] as const) {
+    if (how === 'back to the money') {
+      // small enough that the money is out of view at the top
+      await page.evaluate(() => ((document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = '200px'))
+      await chain.locator('canvas.grid-canvas').hover()
+      await page.mouse.wheel(0, -2000)
+      await page.mouse.move(0, 0)
+      await expect.poll(() => chain.locator('canvas.grid-canvas').evaluate((el: any) => el.__grid.visibleRows()[0])).toBe(0)
+      await page.evaluate(() => (window as any).hands.frames(2))
+    }
+    const { was, now } = await page.evaluate(async (how) => {
+      const { hands } = window as any
+      const at = hands.cell(3)
+      const el = document.querySelector('[data-panel="chain"] canvas.grid-canvas') as any
+      if (how === 'the header grows') (document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = '40px'
+      else if (how === 'another expiration') {
+        const grid = el.__grid
+        ;(document.querySelector('[data-panel="chain"] .exp-strip button.on + button') as HTMLElement).click()
+        for (let i = 0; i < 1000 && el.__grid === grid; i++) await null
+      } else {
+        const { left, top } = el.getBoundingClientRect()
+        hands.press({ x: left + el.__grid.cellPoint(0, 'strike').x, y: top + 8 })
+      }
+      const now = hands.cell(3)
+      hands.press(at)
+      await hands.frames(3)
+      return { was: at, now }
+    }, how)
+    // what the press aimed at has another place, or is another option there
+    expect([now.y, now.symbol], how).not.toEqual([was.y, was.symbol])
+    await page.waitForTimeout(200)
+    expect.soft(await staged(), how).toEqual([])
+  }
+  await drawnAtMoney(chain)
+  const symbol = await page.evaluate(() => {
+    const { hands } = window as any
+    const at = hands.cell()
+    hands.press(at)
+    return at.symbol
+  })
+  await expect.poll(staged).toEqual([symbol])
 })
 
 test('strategy: changing the quantity under a held Stage button requires a new press', async () => {

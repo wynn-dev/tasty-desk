@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { mkdirSync, readFileSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
+import { clickOption, expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
 // Everything here runs against a simulator server (tdsrv start, env simulator): no network, no account.
 
@@ -140,15 +140,10 @@ test('option chain stages a leg into the linked ticket', async () => {
   await page.locator('.add-menu').getByText('Option Chain').click()
   const chain = panel(page, 'chain')
   await pickSymbol(chain, 'SPY')
-  const chainCanvas = chain.locator('canvas.grid-canvas')
-  await expect(chainCanvas).toBeVisible()
-  await expect.poll(() => chainCanvas.evaluate((el: any) => el.__grid?.getRow(3)?.cAsk ?? '')).toMatch(/\d/)
-  const box = (await chainCanvas.boundingBox())!
   // the strike at the money is in view however small the window
-  const pt = (await chainCanvas.evaluate((el: any) => el.__grid?.cellPoint(el.__grid.levels().atm, 'cAsk'))) as { x: number; y: number }
-  await page.mouse.click(box.x + pt.x, box.y + pt.y)
+  const { strike } = await clickOption(page, chain, 'cAsk')
   const ticket = panel(page, 'ticket')
-  await expect(ticket.locator('.legs')).toContainText(/SPY .*C/)
+  await expect(ticket.locator('.legs')).toContainText(new RegExp(`SPY .* ${strike}C`))
   await ticket.getByRole('button', { name: 'Review' }).click()
   await expect(ticket.locator('.review.ok')).toBeVisible()
 })

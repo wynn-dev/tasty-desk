@@ -30,7 +30,7 @@ import { assertUnlocked, drawLock } from './lock'
 import { clearOptionsData, markSurfacesStale, setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
 import { mark, markResumeLive, markResumeStart } from './perf'
-import { applyBatch, markAllStale } from './quotes'
+import { applyBatch, markAllStale, releaseQuotes } from './quotes'
 import { createStore } from './store'
 import { envLabel } from './ticket'
 import { clearTicks } from './ticks'
@@ -127,7 +127,7 @@ let client: TastyDeskClient | null = null
 export const clientRef = createStore<TastyDeskClient | null>(null)
 function setClient(c: TastyDeskClient | null) {
   client = c
-  clientRef.set(c)
+  clientRef.set(backgroundAt ? null : c)
 }
 
 export function getClient(): TastyDeskClient | null {
@@ -173,6 +173,7 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
     emit('ready', undefined)
   })
   let first = true
+  c.on('quotesReleased', (symbols) => releaseQuotes(symbols))
   c.on('quotes', (b) => {
     applyBatch(b)
     if (first) {
@@ -184,7 +185,10 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
       requestAnimationFrame(() => markResumeLive())
     }
   })
-  c.on('status', (status) => conn.set((s) => ({ ...s, status })))
+  c.on('status', (status) => {
+    if (status.marketData !== 'connected') markAllStale()
+    conn.set((s) => ({ ...s, status }))
+  })
   c.on('device', (device) => {
     conn.set((s) => ({ ...s, device }))
     void checkTradeKey(c)
@@ -323,11 +327,14 @@ export function watchAppState(): () => void {
   return One.AppState.subscribe((state) => {
     if (state === 'background') {
       backgroundAt = Date.now()
+      // Release the mounted screens' subscriptions without closing the order connection.
+      clientRef.set(null)
       return
     }
     if (state !== 'active' || !backgroundAt) return
     const away = Date.now() - backgroundAt
     backgroundAt = 0
+    clientRef.set(client)
     const c = client
     if (!c) return
     markResumeStart()

@@ -54,6 +54,12 @@ test(
     // accepted: the sheet closes by itself
     await until(app, async () => (await app.getByTestId('change-price').count()) === 0, 'change sheet closed')
 
+    // The closed order's row tells where it went, too.
+    await until(app, exists(app, `done-${placed.orderId}`), 'the original order in history')
+    expect(await shows(app, 'Cancelled')()).toBe(false)
+    expect(await shows(app, 'Was 1.00')()).toBe(true)
+    expect(await shows(app, `Working · order ${changed.orderId} · changed from ${placed.orderId}`)()).toBe(true)
+
     // the ticket that sent it follows the order: tastytrade cancelled the old one, and the new one works
     await app.clock.advance(1000)
     await app.getByTestId('tab-trade').tap()
@@ -85,6 +91,7 @@ test(
     await app.getByTestId('cancel-send').tap()
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
+    await until(app, shows(app, `Cancelled · order ${changed.orderId} · changed from ${placed.orderId}`), 'the replacement really was cancelled')
     // nothing moved under the sheet: Orders says the rest, and no strip does
     await app.clock.advance(2500)
     await app.getByTestId('tab-watch').tap()

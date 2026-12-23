@@ -1,7 +1,7 @@
-// What the heading of a group of positions opens.
+// Position prices, totals and what the heading of a group opens.
 import type { Position } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { groupPositions, headingOf } from '../lib/pnl'
+import { dayTotal, groupPositions, headingOf, viewOf } from '../lib/pnl'
 
 const now = new Date('2026-12-23T12:00:00')
 const held = (symbol: string, underlying: string, instrumentType: Position['instrumentType'], streamerSymbol?: string) => ({ p: { key: symbol, symbol, underlying, instrumentType, streamerSymbol, quantity: 1 } as Position })
@@ -31,5 +31,38 @@ describe('the heading of a group of positions', () => {
     const spy = { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }
     expect(heading(held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')).opens).toEqual(spy)
     expect(heading(held('SPY', 'SPY', 'Equity', 'SPY'), held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')).opens).toEqual(spy)
+  })
+})
+
+describe('position totals', () => {
+  const shares = { ...held('SPY', 'SPY', 'Equity', 'SPY'), open: 100, day: 50, delta: 10 }
+  const option = held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')
+
+  it('drops the mark, both profits and greeks when prices stop or have no timestamp', () => {
+    const p = { ...option.p, averageOpenPrice: 3, closePrice: 4, multiplier: 100 }
+    const q = { bid: 4, ask: 6, delta: 0.4, theta: -0.1 }
+    expect(viewOf(p, q, now)).toEqual({ p })
+    expect(viewOf(p, { ...q, ts: now.getTime() - 120_001 }, now)).toEqual({ p })
+    expect(viewOf(p, { ...q, ts: now.getTime() }, now)).toMatchObject({ mark: 5, open: 200, day: 100, delta: 40, theta: -10 })
+  })
+
+  it('never counts an unpriced leg as zero, in either order', () => {
+    for (const rows of [[shares, option], [option, shares]]) {
+      const [group] = groupPositions(rows)
+      expect(dayTotal(rows)).toBeUndefined()
+      expect(group.day).toBeUndefined()
+      expect(group.open).toBeUndefined()
+      expect(group.delta).toBeUndefined()
+      expect(group.theta).toBeUndefined()
+    }
+  })
+
+  it('keeps complete totals including a real zero, without inventing missing greeks', () => {
+    const [group] = groupPositions([shares, { ...option, open: -75, day: -50, theta: -1 }])
+    expect(dayTotal(group.rows)).toBe(0)
+    expect(group.day).toBe(0)
+    expect(group.open).toBe(25)
+    expect(group.delta).toBeUndefined()
+    expect(group.theta).toBe(-1)
   })
 })

@@ -33,22 +33,24 @@ export const stats = { batches: 0, updates: 0, flushes: 0, lastFlushMs: 0 }
 
 /** The quote book as of one moment, to read while rendering. */
 export interface QuoteBook {
+  now: Date
   quote: (sym: string | undefined) => Quote | undefined
   fresh: (sym: string) => boolean
 }
-const readBook = (): QuoteBook => ({ quote: (sym) => getQuote(sym), fresh: (sym) => isFresh(sym) })
+const readBook = (): QuoteBook => ({ now: new Date(), quote: (sym) => getQuote(sym), fresh: (sym) => isFresh(sym) })
 
 /**
  * Many quotes in one render, again every `ms` while they move. Read them from
  * the book this returns, never with getQuote(): the React Compiler keeps what
  * was worked out from unchanged values, and only the book is new each time.
  */
-export function useQuoteBook(ms = 250): QuoteBook {
+export function useQuoteBook(ms = 250, expire = false): QuoteBook {
   const [book, set] = useState(readBook)
   useEffect(() => {
     let last = 0
     let t: ReturnType<typeof setTimeout> | null = null
     const read = () => {
+      if (t) clearTimeout(t)
       t = null
       last = Date.now()
       set(readBook())
@@ -57,12 +59,15 @@ export function useQuoteBook(ms = 250): QuoteBook {
       if (Date.now() - last >= ms) read()
       else t ??= setTimeout(read, ms)
     }
-    const offs = [quoteTick.subscribe(update), freshTick.subscribe(update)]
+    // Age positions even when the entire feed falls silent.
+    const clock = expire ? setInterval(update, 1000) : null
+    const offs = [quoteTick.subscribe(update), freshTick.subscribe(read)]
     return () => {
+      if (clock) clearInterval(clock)
       offs.forEach((off) => off())
       if (t) clearTimeout(t)
     }
-  }, [ms])
+  }, [ms, expire])
   return book
 }
 
@@ -105,9 +110,8 @@ export function applyBatch(b: QuoteBatch) {
     const mask = data[i++]
     const sym = ids.get(id)
     const prev = sym ? quotes.get(sym) : undefined
-    const next: Quote = { ...prev }
-    // The first update since connecting: a cached bid or ask it does not carry is not a live one.
-    if (sym && !fresh.has(sym)) next.bid = next.ask = next.bidSize = next.askSize = undefined
+    // A summary or a greek alone cannot make a cached mark live again.
+    const next: Quote = sym && fresh.has(sym) ? { ...prev } : {}
     i = applyQuoteMask(next, data, i, mask, b.ts)
     if (!sym) continue
     stats.updates++
@@ -129,6 +133,14 @@ export function applyBatch(b: QuoteBatch) {
 export function seedQuotes(cached: Record<string, Quote> | undefined) {
   if (!cached) return
   for (const [s, q] of Object.entries(cached)) if (!quotes.has(s)) quotes.set(s, q)
+}
+
+/** The last consumer left. Ignore patches still in flight until the next subscription defines its id. */
+export function releaseQuotes(symbols: string[]) {
+  const gone = new Set(symbols)
+  for (const [id, sym] of ids) if (gone.has(sym)) ids.delete(id)
+  for (const sym of gone) if (fresh.delete(sym)) dirty.add(sym)
+  if (dirty.size) schedule()
 }
 
 /** The connection went away: every quote is stale again. */

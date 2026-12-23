@@ -145,6 +145,9 @@ export function cancelOf(list: OrderIntent[], o: Order): OrderIntent | undefined
   return sent.find(unresolved) ?? sent[0]
 }
 
+/** A price change closes the old order. Its history row follows the same chain as the ticket. */
+export const replacementOf = (o: Order, seen: Seen) => orderStatus(o) === 'Cancelled' ? followed(o.accountNumber, o.id, seen) : undefined
+
 /** The cancels of these orders, and those named by id, whose outcome is not known. */
 export const unknownCancels = (list: OrderIntent[], orders: Order[], ids: (string | undefined)[]) =>
   list.filter((i) => i.outcome === 'unknown' && (ids.includes(i.id) || orders.some((o) => about(i, o))))

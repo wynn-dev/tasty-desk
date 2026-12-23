@@ -1,4 +1,4 @@
-// Position marks, P/L and greeks from live quotes. Pure apart from the quote read.
+// Position marks, P/L and greeks from live quotes.
 import { isOption, parseFutureContract } from '@tasty-desk/core/symbols'
 import type { Instrument, Position, Quote } from '@tasty-desk/core/types'
 
@@ -24,12 +24,14 @@ export interface PositionView {
 }
 
 export function viewOf(p: Position, q: Quote | undefined, now = new Date()): PositionView {
-  const m = mark(q)
+  // Like the volatility surface, stop showing a price after two minutes
+  // without a market update, even if the server connection is still up.
+  const m = q?.ts && now.getTime() - q.ts <= 120_000 ? mark(q) : undefined
   const k = p.quantity * (p.multiplier || 1)
   if (m === undefined) return { p }
   const openedToday = isToday(p.createdAt, now)
   const base = openedToday ? p.averageOpenPrice : p.closePrice || p.averageOpenPrice
-  const option = p.instrumentType === 'Equity Option' || p.instrumentType === 'Future Option'
+  const option = isOption(p.instrumentType)
   return {
     p,
     mark: m,
@@ -43,10 +45,19 @@ export function viewOf(p: Position, q: Quote | undefined, now = new Date()): Pos
 export interface Group {
   underlying: string
   rows: PositionView[]
-  open: number
-  day: number
-  delta: number
-  theta: number
+  open?: number
+  day?: number
+  delta?: number
+  theta?: number
+}
+
+/** An absent contribution makes the entire total unknown, even when other rows have prices. */
+function add(a: number | undefined, b: number | undefined) {
+  return a === undefined || b === undefined ? undefined : a + b
+}
+
+export function dayTotal(views: PositionView[]) {
+  return views.length ? views.reduce<number | undefined>((sum, v) => add(sum, v.day), 0) : undefined
 }
 
 export function groupPositions(views: PositionView[]): Group[] {
@@ -56,10 +67,10 @@ export function groupPositions(views: PositionView[]): Group[] {
     let g = by.get(u)
     if (!g) by.set(u, (g = { underlying: u, rows: [], open: 0, day: 0, delta: 0, theta: 0 }))
     g.rows.push(v)
-    g.open += v.open ?? 0
-    g.day += v.day ?? 0
-    g.delta += v.delta ?? 0
-    g.theta += v.theta ?? 0
+    g.open = add(g.open, v.open)
+    g.day = add(g.day, v.day)
+    g.delta = add(g.delta, v.delta)
+    if (isOption(v.p.instrumentType)) g.theta = add(g.theta, v.theta)
   }
   return [...by.values()].sort((a, b) => a.underlying.localeCompare(b.underlying))
 }

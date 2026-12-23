@@ -96,6 +96,8 @@ export interface OrderCallOptions {
 type Events = EventMap & {
   state: { state: ClientState; error?: string; closeCode?: number }
   quotes: QuoteBatch
+  /** Last local subscriber left. A cached price is no longer live. */
+  quotesReleased: string[]
   ready: ReadyMsg
   paired: DeviceInfo
 }
@@ -706,6 +708,7 @@ export class TastyDeskClient {
         gone.push(s)
       }
     }
+    if (gone.length) this.emit('quotesReleased', gone)
     this.sendBatched('quotes.unsub', gone)
   }
 

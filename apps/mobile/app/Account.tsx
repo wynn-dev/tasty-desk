@@ -2,23 +2,23 @@
 // orders (alarms and unresolved actions first, working with swipe-to-cancel and
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
-import { orderStatus } from '@tasty-desk/core/orderStatus'
+import { executedOf, orderStatus } from '@tasty-desk/core/orderStatus'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useRef, useState, type ReactNode } from 'react'
 import { call, conn } from '../lib/conn'
-import { account, instrumentOf } from '../lib/data'
+import { account, accountLive, instrumentOf } from '../lib/data'
 import { compact, dir, money, pnl, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
-import { alarms, cancelOf, intents, isOpen, unanswered } from '../lib/intents'
+import { alarms, cancelOf, intents, isOpen, replacementOf, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
 import { openCancel, openChange } from '../lib/orderSheet'
 import { sent } from '../lib/sent'
 import { openContract } from '../lib/openContract'
 import { bracketMates, isWorking, selectAccount } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
-import { groupPositions, headingOf, viewOf } from '../lib/pnl'
+import { dayTotal, groupPositions, headingOf, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
 import { daySlot, moneySlot } from '../lib/slots'
 import { selectSymbol } from '../lib/state'
@@ -32,20 +32,27 @@ import { IntentOutcome } from './IntentView'
 import { useSize } from './size'
 
 const NONE: Position[] = []
-const usePositions = () => useStore(account, (a) => a?.positions ?? NONE)
+function usePositions(ms: number) {
+  const positions = useStore(account, (a) => a?.positions ?? NONE)
+  const live = useStore(accountLive)
+  const streaming = useStore(conn, (c) => c.state === 'ready' && c.status?.marketData === 'connected')
+  useQuoteSubs(positions.map((p) => p.streamerSymbol))
+  const book = useQuoteBook(ms, true)
+  return positions.map((p) => {
+    const s = p.streamerSymbol
+    return viewOf(p, live && streaming && s && book.fresh(s) ? book.quote(s) : undefined, book.now)
+  })
+}
 
 /** Net liq, day P/L and buying power, as many as the line takes. Day P/L is summed from live marks. */
 export function AccountLine() {
   const a = useStore(account)
-  const positions = usePositions()
-  useQuoteSubs(positions.map((p) => p.streamerSymbol))
-  const book = useQuoteBook(500)
-  const day = positions.reduce((n, p) => n + (viewOf(p, book.quote(p.streamerSymbol)).day ?? 0), 0)
-  const b = a?.balances
+  const day = dayTotal(usePositions(500))
+  const b = useStore(accountLive) ? a?.balances : undefined
   return (
     <div className="drop" style={{ flex: '1 1 0', columnGap: 16 }} data-testid="account-line">
       <KV k="Net liq" v={moneySlot(b?.netLiq)} testID="net-liq" />
-      <KV k="Day P/L" v={daySlot(positions.length ? day : undefined, b?.netLiq)} cls={dir(day, 0)} testID="day-pl" />
+      <KV k="Day P/L" v={daySlot(day, b?.netLiq)} cls={dir(day, 0)} testID="day-pl" />
       <KV k="Option BP" v={moneySlot(b?.derivativeBp)} />
       <KV k="Stock BP" v={moneySlot(b?.equityBp)} />
       {a?.accountNumber ? <KV k="Account" v={tail(a.accountNumber)} /> : null}
@@ -58,13 +65,11 @@ const COLUMNS = 430
 const COL = { mark: 64, day: 74, open: 78, delta: 48 }
 
 export function Positions({ testID = 'positions' }: { testID?: string }) {
-  const positions = usePositions()
+  const positions = usePositions(250)
   const box = useRef<HTMLDivElement | null>(null)
   const { w } = useSize(box)
   const text = useTextScale()
-  useQuoteSubs(positions.map((p) => p.streamerSymbol))
-  const book = useQuoteBook()
-  const groups = groupPositions(positions.map((p) => viewOf(p, book.quote(p.streamerSymbol))))
+  const groups = groupPositions(positions)
   const table = w >= COLUMNS * text
   const Row = table ? TableRow : TwoLines
   return (
@@ -271,7 +276,8 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const [opened, setOpened] = useState<string>()
   const orders = a?.orders ?? []
   const working = orders.filter(isWorking)
-  const done = orders.filter((o) => !isWorking(o)).slice(0, 50)
+  const known = useStore(intents)
+  const done = orders.filter((o) => !isWorking(o)).slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
     <div className="col scroll grow" data-testid={testID}>
       <Unresolved />
@@ -355,19 +361,19 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
         Filled and closed today
       </span>
       {!done.length ? <Empty>Nothing yet.</Empty> : null}
-      {done.map((o) => (
+      {done.map(({ o, replacement }) => (
         // flex none: with a minHeight of its own, a row would shrink to it under its text once the list is longer than the screen
         <div key={o.id} className="tr" style={{ flex: 'none', minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
           <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
             <span style={{ fontSize: pt(12.5) }}>{orderWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>
-              {doneStatus(o)}
+              {replacement?.text ?? doneStatus(o)}
               {o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : ''}
             </span>
             <CancelState order={o} />
           </div>
           <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', fontSize: pt(12) }}>
-            {donePrice(o)}
+            {replacement ? `${executedOf(o) ? 'Fill' : 'Was'} ${donePrice(o)}` : donePrice(o)}
           </span>
         </div>
       ))}

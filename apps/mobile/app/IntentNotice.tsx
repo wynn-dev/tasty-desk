@@ -5,7 +5,7 @@ import type { OrderIntent } from '@tasty-desk/core/types'
 import { useState } from 'react'
 import { conn } from '../lib/conn'
 import { tradeGate } from '../lib/gate'
-import { isOpen } from '../lib/intents'
+import { isOpen, NO_RECORD } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
 import { acknowledge, letGo, noRecord, recheck, type CancelTarget } from '../lib/orders'
 import type { SentAction } from '../lib/sent'
@@ -29,7 +29,7 @@ export function IntentNotice({ intent: i, testID, onCancel }: { intent: OrderInt
       setBusy(false)
     }
   }
-  const unknown = i.outcome === 'unknown'
+  const unknown = i.outcome === 'unknown' && !i.gone
   const again = i.cancelAgain ?? []
   return (
     <div className="section" style={{ gap: 6 }} data-testid={testID}>
@@ -82,7 +82,7 @@ export function UnansweredNotice({ sent: a }: { sent: SentAction }) {
         Order action · sent {new Date(a.sentAt).toLocaleString()} · {envLabel(a.env)}
       </span>
       <span className="accent" style={{ fontSize: pt(12.5), fontWeight: 600 }}>
-        {lost ? 'Outcome unknown. The server has no record of it: check your orders and positions.' : 'Outcome unknown until the server answers. It is never resent.'}
+        {lost ? NO_RECORD : 'Outcome unknown until the server answers. It is never resent.'}
       </span>
       {lost ? (
         <button type="button" className="btn btnSm" style={{ alignSelf: 'flex-start' }} onClick={() => letGo(a.id)} data-testid={`sent-${a.id}-hide`}>

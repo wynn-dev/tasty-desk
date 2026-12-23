@@ -12,7 +12,7 @@ const label = () => 'BUY 1 AAPL · LMT 1 · DAY · SIM'
 
 function setup(submit: (i: OrderIntent, prompt: string) => Promise<OrderIntent>, get: (id: string) => Promise<OrderIntent> = async () => intentOf()) {
   const api = { preview: vi.fn(async () => intentOf()), submit: vi.fn(submit), get: vi.fn(get) }
-  const sink = { put: vi.fn(), lost: vi.fn() }
+  const sink = { put: vi.fn(), lost: vi.fn(), notFound: vi.fn() }
   return { api, sink, flow: createOrderFlow(api, sink) }
 }
 

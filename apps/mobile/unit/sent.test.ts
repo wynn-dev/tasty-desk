@@ -28,6 +28,7 @@ const world = vi.hoisted(() => ({
   faceId: undefined as undefined | (() => void),
   client: undefined as unknown as object,
   ready: [] as (() => void)[],
+  events: [] as ((i: OrderIntent) => void)[],
   /** an RpcError of the app that is running now */
   error: undefined as unknown as (code: string, message: string) => Error
 }))
@@ -50,7 +51,7 @@ vi.mock('../lib/conn', () => {
     conn: { get: () => ({ state: 'ready', device: { id: world.device }, pairing: { serverId: world.server.id }, status: { env: world.server.env } }) },
     getClient: () => world.client,
     signingClient: () => world.client,
-    onServer: (name: string, fn: () => void) => name === 'ready' && world.ready.push(fn),
+    onServer: (name: string, fn: () => void) => (name === 'ready' ? world.ready : world.events).push(fn),
     call: async (method: string, p: { intentId: string }) => {
       const { server } = world
       if (server.down) throw world.error(ERR.timeout, 'No answer')
@@ -84,6 +85,7 @@ async function forceQuit(server?: Server, device?: string) {
   vi.setSystemTime(time)
   vi.resetModules()
   world.ready = []
+  world.events = []
   const { RpcError } = await import('@tasty-desk/protocol')
   world.error = (code, message) => new RpcError(code as never, message)
   app = await load()
@@ -353,16 +355,30 @@ describe('an agent’s order whose approval got no answer, with the app left ope
   })
 })
 
-it('last heard of as being sent, and its server has no record of it now: unknown, and it can be hidden', async () => {
-  await sendAndLose('replace')
-  await heard({ outcome: 'pending' })
-  expect(notices()).toEqual(['Sending…'])
-  world.server.intents.clear()
-  await connect()
-  expect(notices()).toEqual([expect.stringMatching(/^Outcome unknown/)])
-  await app.acknowledge(app.intents.get()[0])
-  await settle()
-  expect([notices(), saved()]).toEqual([[], []])
+describe('its server has no record of it any more, while its sheet is still open', () => {
+  const sheet = (operation: 'cancel' | 'replace') => {
+    const p = (operation === 'cancel' ? app.cancelPhase : app.changePhase).get()
+    return p.kind === 'sent' ? app.outcomeOf(p.intent).text : p.kind
+  }
+  const noRecord = 'Outcome unknown. The server has no record of it: check your orders and positions.'
+
+  for (const operation of ['cancel', 'replace'] as const)
+    for (const [was, outcome] of [['being sent', 'pending'], ['unknown', 'unknown'], ['reviewed only', undefined]] as const)
+      for (const how of ['on the next connection', 'when it is asked again on the same one'])
+        it(`${operation}, last heard of as ${was}, ${how}: the sheet and the notice both say so, and it can be hidden`, async () => {
+          await sendAndLose(operation)
+          if (outcome) {
+            await heard({ outcome })
+            world.events.forEach((fn) => fn(world.server.intents.get('i1')!))
+          }
+          world.server.intents.clear()
+          if (how === 'on the next connection') await connect()
+          else await vi.advanceTimersByTimeAsync(5000)
+          expect([sheet(operation), notices()]).toEqual([noRecord, [noRecord]])
+          await app.acknowledge(app.intents.get()[0])
+          await settle()
+          expect([sheet(operation), notices(), saved()]).toEqual([noRecord, [], []])
+        })
 })
 
 describe('the same server switched to another environment', () => {

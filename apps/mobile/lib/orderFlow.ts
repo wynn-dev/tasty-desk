@@ -17,6 +17,8 @@ export interface IntentSink {
   put(i: OrderIntent): void
   /** sent, and the answer was lost */
   lost(i: OrderIntent): void
+  /** the server asked about a lost send does not know it */
+  notFound(): void
 }
 
 export interface OrderFlow<P> {
@@ -66,7 +68,7 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
       dispatch({ type: 'intent', intent: i })
       if (i.outcome !== 'reviewed') return
     } catch (e) {
-      if (e instanceof RpcError && e.code === ERR.notFound) return
+      if (e instanceof RpcError && e.code === ERR.notFound) return sink.notFound()
     }
     setTimeout(() => void ask(id), RECHECK_MS)
   }

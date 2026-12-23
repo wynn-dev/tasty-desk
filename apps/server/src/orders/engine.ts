@@ -708,7 +708,7 @@ export class OrderEngine {
         o = await port.getOrder(acct.accountNumber, String(params.orderId))
         read = [o]
         // What tastytrade then does to the rest of its group is not known: an agent must be allowed every type in it.
-        if (p.ref.kind === 'agent' || !isEntry(o)) group = await this.groupOf(port, o, readMark)
+        if (p.ref.kind === 'agent' || !isEntry(o)) group = await this.groupOf(port, acct.accountNumber, o.complexOrderId, readMark)
         port.store(acct.accountNumber).observeOrder(o, readMark)
         o = this.effective(port, o) // the stream may be ahead of the answer
       } catch (e) {
@@ -721,22 +721,19 @@ export class OrderEngine {
       summary = [`Cancel order #${o.id}`, ...review.lines]
       broker = { orderId: o.id, status: o.status, orders: [brokerOrder(o, 'target')] }
     } else {
-      let group: { id: string; orders: Order[] }
       try {
-        group = await port.getComplexOrder(acct.accountNumber, String(params.complexOrderId))
+        read = await this.groupOf(port, acct.accountNumber, String(params.complexOrderId), readMark)
       } catch (e) {
         throw new OrderError('bad_request', `Could not load complex order ${params.complexOrderId}: ${(e as Error).message}`)
       }
-      read = group.orders
-      for (const o of read) port.store(acct.accountNumber).observeOrder(o, readMark)
       const orders = read.map((o) => this.effective(port, o))
       review = cancelReview(orders)
       const { open } = review
-      if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${group.id} is already done`)
+      if (!open.length) throw new OrderError('bad_request', `Every order in complex order ${params.complexOrderId} is already done`)
       done = orders.filter(isDone).map((o) => o.id)
       targetTypes = legTypes(open)
-      summary = [`Cancel complex order ${group.id}: ${open.length} open order${open.length > 1 ? 's' : ''}`, ...review.lines]
-      broker = { complexOrderId: group.id, orders: open.map((o) => brokerOrder(o, 'target')) }
+      summary = [`Cancel complex order ${params.complexOrderId}: ${open.length} open order${open.length > 1 ? 's' : ''}`, ...review.lines]
+      broker = { complexOrderId: String(params.complexOrderId), orders: open.map((o) => brokerOrder(o, 'target')) }
     }
     const components = review.open.map((o) => o.id)
     summary.push(`Account ${acct.accountNumber}`)
@@ -1007,8 +1004,8 @@ export class OrderEngine {
       let targets: Order[]
       let group: Order[] | undefined
       try {
-        targets = r.targetComplexId ? (await port.getComplexOrder(r.account, r.targetComplexId)).orders : [await port.getOrder(r.account, r.targetOrderId!)]
-        if (r.context.listed && !r.targetComplexId && !isEntry(targets[0])) group = await this.groupOf(port, targets[0], readMark)
+        targets = r.targetComplexId ? await this.groupOf(port, r.account, r.targetComplexId, readMark) : [await port.getOrder(r.account, r.targetOrderId!)]
+        if (r.context.listed && !r.targetComplexId && !isEntry(targets[0])) group = await this.groupOf(port, r.account, targets[0].complexOrderId, readMark)
       } catch (e) {
         throw new Error(`Could not check ${r.targetComplexId ? `complex order ${r.targetComplexId}` : `order ${r.targetOrderId}`} right before cancelling it: ${(e as Error).message}. Nothing was sent; review it again.`)
       }
@@ -1214,11 +1211,18 @@ export class OrderEngine {
     }
   }
 
-  /** All orders of the group this one belongs to, asked for now: the stream may be behind, and an entry that filled long ago is not in the account's list. */
-  private async groupOf(port: BrokerPort, o: Order, readMark: number | undefined): Promise<Order[]> {
-    if (!o.complexOrderId) return []
-    const { orders } = await port.getComplexOrder(o.accountNumber, o.complexOrderId)
-    for (const x of orders) port.store(o.accountNumber).observeOrder(x, readMark)
+  /**
+   * All orders of a group, asked for now: the stream may be behind, and an
+   * entry that filled long ago is not in the account's list. tastytrade leaves
+   * out an entry that a price change replaced, and with it what had filled by
+   * then, so those are asked for too.
+   */
+  private async groupOf(port: BrokerPort, account: string, complexOrderId: string | undefined, readMark: number | undefined): Promise<Order[]> {
+    if (!complexOrderId) return []
+    const orders = [...(await port.getComplexOrder(account, complexOrderId)).orders]
+    // also walks what is added on the way: a change of a change
+    for (const x of orders) if (x.replacesOrderId && isEntry(x) && !orders.some((y) => y.id === x.replacesOrderId)) orders.push(await port.getOrder(account, x.replacesOrderId))
+    for (const x of orders) port.store(account).observeOrder(x, readMark)
     return orders
   }
 

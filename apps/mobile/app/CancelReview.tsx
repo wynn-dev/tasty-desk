@@ -76,7 +76,7 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
             {canSend(phase) || sending ? <IntentReview intent={phase.intent} /> : null}
             {phase.kind === 'failed' ? phase.messages.map((m, n) => <span key={n} className="down">{m}</span>) : null}
             {'note' in phase && phase.note ? <span className="accent" data-testid="cancel-note">{phase.note}</span> : null}
-            {sent && sent.outcome !== 'unknown' ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
+            {sent && !unknown.includes(sent) ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
             {unknown.map((i) => (
               <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} onCancel={setTarget} />
             ))}

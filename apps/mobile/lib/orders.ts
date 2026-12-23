@@ -15,7 +15,7 @@ import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelPara
 import { call, conn, getClient, onServer, signingClient } from './conn'
 import { account, accountLive, chooseAccount, positionQty } from './data'
 import { confirmTrade } from './device'
-import { forgetIntent, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
+import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
 import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
@@ -54,7 +54,7 @@ const api = {
   submit: (i, prompt) => signed(i, (c, confirm) => c.submitConfirmed(i, confirm, prompt)),
   get: (intentId) => call('intents.get', { intentId })
 } satisfies OrderApi<PreviewParams>
-const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost }
+const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost, notFound: () => void askSent() }
 
 /** The ticket, a price change of a working order, and a cancel: each reviews and sends one intent at a time. */
 const ticketFlow = createOrderFlow(api, sink)
@@ -102,9 +102,14 @@ async function askSent() {
       else if (!keptSend(a, 'not found', undefined)) dropSent(a.id)
       else {
         noRecord.set((l) => (l.includes(a.id) ? l : [...l, a.id]))
-        // it is not "being sent" any more: unknown can be checked and hidden
-        const i = intents.get().find((x) => x.id === a.id)
-        if (i?.outcome === 'pending') putLost(i)
+        // wherever it is on screen, it is not "being sent" or checked any more
+        const shown = flows.map(({ phase }) => phase.get()).flatMap((p) => ('intent' in p && p.intent ? [p.intent] : []))
+        const i = [...intents.get(), ...shown].find((x) => x.id === a.id)
+        const gone = i && goneFrom(i)
+        if (gone) {
+          putIntents(gone)
+          for (const flow of flows) flow.note(gone)
+        }
       }
     }
   }

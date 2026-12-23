@@ -31,7 +31,7 @@ const exceptional = (i: OrderIntent) =>
  */
 function stillReviewed(old: OrderIntent | undefined, i: OrderIntent): OrderIntent {
   if (i.outcome !== 'reviewed') return i
-  if (old && old.outcome !== 'reviewed') return { ...old, acknowledgements: i.acknowledgements, updatedAt: i.updatedAt }
+  if (old && old.outcome !== 'reviewed') return { ...old, gone: undefined, acknowledgements: i.acknowledgements, updatedAt: i.updatedAt }
   return sentEarlier(i.id) ? { ...i, outcome: 'unknown' } : i
 }
 
@@ -55,6 +55,11 @@ export function putIntents(...list: OrderIntent[]) {
 export function putLost(i: OrderIntent) {
   putIntents({ ...i, outcome: 'unknown', wasUnknown: true })
 }
+
+/** Its server has no record of it, so nobody is checking and nothing is on its way any more. */
+export const NO_RECORD = 'Outcome unknown. The server has no record of it: check your orders and positions.'
+/** The same for one that was still waited for, marked so. */
+export const goneFrom = (i: OrderIntent): OrderIntent | undefined => (unresolved(i) || i.outcome === 'reviewed' ? { ...i, outcome: 'unknown', wasUnknown: true, gone: true } : undefined)
 
 /**
  * Needs a notice: being sent, or unknown, or a result of this phone's own that
@@ -134,6 +139,7 @@ export function outcomeOf(i: OrderIntent): { text: string; tone: 'ok' | 'wait' |
   const result = cancel ? i.broker?.cancelResult : undefined
   // whatever is not known of the cancel itself: what has filled is
   const fills = cancel ? (i.broker?.orders ?? []).filter(hasFill).map((o) => ` · ${cancelledOrderText(o)}`).join('') : ''
+  if (i.gone) return { text: `${NO_RECORD}${fills}`, tone: 'wait' }
   if (i.outcome === 'pending') return { text: 'Sending…', tone: 'wait' }
   if (i.outcome === 'unknown' || i.outcome === 'reviewed') return { text: `Outcome unknown. The server is checking; it is never resent.${fills}`, tone: 'wait' }
   if (result === 'cancelled') return { text: 'Cancel: cancelled', tone: 'ok' }

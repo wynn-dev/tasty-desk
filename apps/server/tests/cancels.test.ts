@@ -771,6 +771,44 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     expect((await prepare(of(moved))).summary).toContain(`The entry #${entry.id} filled 10 of 10: after this cancel that position is without this exit`)
   })
 
+  // tastytrade leaves a replaced order out of its group.
+  for (const name of ['one exit of a bracket', 'a bracket'] as const)
+    for (const changes of [1, 2]) {
+      const bracket = () => {
+        const { moved, of } = targets[name]()
+        const orders = f.broker.held.get('A1')!
+        const [entry] = orders
+        f.broker.getComplexOrder = async (_acct, id) => ({ id, orders: orders.filter((o) => String(o['complex-order-id']) === id && !orders.some((x) => x['replaces-order-id'] === o.id)).map(mapOrder) })
+        /** Its price is changed while 5 fill; only this server's own list may leave that out. */
+        const reprice = () => {
+          change(entry, { status: 'Cancelled', legs: [leg(10, 5)] }, false)
+          f.broker.store('A1').orders.delete(String(entry.id))
+          let before = entry
+          for (let n = 0; n < changes; n++) {
+            if (n) change(before, { status: 'Cancelled' })
+            before = f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', 'replaces-order-id': before.id, legs: [leg(5)] })
+          }
+        }
+        const line = `The entry #${entry.id} filled 5 of 10: after this cancel that position is without ${name === 'a bracket' ? 'these exits' : 'this exit'}`
+        return { target: of(moved), reprice, line }
+      }
+
+      it(`${name}, whose entry fills in part as its price is changed (${changes}x) after the review: not sent, and the next review says so`, async () => {
+        f = fixture()
+        reaches()
+        const { target, reprice, line } = bracket()
+        const review = await prepare(target)
+        expect(review.summary.join()).not.toMatch(/The entry/)
+        reprice()
+        expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(line) })
+        expect(cancels()).toBe(0)
+        const fresh = await prepare(target)
+        expect(fresh.summary).toContain(line)
+        expect((await send(fresh)).outcome).toBe('accepted')
+        expect(cancels()).toBe(1)
+      })
+    }
+
   it('one exit of a bracket, whose group cannot be read right before sending: not sent', async () => {
     f = fixture()
     const { moved, of } = targets['one exit of a bracket']()
@@ -1292,6 +1330,30 @@ describe('a cancel the broker rejects still says what became of its order', () =
 describe('on the simulator, over two live connections', () => {
   let h: Harness
   afterEach(async () => h?.close())
+
+  for (const target of ['stop', 'bracket'] as const)
+    it(`a ${target} reviewed before its entry's price change, which part of it filled under: nothing is sent, and the next review says so`, async () => {
+      h = await startServer()
+      await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+      const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+      const sim = h.server.session.sim!
+      sim.matching = false
+      const accountNumber = '5WT00002'
+      await waitFor(() => !h.server.session.brokerage!.accountUnavailable(accountNumber), 10_000, 'the account')
+      const send = (i: { id: string }) => client.submitIntent({ accountNumber, intentId: i.id })
+      const limit = { orderType: 'Limit', timeInForce: 'Day', priceEffect: 'Debit' } as const
+      const entry: OrderRequest = { ...limit, price: 200, legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }] }
+      const placed = await send(await client.preview({ accountNumber, bracket: { entry, takeProfit: 320, stopLoss: 150, exitTif: 'GTC' } }))
+      const stop = sim.allOrders().find((o) => o['account-number'] === accountNumber && String(o['order-type']).startsWith('Stop'))!
+      const review = () => client.prepareCancel({ accountNumber, ...(target === 'stop' ? { orderId: String(stop.id) } : { complexOrderId: String(stop['complex-order-id']) }), clientRequestId: crypto.randomUUID() })
+      const before = await review()
+      const change = await client.preview({ accountNumber, orderId: placed.broker!.orderId!, changes: { ...limit, price: 201 } })
+      sim.faults.push({ on: 'replace', kind: 'fill-first' })
+      expect((await send(change)).outcome).toBe('accepted')
+      expect((await send(before)).outcome).toBe('refused')
+      expect(sim.mutations.filter((m) => m.method === 'DELETE')).toHaveLength(0)
+      expect((await review()).summary.join()).toContain(`The entry #${placed.broker!.orderId} filled 5 of 10`)
+    }, 20_000)
 
   it('both devices cancel at once: one DELETE, one accepted, one clear answer', async () => {
     h = await startServer()

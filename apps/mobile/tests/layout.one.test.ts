@@ -34,3 +34,32 @@ test(
   },
   { targets: ['ios'] }
 )
+
+// Neither the future nor the option is on the watchlist. A cached price must
+// not survive as current P/L when the server drops this phone.
+test(
+  'layout: positions after folding need live quotes, including holdings outside Watch',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'flat', side: 'positions', pair: s.pairLink(['read']) })
+    await until(app, exists(app, 'account-line'), 'desk account')
+    await refixture(app, { pose: 'book' })
+    await until(app, async () => (await layoutMode(app)) === 'split-row', 'account beside chart')
+    await refixture(app, { pose: 'tabletop' })
+    await until(app, exists(app, 'account-line'), 'tabletop account')
+    await refixture(app, { pose: 'closed', tab: 'account' })
+    const future = () => app.getByTestId('held-/ES').text()
+    await until(app, exists(app, 'day-pl'), 'all positions priced')
+    await until(app, async () => (await future()).includes('$'), 'live future P/L')
+    const devices = JSON.parse(s.cli(['devices', 'list', '--json'])) as { id: string; createdAt: string }[]
+    const me = devices.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+    s.cli(['devices', 'revoke', me.id])
+    await until(app, exists(app, 'refused-banner'), 'connection closed')
+    await until(app, exists(app, 'day-pl-stale'), 'the cached total is dimmed')
+    const cached = await future()
+    expect(cached.includes('$')).toBe(true)
+    await app.clock.advance(1000)
+    expect(await future()).toBe(cached)
+  },
+  { targets: ['ios'] }
+)

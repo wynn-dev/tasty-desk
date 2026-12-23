@@ -227,6 +227,7 @@
 .stat-v.down {
   color: var(--down);
 }
+.kv-v.stale,
 .stat-v.stale {
   color: var(--stale);
 }

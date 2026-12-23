@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import type { LockSettings } from '@shared/desktop'
 import type { Settings, Watchlist } from '@shared/types'
+import { readResults, type OrderResult } from '@shared/results'
 import { readSent, type SentAction } from './uncertain'
 
 export interface WindowRecord {
@@ -38,6 +39,8 @@ interface StateFile {
   server?: ServerRecord
   /** order actions of this computer, to any server, whose result is not known and seen yet */
   sent?: SentAction[]
+  /** what failed or was refused, on any server, and is not dismissed yet */
+  failed?: OrderResult[]
   /** app lock (Touch ID) preferences for this Mac */
   lock?: LockSettings
 }
@@ -89,6 +92,7 @@ class Store {
       layouts: parsed.layouts ?? {},
       server: parsed.server && (server as ServerRecord),
       sent: [...readSent(old).map((a) => ({ ...a, serverId: server.serverId })), ...readSent(parsed.sent)],
+      failed: readResults(parsed.failed),
       lock: parsed.lock
     }
   }
@@ -131,6 +135,16 @@ class Store {
   addSent(a: SentAction) {
     this.state.sent = [...this.sent.filter((x) => x.id !== a.id), a]
     this.flush(true)
+  }
+
+  get failed(): OrderResult[] {
+    return this.state.failed ?? []
+  }
+
+  setFailed(failed: OrderResult[]) {
+    if (failed.length === this.failed.length && failed.every((r, n) => r === this.failed[n])) return
+    this.state.failed = failed
+    this.scheduleSave()
   }
 
   private setUnsaved(v: boolean) {

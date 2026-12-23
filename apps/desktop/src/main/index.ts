@@ -154,6 +154,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
     for (const o of oldest) intents.delete(o.id)
   }
   broadcast(EVT.intent, i)
+  if (results.some((r) => r.intent?.id === i.id)) setResults(results)
   return i
 }
 
@@ -167,17 +168,27 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
   return next
 }
 
-/** What came of what this app was asked to send, newest first: every failure until it is dismissed, and the last successes. */
-let results: OrderResult[] = []
+/** What came of what this app was asked to send, to any server, newest first: every failure until it is dismissed (stored, so quitting loses none), and the last successes. */
+let results: OrderResult[] = store.failed
 const RESULTS = 50
 function setResults(next: OrderResult[]) {
-  results = next.filter((r, n) => n < RESULTS || resultVerdict(r).kind === 'bad')
-  broadcast(EVT.results, results)
+  const failed = (r: OrderResult) => resultVerdict(r).kind === 'bad'
+  results = next
+    .map((r) => {
+      const now = r.intent && intents.get(r.intent.id)
+      return now && now !== r.intent ? { ...r, intent: now } : r
+    })
+    .filter((r, n) => n < RESULTS || failed(r))
+  store.setFailed(results.filter(failed))
+  broadcast(EVT.results, resultsHere())
 }
-/** The newest result of an order takes the place of an earlier one, also of a quick send that had no intent yet. */
-function report(...add: Omit<OrderResult, 'at'>[]) {
+/** Those of the server this app is paired with: another one can have the same accounts and order numbers. */
+const resultsHere = () => (store.server ? sentTo(results, store.server.serverId) : [])
+/** `server`: the one paired when it was asked. The newest result of an order takes the place of an earlier one, also of a quick send that had no intent yet. */
+function report(server: typeof store.server, ...add: Omit<OrderResult, 'at' | 'serverId'>[]) {
+  if (!server) return
   const ids = add.flatMap((r) => [r.id, r.intent?.clientRequestId])
-  setResults([...add.map((r) => ({ ...r, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
+  setResults([...add.map((r) => ({ ...r, serverId: server.serverId, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
 }
 const dismissResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
 
@@ -286,8 +297,6 @@ const reloading = new WeakSet<Electron.WebContents>()
 if (cached.account) noteAccount(cached.account, false)
 
 function resetDesk() {
-  // What failed is still to be seen; the rest belongs to the server it went to.
-  setResults(results.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) })).filter((r) => resultVerdict(r).kind === 'bad'))
   accounts.clear()
   intents.clear()
   cancelPlans.clear()
@@ -456,6 +465,7 @@ function setupLink() {
       accountSession = undefined
       liveAccounts.clear()
       updateFreshness()
+      broadcast(EVT.results, resultsHere())
       // Recent intents, and separately every unresolved one however old (H10).
       void call('intents.list', { limit: 100 }).then(
         (list) => {
@@ -555,7 +565,7 @@ function bootState(): BootState {
     watchlists: watchlists.view(),
     freshness,
     lock: lock.state(),
-    results,
+    results: resultsHere(),
     unsaved: store.unsaved,
     testHooks: testHooksEnabled()
   }
@@ -638,14 +648,15 @@ function registerIpc() {
   }
   handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
     if (!submit) return review(p)
+    const server = store.server
     const i = await review(p).catch((e: Error) => {
       // the account is said beside it
-      report({ id: p.clientRequestId ?? crypto.randomUUID(), accountNumber: p.accountNumber, said: said?.replace(` · ${p.accountNumber}`, ''), error: e.message })
+      report(server, { id: p.clientRequestId ?? crypto.randomUUID(), accountNumber: p.accountNumber, said: said?.replace(` · ${p.accountNumber}`, ''), error: e.message })
       throw e
     })
     // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
     if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said)
-    report({ id: i.id, accountNumber: i.accountNumber, intent: i, error: 'the order differs from what the button said.' })
+    report(server, { id: i.id, accountNumber: i.accountNumber, intent: i, error: 'the order differs from what the button said.' })
     return i
   })
   /** What the button stood for when it was pressed must be what goes out now. (Every button says it; only a script may leave it out.) */
@@ -665,6 +676,7 @@ function registerIpc() {
   }
   const submitIntent = async (p: SubmitParams, said?: string) => {
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
+    const server = store.server
     let known: OrderIntent | undefined
     try {
       const c = client()
@@ -675,10 +687,10 @@ function registerIpc() {
       // policy, and the grant is for THIS intent only.
       const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
       const sent = await send(c, known, grant)
-      report({ id: sent.id, accountNumber: sent.accountNumber, intent: sent })
+      report(server, { id: sent.id, accountNumber: sent.accountNumber, intent: sent })
       return sent
     } catch (e) {
-      report({ id: target.intentId, accountNumber: known?.accountNumber ?? target.accountNumber, intent: known, said, error: (e as Error).message })
+      report(server, { id: target.intentId, accountNumber: known?.accountNumber ?? target.accountNumber, intent: known, said, error: (e as Error).message })
       throw e
     }
   }
@@ -707,11 +719,13 @@ function registerIpc() {
     if (!plan || plan.id !== planId) throw new Error('This list of cancels is out of date. Nothing was sent; try again.')
     cancelPlans.delete(e.sender.id)
     const c = client()
+    const server = store.server
     const reviewed = plan.items.flatMap((item) => (item.intent ? [{ item, intent: item.intent }] : []))
     if (!reviewed.length) throw new Error('Nothing to cancel.')
     // An order the server has no review of is named as Orders shows it.
     const tell = (items: CancelItem[]) =>
       report(
+        server,
         ...items.map(({ target: t, intent, error }) => {
           const o = accounts.get(t.accountNumber)?.orders.find((x) => (t.orderId ? x.id === t.orderId : x.complexOrderId === t.complexOrderId))
           return { id: intent?.id ?? crypto.randomUUID(), accountNumber: t.accountNumber, intent, said: `Cancel ${cancelLabel({ target: t })}${o ? ` ${orderWords(o)}` : ''}`, error }

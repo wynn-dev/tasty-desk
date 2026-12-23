@@ -1,5 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
+import type { OrderResult } from '@shared/results'
 import type { CancelResult, Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
@@ -44,8 +45,8 @@ const OLD_CANCEL = 'local-'
 /** The request id it was sent with, if it is one of those. */
 export const oldRequest = (id: string) => (id.startsWith(OLD_CANCEL) ? id.slice(OLD_CANCEL.length) : undefined)
 
-/** The sends that went out to this server. One with no server named belongs to whichever is paired. */
-export const sentTo = (sent: SentAction[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
+/** The sends (or results) of this server. One with no server named belongs to whichever is paired. */
+export const sentTo = <A extends SentAction | OrderResult>(sent: A[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
 
 /** The stand-in for a send this app has no answer to: unknown until the server shows what happened. */
 export function standIn(a: SentAction, error = 'Its outcome is not known until the server says what became of it. It is never sent again by itself.'): OrderIntent {

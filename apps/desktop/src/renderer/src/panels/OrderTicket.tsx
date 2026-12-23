@@ -4,6 +4,7 @@ import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/or
 import { nameOf } from '@shared/symbols'
 import { describeRequest } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
+import { resultVerdict } from '@shared/results'
 import { intentTerms } from '@shared/terms'
 import type {
   BracketRequest,
@@ -20,7 +21,7 @@ import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET } from '../format'
-import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
+import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox, resultsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { BROKER_NAME } from '../orders'
@@ -450,9 +451,10 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }, [])
   const mine = phase.kind === 'editing' || phase.key !== key ? undefined : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent.id : phase.kind === 'outcome' && phase.intentId ? phase.intentId : quickOp.current?.id
   useHold(seen && mine ? [mine] : [])
-  /** Back to the draft. Its result was read here, unless it is still unknown. */
+  /** Back to the draft. A failure was read here; anything else can still become one, which the app's results then say. */
   const startOver = () => {
-    if (mine && latchedIntent?.outcome !== 'unknown') void tasty.dismissResults([mine]).catch(() => {})
+    const result = resultsBox.get().find((r) => r.id === mine || (!!mine && r.intent?.clientRequestId === mine))
+    if (mine && result && resultVerdict(result, latchedIntent).kind === 'bad') void tasty.dismissResults([mine]).catch(() => {})
     setPhase({ kind: 'editing' })
   }
 

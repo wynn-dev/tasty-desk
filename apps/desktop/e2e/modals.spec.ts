@@ -97,13 +97,16 @@ async function chartOrder(page: Page) {
   }
   return {
     async drag(reviewed = true) {
-      const { x, y } = await spot()
-      await page.mouse.move(x + 100, y)
-      await page.mouse.down()
-      await page.mouse.move(x + 100, y + 30, { steps: 6 })
-      await page.mouse.up()
       const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
-      await expect(dialog).toBeVisible()
+      // a quote may rescale the chart between the look and the press, which then misses the line
+      await expect(async () => {
+        const { x, y } = await spot()
+        await page.mouse.move(x + 100, y)
+        await page.mouse.down()
+        await page.mouse.move(x + 100, y + 30, { steps: 6 })
+        await page.mouse.up()
+        await expect(dialog).toBeVisible({ timeout: 2000 })
+      }).toPass({ timeout: 15_000 })
       if (reviewed) await expect(dialog.locator('.frozen-change')).toBeVisible()
       return dialog
     },

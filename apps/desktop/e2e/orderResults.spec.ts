@@ -2,15 +2,25 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
+import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
 
 // What came of an order is said in one place of the app, by the account and
 // order it was confirmed for, whatever the window shows by then.
 
 let a: Launched
+/** those a test started itself */
+let servers: SimServer[] = []
 test.afterEach(async () => {
   await a?.close()
+  for (const s of servers) await s.stop()
+  servers = []
 })
+const simServer = async (...faults: object[]) => {
+  const s = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify(faults), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  servers.push(s)
+  return s
+}
 
 const ACCOUNT = '5WT00001'
 const hooks = <T>(fn: (t: TestHooks & { release?: () => void; client?: () => any }) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
@@ -68,9 +78,106 @@ test('a change refused after its row is gone says which change, on which account
   await showTab(page, 'Positions')
   await page.locator('.acct-select').selectOption('5WT00002')
   await expect(stays(page)).toContainText(ACCOUNT)
-  await stays(page).getByRole('button', { name: 'Dismiss' }).click()
-  await expect(stays(page)).toHaveCount(0)
+
+  // quitting does not lose it, dismissing does
+  const { home } = a
+  const reopen = async () => {
+    await a.close({ keepHome: true, keepServer: true })
+    a = await launch({ server, home })
+    await expectConnected(a.page)
+    await expect.poll(() => outcomes('replace')).toEqual(['accepted', 'refused'])
+  }
+  await reopen()
+  await expect(stays(a.page)).toHaveCount(1)
+  await expect(stays(a.page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Did not go through`))
+  await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(stays(a.page)).toHaveCount(0)
+  await reopen()
+  await expect(stays(a.page)).toHaveCount(0)
   phone.close()
+})
+
+test('an order rejected after New order was clicked says so', async () => {
+  a = await launch({ server: await simServer({ on: 'submit', kind: 'reject-later' }) })
+  const { page } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*MSFT.*Did not go through: rejected`))
+})
+
+test('dismissing an unknown close says that another one can then go out, and only then lets it', async () => {
+  a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }) })
+  const { page } = a
+  await expectConnected(page)
+  const close = () =>
+    page.evaluate(
+      (accountNumber) =>
+        (window as any).tasty.preview({ accountNumber, clientRequestId: crypto.randomUUID(), closes: true, order: { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Future', symbol: '/ES', quantity: 1, action: 'Sell' }] } }).then(
+          (i: any) => ({ id: i.id, outcome: i.outcome, error: i.error }),
+          (e: unknown) => ({ id: '', outcome: 'failed', error: String(e) })
+        ),
+      ACCOUNT
+    )
+  const first = await close()
+  await page.evaluate(([intentId, accountNumber]) => (window as any).tasty.submitIntent({ intentId, accountNumber }), [first.id, ACCOUNT] as const)
+  await expect(stays(page)).toContainText('Outcome unknown')
+  await stays(page).getByRole('button', { name: 'Dismiss' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toContainText('no longer holds back another order that closes the same position')
+  await dialog.getByRole('button', { name: 'Keep' }).click()
+  await expect(stays(page)).toHaveCount(1)
+  expect((await close()).error).toContain('outcome is unknown')
+  await stays(page).getByRole('button', { name: 'Dismiss' }).click()
+  await dialog.getByRole('button', { name: 'I checked, dismiss' }).click()
+  await expect(stays(page)).toHaveCount(0)
+  expect((await close()).outcome).toBe('reviewed')
+})
+
+test('a failure is shown only on the desk of the server it was asked of, also when it comes after the switch', async () => {
+  const [first, second] = [await simServer(), await simServer()]
+  a = await launch({ server: first })
+  const { page } = a
+  await expectConnected(page)
+  const pairWith = async (s: SimServer) => {
+    await page.evaluate((link) => void window.tasty.pairServer({ link }).catch(() => {}), s.pair('all').link)
+    await page.waitForEvent('load')
+    await expectConnected(page)
+  }
+  /** The same order number on either server, and a change of it to 1.75. */
+  const change = async (auth: 'allow' | 'deny') => {
+    await hooks((t) => void (t.auth = 'allow'))
+    const id = await place(buy({ symbol: 'MSFT' }))
+    const orders = await workingOrders(page)
+    await reviewChange(orders, '1.75')
+    if (auth === 'deny') await hooks((t) => void (t.auth = 'deny'))
+    await orders.getByRole('button', { name: 'Send change' }).click()
+    return id
+  }
+  const id = await change('deny')
+  await expect(stays(page)).toContainText(/Not sent/)
+  // and one more, still asking when the server is switched
+  await hooks((t) => void (t.auth = 'wait'))
+  await page.evaluate(async (order) => {
+    const t = (window as any).tasty
+    const i = await t.preview({ accountNumber: '5WT00001', clientRequestId: crypto.randomUUID(), order })
+    void t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).catch(() => {})
+  }, buy({ symbol: 'AAPL' }))
+  await prompted()
+  await pairWith(second)
+  await hooks((t) => t.settle!(false))
+  await expect(stays(page)).toHaveCount(0)
+  expect(await change('allow')).toBe(id)
+  await expect(page.locator('.order-done')).toContainText(/1\.75.*Change sent/)
+  await expect(stays(page)).toHaveCount(0)
+  await pairWith(first)
+  await expect(stays(page)).toHaveCount(2)
+  await expect(stays(page).filter({ hasText: `#${id}` })).toContainText(/MSFT.*1\.75.*Not sent/)
+  await expect(stays(page).filter({ hasText: 'AAPL' })).toContainText('Not sent')
 })
 
 test('two windows change one order: the refused one is said in both', async () => {

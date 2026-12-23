@@ -5,6 +5,8 @@ import type { OrderIntent } from './types'
 
 /** One send, change or cancel this app was asked for, and what came of it. Main keeps them: no window, panel or account switch loses one. */
 export interface OrderResult {
+  /** the server it was asked of: shown only while paired with that one. Absent while an old pairing has not told its id. */
+  serverId?: string
   /** the intent's id, or the id a quick send asked with when it did not even get one */
   id: string
   at: number
@@ -44,6 +46,12 @@ export function verdict(i: OrderIntent): Verdict {
 export function resultVerdict(r: OrderResult, i = r.intent): Verdict {
   return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', text: `Not sent: ${r.error}` } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
 }
+
+/** The stored results that can be read; anything else is left out. */
+export const readResults = (raw: unknown): OrderResult[] =>
+  (Array.isArray(raw) ? raw : []).filter(
+    (r) => r && typeof r.id === 'string' && typeof r.accountNumber === 'string' && Number.isFinite(r.at) && (r.intent === undefined || (typeof r.intent?.outcome === 'string' && Array.isArray(r.intent.summary) && typeof r.intent.summary[0] === 'string'))
+  )
 
 export interface ResultLine extends Verdict {
   /** the ids it goes by: its intent's, and the one it was asked with */

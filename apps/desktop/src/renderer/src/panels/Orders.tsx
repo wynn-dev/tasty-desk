@@ -10,7 +10,7 @@ import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtFill, fmtQty, fmtTimeET } from '../format'
-import { ENV_NAME, frozenPrice } from '../orders'
+import { CHECK_FIRST, ENV_NAME, frozenPrice } from '../orders'
 import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -371,7 +371,7 @@ function InFlight({ account }: { account?: string }) {
                   </button>
                 )}
                 {!i.acknowledgedAt && (
-                  <button className="small ghost" disabled={busy === i.id} title="Hide this warning (the record stays)" onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
+                  <button className="small ghost" disabled={busy === i.id} title={i.operation === 'cancel' || i.gone ? 'Hide this warning (the record stays)' : CHECK_FIRST} onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
                     Acknowledge
                   </button>
                 )}

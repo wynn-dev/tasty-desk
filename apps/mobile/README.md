@@ -98,7 +98,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - Any edit drops the review, and so does a change to the account that would make it a different order.
   - Only a passing review can be sent, and only once. The app never repeats a send.
   - If the answer is lost, the outcome is shown as unknown. The app asks the server until it knows; what it shows then comes from the server's intent events.
-- **Not supported yet:** servers with **self-signed certificates** (pinned fingerprint in the pairing link). The system WebSocket cannot pin a certificate. Use a CA certificate (`tailscale cert`, Let's Encrypt) or the tailnet / LAN address over HTTP (allowed by `NSAllowsLocalNetworking`). The app refuses such a link with that explanation. The fix is a small URLSession WebSocket module in Swift.
+- **Not supported yet:** servers with **self-signed certificates** (pinned fingerprint in the pairing link). The system WebSocket cannot pin a certificate. Use a CA certificate (`tailscale cert`, Let's Encrypt) or the tailnet / LAN address over HTTP (allowed by `NSAllowsLocalNetworking`, and by an exception for Tailscale's 100.64.0.0/10). The app refuses such a link with that explanation. The fix is a small URLSession WebSocket module in Swift.
 
 ## Develop
 

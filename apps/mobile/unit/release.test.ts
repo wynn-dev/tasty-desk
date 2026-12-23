@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
+import config from '../one.config'
 
 // the bundler that comes with vitest; the app itself does not depend on it
 const from = (file: string, pkg: string) => createRequire(file).resolve(pkg)
@@ -32,3 +33,11 @@ it('a test build has the test hooks, and a release build none of them', async ()
   expect(release).toContain('td.pairing')
   expect(found(release)).toEqual([])
 }, 30_000)
+
+it('plain HTTP is allowed on the local network and Tailscale addresses, and nowhere else', () => {
+  // iOS blocks http://100.x.y.z under NSAllowsLocalNetworking alone
+  expect(config.native.app.ios.appTransportSecurity).toEqual({
+    NSAllowsLocalNetworking: true,
+    NSExceptionDomains: { '100.64.0.0/10': { NSExceptionAllowsInsecureHTTPLoads: true } }
+  })
+})

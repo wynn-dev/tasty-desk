@@ -307,7 +307,11 @@ button.row-action {
   overflow-x: hidden;
   scrollbar-gutter: stable;
 }
+/* on the canvas, which lies over the edges of its box */
 .grid-scroll:focus-visible {
+  outline: none;
+}
+.grid-scroll:focus-visible .grid-canvas {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
@@ -2907,18 +2911,31 @@ body:has(.app.locked) .modal-backdrop {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-/* over dialogs and the lock screen; it stands over the title bar, so the same room for the traffic lights */
+/*
+ * Over dialogs and the lock screen, in the place of the title bar and no more:
+ * nothing there is pressed, and the tabs under it are. It leaves the same room
+ * for the traffic lights, and takes two lines in a small window.
+ */
 .unsaved-notice {
   position: fixed;
   inset: 0 0 auto;
   z-index: 6000;
-  min-height: 30px;
-  padding: 7px 12px 6px 80px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 0 80px;
   background: #3a1518;
   border-bottom: 1px solid var(--down);
   color: #ffc2c6;
   font-size: 12px;
+  line-height: 14px;
   -webkit-app-region: drag;
+}
+@media (max-width: 860px) {
+  .unsaved-notice {
+    font-size: 11px;
+    line-height: 13px;
+  }
 }
 .agent-cap-note {
   font-size: 11px;

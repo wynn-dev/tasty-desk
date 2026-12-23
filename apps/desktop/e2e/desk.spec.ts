@@ -475,6 +475,78 @@ for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1
   })
 }
 
+test('moving the ticket out gives its width to the middle, and takes it back from there', async () => {
+  a = await launch()
+  const { page, app } = a
+  await expectConnected(page)
+  await resize(1512, 900)
+  await settled(page)
+  const widths = async () => ({ watchlist: await groupWidth(page, 'watchlist'), middle: await groupWidth(page, 'chart') })
+  const before = await widths()
+  const ticket = await groupWidth(page, 'ticket')
+  const group = (kind: string) => page.locator('.dv-groupview').filter({ has: page.locator(`[data-panel="${kind}"]`) })
+  await Promise.all([app.waitForEvent('window'), group('ticket').getByRole('button', { name: 'Move to a new window' }).click()])
+  await expect(panel(page, 'ticket')).toHaveCount(0)
+  await settled(page)
+  const near = (now: number, was: number) => expect(Math.abs(now - was), `${now}, not ${was}`).toBeLessThanOrEqual(2)
+  let now = await widths()
+  near(now.watchlist, before.watchlist)
+  near(now.middle, before.middle + ticket)
+
+  // back: added to the chart, then dragged to the right edge of the desk
+  await group('chart').getByRole('button', { name: 'Add panel' }).click()
+  await page.locator('.add-menu').getByText('Order Ticket').click()
+  const tab = page.locator('.dv-tab', { hasText: 'Ticket' })
+  await expect(tab).toHaveCount(1)
+  near(await groupWidth(page, 'watchlist'), before.watchlist)
+  const body = (await panel(page, 'ticket').evaluate((el) => { const r = el.closest('.dv-groupview')!.getBoundingClientRect(); return { x: r.right - 12, y: r.top + r.height / 2 } }))
+  await tab.hover()
+  await page.mouse.down()
+  await page.mouse.move(body.x - 60, body.y, { steps: 8 })
+  await page.mouse.move(body.x, body.y, { steps: 8 })
+  await page.mouse.up()
+  await expect(panel(page, 'chart')).toBeVisible()
+  await settled(page)
+  now = await widths()
+  near(now.watchlist, before.watchlist)
+  near(await groupWidth(page, 'ticket'), ticket)
+  near(now.middle, before.middle)
+})
+
+test('the keyboard frame around the watchlist is painted on all four sides', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const rows = panel(page, 'watchlist').locator('.grid-scroll')
+  await rows.click({ position: { x: 40, y: 60 } })
+  await page.keyboard.press('ArrowDown')
+  await expect(rows).toBeFocused()
+  /** How much of each edge is in the colour of the frame. */
+  const sides = async () => {
+    const png = (await rows.screenshot()).toString('base64')
+    return rows.evaluate(async (el, png) => {
+      const img = new Image()
+      img.src = `data:image/png;base64,${png}`
+      await img.decode()
+      const c = document.createElement('canvas')
+      const scale = img.width / el.getBoundingClientRect().width
+      const [w, h] = [Math.round(el.clientWidth * scale), Math.round(el.clientHeight * scale)]
+      ;[c.width, c.height] = [img.width, img.height]
+      const g = c.getContext('2d')!
+      const paint = (color: string) => ((g.fillStyle = color), g.fillRect(0, 0, 1, 1), [...g.getImageData(0, 0, 1, 1).data])
+      const accent = paint(getComputedStyle(el).getPropertyValue('--accent').trim())
+      g.drawImage(img, 0, 0)
+      const share = (x: number, y: number, dx: number, dy: number, n: number) => {
+        let hits = 0
+        for (let i = 0; i < n; i++) if ([...g.getImageData(x + dx * i, y + dy * i, 1, 1).data].every((v, k) => Math.abs(v - accent[k]!) < 12)) hits++
+        return Math.round((hits / n) * 100)
+      }
+      return { top: share(0, 0, 1, 0, w), right: share(w - 1, 0, 0, 1, h), bottom: share(0, h - 1, 1, 0, w), left: share(0, 0, 0, 1, h) }
+    }, png)
+  }
+  await expect.poll(sides).toEqual({ top: 100, right: 100, bottom: 100, left: 100 })
+})
+
 test('a new desk opens with the first watchlist symbol, room for it, and a bracket that shows what it does', async () => {
   a = await launch()
   const { page } = a

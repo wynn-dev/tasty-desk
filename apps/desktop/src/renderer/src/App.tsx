@@ -176,7 +176,8 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
     : 'Move to a new window (drag it to any monitor)'
   const popout = (e: React.MouseEvent) => {
     const panel = props.group.activePanel
-    if (!panel) return
+    // the second click of a double click was meant for what the first one closed: a dialog over this button
+    if (!panel || e.detail > 1) return
     const component = panel.api.component as PanelKind
     // The draft and its review are local. Following the old link here would
     // create a different order for the same symbol in the new window.

@@ -295,3 +295,22 @@ test('a window with one group has no button that would leave it empty', async ()
   await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Move to a new window' }).first()).toBeVisible()
 })
+
+test('the second click of a double click never moves a panel out of the desk', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const group = page.locator('.dv-groupview').filter({ has: panel(page, 'orders').or(page.locator('.dv-tab', { hasText: 'Orders' })) })
+  const move = group.getByRole('button', { name: 'Move to a new window' })
+  const b = (await move.boundingBox())!
+  const [x, y] = [b.x + b.width / 2, b.y + b.height / 2]
+  // the first click was on what lay over it: a dialog's button that closed the dialog
+  await page.mouse.move(x, y)
+  await page.mouse.down({ clickCount: 2 })
+  await page.mouse.up({ clickCount: 2 })
+  await page.waitForTimeout(500)
+  expect(a.app.windows()).toHaveLength(1)
+  await expect(group).toHaveCount(1)
+  // a click of its own does
+  await Promise.all([a.app.waitForEvent('window'), move.click()])
+})

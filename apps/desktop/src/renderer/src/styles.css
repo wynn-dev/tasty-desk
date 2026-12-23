@@ -1532,7 +1532,7 @@ select.series-type {
 }
 .qs-cell b {
   /* the longest of the four (--chars) fits its cell: a price of eight decimals too, in the narrowest ticket */
-  font-size: clamp(9px, calc((100cqw + 8px) / (var(--chars) * 0.57)), 14px);
+  font-size: clamp(9px, calc(100cqw / (var(--chars) * 0.57)), 14px);
   line-height: 18.9px;
   font-weight: 600;
   color: var(--text-strong);

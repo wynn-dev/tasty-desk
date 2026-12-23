@@ -266,7 +266,7 @@ test('what happened is whole in the status bar at every width a desk can have, w
       const faults = await win.evaluate(
         async (w, said) => {
           const found: string[] = []
-          for (const width of [720, 740, 760, 761, 780, 800, 801, 820, 840, 841, 900, 901, 1000, 1024, 1100, 1120, 1280, 1440, 1512, 1920]) {
+          for (const width of [720, 740, 760, 761, 780, 800, 801, 820, 840, 841, 900, 901, 1000, 1001, 1024, 1100, 1101, 1120, 1280, 1440, 1512, 1920]) {
             w.setBounds({ x: 0, y: 0, width, height: 480 })
             found.push(
               ...(await w.webContents.executeJavaScript(`(async () => {

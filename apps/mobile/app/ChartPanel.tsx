@@ -42,6 +42,7 @@ import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
 import { leftOf, orderPrice } from '../lib/ticket'
+import { lineLabel, linePrice } from '../lib/orderRows'
 import { snapLines } from '../lib/ticks'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
@@ -243,11 +244,11 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     engine.setOrders(
       ordersHere.map((o) => ({
         id: o.id,
-        price: orderPrice(o) ?? 0,
+        price: linePrice(o)!,
         quantity: leftOf(o, o.legs[0]),
         side: o.legs[0].action.startsWith('Buy') ? 'buy' : 'sell',
-        label: o.orderType === 'Limit' ? 'LMT' : o.orderType === 'Stop' ? 'STP' : o.orderType === 'Stop Limit' ? 'STP LMT' : 'MKT',
-        draggable: gate.canModify && o.editable && snaps,
+        label: lineLabel(o),
+        draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,
         cancellable: false
       }))
     )

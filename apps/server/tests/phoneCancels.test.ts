@@ -121,6 +121,8 @@ interface Phone {
   closeOrderSheet(): void
   closeAnswered(): void
   screenMoved(): void
+  brackets: { get(): { id: string; lost: { exit: string; text: string; ended: string[] }[] }[] }
+  dismissLost(id: string, l: object): void
   unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
   showInTicket(p: Phase): () => void
   answerSeen(id: string): void
@@ -147,7 +149,7 @@ beforeAll(async () => {
   h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
   await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
   desk = await pairClient(h, ['read', 'preview', 'trade', 'modify'], 'darwin')
-  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('orderSheet'), await load('answers'), await load('state'))
+  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('orderSheet'), await load('answers'), await load('state'), await load('brackets'))
   app.watchAppState()
   await pairWith(h)
 })
@@ -581,6 +583,100 @@ describe('the answer to a confirmed action is told although its screen went away
     await waitFor(() => known(i.id).outcome === 'rejected', 3000, 'the late rejection')
     app.answerSeen(i.id)
     expect(app.unseen.get()).toEqual([])
+  }, 15_000)
+})
+
+// ------------------------------------------------------------------ an exit that is gone
+
+describe('an entry that filled does not hide that its bracket lost an exit', () => {
+  const AMD = { quantity: 10, legs: [{ instrument: { symbol: 'AMD', streamerSymbol: 'AMD', instrumentType: 'Equity' }, side: 'buy', ratio: 1 }], orderType: 'Limit', limit: 1, tif: 'Day', bracket: { takeProfit: 5000, stopLoss: 0.5 } }
+  /** A bracket this phone sent from its ticket. */
+  async function sentBracket() {
+    await waitFor(() => app.accountLive.get(), 3000, 'the account')
+    app.newTicket(AMD)
+    await app.review()
+    expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed' })
+    const i = app.ticketPhase.get().intent
+    await app.send()
+    app.newTicket()
+    app.answerSeen(i.id)
+    const { complexOrderId } = known(i.id).broker!
+    const [entry, profit, stop] = sim().allOrders().filter((o) => String(o['complex-order-id']) === complexOrderId)
+    return { id: i.id, complexOrderId, entry, profit, stop }
+  }
+  const lost = (id: string) => app.brackets.get().find((b) => b.id === id)?.lost ?? []
+  const reject = (o: any) => sim().setStatus(Object.assign(o, { 'reject-reason': 'Exchange closed' }), 'Rejected')
+
+  it('the stop is rejected: told until it is dismissed, also after the connection was lost and after pairing again', async () => {
+    const b = await sentBracket()
+    sim().fillNow(b.entry.id, 1)
+    await waitFor(() => app.account.get()?.orders.find((o) => o.id === String(b.stop.id))?.status === 'Live', 3000, 'the exits to work')
+    expect(lost(b.id)).toEqual([])
+    reject(b.stop)
+    await waitFor(() => lost(b.id).length, 3000, 'the loss')
+    const text = `No stop loss is working for bracket #${b.complexOrderId} (AMD, …0001). Ended: #${b.stop.id} Rejected: Exchange closed.`
+    expect(lost(b.id).map((l) => l.text)).toEqual([text])
+    expect(app.outcomeOf(known(b.id)).text).toMatch(/^Filled/)
+
+    app.getClient().ws.close()
+    await waitFor(() => app.conn.get().state !== 'ready', 5000, 'disconnect')
+    expect(lost(b.id).map((l) => l.text)).toEqual([text])
+    await waitFor(() => app.conn.get().state === 'ready' && app.accountLive.get(), 5000, 'reconnect')
+
+    await app.unpair()
+    await pairWith(h)
+    await waitFor(() => app.accountLive.get() && known(b.id), 5000, 'the bracket')
+    expect(lost(b.id).map((l) => l.text)).toEqual([text])
+
+    app.dismissLost(b.id, lost(b.id)[0])
+    sim().fillNow(b.profit.id, 0.5)
+    await waitFor(() => app.account.get()?.orders.find((o) => o.id === String(b.profit.id))?.legs[0].remainingQuantity === 5, 3000, 'the next report')
+    expect(lost(b.id)).toEqual([])
+  }, 20_000)
+
+  it('it is rejected while the phone is away', async () => {
+    const b = await sentBracket()
+    app.getClient().close()
+    sim().fillNow(b.entry.id, 1)
+    reject(b.stop)
+    go('background')
+    go('active')
+    await waitFor(() => lost(b.id).length, 8000, 'the loss')
+    expect(lost(b.id)[0]).toMatchObject({ exit: 'stop loss', ended: [String(b.stop.id)] })
+  }, 15_000)
+
+  it('the server dropped its record after 90 days, and then the stop is cancelled elsewhere', async () => {
+    const b = await sentBracket()
+    sim().fillNow(b.entry.id, 1)
+    await waitFor(() => app.account.get()?.orders.find((o) => o.id === String(b.stop.id))?.status === 'Live', 3000, 'the exits to work')
+    await app.unpair()
+    h.store.db.query('UPDATE intents SET created_at = ? WHERE id = ?').run(Date.now() - 91 * 86400_000, b.id)
+    h.server.engine.intents.prune()
+    await pairWith(h)
+    await waitFor(() => app.accountLive.get(), 5000, 'the account')
+    await expect(app.getClient().call('intents.get', { intentId: b.id })).rejects.toThrow()
+    expect(known(b.id)).toBeUndefined()
+    expect(lost(b.id)).toEqual([])
+    sim().setStatus(b.stop, 'Cancelled')
+    await waitFor(() => lost(b.id).length, 8000, 'the loss')
+    expect(lost(b.id).map((l) => l.text)).toEqual([`No stop loss is working for bracket #${b.complexOrderId} (AMD, …0001). Ended: #${b.stop.id} Cancelled.`])
+  }, 25_000)
+
+  for (const [name, end] of Object.entries({
+    'the bracket is cancelled from the phone': async (b: Awaited<ReturnType<typeof sentBracket>>) => {
+      await app.reviewCancel({ accountNumber: A1, complexOrderId: b.complexOrderId })
+      await app.sendCancel()
+    },
+    'the take profit fills': async (b: Awaited<ReturnType<typeof sentBracket>>) => sim().fillNow(b.profit.id, 1)
+  }))
+    it(`${name}: nothing is said, and it is not followed any more`, async () => {
+      const b = await sentBracket()
+      sim().fillNow(b.entry.id, 1)
+      await waitFor(() => app.account.get()?.orders.find((o) => o.id === String(b.stop.id))?.status === 'Live', 3000, 'the exits to work')
+      await end(b)
+      const told: unknown[] = []
+      await waitFor(() => (told.push(...lost(b.id)), !app.brackets.get().some((x) => x.id === b.id)), 8000, 'it to be over')
+      expect(told).toEqual([])
   }, 15_000)
 })
 

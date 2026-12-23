@@ -30,7 +30,7 @@ export const sent = createStore<SentAction[]>(readable(readJson(KEY)))
 const here = new Set<string>()
 
 /** What this server can be asked about: it says of another environment's intents that it has none. */
-export const sentTo = (list: SentAction[], serverId: string | undefined, env: string | undefined) => list.filter((a) => a.serverId === serverId && a.env === env)
+export const sentTo = <A extends Pick<SentAction, 'serverId' | 'env'>>(list: A[], serverId: string | undefined, env: string | undefined) => list.filter((a) => a.serverId === serverId && a.env === env)
 
 /** Saved at once, not when the store tells its listeners. The newest settled ones are kept, and every one still waited for. */
 export function saveSent(list: SentAction[]) {

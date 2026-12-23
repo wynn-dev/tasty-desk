@@ -16,7 +16,7 @@ import { useFresh, useQuote } from '../lib/quotes'
 import { useQuoteSubs } from '../lib/subs'
 import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
-import { arrangement, BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
+import { arrangement, BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, noticeRoom, noticesMost, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
 import { TEST_HOOKS } from '../lib/hooks'
 import { quoteSlots, slotWidth } from '../lib/slots'
 import { screenMoved } from '../lib/orderSheet'
@@ -25,7 +25,7 @@ import { useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
 import { barText, useTextScale } from '../lib/textScale'
 import { AccountLine, AccountPicker, AccountScreen, Orders, Positions } from './Account'
-import { Answers } from './Answers'
+import { Answers, LostExits, useTold } from './Answers'
 import { EnvTag } from './bits'
 import { Chain } from './Chain'
 import { ChartPanel } from './ChartPanel'
@@ -44,6 +44,7 @@ export function Shell({ force }: { force?: LayoutInput }) {
   const openSettings = () => setSettings((s) => ({ open: true, times: s.times + 1 }))
   const layout = useMemo(() => chooseLayout(shape), [shape])
   const space = useMemo(() => spaceIn(shape), [shape])
+  const told = useNotices()
 
   let body: ReactNode
   // half open, the fold between the parts can be neither seen nor touched: full screen fills the chart's part
@@ -51,8 +52,8 @@ export function Shell({ force }: { force?: LayoutInput }) {
   else if (fullscreen)
     body = (
       <>
-        <ChartPanel testID="chart-full" space={space} />
-        <Banners />
+        <ChartPanel testID="chart-full" space={told ? { ...space, ...NO_FOOT } : space} />
+        <Banners left={space.bl?.width} right={space.br?.width} foot={space.bottom} height={cornerFoot(space)} most={noticesMost(shape.height)} />
       </>
     )
   else if (layout.mode === 'compact') body = <Compact shape={shape} space={space} onSettings={openSettings} />
@@ -141,19 +142,43 @@ export function ConnBadge() {
   )
 }
 
-/** What belongs on every screen: a refused connection, and what became of an order whose ticket is gone from the screen. */
-const Banners = () => (
-  <>
-    <FailedBanner />
-    <Answers />
-  </>
-)
+/** How many notices belong on every screen: a refused connection, an exit a bracket lost, and what became of an order whose ticket is gone from the screen. */
+const useNotices = () => {
+  const failed = useStore(conn, (c) => c.state === 'failed')
+  return useTold() + Number(failed)
+}
+
+/** Under a full screen chart the notices take the window's end, and what covers it, from the chart. */
+const NO_FOOT = { bottom: 0, bl: null, br: null }
+const cornerFoot = (s: Space) => Math.max(s.bl?.height ?? 0, s.br?.height ?? 0)
+
+/** `left`, `right`, `foot`: what covers them there, kept clear. `height`: how far up it reaches. `most`: they scroll from there. */
+function Banners({ left = 0, right = 0, foot = 0, height = 0, most }: { left?: number; right?: number; foot?: number; height?: number; most: number }) {
+  const count = useNotices()
+  if (!count) return null
+  return (
+    <div className="col" style={{ flex: 'none', boxSizing: 'border-box', minHeight: height, paddingLeft: left, paddingRight: right, paddingBottom: foot, backgroundColor: 'var(--panel-2)' }} data-testid="notices">
+      {/* so that nobody takes the ones in view for all there are */}
+      {count > 2 ? (
+        <span className="lbl" style={{ flex: 'none', padding: '6px 12px' }} data-testid="notices-count">
+          {count} NOTICES
+        </span>
+      ) : null}
+      <div className="col scroll" style={{ flex: 'none', maxHeight: most }} data-testid="notices-list">
+        <FailedBanner />
+        {/* first, as it answers what was just done: not below any number of older notices */}
+        <Answers />
+        <LostExits />
+      </div>
+    </div>
+  )
+}
 
 function FailedBanner() {
   const c = useStore(conn)
   if (c.state !== 'failed') return null
   return (
-    <div className="banner bannerErr" data-testid="refused-banner">
+    <div className="banner bannerErr" style={{ flex: 'none' }} data-testid="refused-banner">
       {c.closeCode === 4403 ? 'This iPhone was revoked on the server. Unpair in Settings and pair again.' : c.error ?? 'The server refused this iPhone.'}
     </div>
   )
@@ -176,6 +201,7 @@ function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Spac
   const failed = useStore(conn, (c) => c.state === 'failed')
   const chart = tab === 'chart'
   const { row, corner } = headerRows(space, lines, chart && !failed)
+  const head = space.top + (corner ? 2 * row : Math.max(lines * row, cornerHeight(space)))
   // every line has its place on every tab. The symbol comes last: the chart's own title has it
   const symbol = <SymbolStrip onPress={() => ui.set((s) => ({ ...s, tab: 'chart' }))} hidden={chart} shared={lines < 3} />
   const line = (children: ReactNode) => (
@@ -216,7 +242,7 @@ function Compact({ shape, space, onSettings }: { shape: LayoutInput; space: Spac
           </>
         )}
       </PaneTop>
-      <Banners />
+      <Banners {...noticeRoom(shape, { x: space.left, y: 0, width: shape.width - space.left - space.right, height: shape.height }, head)} />
       <div className="col grow" style={{ '--below': `${TABBAR + 1 + space.bottom}px` }}>
         {tab === 'watch' ? <Watchlist openTab="chart" /> : null}
         {tab === 'chart' ? <ChartPanel compact corner={corner} /> : null}
@@ -450,7 +476,7 @@ function Desk({ columns, shape, space, onSettings }: { columns: 2 | 3; shape: La
   return (
     <div className="col grow" style={{ paddingBottom: space.bottom, '--below': `${space.bottom}px` }}>
       <DeskBar width={room} space={space} onSettings={onSettings} withAccount />
-      <Banners />
+      <Banners {...noticeRoom(shape, { x: space.left, y: 0, width: room, height: shape.height }, top)} />
       <div className="row grow" style={{ alignItems: 'stretch' }}>
         {columns === 3 ? (
           <>
@@ -491,15 +517,16 @@ function Split({ first, second, axis, shape, fullscreen, onSettings }: { first: 
     backgroundColor: 'var(--panel)',
     '--below': `${shape.height - r.y - r.height + s.bottom}px`
   })
+  const told = useNotices()
   // a deep housing leaves the second pane's head room for the account
   const roomy = cornerHeight(b) >= 2.5 * BAR
   return (
     <div className="grow" style={{ position: 'relative', backgroundColor: 'var(--bg)' }} data-testid={`split-${axis}`}>
       <div className="col" style={place(first, a)} data-testid="segment-first">
         {fullscreen ? null : <DeskBar width={first.width - a.left - a.right} space={a} onSettings={onSettings} withAccount={!roomy} />}
-        {fullscreen ? null : <Banners />}
-        {fullscreen ? <ChartPanel key="full" testID="chart-full" space={{ ...a, bottom: 0 }} /> : <ChartPanel compact={axis === 'column'} />}
-        {fullscreen ? <Banners /> : null}
+        {fullscreen ? null : <Banners {...noticeRoom(shape, { ...first, x: first.x + a.left, width: first.width - a.left - a.right }, first.y + a.top + deskBar(a).height)} />}
+        {fullscreen ? <ChartPanel key="full" testID="chart-full" space={{ ...a, ...(told ? NO_FOOT : { bottom: 0 }) }} /> : <ChartPanel compact={axis === 'column'} />}
+        {fullscreen ? <Banners left={a.bl?.width} right={a.br?.width} height={cornerFoot(a) - a.bottom} most={noticesMost(first.height)} /> : null}
       </div>
       <div className="col" style={place(second, b)} data-testid="segment-second">
         <SidePanel width={second.width - b.left - b.right} space={{ ...b, left: 0, right: 0 }} withWatch withAccount={roomy} />

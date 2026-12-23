@@ -22,6 +22,12 @@ export const accountLive = createStore(false)
 /** The orders of every account on the login: a result on screen can be about another one than the chosen. */
 export const everyOrder = createStore<readonly Order[]>([])
 
+/** The orders of this account, if it is live: only then is a working order one of them. */
+export function ordersOf(accountNumber: string): readonly Order[] | undefined {
+  const b = books.get(accountNumber)
+  return b?.live ? b.snap.orders : undefined
+}
+
 function publish() {
   const b = chosen ? books.get(chosen) : undefined
   account.set(b?.snap ?? null)

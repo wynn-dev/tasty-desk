@@ -1,7 +1,7 @@
 // What this phone sent is never forgotten: its id is saved before it leaves, and
 // the server that has it is asked what became of it after the app was closed,
 // paired again or away at another server. Nothing is ever sent a second time.
-import type { IntentBroker, OrderIntent } from '@tasty-desk/core/types'
+import type { AccountSnapshot, IntentBroker, Order, OrderIntent } from '@tasty-desk/core/types'
 import { ERR } from '@tasty-desk/protocol'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SentAction } from '../lib/sent'
@@ -67,7 +67,7 @@ vi.mock('../lib/conn', () => {
 })
 
 const serverOf = (id: string): Server => ({ id, env: 'mock', intents: new Map() })
-const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/intents')), ...(await import('../lib/sent')) })
+const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/data')), ...(await import('../lib/brackets')), ...(await import('../lib/intents')), ...(await import('../lib/sent')) })
 let app: Awaited<ReturnType<typeof load>>
 
 /** Connected to `server` as `device`. */
@@ -413,5 +413,227 @@ describe('the same server switched to another environment', () => {
     await heard({ outcome: 'accepted', broker: broker({ cancelResult: 'cancelled', orders: [order('Cancelled')] }) })
     await switchTo('sandbox')
     expect(disk()).toMatchObject([{ id: 'i1', settledAt: expect.any(Number) }])
+  })
+})
+
+describe('a bracket this phone sent loses an exit', () => {
+  // 1 the entry, 2 the take profit, 3 the stop
+  const leg = (id: string) => ({ instrumentType: 'Equity', symbol: 'MSFT', quantity: 10, action: id === '1' ? 'Buy to Open' : 'Sell to Close' })
+  const held = (id: string, status: string, x: Partial<Order> = {}) =>
+    ({ id, accountNumber: 'SIM0001', status, orderType: id === '3' ? 'Stop' : 'Limit', complexOrderId: '50', updatedAt: 5000, legs: [{ ...leg(id), remainingQuantity: status === 'Filled' ? 0 : 10 }], ...x }) as unknown as Order
+  const WORKS = [held('1', 'Filled'), held('2', 'Live'), held('3', 'Live')]
+  const REJECTED = [held('1', 'Filled'), held('2', 'Live'), held('3', 'Rejected', { rejectReason: 'Exchange closed.' })]
+  const TEXT = 'No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected: Exchange closed.'
+  const rowsOf = (orders: Order[]) => orders.map((o) => ({ id: o.id, status: o.status, quantity: 10, filledQuantity: o.status === 'Filled' ? 10 : 0, rejectReason: o.rejectReason, updatedAt: 5000 }))
+
+  let orders: Order[]
+  /** The account and the intents arrive on this connection. */
+  const arrive = async (list = orders) => {
+    orders = list
+    app.applyAccounts([{ accountNumber: 'SIM0001', accounts: [], positions: [], orders } as unknown as AccountSnapshot], undefined)
+    app.intentsListed.set(true)
+    await settle()
+  }
+  const lose = () => {
+    app.markAccountsStale()
+    app.intentsListed.set(false)
+  }
+  const said = () => app.brackets.get().flatMap((b) => b.lost.map((x) => x.text))
+  const wait = () => vi.advanceTimersByTimeAsync(5000)
+  /** Both its own record and the account say so. */
+  const become = async (list: Order[]) => {
+    app.putIntents({ ...app.intents.get().find((i) => i.id === 'i1')!, updatedAt: ++version, broker: broker({ orderId: '1', complexOrderId: '50', orders: rowsOf(list) as never }) })
+    await arrive(list)
+    await wait()
+  }
+  let version = 0
+
+  beforeEach(async () => {
+    version = 1e13
+    orders = WORKS
+    const reviewed = intentOf({ operation: 'bracket', createdAt: Date.now(), expiresAt: Date.now() + 120_000, request: { 'trigger-order': { legs: [{ symbol: 'MSFT', 'instrument-type': 'Equity', action: 'Buy to Open' }] }, orders: [{ 'order-type': 'Limit', legs: [leg('2')] }, { 'order-type': 'Stop', legs: [leg('3')] }] } })
+    world.server.intents.set('i1', reviewed)
+    world.onSend = () => void now({ outcome: 'accepted', broker: broker({ orderId: '1', complexOrderId: '50', orders: rowsOf(WORKS) as never }) })
+    await app.answerApproval({ id: 'a1', intentId: 'i1', action: 'bracket', lines: [], accountNumber: 'SIM0001', env: 'mock' } as never, true, reviewed)
+    app.putIntents(world.server.intents.get('i1')!)
+    await arrive()
+  })
+
+  it('nothing is said while both work; once the stop is rejected, that is', async () => {
+    expect(said()).toEqual([])
+    await arrive(REJECTED)
+    expect(said()).toEqual([TEXT])
+    expect(REJECTED.map((o) => app.lostOf(app.brackets.get(), o))).toEqual([['No stop loss working · #50'], ['No stop loss working · #50'], ['No stop loss working · #50']])
+    expect(app.lostOf(app.brackets.get(), held('9', 'Live', { complexOrderId: '51' }))).toEqual([])
+    expect(app.lostOf(app.brackets.get(), held('9', 'Live', { complexOrderId: undefined }))).toEqual([])
+    // the entry's own result is what it was
+    expect(app.outcomeOf(app.intents.get()[0])).toEqual({ text: 'Filled · order 1', tone: 'ok' })
+  })
+
+  it('it is said after a restart before anything is connected, and until it is dismissed; then not again, after another one either', async () => {
+    await arrive(REJECTED)
+    world.server.down = true
+    await forceQuit()
+    expect(said()).toEqual([TEXT])
+    world.server.down = false
+    await arrive()
+    await wait()
+    expect(said()).toEqual([TEXT])
+    const [b] = app.brackets.get()
+    app.dismissLost(b.id, b.lost[0])
+    await wait()
+    expect(said()).toEqual([])
+    await forceQuit()
+    await arrive()
+    await wait()
+    expect(app.intents.get()).toHaveLength(1)
+    expect(said()).toEqual([])
+    // a new one that ends too is news
+    await arrive([...REJECTED, held('4', 'Rejected', { orderType: 'Stop' })])
+    expect(said()).toEqual([expect.stringMatching(/#3 Rejected.*#4 Rejected/)])
+  })
+
+  it('a loss that grew while its notice was being closed stays', async () => {
+    await arrive(REJECTED)
+    const [b] = app.brackets.get()
+    await arrive([...REJECTED, held('4', 'Rejected', { orderType: 'Stop' })])
+    app.dismissLost(b.id, b.lost[0])
+    await wait()
+    expect(said()).toEqual([expect.stringMatching(/#4 Rejected/)])
+  })
+
+  it('one that was said stays when no entry fills after all, until it is dismissed', async () => {
+    const stop = held('3', 'Rejected', { rejectReason: 'Exchange closed.' })
+    await become([held('1', 'Live'), held('2', 'Contingent'), stop])
+    expect(said()).toEqual([expect.stringMatching(/^No stop loss .* if its entry filled/)])
+    const none = [held('1', 'Cancelled'), held('2', 'Cancelled'), stop]
+    await become(none)
+    expect(said()).toEqual([expect.stringMatching(/^No stop loss /)])
+    const [b] = app.brackets.get()
+    app.dismissLost(b.id, b.lost[0])
+    await become([...none])
+    expect(said()).toEqual([])
+  })
+
+  it('it happened while the app was closed, and the bracket is older than what the server lists', async () => {
+    await forceQuit()
+    await arrive(REJECTED)
+    await wait()
+    expect(said()).toEqual([TEXT])
+    app.putIntents(...Array.from({ length: 250 }, (_, n) => intentOf({ id: `n${n}`, outcome: 'accepted', createdAt: Date.now() + 1 + n })))
+    expect(app.intents.get().some((i) => i.id === 'i1')).toBe(true)
+  })
+
+  it.each<[string, () => void]>([
+    ['the account is not here yet', () => app.intentsListed.set(true)],
+    ['the actions are not listed yet', () => app.applyAccounts([{ accountNumber: 'SIM0001', accounts: [], positions: [], orders: REJECTED } as unknown as AccountSnapshot], undefined)]
+  ])('nothing is concluded while %s', async (_, half) => {
+    lose()
+    await settle()
+    half()
+    app.putIntents({ ...app.intents.get()[0], updatedAt: 1e13, broker: broker({ orderId: '1', complexOrderId: '50', orders: rowsOf(REJECTED) as never }) })
+    await wait()
+    expect(said()).toEqual([])
+    await arrive(REJECTED)
+    expect(said()).toEqual([TEXT])
+  })
+
+  it('the stop is changed: nothing is said while the new one is on its way', async () => {
+    app.putIntents(intentOf({ id: 'i2', operation: 'replace', outcome: 'pending', targetOrderId: '3', createdAt: Date.now(), updatedAt: Date.now() }))
+    await arrive([held('1', 'Filled'), held('2', 'Live'), held('3', 'Cancelled')])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(said()).toEqual([])
+    await arrive([held('1', 'Filled'), held('2', 'Live'), held('3', 'Cancelled'), held('4', 'Live', { orderType: 'Stop', replacesOrderId: '3' })])
+    await wait()
+    expect(said()).toEqual([])
+  })
+
+  it('it is followed until nothing can be lost any more', async () => {
+    await arrive([held('1', 'Filled'), held('2', 'Filled'), held('3', 'Cancelled')])
+    await wait()
+    expect(app.brackets.get()).toEqual([])
+    expect(world.disk.get('td.brackets')).toBe('[]')
+  })
+
+  it('one without a fill is kept 30 days, as a fill can be reported late', async () => {
+    await become([held('1', 'Live'), held('2', 'Contingent'), held('3', 'Contingent')])
+    const none = [held('1', 'Cancelled'), held('2', 'Cancelled'), held('3', 'Cancelled')]
+    await become(none)
+    expect(said()).toEqual([])
+    vi.setSystemTime(Date.now() + 29 * DAY)
+    await arrive([...none])
+    expect(app.brackets.get()).toHaveLength(1)
+    vi.setSystemTime(Date.now() + 2 * DAY)
+    await arrive([...none])
+    expect(app.brackets.get()).toEqual([])
+  })
+
+  it('its server has no record of it any more: a loss that was told stays until it is dismissed', async () => {
+    await arrive(REJECTED)
+    world.server.intents.clear()
+    await forceQuit()
+    await arrive([])
+    await wait()
+    expect(said()).toEqual([TEXT])
+    const [b] = app.brackets.get()
+    app.dismissLost(b.id, b.lost[0])
+    await forceQuit()
+    await arrive([])
+    expect(app.brackets.get()).toEqual([])
+  })
+
+  it.each(['mock', 'production'])('its server dropped its old record while the exits still work (%s): it is followed by the account, also after a restart', async (env) => {
+    await arrive()
+    world.disk.set('td.brackets', world.disk.get('td.brackets')!.replaceAll('"mock"', `"${env}"`))
+    world.server = { ...serverOf('home'), env }
+    await forceQuit()
+    await arrive()
+    await wait()
+    expect(app.intents.get()).toEqual([])
+    expect(app.brackets.get()).toHaveLength(1)
+    expect(said()).toEqual([])
+    await arrive([held('2', 'Live'), held('3', 'Cancelled')])
+    await wait()
+    expect(said()).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.'])
+  })
+
+  it('its server dropped its old record and an exit was gone before the phone was back: told on a real account', async () => {
+    await arrive()
+    world.disk.set('td.brackets', world.disk.get('td.brackets')!.replaceAll('"mock"', '"production"'))
+    world.server = { ...serverOf('home'), env: 'production' }
+    await forceQuit()
+    await arrive([held('2', 'Live')])
+    await wait()
+    expect(said()).toEqual([expect.stringMatching(/^No stop loss is working for bracket #50/)])
+  })
+
+  it('a simulator that was restarted forgets the orders too: nothing is said, and it is not followed any more', async () => {
+    await arrive()
+    world.server.intents.clear()
+    await forceQuit()
+    await arrive([])
+    await wait()
+    expect(said()).toEqual([])
+    expect(app.brackets.get()).toEqual([])
+  })
+
+  it('away at another server nothing of it changes', async () => {
+    await arrive(REJECTED)
+    app.clearIntents()
+    await connect(serverOf('other'), 'dev_9')
+    await arrive([])
+    await wait()
+    expect(app.sentTo(app.brackets.get(), 'other', 'mock')).toEqual([])
+    expect(said()).toEqual([TEXT])
+  })
+
+  it('a refused send is not followed', async () => {
+    app.dropBracket('i1')
+    const reviewed = { ...world.server.intents.get('i1')!, id: 'i3', outcome: 'reviewed' } as OrderIntent
+    world.onSend = () => {
+      throw world.error(ERR.badRequest, 'Refused')
+    }
+    await expect(app.answerApproval({ id: 'a2', intentId: 'i3', action: 'bracket', lines: [], accountNumber: 'SIM0001', env: 'mock' } as never, true, reviewed)).rejects.toThrow('Refused')
+    expect(app.brackets.get()).toEqual([])
   })
 })

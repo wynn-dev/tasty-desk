@@ -3021,8 +3021,9 @@ describe('whatever happens at tastytrade and however it is told', () => {
   interface Told {
     legs: Map<string, { symbol: string; quantity: number; filled: number }>
     whole: boolean
-    says: Record<string, { version: number; value: any }>
-    /** The latest version that came without a status, in this session. */
+    /** What each field was last told to be, in any session: a restart forgets nothing. `at`: when. */
+    says: Record<string, { version: number; value: any; dated?: number; at: number }>
+    /** The latest version that came without a status. */
     mute: number
     /** What was heard in this session, in turn; `asked`: for a read, how much had been heard of anything when it was asked for; `late`: by an earlier session. */
     heard: { at: number; asked?: number; late: boolean; raw: Raw }[]
@@ -3031,8 +3032,6 @@ describe('whatever happens at tastytrade and however it is told', () => {
   /** Shares the account holds all the while: fills are told as orders only. */
   const HELD = 4
   const ENDED = ['Filled', 'Cancelled', 'Expired']
-  /** What counts of a report that an earlier session asked for. */
-  const stays = (field: string) => ['status', 'complex-order-id', 'replaces-order-id'].includes(field)
   const executed = (raw: Raw, l: Raw) => (raw.status === 'Filled' ? Number(l.quantity) : (l.fills ?? []).reduce((a: number, f: Raw) => a + Number(f.quantity), 0))
   const legKey = (l: { action: string; symbol: string }) => `${l.action} ${l.symbol.replace(/ +/, '  ')}`
 
@@ -3184,7 +3183,10 @@ describe('whatever happens at tastytrade and however it is told', () => {
       log.push(`told${of === session ? '' : ' by an earlier session'}: #${o.id} v${version} ${JSON.stringify({ ...raw, id: undefined, legs: raw.legs.map((l: Raw) => `${l.symbol}:${l.fills ? executed(raw, l) : '?'}/${l.quantity}`) }, ['status', 'legs', 'price', 'complex-order-id', 'editable', 'cancellable', 'updated-at'])}`)
       const late = of !== session
       t.heard.push({ at: ++words, asked: late ? undefined : read?.words, late, raw })
-      for (const [k, value] of Object.entries(raw)) if (value !== undefined && (!late || stays(k)) && version >= (t.says[k]?.version ?? 0)) t.says[k] = { version, value }
+      const dated = raw['updated-at']
+      // Of two versions of the same moment nothing tells which is the later one: a read asked for since says it, unless the order ended.
+      const settles = (was: Told['says'][string]) => !late && !!read && read.words >= was.at && (dated ?? was.dated) === (was.dated ?? dated) && !ENDED.includes(was.value)
+      for (const [k, value] of Object.entries(raw)) if (value !== undefined && (!t.says[k] || version >= t.says[k].version || settles(t.says[k]))) t.says[k] = { version, value, dated, at: words }
       if (raw.status === undefined) t.mute = Math.max(t.mute, version)
       if (late) return
       if (behind.has(o.id) && version > truth.get(o.id)!.indexOf(behind.get(o.id)!)) behind.delete(o.id)
@@ -3248,7 +3250,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
       }
       for (const x of new Set([...(id ? [id] : []), ...(context.components ?? [])])) {
         const was = before(x)
-        if (was && (row.operation === 'replace' || was.cancelling)) no(`#${x} was ${was.status} when the session began, and nothing as recent was heard since`)
+        if (was?.cancelling) no(`#${x} was ${was.status} when the session began, and nothing as recent was heard since`)
       }
       const same = (x: string, was: Raw) => {
         for (const [field, value] of Object.entries({ price: was.price, 'time-in-force': was.timeInForce, 'order-type': was.orderType })) {
@@ -3437,8 +3439,8 @@ describe('whatever happens at tastytrade and however it is told', () => {
       for (const id of told.keys()) {
         const record = store().record({ id, legs: [] } as unknown as Order)
         const [is, was, had] = [record.status, says(id, 'status'), before(id)]
-        // After a newer report without a status, one from before that counts again, and the order is in doubt. So is one that was saved with a newer version.
-        if (is && was && told.get(id)!.says.status.version >= told.get(id)!.mute && ORDER_STATUS_RANK(is) < ORDER_STATUS_RANK(was) && !(had?.status === is && record.uncertain)) fail(`#${id} is ${is}, and was told to be ${was}`)
+        // After a newer report without a status, one from before that counts again, and the order is in doubt.
+        if (is && was && told.get(id)!.says.status.version >= told.get(id)!.mute && ORDER_STATUS_RANK(is) < ORDER_STATUS_RANK(was)) fail(`#${id} is ${is}, and was told to be ${was}`)
         if (is && !store().unclear(id))
           // While its call is out an intent still has what was reviewed, and after a
           // change was accepted its order is on its way out until tastytrade says how it is.
@@ -3589,7 +3591,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
         session++
         saved.clear()
         for (const [id, t] of told) {
-          Object.assign(t, { says: Object.fromEntries(Object.entries(t.says).filter(([k, x]) => k === 'status' ? ENDED.includes(x.value) : stays(k))), mute: -1, heard: [] })
+          t.heard = []
           const { order: o, newest } = d.engine.orderBook('A1').load!(id)!
           const ours = d.engine.list().filter((i) => gone.has(i.id)).flatMap((i) => (i.broker?.orders ?? []).flatMap((x) => (x.id === id && x.status ? [{ i, status: x.status }] : [])))
           if (o.status) saved.set(id, { status: o.status, at: newest ?? 0, cancelling: ours.some(({ i, status }) => i.operation === 'cancel' && i.outcome === 'accepted' && status === 'Cancel Requested'), by: new Map(ours.map(({ i, status }) => [i.id, status])) })

@@ -2,9 +2,10 @@
 // by itself: a cancel fills five of its ten first, and each line on stdin is a
 // later report: `more` of one more fill of that order, `fill` or `reject` of the
 // one that still works (`reject Stop`: the one of that type), `short` a report of
-// it without its price, `plain` that no cancel fills anything first any more,
-// `lose` that the next order gets no answer and only `arrive` has it reach the
-// broker.
+// it without its price, `elsewhere` that one (`elsewhere Stop`) or all orders
+// (`elsewhere all`) were cancelled on tastytrade's own site, `plain` that no cancel fills anything first any more,
+// `lose` that the next order (`lose cancel`: the next cancel) gets no answer and
+// only `arrive` has it reach the broker.
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
 import { createPairingCode } from '../src/auth'
 import { startServer } from './helpers'
@@ -21,7 +22,7 @@ try {
   for await (const chunk of Bun.stdin.stream()) {
     const [command, type] = new TextDecoder().decode(chunk).trim().split(' ')
     if (command === 'lose' || command === 'arrive') {
-      if (command === 'lose') sim.faults.push({ on: 'submit', kind: 'fail-before' })
+      if (command === 'lose') sim.faults.unshift({ on: type === 'cancel' ? 'cancel' : 'submit', kind: 'fail-before' })
       else {
         const { method, path, body } = sim.mutations.at(-1)!
         await sim.request(method, path, { body })
@@ -29,8 +30,9 @@ try {
       console.log(JSON.stringify(command))
       continue
     }
-    if (command === 'plain') {
-      sim.faults.length = 0
+    if (command === 'plain' || type === 'all') {
+      if (command === 'plain') sim.faults.length = 0
+      else for (const o of sim.allOrders()) (sim as any).setStatus(o, 'Cancelled')
       console.log(JSON.stringify(command))
       continue
     }
@@ -40,7 +42,8 @@ try {
       console.log(JSON.stringify(command))
       continue
     }
-    if (command === 'reject') {
+    if (command === 'elsewhere') (sim as any).setStatus(order, 'Cancelled')
+    else if (command === 'reject') {
       ;(order as any)['reject-reason'] = 'Exchange closed'
       ;(sim as any).setStatus(order, 'Rejected')
     } else sim.fillNow(order.id, command === 'more' ? 0.2 : 1)

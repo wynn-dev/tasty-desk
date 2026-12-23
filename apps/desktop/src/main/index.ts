@@ -179,14 +179,14 @@ function lookAtExits() {
     for (const a of sentHere()) {
       const i = intents.get(a.id)
       if (a.operation !== 'bracket' || !i?.broker || !liveAccounts.has(i.accountNumber)) continue
-      noteExits(withExits(a, i, bracketFacts(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)), i)
+      noteExits(withExits(a, i, bracketFacts(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)), i, true)
     }
   })
 }
 
-/** Store what is known of a bracket's exits by now, and show it everywhere. */
-function noteExits(a: SentAction, i: OrderIntent) {
-  store.updateSent(a.id, (was) => (was === a ? a : keptSend(a, i)))
+/** Store what is known of a bracket's exits by now, and show it everywhere. `looked`: that is all there is to know of them. */
+function noteExits(a: SentAction, i: OrderIntent, looked = false) {
+  store.updateSent(a.id, () => keptSend(a, i, undefined, undefined, looked))
   const lostExits = a.lost?.length ? a.lost : undefined
   if (JSON.stringify(lostExits) === JSON.stringify(i.lostExits)) return
   const next = { ...i, lostExits }
@@ -233,7 +233,7 @@ function noteResult(prev: OrderIntent | undefined, i: OrderIntent) {
   const news = !!prev && !known(prev) && known(i)
   if (results.some((r) => r.intent?.id === i.id)) setResults(news ? results.map((r) => (r.intent?.id === i.id ? { ...r, at: Date.now() } : r)) : results)
   // shown as unknown since an earlier start of this app
-  else if (news && prev.outcome === 'unknown' && i.own) report(store.server, { id: i.id, accountNumber: i.accountNumber, intent: i })
+  else if (news && i.wasUnknown) report(store.server, { id: i.id, accountNumber: i.accountNumber, intent: i })
 }
 const dropResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
 
@@ -252,6 +252,7 @@ function dismissResults(ids: string[]) {
     const seen = seenLost(a, ids)
     if (i && seen !== a) noteExits(seen, i)
   }
+  lookAtExits()
 }
 
 /** Hide a stand-in for good: the server has no such intent. */
@@ -475,10 +476,13 @@ function client() {
   return c
 }
 
+/** Is there nothing to show of this send until its server says something new of it? */
+const nothingToShow = (a: SentAction) => !!a.settledAt && !a.lost?.length
+
 function setupLink() {
   link = new ServerLink(pushStatus, resetDesk)
   // Sends of an earlier run whose result nobody has seen: unknown again, and looked up on `ready`. Never sent again.
-  if (store.server) for (const a of sentHere()) if (!a.settledAt) intents.set(a.id, standIn(a))
+  if (store.server) for (const a of sentHere()) if (!nothingToShow(a)) intents.set(a.id, standIn(a))
   link.onClient((c) => {
     // Wake → live: the first quotes from a connection made after the wake.
     const born = Date.now()
@@ -550,7 +554,7 @@ function setupLink() {
       // Sent to this server before the app was paired again, or paired with another one.
       for (const a of sentHere())
         if (!intents.has(a.id)) {
-          if (a.settledAt) void ask(c, a.id, 'intents.get').catch(() => {})
+          if (nothingToShow(a)) void ask(c, a.id, 'intents.get').catch(() => {})
           else noteIntent(standIn(a))
         }
       // What this app still shows as open, asked for one by one: it may have

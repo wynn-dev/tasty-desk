@@ -29,7 +29,7 @@ const ENTRIES: [string, Row, 'has' | 'will have' | undefined][] = [
   ['Rejected', {}, undefined],
   ['Expired', {}, undefined]
 ]
-const cancelled = (target: object, extra: object = {}) => (id: string) => [action('cancel', { ...(('order' in target) ? { targetOrderId: id } : { targetComplexOrderId: '50' }), ...extra })]
+const cancelled = (target: object, extra: object = {}) => (id: string) => [action('cancel', { ...(('order' in target) ? { targetOrderId: id } : { targetComplexOrderId: '50', broker: { orders: ('without' in target ? ['2', '3'].filter((x) => x !== id) : ['2', '3']).map((x) => ({ id: x, role: 'target', status: 'Cancelled' })) } }), ...extra })]
 /** what the exit came to, what else is known, and how it is said when it is a problem */
 const EXITS: [string, string, Row, { other?: string; intents?: (id: string) => OrderIntent[] }, string | undefined][] = [
   ['waits for the entry', 'Contingent', {}, {}, undefined],
@@ -40,6 +40,7 @@ const EXITS: [string, string, Row, { other?: string; intents?: (id: string) => O
   ['is cancelled from here', 'Cancelled', {}, { intents: cancelled({ order: 1 }) }, undefined],
   ['is cancelled with its group', 'Cancelled', {}, { other: 'Cancelled', intents: cancelled({ group: 1 }) }, undefined],
   ['is removed with its group', 'Removed', {}, { other: 'Removed', intents: cancelled({ group: 1 }, { outcome: 'settled' }) }, undefined],
+  ['had been cancelled by nobody here before the rest of its group was cancelled', 'Cancelled', {}, { other: 'Cancelled', intents: cancelled({ group: 1, without: 1 }) }, 'Cancelled'],
   ['is cancelled while the cancel has no answer yet', 'Cancelled', {}, { intents: cancelled({ order: 1 }, { outcome: 'unknown' }) }, undefined],
   ['is rejected', 'Rejected', { rejectReason: 'Exchange closed.' }, {}, 'Rejected: Exchange closed'],
   ['is rejected while it is being cancelled', 'Rejected', {}, { intents: cancelled({ order: 1 }) }, 'Rejected'],
@@ -79,7 +80,7 @@ describe('a bracket is protected only by exits that work', () => {
     expect(said(bracket([row('1', 'Filled'), row('2', 'Live'), row('3', 'Rejected')]), [], [])).toEqual(['Exit #3 Rejected. The position has no such exit from this bracket now.'])
   })
   it('a plain order has none', () => {
-    expect(look({ ...bracket([row('1', 'Filled'), row('3', 'Rejected')]), operation: 'place' })).toEqual({ lost: [], done: true })
+    expect(look({ ...bracket([row('1', 'Filled'), row('3', 'Rejected')]), operation: 'place' })).toEqual({ lost: [], done: true, filled: false })
   })
 })
 
@@ -101,6 +102,18 @@ describe('an order that was changed is the one that took its place', () => {
       expect(now(row('3', 'Live'), row('4', 'Rejected'))).toEqual([])
     })
   }
+  it('a change that was rejected is no exit of its own once another change works', () => {
+    const orders = [...account, inAccount('4', 'Stop', { replacesOrderId: '3' }), inAccount('5', 'Stop', { replacesOrderId: '3' })]
+    const intents = [change('3', '4', { outcome: 'rejected' }), change('3', '5')]
+    const i = (...rows: IntentBrokerOrder[]) => bracket([row('1', 'Filled'), row('2', 'Live'), ...rows])
+    expect(said(i(row('3', 'Live'), row('4', 'Rejected')), intents, orders.slice(0, 4))).toEqual([])
+    expect(said(i(row('3', 'Cancelled'), row('4', 'Rejected'), row('5', 'Live')), intents, orders)).toEqual([])
+    expect(said(i(row('3', 'Cancelled'), row('4', 'Rejected'), row('5', 'Rejected')), intents, orders)).toEqual(['Stop loss #5 Rejected. The position has no stop loss from this bracket now.'])
+  })
+  it('nor is a rejected change of the entry', () => {
+    const orders = [...account, inAccount('4', 'Limit', { replacesOrderId: '1', complexOrderTag: 'OTOCO::trigger-order' }), inAccount('5', 'Limit', { replacesOrderId: '1', complexOrderTag: 'OTOCO::trigger-order' })]
+    expect(said(bracket([row('1', 'Cancelled'), row('4', 'Rejected'), row('5', 'Filled'), row('2', 'Live'), row('3', 'Live')]), [], orders)).toEqual([])
+  })
   it('the entry too: its fill makes the position', () => {
     const at = (status: string) => said(bracket([row('1', 'Cancelled'), row('4', status), row('2', 'Live'), row('3', 'Rejected')]), [change('1', '4')])
     expect(at('Filled')).toEqual(['Stop loss #3 Rejected. The position has no stop loss from this bracket now.'])
@@ -139,4 +152,7 @@ it('a bracket is done when no exit of it can be lost any more', () => {
   expect(done(row('1', 'Filled'), row('2', 'Live'), row('3', 'Rejected'))).toBe(false)
   expect(done(row('1', 'Filled'), row('2', 'Filled'), row('3', 'Cancelled'))).toBe(true)
   expect(done(row('1', 'Expired'), row('2', 'Contingent'))).toBe(true)
+  // until its fill is reported after all
+  expect(look(bracket([row('1', 'Cancelled'), row('2', 'Cancelled')])).filled).toBe(false)
+  expect(done(row('1', 'Filled'), row('2', 'Cancelled'))).toBe(false)
 })

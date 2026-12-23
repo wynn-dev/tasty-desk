@@ -498,8 +498,8 @@ async function secondWindow() {
   return second
 }
 
-/** A bracket for MSFT is sent from the ticket and its entry fills. */
-async function filledBracket(say: (command: string) => Promise<string>) {
+/** A bracket for MSFT is sent from the ticket. */
+async function sentBracket() {
   const ticket = panel(a.page, 'ticket')
   await pickSymbol(ticket, 'MSFT')
   await ticket.locator('.price-row input').fill('600')
@@ -509,6 +509,11 @@ async function filledBracket(say: (command: string) => Promise<string>) {
   await ticket.getByRole('button', { name: 'Review' }).click()
   await ticket.getByRole('button', { name: /^Send/ }).click()
   await expect(ticket.locator('.ok-box')).toContainText('Sent')
+  return ticket
+}
+/** And its entry fills. */
+async function filledBracket(say: (command: string) => Promise<string>) {
+  const ticket = await sentBracket()
   expect(await say('fill')).toBe('Filled')
   await expect(ticket.locator('.ok-box')).toContainText('Filled')
   return ticket
@@ -552,6 +557,108 @@ for (const [name, type, reopened] of [
       await quiet()
     })
   })
+
+const lostExits = () => a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'bracket')?.lostExits?.map((x) => x.brief.replace(/ #\d+/, '')).sort())
+const both = ['Stop loss Rejected', 'Take profit Rejected']
+
+test('offline restart: an undismissed rejected stop is said without the server too, until dismissed', async () => {
+  await withLateReports(async ({ say, quit }) => {
+    await filledBracket(say)
+    expect(await say('reject Stop')).toBe('Rejected')
+    await expect(stays(a.page)).toContainText('Rejected')
+    await quit()
+  })
+  // its server is gone by now
+  const { home, server } = a
+  a = await launch({ home, server })
+  await expect(stays(a.page)).toHaveCount(1)
+  await expect(stays(a.page)).toContainText(/Stop loss #\d+ Rejected/)
+  await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(stays(a.page)).toHaveCount(0)
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ home, server })
+  await expect(a.page.locator('.statusbar')).toBeVisible()
+  await a.page.waitForTimeout(500)
+  await expect(stays(a.page)).toHaveCount(0)
+})
+
+test('entry changed while offline, new entry filled and exits rejected: both are said', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await sentBracket()
+    const orderId = await a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'bracket')!.broker!.orderId!)
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      const outcome = await other.page.evaluate(async (orderId) => {
+        const i = await window.tasty.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Limit', timeInForce: 'Day', price: 550, priceEffect: 'Debit' } })
+        return (await window.tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
+      }, orderId)
+      expect(outcome).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    expect(await say('fill')).toBe('Filled')
+    expect(await say('reject Stop')).toBe('Rejected')
+    expect(await say('reject Limit')).toBe('Rejected')
+    await reopen()
+    await expect.poll(lostExits).toEqual(both)
+    await expect(stays(a.page)).toContainText('Rejected')
+  })
+})
+
+test('external stop cancellation followed by cancelling remaining order as a group: the stop is still said', async () => {
+  await withLateReports(async ({ say }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    expect(await say('elsewhere Stop')).toBe('Cancelled')
+    await expect(stays(a.page)).toContainText(/Stop loss #\d+ Cancelled/)
+    await a.page.evaluate(async () => {
+      const complexOrderId = (await window.tasty.intents()).find((i) => i.operation === 'bracket')!.broker!.complexOrderId!
+      await window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', complexOrderId }])).id)
+    })
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await a.page.waitForTimeout(500)
+    // and the take profit, cancelled from here, is not
+    expect(await lostExits()).toEqual(['Stop loss Cancelled'])
+    await expect(stays(a.page)).toContainText(/Stop loss #\d+ Cancelled/)
+  })
+})
+
+test('late fill after external bracket cancellation: the position has no exits', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await sentBracket()
+    await say('elsewhere all')
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled'])
+    // no position, nothing lost; also after a restart
+    expect(await lostExits()).toBeUndefined()
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled'])
+    await quiet()
+    await say('more')
+    await expect.poll(lostExits).toEqual(['Stop loss Cancelled', 'Take profit Cancelled'])
+    await expect(stays(a.page)).toContainText('Cancelled')
+  })
+})
+
+test('late cancel after restart: Cancelled is said', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    const { intent } = await placeOrder(a.page, buy({ symbol: 'MSFT', price: 400 }))
+    await say('plain')
+    await say('lose cancel')
+    await a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), intent.broker!.orderId!)
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    await quit()
+    await reopen()
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    const said = expect(doneResult(a.page)).toContainText(/MSFT.*Cancelled/)
+    await say('arrive')
+    await said
+    await expect(a.page.locator('.results-bar > *')).toHaveCount(0)
+  })
+})
 
 test('a bracket whose exits were changed and cancelled from here lost none, also after a restart', async () => {
   await withLateReports(async ({ say, quit, reopen }) => {

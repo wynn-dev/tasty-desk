@@ -36,6 +36,8 @@ export interface SentAction {
   failed?: { outcome: OrderIntent['outcome']; error?: string }
   /** the result the owner last dismissed: only something newer is shown again, whichever device this computer is by then */
   dismissed?: { at: number; outcome: OrderIntent['outcome']; result?: CancelResult; filled: number }
+  /** a bracket: since when its entry is known to have ended without a fill, and nothing works any more */
+  endedAt?: number
   /** a bracket: what is known of its exits beside its own record */
   exits?: BracketFacts
   /** the exits it lost, not dismissed yet */
@@ -154,10 +156,18 @@ export const seenLost = (a: SentAction, ids: string[]): SentAction => {
   return seen.length ? { ...a, lost: a.lost!.filter((x) => !seen.includes(x.orderId)), lostSeen: [...(a.lostSeen ?? []), ...seen] } : a
 }
 
-/** A bracket can still lose an exit, or lost one that nobody dismissed. */
-function exitsMatter(a: SentAction, i: OrderIntent): boolean {
-  const { lost, done } = bracketExits(i, a.exits)
-  return !done || !!a.lost?.length || lost.some((x) => !a.lostSeen?.includes(x.orderId))
+/**
+ * The stored bracket `a`: kept while it works, or an exit can still be lost, or was and
+ * nobody dismissed it. That is only known once its exits were `looked` at with all there
+ * is to know of them. When it ended without a fill nothing is lost, but a fill can be
+ * heard of late, so it is then kept for as long as a cancel is.
+ */
+function keptBracket(a: SentAction, i: OrderIntent, looked: boolean, now: number): SentAction | undefined {
+  const { lost, done, filled } = bracketExits(i, a.exits)
+  const over = !workingOrder(i) && done && !a.lost?.length && lost.every((x) => a.lostSeen?.includes(x.orderId))
+  const endedAt = over && !filled ? (a.endedAt ?? now) : undefined
+  if (over && looked && (filled || now - endedAt! > FORGET_MS)) return undefined
+  return a.endedAt === endedAt ? a : { ...a, endedAt }
 }
 
 /** What is stored of a send of the reviewed intent `i`, sent as `deviceId`. */
@@ -187,17 +197,19 @@ const FORGET_MS = 30 * 24 * 3600_000
  * the server it went to no longer knows it.
  *
  * An accepted order or change can still be rejected, so it is stored until the
- * order has ended, and a failure until it is dismissed. A bracket is stored
- * until none of its exits can be lost any more, and a lost one is dismissed.
+ * order has ended, and a failure until it is dismissed. For a bracket see
+ * `keptBracket`.
  */
-export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
+export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now(), looked = false): SentAction | undefined {
   if (heard === 'not found') return a?.settledAt && a.serverId && !a.lost?.length ? undefined : a
   if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
   if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: dismissal(heard, now) }
   const failed = unseenFailure(heard) ? { outcome: heard.outcome, error: heard.error ?? heard.broker?.rejectReason } : undefined
   if (a && (a.failed?.outcome !== failed?.outcome || a.failed?.error !== failed?.error)) a = { ...a, failed }
   if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
-  if (heard.operation === 'cancel' ? neverSent(heard) : !workingOrder(heard) && !(a && exitsMatter(a, heard))) return undefined
+  if (heard.operation === 'bracket' && !neverSent(heard)) {
+    if (a) a = keptBracket(a, heard, looked, now)
+  } else if (heard.operation === 'cancel' ? neverSent(heard) : !workingOrder(heard)) return undefined
   if (a && !a.settledAt) return { ...a, settledAt: now }
   return heard.operation === 'cancel' && a?.settledAt && !a.dismissed?.filled && now - a.settledAt > FORGET_MS ? undefined : a
 }

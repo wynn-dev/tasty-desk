@@ -214,7 +214,7 @@ export function Positions({ params, update }: PanelProps) {
         <Empty>No open positions</Empty>
       ) : (
         <div className="scroll">
-          <table className="grid">
+          <table className="grid positions">
             <thead>
               <tr>
                 <th>Symbol</th>

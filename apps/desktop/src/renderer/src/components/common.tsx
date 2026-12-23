@@ -1,6 +1,7 @@
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { LINK_COLORS, type Instrument, type LinkColor } from '@shared/types'
 import { tasty } from '../api'
+import { nameOfSymbol } from '@shared/symbols'
 import { fmtPrice } from '../format'
 import { startPick } from '../store/app'
 import { onQuoteFlush } from '../store/quotes'
@@ -180,7 +181,13 @@ export function SymbolInput({
   keepAll?: boolean
   autoFocus?: boolean
 }) {
-  const [text, setText] = useState(initial ?? '')
+  const [text, setText] = useState(() => nameOfSymbol(initial ?? ''))
+  /** the symbol the box shows by its name: an option reads "AAPL 12/24/26 267.5C", and Enter on that is still its symbol */
+  const shown = useRef(initial ?? '')
+  const show = (symbol: string) => {
+    shown.current = symbol
+    setText(nameOfSymbol(symbol))
+  }
   const panelLink = useContext(PanelLink)
   const link = initial === undefined ? 'none' : panelLink
   const [err, setErr] = useState<string | null>(null)
@@ -214,7 +221,7 @@ export function SymbolInput({
   const showPanelSymbol = () => {
     missed.current = false
     supersede()
-    setText(initial ?? '')
+    show(initial ?? '')
   }
 
   useEffect(() => {
@@ -244,8 +251,9 @@ export function SymbolInput({
   }
 
   const submit = async (value: string) => {
-    const v = value.trim()
-    if (!v) return
+    const said = value.trim()
+    if (!said) return
+    const v = said === nameOfSymbol(shown.current) ? shown.current : said
     typing.current = missed.current = false
     const my = ++submitSeq.current
     const newest = startPick(link)
@@ -256,17 +264,18 @@ export function SymbolInput({
       if (newest()) return false
       // Another panel picked after this Enter: show the panel's symbol again.
       supersede()
-      setText(initial ?? '')
+      show(initial ?? '')
       return true
     }
     closeHits()
-    setText(v)
+    setText(said)
     setBusy(true)
     setErr(null)
     try {
       const inst = await tasty.resolve(v)
       if (dropped()) return failed?.(newest() ? 'something newer was typed' : undefined)
-      setText((t) => (t === v ? inst.symbol : t))
+      shown.current = inst.symbol
+      setText((t) => (t === said ? nameOfSymbol(inst.symbol) : t))
       onResolve(inst)
     } catch (e) {
       if (!dropped()) setErr(cleanError(e))

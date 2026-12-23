@@ -38,7 +38,7 @@ describe('ticket', () => {
     const d: TicketDraft = { ...emptyDraft(), legs: [{ instrument: AAPL, side: 'sell', ratio: 1 }], quantity: 10, limit: 280 }
     expect(buildOrder(d, () => 100).legs[0].action).toBe('Sell to Close')
     expect(buildOrder(d, flat).legs[0].action).toBe('Sell to Open')
-    expect(describeOrder(d, 'production', () => 100)).toBe('SELL TO CLOSE 10 AAPL · LMT 280 · DAY · LIVE')
+    expect(describeOrder(d, 'production', () => 100)).toBe('SELL TO CLOSE 10 AAPL · LMT 280.00 · DAY · LIVE')
   })
 
   it('builds a vertical with net price and effect', () => {
@@ -57,7 +57,7 @@ describe('ticket', () => {
 
   it('names a strategy only when its legs prove it', () => {
     const o = (sym: string, x: string, side: 'buy' | 'sell', ratio = 1): TicketLeg => ({ instrument: opt(`${sym.padEnd(6)}${x.slice(0, 7)}${String(Number(x.slice(7)) * 1000).padStart(8, '0')}`), side, ratio })
-    const words = (...legs: TicketLeg[]) => describeOrder({ ...emptyDraft(), legs, limit: 1, priceEffect: 'Debit' }, 'mock', flat).replace(' · LMT 1 DB · DAY · SIM', '')
+    const words = (...legs: TicketLeg[]) => describeOrder({ ...emptyDraft(), legs, limit: 1, priceEffect: 'Debit' }, 'mock', flat).replace(' · LMT 1.00 DB · DAY · SIM', '')
 
     expect(words(o('SPY', '261218C600', 'buy'), o('SPY', '261218C605', 'sell'))).toBe('BUY 1 SPY 12/18/26 600/605C VERTICAL')
     expect(words(o('SPY', '261218P595', 'buy'), o('SPY', '261218P600', 'sell'))).toBe('SELL 1 SPY 12/18/26 595/600P VERTICAL')
@@ -95,8 +95,8 @@ describe('ticket', () => {
   it('says when a spread closes, and lists the legs of a roll', () => {
     const d: TicketDraft = { ...stageLeg(stageLeg(emptyDraft(), C600, 'sell', false), C605, 'buy', true), limit: 1, priceEffect: 'Credit' }
     const held = (...long: string[]) => (s: string) => (s === C605.symbol ? -1 : long.includes(s) ? 1 : 0)
-    expect(describeOrder(d, 'mock', held(C600.symbol))).toBe('SELL TO CLOSE 1 SPY 12/18/26 600/605C VERTICAL · LMT 1 CR · DAY · SIM')
-    expect(describeOrder(d, 'mock', held())).toBe('SELL 1 SPY 12/18/26 600C / BUY TO CLOSE 1 SPY 12/18/26 605C · LMT 1 CR · DAY · SIM')
+    expect(describeOrder(d, 'mock', held(C600.symbol))).toBe('SELL TO CLOSE 1 SPY 12/18/26 600/605C VERTICAL · LMT 1.00 CR · DAY · SIM')
+    expect(describeOrder(d, 'mock', held())).toBe('SELL 1 SPY 12/18/26 600C / BUY TO CLOSE 1 SPY 12/18/26 605C · LMT 1.00 CR · DAY · SIM')
   })
 
   it('keeps no price, exit or order type when the legs change', () => {
@@ -148,9 +148,9 @@ describe('ticket', () => {
   it('makes OTOCO brackets with GTC exits for day entries', () => {
     const d: TicketDraft = { ...emptyDraft(), legs: [{ instrument: AAPL, side: 'buy', ratio: 1 }], limit: 100, bracket: { takeProfit: 110, stopLoss: 95 } }
     expect(buildBracket(d, flat)).toMatchObject({ takeProfit: 110, stopLoss: 95, exitTif: 'GTC' })
-    expect(describeOrder(d, 'production', flat)).toBe('BUY 1 AAPL · LMT 100 · DAY · TP 110 GTC / SL 95 GTC · LIVE')
+    expect(describeOrder(d, 'production', flat)).toBe('BUY 1 AAPL · LMT 100.00 · DAY · TP 110.00 GTC / SL 95.00 GTC · LIVE')
     // an exit left out is not named, and one still being typed is not guessed
-    expect(describeOrder({ ...d, bracket: { stopLoss: 95 } }, 'mock', flat)).toBe('BUY 1 AAPL · LMT 100 · DAY · SL 95 GTC · SIM')
+    expect(describeOrder({ ...d, bracket: { stopLoss: 95 } }, 'mock', flat)).toBe('BUY 1 AAPL · LMT 100.00 · DAY · SL 95.00 GTC · SIM')
     expect(describeOrder({ ...d, limit: undefined, bracket: {} }, 'mock', flat)).toBe('BUY 1 AAPL · LMT ? · DAY · SIM')
   })
 
@@ -165,7 +165,7 @@ describe('ticket', () => {
       limit: 0.4,
       priceEffect: 'Credit'
     }
-    expect(describeOrder(d, 'mock', flat)).toBe('BUY 3 SPY 12/18/26 600C / SELL 6 SPY 12/18/26 605C · LMT 0.4 CR · DAY · SIM')
+    expect(describeOrder(d, 'mock', flat)).toBe('BUY 3 SPY 12/18/26 600C / SELL 6 SPY 12/18/26 605C · LMT 0.40 CR · DAY · SIM')
   })
 
   it('takes a leg off with its ratio, price and bracket', () => {
@@ -189,8 +189,8 @@ describe('a stored order in words', () => {
 
   it('reads the request the server will send, not the draft', () => {
     const request = toApiOrder(buildOrder(buy, flat), 'td-1')
-    expect(describeIntent(intentOf({ request, env: 'mock' }))).toBe('BUY 1 AAPL · LMT 100 · DAY · SIM')
-    expect(describeIntent(intentOf({ request: { ...request, price: '999' }, env: 'production' }))).toBe('BUY 1 AAPL · LMT 999 · DAY · LIVE')
+    expect(describeIntent(intentOf({ request, env: 'mock' }))).toBe('BUY 1 AAPL · LMT 100.00 · DAY · SIM')
+    expect(describeIntent(intentOf({ request: { ...request, price: '999' }, env: 'production' }))).toBe('BUY 1 AAPL · LMT 999.00 · DAY · LIVE')
     expect(() => describeIntent(intentOf({ request: undefined }))).toThrow(/did not say/)
   })
 
@@ -201,24 +201,24 @@ describe('a stored order in words', () => {
   const exits = { takeProfit: 110, stopLoss: 95 }
   const longC600 = (s: string) => (s === C600.symbol ? 1 : 0)
   const kinds: [string, TicketDraft, string, ((symbol: string) => number)?][] = [
-    ['limit', buy, 'BUY 1 AAPL · LMT 100 · DAY · SIM'],
+    ['limit', buy, 'BUY 1 AAPL · LMT 100.00 · DAY · SIM'],
     ['market', withOrderType(buy, 'Market'), 'BUY 1 AAPL · MKT · DAY · SIM'],
-    ['stop', { ...buy, orderType: 'Stop', stop: 105, tif: 'GTC' }, 'BUY 1 AAPL · STP 105 · GTC · SIM'],
-    ['stop limit', { ...buy, orderType: 'Stop Limit', stop: 105, limit: 105.5 }, 'BUY 1 AAPL · STP LMT 105/105.5 · DAY · SIM'],
-    ['extended hours', { ...buy, tif: 'GTC Ext' }, 'BUY 1 AAPL · LMT 100 · GTC EXT · SIM'],
-    ['good till a date', { ...buy, tif: 'GTD', gtdDate: '2027-01-15' }, 'BUY 1 AAPL · LMT 100 · GTD 2027-01-15 · SIM'],
-    ['option', draftWith(C600, { limit: 5 }), 'BUY 1 SPY 12/18/26 600C · LMT 5 · DAY · SIM'],
-    ['option of a later year', draftWith(opt('SPY   281215C00600000'), { limit: 5 }), 'BUY 1 SPY 12/15/28 600C · LMT 5 · DAY · SIM'],
+    ['stop', { ...buy, orderType: 'Stop', stop: 105, tif: 'GTC' }, 'BUY 1 AAPL · STP 105.00 · GTC · SIM'],
+    ['stop limit', { ...buy, orderType: 'Stop Limit', stop: 105, limit: 105.5 }, 'BUY 1 AAPL · STP LMT 105.00/105.50 · DAY · SIM'],
+    ['extended hours', { ...buy, tif: 'GTC Ext' }, 'BUY 1 AAPL · LMT 100.00 · GTC EXT · SIM'],
+    ['good till a date', { ...buy, tif: 'GTD', gtdDate: '2027-01-15' }, 'BUY 1 AAPL · LMT 100.00 · GTD 2027-01-15 · SIM'],
+    ['option', draftWith(C600, { limit: 5 }), 'BUY 1 SPY 12/18/26 600C · LMT 5.00 · DAY · SIM'],
+    ['option of a later year', draftWith(opt('SPY   281215C00600000'), { limit: 5 }), 'BUY 1 SPY 12/15/28 600C · LMT 5.00 · DAY · SIM'],
     ['spread', { ...vertical, quantity: 2, limit: 1.25 }, 'BUY 2 SPY 12/18/26 600/605C VERTICAL · LMT 1.25 DB · DAY · SIM'],
-    ['roll', { ...roll, limit: 1, priceEffect: 'Credit' }, 'SELL TO CLOSE 1 SPY 12/18/26 600C / BUY 1 SPY 12/18/26 605C · LMT 1 CR · DAY · SIM', longC600],
-    ['day entry with two exits', { ...buy, bracket: exits }, 'BUY 1 AAPL · LMT 100 · DAY · TP 110 GTC / SL 95 GTC · SIM'],
-    ['extended-hours entry with two exits', { ...buy, tif: 'Ext', bracket: exits }, 'BUY 1 AAPL · LMT 100 · EXT · TP 110 GTC / SL 95 GTC · SIM'],
-    ['dated entry with two exits', { ...buy, tif: 'GTD', gtdDate: '2027-01-15', bracket: exits }, 'BUY 1 AAPL · LMT 100 · GTD 2027-01-15 · TP 110 GTC / SL 95 GTC · SIM'],
-    ['stop limit entry with two exits', { ...buy, orderType: 'Stop Limit', stop: 99, tif: 'GTC', bracket: exits }, 'BUY 1 AAPL · STP LMT 99/100 · GTC · TP 110 GTC / SL 95 GTC · SIM'],
-    ['entry with a take-profit only', { ...buy, bracket: { takeProfit: 110 } }, 'BUY 1 AAPL · LMT 100 · DAY · TP 110 GTC · SIM'],
-    ['entry with a stop-loss only', { ...buy, bracket: { stopLoss: 95 } }, 'BUY 1 AAPL · LMT 100 · DAY · SL 95 GTC · SIM'],
-    ['short entry with two exits', { ...flipLeg(buy, 0, 'sell'), limit: 100, bracket: { takeProfit: 90, stopLoss: 105 } }, 'SELL 1 AAPL · LMT 100 · DAY · TP 90 GTC / SL 105 GTC · SIM'],
-    ['futures entry with two exits', draftWith(FUTURE, { limit: 6000, bracket: { takeProfit: 6050, stopLoss: 5975 } }), 'BUY 1 /ESH7 · LMT 6000 · DAY · TP 6050 GTC / SL 5975 GTC · SIM']
+    ['roll', { ...roll, limit: 1, priceEffect: 'Credit' }, 'SELL TO CLOSE 1 SPY 12/18/26 600C / BUY 1 SPY 12/18/26 605C · LMT 1.00 CR · DAY · SIM', longC600],
+    ['day entry with two exits', { ...buy, bracket: exits }, 'BUY 1 AAPL · LMT 100.00 · DAY · TP 110.00 GTC / SL 95.00 GTC · SIM'],
+    ['extended-hours entry with two exits', { ...buy, tif: 'Ext', bracket: exits }, 'BUY 1 AAPL · LMT 100.00 · EXT · TP 110.00 GTC / SL 95.00 GTC · SIM'],
+    ['dated entry with two exits', { ...buy, tif: 'GTD', gtdDate: '2027-01-15', bracket: exits }, 'BUY 1 AAPL · LMT 100.00 · GTD 2027-01-15 · TP 110.00 GTC / SL 95.00 GTC · SIM'],
+    ['stop limit entry with two exits', { ...buy, orderType: 'Stop Limit', stop: 99, tif: 'GTC', bracket: exits }, 'BUY 1 AAPL · STP LMT 99.00/100.00 · GTC · TP 110.00 GTC / SL 95.00 GTC · SIM'],
+    ['entry with a take-profit only', { ...buy, bracket: { takeProfit: 110 } }, 'BUY 1 AAPL · LMT 100.00 · DAY · TP 110.00 GTC · SIM'],
+    ['entry with a stop-loss only', { ...buy, bracket: { stopLoss: 95 } }, 'BUY 1 AAPL · LMT 100.00 · DAY · SL 95.00 GTC · SIM'],
+    ['short entry with two exits', { ...flipLeg(buy, 0, 'sell'), limit: 100, bracket: { takeProfit: 90, stopLoss: 105 } }, 'SELL 1 AAPL · LMT 100.00 · DAY · TP 90.00 GTC / SL 105.00 GTC · SIM'],
+    ['futures entry with two exits', draftWith(FUTURE, { limit: 6000, bracket: { takeProfit: 6050, stopLoss: 5975 } }), 'BUY 1 /ESH7 · LMT 6000.00 · DAY · TP 6050.00 GTC / SL 5975.00 GTC · SIM']
   ]
   it.each(kinds)('states every part of the stored order: %s', (_, d, words, position = flat) => {
     expect(validateDraft(d, position)).toEqual([])
@@ -232,10 +232,10 @@ describe('a stored order in words', () => {
   it('reads each exit from the stored request, whatever it is', () => {
     const request = toApiBracket(buildBracket({ ...buy, bracket: exits }, flat)!, 'td-1') as { orders: Record<string, unknown>[] }
     const [tp, sl] = request.orders
-    const words = (orders: unknown[]) => describeIntent(intentOf({ operation: 'bracket', request: { ...request, orders } })).replace('BUY 1 AAPL · LMT 100 · DAY · ', '')
-    expect(words([{ ...tp, 'time-in-force': 'Day' }, sl])).toBe('TP 110 DAY / SL 95 GTC · SIM')
-    expect(words([tp, { ...sl, 'order-type': 'Stop Limit', price: '94.5' }])).toBe('TP 110 GTC / SELL TO CLOSE 1 AAPL STP LMT 95/94.5 GTC · SIM')
-    expect(words([tp, { ...sl, legs: [{ ...(sl.legs as object[])[0], quantity: '2' }] }])).toBe('TP 110 GTC / SELL TO CLOSE 2 AAPL STP 95 GTC · SIM')
+    const words = (orders: unknown[]) => describeIntent(intentOf({ operation: 'bracket', request: { ...request, orders } })).replace('BUY 1 AAPL · LMT 100.00 · DAY · ', '')
+    expect(words([{ ...tp, 'time-in-force': 'Day' }, sl])).toBe('TP 110.00 DAY / SL 95.00 GTC · SIM')
+    expect(words([tp, { ...sl, 'order-type': 'Stop Limit', price: '94.5' }])).toBe('TP 110.00 GTC / SELL TO CLOSE 1 AAPL STP LMT 95.00/94.50 GTC · SIM')
+    expect(words([tp, { ...sl, legs: [{ ...(sl.legs as object[])[0], quantity: '2' }] }])).toBe('TP 110.00 GTC / SELL TO CLOSE 2 AAPL STP 95.00 GTC · SIM')
   })
 })
 
@@ -274,7 +274,7 @@ describe('changes, cancels and requests of agents in words', () => {
     const entry = order({ complexOrderId: '9', complexOrderTag: 'OTOCO' })
     expect(rowWords(entry)).toBe('#77 · LIMIT · DAY · Live · OTOCO')
     expect(bracketWords(entry, [])).toBe('Bracket #9')
-    expect(bracketWords(entry, [order({ id: '78', price: 110 })])).toBe('Bracket #9 with #78 BUY OPEN 4 AAPL · LMT 110 · DAY')
+    expect(bracketWords(entry, [order({ id: '78', price: 110 })])).toBe('Bracket #9 with #78 BUY OPEN 4 AAPL · LMT 110.00 · DAY')
   })
 
   it('a cancel: Face ID gets every line, the button under the list gets its headline', () => {

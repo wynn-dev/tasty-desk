@@ -380,7 +380,7 @@ for (const how of ['answered', 'lost'] as const)
     await held[how === 'lost' ? 'lose' : 'release'](0)
     // what happened to it is said, under its own order; the new values are a new order
     // (the answer that was lost is known from the server: it did go out)
-    await expect(page.locator('.order-done')).toContainText(/BUY 1 AAPL · LMT 1.*Sent #\d+/)
+    await expect(page.locator('.order-done')).toContainText(/BUY 1 AAPL · LMT 1\.00.*Sent #\d+/)
     await expect(send).toBeEnabled()
     await onlyOrders(page, [1])
   })

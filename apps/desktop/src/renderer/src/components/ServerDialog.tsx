@@ -177,7 +177,15 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
         )}
 
         {pairing ? (
-          <>
+          // Enter in a field pairs, once: a held key does not try the code again.
+          <form
+            id="pair-form"
+            onKeyDown={(e) => e.key === 'Enter' && e.repeat && e.preventDefault()}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void pair()
+            }}
+          >
             {server.deviceId ? (
               <p className="muted">
                 Pairing again creates a new device with only the permissions in the code. The old device stays listed
@@ -213,7 +221,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
               Name for this device
               <input name="device-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Defaults to this computer's name" />
             </label>
-          </>
+          </form>
         ) : null}
 
         {connected && (
@@ -279,7 +287,7 @@ export function ServerDialog({ onPair, onClose }: { onPair: () => void; onClose:
           )}
           <button onClick={onClose}>{pairing ? 'Cancel' : 'Close'}</button>
           {pairing && (
-            <button className="primary" disabled={busy || !linkOrCode.trim()} onClick={() => void pair()}>
+            <button className="primary" type="submit" form="pair-form" disabled={busy || !linkOrCode.trim()}>
               {busy ? 'Pairing…' : 'Pair'}
             </button>
           )}

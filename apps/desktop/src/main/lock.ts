@@ -1,4 +1,5 @@
 import { app, powerMonitor, systemPreferences } from 'electron'
+import { plainWords } from '@tasty-desk/core/orderWords'
 import type { LockSettings, LockState } from '@shared/desktop'
 import type { OrderIntent } from '@shared/types'
 
@@ -311,7 +312,7 @@ export function orderPrompt(method: string, params: unknown, intents: ReadonlyMa
       if (!it) return `send a reviewed order on ${p.accountNumber ?? 'your account'}`
       const what = it.operation === 'replace' ? 'change an order' : it.operation === 'cancel' ? 'cancel an order' : it.operation === 'bracket' ? 'send a bracket order' : 'send an order'
       // The server's summary already names the account and environment.
-      return `${what}: ${it.summary.join(', ')}`
+      return `${what}: ${plainWords(it.summary.join(', '))}`
     }
     default:
       return 'send an order action'

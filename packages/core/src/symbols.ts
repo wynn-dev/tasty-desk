@@ -136,3 +136,6 @@ export function nameOf(symbol: string, type: string): string {
   const [, yy, mm, dd] = /(\d\d)(\d\d)(\d\d)[CP][\d.]+$/.exec(symbol) ?? []
   return yy ? optionLabel(symbol).replace(`${mm}/${dd}`, `${mm}/${dd}/${yy}`) : symbol
 }
+
+/** The same where only the symbol is known: it says itself whether it is an option. */
+export const nameOfSymbol = (symbol: string): string => nameOf(symbol, instrumentTypeOfSymbol(symbol))

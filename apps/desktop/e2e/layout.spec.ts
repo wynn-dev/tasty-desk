@@ -1248,3 +1248,32 @@ test('a Smile in a low dock shows the state of the chosen quote and the way back
     await expect(atm).toBeHidden()
   }
 })
+
+test('Close stays whole and in view in Positions at any width, and no number beside it is cut to another', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const positions = panel(page, 'positions')
+  await expect(positions.locator('tbody tr', { hasText: 'NVDA' })).toBeVisible()
+  const check = async (at: string) => {
+    const rows = await positions.locator('.scroll').evaluate((s) => {
+      s.scrollLeft = 0
+      const b = s.getBoundingClientRect()
+      return [...s.querySelectorAll('td.actions')].map((td) => {
+        const r = td.querySelector('button')!.getBoundingClientRect()
+        const delta = (td.previousElementSibling as HTMLElement).getBoundingClientRect()
+        const hit = document.elementFromPoint(r.right - 3, Math.min(r.top + r.height / 2, b.bottom - 1))
+        return { inView: r.left >= b.left && r.right <= b.left + s.clientWidth, onTop: r.top >= b.bottom - 1 || td.contains(hit), delta: delta.width === 0 || delta.right <= td.getBoundingClientRect().left + 1 }
+      })
+    })
+    expect(rows.length, at).toBeGreaterThan(2)
+    for (const r of rows) expect(r, at).toEqual({ inView: true, onTop: true, delta: true })
+  }
+  for (const [w, h] of [[1500, 900], [1024, 700], [720, 480]] as const) {
+    await resize(w, h)
+    for (const by of [0, 60, 120, 500, -900]) {
+      if (by) await divider(page, 'positions', 'left', by)
+      await check(`${w}x${h}, ${Math.round(await positions.evaluate((p) => p.getBoundingClientRect().width))} px`)
+    }
+  }
+})

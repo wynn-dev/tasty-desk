@@ -22,7 +22,7 @@ test(
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
     const sendText = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(sendText))
-    expect(sendText.includes('BUY TO CLOSE 1 SPY · LMT 1 · DAY · SIM')).toBe(true)
+    expect(sendText.includes('BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM')).toBe(true)
     expect(sendText.includes('Confirm with')).toBe(true)
 
     // an edit drops the review
@@ -75,7 +75,7 @@ test(
     await app.clock.advance(1000)
     const sendText = await app.getByTestId('ticket-send').text()
     console.log('send button:', JSON.stringify(sendText))
-    expect(/BUY 1 JPM · LMT [\d.]+ · DAY · TP 400 GTC \/ SL 200 GTC · SIM/.test(sendText)).toBe(true)
+    expect(/BUY 1 JPM · LMT [\d.]+ · DAY · TP 400.00 GTC \/ SL 200.00 GTC · SIM/.test(sendText)).toBe(true)
     // Send is at the end of the review: this tap lands only if both came into view
     await app.getByTestId('ticket-send').tap()
     await until(app, async () => s.intents()[0]?.dispatch === 'acknowledged', 'bracket sent')

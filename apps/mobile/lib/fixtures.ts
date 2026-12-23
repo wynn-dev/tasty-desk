@@ -38,6 +38,7 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))
     layoutOverride.set(null)
     forcedText.set(null)
+    auditing.set(false)
   }
   const canvas = p.get('canvas')
   if (canvas === '0' || canvas === '1') noCanvas.set(canvas === '0')

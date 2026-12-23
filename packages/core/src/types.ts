@@ -890,6 +890,8 @@ export interface OrderIntent {
   acknowledgedBy?: string
   /** set by the apps: this device's own action was shown as unknown before, so a failure must still be reported */
   wasUnknown?: boolean
+  /** set by the desktop: this computer still follows what comes of its send, so a failure must still be reported */
+  followed?: boolean
   /** set by the desktop: this computer sent it, as the device it is now or as one it was before it was paired again */
   own?: boolean
   /** set by the apps: an intent of a simulator that was restarted since; no server has it any more */

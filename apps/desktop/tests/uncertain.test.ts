@@ -29,11 +29,11 @@ describe('an order action whose answer was lost (finding 13)', () => {
     expect(withLostAnswer(intent({ outcome: 'expired', wasUnknown: true }), intent(), 1001).outcome).toBe('expired')
   })
 
-  it('is kept for the next launch until its result is known, and a failure that was unknown first also seen', () => {
+  it('is kept for the next launch until its result is known, and a failure of what is followed also seen', () => {
     for (const outcome of ['reviewed', 'pending', 'unknown']) expect(resultSeen(intent({ outcome }))).toBe(false)
     expect(resultSeen(intent({ outcome: 'accepted', wasUnknown: true }))).toBe(true)
     expect(resultSeen(intent({ outcome: 'refused' }))).toBe(true)
-    expect(resultSeen(intent({ outcome: 'refused', wasUnknown: true }))).toBe(false)
+    for (const known of [{ wasUnknown: true }, { followed: true }]) expect(resultSeen(intent({ outcome: 'refused', ...known }))).toBe(false)
     expect(resultSeen(intent({ outcome: 'refused', wasUnknown: true, acknowledgedAt: 6 }))).toBe(true)
   })
 
@@ -178,8 +178,48 @@ describe('an order action whose answer was lost (finding 13)', () => {
       const { settledAt: _, ...open } = settled(1000)
       expect(keptSend(open, said('cancelled'), 's1', now)).toEqual({ ...open, settledAt: now })
       expect(keptSend(open, said('cancelled', { outcome: 'refused' }), 's1', now)).toBeUndefined()
-      expect(keptSend(action, intent({ outcome: 'accepted' }), 's1', now)).toBeUndefined()
+      const working = keptSend(action, intent({ outcome: 'accepted', broker: { status: 'Live', orders: [] } }), 's1', now)
+      expect(keptSend(working, intent({ outcome: 'accepted', broker: { status: 'Live', orders: [] } }), 's1', now + 1000 * hour)).toBe(working)
     })
+  })
+
+  describe('an accepted order is followed until it has ended', () => {
+    const sent = { ...action, serverId: 's1' }
+    const at = (status: string, extra: object = {}) => intent({ outcome: status === 'Rejected' ? 'rejected' : 'accepted', broker: { status, orders: [], ...(status === 'Rejected' && { rejectReason: 'Exchange closed' }) }, updatedAt: 8, ...extra })
+    const hear = (a: typeof sent | undefined, i: any, prev?: any) => {
+      const shown = shownIntent(prev, i, 'me', a)
+      return [shown, keptSend(a, shown, 's1', 50)] as const
+    }
+
+    it('while it works it is stored with nothing to show; how it ended without failing needs nothing', () => {
+      const [shown, working] = hear(sent, at('Live'))
+      expect([unseenFailure(shown), working]).toEqual([false, { ...sent, settledAt: 50 }])
+      for (const status of ['Filled', 'Cancelled', 'Expired', 'Removed']) {
+        const [ended, stored] = hear(working as any, at(status))
+        expect([status, unseenFailure(ended), stored]).toEqual([status, false, undefined])
+      }
+      expect(keptSend(working, 'not found', 's1')).toBeUndefined()
+    })
+    for (const operation of ['place', 'replace'] as const)
+      it(`a ${operation} rejected later is stored with why until it is dismissed, on any device`, () => {
+        const [, working] = hear({ ...sent, operation } as any, at('Live', { operation }))
+        // seen by another device: this computer pairs again
+        const shown = shownIntent(undefined, at('Rejected', { operation }), 'new device', working)
+        const failed = keptSend(working, shown, 's1', 50)!
+        expect(unseenFailure(shown)).toBe(true)
+        expect(failed).toMatchObject({ failed: { outcome: 'rejected', error: 'Exchange closed' }, settledAt: undefined })
+        // the next start says it before the server is there, and the server's answer changes nothing
+        const [again] = readSent(JSON.parse(JSON.stringify([failed])))
+        expect(standIn(again!)).toMatchObject({ outcome: 'rejected', error: 'Exchange closed', own: true })
+        expect(unseenFailure(standIn(again!))).toBe(true)
+        expect(keptSend(failed, shown, 's1')).toBe(failed)
+        expect(keptSend(failed, 'not found', 's1')).toBe(failed)
+        const seen = { ...shown, acknowledgedAt: 60 }
+        expect(keptSend(failed, seen, 's1')).toBeUndefined()
+        // listed again by a new connection, and after a restart
+        expect(unseenFailure(shownIntent(seen, at('Rejected', { operation }), 'me', undefined))).toBe(false)
+        expect(unseenFailure(shownIntent(undefined, at('Rejected', { operation }), 'me', undefined))).toBe(false)
+      })
   })
 
   it('a cancel of an older version is known by its request id, and the server not knowing its made-up id says nothing', () => {

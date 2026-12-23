@@ -303,18 +303,115 @@ for (const what of ['change', 'cancel'] as const)
     await expect(stays(page)).toHaveCount(0)
   })
 
+/** The server of lateFill.ts: `say` has its broker report something, `reopen` starts the app again on the same profile. */
+async function withLateReports(run: (t: { links: { link: string; again: string }; say: (command: string) => Promise<string>; quit: () => Promise<unknown>; reopen: (env?: Record<string, string>) => Promise<void> }) => Promise<void>) {
+  const child = spawn('bun', ['../server/tests/lateFill.ts'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    const read = async () => JSON.parse(String((await lines.next()).value))
+    const links = await read()
+    const server = { pair: () => links } as any
+    a = await launch({ server })
+    const { home } = a
+    await expectConnected(a.page)
+    await run({
+      links,
+      say: (command) => (child.stdin.write(`${command}\n`), read()),
+      quit: () => a.close({ keepHome: true, keepServer: true }),
+      reopen: async (env) => {
+        a = await launch({ server, home, env })
+        await expectConnected(a.page)
+      }
+    })
+  } finally {
+    child.stdin.end()
+    await exited
+  }
+}
+
+/** Forgotten here, so the next start pairs as a new device. */
+async function forget() {
+  await a.page.evaluate(() => window.tasty.forgetServer()).catch(() => {})
+  await a.page.waitForLoadState('load')
+  await expect(a.page.locator('.statusbar')).toContainText('NOT PAIRED')
+}
+
+/** Nothing to report, also a moment later. */
+async function quiet() {
+  await a.page.waitForTimeout(500)
+  await expect(a.page.locator('.order-results > *')).toHaveCount(0)
+}
+
+/** Sent, seen as sent, and done with. */
+async function sendAndLeave() {
+  const ticket = panel(a.page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+}
+
+for (const [when, operation] of [
+  ['while the app is closed', 'place'],
+  ['after the app was opened again', 'place'],
+  ['while the app is closed', 'replace'],
+  ['after pairing again', 'place']
+] as const)
+  test(`a ${operation === 'place' ? 'sent order' : 'change'} rejected ${when} says so until dismissed`, async () => {
+    await withLateReports(async ({ links, say, quit, reopen }) => {
+      await sendAndLeave()
+      if (operation === 'replace') {
+        await reviewChange(await workingOrders(a.page), '1.75')
+        await a.page.getByRole('button', { name: 'Send change' }).click()
+        await expect.poll(() => outcomes('replace')).toEqual(['accepted'])
+      }
+      if (when === 'after pairing again') await forget()
+      await quit()
+      if (when === 'while the app is closed') expect(await say('reject')).toBe('Rejected')
+      await reopen(when === 'after pairing again' ? { TASTY_DESK_PAIR: links.again } : undefined)
+      if (when !== 'while the app is closed') {
+        await expect.poll(() => outcomes(operation)).toEqual(['accepted'])
+        await quiet()
+        expect(await say('reject')).toBe('Rejected')
+      }
+      const said = new RegExp(`${ACCOUNT}.*MSFT.*${operation === 'place' ? '' : '1\\.75.*'}Did not go through: rejected: Exchange closed`)
+      await expect(stays(a.page)).toHaveCount(1)
+      await expect(stays(a.page)).toContainText(said)
+      // not seen yet: said again
+      await quit()
+      await reopen()
+      await expect(stays(a.page)).toHaveCount(1)
+      await expect(stays(a.page)).toContainText(said)
+      await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+      await expect(stays(a.page)).toHaveCount(0)
+      await quit()
+      await reopen()
+      await expect.poll(() => outcomes(operation)).toEqual(['rejected'])
+      await quiet()
+    })
+  })
+
+test('an order that filled while the app is closed says nothing, nor does one that still works', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await sendAndLeave()
+    await quit()
+    await reopen()
+    await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+    await quiet()
+    await quit()
+    expect(await say('fill')).toBe('Filled')
+    await reopen()
+    await expect.poll(() => a.page.evaluate(async () => (await window.tasty.intents())[0]?.broker?.status)).toBe('Filled')
+    await quiet()
+  })
+})
+
 for (const again of [false, true])
   test(`a dismissed fill shows again only when more filled, after ${again ? 'pairing again' : 'a restart'}`, async () => {
-    const child = spawn('bun', ['../server/tests/lateFill.ts'], { stdio: ['pipe', 'pipe', 'inherit'] })
-    const exited = once(child, 'exit')
-    try {
-      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
-      const read = async () => JSON.parse(String((await lines.next()).value))
-      const links = await read()
-      const server = { pair: () => links } as any
-      a = await launch({ server })
-      const { home } = a
-      await expectConnected(a.page)
+    await withLateReports(async ({ links, say, quit, reopen }) => {
       const id = await place(buy({ quantity: 10 }))
       const orders = await workingOrders(a.page)
       await orders.getByRole('button', { name: 'Cancel', exact: true }).click()
@@ -325,32 +422,22 @@ for (const again of [false, true])
         await expect(stays(a.page)).toHaveCount(0)
       }
       const filled = () => a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'cancel')?.broker?.orders?.[0]?.filledQuantity)
-      const reopen = async (env?: Record<string, string>) => {
-        await a.close({ keepHome: true, keepServer: true })
-        a = await launch({ server, home, env })
-        await expectConnected(a.page)
-      }
       await dismiss(5)
-      if (again) {
-        await a.page.evaluate(() => window.tasty.forgetServer()).catch(() => {})
-        await a.page.waitForLoadState('load')
-        await expect(a.page.locator('.statusbar')).toContainText('NOT PAIRED')
-      }
+      if (again) await forget()
+      await quit()
       await reopen(again ? { TASTY_DESK_PAIR: links.again } : undefined)
       await expect.poll(filled).toBe(5)
       await a.page.waitForTimeout(500)
       await expect(stays(a.page)).toHaveCount(0)
 
-      child.stdin.write('more\n')
-      expect(await read()).toBe('4')
+      expect(await say('more')).toBe('4')
+      await quit()
       await reopen()
       await dismiss(6)
+      await quit()
       await reopen()
       await expect.poll(filled).toBe(6)
       await a.page.waitForTimeout(500)
       await expect(stays(a.page)).toHaveCount(0)
-    } finally {
-      child.stdin.end()
-      await exited
-    }
+    })
   })

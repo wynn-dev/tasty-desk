@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
-import { cancelLabel, cancelWaiting, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
+import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
 import type {
   AccountSnapshot,
@@ -127,7 +127,7 @@ function noteAccount(s: AccountSnapshot, live = true) {
 
 const ownWorkingOrder = (i: OrderIntent) => workingOrder(i) && !!i.own
 
-/** What this computer sent to the server it is paired with, and nobody has seen the result of. */
+/** What this computer sent to the server it is paired with, and still follows. */
 const sentHere = () => sentTo(store.sent, store.server?.serverId)
 
 /** A review that can still be sent. */
@@ -168,7 +168,7 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
   return next
 }
 
-/** What came of what this app was asked to send, to any server, newest first: every failure until it is dismissed (stored, so quitting loses none), and the last successes. */
+/** What came of what this app was asked to send, to any server, newest first: every failure until it is dismissed, and the last successes. Stored here is only what never went out: `store.sent` has the rest. */
 let results: OrderResult[] = store.failed
 const RESULTS = 50
 function setResults(next: OrderResult[]) {
@@ -179,7 +179,7 @@ function setResults(next: OrderResult[]) {
       return now && now !== r.intent ? { ...r, intent: now } : r
     })
     .filter((r, n) => n < RESULTS || failed(r))
-  store.setFailed(results.filter(failed))
+  store.setFailed(results.filter((r) => failed(r) && !(r.intent && sendFailure(r.intent))))
   broadcast(EVT.results, resultsHere())
 }
 /** Those of the server this app is paired with: another one can have the same accounts and order numbers. */
@@ -190,7 +190,19 @@ function report(server: typeof store.server, ...add: Omit<OrderResult, 'at' | 's
   const ids = add.flatMap((r) => [r.id, r.intent?.clientRequestId])
   setResults([...add.map((r) => ({ ...r, serverId: server.serverId, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
 }
-const dismissResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
+const dropResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
+
+/** Dismissed where they were read. A failure of a send is then no longer to be reported either. */
+function dismissResults(ids: string[]) {
+  dropResults(ids)
+  for (const i of [...intents.values()]) {
+    if (!unseenFailure(i) || !(ids.includes(i.id) || ids.includes(i.clientRequestId ?? ''))) continue
+    const seen = { ...i, acknowledgedAt: Date.now() }
+    intents.set(i.id, seen)
+    store.updateSent(i.id, (a) => keptSend(a, seen))
+    broadcast(EVT.intent, seen)
+  }
+}
 
 /** Hide a stand-in for good: the server has no such intent. */
 function dropStandIn(id: string): OrderIntent | undefined {
@@ -490,7 +502,7 @@ function setupLink() {
       // Wake replaces the SDK client, so it may not know our working orders.
       const tracked = new Set(c.pendingIntents)
       for (const i of [...intents.values()])
-        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || (ownWorkingOrder(i) && !tracked.has(i.id)))
+        if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || (ownWorkingOrder(i) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
       pushStatus()
     })
@@ -760,7 +772,7 @@ function registerIpc() {
   handle(IPC.recheckIntent, (_e, id: string) => ask(client(), String(id), 'intents.recheck'))
   handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number, outcome?: IntentOutcome) => {
     const c = client()
-    dismissResults([String(id)])
+    dropResults([String(id)])
     try {
       return noteFrom(c, await c.call('intents.acknowledge', { intentId: String(id), seen: Number(seen), outcome }))
     } catch (e) {

@@ -1,5 +1,5 @@
-import { ERR, RpcError } from '@tasty-desk/protocol'
-import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
+import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
+import { acknowledgement, cancelFailure, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { OrderResult } from '@shared/results'
 import type { CancelResult, Env, OrderIntent } from '@shared/types'
 
@@ -13,7 +13,7 @@ const REFUSALS = new Set<string>([ERR.forbidden, ERR.readOnly, ERR.rateLimited, 
 export const notSent = (e: unknown) => !(e instanceof RpcError) || REFUSALS.has(e.code)
 
 /**
- * A send as it went out: kept on disk until its result is known and seen. It
+ * A send as it went out: kept on disk until its order has ended and a failure is seen. It
  * belongs to the server and the device it was sent as, so a restart, pairing
  * again and a time with another server do not lose it.
  */
@@ -29,8 +29,10 @@ export interface SentAction {
   deviceId: string
   summary: string[]
   target?: CancelTarget
-  /** when nothing was left to wait for or to see; see `keptSend` */
+  /** when nothing was left to wait for or to see, though the order may still work, or a cancel turn out to have filled; see `keptSend` */
   settledAt?: number
+  /** how it failed, not dismissed yet */
+  failed?: { outcome: OrderIntent['outcome']; error?: string }
   /** the result the owner last dismissed: only something newer is shown again, whichever device this computer is by then */
   dismissed?: { at: number; outcome: OrderIntent['outcome']; result?: CancelResult; filled: number }
 }
@@ -48,7 +50,7 @@ export const oldRequest = (id: string) => (id.startsWith(OLD_CANCEL) ? id.slice(
 /** The sends (or results) of this server. One with no server named belongs to whichever is paired. */
 export const sentTo = <A extends SentAction | OrderResult>(sent: A[], serverId: string | undefined) => sent.filter((a) => !a.serverId || !serverId || a.serverId === serverId)
 
-/** The stand-in for a send this app has no answer to: unknown until the server shows what happened. */
+/** The stand-in for a send until the server shows what happened: how it failed if that is known, else unknown. */
 export function standIn(a: SentAction, error = 'Its outcome is not known until the server says what became of it. It is never sent again by itself.'): OrderIntent {
   return {
     id: a.id,
@@ -63,9 +65,10 @@ export function standIn(a: SentAction, error = 'Its outcome is not known until t
     summary: a.summary,
     warnings: [],
     review: 'reviewed',
-    outcome: 'unknown',
-    error,
+    outcome: a.failed?.outcome ?? 'unknown',
+    error: a.failed ? a.failed.error : error,
     own: true,
+    followed: true,
     acknowledgedAt: a.dismissed?.outcome === 'unknown' ? a.dismissed.at : undefined,
     // the oldest possible version: whatever the server says later replaces it
     updatedAt: 0
@@ -104,7 +107,8 @@ export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me:
   const i = withLostAnswer(prev, raw, now)
   const ack = acknowledgement(i, me)
   const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
-  return { ...i, acknowledgedAt: ack?.at ?? (covers(sent?.dismissed, i) ? sent!.dismissed!.at : undefined), acknowledgedBy: ack?.by, own: own || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
+  const dismissedAt = covers(sent?.dismissed, i) ? sent!.dismissed!.at : cancelFailure(i) && prev?.outcome === i.outcome ? prev.acknowledgedAt : undefined
+  return { ...i, acknowledgedAt: ack?.at ?? dismissedAt, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 
 /**
@@ -121,7 +125,7 @@ export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial
   return { outcome: 'unknown', error: `What became of this ${what} can't be checked from this pairing. Look at the order's own status in Orders.`, cancelAgain: undefined, lastCheckAt: Date.now(), lastCheckComplete: false }
 }
 
-/** What became of a send is known, and the owner has seen what needs to be: a failure after it was unknown, or a cancel whose order filled or ended otherwise. */
+/** What became of a send is known, and the owner has seen what needs to be: a failure, or a cancel whose order filled or ended otherwise. */
 export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i)) && !unseenFailure(i) && !unseenCancelResult(i)
 
 /** What is stored of a send of the reviewed intent `i`, sent as `deviceId`. */
@@ -149,15 +153,20 @@ const FORGET_MS = 30 * 24 * 3600_000
  * always stored, with what was dismissed of it, and one that ended without a
  * fill until it still says so after 30 days; either goes once it settled and
  * the server it went to no longer knows it.
+ *
+ * An accepted order or change can still be rejected, so it is stored until the
+ * order has ended, and a failure until it is dismissed.
  */
 export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
   if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
   if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: { at: now, outcome: heard.outcome, result: heard.broker?.cancelResult, filled: filledOf(heard) } }
+  const failed = unseenFailure(heard) ? { outcome: heard.outcome, error: heard.error ?? heard.broker?.rejectReason } : undefined
+  if (a && (a.failed?.outcome !== failed?.outcome || a.failed?.error !== failed?.error)) a = { ...a, failed }
   if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
-  if (heard.operation !== 'cancel' || neverSent(heard)) return undefined
+  if (heard.operation === 'cancel' ? neverSent(heard) : !workingOrder(heard)) return undefined
   if (a && !a.settledAt) return { ...a, settledAt: now }
-  return a?.settledAt && !a.dismissed?.filled && now - a.settledAt > FORGET_MS ? undefined : a
+  return heard.operation === 'cancel' && a?.settledAt && !a.dismissed?.filled && now - a.settledAt > FORGET_MS ? undefined : a
 }
 
 /** The stored sends that can be read; anything else is left out. */

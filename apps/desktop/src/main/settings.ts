@@ -37,9 +37,9 @@ interface StateFile {
   /** keyed by display-configuration fingerprint */
   layouts: Record<string, LayoutProfile>
   server?: ServerRecord
-  /** order actions of this computer, to any server, whose result is not known and seen yet */
+  /** order actions of this computer, to any server, whose order has not ended or whose result is not known and seen yet */
   sent?: SentAction[]
-  /** what failed or was refused, on any server, and is not dismissed yet */
+  /** what never went out, on any server, and is not dismissed yet; what did is in `sent` */
   failed?: OrderResult[]
   /** app lock (Touch ID) preferences for this Mac */
   lock?: LockSettings

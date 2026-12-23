@@ -39,8 +39,11 @@ export function cancelFailure(i: OrderIntent): string | undefined {
   return `${i.outcome}${i.error ? `: ${i.error}` : i.broker?.rejectReason ? `: ${i.broker.rejectReason}` : ''}`
 }
 
-/** This device's action was shown as unknown and then turned out to have failed, and nobody has dismissed that yet. */
-export const unseenFailure = (i: OrderIntent) => !!i.wasUnknown && !i.acknowledgedAt && !!cancelFailure(i)
+/** A send of this computer that it still follows, or that was shown as unknown, turned out to have failed. */
+export const sendFailure = (i: OrderIntent) => (!!i.followed || !!i.wasUnknown) && !!cancelFailure(i)
+
+/** And nobody has dismissed that yet. */
+export const unseenFailure = (i: OrderIntent) => sendFailure(i) && !i.acknowledgedAt
 
 /** A cancel not known to be done yet: being sent, or requested and not confirmed. */
 export const cancelWaiting = (i: OrderIntent) => i.outcome === 'pending' || (i.outcome === 'accepted' && (i.broker?.cancelResult ?? 'requested') === 'requested')

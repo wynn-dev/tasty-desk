@@ -1,6 +1,6 @@
 import { cancelResultText } from '@tasty-desk/core/cancels'
 import { describeIntent } from '@tasty-desk/core/orderWords'
-import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise } from './cancels'
+import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, sendFailure } from './cancels'
 import type { OrderIntent } from './types'
 
 /** One send, change or cancel this app was asked for, and what came of it. Main keeps them: no window, panel or account switch loses one. */
@@ -67,21 +67,20 @@ const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, 
 
 /**
  * Every result there is to show, newest first. Unknown outcomes, fills, and
- * failures that were unknown first come from the intents, so they also survive
+ * failures of what was sent come from the intents, so they also survive
  * a restart; everything else from what main was asked for.
  */
 export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>): ResultLine[] {
   const all = [...intents.values()]
   const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: i.createdAt, accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
-  const lateFailure = (i: OrderIntent) => !!i.wasUnknown && !!cancelFailure(i)
   const lines = [
     ...cancelResults(all).map(({ intent, covers }) => line(intent, covers)),
-    ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || lateFailure(i))).map((i) => line(i, [i]))
+    ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i]))
   ]
   for (const r of results) {
     const i = r.intent && (intents.get(r.intent.id) ?? r.intent)
     // listed above, or dismissed
-    if (i && (endedOtherwise(i) || i.outcome === 'unknown' || lateFailure(i))) continue
+    if (i && (endedOtherwise(i) || i.outcome === 'unknown' || sendFailure(i))) continue
     lines.push({ ids: idsOf(r, i), at: r.at, accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...resultVerdict(r, i) })
   }
   return lines.sort((a, b) => b.at - a.at)

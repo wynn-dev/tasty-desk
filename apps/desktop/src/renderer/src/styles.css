@@ -1070,6 +1070,7 @@ td.clickable:hover {
   left: 50%;
   transform: translateX(-50%);
   z-index: 6;
+  width: max-content;
   max-width: 70%;
   padding: 4px 10px;
   border-radius: var(--radius);
@@ -1078,7 +1079,7 @@ td.clickable:hover {
   border-left: 2px solid var(--down);
   color: #ff9aa1;
   font-size: 11px;
-  user-select: text;
+  pointer-events: none; /* an order line under it can still be dragged */
 }
 .chart-text-edit {
   position: absolute;

@@ -234,6 +234,16 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
   await expect(page.getByRole('alertdialog', { name: 'Change order price?' })).toHaveCount(0)
   await expect.poll(async () => (await working()).map((o: any) => o.price), { timeout: 10_000 }).toEqual([moved])
 
+  // It says so over the chart, and an order line under those words can still be dragged.
+  const said = chart.locator('.chart-notice')
+  await expect(said).toContainText('was not sent')
+  expect(
+    await said.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+    })
+  ).toBe(false)
+
   // Again, and confirm: the order is replaced at the new price after Touch ID.
   const before2 = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts.length)) as number
   await dragDown(moved)

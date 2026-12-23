@@ -135,6 +135,16 @@ export const cornerHeight = (s: Space) => Math.max(s.tl?.height ?? 0, s.tr?.heig
 export const besideCorners = (width: number, s: Space) => width - s.left - s.right - (s.tl?.width ?? 0) - (s.tr?.width ?? 0)
 
 /**
+ * What notices keep clear at their sides, standing across `pane` from `y` down:
+ * a housing deeper than the bar above them reaches into them, and would cover
+ * the button that closes one.
+ */
+export function noticeSides(w: Window, pane: Rect, y: number): { left: number; right: number } {
+  const s = spaceIn(w, { ...pane, y, height: pane.y + pane.height - y })
+  return { left: s.tl?.width ?? 0, right: s.tr?.width ?? 0 }
+}
+
+/**
  * A page that scrolls as one column (pairing, the trade key). Half open it
  * stands on the first side of the fold, whose middle can be neither seen nor touched.
  */

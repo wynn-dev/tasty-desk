@@ -3,7 +3,7 @@
 import { One } from 'one'
 import { useSyncExternalStore } from 'react'
 import { answerSeen, covered, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
-import { brackets, dismissLost } from '../lib/brackets'
+import { brackets, dismissLost, type SentBracket } from '../lib/brackets'
 import { conn } from '../lib/conn'
 import { intents } from '../lib/intents'
 import { lock } from '../lib/lock'
@@ -22,29 +22,39 @@ export function useVisible(): boolean {
   return active && !locked && !under
 }
 
-export function Answers() {
+function useAnswers(): Answer[] {
   const list = useStore(unseen)
   const phase = useStore(ticketPhase)
   const shown = useStore(ticketShown)
-  return (
-    <>
-      {list
-        .filter((a) => !(shown && inTicket(a, phase)))
-        .map((a) => (
-          <Strip key={a.intent.id} answer={a} />
-        ))}
-    </>
-  )
+  return list.filter((a) => !(shown && inTicket(a, phase)))
 }
 
-/** The exits this phone's brackets lost at this server, until dismissed. Also offline: it is what was last known. */
-export function LostExits() {
+function useBrackets(): SentBracket[] {
   const list = useStore(brackets)
   const serverId = useStore(conn, (c) => c.pairing?.serverId)
   const env = useStore(conn, (c) => c.status?.env)
+  return sentTo(list, serverId, env)
+}
+
+/** Whether either of the two below shows anything. */
+export function useTold(): boolean {
+  const answers = useAnswers().length > 0
+  return useBrackets().some((b) => b.lost.length > 0) || answers
+}
+
+export const Answers = () => (
+  <>
+    {useAnswers().map((a) => (
+      <Strip key={a.intent.id} answer={a} />
+    ))}
+  </>
+)
+
+/** The exits this phone's brackets lost at this server, until dismissed. Also offline: it is what was last known. */
+export function LostExits() {
   return (
     <>
-      {sentTo(list, serverId, env).flatMap((b) =>
+      {useBrackets().flatMap((b) =>
         b.lost.map((x) => (
           <div key={`${b.id}/${x.exit}`} className="banner bannerErr" style={{ flex: 'none', padding: '4px 0 4px 12px' }} role="alert" data-testid="lost-exit">
             <span style={{ flex: 1, minWidth: 0 }}>{x.text}</span>

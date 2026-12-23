@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerRows, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
+import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerRows, noticeSides, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, closedLeft, closedRight, flat, upright, book, tabletop, iphone, iphoneSide } = DUO_POSES
@@ -193,6 +193,37 @@ describe('the compact header', () => {
     expect(corner).toEqual({ width: s.tr!.width, height: s.tr!.height - 2 * row })
     expect(headerRows(s, 3, false).corner).toBeUndefined()
     expect(headerRows(spaceIn(iphone), 3, true)).toEqual({ row: 40 })
+  })
+})
+
+describe('notices under the bars', () => {
+  /** the pane they stand in and where they begin, as app/Shell.tsx has it */
+  const under = (p: LayoutInput, chart: boolean) => {
+    const l = chooseLayout(p)
+    const pane = l.mode === 'split' ? l.first : { x: 0, y: 0, width: p.width, height: p.height }
+    const s = spaceIn(p, pane)
+    const { row, corner } = headerRows(s, headerLines(p.width, p.height, s), chart)
+    const head = l.mode === 'compact' ? (corner ? 2 * row : Math.max(row * headerLines(p.width, p.height, s), cornerHeight(s))) : deskBar(s).height
+    return { pane: { ...pane, x: pane.x + s.left, width: pane.width - s.left - s.right }, y: pane.y + s.top + head }
+  }
+
+  it('leave the button that closes one clear of the housing and the clock, in every pose and on the chart', () => {
+    for (const [name, p] of Object.entries(DUO_POSES))
+      for (const chart of [false, true]) {
+        const { pane, y } = under(p, chart)
+        const { left, right } = noticeSides(p, pane, y)
+        const at = { x: pane.x + left, right: pane.x + pane.width - right }
+        for (const o of p.occlusions) if (y < o.y + o.height && y + 54 > o.y) expect(at.right <= o.x || at.x >= o.x + o.width, `${name} ${chart}`).toBe(true)
+        expect(at.right - at.x, name).toBeGreaterThanOrEqual(320)
+      }
+  })
+
+  it('go in beside a housing that reaches past the bar, and take the whole width under one that does not', () => {
+    const sides = (p: LayoutInput, chart = false) => noticeSides(p, under(p, chart).pane, under(p, chart).y)
+    expect(sides(flat)).toEqual({ left: 0, right: 90 })
+    expect(sides(closed)).toEqual({ left: 0, right: 0 })
+    expect(sides(closed, true)).toEqual({ left: 0, right: 90 })
+    expect(sides(iphone, true)).toEqual({ left: 0, right: 0 })
   })
 })
 

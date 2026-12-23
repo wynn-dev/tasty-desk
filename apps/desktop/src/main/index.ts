@@ -26,7 +26,7 @@ import type {
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
-import { bracketFacts } from '@tasty-desk/core/brackets'
+import { bracketExits } from '@tasty-desk/core/brackets'
 import { orderWords } from '@tasty-desk/core/orderWords'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
@@ -37,7 +37,7 @@ import { DesktopMarket } from './market'
 import { setServerReadOnly, updateAgentSettings } from './protection'
 import { ServerLink, type PairInput } from './serverLink'
 import { store } from './settings'
-import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, withExits, type SentAction } from './uncertain'
+import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, seenLost, sentAction, sentTo, shownIntent, standIn, type SentAction } from './uncertain'
 import { UserStateSync } from './userState'
 import { WatchlistSync } from './watchlists'
 import { WindowManager } from './windows'
@@ -166,30 +166,38 @@ let listed = false
 /** and was none of it missed? Only then is a bracket that needs nothing more forgotten. */
 let allRead = false
 let looking = false
+let lookAgain: NodeJS.Timeout | undefined
 /**
- * Which exits the brackets sent from here lost, after anything that may say so
+ * Which exits of the brackets sent from here are gone, after anything that may say so
  * or explain it: their own state, a change or a cancel, the account's orders.
- * Once for all that came together, and only while all of it is here: a stop
- * that somebody cancelled is not lost.
+ * Once for all that came together, and only while all of it is here: a working
+ * exit is one the account lists.
  */
 function lookAtExits() {
   if (looking) return
   looking = true
   queueMicrotask(() => {
     looking = false
+    clearTimeout(lookAgain)
     if (!listed) return
+    let wait = 0
     for (const a of sentHere()) {
       const i = intents.get(a.id)
-      if (a.operation !== 'bracket' || !i?.broker || !liveAccounts.has(i.accountNumber)) continue
-      noteExits(withExits(a, i, bracketFacts(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)), i, allRead)
+      // a stand-in does not say what was asked for
+      if (a.operation !== 'bracket' || !i?.request || !liveAccounts.has(i.accountNumber)) continue
+      const x = bracketExits(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)
+      wait = wait && x.wait ? Math.min(wait, x.wait) : wait || x.wait
+      const next = followed(a, x, allRead)
+      store.updateSent(a.id, () => next)
+      showLost(i, next?.lost)
     }
+    if (wait) lookAgain = setTimeout(lookAtExits, wait)
   })
 }
 
-/** Store what is known of a bracket's exits by now, and show it everywhere. `looked`: that is all there is to know of them. */
-function noteExits(a: SentAction, i: OrderIntent, looked = false) {
-  store.updateSent(a.id, () => keptSend(a, i, undefined, undefined, looked))
-  const lostExits = a.lost?.length ? a.lost : undefined
+/** The exits `i` lost, as shown everywhere. */
+function showLost(i: OrderIntent, lost: OrderIntent['lostExits']) {
+  const lostExits = lost?.length ? lost : undefined
   if (JSON.stringify(lostExits) === JSON.stringify(i.lostExits)) return
   const next = { ...i, lostExits }
   intents.set(i.id, next)
@@ -252,7 +260,9 @@ function dismissResults(ids: string[]) {
   for (const a of sentHere()) {
     const i = intents.get(a.id)
     const seen = seenLost(a, ids)
-    if (i && seen !== a) noteExits(seen, i)
+    if (!i || seen === a) continue
+    store.updateSent(a.id, () => seen)
+    showLost(i, seen.lost)
   }
   lookAtExits()
 }

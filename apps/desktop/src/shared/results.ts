@@ -85,8 +85,8 @@ export interface ResultLine extends Verdict {
   seen?: OrderIntent[]
 }
 
-/** A lost exit is a result of its own: no ticket or New order that has its bracket's result hides or ends it. */
-export const lostId = (intentId: string, x: LostExit) => `${intentId}/${x.exit}`
+/** A lost exit is a result of its own: no ticket or New order that has its bracket's result hides or ends it. With another order that ended it is a new one. */
+export const lostId = (intentId: string, x: LostExit) => [intentId, x.exit, ...x.ended].join('/')
 
 const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, i?.clientRequestId].filter((x): x is string => !!x)
 
@@ -103,7 +103,7 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
   const lines = [
     ...cancelResults(all).map(({ intent, covers }) => line(intent, covers)),
     ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i])),
-    ...all.flatMap((i) => (i.lostExits ?? []).map((x): ResultLine => ({ ids: [lostId(i.id, x)], at: x.at, accountNumber: i.accountNumber, asked: `Bracket #${x.complexOrderId ?? '?'} ${askedWords(i)}`, kind: 'bad', text: x.text, brief: x.brief })))
+    ...all.flatMap((i) => (i.lostExits ?? []).map((x): ResultLine => ({ ids: [lostId(i.id, x)], at: x.at, accountNumber: i.accountNumber, asked: askedWords(i), kind: 'bad', text: x.text, brief: x.brief })))
   ]
   for (const r of results) {
     const i = r.intent && (intents.get(r.intent.id) ?? r.intent)

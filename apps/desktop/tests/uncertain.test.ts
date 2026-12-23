@@ -1,8 +1,9 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
-import { bracketFacts } from '@tasty-desk/core/brackets'
-import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, seenLost, sentTo, shownIntent, standIn, withExits, withLostAnswer, type SentAction } from '../src/main/uncertain'
+import { bracketExits } from '@tasty-desk/core/brackets'
+import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, seenLost, sentTo, shownIntent, standIn, withLostAnswer, type SentAction } from '../src/main/uncertain'
 import { unseenCancelResult, unseenFailure } from '../src/shared/cancels'
+import { lostId } from '../src/shared/results'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
 const intent = (extra: object = {}) => ({ ...action, principal: { kind: 'device', id: 'me' }, createdAt: 0, expiresAt: 1000, warnings: [], review: 'reviewed', outcome: 'reviewed', updatedAt: 5, ...extra }) as any
@@ -304,73 +305,96 @@ describe('an order action whose answer was lost (finding 13)', () => {
 
 describe('a bracket is followed until none of its exits can be lost', () => {
   const sent: SentAction = { ...action, operation: 'bracket', serverId: 's1' }
+  const leg = (action: string) => ({ symbol: 'MSFT', action, quantity: 1, 'instrument-type': 'Equity' })
+  const exit = (type: string) => ({ 'order-type': type, legs: [leg('Sell to Close')] })
   const at = (entry: string, tp: string, sl?: string) =>
-    intent({ operation: 'bracket', outcome: 'accepted', updatedAt: 8, request: { orders: [{ 'order-type': 'Limit' }, { 'order-type': 'Stop' }] }, broker: { orderId: '1', complexOrderId: '50', status: entry, orders: [{ id: '1', status: entry, quantity: 1 }, { id: '2', status: tp, quantity: 1 }, ...(sl ? [{ id: '3', status: sl, quantity: 1 }] : [])] } })
-  /** as main does it: the state is noted, then its exits are looked at with the account's orders */
-  const listed = (id: string, orderType: string, tag: string) => ({ id, accountNumber: intent({}).accountNumber, orderType, complexOrderId: '50', complexOrderTag: tag, status: 'Live', legs: [{ action: id === '1' ? 'Buy to Open' : 'Sell to Close', quantity: 1 }] })
-  const account: any[] = [listed('1', 'Limit', 'OTOCO::trigger-order'), listed('2', 'Limit', 'OTOCO::order'), listed('3', 'Stop', 'OTOCO::order')]
-  const hear = (a: SentAction | undefined, i: any, orders = account, now = 50) => {
+    intent({ operation: 'bracket', outcome: 'accepted', updatedAt: 8, request: { 'trigger-order': { legs: [leg('Buy to Open')] }, orders: [exit('Limit'), exit('Stop')] }, broker: { orderId: '1', complexOrderId: '50', status: entry, orders: [{ id: '1', status: entry, quantity: 1 }, { id: '2', status: tp, quantity: 1 }, ...(sl ? [{ id: '3', status: sl, quantity: 1 }] : [])] } })
+  /** as main does it: the state is noted, then its exits are looked at with what works in the account, once nothing more is about to be heard */
+  const hear = (a: SentAction | undefined, i: any, now = 50, { intents = [] as any[], sure = true } = {}) => {
     const shown = shownIntent(undefined, i, 'me', a)
     const noted = keptSend(a, shown, 's1', now)
     if (!noted) return undefined
-    return keptSend(withExits(noted, shown, bracketFacts(shown, { orders, intents: [] }, noted.exits)), shown, 's1', now, true)
+    const orders = i.broker.orders.map((o: any) => ({ ...o, accountNumber: i.accountNumber, orderType: o.id === '3' ? 'Stop' : 'Limit', complexOrderId: '50', legs: [leg(o.id === '1' ? 'Buy to Open' : 'Sell to Close')] }))
+    const first = bracketExits(shown, { orders, intents }, noted.exits, now - 6000)
+    return followed(noted, bracketExits(shown, { orders, intents }, first.facts, now), sure, now)
   }
+  const lost = (a: SentAction | undefined) => a?.lost?.map((x) => x.exit)
+  const ids = (a: SentAction, exit: string) => a.lost!.filter((x) => x.exit === exit).map((x) => lostId(a.id, x))
 
   it('also once its entry filled, and while an exit is not listed yet', () => {
     for (const i of [at('Filled', 'Live', 'Live'), at('Filled', 'Live')]) expect(hear(sent, i)).toMatchObject({ id: 'i1' })
     for (const i of [at('Filled', 'Filled', 'Cancelled'), at('Filled', 'Filled')]) expect(hear(sent, i)).toBeUndefined()
   })
 
+  it('it is not forgotten before the account and the actions were read', () => {
+    expect(keptSend(sent, at('Filled', 'Filled', 'Cancelled'), 's1', 50)).toBeDefined()
+    expect(hear(sent, at('Filled', 'Filled', 'Cancelled'), 50, { sure: false })).toBeDefined()
+  })
+
   it('one that ended without a fill is kept for 30 days from when that was heard: its fill can still be reported', () => {
     const day = 24 * 3600_000
     const none = hear(sent, at('Cancelled', 'Cancelled', 'Cancelled'))!
     expect(none.lost).toEqual([])
-    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), account, 29 * day)).toBe(none)
-    expect(hear(none, at('Filled', 'Cancelled', 'Cancelled'), account, 29 * day)!.lost!.map((x) => x.exit)).toEqual(['take profit', 'stop loss'])
-    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), account, 31 * day)).toBeUndefined()
+    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), 29 * day)).toBe(none)
+    expect(lost(hear(none, at('Filled', 'Cancelled', 'Cancelled'), 29 * day))).toEqual(['take profit', 'stop loss'])
+    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), 31 * day)).toBeUndefined()
     expect(keptSend(none, 'not found', 's1')).toBeUndefined()
     // it worked again meanwhile: counted anew
-    const again = hear(none, at('Live', 'Contingent', 'Contingent'), account, 20 * day)!
-    expect(hear(hear(again, at('Cancelled', 'Cancelled', 'Cancelled'), account, 31 * day)!, at('Cancelled', 'Cancelled', 'Cancelled'), account, 32 * day)).toMatchObject({ endedAt: 31 * day })
+    const again = hear(none, at('Live', 'Contingent', 'Contingent'), 20 * day)!
+    expect(hear(hear(again, at('Cancelled', 'Cancelled', 'Cancelled'), 31 * day)!, at('Cancelled', 'Cancelled', 'Cancelled'), 32 * day)).toMatchObject({ endedAt: 31 * day })
     // one that never went out needs none of this
     expect(hear(sent, { ...at('Cancelled', 'Cancelled'), outcome: 'refused', acknowledgements: [{ by: 'me', at: 9, seen: 8, outcome: 'refused' }] })).toBeUndefined()
   })
 
-  it('one whose entry was changed elsewhere while this app was closed is not forgotten before that is known', () => {
-    const i = at('Cancelled', 'Rejected', 'Rejected')
-    i.broker.orders.push({ id: '4', status: 'Filled', quantity: 1 })
-    expect(keptSend(sent, shownIntent(undefined, i, 'me', sent), 's1', 50)).toBeDefined()
-    const lost = hear(sent, i, [{ id: '4', accountNumber: i.accountNumber, replacesOrderId: '1', complexOrderId: '50', status: 'Filled', legs: [] }])!
-    expect(lost.lost!.map((x) => x.exit)).toEqual(['take profit', 'stop loss'])
-  })
-
   it('a lost exit is stored until it is dismissed: over a restart, without the server, and when the server forgot it', () => {
-    const lost = hear(sent, at('Filled', 'Cancelled', 'Rejected'))!
-    expect(lost.lost!.map((x) => x.exit)).toEqual(['take profit', 'stop loss'])
-    expect(standIn(lost)).toMatchObject({ outcome: 'accepted', lostExits: lost.lost })
-    expect(unseenFailure(standIn(lost))).toBe(false)
-    expect(keptSend(lost, 'not found', 's1')).toBe(lost)
-    expect(hear(lost, at('Filled', 'Cancelled', 'Rejected'))).toBe(lost)
+    const both = hear(sent, at('Filled', 'Cancelled', 'Rejected'))!
+    expect(lost(both)).toEqual(['take profit', 'stop loss'])
+    expect(standIn(both)).toMatchObject({ outcome: 'accepted', lostExits: both.lost })
+    expect(unseenFailure(standIn(both))).toBe(false)
+    expect(keptSend(both, 'not found', 's1')).toBe(both)
+    expect(hear(both, at('Filled', 'Cancelled', 'Rejected'))).toBe(both)
 
     // each by itself
-    const one = seenLost(lost, ['i1/stop loss'])
-    expect(one.lost!.map((x) => x.exit)).toEqual(['take profit'])
-    expect(hear(one, at('Filled', 'Cancelled', 'Rejected'))!.lost!.map((x) => x.exit)).toEqual(['take profit'])
-    expect(seenLost(lost, ['i2/stop loss', 'i1'])).toBe(lost)
+    const one = seenLost(both, ids(both, 'stop loss'))
+    expect(lost(one)).toEqual(['take profit'])
+    expect(lost(hear(one, at('Filled', 'Cancelled', 'Rejected')))).toEqual(['take profit'])
+    expect(seenLost(both, ['i2/stop loss/2/3', 'i1'])).toBe(both)
     // and then nothing is left of it
-    expect(hear(seenLost(one, ['i1/take profit']), at('Filled', 'Cancelled', 'Rejected'))).toBeUndefined()
+    expect(hear(seenLost(one, ids(one, 'take profit')), at('Filled', 'Cancelled', 'Rejected'))).toBeUndefined()
   })
 
-  it('one that was dismissed stays so, and the other one shows when it is lost too', () => {
-    const seen = seenLost(hear(sent, at('Filled', 'Live', 'Rejected'))!, ['i1/stop loss'])
-    const works = hear(seen, at('Filled', 'Live', 'Rejected'))!
-    expect(works.lost).toEqual([])
-    expect(hear(works, at('Filled', 'Expired', 'Rejected'))!.lost!.map((x) => x.exit)).toEqual(['take profit'])
+  it('one that was dismissed stays so until another order ends', () => {
+    const said = hear(sent, at('Filled', 'Live', 'Rejected'))!
+    const seen = hear(seenLost(said, ids(said, 'stop loss')), at('Filled', 'Live', 'Rejected'))!
+    expect(seen.lost).toEqual([])
+    // the take profit is cancelled from here: no news of the stop
+    const cancel = intent({ id: 'c', operation: 'cancel', outcome: 'accepted', broker: { orders: [{ id: '2', role: 'target' }] } })
+    expect(lost(hear(seen, at('Filled', 'Cancelled', 'Rejected'), 50, { intents: [cancel] }))).toEqual(['take profit'])
+    expect(lost(hear(seen, at('Filled', 'Expired', 'Rejected')))).toEqual(['take profit', 'stop loss'])
+    // dismissed as it was said a moment before the other one ended
+    expect(lost(seenLost(hear(said, at('Filled', 'Expired', 'Rejected'))!, ids(said, 'stop loss')))).toEqual(['take profit', 'stop loss'])
   })
 
   it('one that turns out to be cancelled by the other one filling is no longer lost', () => {
     const early = hear(sent, at('Filled', 'Live', 'Cancelled'))!
     expect(early.lost).toHaveLength(1)
     expect(hear(early, at('Filled', 'Filled', 'Cancelled'))).toBeUndefined()
+  })
+
+  it('what is said stays while more is about to be heard, and nothing new is said until then', () => {
+    const stop = hear(sent, at('Filled', 'Live', 'Rejected'))!
+    const look = (a: SentAction) => {
+      const i = at('Filled', 'Cancelled', 'Rejected')
+      const cancel = intent({ id: 'c', operation: 'cancel', outcome: 'pending', broker: { orders: [{ id: '2', role: 'target' }] } })
+      return followed(a, bracketExits(i, { orders: [], intents: [cancel] }, a.exits, 50), true, 50)
+    }
+    expect(lost(look(stop))).toEqual(['stop loss'])
+    expect(lost(look(sent))).toEqual([])
+  })
+
+  it('a bracket that was rejected is kept until that was seen', () => {
+    const i = { ...at('Rejected', 'Cancelled'), outcome: 'rejected', own: true, followed: true }
+    const day = 24 * 3600_000
+    expect(hear(hear(sent, i)!, i, 31 * day)).toBeDefined()
   })
 })

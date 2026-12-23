@@ -312,7 +312,7 @@ for (const what of ['change', 'cancel'] as const)
   })
 
 /** The server of lateFill.ts: `say` has its broker report something, `reopen` starts the app again on the same profile. */
-async function withLateReports(run: (t: { links: { link: string; again: string }; say: (command: string) => Promise<string>; quit: () => Promise<unknown>; reopen: (env?: Record<string, string>) => Promise<void> }) => Promise<void>) {
+async function withLateReports(run: (t: { links: { link: string; again: string }; say: (command: string) => Promise<string>; quit: () => Promise<unknown>; reopen: (env?: Record<string, string>, auth?: 'allow' | 'wait') => Promise<void> }) => Promise<void>) {
   const child = spawn('bun', ['../server/tests/lateFill.ts'], { stdio: ['pipe', 'pipe', 'inherit'] })
   const exited = once(child, 'exit')
   try {
@@ -327,9 +327,9 @@ async function withLateReports(run: (t: { links: { link: string; again: string }
       links,
       say: (command) => (child.stdin.write(`${command}\n`), read()),
       quit: () => a.close({ keepHome: true, keepServer: true }),
-      reopen: async (env) => {
-        a = await launch({ server, home, env })
-        await expectConnected(a.page)
+      reopen: async (env, auth = 'allow') => {
+        a = await launch({ server, home, env, auth })
+        if (auth === 'allow') await expectConnected(a.page)
       }
     })
   } finally {
@@ -947,7 +947,7 @@ test('a bracket whose exits were changed and cancelled from here lost none, also
   })
 })
 
-/** An order from the ticket whose answer is lost, and which the ticket has left. Shown as unknown for longer than a success is. */
+/** An order from the ticket whose answer is lost. */
 async function lostOrder(say: (command: string) => Promise<string>) {
   const ticket = panel(a.page, 'ticket')
   await say('lose')
@@ -956,8 +956,7 @@ async function lostOrder(say: (command: string) => Promise<string>) {
   await ticket.getByRole('button', { name: 'Review' }).click()
   await ticket.getByRole('button', { name: /^Send/ }).click()
   await expect(ticket.locator('.outcome-unknown')).toBeVisible()
-  await pickSymbol(ticket, 'AMD')
-  await expect(stays(a.page)).toContainText('Outcome unknown')
+  return ticket
 }
 
 for (const [when, restart] of [
@@ -966,7 +965,8 @@ for (const [when, restart] of [
 ] as const)
   test(`an unknown order accepted ${when} is shown as sent for a few seconds, in every window`, async () => {
     await withLateReports(async ({ say, quit, reopen }) => {
-      await lostOrder(say)
+      await pickSymbol(await lostOrder(say), 'AMD')
+      await expect(stays(a.page)).toContainText('Outcome unknown')
       if (restart) {
         await quit()
         await reopen()
@@ -985,6 +985,60 @@ for (const [when, restart] of [
       expect(await outcomes('place')).toEqual(['accepted'])
     })
   })
+
+for (const launchLocked of [false, true])
+  test(`an order accepted behind the ${launchLocked ? 'launch' : 'manual'} lock gets its full time after unlock`, async () => {
+    await withLateReports(async ({ say, quit, reopen }) => {
+      const ticket = await lostOrder(say)
+      await ticket.getByRole('button', { name: 'New order' }).click()
+      await expect(stays(a.page)).toContainText('Outcome unknown')
+      if (launchLocked) {
+        await quit()
+        await reopen(undefined, 'wait')
+        await prompted()
+      }
+      const pages = launchLocked ? [a.page] : [a.page, await secondWindow()]
+      if (!launchLocked) await hooks((t) => t.lockNow())
+      for (const page of pages) await expect(page.locator('.lock-screen')).toBeVisible()
+      await say('arrive')
+      await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+      await a.page.waitForTimeout(4500)
+      for (const page of pages) await expect(page.locator('.results-bar')).toBeHidden()
+      await a.page.screenshot({ path: test.info().outputPath('accepted-while-locked.png') })
+      if (launchLocked) await hooks((t) => t.settle!(true))
+      else await a.page.getByRole('button', { name: /^Unlock with/ }).click()
+      for (const page of pages) {
+        await expect(page.locator('.lock-screen')).toHaveCount(0)
+        await expect(doneResult(page)).toContainText(/MSFT.*Sent #\d+/, { timeout: 1000 })
+      }
+      await a.page.waitForTimeout(3000)
+      for (const page of pages) await expect(doneResult(page)).toBeVisible()
+      await a.page.screenshot({ path: test.info().outputPath('accepted-after-unlock.png') })
+      // Hearing it again cannot extend that time.
+      await a.page.evaluate(async () => window.tasty.recheckIntent((await window.tasty.intents())[0].id))
+      for (const page of pages) await expect(doneResult(page)).toHaveCount(0, { timeout: 2500 })
+    })
+  })
+
+test('locking halfway through a success gives it another four seconds, locking after it faded leaves it gone', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await place(buy())
+  await expect(doneResult(page)).toBeVisible()
+  await page.waitForTimeout(2000)
+  const lockAndUnlock = async () => {
+    await hooks((t) => t.lockNow())
+    await page.getByRole('button', { name: /^Unlock with/ }).click()
+    await expect(page.locator('.lock-screen')).toHaveCount(0)
+  }
+  await lockAndUnlock()
+  await page.waitForTimeout(3000)
+  await expect(doneResult(page)).toBeVisible({ timeout: 1000 })
+  await expect(doneResult(page)).toHaveCount(0, { timeout: 2500 })
+  await lockAndUnlock()
+  await quiet()
+})
 
 test('a limit order whose report lacks the price is no market order', async () => {
   await withLateReports(async ({ say }) => {

@@ -11,6 +11,8 @@ export interface OrderResult {
   /** the intent's id, or the id a quick send asked with when it did not even get one */
   id: string
   at: number
+  /** A success interrupted by the lock or received during it gets its full time from unlock. Keep `at` for ordering. */
+  unlockedAt?: number
   accountNumber: string
   /** its latest state is in the app's intents; this one is what was answered */
   intent?: OrderIntent
@@ -76,6 +78,9 @@ export function resultVerdict(r: OrderResult, i = r.intent): Verdict {
   return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', ...parts(outcomeWords('Not sent', r.error), ': ') } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
 }
 
+/** Only successes fade. A later check of the same outcome changes neither time. */
+export const resultFadeAt = (r: OrderResult, v = resultVerdict(r)) => v.kind === 'ok' ? Math.max(r.at, r.unlockedAt ?? 0) + 4000 : undefined
+
 /** The stored results that can be read; anything else is left out. */
 export const readResults = (raw: unknown): OrderResult[] =>
   (Array.isArray(raw) ? raw : []).filter(
@@ -86,6 +91,7 @@ export interface ResultLine extends Verdict {
   /** the ids it goes by: its intent's, and the one it was asked with */
   ids: string[]
   at: number
+  fadeAt?: number
   accountNumber: string
   asked: string
   /** dismissing it tells the server these were seen; without any it is only this app's */
@@ -116,7 +122,8 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
     const i = r.intent && (intents.get(r.intent.id) ?? r.intent)
     // listed above, or dismissed
     if (i && (endedOtherwise(i) || i.outcome === 'unknown' || sendFailure(i))) continue
-    lines.push({ ids: idsOf(r, i), at: r.at, accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...resultVerdict(r, i) })
+    const v = resultVerdict(r, i)
+    lines.push({ ids: idsOf(r, i), at: r.at, fadeAt: resultFadeAt(r, v), accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...v })
   }
   return lines.sort((a, b) => b.at - a.at)
 }

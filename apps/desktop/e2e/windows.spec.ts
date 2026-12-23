@@ -46,7 +46,9 @@ test('a new window opens beside the desk, whole on the screen, and never exactly
 test('on a small screen a new window hides no other whole, also once the steps reach its edge', async () => {
   a = await launch()
   await expectConnected(a.page)
-  const screen = { x: 0, y: 0, width: 800, height: 600 }
+  // from where the real one starts: macOS moves a window out from under its menu bar
+  const { x, y } = await area()
+  const screen = { x, y, width: 800, height: 600 }
   await a.app.evaluate(({ screen: s }, workArea) => {
     const small = { ...s.getPrimaryDisplay(), workArea }
     s.getPrimaryDisplay = s.getDisplayMatching = () => small
@@ -57,7 +59,7 @@ test('on a small screen a new window hides no other whole, also once the steps r
   for (let i = 0; i < 9; i++) {
     const b = await bounds(await newWindow())
     for (const o of all) expect([b.x > o.x || b.y > o.y || b.x + b.width < o.x + o.width || b.y + b.height < o.y + o.height, b, o]).toEqual([true, b, o])
-    expect(b.x + b.width <= 800 && b.y + b.height <= 600, JSON.stringify(b)).toBe(true)
+    expect(b.x + b.width <= x + 800 && b.y + b.height <= y + 600, JSON.stringify(b)).toBe(true)
     all.push(b)
   }
 })

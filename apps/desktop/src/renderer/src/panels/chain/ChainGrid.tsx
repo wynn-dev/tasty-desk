@@ -799,9 +799,19 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const resize = () => {
       if (!resized() && dpr === (window.devicePixelRatio || 1)) return
       relayout()
-      // A taller grid at the bottom has less to scroll: the browser has moved the rows, and says so a frame later.
-      onScroll()
+      keepPlace()
       show()
+    }
+    /**
+     * Put the strikes a reader scrolled to back where they were, as far as the grid scrolls now: the browser has moved
+     * the rows when a grid at the bottom grew or came back from behind another tab, or the strike window itself moved.
+     */
+    const keepPlace = () => {
+      const { moved, topStrike, offset } = place.current
+      if (!moved || topStrike === undefined) return
+      const r = strikes.findIndex((s) => s.strike >= topStrike)
+      scrollEl.scrollTop = (r < 0 ? 0 : r) * ROW_H + offset
+      scrollTop = scrollEl.scrollTop
     }
 
     const onScroll = () => {
@@ -980,13 +990,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     ro.observe(scrollEl)
     readLevels()
     relayout()
-    // The strike window moved under a reader who had scrolled: keep their strikes where they were.
-    const was = place.current
-    if (was.moved && was.topStrike !== undefined) {
-      const r = strikes.findIndex((s) => s.strike >= was.topStrike!)
-      scrollEl.scrollTop = (r < 0 ? 0 : r) * ROW_H + was.offset
-      scrollTop = scrollEl.scrollTop
-    }
+    keepPlace()
     paint()
     moving = true
     schedule()

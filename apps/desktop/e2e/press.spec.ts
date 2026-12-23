@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched } from './app'
+import { clickOption, expectConnected, launch, panel, pickSymbol, placeOrder, showTab, type Launched } from './app'
 
 // Only a new, deliberate press on a button sends, changes or cancels an order:
 // not the second click of a double click, not a held key, and not a press that
@@ -385,6 +385,37 @@ test('chain: scrolled to the bottom, a grid that grows shows and stages the opti
   expect(first.top).toBeLessThan(before)
   expect(first).toEqual(later)
   await expect.poll(staged).toEqual([first.symbol])
+})
+
+test('chain: another tab and back keeps the chain at the money, or where the reader scrolled to', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: '±40', exact: true }).click()
+  await drawnAtMoney(chain)
+  const canvas = chain.locator('canvas.grid-canvas')
+  const place = () => canvas.evaluate((el: any) => ({ row: el.__grid.visibleRows()[0] as number, money: el.__grid.levels().atm as number, top: el.closest('.grid-scroll').scrollTop as number }))
+  await page.evaluate(() => ((document.querySelector('[data-panel="chain"]')!.closest('.dv-groupview') as HTMLElement).dataset.t = 'x'))
+  const tabs = page.locator('.dv-groupview[data-t=x] .dv-tab')
+  const awayAndBack = async () => {
+    await tabs.filter({ hasNotText: /chain/i }).first().click()
+    await expect(page.locator('[data-panel="chain"]')).toHaveCount(0)
+    await tabs.filter({ hasText: /chain/i }).click()
+    await drawnAtMoney(chain)
+  }
+  const before = await place()
+  expect(before.row).toBeGreaterThan(0)
+  await awayAndBack()
+  const after = await place()
+  // the price may have moved a row meanwhile: the money keeps its place
+  expect(Math.abs(after.row - after.money - (before.row - before.money))).toBeLessThanOrEqual(1)
+
+  await canvas.hover()
+  await page.mouse.wheel(0, 66)
+  await expect.poll(async () => (await place()).row).toBe(after.row + 3)
+  const scrolled = await place()
+  await awayAndBack()
+  expect(await place()).toMatchObject({ row: scrolled.row, top: scrolled.top })
+  const { symbol } = await clickOption(page, chain, 'cAsk', { rows: 1 })
+  await expect.poll(staged).toEqual([symbol])
 })
 
 test('chain: a press before moved rows are on the screen stages nothing, not the neighbour that comes there', async () => {

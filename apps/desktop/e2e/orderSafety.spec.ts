@@ -1265,7 +1265,7 @@ for (const [action, prepare] of Object.entries(actions))
       mkdirSync(`${state}.tmp`)
       if (answer !== 'answered') proxy.lose(answer === 'answers dropped' ? 'answers' : 'requests')
       await act()
-      await expect(notice).toHaveText('Not saved An order action could not be saved on this Mac. If you quit now, Tasty Desk loses track of it. Check Orders, and free up disk space.')
+      await expect(notice).toHaveText('Not saved: an order action. If you quit now, Tasty Desk loses track of it. Check Orders and free up disk space.')
       // what is painted there is the notice, also while the dialog waits
       if (action !== 'send' && answer !== 'answered') await expect(page.getByRole('alertdialog')).toContainText('Waiting…')
       expect(await notice.evaluate((n) => n.contains(document.elementFromPoint(innerWidth / 2, n.getBoundingClientRect().height / 2)))).toBe(true)
@@ -1289,6 +1289,45 @@ for (const [action, prepare] of Object.entries(actions))
       if (answer !== 'answered') await back()
       await stop()
     })
+
+test('the notice that an order action is not saved covers nothing that can be pressed, in a small window too, and is whole', async () => {
+  const { page, orders, stop } = await behindProxy()
+  const state = join(a.home, 'state.json')
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), page.getByRole('button', { name: 'Move to a new window' }).first().click()])
+  await expect(pop.locator('.dv-tab')).toHaveCount(1)
+  mkdirSync(`${state}.tmp`)
+  await cancelAll(page, orders)
+  for (const [at, sizes] of [[page, [[720, 480], [800, 560], [880, 600], [1280, 800]]], [pop, [[480, 380], [600, 400]]]] as const) {
+    const notice = at.locator('.unsaved-notice')
+    await expect(notice).toBeVisible()
+    const win = await a.app.browserWindow(at)
+    // also in letters a little wider, as a Mac's are
+    for (const spacing of ['0px', '0.3px'])
+      for (const [width, height] of sizes) {
+        await win.evaluate((w, [width, height]) => w.setBounds({ x: 0, y: 0, width: width!, height: height! }), [width, height])
+        await expect.poll(() => at.evaluate(() => innerWidth)).toBe(width)
+        const faults = await notice.evaluate((n, spacing) => {
+          n.style.letterSpacing = spacing
+          const text = document.createRange()
+          text.selectNodeContents(n)
+          const [r, t] = [n.getBoundingClientRect(), text.getBoundingClientRect()]
+          // where a press takes: a tab as well as each button
+          const covered = [...document.querySelectorAll('.dv-tab, .dv-actions button, .toolbar :is(button, input, select)')].filter((el) => {
+            const b = el.getBoundingClientRect()
+            return b.width > 0 && b.top < r.bottom
+          })
+          return [
+            ...covered.map((c) => `covers ${c.textContent || c.className}`),
+            ...(t.top < r.top || t.bottom > r.bottom || t.right > innerWidth ? [`its text is ${t.top}-${t.bottom} in ${r.top}-${r.bottom}`] : [])
+          ]
+        }, spacing)
+        expect(faults, `${width} by ${height}, ${spacing}`).toEqual([])
+      }
+  }
+  rmdirSync(`${state}.tmp`)
+  for (const w of [page, pop]) await expect(w.locator('.unsaved-notice')).toHaveCount(0)
+  await stop()
+})
 
 test('a window opened while an order action is not saved shows the notice too, and so does the lock screen', async () => {
   const { page, orders, stop } = await behindProxy()

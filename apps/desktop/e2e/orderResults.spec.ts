@@ -205,8 +205,8 @@ test('two windows change one order: the refused one is said in both', async () =
   await prompted()
   await hooks((t) => t.settle!(true))
   await expect.poll(() => outcomes('replace')).toEqual(['accepted', 'refused'])
-  // the popout's status bar has no room for the line itself
-  await expect(popout.locator('.results-more')).toHaveText('1 result · Show')
+  // the popout is 720 wide: what happened is in its status bar too
+  await expect(popout.locator('.results-bar .outcome')).toHaveText('Refused')
   await openResults(popout)
   for (const p of [page, popout]) {
     await expect(stays(p)).toHaveCount(1)

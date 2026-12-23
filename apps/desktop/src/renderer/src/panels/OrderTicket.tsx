@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
 import { nameOf, nameOfSymbol } from '@shared/symbols'
@@ -108,30 +108,34 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
   const name = nameOf(inst.symbol, inst.instrumentType)
   const pct = q?.last !== undefined && q.change !== undefined && q.last - q.change !== 0 ? q.change / (q.last - q.change) : undefined
   const dir = (q?.change ?? 0) > 0 ? 'up' : (q?.change ?? 0) < 0 ? 'down' : ''
+  // A trade can have more decimals than any price of its market (an average, a model's): it is shown with those of its quote.
+  const decimals = Math.max(...[tickFor(inst, q?.last ?? 0), q?.bid ?? 0, q?.ask ?? 0].map((v) => priceDecimals(v, 8)))
+  const [bid, ask, last] = [shownQuote(q?.bid), shownQuote(q?.ask), fmtPrice(q?.last, decimals)]
+  const held = `${position > 0 ? '+' : ''}${position}`
   return (
-    <div className="quote-strip legs">
+    <div className="quote-strip legs" style={{ '--chars': Math.max(...[bid, ask, last, held].map((s) => s.length)) } as CSSProperties}>
       <div className="qs-name">
         <b>{name}</b>
         <span className="muted">{inst.description ?? inst.instrumentType}</span>
       </div>
       <div className="qs-cell">
         <span>Bid</span>
-        <b>{shownQuote(q?.bid)}</b>
+        <b title={bid}>{bid}</b>
         <em>{q?.bidSize !== undefined ? `× ${q.bidSize}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Ask</span>
-        <b>{shownQuote(q?.ask)}</b>
+        <b title={ask}>{ask}</b>
         <em>{q?.askSize !== undefined ? `× ${q.askSize}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Last</span>
-        <b>{shownQuote(q?.last)}</b>
+        <b title={last}>{last}</b>
         <em className={dir}>{q?.change !== undefined ? `${fmtSigned(q.change)}${pct !== undefined ? ` (${fmtPct(pct)})` : ''}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Position</span>
-        <b className={position > 0 ? 'up' : position < 0 ? 'down' : 'muted'}>{position ? `${position > 0 ? '+' : ''}${position}` : '0'}</b>
+        <b className={position > 0 ? 'up' : position < 0 ? 'down' : 'muted'} title={held}>{held}</b>
         <em>{q?.delta !== undefined ? `Δ ${q.delta.toFixed(2)}` : ''}</em>
       </div>
     </div>

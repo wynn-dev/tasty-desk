@@ -307,7 +307,11 @@ button.row-action {
   overflow-x: hidden;
   scrollbar-gutter: stable;
 }
+/* on the canvas, which lies over the edges of its box */
 .grid-scroll:focus-visible {
+  outline: none;
+}
+.grid-scroll:focus-visible .grid-canvas {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }
@@ -1523,11 +1527,21 @@ select.series-type {
   letter-spacing: 0.06em;
   color: var(--muted);
 }
+.qs-cell {
+  container-type: inline-size;
+}
 .qs-cell b {
-  font-size: 14px;
+  /* the longest of the four (--chars) fits its cell: a price of eight decimals too, in the narrowest ticket */
+  font-size: clamp(9px, calc(100cqw / (var(--chars) * 0.57)), 14px);
+  line-height: 18.9px;
   font-weight: 600;
   color: var(--text-strong);
   font-variant-numeric: tabular-nums;
+  /* a number of any length ends before its neighbour, which it may come close to */
+  margin-right: -8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .qs-cell em {
   font-style: normal;
@@ -2299,14 +2313,44 @@ body:has(.app.locked) .modal-backdrop {
 /* a dot says "connected"; anything else keeps its name */
 @media (max-width: 1100px) {
   .conn-connected .conn-label,
-  .conn-detail,
-  /* OFFLINE and CACHED say it: a result needs the room, for its words and Dismiss */
-  .statusbar.offline:has(.order-results.some) :is(.conn-label, .as-of) {
+  .conn-detail {
+    display: none;
+  }
+  /* room for a result: OFFLINE says it for every dot and for CACHED */
+  .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
+    display: none;
+  }
+}
+/* and a dot that is fine is not missed */
+@media (max-width: 1000px) {
+  .statusbar:has(.order-results.some) .conn-connected {
+    display: none;
+  }
+}
+/* nor is the clock */
+@media (max-width: 900px) {
+  .statusbar:has(.order-results.some) > .clock {
+    display: none;
+  }
+  .statusbar:has(.order-results.some) {
+    column-gap: 8px;
+  }
+}
+/* nothing is sent while OFFLINE, READ-ONLY or not */
+@media (max-width: 800px) {
+  .statusbar.offline:has(.order-results.some) > .badge.warn {
     display: none;
   }
 }
 /* small windows: the account, connection, Agents and Lock always stay */
 @media (max-width: 760px) {
+  /* Agents takes the colour of its ON */
+  .statusbar:has(.order-results.some) .agents-btn .badge.on {
+    display: none;
+  }
+  .statusbar:has(.order-results.some) .agents-btn.on {
+    color: var(--accent);
+  }
   .toolbar .seg button {
     padding: 2px 5px;
   }
@@ -2324,8 +2368,7 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar.offline .conn,
   .statusbar .badge.stale,
   .statusbar .clock,
-  /* room for a result: a dot that is fine is not missed, and one that is not says so by its colour */
-  .statusbar:has(.order-results.some) .conn-connected,
+  /* one that is not says so by its colour */
   .statusbar:has(.order-results.some) .conn-label {
     display: none;
   }
@@ -2580,6 +2623,76 @@ body:has(.app.locked) .modal-backdrop {
   display: inline-flex;
   gap: 4px;
 }
+/*
+ * While a change is under review its Send and Discard are in view, wherever the
+ * list is scrolled, however low it is and whatever is said above it: the review
+ * stays inside the list, what it says scrolls above its buttons, and the
+ * notices give way. Two at once take their own places, or one would lie over the other.
+ */
+.grid.orders tr.under-review {
+  position: sticky;
+  top: 0;
+  bottom: 0;
+  z-index: 3; /* over the column names and the buttons of other orders */
+}
+.grid.orders tbody:has(.under-review ~ .under-review) tr.under-review {
+  position: relative;
+}
+.grid.orders tr.under-review > td {
+  background: var(--panel);
+  box-shadow: 0 -1px var(--line);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.frozen-change {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-height: calc(var(--room) - 9px); /* the row's own edges */
+  padding: 3px 0;
+}
+.frozen-change > .says {
+  align-self: stretch;
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.frozen-change > .inline-confirm {
+  flex: none;
+}
+.panel:has(> .notices:not(:empty) ~ .scroll .under-review) {
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.panel:has(.under-review) > .notices {
+  flex-shrink: 1;
+  min-height: 0;
+}
+.panel:has(.under-review) > .scroll {
+  min-height: min(64px, 100cqh - 31px);
+}
+/*
+ * Too low for the toolbar, a notice's buttons and the review: the review stays
+ * at the foot, and above it the notices, then the toolbar, scroll with the panel.
+ */
+@container panel (max-height: 116px) {
+  .notices:not(:empty):has(~ .scroll .under-review) {
+    flex: none;
+    max-height: none;
+    order: -1;
+  }
+  .notices:not(:empty) ~ .scroll:has(.under-review) {
+    flex: 0 0 min(64px, 100cqh - 31px);
+    position: sticky;
+    bottom: 0;
+    background: var(--panel);
+  }
+  .panel:has(.under-review) > :is(.notices, .toolbar) button {
+    scroll-margin-bottom: 64px; /* what the review covers */
+  }
+}
 .cancel-list {
   max-height: 45vh;
   overflow: auto;
@@ -2662,23 +2775,83 @@ body:has(.app.locked) .modal-backdrop {
   background: none !important;
   border: 0;
 }
-.results-bar .words > * {
+/*
+ * What happened is always whole. What was asked and why it did not work give
+ * way to it, together; then the account; and with them all else in the bar,
+ * down to the least a desk is wide. Each of these is one line that could be
+ * broken anywhere, so it asks for no room of its own.
+ */
+.results-bar .words > *,
+.results-bar .verdict > * {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.results-bar .words > b {
-  flex: none;
+.results-bar .words > .verdict {
+  display: flex;
+  flex-shrink: 1;
+  white-space: pre;
+  font-weight: 600;
 }
-/* what was asked gives way to what came of it */
+.results-bar :is(.words > b:not(.outcome), .about, .why) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  white-space: normal;
+  word-break: break-all;
+  text-align: left;
+}
+.results-bar .words > b:not(.outcome) {
+  flex-shrink: 1e4;
+}
 .results-bar .words > .about {
-  flex-shrink: 100;
+  flex-shrink: 1e8;
   min-width: min(86px, 24%); /* side, size and symbol, wherever they fit */
   color: var(--text);
 }
-.results-bar .verdict {
-  font-weight: 600;
+.results-bar .why {
+  flex-shrink: 1e8;
+}
+@media (min-width: 720px) {
+  .statusbar > .order-results.some,
+  .results-bar,
+  .results-bar .result,
+  .results-bar .words,
+  .results-bar .words > .verdict,
+  .results-bar .outcome {
+    min-width: min-content;
+  }
+  .results-bar .words > .verdict:has(.why) {
+    flex-shrink: 1e8;
+  }
+  .results-bar .words > .about {
+    min-width: 0;
+  }
+}
+@media (min-width: 720px) and (max-width: 840px) {
+  .statusbar:has(.order-results.some) {
+    column-gap: 6px;
+  }
+  .results-bar .words {
+    gap: 3px;
+    padding: 0 4px;
+  }
+  .order-results.some :is(button.ghost, .results-more) {
+    padding: 0 5px;
+  }
+}
+/* its account too, but not at the cost of READ-ONLY or a button */
+@media (min-width: 801px) {
+  .statusbar:not(.offline) .results-bar .words > b:not(.outcome) {
+    min-width: max-content;
+  }
+}
+/* room for the side, size and symbol beside any of them */
+@media (min-width: 1000px) {
+  .results-bar .words > .about {
+    min-width: 86px;
+  }
 }
 .order-results button.ghost {
   flex: none;
@@ -2805,18 +2978,31 @@ body:has(.app.locked) .modal-backdrop {
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-/* over dialogs and the lock screen; it stands over the title bar, so the same room for the traffic lights */
+/*
+ * Over dialogs and the lock screen, in the place of the title bar and no more:
+ * nothing there is pressed, and the tabs under it are. It leaves the same room
+ * for the traffic lights, and takes two lines in a small window.
+ */
 .unsaved-notice {
   position: fixed;
   inset: 0 0 auto;
   z-index: 6000;
-  min-height: 30px;
-  padding: 7px 12px 6px 80px;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 0 80px;
   background: #3a1518;
   border-bottom: 1px solid var(--down);
   color: #ffc2c6;
   font-size: 12px;
+  line-height: 14px;
   -webkit-app-region: drag;
+}
+@media (max-width: 860px) {
+  .unsaved-notice {
+    font-size: 11px;
+    line-height: 13px;
+  }
 }
 .agent-cap-note {
   font-size: 11px;

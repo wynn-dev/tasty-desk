@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { shownVersion } from '@shared/cancels'
 import { orderResults, type Verdict } from '@shared/results'
 import { tasty } from '../api'
@@ -11,8 +11,10 @@ import { cleanError } from './common'
 const FADE_MS = 4000
 /** as long as the `result-new` animation */
 const ARRIVES_MS = 1600
-/** narrower than this there is no room for a result beside its buttons, only for how many there are */
+/** Where the bar has this much for it, the newest is on a line of its own; with less, only how many there are. */
 const LINE_PX = 320
+/** From this width of the window up (the least a desk has) there always is a line: all else in the bar gives way to it. */
+const LINE_WINDOW_PX = 720
 
 /** One result, or a server alarm (e.g. that a result could not be saved). */
 interface Shown extends Verdict {
@@ -39,6 +41,7 @@ function useShown(): Shown[] {
       kind: r.kind,
       text: r.text,
       brief: r.brief,
+      why: r.why,
       head: r.accountNumber,
       about: r.asked,
       asks: !!r.seen?.some(mayBeOut),
@@ -50,6 +53,9 @@ function useShown(): Shown[] {
     at: a.time,
     kind: a.level === 'critical' ? ('bad' as const) : ('warn' as const),
     text: a.message,
+    // its head says what this is; a message of any length gives way
+    brief: '',
+    why: a.message,
     head: a.level === 'critical' ? 'ALARM' : 'Warning',
     about: new Date(a.time).toLocaleTimeString([], { hour12: false }),
     asks: false,
@@ -84,12 +90,20 @@ export function OrderResults() {
 
   const root = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
+  const [desk, setDesk] = useState(true)
   useLayoutEffect(() => {
-    const measure = () => setWide(root.current!.clientWidth >= LINE_PX)
+    const measure = () => {
+      setWide(root.current!.clientWidth >= LINE_PX)
+      setDesk(window.innerWidth >= LINE_WINDOW_PX)
+    }
     measure()
     const ro = new ResizeObserver(measure)
     ro.observe(root.current!)
-    return () => ro.disconnect()
+    window.addEventListener('resize', measure)
+    return () => {
+      ro.disconnect()
+      window.removeEventListener('resize', measure)
+    }
   }, [])
 
   const none = !shown.length
@@ -121,9 +135,15 @@ export function OrderResults() {
   }
   const ask = shown.find((r) => r.id === asking && r.asks)
 
-  const words = (r: Shown, text = r.text) => (
+  const words = (r: Shown, verdict: ReactNode = r.text) => (
     <>
-      <b>{r.head}</b> <span className="about">{r.about}</span> · <span className="verdict">{text}</span>
+      <b className={r.brief === '' ? 'outcome' : undefined}>{r.head}</b> <span className="about">{r.about}</span> · <span className="verdict">{verdict}</span>
+    </>
+  )
+  const brief = (r: Shown) => (
+    <>
+      {r.brief !== '' && <span className="outcome">{r.brief ?? r.text}</span>}
+      {r.why && <span className="why">{r.why}</span>}
     </>
   )
   // Another result can take its place while it is pressed: keyed by its own, only the one pressed is dismissed.
@@ -143,7 +163,7 @@ export function OrderResults() {
     const t = setTimeout(() => seen.current!.add(key), ARRIVES_MS)
     return () => clearTimeout(t)
   }, [key])
-  const line = newest && wide && open === undefined
+  const line = newest && (wide || desk) && open === undefined
   const count = `${shown.length} result${shown.length === 1 ? '' : 's'}`
   const toggle = () => setOpen(open === undefined ? Date.now() : undefined)
   const more = shown.slice(1)
@@ -167,7 +187,7 @@ export function OrderResults() {
         {line && (
           <div key={newest.id} className={`result result-${newest.kind}${seen.current.has(key) ? '' : ' new'}`} data-intent={newest.id}>
             <button className="words" title={`${newest.head} ${newest.about} · ${newest.text}`} onClick={toggle}>
-              {words(newest, newest.brief)}
+              {words(newest, brief(newest))}
             </button>
             {button(newest)}
           </div>

@@ -23,10 +23,14 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - Only a tap acts: a finger that moved, or one that stops a list still coasting, stages nothing. The watchlist follows the same rule.
   - The header scrolls sideways: IV rank and percentile, HV 30, IV − HV, earnings, ex-dividend, liquidity, and the put/call volume and open interest ratios of the chosen expiration.
   - Each expiration shows its kind (W, M, Q, EOM), AM or PM settlement, days left, IV, the expected move in $ and %, the root when a symbol has several, and E and D marks for earnings and dividends.
+  - Once the price is scrolled out of view, the STRIKE heading shows it instead, with an arrow to where it is. No strike is ever covered.
   - Among the strikes: the price line in amber, 1σ and 2σ expected-move lines, positions as filled tags and working orders as outlined ones.
   - COLS picks the columns, from the desktop's list. Bid and ask always show; of the rest, as many as the width takes, the one chosen last first. The picker fills the columns that show now and outlines the ones that wait for a wider chain.
-  - Tap a bid to sell or an ask to buy. MULTI-LEG appends legs.
-  - The bar under the strikes names the staged order by its own underlying and dates, also after you change the symbol. An order has one underlying: tapping a strike of another one starts a new order, and UNDO in the bar brings the last one back.
+  - Tap a bid to sell or an ask to buy. With MULTI-LEG on, the tapped strike joins the staged order; without it, it takes its place. MULTI-LEG belongs to the order: it stays as you left it on every tab and through folding and turning, until you tap it or the order is sent or cleared.
+  - The bar under the strikes names the staged order by its own underlying and dates, also after you change the symbol. An order has one underlying: tapping a strike of another one starts a new order.
+  - Whenever a tap takes the place of a staged order, UNDO in the bar brings that one back exactly as it was, price included. An order that was sent never comes back.
+  - The bar always says the credit or debit. Where there is little room the legs are shortened first, then only counted.
+  - It says the size that goes out too: the total for one leg (`+2 180P`), and for several their ratios and the number of spreads (`2 × SPY 12/30/26`).
   - On its side or at large text, where the panel is low, the figures give way first and the expirations fold into a button, so the strikes and the volatility views keep their room.
   - One-tap builders: calls, puts, debit and credit verticals, straddles, strangles, iron condors.
   - A **risk graph** for the staged trade: P/L at the first expiration and today (Black-Scholes with each leg's live IV), with breakevens and max profit/loss. Its width follows the strikes, the breakevens and the expected move.
@@ -38,10 +42,11 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
   - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290.00 GTC / SL 270.00 GTC · LIVE`. Exits are GTC, also for a DAY or GTD entry. The same words go to the biometric prompt, but Face ID may scan without showing them: the button is where to read them.
   - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.
-  - After a price change the result follows the order through every replacement: "Working · order 1000005 · changed from 1000002". It says "Cancelled" only when nothing of the order still works, and that the order was changed while the newer one is not known here yet (`lib/changed.ts`).
+  - After a price change the result follows the order through every replacement: "Working · order 1000005 · changed from 1000002". The line above it says what the order is now, its new price included, from the same record as Orders, also when another device changed it. It says "Cancelled" only when nothing of the order still works, and that the order was changed while the newer one is not known here yet (`lib/changed.ts`).
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.
+  - Tap an underlying to follow it. A future's heading ("/ES") opens the contract you hold, the nearest of several; with only options on it, it is no link.
   - Tap an option to open its underlying's chain at that expiration and strike, with the ticket ready to buy or sell exactly that contract. Nothing is staged by the tap, and a staged order stays.
   - Contracts are named in words everywhere, "SPY 12/29/26 690C", also in the server's review and in the Face ID prompt (`plainWords` in `packages/core/src/orderWords.ts`).
   - Tap a working order to open it in place, with Change price and Cancel order. Swiping the row, or tapping its price, is the shortcut. Both are reviewed, then confirmed with Face ID / Touch ID. Each row shows its order number, and its bracket's. An order inside a bracket offers both "Cancel bracket" and "Cancel order".
@@ -151,9 +156,10 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `ticket` (folded Duo) | A DAY buy with a take profit and a stop loss: the review scrolls into view, and Send names both exits as GTC. |
 | `ticket` (folded Duo, no stop price) | Review says "Enter a stop price" in view, also when it fails twice in a row. |
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
-| `orders` | Place, open the order with a tap, change its price (typed as `1,04`, the way many regions' number pads do, then one tick up), see the ticket follow the change, and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
-| `orders` (positions) | A tapped option opens its chain, and the ticket, the server's review and Send all name that contract in the same words. |
+| `orders` | Place, open the order with a tap, change its price (typed as `1,04`, the way many regions' number pads do, then one tick up), see the ticket follow the change and say the new price, and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
+| `orders` (positions) | A tapped option opens its chain, and the ticket, the server's review and Send all name that contract in the same words. The heading of a future opens the contract that is held. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
+| `chain` (what a tap does) | MULTI-LEG stays on through another tab, unfolding, turning and folding, and goes with the order. Without it a strike replaces the order, and UNDO brings it back with its price. Scrolled away, the price is in the heading. |
 | `taps` | In the chain and in a long watchlist: a tap that stops a coasting list, or a finger that drifts, stages and picks nothing; a still tap does, and the list stays where it was. |
 | `chainOpen` | The chain opens at the money, is scrolled far away, and opens at the money again for another expiration. |
 | `readable` | In every pose of the Duo, on every tab, at 90%, 100%, 135% and 200% text: no text is cut, written over, or under the housing, the clock or the home indicator (`lib/audit.ts`). |

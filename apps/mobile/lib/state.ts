@@ -82,3 +82,10 @@ export function selectSymbol(symbol: Instrument, tab?: CompactTab) {
 
 /** The staged order (ticket). Kept across layouts; not persisted across launches. */
 export const ticket = createStore<TicketDraft>(emptyDraft())
+
+/**
+ * MULTI-LEG: a tapped strike joins the staged order instead of taking its
+ * place. It belongs to that order, so no screen holds it: it stays as it was
+ * tapped until the order is sent or cleared (lib/orders.ts).
+ */
+export const multiLeg = createStore(false)

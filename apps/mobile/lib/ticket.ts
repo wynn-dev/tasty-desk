@@ -4,6 +4,7 @@ import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrde
 import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
 import { describeRequest, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
+import type { Terms } from '@tasty-desk/core/orderWords'
 
 export * from '@tasty-desk/core/orderWords'
 
@@ -139,6 +140,21 @@ function lowest(d: TicketDraft): TicketDraft {
 
 /** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order. */
 const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, stop: undefined, priceEffect: undefined, bracket: undefined })
+
+/** The ticket of an order that was sent, with the terms that order has since a change of it. */
+export function asChanged(d: TicketDraft, now: Terms): TicketDraft {
+  const next: TicketDraft = {
+    ...d,
+    quantity: now.legs.length ? unitsOf(now.legs.map((l) => l.quantity)) : d.quantity,
+    orderType: now.orderType as OrderType,
+    tif: now.timeInForce as TimeInForce,
+    gtdDate: now.gtcDate,
+    limit: now.price,
+    stop: now.stopTrigger,
+    priceEffect: d.legs.length > 1 ? now.priceEffect : d.priceEffect
+  }
+  return (Object.keys(next) as (keyof TicketDraft)[]).every((k) => next[k] === d[k]) ? d : next
+}
 
 /** A new order for these legs: nothing of the one before (size, prices, exits, time in force) carries over. */
 export const draftOf = (legs: TicketLeg[]): TicketDraft => ({ ...emptyDraft(), legs })

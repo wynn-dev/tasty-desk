@@ -3,9 +3,9 @@
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
 import { orderStatus } from '@tasty-desk/core/orderStatus'
-import type { Order, Position } from '@tasty-desk/core/types'
+import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { call, conn } from '../lib/conn'
 import { account, instrumentOf } from '../lib/data'
 import { compact, dir, money, pnl, px } from '../lib/format'
@@ -17,7 +17,7 @@ import { sent } from '../lib/sent'
 import { openContract } from '../lib/openContract'
 import { bracketMates, isWorking, selectAccount, type CancelTarget } from '../lib/orders'
 import { doneStatus, donePrice, doneWords, orderActions, priceName, priceOf } from '../lib/orderRows'
-import { groupPositions, viewOf } from '../lib/pnl'
+import { groupPositions, headingOf, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
 import { daySlot, moneySlot } from '../lib/slots'
 import { selectSymbol } from '../lib/state'
@@ -99,7 +99,8 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                     day={g.day}
                     open={g.open}
                     delta={g.delta}
-                    onPress={() => selectSymbol({ symbol: g.underlying, instrumentType: g.underlying.startsWith('/') ? 'Future' : 'Equity', streamerSymbol: g.underlying })}
+                    testID={`held-${g.underlying}`}
+                    onPress={opening(headingOf(g))}
                   />
                   {g.rows.map((v, n) => (
                     <Row
@@ -126,6 +127,8 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
   )
 }
 
+const opening = (own?: Instrument) => own && (() => selectSymbol(own))
+
 /** An option opens its underlying's chain at that contract; anything else is followed itself. */
 function openPosition(p: Position) {
   if (openContract(p, (input) => call('symbols.resolve', { input }))) haptic.select()
@@ -148,13 +151,29 @@ interface RowProps {
   theta?: number
   text: number
   testID?: string
-  onPress: () => void
+  /** none: only a heading */
+  onPress?: () => void
+}
+
+function RowBox({ group, testID, onPress, gap, children }: Pick<RowProps, 'group' | 'testID' | 'onPress'> & { gap?: number; children: ReactNode }) {
+  const className = group ? 'tr posRow posGroup' : 'tr posRow'
+  if (!onPress)
+    return (
+      <div className={className} style={{ gap }} data-testid={testID}>
+        {children}
+      </div>
+    )
+  return (
+    <button type="button" className={className} style={{ gap }} data-testid={testID} onClick={onPress}>
+      {children}
+    </button>
+  )
 }
 
 function TableRow({ name, group, short, average, mark, day, open, delta, theta, text, testID, onPress }: RowProps) {
   const weight = group ? 700 : 500
   return (
-    <button type="button" className={group ? 'tr posRow posGroup' : 'tr posRow'} data-testid={testID} onClick={onPress}>
+    <RowBox group={group} testID={testID} onPress={onPress}>
       <span className="col" style={{ flex: 1, gap: 1 }}>
         <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
         {!group ? (
@@ -168,14 +187,14 @@ function TableRow({ name, group, short, average, mark, day, open, delta, theta, 
       <span className={`c ${dir(day, 0)}`} style={{ width: pos(COL.day, text), fontWeight: weight }}>{pnl(day, 0)}</span>
       <span className={`c ${dir(open, 0)}`} style={{ width: pos(COL.open, text), fontWeight: weight }}>{pnl(open, 0)}</span>
       <span className="c muted" style={{ width: pos(COL.delta, text) }}>{plain(delta)}</span>
-    </button>
+    </RowBox>
   )
 }
 
 /** For a narrow pane or large text: the name over the marks, open P/L over the day's. θ goes first, then Δ, then the average. */
 function TwoLines({ name, group, short, average, mark, day, open, delta, theta, testID, onPress }: RowProps) {
   return (
-    <button type="button" className={group ? 'tr posRow posGroup' : 'tr posRow'} style={{ gap: 10 }} data-testid={testID} onClick={onPress}>
+    <RowBox group={group} testID={testID} onPress={onPress} gap={10}>
       <span className="col" style={{ flex: 1, gap: 2 }}>
         <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
         <span className="drop posLine muted" style={{ columnGap: 8 }}>
@@ -189,7 +208,7 @@ function TwoLines({ name, group, short, average, mark, day, open, delta, theta, 
         <span className={dir(open, 0)} style={{ fontWeight: group ? 700 : 600, fontSize: pt(13) }}>{pnl(open, 0)}</span>
         <span className={`posLine ${dir(day, 0)}`}>{pnl(day, 0)}</span>
       </span>
-    </button>
+    </RowBox>
   )
 }
 

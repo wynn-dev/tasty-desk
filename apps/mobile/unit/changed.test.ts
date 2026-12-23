@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, load: () => undefined, save: () => {} }))
 
+import { orderNow } from '../lib/changed'
 import { outcomeOf } from '../lib/intents'
+import { asChanged, describeChanged, describeIntent, draftOf } from '../lib/ticket'
 import { intentOf } from './intents'
 
 const order = (id: string, status: string, x: Partial<Order> & { quantity?: number; filled?: number } = {}): Order => {
@@ -118,5 +120,58 @@ describe('the result of an order that was changed', () => {
 
   it('ends on orders that name each other', () => {
     expect(text([order('1000002', 'Cancelled', { replacesOrderId: '1000005' }), order('1000005', 'Live', { replacesOrderId: '1000002' })])).toBe('Working · order 1000005 · changed from 1000002')
+  })
+})
+
+describe('the ticket of an order that was changed', () => {
+  const [CALL, PUT] = ['SPY   261230C00700000', 'SPY   261230P00680000']
+  const legs = [CALL, PUT].map((symbol) => ({ symbol, instrumentType: 'Equity Option' as const, quantity: 2, action: 'Sell to Open' as const }))
+  const request = {
+    'order-type': 'Limit',
+    'time-in-force': 'Day',
+    price: '4.10',
+    'price-effect': 'Credit',
+    legs: legs.map((l) => ({ 'instrument-type': l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
+  }
+  const strangle = sent({ request })
+  const works = (id: string, price: number, x: Partial<Order> = {}) => order(id, 'Live', { price, priceEffect: 'Credit', legs: legs as Order['legs'], ...x })
+  const said = (orders: Order[], intents: OrderIntent[] = []) => {
+    const now = orderNow(strangle, { orders, intents })
+    return now ? describeChanged(strangle, now) : describeIntent(strangle)
+  }
+  const old = works('1000002', 4.1, { status: 'Cancelled' })
+
+  it('says the price it works at now, from the record Orders shows, whoever changed it', () => {
+    expect(said([works('1000002', 4.1)])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.10 CR · DAY · SIM')
+    // another device's change: only the order says so
+    expect(said([old, works('1000005', 4.2, { replacesOrderId: '1000002' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.20 CR · DAY · SIM')
+    // and once more, to another time in force
+    expect(said([old, works('1000005', 4.2, { status: 'Cancelled', replacesOrderId: '1000002' }), works('1000009', 4.35, { timeInForce: 'GTC', replacesOrderId: '1000005' })])).toBe('SELL 2 SPY 12/30/26 680/700CP STRANGLE · LMT 4.35 CR · GTC · SIM')
+  })
+
+  it('has it from the change while the new order is not in the list yet', () => {
+    const intents = [change('i2', '1000002', { broker: became('1000005', '1000002'), request: { 'order-type': 'Limit', 'time-in-force': 'Day', price: '4.20', 'price-effect': 'Credit' } })]
+    expect(said([old], intents)).toContain('LMT 4.20 CR')
+  })
+
+  it('keeps the price of the order that stands when the change was rejected', () => {
+    expect(said([works('1000002', 4.1), works('1000005', 4.2, { status: 'Rejected', replacesOrderId: '1000002' })])).toContain('LMT 4.10 CR')
+  })
+
+  it('has it in its price field too, with the same legs', () => {
+    const d = { ...draftOf(legs.map((l) => ({ instrument: { symbol: l.symbol, instrumentType: l.instrumentType, streamerSymbol: '' }, side: 'sell' as const, ratio: 1 }))), quantity: 2, limit: 4.1, priceEffect: 'Credit' as const }
+    const now = asChanged(d, orderNow(strangle, { orders: [old, works('1000005', 4.2, { replacesOrderId: '1000002' })], intents: [] })!)
+    expect(now).toEqual({ ...d, limit: 4.2 })
+    expect(now.legs).toBe(d.legs)
+    expect(asChanged(now, works('1000005', 4.2))).toBe(now)
+  })
+
+  it('a bracket keeps its exits beside the new entry', () => {
+    const buy = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: 1 }
+    const entry = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '200', 'price-effect': 'Debit', legs: [{ ...buy, action: 'Buy to Open' }] }
+    const exit = { 'order-type': 'Limit', 'time-in-force': 'GTC', price: '220', 'price-effect': 'Credit', legs: [{ ...buy, action: 'Sell to Close' }] }
+    const i = sent({ operation: 'bracket', request: { 'trigger-order': entry, orders: [exit] } })
+    const now = orderNow(i, { orders: [order('1000002', 'Cancelled'), order('1000005', 'Live', { price: 201.5, replacesOrderId: '1000002' })], intents: [] })!
+    expect(describeChanged(i, now)).toBe('BUY 1 AAPL · LMT 201.50 · DAY · TP 220.00 GTC · SIM')
   })
 })

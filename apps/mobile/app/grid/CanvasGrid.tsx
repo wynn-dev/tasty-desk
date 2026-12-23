@@ -79,6 +79,8 @@ export interface CanvasGridProps {
   /** the row the table opens on, in the middle (see openAt.ts) */
   openAt?: OpenAt
   rowId?: (row: number) => string | number
+  /** where the view stands, in points on screen: at every scroll, and when its size changes */
+  onView?: (top: number, height: number) => void
   /** empty room under the last row, in points: what a bar that is not there now will take, so its coming moves nothing */
   tail?: number
   /** drawn over the visible rows (level lines, marks) */
@@ -97,6 +99,13 @@ export function CanvasGrid(p: CanvasGridProps) {
   const zoom = p.zoom ?? 1
   const propsRef = useRef(p)
   propsRef.current = p
+  // a finger's scroll only comes as an event, one of the app's own only as a value
+  useEffect(() => {
+    if (!size.h) return
+    const tell = () => propsRef.current.onView?.(scrollY.get(), size.h)
+    tell()
+    return scrollY.subscribe(tell)
+  }, [scrollY, size.h, zoom])
   const redraw = useValue(0)
   const still = useStore(noCanvas)
 
@@ -237,6 +246,7 @@ export function CanvasGrid(p: CanvasGridProps) {
         onScroll={(e: ScrollEvent) => {
           taps.onScroll(e)
           place.props.onScroll(e)
+          propsRef.current.onView?.(e.offset.y, size.h)
           if (TEST_HOOKS && still) heard.set(e.offset.y)
         }}
       >

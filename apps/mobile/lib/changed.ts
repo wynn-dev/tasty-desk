@@ -4,6 +4,7 @@
 // changes is followed, through what the account lists and what the server says
 // of each change. Pure; unit tested.
 import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
+import { changedTerms, type Terms } from '@tasty-desk/core/orderWords'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 
 /** What this phone knows to follow an order with: every account's orders, and every order action. */
@@ -41,12 +42,8 @@ const later = (a: OrderVersion | undefined, b: OrderVersion | undefined) => {
 
 const refused = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied', 'rejected'].includes(i.outcome)
 
-/**
- * What became of order `id`, once it was changed or a change of it is under
- * way: "Working · order 1000005 · changed from 1000002". Undefined when no
- * change is known: the order then speaks for itself.
- */
-export function followed(accountNumber: string, id: string, seen: Seen): Result | undefined {
+/** Every order that took the place of `id`, or of one that did, and which of them stands now. */
+function chainOf(accountNumber: string, id: string, seen: Seen) {
   const orders = seen.orders.filter((o) => o.accountNumber === accountNumber)
   const mine = seen.intents.filter((i) => i.accountNumber === accountNumber)
   const changes = mine.filter((i) => i.operation === 'replace' && !refused(i))
@@ -82,6 +79,30 @@ export function followed(accountNumber: string, id: string, seen: Seen): Result 
   // filled; one that was rejected never took its place.
   const shown = works(newest) || !stateOf(newest) ? newest : (last((s) => !isTerminal(s)) ?? last((s) => s === 'Filled') ?? last((s) => s !== 'Rejected') ?? newest)
 
+  return { orders, changes, targetOf, stateOf, before, all, shown }
+}
+
+/**
+ * The terms of the order that stands now where a sent one was changed, by
+ * whoever changed it: from its own record, which Orders shows too, or from the
+ * change while that is still on its way. Undefined while the order sent stands.
+ */
+export function orderNow(i: OrderIntent, seen: Seen): Terms | undefined {
+  const id = i.outcome === 'accepted' && i.operation !== 'cancel' ? i.broker?.orderId : undefined
+  if (!id) return undefined
+  const { orders, changes, shown } = chainOf(i.accountNumber, id, { ...seen, intents: [i, ...seen.intents] })
+  if (shown === id) return undefined
+  const change = changes.find((x) => x.broker?.orderId === shown)
+  return orders.find((o) => o.id === shown) ?? (change && changedTerms(change))
+}
+
+/**
+ * What became of order `id`, once it was changed or a change of it is under
+ * way: "Working · order 1000005 · changed from 1000002". Undefined when no
+ * change is known: the order then speaks for itself.
+ */
+export function followed(accountNumber: string, id: string, seen: Seen): Result | undefined {
+  const { changes, targetOf, stateOf, before, all, shown } = chainOf(accountNumber, id, seen)
   const path: string[] = []
   for (let x = before.get(shown); x !== undefined; x = before.get(x)) path.push(x)
   const from = path.length ? ` · changed from ${path.map((x) => named(x, stateOf(x))).join(', ')}` : ''

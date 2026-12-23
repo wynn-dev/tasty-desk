@@ -103,8 +103,9 @@ export function Modal({
   onBackdrop?: () => void
   children: ReactNode
 }) {
+  // The second press of a double click belongs to the button that opened it.
   return createPortal(
-    <Layer rank={rank} onEscape={onEscape} className={`modal-backdrop${rank ? ' approval-backdrop' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && onBackdrop?.()}>
+    <Layer rank={rank} onEscape={onEscape} className={`modal-backdrop${rank ? ' approval-backdrop' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && e.detail < 2 && onBackdrop?.()}>
       <div className={`modal ${className}`} role={alert ? 'alertdialog' : 'dialog'} aria-modal="true" aria-label={label} tabIndex={-1}>
         {children}
       </div>

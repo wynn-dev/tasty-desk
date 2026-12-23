@@ -2444,6 +2444,18 @@ body:has(.app.locked) .modal-backdrop {
   max-height: 45vh;
   overflow: auto;
 }
+.order-choice {
+  max-height: 45vh;
+  overflow: auto;
+  display: grid;
+  gap: 6px;
+}
+.order-choice button {
+  height: auto;
+  padding: 6px 10px;
+  text-align: left;
+  white-space: normal;
+}
 .cancel-results {
   max-height: 30vh;
   overflow: auto;

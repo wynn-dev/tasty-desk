@@ -87,8 +87,8 @@ const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
 const MAX_QUOTE_SUBS_PER_CONN = 20_000
 const MAX_SUB_BATCH = MAX_SUBSCRIPTION_BATCH
-/** v1 order methods: answered with a pointer to the v2 flow */
-const LEGACY_ORDER_METHODS = new Set(['orders.dryRun', 'orders.dryRunBracket', 'orders.submitBracket', 'orders.replace', 'orders.cancelComplex'])
+/** removed order methods: answered with a pointer to what took their place */
+const LEGACY_ORDER_METHODS = new Set(['orders.dryRun', 'orders.dryRunBracket', 'orders.submitBracket', 'orders.replace', 'orders.cancelComplex', 'orders.cancel'])
 /**
  * Events where only the latest value matters: held and coalesced under
  * backpressure, keyed by what they describe (one slot per account, per
@@ -915,11 +915,16 @@ export class DeskServer {
       const legacy = LEGACY_ORDER_METHODS.has(method)
       return reply(false, undefined, {
         code: legacy ? ERR.badRequest : ERR.unknownMethod,
-        message: legacy ? `${method} was removed in protocol v2: preview into an intent and submit it with its account (see PROTOCOL.md)` : `Unknown method ${method}`
+        message:
+          String(method) === 'orders.cancel'
+            ? 'orders.cancel was removed: review the cancel with orders.prepareCancel, then send it with orders.submit. Nothing was sent; update this app.'
+            : legacy
+              ? `${method} was removed in protocol v2: preview into an intent and submit it with its account (see PROTOCOL.md)`
+              : `Unknown method ${method}`
       })
     }
     const params = obj(msg.params)
-    const isOrder = method === 'orders.submit' || method === 'orders.cancel' || method === 'orders.prepareCancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
+    const isOrder = method === 'orders.submit' || method === 'orders.prepareCancel' || method === 'orders.cancelAgain' || method === 'orders.preview'
     // never write a confirmation signature to the audit log
     const { confirm: _confirm, ...auditParams } = params
     let allowed: boolean
@@ -1182,14 +1187,6 @@ export class DeskServer {
         accountNumber: str(p.accountNumber, 'accountNumber', 32),
         request: p.request === undefined ? undefined : obj(p.request)
       })
-    },
-    'orders.cancel': (c, p) => {
-      // It has no review, so there is nothing a trade key could sign: which orders a group still holds is only read here.
-      if (this.opts.store.device(c.deviceId)?.needsTradeKey)
-        throw new RpcError(ERR.confirmRequired, 'This device confirms every order with its trade key, so a cancel is reviewed first (orders.prepareCancel), then submitted. Nothing was sent.')
-      // The engine binds the request id to (account, cancel, target) and sends
-      // only an intent that is exactly that cancel (C1).
-      return this.engine.cancel(this.devicePrincipal(c), cancelTarget(p))
     },
     'orders.prepareCancel': (c, p) => this.engine.prepareCancel(this.devicePrincipal(c), cancelTarget(p)),
     'orders.cancelAgain': (c, p) =>

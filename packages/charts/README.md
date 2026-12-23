@@ -61,8 +61,9 @@ const { engine, destroy } = createDomChart(hostDiv, {
   interval: '5m',
   session: US_EQUITY_SESSION,           // axis time zone, ETH shading, VWAP anchor
   tickSize: 0.01,
-  onOrderDrag: (id, price) => app.replaceOrderPrice(id, price),   // app decides; engine never sends orders
-  onOrderCancel: (id) => app.cancelOrder(id),
+  // app decides; engine never sends orders. Several orders drawn at one spot all come, topmost first: ask which
+  onOrderDrag: (id, price, at) => at.length > 1 ? app.askWhich(at, price) : app.replaceOrderPrice(id, price),
+  onOrderCancel: (ids) => ids.length > 1 ? app.askWhich(ids) : app.reviewCancel(ids[0]),
   onDrawingsChange: (drawings) => store.saveDrawings(symbol, drawings),
   onStateChange: () => store.saveChartState(engine.getState())
 })
@@ -197,7 +198,7 @@ This is how `apps/desktop/src/renderer/src/panels/Chart.tsx` uses it:
 2. **Candles.** On `tasty.on('candles')`, call `engine.setBars(u.candles)` for a snapshot and `engine.updateBar(b)` for each streamed candle. The `Candle` shape already matches `{ time (s), open, high, low, close, volume }`.
 3. **Positions.** Pass `useAccount().positions` filtered by `streamerSymbol` to `setPositions`. Use `multiplier` for options and futures.
 4. **Orders.** Pass working orders for the symbol to `setOrders`.
-   - Send `onOrderDrag(id, price)` through the existing replace flow (dry-run review, then send). The order stays at the dragged price until the next `setOrders` confirms or rejects it.
+   - Send `onOrderDrag(id, price, at)` through the existing replace flow (dry-run review, then send). The order stays at the dragged price until the next `setOrders` confirms or rejects it.
    - In read-only mode, set `draggable: false` and `cancellable: false`.
 5. **Persistence.** Store `engine.getState()` in the panel params (`update({ chart: state })`) or per symbol. Drawings are JSON and can later sync through the central server.
 6. **Toolbar.** Use the toolbar in `demo/main.ts` as the template: series type, indicators, scale modes and drawing tools.

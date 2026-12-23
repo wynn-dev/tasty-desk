@@ -254,7 +254,7 @@ describe('a database that cannot be read', () => {
       h.server.raiseAlarm({ level: 'critical', message: 'the disk is failing' })
       await waitFor(() => alarms.includes('the disk is failing'), 2000, 'the alarm')
       const before = sent()
-      expect(await refused(a.client.cancelOrder({ accountNumber: A1, orderId: '1', clientRequestId: crypto.randomUUID() }))).toBe('internal')
+      expect(await refused(a.client.prepareCancel({ accountNumber: A1, orderId: '1', clientRequestId: crypto.randomUUID() }))).toBe('internal')
       expect(sent()).toBe(before)
     } finally {
       h.store.device = real
@@ -409,7 +409,10 @@ describe('a permission removed between review and send', () => {
           const i = await t.client.preview({ accountNumber: A1, orderId, operation: 'replace', changes: { orderType: 'Limit', timeInForce: 'Day', price: 2, priceEffect: 'Debit' } })
           return () => t.client.submitIntent({ intentId: i.id, accountNumber: A1 })
         },
-        async (t) => () => t.client.cancelOrder({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
+        async (t) => {
+          const i = await t.client.prepareCancel({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
+          return () => t.client.submitIntent({ intentId: i.id, accountNumber: A1 })
+        }
       ]
       for (const prepare of actions) {
         const t = await pairClient(h, [...ALL])

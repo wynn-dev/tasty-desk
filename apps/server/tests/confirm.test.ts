@@ -20,7 +20,7 @@ import {
   type TastyDeskClient,
   type TradeConfirmer
 } from '@tasty-desk/protocol'
-import { makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+import { cancelOrder, makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
 // Biometric trade keys (iOS) on order intents and on handing out trading power, and the watchlists
 // the iPhone app syncs. Software keys stand in for the Secure Enclave here.
@@ -117,7 +117,7 @@ describe('trade key on order intents', () => {
     const i = await review(t)
     const placed = await t.client.submitIntent(submitParams(i))
     expect(placed.outcome).toBe('accepted')
-    const c = await t.client.cancelOrder({ accountNumber: A1, orderId: placed.broker!.orderId!, clientRequestId: crypto.randomUUID() })
+    const c = await cancelOrder(t.client, { accountNumber: A1, orderId: placed.broker!.orderId!, clientRequestId: crypto.randomUUID() })
     expect(c.outcome).toBe('accepted')
     // clearing a trade key it never had does not make it need one
     const admin = await pairClient(h, ['read', 'admin'], 'darwin')
@@ -152,7 +152,7 @@ describe('trade key on order intents', () => {
         const err = await raw(x, 'orders.submit', submitParams(i)).catch((e: RpcError) => e)
         expect(err).toMatchObject({ code: 'confirm_required', message: expect.stringMatching(/^Set up Face ID signing/) })
         expect(await code(raw(x, 'orders.submit', submitParams(change)))).toBe('confirm_required')
-        expect(await code(raw(x, 'orders.cancel', { accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() }))).toBe('confirm_required')
+        expect(await code(raw(x, 'orders.submit', submitParams(await x.client.prepareCancel({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() }))))).toBe('confirm_required')
         expect(await code(raw(x, 'orders.preview', { accountNumber: A1, order: limitBuy('AAPL', 1, 1), submit: true }))).toBe('confirm_required')
         // a signature from a key that is not registered is worth nothing
         expect(await code(x.client.submitConfirmed(i, signs(await makeSigner()), 'x'))).toBe('confirm_required')
@@ -253,7 +253,6 @@ describe('trade key on order intents', () => {
     expect(await code(raw(t, 'orders.submit', { ...submitParams(i), confirm: { nonce: randomBase64Url(18), signature: '!!' } }))).toBe('confirm_required')
     // the key that signs in cannot stand in for the trade key, nor can a stranger's
     for (const wrong of [t.signer, await makeSigner()]) expect(await code(t.client.submitConfirmed(i, signs(wrong), 'x'))).toBe('confirm_required')
-    expect(await code(raw(t, 'orders.cancel', { accountNumber: A1, orderId: '1', clientRequestId: 'r-none' }))).toBe('confirm_required')
     expect(sent()).toBe(before)
     // the review was sound all along: only the signature was missing
     expect((await t.client.submitConfirmed(i, signs(key), 'x')).outcome).toBe('accepted')
@@ -308,8 +307,8 @@ describe('trade key on order intents', () => {
     // correctly signed for an account the intent is not for: the engine's own check still stands
     const crossed = { intentId: one.id, accountNumber: B2 }
     expect(await code(raw(t, 'orders.submit', await signedParams({ ...base, params: crossed, content: intentContent(one) })))).toBe('bad_request')
-    // a signature for a cancel does not submit
-    expect(await code(raw(t, 'orders.submit', await signedParams({ ...base, signedMethod: 'orders.cancel', params: submitParams(one), content: intentContent(one) })))).toBe('confirm_required')
+    // a signature for another call does not submit
+    expect(await code(raw(t, 'orders.submit', await signedParams({ ...base, signedMethod: 'orders.preview', params: submitParams(one), content: intentContent(one) })))).toBe('confirm_required')
     // an intent of another device is not found, signed or not
     const stranger = await pairClient(h, ['read', 'preview', 'trade'])
     const theirs = await review(stranger)
@@ -371,13 +370,15 @@ describe('trade key on order intents', () => {
     t.client.close()
   })
 
-  it('has no cancel without a review, signed or not', async () => {
+  it('has no cancel without a review, on any device, signed or not', async () => {
     const { t, key } = await phone()
     const orderId = (await t.client.submitConfirmed(await review(t), signs(key), 'x')).broker!.orderId!
     const before = sent()
     const params = { accountNumber: A1, orderId, clientRequestId: 'at-once' }
-    expect(await code(raw(t, 'orders.cancel', params))).toBe('confirm_required')
-    expect(await code(raw(t, 'orders.cancel', await signedParams({ t, key, method: 'orders.cancel', params, content: { env: 'mock', accountNumber: A1, operation: 'cancel', targetOrderId: orderId } })))).toBe('confirm_required')
+    const desk = await pairClient(h, ['read', 'preview', 'trade', 'modify', 'admin'], 'darwin')
+    for (const x of [t, desk]) await expect(raw(x, 'orders.cancel' as MethodName, params)).rejects.toThrow(/orders.cancel was removed: review the cancel with orders.prepareCancel/)
+    desk.client.close()
+    expect(await code(raw(t, 'orders.cancel' as MethodName, await signedParams({ t, key, method: 'orders.cancel' as MethodName, params, content: { env: 'mock', accountNumber: A1, operation: 'cancel', targetOrderId: orderId } })))).toBe('bad_request')
     expect(sent()).toBe(before)
     t.client.close()
   })
@@ -693,12 +694,16 @@ describe('trade key on order intents', () => {
       const desks = await Promise.all(
         sets.map(async (set) => {
           const desk = await pairClient(h, [...(set.includes('read') ? (['read'] as const) : []), 'preview', 'trade', 'modify'], 'darwin')
-          const [place, change, orderId] = await Promise.all([review(desk), works(owner).then((id) => desk.client.preview({ accountNumber: A1, operation: 'replace', orderId: id, changes: reprice })), works(owner)])
+          const [place, change, cancel] = await Promise.all([
+            review(desk),
+            works(owner).then((id) => desk.client.preview({ accountNumber: A1, operation: 'replace', orderId: id, changes: reprice })),
+            works(owner).then((id) => desk.client.prepareCancel({ accountNumber: A1, orderId: id, clientRequestId: crypto.randomUUID() }))
+          ])
           h.store.setPermissions(desk.deviceId, set)
           const orders = await Promise.all([
             does('place', raw(desk, 'orders.submit', submitParams(place))),
             does('replace', raw(desk, 'orders.submit', submitParams(change))),
-            does('cancel', raw(desk, 'orders.cancel', { accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })),
+            does('cancel', raw(desk, 'orders.submit', submitParams(cancel))),
             does('give itself more', raw(desk, 'devices.list', undefined))
           ])
           can.set(set, orders.flat())

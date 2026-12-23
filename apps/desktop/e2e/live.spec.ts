@@ -45,7 +45,7 @@ test(`live ${env}: connects read-only and every panel shows real data`, async ()
   await expect.poll(() => page.evaluate(() => (window as any).tasty.status().then((s: any) => s.readOnlyLocked))).toBe(true)
   // A cancel is refused before anything else happens (the account number is irrelevant: read-only is checked first).
   const refused = await page.evaluate(() =>
-    (window as any).tasty.cancelOrder({ accountNumber: 'none', orderId: '0' }).then(
+    (window as any).tasty.planCancels([{ accountNumber: 'none', orderId: '0' }]).then(
       () => 'sent',
       (e: Error) => e.message
     )

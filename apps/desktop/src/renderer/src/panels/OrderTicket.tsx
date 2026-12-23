@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { followed } from '@shared/cancels'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
 import { nameOf } from '@shared/symbols'
 import { describeRequest } from '@tasty-desk/core/orderWords'
@@ -436,7 +435,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   // Review + send in one action only where the server allows it (never production,
   // and never when the environment is not known).
   const quickSend = !!settings && !settings.confirmOrders && (status?.env === 'mock' || status?.env === 'sandbox') && !reviewOnly
-  const current = phase.kind === 'outcome' ? followed(intents, phase.intentId) : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
+  const current = phase.kind === 'outcome' ? intents.get(phase.intentId ?? '') : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent : undefined
   const reviewed = phase.kind === 'reviewed' && phase.key === key && phase.intent.accountNumber === acct ? phase.intent : undefined
   const busy = phase.kind === 'reviewing' || phase.kind === 'sending'
   // Limit orders need a price: the field or, once a quote arrives, the mid.
@@ -644,7 +643,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       {late.length > 0 && (
         <div className="late-results">
           {late.map((l) => {
-            const i = l.intent ? (followed(intents, l.intent.id) ?? l.intent) : [...intents.values()].find((x) => x.clientRequestId === l.requestId)
+            const i = l.intent ? (intents.get(l.intent.id) ?? l.intent) : [...intents.values()].find((x) => x.clientRequestId === l.requestId)
             return (
               <div key={l.id} className="late-result">
                 <div>

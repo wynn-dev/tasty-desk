@@ -2,101 +2,73 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => ({ app: { isPackaged: false }, powerMonitor: {}, systemPreferences: {} }))
 
-const { cancelPrompt, cancelTargets, describeCancels } = await import('../src/main/cancels')
-const { cancelFailure, unseenCancelResult, unseenFailure } = await import('../src/shared/cancels')
+const { cancelPrompt, cancelTargets } = await import('../src/main/cancels')
+const { cancelFailure, cancelGroups, cancelLines, neverSent, unseenCancelResult, unseenFailure } = await import('../src/shared/cancels')
 const { batchStatus, cancelResultText } = await import('../src/renderer/src/orders')
-const { cancelTerms } = await import('../src/shared/terms')
 
-const order = (id: string, symbol: string, extra = {}) =>
-  ({ id, status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 1, legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }], ...extra }) as any
-const accounts = new Map<string, any>([
-  ['A1', { orders: [order('7', 'AAPL'), order('8', 'MSFT'), order('20', 'NVDA', { complexOrderId: 'C1' }), order('21', 'NVDA', { complexOrderId: 'C1', status: 'Contingent' }), order('22', 'NVDA', { complexOrderId: 'C1', status: 'Filled' })] }],
-  ['B2', { orders: [order('7', 'TSLA')] }]
-])
 const intent = (id: string, extra: object = {}) =>
-  ({ id, operation: 'cancel', accountNumber: 'A1', principal: { kind: 'device', id: 'me' }, outcome: 'accepted', summary: [], updatedAt: 1, ...extra }) as any
+  ({ id, operation: 'cancel', accountNumber: 'A1', principal: { kind: 'device', id: 'me' }, own: true, outcome: 'accepted', targetOrderId: id, summary: [`Cancel order #${id}`, `#${id}`, 'Account A1'], updatedAt: 1, ...extra }) as any
+/** a review as the server gives it: a headline, one line per order, the account */
+const one = (id: string, account: string, line: string) => intent(id, { accountNumber: account, targetOrderId: id, summary: [`Cancel order #${id}`, line, `Account ${account}`], broker: { orders: [{ id }] } })
+const bracket = intent('g', {
+  targetOrderId: undefined,
+  targetComplexOrderId: '88',
+  summary: ['Cancel complex order 88: 2 open orders', '#5001 take profit of OTOCO 88: Sell to Close 10 AAPL', '#5002 stop loss of OTOCO 88: Sell to Close 10 AAPL', 'The entry #5000 filled 10 of 10: after this cancel that position is without these exits', 'Account A1'],
+  broker: { orders: [{ id: '5001' }, { id: '5002' }] }
+})
 
-describe('what a cancel will hit (finding 11)', () => {
-  it('comes from the target, never from a label passed along with it', () => {
-    const t = cancelTargets([{ accountNumber: 'A1', orderId: '8', label: '#7 Buy to Open 1 AAPL' }])
-    expect(t).toEqual([{ accountNumber: 'A1', orderId: '8' }])
-    expect(cancelPrompt(t, accounts)).toMatch(/^cancel 1 order on A1: #8 .*MSFT/)
-    expect(cancelPrompt(t, accounts)).not.toContain('AAPL')
-  })
-
-  it('names the order of its own account when two accounts share an order number', () => {
-    const { groups } = describeCancels(cancelTargets([{ accountNumber: 'A1', orderId: '7' }, { accountNumber: 'B2', orderId: '7' }]), accounts)
-    expect(groups.map((g) => g.title)).toEqual(['1 order on A1', '1 order on B2'])
-    expect(groups[0].lines[0]).toContain('AAPL')
-    expect(groups[1].lines[0]).toContain('TSLA')
-  })
-
-  it('lists a bracket once, with each order still working', () => {
-    const t = cancelTargets([{ accountNumber: 'A1', complexOrderId: 'C1' }, { accountNumber: 'A1', complexOrderId: 'C1' }])
-    const { groups } = describeCancels(t, accounts)
-    expect(groups).toHaveLength(1)
-    expect(groups[0].title).toBe('1 bracket on A1')
-    expect(groups[0].lines).toHaveLength(1)
-    expect(groups[0].lines[0]).toMatch(/^bracket #C1: #20 .*, #21 /)
-    expect(groups[0].lines[0]).not.toContain('#22')
-  })
-
-  it('leaves out an order of a bracket that filled completely, whatever status it still has', () => {
-    const member = (id: string, remainingQuantity: number) => order(id, 'NVDA', { accountNumber: 'A1', complexOrderId: 'C1', legs: [{ instrumentType: 'Equity', symbol: 'NVDA', quantity: 10, remainingQuantity, action: 'Buy to Open' }] })
-    const bracket = cancelTargets([{ accountNumber: 'A1', complexOrderId: 'C1' }])
-    const orders = [member('20', 0), member('21', 6), member('22', 10)]
-    const [line] = describeCancels(bracket, new Map([['A1', { orders } as any]])).groups[0].lines
-    expect(line).toMatch(/^bracket #C1: #21 .*, #22 /)
-    expect(line).not.toContain('#20')
-    // nor does the button that sends it name that order
-    expect(cancelTerms(bracket, orders)).toMatch(/^bracket #C1: #21 .* \/ #22 [^#]*$/)
-  })
-
-  it("gives each order in full, in the words of the server's own cancel review", () => {
-    const gtd = new Map([['A1', { orders: [order('9', 'AMD', { orderType: 'Stop Limit', price: 94.5, priceEffect: 'Credit', stopTrigger: 95, timeInForce: 'GTD', gtcDate: '2030-01-15', legs: [{ instrumentType: 'Equity', symbol: 'AMD', quantity: 10, remainingQuantity: 4, action: 'Sell to Close' }] })] } as any]])
-    expect(cancelPrompt(cancelTargets([{ accountNumber: 'A1', orderId: '9' }]), gtd)).toBe(
-      'cancel 1 order on A1: #9 Sell to Close 4 of 10 AMD remaining · Stop Limit $94.50 credit, trigger $95.00, GTD until 2030-01-15 · Live'
-    )
-  })
-
-  it('drops none of a large batch, and says when an order is not in the list', () => {
-    const t = cancelTargets(Array.from({ length: 501 }, (_, i) => ({ accountNumber: 'A1', orderId: String(1000 + i) })))
-    const { groups } = describeCancels(t, accounts)
-    expect(groups[0].title).toBe('501 orders on A1')
-    expect(groups[0].lines).toHaveLength(501)
-    expect(groups[0].lines[500]).toBe('#1500 (not in the list this app has)')
+describe('what a cancel will hit: only what the server reviewed', () => {
+  it('names the target and nothing passed along with it', () => {
+    expect(cancelTargets([{ accountNumber: 'A1', orderId: '8', label: '#7 Buy to Open 1 AAPL' }])).toEqual([{ accountNumber: 'A1', orderId: '8' }])
+    expect(cancelTargets([{ accountNumber: 'A1', complexOrderId: 'C1' }, { accountNumber: 'A1', complexOrderId: 'C1' }])).toHaveLength(1)
   })
 
   it('refuses the whole batch when one target is not exactly one order or bracket', () => {
     for (const bad of [{ accountNumber: 'A1' }, { orderId: '7' }, { accountNumber: 'A1', orderId: '7', complexOrderId: 'C1' }, null])
       expect(() => cancelTargets([{ accountNumber: 'A1', orderId: '8' }, bad])).toThrow('Nothing was sent')
   })
+
+  it("shows every line of the server's list in the dialog and in the Touch ID prompt, per account", () => {
+    const list = [one('7', 'A1', '#7 Buy to Open 1 AAPL'), bracket, one('7', 'B2', '#7 Buy to Open 1 TSLA')]
+    expect(cancelGroups(list)).toEqual([
+      { title: '3 orders on A1', lines: ['#7 Buy to Open 1 AAPL', ...bracket.summary.slice(0, -1)] },
+      { title: '1 order on B2', lines: ['#7 Buy to Open 1 TSLA'] }
+    ])
+    const prompt = cancelPrompt(list)
+    expect(prompt).toMatch(/^cancel 3 orders on A1: #7 Buy to Open 1 AAPL; Cancel complex order 88: 2 open orders; #5001 /)
+    for (const i of list) for (const line of cancelLines(i)) expect(prompt).toContain(line)
+  })
+
+  it('drops none of a large batch', () => {
+    const [g] = cancelGroups(Array.from({ length: 501 }, (_, i) => one(String(1000 + i), 'A1', `#${1000 + i} Buy to Open 1 AAPL`)))
+    expect(g.title).toBe('501 orders on A1')
+    expect(g.lines).toHaveLength(501)
+    expect(g.lines[500]).toContain('#1500')
+  })
+
+  it('a cancel that was never sent is reviewed again; one that may have gone out is not', () => {
+    for (const outcome of ['refused', 'expired', 'denied']) expect(neverSent(intent('1', { outcome }))).toBe(true)
+    for (const outcome of ['reviewed', 'pending', 'unknown', 'accepted', 'rejected', 'settled']) expect(neverSent(intent('1', { outcome }))).toBe(false)
+  })
 })
 
 describe('what became of a cancel (finding 12)', () => {
-  const results = (...list: any[]) => list.map((i) => ({ label: `#${i.id}`, intent: i }))
+  const results = (...list: any[]) => list.map((i) => ({ target: { accountNumber: 'A1', orderId: i.id }, intent: i }))
 
   it('follows each cancel, not its first answer', () => {
     const r = results(intent('1', { broker: { cancelResult: 'requested' } }), intent('2', { outcome: 'pending' }))
     expect(batchStatus(r, new Map())).toEqual(['2 cancel(s) requested, not confirmed yet'])
     const later = new Map([['1', intent('1', { broker: { cancelResult: 'cancelled' } })], ['2', intent('2', { outcome: 'unknown' })]])
     expect(batchStatus(r, later)).toEqual(['1 cancel outcome(s) unknown (never resent automatically): #2'])
+    later.set('2', intent('2', { outcome: 'refused', wasUnknown: true })) // has its own notice
+    expect(batchStatus(r, later)).toEqual([])
     later.set('2', intent('2', { broker: { cancelResult: 'cancelled' } }))
     expect(batchStatus(r, later)).toEqual([])
   })
 
   it('reports what was refused or never sent, with the reason', () => {
-    const r = [...results(intent('1', { outcome: 'rejected', error: 'Too late' })), { label: '#2', error: 'Tasty Desk is locked' }]
-    expect(batchStatus(r, new Map())).toEqual(['2 of 2 cancel(s) did not go through: #1: rejected: Too late; #2: Tasty Desk is locked'])
-  })
-
-  it('follows a stand-in to the server record that replaced it, a refusal included', () => {
-    const r = results(intent('local-r1', { outcome: 'unknown' }))
-    const now = new Map([
-      ['local-r1', intent('local-r1', { outcome: 'unknown', acknowledgedAt: 5, replacedBy: '9' })],
-      ['9', intent('9', { outcome: 'refused', error: 'already being cancelled' })]
-    ])
-    expect(batchStatus(r, now)).toEqual(['1 of 1 cancel(s) did not go through: #local-r1: refused: already being cancelled'])
+    const r = [...results(intent('1', { outcome: 'rejected', error: 'Too late' })), { target: { accountNumber: 'A1', orderId: '2' }, error: 'Tasty Desk is locked' }]
+    expect(batchStatus(r, new Map())).toEqual(['2 of 2 cancel(s) did not go through: #1: rejected: Too late; Order #2: Tasty Desk is locked'])
   })
 
   it('reports a failure that was unknown first, until dismissed', () => {
@@ -121,12 +93,12 @@ describe('what became of a cancel (finding 12)', () => {
     expect(cancelFailure(other)).toBeUndefined()
   })
 
-  it('keeps a result until this device has seen it, and shows it again if it changes', () => {
+  it('keeps a result this computer sent until it has been seen, whichever device it was then', () => {
     const done = (extra = {}) => intent('1', { broker: { cancelResult: 'partial', updatedAt: 100 }, ...extra })
-    expect(unseenCancelResult(done(), 'me')).toBe(true)
-    expect(unseenCancelResult(done({ acknowledgements: [{ by: 'me', at: 150, seen: 100 }] }), 'me')).toBe(false)
-    expect(unseenCancelResult(done({ acknowledgements: [{ by: 'me', at: 150, seen: 50 }] }), 'me')).toBe(true)
-    expect(unseenCancelResult(done(), 'another')).toBe(false)
-    for (const cancelResult of ['requested', 'cancelled', undefined]) expect(unseenCancelResult(intent('1', { broker: { cancelResult } }), 'me')).toBe(false)
+    expect(unseenCancelResult(done())).toBe(true)
+    expect(unseenCancelResult(done({ principal: { kind: 'device', id: 'before pairing again' } }))).toBe(true)
+    expect(unseenCancelResult(done({ acknowledgedAt: 150 }))).toBe(false)
+    expect(unseenCancelResult(done({ own: undefined }))).toBe(false)
+    for (const cancelResult of ['requested', 'cancelled', undefined]) expect(unseenCancelResult(intent('1', { broker: { cancelResult } }))).toBe(false)
   })
 })

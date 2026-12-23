@@ -127,7 +127,7 @@ describe('price steps', () => {
     expect(drawn('overlay')).toBe(to)
     touch('pointer-up', finger, 240)
     expect(drawn('main')).toBe(to)
-    expect(dropped.mock.calls).toEqual([['o1', to]])
+    expect(dropped.mock.calls).toEqual([['o1', to, ['o1']]])
     expect(reviewed(name, dropped.mock.calls[0][1])).toBe(to)
   })
 

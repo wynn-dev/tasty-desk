@@ -1,5 +1,4 @@
-import { cancelFailure, cancelWaiting, followed } from '@shared/cancels'
-import type { CancelJobResult } from '@shared/ipc'
+import { cancelFailure, cancelLabel, cancelWaiting, type CancelItem } from '@shared/cancels'
 import type { Order, OrderIntent, OrderRequest, OrderType, TimeInForce } from '@shared/types'
 
 export { cancelResultText } from '@tasty-desk/core/cancels'
@@ -34,24 +33,27 @@ export const ENV_NAME: Record<string, string> = { production: 'LIVE', sandbox: '
 export const BROKER_NAME: Record<string, string> = { production: 'tastytrade', sandbox: 'the tastytrade sandbox', mock: 'the simulator' }
 
 /**
- * A Cancel All as it stands now, from each cancel's latest state (never its
+ * The confirmed cancels as they stand now, from each cancel's latest state (never its
  * first answer): what failed, what is unknown and what is still being
- * cancelled. Fills and other endings have their own notice (CancelResults).
+ * cancelled. Fills and other endings have their own notice (CancelResults), and
+ * so does a failure that was unknown first, with its Dismiss (InFlight).
  */
-export function batchStatus(results: CancelJobResult[], intents: ReadonlyMap<string, OrderIntent>): string[] {
+export function batchStatus(results: CancelItem[], intents: ReadonlyMap<string, OrderIntent>): string[] {
   const failed: string[] = []
   const unknown: string[] = []
   let waiting = 0
   for (const r of results) {
-    const i = r.intent && (followed(intents, r.intent.id) ?? r.intent)
+    const i = r.intent && (intents.get(r.intent.id) ?? r.intent)
+    const label = cancelLabel(r)
     if (!i) {
-      failed.push(`${r.label}: ${r.error ?? 'not sent'}`)
+      failed.push(`${label}: ${r.error ?? 'not sent'}`)
       continue
     }
     const why = cancelFailure(i)
-    if (why) failed.push(`${r.label}: ${why}`)
-    else if (i.outcome === 'unknown') {
-      if (!i.acknowledgedAt && !i.gone) unknown.push(r.label)
+    if (why) {
+      if (!i.wasUnknown) failed.push(`${label}: ${why}`)
+    } else if (i.outcome === 'unknown') {
+      if (!i.acknowledgedAt && !i.gone) unknown.push(label)
     } else if (cancelWaiting(i)) waiting++
   }
   return [

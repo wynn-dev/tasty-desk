@@ -1,8 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { DevicePermission } from '@tasty-desk/core/types'
-import { TastyDeskClient, generateDeviceKey, softwareSigner, type DeviceSigner, type WebSocketLike } from '@tasty-desk/protocol'
+import type { DevicePermission, OrderIntent } from '@tasty-desk/core/types'
+import { TastyDeskClient, generateDeviceKey, softwareSigner, type CancelParams, type DeviceSigner, type WebSocketLike } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
 import { defaultConfig, ensureDir, saveConfig, serverFor, type ServerConfig } from '../src/config'
 import { Store } from '../src/db'
@@ -123,6 +123,12 @@ export async function pairClient(h: Harness, permissions: DevicePermission[] = [
   const client = newClient(h.url, signer, undefined, platform)
   const device = await client.pair(code, 'Test device')
   return { client, deviceId: device.id, signer }
+}
+
+/** Cancel as every device does: a review, then the send of exactly that. */
+export async function cancelOrder(client: TestClient['client'], params: CancelParams): Promise<OrderIntent> {
+  const i = await client.prepareCancel(params)
+  return client.submitIntent({ intentId: i.id, accountNumber: params.accountNumber })
 }
 
 export async function waitFor<T>(fn: () => T | undefined | null | false | Promise<T | undefined | null | false>, ms = 8000, what = 'condition'): Promise<T> {

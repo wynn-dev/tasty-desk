@@ -57,11 +57,16 @@ export interface CrosshairInfo {
 export interface ChartCallbacks {
   /** The host should schedule a frame (rAF / One signal). */
   onRequestRender?(): void
-  /** Final price after dragging a working order line (snapped to tickSize, or by setPriceSnap): the price the line is drawn at. */
-  onOrderDrag?(id: string, price: number): void
+  /**
+   * Final price after dragging a working order line (snapped to tickSize, or by setPriceSnap): the price the line is
+   * drawn at. `at` is every order drawn where the line was taken, topmost (`id`) first: with more than one, ask which
+   * (the line is back at its order's own price).
+   */
+  onOrderDrag?(id: string, price: number, at: string[]): void
   /** Live preview while dragging. */
   onOrderDragPreview?(id: string, price: number): void
-  onOrderCancel?(id: string): void
+  /** The × was pressed and let go: every order whose × is at that spot, topmost first. With more than one, ask which. */
+  onOrderCancel?(ids: string[]): void
   onAlertDrag?(id: string, price: number): void
   onDrawingsChange?(drawings: Drawing[]): void
   onDrawingDoubleClick?(id: string): void
@@ -113,8 +118,9 @@ export interface ChartState {
 }
 
 export type HitTarget =
-  | { kind: 'order'; id: string }
-  | { kind: 'order-cancel'; id: string }
+  /** `id` is the order painted on top there, `ids` every one at that spot, topmost first. */
+  | { kind: 'order'; id: string; ids: string[] }
+  | { kind: 'order-cancel'; id: string; ids: string[] }
   | { kind: 'alert'; id: string }
   | { kind: 'drawing'; id: string; handle: number }
   | { kind: 'separator'; index: number }

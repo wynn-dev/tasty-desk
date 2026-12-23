@@ -566,17 +566,17 @@ export class TastyDeskClient {
   }
 
   /**
-   * An order RPC that is safe to repeat (the server keys it by intent id or
-   * client request id). If the connection drops before the answer, wait for
-   * the reconnect and ask again with the same id: the server answers with
-   * the stored outcome and never sends the order twice.
+   * Send a reviewed intent. It is safe to repeat (the server keys it by intent
+   * id): if the connection drops before the answer, wait for the reconnect and
+   * ask again with the same id. The server answers with the stored outcome and
+   * never sends the order twice.
    *
    * Once an attempt may have reached the server, every later failure (no
    * reconnect, `beforeRetry` stopping, a refused retry) is reported as
    * `connection_lost`: the outcome is unknown. Any other code means this
    * action was not sent.
    */
-  private async orderCall<M extends 'orders.submit' | 'orders.cancel'>(method: M, params: Params<M>, opts: OrderCallOptions = {}): Promise<Result<M>> {
+  private async submitCall(params: SubmitParams, opts: OrderCallOptions = {}): Promise<OrderIntent> {
     const deadline = Date.now() + (this.opts.orderRetryMs ?? 60_000)
     let maybeSent = false
     for (let attempt = 0; ; attempt++) {
@@ -588,7 +588,7 @@ export class TastyDeskClient {
           opts.beforeRetry?.()
         }
         calling = true
-        return (await (this.call as (m: string, p: unknown) => Promise<unknown>).call(this, method, params)) as Result<M>
+        return await this.call('orders.submit', params)
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
         const lost = code === ERR.connectionLost || code === ERR.timeout
@@ -604,7 +604,7 @@ export class TastyDeskClient {
           if (lost || (retryable && this.state !== 'ready')) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')
           throw e
         }
-        this.opts.log?.(`${method}: ${code}; retrying with the same id`)
+        this.opts.log?.(`orders.submit: ${code}; retrying with the same id`)
         if (code === ERR.notConnected) await new Promise((r) => setTimeout(r, 250))
       }
     }
@@ -640,7 +640,7 @@ export class TastyDeskClient {
   /** Send a reviewed intent. At most once, whatever happens to the connection. */
   async submitIntent(params: SubmitParams, opts?: OrderCallOptions): Promise<OrderIntent> {
     this.inflight.set(params.intentId, params.accountNumber)
-    const i = await this.orderCall('orders.submit', params, opts)
+    const i = await this.submitCall(params, opts)
     this.noteIntent(i)
     return i
   }
@@ -665,14 +665,6 @@ export class TastyDeskClient {
   /** Review a cancel of an order (or complex order); submitIntent or submitConfirmed sends it. */
   prepareCancel(params: CancelParams): Promise<OrderIntent> {
     return this.call('orders.prepareCancel', params)
-  }
-
-  /** Cancel an order (or complex order) in one call, for a device without a trade key. `clientRequestId` makes retries safe. */
-  async cancelOrder(params: CancelParams, opts?: OrderCallOptions): Promise<OrderIntent> {
-    const i = await this.orderCall('orders.cancel', params, opts)
-    this.inflight.set(i.id, i.accountNumber)
-    this.noteIntent(i)
-    return i
   }
 
   // ------------------------------------------------------------ subscriptions

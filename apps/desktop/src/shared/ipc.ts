@@ -23,7 +23,7 @@ import type {
   Watchlist,
 } from './types'
 import type { WatchlistEdit, WatchlistsView } from './watchlists'
-import type { CancelTarget } from './cancels'
+import type { CancelItem, CancelTarget } from './cancels'
 import type { DesktopInit, Freshness, LockSettings, LockState, StartupMark, UserStateEntry } from './desktop'
 import type { PreviewParams, SubmitParams } from '@tasty-desk/protocol'
 
@@ -48,7 +48,6 @@ export const IPC = {
   selectAccount: 'acct:select',
   preview: 'order:preview',
   submitIntent: 'order:submitIntent',
-  cancelOrder: 'order:cancel',
   planCancels: 'order:planCancels',
   cancelOrders: 'order:cancelMany',
   reviewCancelAgain: 'order:reviewCancelAgain',
@@ -121,20 +120,10 @@ export const EVT = {
 /** A candle update; `stale` marks bars from the startup cache. */
 export type DesktopCandleUpdate = CandleUpdate & { stale?: boolean }
 
-/** What a batch of cancels will hit, written by main from the exact targets. Confirming its id cancels those and nothing else. */
+/** What a press of Cancel would do, reviewed by the server target by target. Confirming its id sends those reviews and nothing else. */
 export interface CancelPlan {
   id: string
-  /** what it cancels in full (shared/terms.ts): once that reads differently, the plan is refused */
-  terms: string
-  /** one group per account, one line per order or bracket */
-  groups: { title: string; lines: string[] }[]
-}
-
-/** One per target of the plan, in its order. `error`: definitely not sent. */
-export interface CancelJobResult {
-  label: string
-  intent?: OrderIntent
-  error?: string
+  items: CancelItem[]
 }
 
 export interface TastyApi {
@@ -185,12 +174,10 @@ export interface TastyApi {
    * (shared/terms.ts): if main reads anything else now, nothing is sent.
    */
   submitIntent(p: SubmitParams, said: string): Promise<OrderIntent>
-  /** Cancel an order or a complex order (main adds the idempotency key). */
-  cancelOrder(p: CancelTarget, said: string): Promise<OrderIntent>
-  /** Cancel All or a bracket, step 1: the exact list to confirm. Sends nothing. */
+  /** Every cancel, step 1: the server reviews each target and lists the orders it ends. Sends nothing. */
   planCancels(targets: CancelTarget[]): Promise<CancelPlan>
-  /** Step 2: ONE authorization prompt with the same list, then one cancel each (at most 4 at a time). A plan works once, and only while its orders are as listed. */
-  cancelOrders(planId: string): Promise<CancelJobResult[]>
+  /** Step 2: one authorization prompt with those lists, then each review is sent (at most 4 at a time); the server refuses one whose orders changed. A plan works once. */
+  cancelOrders(planId: string): Promise<CancelItem[]>
   /** Review another cancel after an unknown one (one of its `cancelAgain`). Sends nothing: show its summary, then submitIntent. */
   reviewCancelAgain(intentId: string, orderId?: string): Promise<OrderIntent>
   /** Recent intents (all devices and agents), newest first. */

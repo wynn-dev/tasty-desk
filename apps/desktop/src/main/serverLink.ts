@@ -106,9 +106,7 @@ export class ServerLink {
         // A legacy pairing can prove continuity by authenticating its stored device.
         const switched = !!previous && (previous.serverId ? previous.serverId !== serverId : !deviceId)
         if (switched) this.resetDesk()
-        // Sends not known and seen yet stay with the pairing they went out through.
-        const sent = !switched && previous?.deviceId === c.device!.id ? previous.sent : undefined
-        store.setServer({ url, serverId, deviceId: c.device!.id, fingerprint, name, sent })
+        store.setServer({ url, serverId, deviceId: c.device!.id, fingerprint, name })
         this.lastStatus = c.status
       }
       this.onChange()

@@ -95,7 +95,7 @@
     {
       "t": "req",
       "id": 3,
-      "method": "orders.cancel",
+      "method": "orders.prepareCancel",
       "params": {
         "accountNumber": "5WT00001",
         "orderId": "1000",

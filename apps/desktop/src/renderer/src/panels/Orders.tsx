@@ -1,10 +1,8 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { shownVersion } from '@shared/cancels'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
-import { cancelTerms, intentTerms } from '@shared/terms'
+import { intentTerms } from '@shared/terms'
 import { nameOf } from '@shared/symbols'
-import { cancelFailure, followed, unseenFailure, type CancelTarget } from '@shared/cancels'
-import type { CancelJobResult } from '@shared/ipc'
+import { cancelFailure, cancelWaiting, shownVersion, unseenFailure, type CancelItem, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
@@ -69,7 +67,7 @@ function useNoChanges(): string | undefined {
   return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : undefined
 }
 
-const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order; /** what Cancel bracket ends */ bracket: string; link: LinkColor; onCancelBracket: (t: CancelTarget) => void }) {
+const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState('')
   /** the one price a change edits: the trigger of a stop, the limit of anything else */
@@ -167,28 +165,6 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
     }
   }
 
-  /** synchronous per-row latch: a double click sends one cancel (M1) */
-  const cancelling = useRef(false)
-  const [cancelBusy, setCancelBusy] = useState(false)
-  const cancel = async (terms: string) => {
-    if (cancelling.current) return
-    cancelling.current = true
-    setCancelBusy(true)
-    setErr(null)
-    try {
-      const r = await tasty.cancelOrder({ accountNumber: o.accountNumber, orderId: o.id }, terms)
-      putIntent(r)
-      // An unknown outcome, a fill or a late result shows from the intent itself, as it changes.
-      const failed = cancelFailure(r)
-      if (failed) setErr(`Cancel ${failed}`)
-    } catch (e) {
-      setErr(cleanError(e))
-    } finally {
-      cancelling.current = false
-      setCancelBusy(false)
-    }
-  }
-
   const time = o.receivedAt ? fmtTimeET(Date.parse(o.receivedAt)) : ''
   const editable = o.editable && working && !noChanges
   return (
@@ -244,20 +220,14 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
       <td className="num">{fmtFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <ActButton className="small danger" disabled={!!noChanges || cancelBusy} title={noChanges ?? `Cancel ${legText(o)}, ${priceText(o)}`} terms={cancelTerms([{ accountNumber: o.accountNumber, orderId: o.id }], [o])} onAct={(terms) => void cancel(terms)}>
+          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${priceText(o)}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
             Cancel
-          </ActButton>
+          </button>
         )}
         {working && o.complexOrderId && (
-          <ActButton
-            className="small"
-            disabled={!!noChanges || cancelBusy}
-            title={noChanges ?? 'Cancel the whole bracket'}
-            terms={bracket}
-            onAct={() => onCancelBracket({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}
-          >
+          <button className="small" disabled={!!noChanges} title={noChanges ?? 'Cancel the whole bracket'} onClick={() => onCancel([{ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId }])}>
             Cancel bracket
-          </ActButton>
+          </button>
         )}
       </td>
     </tr>
@@ -320,9 +290,9 @@ const Row = memo(function Row({ o, bracket, link, onCancelBracket }: { o: Order;
  * An unknown cancel whose order a recheck still shows working stays even when
  * acknowledged: this is the only place another cancel can be sent from.
  * One that was unknown and then turned out to have failed is reported until
- * dismissed, except `reported`: the intents the panel already reports itself.
+ * dismissed.
  */
-function InFlight({ account, reported }: { account?: string; reported: Set<string | undefined> }) {
+function InFlight({ account }: { account?: string }) {
   const intents = useIntents()
   const [busy, setBusy] = useState<string | null>(null)
   /** per intent: why its last button did nothing */
@@ -340,7 +310,7 @@ function InFlight({ account, reported }: { account?: string; reported: Set<strin
   const open = [...intents.values()]
     .filter((i) => i.accountNumber === account && (i.outcome === 'pending' || (i.outcome === 'unknown' && (!i.acknowledgedAt || i.cancelAgain))))
     .sort((a, b) => b.createdAt - a.createdAt)
-  const late = [...intents.values()].filter((i) => i.accountNumber === account && i.id !== sentId && !reported.has(i.id) && unseenFailure(i))
+  const late = [...intents.values()].filter((i) => i.accountNumber === account && i.id !== sentId && unseenFailure(i))
   const last = sentId ? intents.get(sentId) : undefined
   const lastFailed = last && cancelFailure(last)
   const err = failed ?? (lastFailed ? `Cancel: ${lastFailed}` : null)
@@ -470,8 +440,8 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const filter = params.filter ?? 'working'
   /** what the cancel dialog asks about */
   const [asking, setAsking] = useState<CancelTarget[] | null>(null)
-  /** the last confirmed batch of each account; what it shows follows each cancel's latest state */
-  const [batches, setBatches] = useState<Record<string, CancelJobResult[]>>({})
+  /** per account, the cancels confirmed last and earlier ones still on their way; what it shows follows each cancel's latest state */
+  const [batches, setBatches] = useState<Record<string, CancelItem[]>>({})
   const batch = batches[account ?? ''] ?? []
   const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? !isDone(o) : orderStatus(o) === 'Filled'))
   // The server lists the last changed first. Rows with buttons keep their place: none may move under a press.
@@ -493,7 +463,8 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     ro.observe(box.querySelector('th.price')!)
     return () => ro.disconnect()
   }, [orders, filter, account])
-  const reported = new Set(batch.map((r) => r.intent && followed(intents, r.intent.id)?.id))
+  const done = (acct: string, r: CancelItem[]) =>
+    setBatches((all) => ({ ...all, [acct]: [...(all[acct] ?? []).filter(({ intent: i }) => i && cancelWaiting(intents.get(i.id) ?? i)), ...r] }))
 
   return (
     <div className="panel">
@@ -509,21 +480,15 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
           ]}
         />
         <span className="spacer" />
-        <ActButton
-          className="danger"
-          disabled={!working.length || !!noChanges}
-          title={noChanges}
-          terms={cancelTerms(all, orders)}
-          onAct={() => setAsking(all)}
-        >
+        <button className="danger" disabled={!working.length || !!noChanges} title={noChanges} onClick={() => setAsking(all)}>
           Cancel all
-        </ActButton>
+        </button>
       </Toolbar>
       <div className="notices">
-        <InFlight account={account} reported={reported} />
+        <InFlight account={account} />
         {status.length > 0 && <div className="error-box">{status.join(' · ')}</div>}
       </div>
-      {asking && <CancelDialog targets={asking} onDone={(r) => setBatches((all) => ({ ...all, [asking[0].accountNumber]: r }))} onClose={() => setAsking(null)} />}
+      {asking && <CancelDialog targets={asking} onDone={(r) => done(asking[0].accountNumber, r)} onClose={() => setAsking(null)} />}
       {!shown.length ? (
         <Empty>No {filter === 'all' ? '' : filter} orders</Empty>
       ) : (
@@ -543,7 +508,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Row key={`${o.accountNumber}:${o.id}`} o={o} bracket={o.complexOrderId ? cancelTerms([{ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId }], orders) : ''} link={params.link} onCancelBracket={(t) => setAsking([t])} />
+                <Row key={`${o.accountNumber}:${o.id}`} o={o} link={params.link} onCancel={setAsking} />
               ))}
             </tbody>
           </table>

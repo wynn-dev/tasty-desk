@@ -1,67 +1,102 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CancelTarget } from '@shared/cancels'
-import type { CancelJobResult, CancelPlan } from '@shared/ipc'
+import { cancelGroups, cancelLabel, neverSent, type CancelItem, type CancelTarget } from '@shared/cancels'
+import type { CancelPlan } from '@shared/ipc'
 import { tasty } from '../api'
+import { ENV_NAME } from '../orders'
 import { putIntent } from '../store/app'
 import { cleanError } from './common'
 import { Confirm } from './Confirm'
 
 /**
- * Confirms a batch of cancels. The list comes from main, made from the exact
- * orders and accounts; confirming sends that list's id, so what is cancelled
- * is what was shown, or nothing: then it shows them again. It asks also when Touch ID will not (once per unlock).
+ * Every cancel is confirmed here, on the server's own list of the orders it
+ * ends. Confirming sends that reviewed list: if its orders changed, the server
+ * sends nothing, and the dialog shows them as they are now and asks again.
+ * `onDone` gets, as it closes, what was sent and what could not be.
  */
-export function CancelDialog({ targets, onDone, onClose }: { targets: CancelTarget[]; onDone: (r: CancelJobResult[]) => void; onClose: () => void }) {
+export function CancelDialog({ targets, onDone, onClose }: { targets: CancelTarget[]; onDone: (r: CancelItem[]) => void; onClose: () => void }) {
+  /** what is still to be cancelled; a new list is a new review */
+  const [asked, setAsked] = useState(targets)
   const [plan, setPlan] = useState<CancelPlan | null>(null)
-  const [err, setErr] = useState<string | null>(null)
+  const [errs, setErrs] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const sent = useRef(false)
-  /** how often the list was made: a refused one is used up, and may be out of date */
-  const [made, setMade] = useState(0)
+  const done = useRef<CancelItem[]>([])
   useEffect(() => {
     let live = true
-    tasty.planCancels(targets).then(
+    tasty.planCancels(asked).then(
       (p) => live && setPlan(p),
-      (e) => live && setErr(cleanError(e))
+      (e) => live && setErrs((before) => [...before, cleanError(e)])
     )
     return () => {
       live = false
     }
-  }, [targets, made])
+  }, [asked])
 
+  const close = () => {
+    if (done.current.length) onDone(done.current)
+    onClose()
+  }
   const confirm = async () => {
     if (!plan || sent.current) return
     sent.current = true
-    setErr(null)
     setBusy(true)
+    let again = asked
+    let why: string[]
     try {
-      const results = await tasty.cancelOrders(plan.id)
-      for (const r of results) if (r.intent) putIntent(r.intent)
-      onDone(results)
-      onClose()
+      const items = await tasty.cancelOrders(plan.id)
+      for (const r of items) if (r.intent) putIntent(r.intent)
+      const unsent = items.filter((r) => r.intent && (r.error || neverSent(r.intent)))
+      done.current.push(...items.filter((r) => !unsent.includes(r)))
+      if (!unsent.length) return close()
+      again = unsent.map((r) => r.target)
+      why = unsent.map((r) => r.error ?? r.intent?.error ?? `Cancel ${r.intent?.outcome}`)
     } catch (e) {
-      // Refused as a whole (locked, Touch ID declined, the orders changed): nothing was sent. Ask again, about the orders as they are now.
-      setErr(cleanError(e))
-      setPlan(null)
-      setMade((n) => n + 1)
-      sent.current = false
-      setBusy(false)
+      // Refused as a whole (locked, Touch ID declined): nothing was sent.
+      why = [cleanError(e)]
     }
+    setErrs([...new Set(why)])
+    setPlan(null)
+    setAsked([...again])
+    sent.current = false
+    setBusy(false)
   }
 
+  const reviewed = plan?.items.flatMap((r) => r.intent ?? []) ?? []
+  const groups = cancelGroups(reviewed)
+  const what = targets.length === 1 && targets[0].orderId ? 'order' : 'orders'
   return (
-    <Confirm title="Cancel these orders?" confirmLabel="Cancel orders" danger busy={!plan} sending={busy} terms={plan?.terms ?? ''} onConfirm={() => void confirm()} onCancel={onClose}>
+    <Confirm
+      title={what === 'order' ? 'Cancel this order?' : 'Cancel these orders?'}
+      confirmLabel={`Cancel ${what}`}
+      danger
+      busy={!reviewed.length}
+      sending={busy}
+      terms={JSON.stringify(groups)}
+      onConfirm={() => void confirm()}
+      onCancel={close}
+    >
       <div className="cancel-list">
-        {plan?.groups.map((g) => (
+        {groups.map((g) => (
           <div key={g.title}>
-            <b>{g.title}</b>
-            {g.lines.map((l) => (
-              <div key={l}>{l}</div>
+            <b>{g.title}</b> · {ENV_NAME[reviewed[0].env] ?? reviewed[0].env}
+            {g.lines.map((l, n) => (
+              <div key={n}>{l}</div>
             ))}
           </div>
         ))}
+        {!plan && !errs.length && <div className="muted">Asking the server which orders this ends…</div>}
       </div>
-      {err && <div className="error-box">{err}</div>}
+      {plan?.items.filter((r) => !r.intent).map((r) => (
+        <div key={cancelLabel(r)} className="error-box">
+          {cancelLabel(r)} can't be cancelled: {r.error}
+        </div>
+      ))}
+      {errs.map((e) => (
+        <div key={e} className="error-box">
+          {e}
+        </div>
+      ))}
+      {reviewed[0]?.env === 'production' && <p className="warn-box">Live account: this goes to the exchange.</p>}
     </Confirm>
   )
 }

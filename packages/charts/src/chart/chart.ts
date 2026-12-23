@@ -103,9 +103,11 @@ type DragState =
   | { kind: 'time-axis'; lastX: number }
   | { kind: 'separator'; index: number; lastY: number }
   /** `grab`: how far from the line it was taken hold of (a finger), so the line does not jump */
-  | { kind: 'order'; id: string; alert: boolean; price: number; moved: boolean; startY: number; grab: number }
+  | { kind: 'order'; id: string; at: string[]; alert: boolean; price: number; moved: boolean; startY: number; grab: number }
   /** a finger down near a line: moving up or down takes the line, anything else does what `other` does */
-  | { kind: 'line-touch'; id: string; alert: boolean; price: number; downX: number; downY: number; grab: number; other: DragState | null }
+  | { kind: 'line-touch'; id: string; at: string[]; alert: boolean; price: number; downX: number; downY: number; grab: number; other: DragState | null }
+  /** pressed on a ×: it cancels when let go there, with the same orders still at that spot */
+  | { kind: 'order-cancel'; ids: string[] }
   | { kind: 'drawing'; id: string; handle: number; startIndex: number; startPrice: number; orig: DrawingPoint[]; moved: boolean }
   | { kind: 'create'; downX: number; downY: number; moved: boolean }
   | { kind: 'touch-crosshair'; moved: boolean }
@@ -117,6 +119,10 @@ interface Creating {
 
 /** How far from an order or alert line a finger still takes hold of it: a 44 pt target. */
 const TOUCH_REACH = 22
+/** The same for a mouse. */
+const MOUSE_REACH = 4
+/** Order lines drawn this close to one another look like one. */
+const SAME_SPOT = 2
 
 let idCounter = 0
 export function newId(prefix = 'd'): string {
@@ -172,7 +178,8 @@ export class ChartEngine {
   private pinchPrev = 1
   private pinchFocalX = 0
   cursor: Cursor = 'crosshair'
-  private cancelBoxes = new Map<string, [number, number, number]>() // id → x0, x1, y
+  /** Where each order's label and × were painted, the topmost last. */
+  private orderBoxes: { id: string; x0: number; x1: number; y: number; cancel: boolean }[] = []
 
   // options
   theme: ChartTheme
@@ -1131,6 +1138,7 @@ export class ChartEngine {
     p.clipRect(0, mp.top, this.width, mp.height)
     for (const pos of this.positions) this.paintPosition(p, pos)
     for (const a of this.alerts) if (!this.isDragging(a.id)) this.paintAlert(p, a)
+    this.orderBoxes = []
     for (const o of this.orders) if (!this.isDragging(o.id)) this.paintOrder(p, o)
     p.restore()
   }
@@ -1245,10 +1253,11 @@ export class ChartEngine {
     let x = right
     if (o.cancellable !== false) {
       const w = labelBox(p, '×', x, y, 'right', t.labelBackground, t.textStrong, 11)
-      this.cancelBoxes.set(o.id, [x - w, x, y])
+      if (overridePrice === undefined) this.orderBoxes.push({ id: o.id, x0: x - w, x1: x, y, cancel: true })
       x -= w + 1
     }
-    labelBox(p, `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.linePrice(price)}`, x, y, 'right', color, t.background, 10)
+    const w = labelBox(p, `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.linePrice(price)}`, x, y, 'right', color, t.background, 10)
+    if (overridePrice === undefined) this.orderBoxes.push({ id: o.id, x0: x - w, x1: x, y, cancel: false })
     this.axisTag(p, y, this.linePrice(price), color, t.background)
   }
 
@@ -1488,16 +1497,14 @@ export class ChartEngine {
     if (pane < 0) return { kind: 'none' }
     if (x >= plotW) return { kind: 'price-axis', pane }
     if (pane === 0) {
-      for (const [id, [x0, x1, cy]] of this.cancelBoxes) if (x >= x0 && x <= x1 && Math.abs(y - cy) <= 9 && this.orders.some((o) => o.id === id)) return { kind: 'order-cancel', id }
-      for (let k = this.orders.length - 1; k >= 0; k--) {
-        const o = this.orders[k]!
-        if (o.draggable === false) continue
-        if (Math.abs(this.mainScale.toY(this.pending.get(o.id) ?? o.price) - y) <= 4) return { kind: 'order', id: o.id }
-      }
+      const crosses = this.cancelsAt(x, y)
+      if (crosses.length) return { kind: 'order-cancel', id: crosses[0]!, ids: crosses }
+      const orders = this.ordersNear(y, MOUSE_REACH)
+      if (orders.length) return { kind: 'order', id: orders[0]!, ids: orders }
       for (let k = this.alerts.length - 1; k >= 0; k--) {
         const a = this.alerts[k]!
         if (a.draggable === false) continue
-        if (Math.abs(this.mainScale.toY(this.pending.get(a.id) ?? a.price) - y) <= 4) return { kind: 'alert', id: a.id }
+        if (Math.abs(this.lineY(a) - y) <= MOUSE_REACH) return { kind: 'alert', id: a.id }
       }
       const sel = this.selectedId ? this.drawings.find((d) => d.id === this.selectedId) : undefined
       if (sel) {
@@ -1513,23 +1520,53 @@ export class ChartEngine {
     return { kind: 'pane', pane }
   }
 
-  /** The draggable order or alert line a finger at `y` is on or next to: the nearest one. */
-  private lineNear(y: number): { id: string; alert: boolean; price: number; grab: number } | null {
-    const pane = this.mainPane
-    let best: { id: string; alert: boolean; price: number; grab: number } | null = null
-    const look = (lines: readonly (OrderLine | AlertLine)[], alert: boolean) => {
-      for (const l of lines) {
-        if (l.draggable === false) continue
-        const price = this.pending.get(l.id) ?? l.price
-        const at = this.mainScale.toY(price)
-        const grab = y - at
-        if (at < pane.top || at > pane.bottom || Math.abs(grab) > TOUCH_REACH) continue
-        if (!best || Math.abs(grab) < Math.abs(best.grab) || (!alert && Math.abs(grab) === Math.abs(best.grab))) best = { id: l.id, alert, price, grab }
-      }
+  private lineY(l: OrderLine | AlertLine): number {
+    return this.mainScale.toY(this.pending.get(l.id) ?? l.price)
+  }
+
+  /** The orders whose × is painted at (x, y), topmost first; none under another order's label. */
+  private cancelsAt(x: number, y: number): string[] {
+    const ids: string[] = []
+    for (let k = this.orderBoxes.length - 1; k >= 0; k--) {
+      const b = this.orderBoxes[k]!
+      if (x < b.x0 || x > b.x1 || Math.abs(y - b.y) > 9 || !this.orders.some((o) => o.id === b.id)) continue
+      if (!b.cancel) break
+      ids.push(b.id)
     }
-    look(this.alerts, true)
-    look(this.orders, false)
-    return best
+    return ids
+  }
+
+  /**
+   * The draggable order line nearest to `y`, with every other one drawn at the same spot, topmost first. None when
+   * the one on top there may not be moved: what shows is what is taken.
+   */
+  private ordersNear(y: number, reach: number): string[] {
+    const { top, bottom } = this.mainPane
+    let near = NaN
+    for (const o of this.orders) {
+      const at = this.lineY(o)
+      if (o.draggable === false || at < top || at > bottom || Math.abs(at - y) > reach) continue
+      if (!(Math.abs(near - y) < Math.abs(at - y))) near = at
+    }
+    const there = this.orders.filter((o) => Math.abs(this.lineY(o) - near) <= SAME_SPOT).reverse()
+    return there[0]?.draggable === false ? [] : there.filter((o) => o.draggable !== false).map((o) => o.id)
+  }
+
+  /** The draggable order or alert line a finger at `y` is on or next to: the nearest one. */
+  private lineNear(y: number): { id: string; at: string[]; alert: boolean; price: number; grab: number } | null {
+    const at = this.ordersNear(y, TOUCH_REACH)
+    let line: OrderLine | AlertLine | undefined = this.orders.find((o) => o.id === at[0])
+    let grab = line ? y - this.lineY(line) : NaN
+    for (const a of this.alerts) {
+      const ay = this.lineY(a)
+      if (a.draggable === false || ay < this.mainPane.top || ay > this.mainPane.bottom || Math.abs(y - ay) > TOUCH_REACH) continue
+      if (Math.abs(grab) <= Math.abs(y - ay)) continue
+      line = a
+      grab = y - ay
+    }
+    if (!line) return null
+    const alert = line.id !== at[0]
+    return { id: line.id, at: alert ? [] : at, alert, price: this.pending.get(line.id) ?? line.price, grab }
   }
 
   // -------------------------------------------------------------------------
@@ -1668,13 +1705,13 @@ export class ChartEngine {
     }
     switch (hit.kind) {
       case 'order-cancel':
-        this.opts.onOrderCancel?.(hit.id)
+        this.drag = { kind: 'order-cancel', ids: hit.ids }
         return
       case 'order':
       case 'alert': {
         const line = hit.kind === 'order' ? this.orders.find((o) => o.id === hit.id) : this.alerts.find((a) => a.id === hit.id)
         if (!line) return
-        this.drag = { kind: 'order', id: hit.id, alert: hit.kind === 'alert', price: this.pending.get(hit.id) ?? line.price, moved: false, startY: y, grab: 0 }
+        this.drag = { kind: 'order', id: hit.id, at: hit.kind === 'order' ? hit.ids : [], alert: hit.kind === 'alert', price: this.pending.get(hit.id) ?? line.price, moved: false, startY: y, grab: 0 }
         this.cursor = 'ns-resize'
         return
       }
@@ -1731,7 +1768,7 @@ export class ChartEngine {
       case 'line-touch': {
         const dx = Math.abs(x - d.downX), dy = Math.abs(y - d.downY)
         if (dx + dy < 3) return
-        this.drag = dy > dx ? { kind: 'order', id: d.id, alert: d.alert, price: d.price, moved: true, startY: d.downY, grab: d.grab } : d.other
+        this.drag = dy > dx ? { kind: 'order', id: d.id, at: d.at, alert: d.alert, price: d.price, moved: true, startY: d.downY, grab: d.grab } : d.other
         this.onMove(x, y, pointer, time)
         return
       }
@@ -1846,12 +1883,18 @@ export class ChartEngine {
       case 'order':
         this.cursor = 'crosshair'
         if (d.moved) {
-          this.pending.set(d.id, d.price)
+          // with several orders there nobody knows yet which one moves: the line goes back to where it is
+          if (d.at.length < 2) this.pending.set(d.id, d.price)
           if (d.alert) this.opts.onAlertDrag?.(d.id, d.price)
-          else this.opts.onOrderDrag?.(d.id, d.price)
+          else this.opts.onOrderDrag?.(d.id, d.price, d.at)
           this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
         }
         return
+      case 'order-cancel': {
+        const hit = this.hitTest(x, y)
+        if (hit.kind === 'order-cancel' && hit.ids.join() === d.ids.join()) this.opts.onOrderCancel?.(d.ids)
+        return
+      }
       case 'drawing':
         this.cursor = 'crosshair'
         if (d.moved) {
@@ -1923,7 +1966,7 @@ export class ChartEngine {
       this.kinetic.reset()
       this.pinchPrev = 1
       this.pinchFocalX = focalX
-      if (this.drag?.kind === 'pan' || this.drag?.kind === 'line-touch') this.drag = null
+      if (this.drag?.kind === 'pan' || this.drag?.kind === 'line-touch' || this.drag?.kind === 'order-cancel') this.drag = null
       return
     }
     if (phase === 'change') {

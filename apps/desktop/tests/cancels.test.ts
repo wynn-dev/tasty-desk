@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { cancelResultText } from '../src/renderer/src/orders'
+import { shownIntent } from '../src/main/uncertain'
 import { acknowledgement, cancelResults, shownVersion } from '../src/shared/cancels'
 import type { OrderIntent } from '../src/shared/types'
 
@@ -16,7 +17,7 @@ const cancel = (id: string, createdAt: number, over: Record<string, unknown> = {
     ...over
   }) as unknown as OrderIntent
 const acked = (seen: number | undefined, at = 500, by = 'desk') => ({ acknowledgements: [{ by, at, seen }] })
-const shown = (list: OrderIntent[]) => cancelResults(list, 'desk').map((r) => [r.intent.id, r.covers.map((i) => i.id)])
+const shown = (list: OrderIntent[]) => cancelResults(list.map((i) => shownIntent(undefined, i, 'desk', false))).map((r) => [r.intent.id, r.covers.map((i) => i.id)])
 
 describe('the notice of a cancel that ended with a fill', () => {
   it('is dismissed only by an acknowledgement of the version it shows, however late that arrived', () => {

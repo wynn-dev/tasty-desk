@@ -6,7 +6,7 @@ import { fillPrice, orderStatusText } from '@tasty-desk/core'
 import { IntentStore } from '../src/orders/intents'
 import { RUNTIME_FILE } from '../src/paths'
 import { rawOrder } from './fakeBroker'
-import { pairClient, startServer, waitFor } from './helpers'
+import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
 
 describe('session lifecycle', () => {
   it('a restart during start supersedes it instead of stranding the session (finding #16)', async () => {
@@ -146,12 +146,12 @@ describe('session lifecycle', () => {
       let bracket = ''
       await run('AAPL', async (h, client, orderId) => {
         cancel = { ...cancel, orderId }
-        expect((await client.cancelOrder(cancel)).outcome).toBe('accepted')
+        expect((await cancelOrder(client, cancel)).outcome).toBe('accepted')
         bracket = await group(h)
       })
       await run('MSFT', async (h, client, orderId) => {
         // the desktop asks again, with the same request id, after the restart
-        await expect(client.cancelOrder(cancel)).rejects.toThrow(/not/i)
+        await expect(cancelOrder(client, cancel)).rejects.toThrow(/not/i)
         expect(h.server.session.sim!.mutations.filter((m) => m.method === 'DELETE')).toEqual([])
         expect(h.server.session.sim!.allOrders().find((o) => String(o.id) === orderId).status).toBe('Live')
         expect(await group(h)).not.toBe(bracket)

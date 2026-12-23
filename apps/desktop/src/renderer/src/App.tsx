@@ -62,8 +62,7 @@ function UnsavedNotice() {
 
 /** Cancels whose orders filled, partly filled or ended some other way: shown on every panel layout until dismissed. */
 function CancelResults() {
-  const deviceId = useStatus()?.server?.deviceId
-  const found = cancelResults([...useIntents().values()], deviceId)
+  const found = cancelResults([...useIntents().values()])
   // Every cancel the notice stands for, or an earlier one would bring it back after a restart.
   const dismiss = (shown: OrderIntent[]) => void Promise.all(shown.map((i) => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))).catch(() => {})
   if (!found.length) return null

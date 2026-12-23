@@ -3,7 +3,7 @@ import { applyQuoteMask } from '@tasty-desk/core/quoteCodec'
 import type { AgentApproval, CandleUpdate, JobUpdate, OrderRequest, Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { CLOSE, RpcError, challengePayload, toBase64Url, type UserStateEntry } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
-import { makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+import { cancelOrder, makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
 // The whole stack offline: a simulator server on a random port, real paired
 // clients over WebSocket, simulated orders. No tastytrade account involved.
@@ -263,7 +263,7 @@ describe('orders, permissions and read-only (protocol v2)', () => {
     })
     expect(snap.accountNumber).toBe(A1)
     expect(snap.orders.find((o) => o.id === orderId)?.externalIdentifier).toBe(`td-${i.id}`)
-    const c = await t.client.cancelOrder({ accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
+    const c = await cancelOrder(t.client, { accountNumber: A1, orderId, clientRequestId: crypto.randomUUID() })
     expect(c.outcome).toBe('accepted')
     expect(['Cancel Requested', 'Cancelled']).toContain(c.broker?.status ?? '')
     await waitFor(async () => (await t.client.call('intents.get', { intentId: c.id })).broker?.status === 'Cancelled' || undefined, 5000, 'cancelled')
@@ -287,7 +287,7 @@ describe('orders, permissions and read-only (protocol v2)', () => {
     expect(st.readOnly).toBe(true)
     const blocked = await t.client.submitIntent({ intentId: i.id, accountNumber: A1 }).catch((e: RpcError) => e)
     expect((blocked as RpcError).code).toBe('read_only')
-    const cancel = await t.client.cancelOrder({ accountNumber: A1, orderId: '1', clientRequestId: crypto.randomUUID() }).catch((e: RpcError) => e)
+    const cancel = await cancelOrder(t.client, { accountNumber: A1, orderId: '1', clientRequestId: crypto.randomUUID() }).catch((e: RpcError) => e)
     expect((cancel as RpcError).message).toMatch(/read-only|Could not load order/i)
     // Review still works.
     expect((await previewed(t)).dryRun?.ok).toBe(true)
@@ -331,7 +331,7 @@ describe('orders, permissions and read-only (protocol v2)', () => {
       const r3 = await c.client.submitIntent({ intentId: third.id, accountNumber: A1 }).catch((e: RpcError) => e)
       expect((r3 as RpcError).code).toBe('rate_limited')
       // placements are exhausted; getting out still works
-      expect((await c.client.cancelOrder({ accountNumber: A1, orderId: ids[0], clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
+      expect((await cancelOrder(c.client, { accountNumber: A1, orderId: ids[0], clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
       c.client.close()
     } finally {
       await strict.close()
@@ -397,7 +397,7 @@ describe('release gates over the real stack', () => {
     const review = await x.client.preview({ accountNumber: A1, order: limitBuy('AAPL', 1, 1), clientRequestId: reqId })
     expect(review.outcome).toBe('reviewed')
     const before = sim().mutations.length
-    const err = await x.client.cancelOrder({ accountNumber: B2, orderId: working.broker!.orderId!, clientRequestId: reqId }).catch((e: RpcError) => e)
+    const err = await cancelOrder(x.client, { accountNumber: B2, orderId: working.broker!.orderId!, clientRequestId: reqId }).catch((e: RpcError) => e)
     expect(err).toBeInstanceOf(RpcError)
     expect((err as RpcError).message).toMatch(/different request/)
     // no placement on A1 and no DELETE on B2

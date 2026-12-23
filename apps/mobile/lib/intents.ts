@@ -4,7 +4,7 @@
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
 import { isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
-import type { Order, OrderIntent, ServerAlarm } from '@tasty-desk/core/types'
+import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
 import { followed, type Result, type Seen } from './changed'
 import { isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
@@ -14,6 +14,10 @@ export const intents = createStore<OrderIntent[]>([])
 export const alarms = createStore<ServerAlarm[]>([])
 
 const KEEP = 200
+/** Whether a report says what became of its intent: with an outcome this app knows. Any other says nothing, and is asked for again (lib/conn.ts). */
+export const saysOutcome = (i: OrderIntent) => INTENT_OUTCOMES.includes(i.outcome)
+/** Intents known only from a report without a known outcome. The first one that says it counts as the first report. */
+const unsaid = new Set<string>()
 const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
 const neverSent = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied'].includes(i.outcome)
 
@@ -37,12 +41,20 @@ function stillReviewed(old: OrderIntent | undefined, i: OrderIntent): OrderInten
   return sentEarlier(i.id) ? { ...i, outcome: 'unknown' } : i
 }
 
-/** Take in what the server reported. An older state never replaces a newer one. */
+/** Take in what the server reported. An older state never replaces a newer one, and one without a known outcome replaces none: alone, it is unknown. */
 export function putIntents(...list: OrderIntent[]) {
   intents.set((prev) => {
     const by = new Map(prev.map((i) => [i.id, i]))
     for (const i of list) {
-      const old = by.get(i.id)
+      const known = by.get(i.id)
+      if (!saysOutcome(i)) {
+        if (!known) {
+          by.set(i.id, { ...i, outcome: 'unknown' })
+          unsaid.add(i.id)
+        }
+        continue
+      }
+      const old = unsaid.delete(i.id) ? undefined : known
       const now = old && i.updatedAt < old.updatedAt ? old : stillReviewed(old, i)
       const told = { ...now, wasUnknown: old?.wasUnknown || i.wasUnknown || sentEarlier(i.id) || (old?.outcome === 'unknown' && isSent(i.id)) || undefined }
       // a cancel that simply cancelled ends it: what the order does later is no news of this send
@@ -53,11 +65,14 @@ export function putIntents(...list: OrderIntent[]) {
   })
 }
 
-/** The send went out and its answer was lost: unknown until the server reports the intent. */
+/** The send went out and its answer was lost: unknown until the server reports the intent, unless it has already. */
 export function putLost(i: OrderIntent) {
+  const known = intents.get().find((x) => x.id === i.id)
+  if (known && known.outcome !== 'reviewed' && !unresolved(known)) return
   putIntents({ ...i, outcome: 'unknown', wasUnknown: true })
 }
 
+const UNKNOWN = 'Outcome unknown. The server is checking; it is never resent.'
 /** Its server has no record of it, so nobody is checking and nothing is on its way any more. */
 export const NO_RECORD = 'Outcome unknown. The server has no record of it: check your orders and positions.'
 /** The same for one that was still waited for, marked so. */
@@ -146,7 +161,7 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
   const fills = cancel ? (i.broker?.orders ?? []).filter(hasFill).map((o) => ` · ${cancelledOrderText(o)}`).join('') : ''
   if (i.gone) return { text: `${NO_RECORD}${fills}`, tone: 'wait' }
   if (i.outcome === 'pending') return { text: 'Sending…', tone: 'wait' }
-  if (i.outcome === 'unknown' || i.outcome === 'reviewed') return { text: `Outcome unknown. The server is checking; it is never resent.${fills}`, tone: 'wait' }
+  if (i.outcome === 'unknown' || i.outcome === 'reviewed') return { text: `${UNKNOWN}${fills}`, tone: 'wait' }
   if (result === 'cancelled') return { text: 'Cancel: cancelled', tone: 'ok' }
   if (result && result !== 'requested') return { text: `Cancel: ${cancelResultText(i)}`, tone: 'bad' }
   if (i.outcome === 'settled') return { text: `Cancel outcome unknown, but the order is done${fills}`, tone: 'bad' }
@@ -167,7 +182,10 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
   // shown as unknown until now: that it never left the server is the news
   const not = i.wasUnknown ? 'Never went out' : 'Not sent'
   if (i.outcome === 'expired') return { text: `${not}: the review expired`, tone: 'bad' }
-  return { text: `${not}${why}`, tone: 'bad' }
+  if (i.outcome === 'refused' || i.outcome === 'denied') return { text: `${not}${why}`, tone: 'bad' }
+  // every known outcome has its words above, and "Not sent" is only for those that mean it
+  i.outcome satisfies never
+  return { text: `${UNKNOWN}${fills}`, tone: 'wait' }
 }
 
 /** Its server no longer has it, and its owner has seen that. */
@@ -175,6 +193,7 @@ export const forgetIntent = (id: string) => intents.set((l) => l.filter((i) => i
 
 export function clearIntents() {
   leaveSent()
+  unsaid.clear()
   intents.set([])
   alarms.set([])
 }

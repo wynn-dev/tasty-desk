@@ -13,10 +13,11 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { alarms, cancelOf, intents, isOpen, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
+import { openCancel, openChange } from '../lib/orderSheet'
 import { sent } from '../lib/sent'
 import { openContract } from '../lib/openContract'
-import { bracketMates, isWorking, selectAccount, type CancelTarget } from '../lib/orders'
-import { doneStatus, donePrice, doneWords, orderActions, priceName, priceOf } from '../lib/orderRows'
+import { bracketMates, isWorking, selectAccount } from '../lib/orders'
+import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
 import { daySlot, moneySlot } from '../lib/slots'
@@ -26,8 +27,6 @@ import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
 import { Empty, KV } from './bits'
-import { CancelReview } from './CancelReview'
-import { ChangePrice } from './ChangePrice'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 import { useSize } from './size'
@@ -225,7 +224,7 @@ function useUnanswered() {
 }
 
 /** Server alarms, and the order actions that need the owner. */
-function Unresolved({ onCancel }: { onCancel: (t: CancelTarget) => void }) {
+function Unresolved() {
   const list = useStore(intents)
   const alarmList = useStore(alarms)
   const deviceId = useStore(conn, (c) => c.device?.id)
@@ -246,7 +245,7 @@ function Unresolved({ onCancel }: { onCancel: (t: CancelTarget) => void }) {
       {list
         .filter((i) => isOpen(i, deviceId))
         .map((i) => (
-          <IntentNotice key={i.id} intent={i} testID={`intent-${i.id}`} onCancel={onCancel} />
+          <IntentNotice key={i.id} intent={i} testID={`intent-${i.id}`} />
         ))}
       {waiting.map((a) => (
         <UnansweredNotice key={a.id} sent={a} />
@@ -268,8 +267,6 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const a = useStore(account)
   const c = useStore(conn)
   const gate = tradeGate(c)
-  const [edit, setEdit] = useState<Order | null>(null)
-  const [cancel, setCancel] = useState<CancelTarget | null>(null)
   /** the working order opened in place, by a tap */
   const [opened, setOpened] = useState<string>()
   const orders = a?.orders ?? []
@@ -277,7 +274,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const done = orders.filter((o) => !isWorking(o)).slice(0, 50)
   return (
     <div className="col scroll grow" data-testid={testID}>
-      <Unresolved onCancel={setCancel} />
+      <Unresolved />
       {!gate.canModify && gate.reason && working.length ? <div className="banner bannerWarn">{gate.reason}</div> : null}
       <span className="lbl" style={{ padding: '10px 12px 4px' }}>
         Working · {working.length}
@@ -314,19 +311,19 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
               </button>
               <CancelState order={o} />
             </div>
-            <button type="button" className="chip" style={{ margin: '6px 0' }} disabled={!can.change} onClick={() => setEdit(o)} aria-label={priceName(o)} data-testid={`price-${o.id}`}>
+            <button type="button" className="chip" style={{ margin: '6px 0' }} disabled={!can.change} onClick={() => openChange(o)} aria-label={priceName(o)} data-testid={`price-${o.id}`}>
               {price}
             </button>
             {open ? (
               <div className="row" style={{ flex: '1 0 100%', gap: 8, flexWrap: 'wrap', paddingBottom: 10 }}>
-                <button type="button" className="btn" style={ACTION} disabled={!can.change} onClick={() => setEdit(o)} data-testid={`change-${o.id}`}>
+                <button type="button" className="btn" style={ACTION} disabled={!can.change} onClick={() => openChange(o)} data-testid={`change-${o.id}`}>
                   Change price
                 </button>
-                <button type="button" className="btn btnDanger" style={ACTION} disabled={!can.cancel} onClick={() => setCancel({ accountNumber: o.accountNumber, orderId: o.id })} data-testid={`cancel-order-${o.id}`}>
+                <button type="button" className="btn btnDanger" style={ACTION} disabled={!can.cancel} onClick={() => openCancel({ accountNumber: o.accountNumber, orderId: o.id })} data-testid={`cancel-order-${o.id}`}>
                   Cancel order
                 </button>
                 {can.bracket ? (
-                  <button type="button" className="btn btnDanger" style={ACTION} disabled={can.bracket === 'off'} onClick={() => setCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })} data-testid={`cancel-bracket-${o.id}`}>
+                  <button type="button" className="btn btnDanger" style={ACTION} disabled={can.bracket === 'off'} onClick={() => openCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })} data-testid={`cancel-bracket-${o.id}`}>
                     Cancel bracket
                   </button>
                 ) : null}
@@ -339,12 +336,12 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             {row}
             <UI.Swipeable.Actions edge="trailing">
               {o.complexOrderId ? (
-                <UI.Swipeable.Action destructive onAction={() => setCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}>
+                <UI.Swipeable.Action destructive onAction={() => openCancel({ accountNumber: o.accountNumber, complexOrderId: o.complexOrderId })}>
                   Cancel bracket
                 </UI.Swipeable.Action>
               ) : null}
               {o.cancellable ? (
-                <UI.Swipeable.Action destructive onAction={() => setCancel({ accountNumber: o.accountNumber, orderId: o.id })}>
+                <UI.Swipeable.Action destructive onAction={() => openCancel({ accountNumber: o.accountNumber, orderId: o.id })}>
                   Cancel
                 </UI.Swipeable.Action>
               ) : null}
@@ -362,7 +359,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
         // flex none: with a minHeight of its own, a row would shrink to it under its text once the list is longer than the screen
         <div key={o.id} className="tr" style={{ flex: 'none', minHeight: 42, gap: 10 }} data-testid={`done-${o.id}`}>
           <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
-            <span style={{ fontSize: pt(12.5) }}>{doneWords(o)}</span>
+            <span style={{ fontSize: pt(12.5) }}>{orderWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>
               {doneStatus(o)}
               {o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : ''}
@@ -374,8 +371,6 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
           </span>
         </div>
       ))}
-      <ChangePrice order={edit} onDone={() => setEdit(null)} />
-      <CancelReview target={cancel} onDone={() => setCancel(null)} />
     </div>
   )
 }

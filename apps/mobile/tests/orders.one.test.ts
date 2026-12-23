@@ -1,5 +1,5 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, scrollTicket, shows, type, until } from './support/app'
+import { exists, fixture, layoutMode, refixture, scrollTicket, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 
 // Place, change and cancel on the device: each is its own server intent, signed once and sent once.
@@ -61,6 +61,8 @@ test(
     // and says what works now, not what was sent first
     await until(app, shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.05 · DAY · SIM · account …0001'), 'the new price')
     expect(await shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM · account …0001')()).toBe(false)
+    // read here: the ticket's own answer is told nowhere else
+    await app.clock.advance(1500)
     await app.getByTestId('tab-account').tap()
     await until(app, exists(app, 'tab-orders'), 'account again')
     await app.getByTestId('tab-orders').tap()
@@ -83,12 +85,77 @@ test(
     await app.getByTestId('cancel-send').tap()
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
+    // nothing moved under the sheet: Orders says the rest, and no strip does
+    await app.clock.advance(2500)
+    await app.getByTestId('tab-watch').tap()
+    await until(app, async () => (await app.getByTestId(row).count()) === 0 && (await app.getByTestId('tab-orders').count()) === 0, 'the watch list')
+    expect(await app.getByTestId('answer').count()).toBe(0)
 
     const rows = s.audit(50)
     const signed = rows.filter((a) => a.action === 'trade.confirmed').map((a) => a.detail.split(' ')[0])
     console.log('signed:', signed.join(', '))
     expect(signed.join()).toBe('orders.submit,orders.submit,orders.submit')
     expect(rows.filter((a) => a.action === 'orders.submit' || a.action === 'orders.cancel').every((a) => a.outcome === 'ok')).toBe(true)
+  },
+  { targets: ['ios'] }
+)
+
+// Folding swaps every screen: what the person confirms, and its answer, is not on one of them.
+test(
+  'orders: a fold takes neither the sheet of a cancel nor the answer to an order',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', tradekey: '1', pose: 'closed', tab: 'trade', side: 'orders', pair: s.pairLink() })
+    await until(app, exists(app, 'ticket-buy-symbol'), 'empty ticket')
+    // unfolds later, while Settings lies over the ticket's answer
+    await refixture(app, { pose: 'flat', posein: '20000' })
+    await app.getByTestId('ticket-buy-symbol').tap()
+    await until(app, exists(app, 'ticket-limit'), 'limit field')
+    await scrollTicket(app, 'down')
+    await type(app, 'ticket-limit', '1')
+    await app.getByTestId('ticket-review').tap()
+    await until(app, exists(app, 'ticket-send'), 'reviewed order')
+    await app.getByTestId('ticket-send').tap()
+    await until(app, exists(app, 'ticket-outcome'), 'the answer')
+    // longer than it takes to read it, and then the ticket is gone
+    await app.getByTestId('open-settings').tap()
+    await until(app, shows(app, 'DONE'), 'Settings')
+    await app.clock.advance(3000)
+    expect(await layoutMode(app)).toBe('compact')
+    await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
+    await app.getByText('DONE').tap()
+    await app.clock.advance(1000)
+    await until(app, exists(app, 'answer'), 'the answer, without the ticket on the screen')
+    const { orderId } = s.intents()[0]
+    expect(await shows(app, `Sent · order ${orderId}`)()).toBe(true)
+    await app.getByTestId('answer-close').tap()
+    await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the answer closed')
+
+    await refixture(app, { pose: 'closed', tab: 'account' })
+    await until(app, exists(app, 'tab-orders'), 'account')
+    await app.getByTestId('tab-orders').tap()
+    await until(app, exists(app, `open-${orderId}`), 'working order')
+    await app.getByTestId(`open-${orderId}`).tap()
+    await until(app, exists(app, `cancel-order-${orderId}`), 'the order opened')
+    // unfolded, Orders is up beside the chart, where the order can be anywhere in the list
+    await refixture(app, { pose: 'flat', posein: '8000' })
+    await app.getByTestId(`cancel-order-${orderId}`).tap()
+    await until(app, exists(app, 'cancel-send'), 'reviewed cancel')
+    expect(await layoutMode(app)).toBe('compact')
+    await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
+    await app.clock.advance(1000)
+    expect(await exists(app, 'cancel-send')()).toBe(true)
+    expect(s.intents()[0].operation).toBe('cancel')
+    await app.getByTestId('cancel-send').tap()
+    await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
+    await until(app, async () => (await app.getByTestId('cancel-review').count()) === 0, 'the sheet closed by itself')
+    await until(app, exists(app, 'answer'), 'its result')
+    expect(await shows(app, 'Cancel: cancelled')()).toBe(true)
+    expect(await exists(app, 'orders')()).toBe(true)
+    await app.clock.advance(2500)
+    expect(await exists(app, 'answer')()).toBe(true)
+    await app.getByTestId('answer-close').tap()
+    await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the result closed')
   },
   { targets: ['ios'] }
 )

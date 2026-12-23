@@ -3,7 +3,8 @@
 // expected-move levels, and the owner's marks on strikes. Pure (no DOM, no
 // Electron), shared by the desktop and iPhone chains.
 
-import { isTerminal } from '../orderStatus'
+import { isDone } from '../orderStatus'
+import { leftOf } from '../orderWords'
 import type { ChainExpiration, ExpirationKind, MarketMetrics, OptionChain, Order, Position } from '../types'
 import { daysBetween, easternDateOf, eventBeforeExpiry, expirationKind, metricsIvFor, nearestStrikeIndex, yearsToExpiry } from './expirations'
 import { expectedMove } from './math'
@@ -234,9 +235,9 @@ export function chainMarks(positions: readonly Position[], orders: readonly Orde
     m.quantity = q
   }
   for (const o of orders) {
-    if (isTerminal(o.status)) continue
+    if (isDone(o)) continue
     for (const l of o.legs) {
-      const quantity = l.remainingQuantity ?? l.quantity
+      const quantity = leftOf(o, l)
       if (!isOption(l.instrumentType) || !(quantity > 0)) continue
       at(l.symbol).orders.push({
         id: o.id,

@@ -25,7 +25,7 @@ import { applyAccount, applyAccounts, approvals, clearAccounts, hasAccount, mark
 import { confirmTrade, deviceKey, dropTradeKey, forgetDeviceKeys, hasTradeHardware, localTradeKey, tradePublicKey } from './device'
 import { DeskClient } from './deskClient'
 import { tradeKeyReason } from './gate'
-import { alarms, clearIntents, putIntents } from './intents'
+import { alarms, clearIntents, putIntents, saysOutcome } from './intents'
 import { assertUnlocked, drawLock } from './lock'
 import { clearOptionsData, markSurfacesStale, setMetrics, setSurface } from './optionsData'
 import { readJson, removeKey, stored, writeJson } from './persist'
@@ -191,7 +191,7 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
   })
   c.on('account', (a) => (hasAccount() ? applyAccount(a) : void loadAccounts(c)))
   c.on('intent', (i) => {
-    putIntents(i)
+    takeIntents(c, i)
     emit('intent', i)
   })
   c.on('alarm', (a) => alarms.set((list) => [a, ...list].slice(0, 20)))
@@ -239,7 +239,21 @@ export async function loadIntents() {
   const c = client
   if (!c) return
   const [open, recent] = await Promise.all([c.call('intents.list', { unresolved: true }), c.call('intents.list', { limit: 50 })])
-  if (c === client) putIntents(...recent, ...open)
+  if (c === client) takeIntents(c, ...recent, ...open)
+}
+
+/** Take in what server `c` reported. A report that does not say what became of its intent has it asked for again, once. */
+export function takeIntents(c: TastyDeskClient, ...list: OrderIntent[]) {
+  putIntents(...list)
+  for (const id of new Set(list.filter((i) => !saysOutcome(i)).map((i) => i.id)))
+    void c.call('intents.get', { intentId: id }).then(
+      (i) => {
+        if (c !== client) return
+        putIntents(i)
+        emit('intent', i)
+      },
+      (e) => console.warn('intents.get', e)
+    )
 }
 
 async function afterReady(c: TastyDeskClient) {

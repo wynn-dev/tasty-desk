@@ -138,6 +138,17 @@ describe('order calls after a lost answer', () => {
     expect(e.message).toContain('unknown')
   })
 
+  it.each([['without an outcome', { id: 'i1' }], ['with an outcome this app does not know', { id: 'i1', outcome: 'held' }], ['of another intent', { id: 'i2', outcome: 'accepted' }], ['that is empty', null]])('says unknown after an answer %s', async (_, result) => {
+    const s = fakeServer([{ result }])
+    const client = await connect(s)
+    const e = await failure(client.submitIntent(submit))
+    expect(e.code).toBe(ERR.connectionLost)
+    expect(e.message).toContain('unknown')
+    expect(s.seen).toHaveLength(1)
+    // still followed, over a reconnect too
+    expect(client.pendingIntents).toEqual(['i1'])
+  })
+
   it('returns the stored outcome when the retry gets through', async () => {
     const s = fakeServer(['drop', { result: { id: 'i1', outcome: 'accepted' } }])
     expect(await (await connect(s)).submitIntent(submit)).toMatchObject({ outcome: 'accepted' })

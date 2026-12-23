@@ -11,7 +11,7 @@ import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
-import { fmtExact, fmtFill, fmtQty, fmtTimeET } from '../format'
+import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
 import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
@@ -22,7 +22,7 @@ export interface OrdersParams extends BaseParams {
 
 function legText(o: Order) {
   return o.legs
-    .map((l) => `${l.action} ${fmtQty(l.quantity)} ${nameOf(l.symbol, l.instrumentType)}`)
+    .map((l) => `${l.action} ${fmtLeft(o, l)} ${nameOf(l.symbol, l.instrumentType)}`)
     .join(' / ')
 }
 
@@ -33,7 +33,7 @@ function Legs({ o }: { o: Order }) {
     return (
       <Fragment key={i}>
         {i > 0 && ' / '}
-        <span className="whole">{l.action}</span> <span className="what"><span className="whole">{`${fmtQty(l.quantity)} ${symbol}`}</span>{rest.map((w) => ` ${w}`).join('')}</span>
+        <span className="whole">{l.action}</span> <span className="what"><span className="whole">{`${fmtLeft(o, l)} ${symbol}`}</span>{rest.map((w) => ` ${w}`).join('')}</span>
       </Fragment>
     )
   })

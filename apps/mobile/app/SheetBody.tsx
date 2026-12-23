@@ -4,6 +4,7 @@
 import { One, useKeyboardValues } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { cover } from '../lib/answers'
 import { sheetFills, sheetRoom, sheetSpace } from '../lib/layout'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
@@ -28,10 +29,11 @@ function useKeyboardHeight(): number {
   return up
 }
 
-/** `tall`: a TallSheet's, whose own parts take the room below; any other sheet is as tall as its content. */
-export function SheetBody({ testID, style, tall, children }: { testID?: string; style?: One.CSSProperties; tall?: boolean; children: ReactNode }) {
+/** `tall`: a TallSheet's, whose own parts take the room below; any other sheet is as tall as its content. `open`: a closed TallSheet can still have its body. */
+export function SheetBody({ testID, style, tall, open = true, children }: { testID?: string; style?: One.CSSProperties; tall?: boolean; open?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement | null>(null)
   const { h } = useSize(ref)
+  useEffect(() => (open ? cover() : undefined), [open])
   const shape = useStore(windowShape)
   const keyboard = useKeyboardHeight()
   const clear = shape && h ? sheetSpace(shape, h, keyboard) : { left: 0, right: 0, deep: 0, foot: 0 }
@@ -96,7 +98,7 @@ export function TallSheet({
     <UI.Sheet.Root open={open} onOpenChange={(o) => !o && onClose()} snapPoints={[height]}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
-          <SheetBody tall testID={testID} style={{ flex: 'none', height: `calc(${height}px + env(safe-area-inset-bottom, 0px))` }}>
+          <SheetBody tall open={open} testID={testID} style={{ flex: 'none', height: `calc(${height}px + env(safe-area-inset-bottom, 0px))` }}>
             <div className="sheetTop">
               <div className="sheetHead">
                 <UI.Sheet.Title style={PLAIN}>

@@ -114,6 +114,16 @@ interface Phone {
   review(): Promise<void>
   send(): Promise<void>
   changePhase: { get(): Phase }
+  sendChange(): Promise<void>
+  orderSheet: { get(): { kind: string } | null }
+  openCancel(t: Target): void
+  openChange(o: Order, price?: number): void
+  closeOrderSheet(): void
+  closeAnswered(): void
+  screenMoved(): void
+  unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
+  showInTicket(p: Phase): () => void
+  answerSeen(id: string): void
   reviewChange(o: Order, price: number): Promise<void>
   account: { get(): { accountNumber: string; orders: Order[] } | null }
   accountLive: { get(): boolean }
@@ -137,7 +147,7 @@ beforeAll(async () => {
   h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
   await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
   desk = await pairClient(h, ['read', 'preview', 'trade', 'modify'], 'darwin')
-  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('state'))
+  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('orderSheet'), await load('answers'), await load('state'))
   app.watchAppState()
   await pairWith(h)
 })
@@ -420,6 +430,160 @@ it('an order that filled completely is not offered for cancel, whatever status i
   expect(app.bracketMates(orders[1], orders).map((x) => x.id)).toEqual(['3'])
 })
 
+// ------------------------------------------------------------------ whatever becomes of the screen
+
+/** A fold, a turn or another tab takes what is on the screen away while the server has the action. */
+describe('the answer to a confirmed action is told although its screen went away', () => {
+  /** `then` happens as the action leaves the phone, before anything can answer. */
+  async function asItLeaves(run: () => Promise<void>, then: () => void) {
+    const { ws } = app.getClient()
+    const send = ws.send.bind(ws)
+    ws.send = (m) => {
+      send(m)
+      if (m.includes('"orders.submit"')) then()
+    }
+    try {
+      await run()
+    } finally {
+      ws.send = send
+    }
+  }
+  const inAccount = async (id: string) => {
+    await waitFor(() => app.accountLive.get() && app.account.get()?.orders.find((o) => o.id === id)?.editable, 3000, 'the order')
+    return app.account.get()!.orders.find((o) => o.id === id)!
+  }
+  const AMD = { quantity: 10, legs: [{ instrument: { symbol: 'AMD', streamerSymbol: 'AMD', instrumentType: 'Equity' }, side: 'buy', ratio: 1 }], orderType: 'Limit', limit: 1, tif: 'Day' }
+
+  for (const [name, gone] of Object.entries({ 'nothing happens to it': () => {}, 'its sheet goes away': () => app.editCancel(), 'its sheet is closed': () => app.closeOrderSheet() }))
+    it(`a refused cancel of a waiting stop: ${name}`, async () => {
+      const w = await bracket()
+      const [entry] = w.orders()
+      const stop = w.orders().find((o) => o['order-type'] === 'Stop')
+      app.openCancel({ accountNumber: A1, orderId: String(stop.id) })
+      await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
+      const i = phase().intent
+      const before = deletes()
+      // the entry fills as it is signed: the stop is not what was reviewed any more
+      ios.onFaceId = () => sim().fillNow(entry.id, 1)
+      await asItLeaves(() => app.sendCancel(), gone)
+      expect(known(i.id).outcome).toBe('refused')
+      expect(deletes()).toBe(before)
+      expect(app.orderSheet.get()).toMatchObject({ kind: 'cancel' })
+      expect(phase()).toMatchObject({ kind: 'reviewed', note: expect.stringMatching(/^Not sent.*changed since the review/i) })
+      // seen, and closed: gone
+      app.closeOrderSheet()
+      expect(app.orderSheet.get()).toBeNull()
+      expect(phase().kind).toBe('editing')
+    }, 15_000)
+
+  it('a refused price change', async () => {
+    const w = await single()
+    app.openChange(await inAccount(w.target.orderId!), 1.05)
+    await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
+    const i = app.changePhase.get().intent
+    ios.onFaceId = () => sim().fillNow(w.orders()[0].id, 0.5)
+    await asItLeaves(() => app.sendChange(), () => app.closeOrderSheet())
+    expect(app.orderSheet.get()).toMatchObject({ kind: 'change' })
+    expect(app.changePhase.get()).toMatchObject({ kind: 'sent', intent: { id: i.id, outcome: 'refused' } })
+    app.closeOrderSheet()
+    expect(app.changePhase.get().kind).toBe('editing')
+  }, 15_000)
+
+  it('a sheet closed before anything was confirmed forgets its review', async () => {
+    const w = await single()
+    app.openCancel(w.target)
+    await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
+    app.closeOrderSheet()
+    expect(phase().kind).toBe('editing')
+    app.openChange(await inAccount(w.target.orderId!), 1.05)
+    await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
+    app.closeOrderSheet()
+    expect(app.changePhase.get().kind).toBe('editing')
+    expect(app.orderSheet.get()).toBeNull()
+  }, 15_000)
+
+  describe('one that went as asked closes its sheet by itself', () => {
+    /** Cancels an order and closes the sheet, as it does. What is told of it then. */
+    async function cancel({ during = () => {}, after = () => {} } = {}) {
+      const w = await single()
+      // a fold from before it opened is nothing to it, but tells the last one, just closed
+      app.screenMoved()
+      for (const a of app.unseen.get()) app.answerSeen(a.intent.id)
+      app.openCancel(w.target)
+      await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
+      await asItLeaves(() => app.sendCancel(), during)
+      app.closeAnswered()
+      expect(app.orderSheet.get()).toBeNull()
+      after()
+      const told = app.unseen.get()
+      for (const a of told) app.answerSeen(a.intent.id)
+      return told.map((a) => a.words)
+    }
+    const words = [expect.stringMatching(/^Cancel .*account …0001$/)]
+
+    it('on a screen that stayed as it was, the order says the rest', async () => {
+      expect(await cancel()).toEqual([])
+    }, 15_000)
+
+    // Orders can be up after the fold as well, with the order far out of view: it is told all the same
+    it('the screen folded or turned: it is told until it is closed, wherever the order is now', async () => {
+      expect(await cancel({ during: app.screenMoved })).toEqual(words)
+      // a fold that ends as the sheet closes
+      expect(await cancel({ after: app.screenMoved })).toEqual(words)
+    }, 15_000)
+
+    it('the app was in the background', async () => {
+      expect(await cancel({ during: () => (ios.state = 'background') })).toEqual(words)
+    }, 15_000)
+
+    it('a price change too', async () => {
+      const w = await single()
+      app.openChange(await inAccount(w.target.orderId!), 1.05)
+      await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
+      const { id } = app.changePhase.get().intent
+      app.screenMoved()
+      await app.sendChange()
+      expect(app.changePhase.get().intent.outcome).toBe('accepted')
+      app.closeAnswered()
+      expect(app.unseen.get()).toMatchObject([{ intent: { id } }])
+      app.answerSeen(id)
+    }, 15_000)
+  })
+
+  it('an order whose Face ID was cancelled first: "Not sent" is over as soon as it is sent again', async () => {
+    await waitFor(() => app.accountLive.get(), 3000, 'the account')
+    app.newTicket(AMD)
+    await app.review()
+    ios.onFaceId = () => Promise.reject(new Error('Cancelled. Nothing was sent.'))
+    await app.send()
+    expect(app.unseen.get()).toMatchObject([{ notSent: expect.stringContaining('Nothing was sent') }])
+    let during: unknown
+    await asItLeaves(() => app.send(), () => (during = app.unseen.get()))
+    expect(during).toEqual([])
+    expect(app.unseen.get()).toMatchObject([{ intent: { outcome: 'accepted' } }])
+    expect(app.unseen.get()[0].notSent).toBeUndefined()
+    app.answerSeen(app.unseen.get()[0].intent.id)
+    app.newTicket()
+  }, 15_000)
+
+  it('an order from the ticket: through a new order on it, until it is closed', async () => {
+    await waitFor(() => app.accountLive.get(), 3000, 'the account')
+    app.newTicket(AMD)
+    await app.review()
+    const i = app.ticketPhase.get().intent
+    sim().faults.push({ on: 'submit', kind: 'reject-later' })
+    const fold = app.showInTicket(app.ticketPhase.get())
+    await asItLeaves(() => app.send(), fold)
+    expect(app.ticketPhase.get()).toMatchObject({ kind: 'sent', intent: { id: i.id } })
+    app.newTicket()
+    expect(app.unseen.get()).toMatchObject([{ words: expect.stringMatching(/BUY.*AMD.*account …0001$/), intent: { id: i.id } }])
+    // and what it says goes on with the order
+    await waitFor(() => known(i.id).outcome === 'rejected', 3000, 'the late rejection')
+    app.answerSeen(i.id)
+    expect(app.unseen.get()).toEqual([])
+  }, 15_000)
+})
+
 // ------------------------------------------------------------------ what a cancel came to
 
 describe('a cancel that did not simply cancel stays on the iPhone until it was seen as it is', () => {
@@ -568,6 +732,75 @@ it('a server that comes back in another environment: what was shown of the last 
   await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
   expect(notices().map((n) => n.id)).not.toContain('live')
 }, 15_000)
+
+describe('a report without a known outcome', () => {
+  const AMD = { quantity: 10, legs: [{ instrument: { symbol: 'AMD', streamerSymbol: 'AMD', instrumentType: 'Equity' }, side: 'buy', ratio: 1 }], orderType: 'Limit', limit: 1, tif: 'Day' }
+  /** What arrives passes through `change`, until the function it gives back is called. */
+  function arriving(change: (m: any) => void) {
+    const { ws } = app.getClient()
+    const receive = ws.onmessage as (e: { data: unknown }) => unknown
+    ws.onmessage = (e: { data: unknown }) => {
+      if (typeof e.data !== 'string') return receive.call(ws, e)
+      const m = JSON.parse(e.data)
+      change(m)
+      return receive.call(ws, { data: JSON.stringify(m) })
+    }
+    return () => (ws.onmessage = receive)
+  }
+  const says = () => app.outcomeOf(app.ticketPhase.get().intent).text
+
+  for (const [name, outcome] of [['no outcome', undefined], ['an outcome this app does not know', 'held']] as const)
+    it(`the answer to a send with ${name}: the order is live, and never reads "Not sent"`, async () => {
+      await waitFor(() => app.accountLive.get(), 5000, 'the account')
+      app.newTicket(AMD)
+      await app.review()
+      const { id } = app.ticketPhase.get().intent
+      sim().mutations.length = 0
+      const said = new Set<string>()
+      const follow = (app.ticketPhase as unknown as { subscribe(f: () => void): () => void }).subscribe(() => app.ticketPhase.get().kind === 'sent' && said.add(says()))
+      let changed = 0
+      const stop = arriving((m) => {
+        if (m.t !== 'res' || m.result?.id !== id || changed) return
+        changed++
+        m.result.outcome = outcome
+      })
+      try {
+        await app.send()
+      } finally {
+        stop()
+      }
+      await waitFor(() => says().startsWith('Sent · order'), 3000, 'the result')
+      follow()
+      expect(changed).toBe(1)
+      expect([...said].filter((x) => /Not sent|Never went out/.test(x))).toEqual([])
+      expect(known(id)).toMatchObject({ outcome: 'accepted' })
+      expect(notices().map((n) => n.id)).not.toContain(id)
+      expect(sim().mutations.filter((m) => m.method === 'POST')).toHaveLength(1)
+    }, 15_000)
+
+  it('an event: what was known stays, and the intent is asked for again', async () => {
+    const w = await single()
+    const i = await shown(w)
+    const asked: string[] = []
+    const c = app.getClient()
+    const call = c.call.bind(c)
+    c.call = (method, params) => {
+      if (method === 'intents.get') asked.push((params as { intentId: string }).intentId)
+      return call(method, params)
+    }
+    // from the first event on, none says what happened
+    const stop = arriving((m) => m.t === 'evt' && m.name === 'intent' && delete m.data.outcome)
+    try {
+      await app.sendCancel()
+      await result(i.id, 'cancelled')
+      expect(asked).toContain(i.id)
+      expect(known(i.id).outcome).toBe('accepted')
+    } finally {
+      stop()
+      c.call = call
+    }
+  }, 15_000)
+})
 
 describe('Trade belongs to the server and environment it came from', () => {
   const NVDA = { quantity: 10, legs: [{ instrument: { symbol: 'NVDA', streamerSymbol: 'NVDA', instrumentType: 'Equity' }, side: 'buy', ratio: 1 }], orderType: 'Limit', limit: 1, tif: 'Day' }

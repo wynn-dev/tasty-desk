@@ -22,9 +22,6 @@ export const orderActions = (o: Order, canModify: boolean) => ({
   bracket: o.complexOrderId ? (canModify ? ('on' as const) : ('off' as const)) : undefined
 })
 
-/** An order that is done, in what it was for: nothing of it remains to be named by. */
-export const doneWords = (o: Order) => orderWords({ ...o, legs: o.legs.map((l) => ({ ...l, remainingQuantity: l.quantity })) })
-
 /** "Filled", "Cancelled, 1 of 2 filled" */
 export const doneStatus = (o: Order) => orderStatusText(o)
 

@@ -272,7 +272,12 @@ describe('changes, cancels and requests of agents in words', () => {
     // two orders alike in everything but their number
     expect([order({ id: '1000' }), order({ id: '1001' })].map(rowWords)).toEqual(['#1000 · LIMIT · DAY · Live', '#1001 · LIMIT · DAY · Live'])
     const entry = order({ complexOrderId: '9', complexOrderTag: 'OTOCO' })
-    expect(rowWords(entry)).toBe('#77 · LIMIT · DAY · Live · OTOCO')
+    expect(rowWords(entry)).toBe('#77 · Entry · LIMIT · DAY · Live')
+    // its exits by what they do, never by the broker's tag; a plain order has no part
+    const legs = [{ symbol: 'AAPL', instrumentType: 'Equity' as const, action: 'Sell to Close' as const, quantity: 4 }]
+    const exit = (change: Partial<Order>) => rowWords(order({ complexOrderId: '9', complexOrderTag: 'OTOCO::oco', timeInForce: 'GTC', legs, ...change }))
+    expect(exit({})).toBe('#77 · Take profit · LIMIT · GTC · Live')
+    expect(exit({ orderType: 'Stop', stopTrigger: 95 })).toBe('#77 · Stop loss · STOP · GTC · Live')
     expect(bracketWords(entry, [])).toBe('Bracket #9')
     expect(bracketWords(entry, [order({ id: '78', price: 110 })])).toBe('Bracket #9 with #78 BUY OPEN 4 AAPL · LMT 110 · DAY')
   })

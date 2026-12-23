@@ -1,6 +1,6 @@
 import type { OptionChain } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, type RiskInput } from '../lib/options'
+import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, riskRange, type RiskInput } from '../lib/options'
 
 const strikes = [580, 585, 590, 595, 600, 605, 610, 615, 620].map((k) => ({
   strike: k,
@@ -124,5 +124,30 @@ describe('risk graph', () => {
     expect(be).toHaveLength(2)
     expect(be[0]).toBeCloseTo(580, 0)
     expect(be[1]).toBeCloseTo(620, 0)
+  })
+
+  it('is as wide as the trade needs: strikes, break-evens and the expected move', () => {
+    const now = Date.parse('2026-12-11T15:00:00Z')
+    const leg = (side: 'buy' | 'sell', type: 'C' | 'P', strike: number, expiration = '2026-12-18') => ({ side, ratio: 1, option: { type, strike, expiration }, iv: 0.12 })
+    const week: RiskInput = { ...vertical, now, spot: 600, netPrice: -1.5, legs: [leg('buy', 'P', 585), leg('sell', 'P', 590), leg('sell', 'C', 610), leg('buy', 'C', 615)] }
+    const [lo, hi] = riskRange(week)
+    // the strikes fill most of it: a week's condor is no needle in the middle
+    expect(30 / (hi - lo)).toBeGreaterThan(0.7)
+    expect(lo).toBeLessThan(585)
+    expect(hi).toBeGreaterThan(615)
+    const r = riskCurve(week)
+    expect(r.breakevens.map((b) => Math.round(b * 10) / 10)).toEqual([588.5, 611.5])
+    // every corner of the line is a sample
+    for (const k of [585, 590, 610, 615]) expect(r.xs).toContain(k)
+
+    // a year's call: the expected move is what counts
+    const year: RiskInput = { ...week, netPrice: 40, legs: [leg('buy', 'C', 600, '2027-12-17')] }
+    const [ylo, yhi] = riskRange(year)
+    expect(ylo).toBeLessThan(600 * (1 - 0.12))
+    expect(yhi).toBeGreaterThan(600 * (1 + 0.12))
+    // a break-even far away is still on it
+    const dear: RiskInput = { ...week, netPrice: 100, legs: [leg('buy', 'C', 600)] }
+    expect(riskCurve(dear).breakevens[0]).toBeCloseTo(700, 0)
+    expect(riskRange(dear)[1]).toBeGreaterThan(700)
   })
 })

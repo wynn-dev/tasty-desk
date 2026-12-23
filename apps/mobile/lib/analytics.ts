@@ -45,6 +45,8 @@ export interface OptionSelection {
   strike?: number
   /** the heatmap column that was touched: its cell lies between listed strikes, `strike` is the nearest */
   delta?: number
+  /** a tapped position's contract: the chain opens on this strike instead of the money. `n` is new on every tap. */
+  open?: { strike: number; n: number }
 }
 
 /** Per underlying, so going back to a symbol finds its expiration again. */

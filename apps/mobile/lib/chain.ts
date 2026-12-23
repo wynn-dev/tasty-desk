@@ -2,15 +2,19 @@
 // The columns, expirations and levels themselves come from the shared chain
 // model in core, so the desktop and the phone agree.
 import {
+  CHAIN_COLUMNS,
   chainLevels,
   expirationKey,
   extrinsic,
+  isFixedColumn,
   metricsIvFor,
   mid,
   nearestStrikeIndex,
+  normalizeChainColumns,
   probItm,
   visibleChainColumns,
-  type ChainColumnId
+  type ChainColumnId,
+  type ExpirationView
 } from '@tasty-desk/core/options'
 import { gridZoom } from './gridFit'
 import { barText } from './textScale'
@@ -21,8 +25,8 @@ import type { ChainStrike, MarketMetrics, OptionChain, Quote, TickSize } from '@
 /** Rows each side of the money at most, however wide the expected move is. */
 export const MAX_EACH_SIDE = 60
 
-/** Strikes `n` each side of the money, and out to the 2σ lines when they are further. */
-export function chainWindow(strikes: ChainStrike[], spot: number | undefined, move: number | undefined, n: number): ChainStrike[] {
+/** Strikes `n` each side of the money, out to the 2σ lines when they are further, and to the strike asked for (`open`) wherever it is. */
+export function chainWindow(strikes: ChainStrike[], spot: number | undefined, move: number | undefined, n: number, open?: number): ChainStrike[] {
   if (!strikes.length) return []
   const i = spot === undefined ? strikes.length >> 1 : nearestStrikeIndex(strikes, spot)
   let lo = i - n
@@ -34,6 +38,12 @@ export function chainWindow(strikes: ChainStrike[], spot: number | undefined, mo
   }
   lo = Math.max(0, lo, i - Math.max(n, MAX_EACH_SIDE))
   hi = Math.min(strikes.length - 1, hi, i + Math.max(n, MAX_EACH_SIDE))
+  const at = open === undefined ? -1 : strikes.findIndex((s) => s.strike === open)
+  if (at >= 0) {
+    // with rows past it, so it can stand in the middle
+    lo = Math.min(lo, Math.max(0, at - n))
+    hi = Math.max(hi, Math.min(strikes.length - 1, at + n))
+  }
   return strikes.slice(lo, hi + 1)
 }
 
@@ -50,25 +60,62 @@ export function centredOffset(row: number, rowHeight: number, viewport: number, 
 }
 
 export interface OpenState {
+  /** what the table shows: a symbol's expiration */
   key: string | undefined
-  viewport: number
-  /** which rows are shown */
-  ids: string
   /** the price the opening row came from is live, not yesterday's from the cache */
   live: boolean
-  dragged: boolean
+  /** a finger has scrolled the table, or tapped a row of it */
+  touched: boolean
 }
 
-/** Go (back) to the opening row? A ticking price alone never does; nor does anything but a new key once a finger moved the table. */
-export function opensAgain(was: OpenState, now: Omit<OpenState, 'dragged'>): boolean {
+/**
+ * Go (back) to the opening row? Only for a new opening: another symbol or
+ * expiration, or the first live price while nothing has been touched yet. A
+ * ticking price, other rows or a bar appearing under the table never do it.
+ */
+export function opensAgain(was: OpenState, now: Omit<OpenState, 'touched'>): boolean {
   if (was.key !== now.key) return true
-  if (was.dragged) return false
-  return was.viewport !== now.viewport || was.ids !== now.ids || (now.live && !was.live)
+  return !was.touched && now.live && !was.live
+}
+
+/** What the chain is open at. Each tap on a position counts up `n`, so a second tap on the same one opens it there again. */
+export const openingOf = (expiration: string, open: { n: number } | undefined, priced: boolean): string => `${expiration}|${open?.n ?? ''}|${priced ? 'at' : 'wait'}`
+
+/** The room a table has, and the height of its rows, in points. */
+export interface Space {
+  width: number
+  height: number
+  rowHeight: number
+}
+
+/** A table that turned, folded or got larger text: what was in the middle still is. */
+export function sameMiddle(offset: number, was: Space, now: Space, rows: number): number {
+  const middle = Math.min(rows, (offset + was.height / 2) / was.rowHeight)
+  return Math.max(0, Math.min(middle * now.rowHeight - now.height / 2, rows * now.rowHeight - now.height))
+}
+
+/** The least move that shows the whole row at `keep` (its top edge); none when it is in view, or without one. */
+export function keptOffset(offset: number, rowHeight: number, viewport: number, keep?: number): number {
+  return keep === undefined ? offset : Math.min(keep, Math.max(offset, keep + rowHeight - viewport))
 }
 
 /** Row whose middle is nearest to the middle of the view. */
 export function rowAtCentre(offset: number, rowHeight: number, viewport: number, rows: number): number {
   return Math.max(0, Math.min(rows - 1, Math.floor((offset + viewport / 2) / rowHeight)))
+}
+
+/** A position's mark in a strike's row: how far its top is over the row's lower edge, and its height. */
+export const MARK = { up: 14, height: 12 }
+
+/** Would a tag centred on `y` of the view cover the mark of a row? `marked`: does this row have one? */
+export function coversMark(y: number, rowHeight: number, top: number, marked: (row: number) => boolean): boolean {
+  const at = y + top
+  const half = TAG_ROOM / 2
+  for (let r = Math.floor((at - half) / rowHeight); r * rowHeight < at + half; r++) {
+    const mark = (r + 1) * rowHeight - MARK.up
+    if (mark < at + half && mark + MARK.height > at - half && marked(r)) return true
+  }
+  return false
 }
 
 /** Half the height of the tags on the lines, both together: closer than this they cover each other. */
@@ -103,13 +150,62 @@ const priceWidth = (maxPrice: number) => {
 
 /** Height of a strike at the standard text size. */
 export const CHAIN_ROW = 36
-/** what stands over the strikes at 100%: the volatility stats, the expirations, the tools and the column names */
-const CHAIN_HEAD = 192
 
-/** The stats over the chain go first in a low panel: they stay where at least four strikes do. */
-export const chainStatsFit = (height: number, text: number): boolean => height - CHAIN_HEAD * barText(text) >= 4 * CHAIN_ROW * text
+/** What stands around the strikes, or a volatility view, in points at 100%. */
+export const HEAD = { stats: 37, strip: 61, tools: 39, names: 25, readout: 30, key: 24, staged: 46, stagedLow: 36 }
+/** the least a volatility view is drawn in: twelve dates under each other, or a smile with its axes */
+const VOL_LEAST = 138
 
-/** The chosen columns that fit a chain `points` wide at this text size, stretched to fill it. */
+export interface ChainHead {
+  /** the volatility stats have a line of their own */
+  stats: boolean
+  /** the expirations have a strip of their own; without it one button in the tools stands for them */
+  strip: boolean
+  /** height of the staged order's bar: room is kept for it, so its coming changes nothing over the strikes */
+  staged: number
+}
+
+/**
+ * What shows over the strikes in a panel this high. The parts of the header
+ * give way, first the stats, then the strip of expirations, never the data:
+ * four strikes under the stats, three under the strip, whatever is staged. The
+ * strikes and the volatility views go by one rule, so changing between them
+ * moves no button.
+ */
+export function chainHead(height: number, text: number): ChainHead {
+  const k = barText(text)
+  const { stats, strip, tools, names, readout, key, staged, stagedLow } = HEAD
+  const holds = (above: number, strikes: number) => height >= k * (above + tools + names + staged) + strikes * CHAIN_ROW * text && height >= k * (above + tools + readout + key + staged + VOL_LEAST)
+  const low = !holds(strip, 3)
+  return { stats: holds(stats + strip, 4), strip: !low, staged: Math.round((low ? stagedLow : staged) * k) }
+}
+
+/** The largest text at which two strikes, one each side of the money, show in a panel with everything folded; never under the bars' own. */
+export function chainText(height: number, text: number): number {
+  const k = barText(text)
+  if (chainHead(height, text).strip) return text
+  return Math.max(k, Math.min(text, (height - k * (HEAD.tools + HEAD.names + HEAD.stagedLow)) / (2 * CHAIN_ROW)))
+}
+
+/**
+ * The chosen columns, the one chosen last at the end: in a narrow chain it is
+ * the first to show. A list with bid and ask in it is the default, or saved by
+ * a build that kept no order: those go by the desktop's ranks.
+ */
+export function chosenColumns(saved: unknown): ChainColumnId[] {
+  const known = CHAIN_COLUMNS.filter((c) => !isFixedColumn(c.id))
+  const ids = Array.isArray(saved) ? (saved as unknown[]) : []
+  if (!Array.isArray(saved) || ids.some((id) => id === 'bid' || id === 'ask')) {
+    const on = normalizeChainColumns(saved)
+    return known.filter((c) => on.includes(c.id)).sort((a, b) => a.rank - b.rank).map((c) => c.id)
+  }
+  return [...new Set(ids)].filter((id): id is ChainColumnId => known.some((c) => c.id === id))
+}
+
+/** A tap in the picker: off, or on as the one chosen last. */
+export const toggleColumn = (chosen: readonly ChainColumnId[], id: ChainColumnId): ChainColumnId[] => (chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])
+
+/** The chosen columns that fit a chain `points` wide at this text size, those chosen last first, stretched to fill it. */
 export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1): ChainColumnsFit {
   // bid and ask always show, so they bound how far the chain can grow
   const least = visibleChainColumns([], 0, priceWidth(maxPrice)).reduce((s, c) => s + c.width, 0) * TIGHT
@@ -117,7 +213,13 @@ export function fitColumns(chosen: readonly ChainColumnId[], points: number, max
   const width = points / zoom
   const strikeWidth = width >= 600 ? 76 : width >= 440 ? 64 : 58
   const room = Math.max(0, (width - strikeWidth) / 2)
-  const cols = visibleChainColumns(chosen, room / TIGHT, priceWidth(maxPrice))
+  const every = (ids: readonly ChainColumnId[]) => visibleChainColumns(ids, Infinity, priceWidth(maxPrice))
+  let cols = every([])
+  for (let n = 1; n <= chosen.length; n++) {
+    const more = every(chosen.slice(-n))
+    if (more.reduce((s, c) => s + c.width, 0) * TIGHT > room) break
+    cols = more
+  }
   const total = cols.reduce((s, c) => s + c.width, 0)
   const k = total ? room / total : 1
   return { zoom, strikeWidth, side: cols.map((c) => ({ id: c.id, label: c.label, width: c.width * k })) }
@@ -310,4 +412,10 @@ export function moveText(v: number): string {
 export function expiryDate(date: string, today: string): string {
   const d = `${date.slice(5, 7)}/${date.slice(8, 10)}`
   return date.slice(0, 4) === today.slice(0, 4) ? d : `${d} \u2019${date.slice(2, 4)}`
+}
+
+/** Under an expiration's date: its days, IV and root, and the expected move. `slim`: the days and the root, on the date's own line. */
+export function expirationLines(v: ExpirationView, slim = false): [line: string, move: string] {
+  const iv = v.iv !== undefined && !slim ? `${(v.iv * 100).toFixed(1)}%` : undefined
+  return [[`${v.dte}d`, iv, v.root].filter(Boolean).join(' · '), v.move !== undefined && v.movePct !== undefined ? `${moveText(v.move)} · ${(v.movePct * 100).toFixed(1)}%` : ' ']
 }

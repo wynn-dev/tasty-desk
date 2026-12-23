@@ -2,23 +2,22 @@
 // either the strikes (calls left, puts right) or the volatility views. Tap a
 // bid to sell or an ask to buy; "Multi-leg" appends legs to build spreads and
 // the strategies build theirs at the money. All of it only stages the ticket.
-import { chainLevels, expirationKey, expirationViews, normalizeChainColumns } from '@tasty-desk/core/options'
+import { chainLevels, easternDateOf, expirationKey, expirationViews } from '@tasty-desk/core/options'
 import { isOption } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
-import { chainStatsFit, chainWindow, fitColumns, windowIsOff } from '../lib/chain'
+import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
-import { editTicket } from '../lib/orders'
-import { withMid } from '../lib/pricing'
+import { aside, legName, legsName, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
-import { draftOf, stageLeg, type TicketDraft } from '../lib/ticket'
+import type { TicketDraft } from '../lib/ticket'
 import { barText, pt, useTextScale } from '../lib/textScale'
 import { Empty, Seg } from './bits'
 import { ColumnPicker } from './chain/Columns'
@@ -27,13 +26,17 @@ import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
 import type { ScrollHandle } from './grid/openAt'
-import { VOL_VIEWS, VolView } from './vol/VolView'
+import { pageWidth } from './grid/ink'
+import { VolFacts, VOL_VIEWS, VolView } from './vol/VolView'
 import { TallSheet } from './SheetBody'
 import { useSize } from './size'
 
 /** Room of the CHAIN | VOL switch, at the standard text size. */
 const SEG_W = 120
-const TOOLS_H = 38
+/** what a folded part's button takes beside its words */
+const FOLD_W = 40
+/** least room for the figures of a volatility view in the tools, at the standard text size */
+const FACTS_W = 170
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
@@ -91,12 +94,21 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
   const each = useStore(settings, (s) => s.chainStrikes)
   const chosen = useStore(settings, (s) => s.chainColumns)
   const picked = useStore(selection, (s) => s[und.symbol]?.expiry)
+  const open = useStore(selection, (s) => s[und.symbol]?.open)
   const volView = useStore(ui, (s) => s.volView)
   const metrics = useMetrics(und.symbol)
   const text = useTextScale()
   const bar = barText(text)
+  const head = chainHead(height, text)
   const segW = SEG_W * bar
-  const toolsH = Math.round(TOOLS_H * bar)
+  const toolsH = Math.round((HEAD.tools - 1) * bar)
+  // in a low panel the tools' line also holds the expirations, or the views, while one is being picked
+  const [picking, setPicking] = useState<'expiration' | 'view' | null>(null)
+  const pick = head.strip ? null : picking
+  const flip = (what: 'expiration' | 'view') => {
+    haptic.select()
+    setPicking((now) => (now === what ? null : what))
+  }
   // on a narrow panel the last views are off to the right: bring the shown one in
   const tools = useRef<ScrollHandle | null>(null)
   const chips = useRef<HTMLDivElement | null>(null)
@@ -107,7 +119,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
       tools.current?.scrollTo({ x: last ? Math.max(0, content - (width - segW)) : 0, y: 0, animated: false })
     })
     return () => cancelAnimationFrame(r)
-  }, [mode, volView, width, segW])
+  }, [mode, volView, width, segW, pick])
 
   // the picked expiration, or the first at least a week out
   const byDate = useMemo(() => [...chain.expirations].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)), [chain])
@@ -127,29 +139,47 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
   // The rows are chosen once per expiration, not per tick, and again when the price has left them.
   const id = `${expKey}|${exp.strikes.length}|${spot !== undefined}|${view?.move !== undefined}`
   const [anchor, setAnchor] = useState({ id, spot, move: view?.move })
-  const rows = useMemo(() => chainWindow(exp.strikes, anchor.spot, anchor.move, each), [exp, anchor, each])
-  if (anchor.id !== id || (anchor.spot !== spot && windowIsOff(rows, spot))) setAnchor({ id, spot, move: view?.move })
+  const rows = useMemo(() => chainWindow(exp.strikes, anchor.spot, anchor.move, each, open?.strike), [exp, anchor, each, open])
+  if (anchor.id !== id || (anchor.spot !== spot && !open && windowIsOff(rows, spot))) setAnchor({ id, spot, move: view?.move })
 
   const streamers = useMemo(() => [spotSym, ...(mode === 'chain' ? rows.flatMap((r) => [r.callStreamer, r.putStreamer]) : [])], [rows, spotSym, mode])
   useQuoteSubs(streamers)
   useQuoteSubs(draft.legs.map((l) => l.instrument.streamerSymbol))
 
   const top = rows.length ? rows[rows.length - 1].strike : 0
-  const fit = useMemo(() => fitColumns(normalizeChainColumns(chosen), width, Math.min(top, spot ?? top), text), [chosen, width, top, spot === undefined, text])
+  const rowText = chainText(height, text)
+  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width, Math.min(top, spot ?? top), rowText), [chosen, width, top, spot === undefined, rowText])
 
   const onStage = useCallback(
     (inst: Instrument, side: 'buy' | 'sell') => {
       haptic.select()
-      editTicket((d) => withMid(stageLeg(d, inst, side, multi || d.legs.some((l) => l.instrument.symbol === inst.symbol && d.legs.length > 1))))
+      tapStrike(inst, side, multi)
     },
     [multi]
   )
-  const onExpiration = useCallback((key: string) => select(und.symbol, { expiry: key, delta: undefined }), [und.symbol])
+  const onExpiration = useCallback(
+    (key: string) => {
+      select(und.symbol, { expiry: key, delta: undefined, open: undefined })
+      setPicking(null)
+    },
+    [und.symbol]
+  )
+
+  // the line of tools in a low panel: the expiration is a button, and where a view's figures fit
+  // beside it only without the views' names, the view is one too
+  const day = `${expiryDate(exp.date, easternDateOf(Date.now()))} · ${exp.dte}d`
+  const dayW = (pageWidth(day, 11.5, 600) + FOLD_W) * bar
+  const toolsW = width - segW - (head.strip ? 0 : dayW)
+  const viewsW = VOL_VIEWS.reduce((n, v) => n + pageWidth(v.label, 11.5, 600) + 28, 16) * bar
+  const factsW = head.strip || mode !== 'vol' || pick === 'expiration' ? 0 : toolsW - viewsW
+  const oneView = factsW !== 0 && factsW < FACTS_W * bar
+  const shownView = VOL_VIEWS.find((v) => v.id === volView)!
+  const oneViewW = (pageWidth(shownView.label, 11.5, 600) + FOLD_W) * bar
 
   return (
     <>
-      {chainStatsFit(height, text) ? <OptionStats underlying={und} exp={exp} width={width} /> : null}
-      <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} />
+      {head.stats ? <OptionStats underlying={und} exp={exp} width={width} /> : null}
+      {head.strip ? <ExpirationStrip views={views} selected={expKey} width={width} onSelect={onExpiration} /> : null}
       <div className="row bar" style={{ flex: 'none', height: toolsH + 1, borderBottom: '1px solid var(--line)' }}>
         <div className="row" style={{ paddingLeft: 8, width: segW, boxSizing: 'border-box', flex: 'none' }}>
           <Seg<ChainMode>
@@ -162,6 +192,15 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
             testID="chain-mode"
           />
         </div>
+        {head.strip ? null : <Fold label={day} width={dayW} open={pick === 'expiration'} onPress={() => flip('expiration')} testID="chain-expiration" />}
+        {oneView ? <Fold label={shownView.label} width={oneViewW} open={pick === 'view'} onPress={() => flip('view')} testID="vol-view-pick" /> : null}
+        {pick === 'expiration' ? (
+          <ExpirationStrip views={views} selected={expKey} width={toolsW} slim={toolsH} onSelect={onExpiration} />
+        ) : oneView && pick !== 'view' ? (
+          <div className="grow" style={{ paddingLeft: 10, overflow: 'hidden' }}>
+            <VolFacts und={und} view={volView} width={width} room={toolsW - oneViewW - 20} exp={exp} metrics={metrics ?? undefined} />
+          </div>
+        ) : (
         <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: toolsH }}>
           <div ref={chips} className="row" style={{ gap: 4, padding: '0 8px', height: toolsH, width: 'max-content' }}>
             {mode === 'vol' ? (
@@ -174,6 +213,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
                   onClick={() => {
                     haptic.select()
                     ui.set((s) => ({ ...s, volView: v.id as VolViewId }))
+                    setPicking(null)
                   }}
                 >
                   {v.label}
@@ -192,8 +232,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
                     data-testid={`strategy-${s.id}`}
                     onClick={() => {
                       haptic.select()
-                      const legs = buildStrategy(s.id, chain, exp, spotOf(spotSym), 1)
-                      editTicket(() => withMid(draftOf(legs)))
+                      stageStrategy(buildStrategy(s.id, chain, exp, spotOf(spotSym), 1))
                     }}
                   >
                     {s.label.toUpperCase()}
@@ -203,6 +242,12 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
             )}
           </div>
         </UI.Scroll>
+        )}
+        {factsW && !oneView ? (
+          <div style={{ width: factsW, flex: 'none', overflow: 'hidden' }}>
+            <VolFacts und={und} view={volView} width={width} room={factsW - 10} exp={exp} metrics={metrics ?? undefined} />
+          </div>
+        ) : null}
         {mode === 'chain' ? (
           <button type="button" className="iconBtn" style={{ borderLeft: '1px solid var(--line)', height: toolsH, padding: '0 10px' }} onClick={() => setPicker(true)} data-testid="chain-columns">
             COLS
@@ -210,7 +255,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
         ) : null}
       </div>
       {mode === 'vol' ? (
-        <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} />
+        <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} low={!head.strip} />
       ) : (
         <>
           <div className="thead" style={{ padding: 0, '--fs': String(Math.min(bar, fit.zoom)) }}>
@@ -228,20 +273,32 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
               </span>
             ))}
           </div>
-          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} openKey={`${expKey}|${chainLevels(rows, spot) ? 'at' : 'wait'}`} spotSym={spotSym} draft={draft} onStage={onStage} />
+          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} tail={draft.legs.some(isOptionLeg) ? 0 : head.staged} spotSym={spotSym} draft={draft} onStage={onStage} />
           <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
         </>
       )}
-      <Staged draft={draft} onTrade={onTrade} />
+      <Staged draft={draft} width={width} height={head.staged} slim={!head.strip} onTrade={onTrade} />
     </>
   )
 }
 
-function Staged({ draft, onTrade }: { draft: TicketDraft; onTrade?: () => void }) {
+/** One of the header's parts, folded into a button that opens it in its line. */
+function Fold({ label, width, open, onPress, testID }: { label: string; width: number; open: boolean; onPress: () => void; testID: string }) {
+  return (
+    <button type="button" className={open ? 'chip chipOn' : 'chip'} style={{ width: width - 6, marginLeft: 6, flex: 'none', justifyContent: 'space-between', boxSizing: 'border-box' }} aria-expanded={open} onClick={onPress} data-testid={testID}>
+      <span>{label}</span>
+      <span className="muted">{open ? '▴' : '▾'}</span>
+    </button>
+  )
+}
+
+const isOptionLeg = (l: TicketDraft['legs'][number]) => isOption(l.instrument.instrumentType)
+
+function Staged({ draft, onTrade, ...bar }: { draft: TicketDraft; width: number; height: number; slim: boolean; onTrade?: () => void }) {
   const [risk, setRisk] = useState(false)
   return (
     <>
-      <StagedBar draft={draft} onRisk={() => setRisk(true)} onTrade={onTrade} />
+      <StagedBar draft={draft} {...bar} onRisk={() => setRisk(true)} onTrade={onTrade} />
       <TallSheet open={risk} title="Risk" share={0.7} onClose={() => setRisk(false)} closeID="risk-close">
         <LiveRisk draft={draft} />
       </TallSheet>
@@ -258,26 +315,62 @@ function LiveRisk({ draft }: { draft: TicketDraft }) {
   return typeof market === 'string' ? <Empty>{market}</Empty> : <RiskGraph draft={draft} spot={spot} market={market} />
 }
 
-function StagedBar({ draft, onRisk, onTrade }: { draft: TicketDraft; onRisk: () => void; onTrade?: () => void }) {
+/** What is staged, by its own underlying and dates whatever symbol is followed. A fixed height, so its coming moves nothing but the last strikes. */
+function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: TicketDraft; width: number; height: number; slim: boolean; onRisk: () => void; onTrade?: () => void }) {
   useStore(ticket)
+  const isNew = waiting(useStore(aside), draft) !== undefined
   const n = useNetPrices(draft)
-  if (!draft.legs.length || !draft.legs.some((l) => isOption(l.instrument.instrumentType))) return null
+  const k = barText(useTextScale())
+  if (!draft.legs.some(isOptionLeg)) return null
+  const price = n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'
+  const name = legsName(draft.legs, easternDateOf(Date.now()))
+  const legs = draft.legs.map(legName).join('  ')
+  // the order's name and legs come first: the price stands beside the name only where all of it does
+  const buttons = ['RISK', 'TRADE', ...(isNew ? ['UNDO'] : [])]
+  const bare = width - 20 - buttons.reduce((w, b) => w + pageWidth(b, 11.5, 600) * k, 0)
+  const named = `${name} · ${price}`.toUpperCase()
+  const lblW = (t: string) => (pageWidth(t, 10, 600) + t.length * 0.8) * k
+  const nameW = lblW(named)
+  const legsW = (mark: string) => pageWidth(mark + legs, 11.5) * k
+  // in the narrowest pane at the largest text the buttons draw in, not the name
+  const tight = Math.max(lblW(name), legsW(isNew ? 'New ' : '')) > bare - 30 * buttons.length
+  const room = bare - (tight ? 18 : 30) * buttons.length
+  const pad = tight ? { padding: '0 5px' } : undefined
+  const fresh = !isNew ? '' : legsW('New order ') <= room ? 'New order ' : 'New '
+  const oneLine = slim && nameW + 12 + legsW(fresh) <= room
   return (
-    <div className="hairline-t row" style={{ padding: '8px 10px', gap: 10, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel-2)' }} data-testid="staged-bar">
-      <div className="col grow">
-        <span className="lbl">
-          {draft.legs.length} leg{draft.legs.length > 1 ? 's' : ''} · {n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'}
+    <div className="row bar" style={{ flex: 'none', height, boxSizing: 'border-box', padding: '0 10px', gap: tight ? 6 : 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel-2)' }} data-testid="staged-bar">
+      <div className={oneLine ? 'row grow' : 'col grow'} style={{ gap: oneLine ? 12 : 1, overflow: 'hidden' }}>
+        <span className="lbl stagedLine" data-testid="staged-name">
+          <span className="strong">{name}</span>
+          {nameW <= room ? ` · ${price}` : ''}
         </span>
-        <span style={{ fontSize: pt(11.5) }} className="muted">
-          {draft.legs.map((l) => `${l.side === 'buy' ? '+' : '−'}${l.ratio} ${l.instrument.symbol.slice(-9, -8)}${Number(l.instrument.symbol.slice(-8)) / 1000 || l.instrument.symbol}`).join('  ')}
+        <span style={{ fontSize: pt(11.5) }} className="muted stagedLine" data-testid="staged-legs">
+          {isNew ? <span className="accent">{fresh}</span> : null}
+          {legs}
         </span>
       </div>
-      <button type="button" className="btn btnSm" onClick={onRisk} data-testid="open-risk">
+      {isNew ? (
+        <button
+          type="button"
+          className="btn btnSm"
+          style={pad}
+          data-testid="staged-undo"
+          onClick={() => {
+            haptic.select()
+            undoNewOrder()
+          }}
+        >
+          UNDO
+        </button>
+      ) : null}
+      <button type="button" className="btn btnSm" style={pad} onClick={onRisk} data-testid="open-risk">
         RISK
       </button>
       <button
         type="button"
         className="btn btnSm btnPrimary"
+        style={pad}
         data-testid="open-ticket"
         onClick={() => {
           haptic.tap()

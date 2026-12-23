@@ -14,13 +14,13 @@ import { haptic } from '../../lib/haptics'
 import { TEST_HOOKS } from '../../lib/hooks'
 import type { VolViewId } from '../../lib/state'
 import { useStore } from '../../lib/store'
-import { barText, useTextScale } from '../../lib/textScale'
+import { barText, pt, useTextScale } from '../../lib/textScale'
 import { noCanvas } from '../../lib/testing'
 import { cellSelection, heatReadout, missingSlice } from '../../lib/vol'
 import { Empty } from '../bits'
 import type { SkContext } from '../grid/CanvasGrid'
 import { useDark, usePalette } from '../theme'
-import { textWidth } from '../grid/ink'
+import { pageWidth } from '../grid/ink'
 import { heatGeometry, heatModel, HEAT, paintHeat, paintSmile, paintTime, plotOf, skewModel, smileModel, smileStrikeAt, termModel, timeX } from './paint'
 import { Surface3D, surfaceModel } from './Surface3D'
 
@@ -35,17 +35,56 @@ export const VOL_VIEWS: { id: VolViewId; label: string }[] = [
 const pc = (v: number | undefined, d = 1) => (v === undefined ? '—' : `${(v * 100).toFixed(d)}%`)
 const pts = (v: number | undefined) => (v === undefined ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}`)
 
-export function VolView({ und, view, width: points, exp, metrics }: { und: Instrument; view: VolViewId; width: number; exp: ChainExpiration; metrics?: MarketMetrics }) {
+interface VolProps {
+  und: Instrument
+  view: VolViewId
+  exp: ChainExpiration
+  metrics?: MarketMetrics
+  /** width of the panel, which the heatmap's columns go by */
+  width: number
+}
+
+/** The surface and what is selected on it. */
+function useVolPick({ und, exp, width: points }: VolProps) {
   // laid out at the standard text size in a panel that much narrower, then enlarged as a whole
   const zoom = barText(useTextScale())
   const width = points / zoom
   const surface = useSurface(und.symbol)
   const strike = useStore(selection, (s) => s[und.symbol]?.strike)
   const delta = useStore(selection, (s) => s[und.symbol]?.delta)
-  const expKey = expirationKey(exp)
   const slices = useMemo(() => (surface ? toSlices(surface) : []), [surface])
   const today = easternDateOf(Date.now())
-  const picked = resolveSelection(slices, { expiry: expKey, strike })
+  const picked = resolveSelection(slices, { expiry: expirationKey(exp), strike })
+  const missing = picked ? missingSlice(exp, picked.slice, today) : undefined
+  const cell = picked ? heatReadout(picked.slice, picked.point, missing ? undefined : delta, width) : undefined
+  return { zoom, width, surface, slices, today, picked, missing, cell }
+}
+
+/** The figures of the selected point alone, in the tools of a low panel; the button before them has the date. `room` in points. */
+export function VolFacts({ room, ...p }: VolProps & { room: number }) {
+  const { zoom, surface, slices, picked, cell } = useVolPick(p)
+  if (!picked || !cell || picked.slice.state === 'empty') return null
+  return (
+    <div className="row bar" style={{ gap: 10, whiteSpace: 'nowrap', fontSize: pt(12) }} data-testid="vol-readout">
+      <Facts facts={fitting(readout(p.view, slices, picked.slice, picked.point, cell, p.metrics), room / zoom - (surface?.state === 'live' ? 0 : 60), 0)} />
+      {surface?.state === 'live' ? null : <span className="statK accent">{surface?.state === 'stale' ? 'STALE' : 'LOADING'}</span>}
+    </div>
+  )
+}
+
+const Facts = ({ facts }: { facts: Fact[] }) =>
+  facts.map((f) => (
+    <span key={f.k} className="row" style={{ gap: 4 }}>
+      <span className="statK">{f.k}</span>
+      <span className="strong">{f.v}</span>
+    </span>
+  ))
+
+/** `low`: a low panel, where the drawing has all the room and the figures stand in the tools (VolFacts). */
+export function VolView({ low, ...p }: VolProps & { low: boolean }) {
+  const { und, view, exp, metrics } = p
+  const { zoom, width, surface, slices, today, picked, missing, cell } = useVolPick(p)
+  const expKey = expirationKey(exp)
   const status =
     surface === null
       ? 'This server does not send volatility surfaces. Update it to see them.'
@@ -54,38 +93,32 @@ export function VolView({ und, view, width: points, exp, metrics }: { und: Instr
         : !picked || picked.slice.state === 'empty'
           ? `Building the ${und.symbol} surface…`
           : null
-  if (status || !picked || !surface)
+  if (status || !picked || !surface || !cell)
     return (
       <div className="col grow" data-testid="vol-view">
         <Empty>{status}</Empty>
       </div>
     )
   const { slice, point } = picked
-  const missing = missingSlice(exp, slice, today)
-  const cell = heatReadout(slice, point, missing ? undefined : delta, width)
-  const facts = fitting(readout(view, slices, slice, point, cell, metrics), width)
   return (
     <div className="col grow" data-testid="vol-view">
-      <div className="row volRead" data-testid="vol-readout">
-        <span className="strong accent">{expiryDate(slice.date, today)}</span>
-        <span className="muted">{slice.dte}d</span>
-        {facts.map((f) => (
-          <span key={f.k} className="row" style={{ gap: 4 }}>
-            <span className="statK">{f.k}</span>
-            <span className="strong">{f.v}</span>
+      {low ? null : (
+        <div className="row volRead" data-testid="vol-readout">
+          <span className="strong accent">{expiryDate(slice.date, today)}</span>
+          <span className="muted">{slice.dte}d</span>
+          <Facts facts={fitting(readout(view, slices, slice, point, cell, metrics), width - 120)} />
+          <span className="grow" />
+          <span className={surface.state === 'live' ? 'statK' : 'statK accent'} data-testid="vol-state">
+            {surface.state === 'live' ? 'LIVE' : surface.state === 'stale' ? 'STALE' : 'LOADING'}
           </span>
-        ))}
-        <span className="grow" />
-        <span className={surface.state === 'live' ? 'statK' : 'statK accent'} data-testid="vol-state">
-          {surface.state === 'live' ? 'LIVE' : surface.state === 'stale' ? 'STALE' : 'LOADING'}
-        </span>
-      </div>
+        </div>
+      )}
       {missing ? (
         <div className="row volNote" data-testid="vol-missing">
           {missing}
         </div>
       ) : null}
-      <VolCanvas symbol={und.symbol} view={view} slices={slices} slice={slice} chosen={expKey} strike={point?.strike} cell={cell.cell ? cell.delta : undefined} width={width} zoom={zoom} metrics={metrics} today={today} />
+      <VolCanvas symbol={und.symbol} view={view} slices={slices} slice={slice} chosen={expKey} strike={point?.strike} cell={cell.cell ? cell.delta : undefined} width={width} zoom={zoom} metrics={metrics} today={today} low={low} />
     </div>
   )
 }
@@ -97,11 +130,11 @@ interface Fact {
   extra?: boolean
 }
 
-/** The facts that fit beside the date and the feed's state: extras go first, then from the end. */
-function fitting(facts: Fact[], width: number): Fact[] {
-  const wide = (f: Fact) => 10 + (f.k ? textWidth(f.k.toUpperCase(), 9, 600) + f.k.length * 0.45 + 4 : 0) + textWidth(f.v, 12, 700)
+/** The facts that fit in `room` points, `least` at any rate: extras go first, then from the end. */
+function fitting(facts: Fact[], room: number, least = 1): Fact[] {
+  const wide = (f: Fact) => 10 + (f.k ? pageWidth(f.k.toUpperCase(), 9, 600) + 4 : 0) + pageWidth(f.v, 12, 700)
   const out = [...facts]
-  while (out.length > 1 && out.reduce((n, f) => n + wide(f), 0) > width - 120) {
+  while (out.length > least && out.reduce((n, f) => n + wide(f), 0) > room) {
     const extra = out.findIndex((f) => f.extra)
     out.splice(extra < 0 ? out.length - 1 : extra, 1)
   }
@@ -143,7 +176,7 @@ function readout(view: VolViewId, slices: readonly Slice[], s: Slice, p: SlicePo
   ]
 }
 
-function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice: Slice; chosen: string; strike?: number; cell?: number; width: number; zoom: number; metrics?: MarketMetrics; today: string }) {
+function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice: Slice; chosen: string; strike?: number; cell?: number; width: number; zoom: number; metrics?: MarketMetrics; today: string; low: boolean }) {
   const { view, slices, slice, width: w, zoom } = p
   const pal = usePalette()
   const dark = useDark()
@@ -256,7 +289,7 @@ function VolCanvas(p: { symbol: string; view: VolViewId; slices: Slice[]; slice:
           )
         ) : null}
       </div>
-      {KEYS[view].length ? <div className="row volKey">{KEYS[view].map((k) => <span key={k}>{k}</span>)}</div> : null}
+      {KEYS[view].length && !p.low ? <div className="row volKey">{KEYS[view].map((k) => <span key={k}>{k}</span>)}</div> : null}
     </>
   )
 }

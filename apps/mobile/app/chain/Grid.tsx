@@ -4,11 +4,12 @@
 import { chainLevels, chainMarks, sigmaLabels, type ChainMark, type ExpirationView } from '@tasty-desk/core/options'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain, TickSize } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
+import { Gestures, useGesture } from 'one/gestures'
 import { useValue } from 'one/values'
-import { memo, useMemo, useRef } from 'react'
+import { memo, useCallback, useMemo, useRef } from 'react'
 import { useSize } from '../size'
 import { spotOf } from '../../lib/analytics'
-import { cellText, CHAIN_ROW, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
+import { cellText, CHAIN_ROW, coversMark, MARK, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
 import { account } from '../../lib/data'
 import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
@@ -18,7 +19,8 @@ import type { TicketDraft } from '../../lib/ticket'
 import { pt } from '../../lib/textScale'
 import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
 import { box, dash, rbox, tag, textWidth, label } from '../grid/ink'
-import { useOpenAt } from '../grid/openAt'
+import { useOpenAt, type ScrollEvent } from '../grid/openAt'
+import { useTaps } from '../grid/taps'
 import type { GridPalette } from '../grid/textCache'
 import { useGridMode, usePalette } from '../theme'
 
@@ -28,8 +30,11 @@ export interface ChainGridProps {
   view?: ExpirationView
   rows: ChainStrike[]
   fit: ChainColumnsFit
-  /** changes when the chain should open at the money again */
+  /** changes when the chain should open again, on `openStrike` or else at the money */
   openKey: string
+  openStrike?: number
+  /** room under the last strike for the staged order's bar while it is not there */
+  tail: number
   spotSym: string
   draft: TicketDraft
   onStage: (inst: Instrument, side: 'buy' | 'sell') => void
@@ -40,8 +45,10 @@ const stagedSide = (draft: TicketDraft, symbol: string) => draft.legs.find((l) =
 const sigmaText = (s: { name: string; other?: string }) => (s.other ? `${s.name} ${s.other}` : s.name)
 const strikeText = (k: number) => String(k)
 
-/** Row the at-the-money line runs above (the middle of the list until there is a price). */
+/** Row the at-the-money line runs above (the middle of the list until there is a price), or the strike asked for. */
 function openRow(p: ChainGridProps): number {
+  const asked = p.openStrike === undefined ? -1 : p.rows.findIndex((r) => r.strike === p.openStrike)
+  if (asked >= 0) return asked + 0.5
   return chainLevels(p.rows, spotOf(p.spotSym))?.spot ?? p.rows.length >> 1
 }
 
@@ -111,8 +118,8 @@ function CanvasChain(p: ChainGridProps) {
       const pm = marks.get(row.put)
       if (!cm && !pm) continue
       const y = r * g.rowHeight - g.top
-      paintMark(c, cm, sx + 2, y + g.rowHeight - 14, 'left', pal)
-      paintMark(c, pm, sx + sw - 2, y + g.rowHeight - 14, 'right', pal)
+      paintMark(c, cm, sx + 2, y + g.rowHeight - MARK.up, 'left', pal)
+      paintMark(c, pm, sx + sw - 2, y + g.rowHeight - MARK.up, 'right', pal)
     }
     const spot = spotOf(p.spotSym)
     const levels = chainLevels(p.rows, spot, p.view?.move)
@@ -123,6 +130,10 @@ function CanvasChain(p: ChainGridProps) {
     const off = y < 0 || y > g.height
     const priceY = !off ? y : y < 0 ? 7.5 : g.height - 7.5
     const tone = isFresh(p.spotSym) ? pal.accent : pal.stale
+    // a tag that would cover a position's mark stands beside the strikes instead, the price's on the left
+    const marked = (r: number) => !!p.rows[r] && (marks.has(p.rows[r].call) || marks.has(p.rows[r].put))
+    const covers = (at: number) => marks.size > 0 && coversMark(at, g.rowHeight, g.top, marked)
+    const aside = covers(priceY)
     if (!off) box(c, 0, y - 1.25, g.width, 1.5, tone)
     for (const s of sigmaLabels(levels.sigmas)) {
       const at = s.at * g.rowHeight - g.top - 0.5
@@ -130,17 +141,21 @@ function CanvasChain(p: ChainGridProps) {
       const far = s.name.endsWith('2σ')
       // on the price's own line only the name is needed; beside the price's tag it stands left of the strike column
       if (s.at !== levels.spot) dash(c, 0, at, g.width, false, far ? pal.faint : pal.muted, far ? 2 : 5, 4)
-      const x = tagsMeet(at, priceY) ? sx - 7 - textWidth(sigmaText(s), 9.5, 600) / 2 : cx
+      const out = 7 + textWidth(sigmaText(s), 9.5, 600) / 2
+      const meet = tagsMeet(at, priceY)
+      const x = meet && aside ? sx + sw + out : meet || covers(at) ? sx - out : cx
       tag(c, sigmaText(s), x, at, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
     }
     if (off) {
-      tag(c, `${y < 0 ? '▲' : '▼'} ${px(spot)}`, cx, priceY, tone, pal.panel2, tone, 10.5)
+      const text = `${y < 0 ? '▲' : '▼'} ${px(spot)}`
+      tag(c, text, aside ? sx - 7 - textWidth(text, 10.5, 700) / 2 : cx, priceY, tone, pal.panel2, tone, 10.5)
       return
     }
     const text = px(spot)
     const w = Math.min(sw, textWidth(text, 10.5, 700) + 8)
-    rbox(c, cx - w / 2, y - 7.5, w, 14, 2, tone)
-    label(c, text, cx, y - 0.5, pal.panel, 10.5, 'center', 700)
+    const x = aside ? sx - 3 - w / 2 : cx
+    rbox(c, x - w / 2, y - 7.5, w, 14, 2, tone)
+    label(c, text, x, y - 0.5, pal.panel, 10.5, 'center', 700)
   }
 
   return (
@@ -154,6 +169,7 @@ function CanvasChain(p: ChainGridProps) {
       signals={signals}
       openAt={{ key: p.openKey, row: openRow(p), live }}
       rowId={(r) => p.rows[r]?.strike ?? r}
+      tail={p.tail}
       overlay={overlay}
       testID="chain-canvas"
       onTap={(r, ci) => {
@@ -189,21 +205,44 @@ const signedCount = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0')
 function TextChain(p: ChainGridProps) {
   const rowH = CHAIN_ROW * p.fit.zoom
   const host = useRef<HTMLDivElement | null>(null)
-  const { h: height } = useSize(host)
+  const { w: width, h: height } = useSize(host)
   const offset = useValue(0)
   const marks = useMarks()
   useQuote(p.spotSym)
   const live = useFresh(p.spotSym)
   const spot = spotOf(p.spotSym)
   const levels = chainLevels(p.rows, spot, p.view?.move)
-  const scroll = useOpenAt({ openAt: { key: p.openKey, row: openRow(p), live }, rows: p.rows.length, rowHeight: rowH, viewport: height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
+  const place = useOpenAt({ openAt: { key: p.openKey, row: openRow(p), live }, rows: p.rows.length, rowHeight: rowH, width, height, offset, rowId: (r) => p.rows[r]?.strike ?? r })
+  const taps = useTaps()
+  const touches = useGesture(useMemo(() => Gestures.tap({ onPointers: taps.onPointers }), [taps]))
+  const tapped = useRef(place.tapped)
+  tapped.current = place.tapped
+  const rows = useRef(p.rows)
+  rows.current = p.rows
+  const { onStage } = p
+  const stage = useCallback(
+    (inst: Instrument, side: 'buy' | 'sell') => {
+      if (!taps.clicks()) return
+      tapped.current(rows.current.findIndex((r) => r.call === inst.symbol || r.put === inst.symbol))
+      onStage(inst, side)
+    },
+    [onStage, taps]
+  )
   const ticks = p.exp.tickSizes ?? p.chain.tickSizes
   return (
     <div ref={host} className="col" style={{ flex: 1, '--fs': String(p.fit.zoom) }} data-testid="chain-rows">
-      <UI.Scroll style={{ flex: 1 }} scrollOffset={offset} {...scroll}>
-        <div style={{ height: p.rows.length * rowH, position: 'relative' }}>
+      <UI.Scroll
+        style={{ flex: 1 }}
+        scrollOffset={offset}
+        {...place.props}
+        onScroll={(e: ScrollEvent) => {
+          taps.onScroll(e)
+          place.props.onScroll(e)
+        }}
+      >
+        <div ref={touches} style={{ height: p.rows.length * rowH + p.tail, position: 'relative' }}>
           {p.rows.map((r) => (
-            <ChainRow key={r.call} chain={p.chain} exp={p.exp} row={r} fit={p.fit} below={spot !== undefined && r.strike < spot} above={spot !== undefined && r.strike > spot} spot={spot} t={p.view?.t} ticks={ticks} draft={p.draft} call={marks.get(r.call)} put={marks.get(r.put)} onStage={p.onStage} />
+            <ChainRow key={r.call} chain={p.chain} exp={p.exp} row={r} fit={p.fit} below={spot !== undefined && r.strike < spot} above={spot !== undefined && r.strike > spot} spot={spot} t={p.view?.t} ticks={ticks} draft={p.draft} call={marks.get(r.call)} put={marks.get(r.put)} onStage={stage} />
           ))}
           {levels ? <div className="atmLine" style={{ top: levels.spot * rowH - 1 }} data-testid="chain-atm" /> : null}
           {sigmaLabels(levels?.sigmas ?? []).map((s) => (

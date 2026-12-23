@@ -1,7 +1,31 @@
 import { DEFAULT_CHAIN_COLUMNS } from '@tasty-desk/core/options'
 import type { ChainStrike, Quote } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { cellText, centredOffset, chainStatsFit, chainWindow, count, expiryDate, fitColumns, headerStats, moveText, opensAgain, optionPx, rowAtCentre, sumActivity, windowIsOff } from '../lib/chain'
+import {
+  cellText,
+  centredOffset,
+  CHAIN_ROW,
+  chainHead,
+  chainText,
+  chainWindow,
+  chosenColumns,
+  count,
+  coversMark,
+  expirationLines,
+  expiryDate,
+  fitColumns,
+  headerStats,
+  keptOffset,
+  moveText,
+  openingOf,
+  opensAgain,
+  optionPx,
+  rowAtCentre,
+  sameMiddle,
+  sumActivity,
+  toggleColumn,
+  windowIsOff
+} from '../lib/chain'
 
 const strikes = (from: number, to: number, step: number): ChainStrike[] => {
   const out: ChainStrike[] = []
@@ -12,21 +36,70 @@ const strikes = (from: number, to: number, step: number): ChainStrike[] => {
 describe('where the chain opens', () => {
   const all = strikes(100, 300, 2.5)
 
-  it("opens again when yesterday's cached price turns live, and never under a finger", () => {
-    const at = { key: 'NVDA|0108|at', viewport: 400, ids: '25|150|210', live: false }
-    expect(opensAgain({ key: undefined, viewport: 0, ids: '', live: false, dragged: false }, at)).toBe(true)
-    const cached = { ...at, dragged: false }
+  it('is the money for a new opening only', () => {
+    const at = { key: 'NVDA|0108|at', live: false }
+    expect(opensAgain({ key: undefined, live: false, touched: false }, at)).toBe(true)
+    const cached = { ...at, touched: false }
     expect(opensAgain(cached, at)).toBe(false)
+    // yesterday's cached price turns live
     expect(opensAgain(cached, { ...at, live: true })).toBe(true)
-    // a fold, or other rows around a moved price
-    expect(opensAgain(cached, { ...at, viewport: 500 })).toBe(true)
-    expect(opensAgain(cached, { ...at, ids: '25|160|220' })).toBe(true)
     // the connection dropped: nothing to open at
     expect(opensAgain({ ...cached, live: true }, at)).toBe(false)
-    const dragged = { ...at, dragged: true }
-    expect(opensAgain(dragged, { ...at, live: true, viewport: 500, ids: 'x' })).toBe(false)
+    // a leg was tapped, or the list scrolled: it stays where it is
+    const touched = { ...at, touched: true }
+    expect(opensAgain(touched, { ...at, live: true })).toBe(false)
     // another expiration
-    expect(opensAgain(dragged, { ...at, key: 'NVDA|0115|at' })).toBe(true)
+    expect(opensAgain(touched, { ...at, key: 'NVDA|0115|at' })).toBe(true)
+  })
+
+  it('stays put when a bar takes room, moving only to keep the row just tapped in view', () => {
+    // 10 rows of 72 (the largest text) in 290 points, which become 244
+    expect(keptOffset(100, 72, 244)).toBe(100)
+    expect(keptOffset(100, 72, 244, 2 * 72)).toBe(100)
+    // the row under the bar comes up by what the bar covers of it, no more
+    expect(keptOffset(100, 72, 244, 4 * 72)).toBe(4 * 72 + 72 - 244)
+    // cut off at the top
+    expect(keptOffset(100, 72, 244, 72)).toBe(72)
+  })
+
+  it('keeps the same strikes in the middle when the phone turns or folds', () => {
+    const was = { width: 402, height: 400, rowHeight: 36 }
+    const now = { width: 874, height: 200, rowHeight: 36 }
+    const y = sameMiddle(300, was, now, 60)
+    expect(rowAtCentre(y, 36, 200, 60)).toBe(rowAtCentre(300, 36, 400, 60))
+    const larger = { ...was, rowHeight: 72 }
+    expect((sameMiddle(300, was, larger, 60) + 200) / 72).toBeCloseTo((300 + 200) / 36, 9)
+    expect(sameMiddle(0, was, { ...now, height: 100 }, 5)).toBeLessThanOrEqual(5 * 36 - 100)
+  })
+
+  it('has the strike of a tapped position in it, however far from the money', () => {
+    const rows = chainWindow(all, 182.3, undefined, 12, 270)
+    const at = rows.findIndex((r) => r.strike === 270)
+    expect(at).toBeGreaterThan(0)
+    expect(rows.length - at).toBeGreaterThan(8)
+    expect(rows.some((r) => r.strike === 182.5)).toBe(true)
+    expect(chainWindow(all, 182.3, undefined, 12, 271)).toEqual(chainWindow(all, 182.3, undefined, 12))
+  })
+  it.each([
+    { from: 500, to: 799, move: 14, tapped: 600 },
+    { from: 675, to: 705, move: 4, tapped: 705 }
+  ])('shows a tapped position at $tapped with the stock at 690', ({ from, to, move, tapped }) => {
+    const rows = chainWindow(strikes(from, to, 1), 690, move, 12, tapped)
+    const at = rows.findIndex((r) => r.strike === tapped)
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(rows.some((r) => r.strike === 690)).toBe(true)
+    // the whole row is on the screen where the chain opens, at the largest text too
+    for (const h of [CHAIN_ROW, CHAIN_ROW * 2]) {
+      const y = centredOffset(at + 0.5, h, 380, rows.length)
+      expect(at * h).toBeGreaterThanOrEqual(y)
+      expect((at + 1) * h).toBeLessThanOrEqual(y + 380)
+    }
+  })
+
+  it('opens there again at every tap, also after a finger moved the rows', () => {
+    const was = { key: openingOf('2027-01-08', { n: 1 }, true), live: true, touched: true }
+    expect(opensAgain(was, { key: openingOf('2027-01-08', { n: 1 }, true), live: true })).toBe(false)
+    expect(opensAgain(was, { key: openingOf('2027-01-08', { n: 2 }, true), live: true })).toBe(true)
   })
 
   it('takes the strikes around the money, out to the 2σ lines', () => {
@@ -66,7 +139,7 @@ describe('where the chain opens', () => {
 })
 
 describe('columns that suit the width', () => {
-  const ids = (w: number, max?: number) => fitColumns(DEFAULT_CHAIN_COLUMNS, w, max).side.map((c) => c.id)
+  const ids = (w: number, max?: number) => fitColumns(chosenColumns(DEFAULT_CHAIN_COLUMNS), w, max).side.map((c) => c.id)
 
   it('keeps bid and ask on any phone and adds columns as it opens', () => {
     const iphone = ids(402)
@@ -80,10 +153,31 @@ describe('columns that suit the width', () => {
 
   it('fills the width exactly, and gives four-figure prices more room', () => {
     for (const w of [340, 402, 466, 611, 951]) {
-      const f = fitColumns(DEFAULT_CHAIN_COLUMNS, w)
+      const f = fitColumns(chosenColumns(DEFAULT_CHAIN_COLUMNS), w)
       expect(f.strikeWidth + 2 * f.side.reduce((s, c) => s + c.width, 0)).toBeCloseTo(w, 6)
     }
     expect(ids(402, 6900).length).toBeLessThanOrEqual(ids(402, 180).length)
+  })
+
+  it('shows the column chosen last first, in the chain\u2019s own order', () => {
+    const shown = (chosen: Parameters<typeof fitColumns>[0], w = 402) => fitColumns(chosen, w).side.map((c) => c.id)
+    const before = chosenColumns(DEFAULT_CHAIN_COLUMNS)
+    expect(shown(before)).toEqual(['delta', 'bid', 'ask'])
+    const gamma = toggleColumn(before, 'gamma')
+    expect(shown(gamma)).toEqual(['gamma', 'bid', 'ask'])
+    // off again, and what showed before is back
+    expect(shown(toggleColumn(gamma, 'gamma'))).toEqual(['delta', 'bid', 'ask'])
+    // off and on makes it the last one
+    expect(shown(toggleColumn(toggleColumn(gamma, 'delta'), 'delta'))).toEqual(['delta', 'bid', 'ask'])
+    // room for all of them: every one, whatever was chosen when
+    expect(new Set(shown(gamma, 951))).toEqual(new Set([...gamma, 'bid', 'ask']))
+  })
+
+  it('reads what an older build saved, and nothing unknown', () => {
+    expect(chosenColumns(undefined)).toEqual(chosenColumns(DEFAULT_CHAIN_COLUMNS))
+    expect(chosenColumns(DEFAULT_CHAIN_COLUMNS).at(-1)).toBe('delta')
+    expect(chosenColumns(['theta', 'nonsense', 'delta', 'theta', 'gamma'])).toEqual(['theta', 'delta', 'gamma'])
+    expect(chosenColumns([])).toEqual([])
   })
 })
 
@@ -142,14 +236,58 @@ describe('header', () => {
   })
 })
 
-describe('the stats over the chain', () => {
-  it('give way in a low panel, and to large text, so four strikes show', () => {
-    // the panel closed, on its side, in tabletop, in the book and on an iPhone
-    const shown = (height: number) => [1, 1.35, 2].map((t) => chainStatsFit(height, t))
-    expect(shown(298)).toEqual([false, false, false])
-    expect(shown(376)).toEqual([true, false, false])
-    expect(shown(419)).toEqual([true, false, false])
-    expect(shown(511)).toEqual([true, true, false])
-    expect(shown(607)).toEqual([true, true, true])
+describe('what gives way in a low panel', () => {
+  // the panel of an iPhone on its side, the Duo closed on its side, in tabletop, in the book, and a phone upright
+  const panels = [250, 290, 298, 376, 419, 511, 607]
+  const texts = [1, 1.35, 2]
+
+  it('is the header: strikes show at every size, whatever is staged', () => {
+    for (const height of panels)
+      for (const text of texts) {
+        const h = chainHead(height, text)
+        const bars = Math.min(1.3, text)
+        const above = (h.stats ? 37 : 0) + (h.strip ? 61 : 0) + 39 + 25
+        const left = height - above * bars - h.staged
+        const row = CHAIN_ROW * chainText(height, text)
+        expect(left / row, `${height} pt at ${text}`).toBeGreaterThanOrEqual(1.99)
+        // a volatility view: its readout and key too, unless they folded into the tools
+        const vol = height - ((h.stats ? 37 : 0) + (h.strip ? 61 + 30 + 24 : 0) + 39) * bars - h.staged
+        expect(vol, `${height} pt at ${text}`).toBeGreaterThanOrEqual(130)
+      }
+  })
+
+  it('the stats go before the strip of expirations, and text shrinks only where two strikes would not fit', () => {
+    const parts = (height: number, text: number) => (({ stats, strip }) => [stats && 'stats', strip && 'strip'].filter(Boolean).join(' '))(chainHead(height, text))
+    expect(panels.map((h) => parts(h, 1))).toEqual(['', '', '', 'stats strip', 'stats strip', 'stats strip', 'stats strip'])
+    expect(parts(607, 2)).toBe('stats strip')
+    expect(parts(290, 2)).toBe('')
+    for (const h of panels) expect(chainText(h, 1)).toBe(1)
+    expect(chainText(607, 2)).toBe(2)
+    expect(chainText(250, 2)).toBeLessThan(2)
+  })
+})
+
+describe('the tag of the price', () => {
+  it('gives way to the mark of a position, and to nothing else', () => {
+    // rows of 36, the mark 14 over the lower edge of its row
+    const marked = (r: number) => r === 3
+    expect(coversMark(4 * 36 - 8, 36, 0, marked)).toBe(true)
+    expect(coversMark(4 * 36, 36, 0, marked)).toBe(true)
+    expect(coversMark(4 * 36 - 8 - 100, 36, 100, marked)).toBe(true)
+    expect(coversMark(3 * 36, 36, 0, marked)).toBe(false)
+    expect(coversMark(4 * 36 + 18, 36, 0, marked)).toBe(false)
+    expect(coversMark(4 * 36 - 8, 36, 0, () => false)).toBe(false)
+  })
+})
+
+describe('an expiration\u2019s cell', () => {
+  const v = { key: 'x', date: '2026-12-29', dte: 7, kind: 'W', root: 'SPXW', settlement: 'PM', t: 0.02, iv: 0.128, move: 118, movePct: 0.017 } as Parameters<typeof expirationLines>[0]
+
+  it('names the root beside the days and IV, over the expected move', () => {
+    expect(expirationLines(v)).toEqual(['7d · 12.8% · SPXW', '±118 · 1.7%'])
+  })
+
+  it('keeps the date, days and root on one line in a low panel', () => {
+    expect(expirationLines(v, true)[0]).toBe('7d · SPXW')
   })
 })

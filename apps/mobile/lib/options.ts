@@ -142,13 +142,16 @@ export function buildStrategy(kind: StrategyKind, chain: OptionChain, exp: Chain
 
 // ------------------------------------------------------------------ risk graph
 
+/** where a leg has no implied volatility yet */
+const DEFAULT_IV = 0.3
+
 export interface RiskLeg {
   side: 'buy' | 'sell'
   /** contracts (or shares) per unit */
   ratio: number
   /** option: strike/type/expiry; stock or future: undefined */
   option?: { type: 'C' | 'P'; strike: number; expiration: string }
-  /** implied vol for "today" (annualized); falls back to 30% */
+  /** implied vol for "today" (annualized); falls back to DEFAULT_IV */
   iv?: number
 }
 
@@ -228,7 +231,7 @@ export function riskLegsOf(legs: TicketLeg[], iv: (streamer: string) => number |
 function legValue(l: RiskLeg, s: number, now: number | 'expiry', r: number): number {
   if (!l.option) return s
   if (now === 'expiry') return l.option.type === 'C' ? Math.max(0, s - l.option.strike) : Math.max(0, l.option.strike - s)
-  return blackScholes(l.option.type, s, l.option.strike, yearsToExpiry(l.option.expiration, now), l.iv && l.iv > 0 ? l.iv : 0.3, r).price
+  return blackScholes(l.option.type, s, l.option.strike, yearsToExpiry(l.option.expiration, now), l.iv && l.iv > 0 ? l.iv : DEFAULT_IV, r).price
 }
 
 /** P/L of the position at underlying price `s`, at the nearest expiry or today. */
@@ -252,25 +255,53 @@ export function pnlAt(input: RiskInput, s: number, when: 'expiry' | 'today'): nu
   return (value - input.netPrice) * input.quantity * input.multiplier
 }
 
-/** Sample both curves across `range` (fraction of spot each side). */
-export function riskCurve(input: RiskInput, range = 0.15, samples = 121): RiskCurve {
-  const lo = input.spot * (1 - range)
-  const hi = input.spot * (1 + range)
-  const xs: number[] = []
-  const expiry: number[] = []
-  const today: number[] = []
-  for (let i = 0; i < samples; i++) {
-    const s = lo + ((hi - lo) * i) / (samples - 1)
-    xs.push(s)
-    expiry.push(pnlAt(input, s, 'expiry'))
-    today.push(pnlAt(input, s, 'today'))
+const evenly = (lo: number, hi: number, n: number) => Array.from({ length: n }, (_, i) => lo + ((hi - lo) * i) / (n - 1))
+const strikesOf = (input: RiskInput) => input.legs.flatMap((l) => (l.option ? [l.option.strike] : []))
+
+/** Prices at which the trade neither makes nor loses at the first expiration, wherever they are. */
+export function breakevensOf(input: RiskInput): number[] {
+  const strikes = strikesOf(input)
+  // between strikes the line is straight; a leg that lives on bends it, so look in between too
+  const xs = [...evenly(0, 3 * Math.max(input.spot, ...strikes), 361), ...strikes].sort((a, b) => a - b)
+  const out: number[] = []
+  let a = pnlAt(input, xs[0], 'expiry')
+  for (let i = 1; i < xs.length; i++) {
+    const b = pnlAt(input, xs[i], 'expiry')
+    if ((a < 0 && b >= 0) || (a >= 0 && b < 0)) out.push(xs[i - 1] + ((xs[i] - xs[i - 1]) * -a) / (b - a || 1))
+    a = b
   }
-  const breakevens: number[] = []
-  for (let i = 1; i < samples; i++) {
-    const a = expiry[i - 1]
-    const b = expiry[i]
-    if ((a < 0 && b >= 0) || (a >= 0 && b < 0)) breakevens.push(xs[i - 1] + ((xs[i] - xs[i - 1]) * -a) / (b - a || 1))
-  }
+  return out
+}
+
+/**
+ * The prices a risk graph spans: the strikes, the break-evens and how far the
+ * price is expected to move by the first expiration, with room at both ends.
+ * A week's condor and a year's call each fill the plot.
+ */
+export function riskRange(input: RiskInput, breakevens = breakevensOf(input)): [lo: number, hi: number] {
+  const { spot } = input
+  const options = input.legs.filter((l) => l.option)
+  const ivs = options.map((l) => (l.iv && l.iv > 0 ? l.iv : DEFAULT_IV))
+  const iv = ivs.length ? ivs.reduce((a, b) => a + b, 0) / ivs.length : DEFAULT_IV
+  const first = options.map((l) => l.option!.expiration).sort()[0]
+  // the last hours of an option still get the move of a day
+  const t = Math.max(1 / 365, first ? yearsToExpiry(first, input.now) : 0)
+  const move = spot * iv * Math.sqrt(t)
+  const at = [...strikesOf(input), ...breakevens, spot - move, spot + move]
+  const lo = Math.min(...at)
+  const hi = Math.max(...at)
+  const pad = (hi - lo) * 0.12
+  return [Math.max(0, lo - pad), hi + pad]
+}
+
+/** Sample both curves over the prices that matter for these legs. */
+export function riskCurve(input: RiskInput, samples = 121): RiskCurve {
+  const breakevens = breakevensOf(input)
+  const [lo, hi] = riskRange(input, breakevens)
+  // a strike between two samples would cut the corner of the line
+  const xs = [...new Set([...evenly(lo, hi, samples), ...strikesOf(input)])].sort((a, b) => a - b)
+  const expiry = xs.map((s) => pnlAt(input, s, 'expiry'))
+  const today = xs.map((s) => pnlAt(input, s, 'today'))
   // Unbounded when the far ends are still moving (net long or short calls / stock).
   const far = (s: number) => pnlAt(input, s, 'expiry')
   const slopeHi = far(input.spot * 10) - far(input.spot * 9)

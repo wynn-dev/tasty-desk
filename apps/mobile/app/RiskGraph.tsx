@@ -1,6 +1,6 @@
 // Risk graph for the staged trade: P/L at the first expiration (solid) and
-// today (dashed, Black-Scholes with each leg's live IV) across ±15% of spot,
-// with breakevens, max profit and max loss.
+// today (dashed, Black-Scholes with each leg's live IV) over the strikes, the
+// breakevens and the expected move, with max profit and max loss.
 import * as UI from 'one/ui'
 import { useMemo, useRef } from 'react'
 import { pnl, px } from '../lib/format'
@@ -103,8 +103,9 @@ function paintRisk(c: SkContext, r: RiskCurve, spot: number, w: number, h: numbe
   lab(pnl(hi, 0), w - pad.r + 4, Y(hi) + 6, pal.up)
   if (Y(lo) - Y(0) > 18 && Y(0) - Y(hi) > 18) lab('0', w - pad.r + 4, Y(0), pal.muted)
   lab(pnl(lo, 0), w - pad.r + 4, Y(lo) - 6, pal.down)
-  lab(px(x0), pad.l, h - 10, pal.faint)
-  lab(px(spot), X(spot) - 20, h - 10, pal.text)
-  lab(px(x1), w - pad.r - 50, h - 10, pal.faint)
+  // the price is always named; an end too near to it is not
+  if (X(spot) - pad.l > 76) lab(px(x0), pad.l, h - 10, pal.faint)
+  lab(px(spot), Math.max(pad.l, X(spot) - 20), h - 10, pal.text)
+  if (w - pad.r - X(spot) > 84) lab(px(x1), w - pad.r - 50, h - 10, pal.faint)
   paint.dispose()
 }

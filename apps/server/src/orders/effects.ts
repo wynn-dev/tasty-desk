@@ -90,9 +90,11 @@ export function bracketsOver(leg: Leg, store: Pick<OrderBook, 'workingOrders' | 
 /**
  * How much of the position a leg closes is for the exits of a bracket to close,
  * by the bracket's orders: what its entry filled less what its exits closed of
- * it, and never more than the largest of those still open can close; nothing
- * once every exit is done. The entry is also the orders it replaced, which may
- * have filled in part before. Undefined when what it filled is not known.
+ * it, and never more than the largest of those still open can close. But never
+ * less than that one can close beyond what the entry can still fill: a fill of
+ * one exit need not make its sibling smaller. Nothing once every exit is done.
+ * The entry is also the orders it replaced, which may have filled in part
+ * before. Undefined when what it filled is not known.
  */
 export function reservedBy(leg: Leg, orders: Order[]): number | undefined {
   const makes = makesIt(leg)
@@ -108,8 +110,12 @@ export function reservedBy(leg: Leg, orders: Order[]): number | undefined {
   // The largest, not all: a fill of one exit can also show as less remaining of its sibling.
   const closed = Math.max(0, ...exits.flatMap((o) => o.legs.filter(closes).map((l) => executedLeg(o.status, l))))
   // An answer without any exit does not say that there is none.
-  const most = exits.length ? Math.max(...open.flatMap((o) => o.legs.filter(closes).map((l) => l.remainingQuantity ?? l.quantity))) : Infinity
-  return Math.max(0, Math.min(filled - closed, most))
+  if (!exits.length) return filled
+  const most = Math.max(...open.flatMap((o) => o.legs.filter(closes).map((l) => l.remainingQuantity ?? l.quantity)))
+  // Of an entry and the order that replaces it only one fills.
+  const working = entries.filter((o) => !isDone(o)).flatMap((o) => o.legs.filter(makes).map((l) => l.quantity - executedLeg(o.status, l)))
+  const toFill = working.length ? Math.min(...working) : 0
+  return Math.max(0, most - toFill, Math.min(most, filled - closed))
 }
 
 /**

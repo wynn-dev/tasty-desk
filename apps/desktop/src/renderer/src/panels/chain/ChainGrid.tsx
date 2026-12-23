@@ -799,6 +799,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const resize = () => {
       if (!resized() && dpr === (window.devicePixelRatio || 1)) return
       relayout()
+      // A taller grid at the bottom has less to scroll: the browser has moved the rows, and says so a frame later.
+      onScroll()
       show()
     }
 

@@ -310,14 +310,16 @@ const chainHands = () => {
       for (; n > 0; n--) await new Promise(requestAnimationFrame)
     },
     // a task of its own right after a frame, as a click is
-    afterFrame: () =>
-      new Promise((r) =>
-        requestAnimationFrame(() => {
-          const c = new MessageChannel()
-          c.port1.onmessage = r
-          c.port2.postMessage(0)
-        })
-      ),
+    afterFrame: async () => {
+      await w.hands.frames(1)
+      await w.hands.task()
+    },
+    task: () =>
+      new Promise((r) => {
+        const c = new MessageChannel()
+        c.port1.onmessage = r
+        c.port2.postMessage(0)
+      }),
     cell: (line?: number) => {
       const g = el.__grid
       const r = line === undefined ? g.levels().atm : g.visibleRows()[0] + line
@@ -356,6 +358,35 @@ test('chain: a new size never blanks the prices, and a click right then stages t
   expect(await staged()).toHaveLength(3)
 })
 
+test('chain: scrolled to the bottom, a grid that grows shows and stages the option that stays there', async () => {
+  const { page, chain, staged } = await openChain()
+  await chain.getByRole('button', { name: '±40', exact: true }).click()
+  await drawnAtMoney(chain)
+  await page.evaluate(chainHands)
+  const { before, first, later } = await page.evaluate(async () => {
+    const { hands } = window as any
+    const header = document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement
+    const scroller = document.querySelector('[data-panel="chain"] .grid-scroll') as HTMLElement
+    header.style.marginBottom = '88px'
+    await hands.frames(3)
+    scroller.scrollTop = scroller.scrollHeight
+    await hands.frames(3)
+    const before = scroller.scrollTop
+    // within a frame, as a window's new size is: the scroll event only comes with the next one
+    header.style.marginBottom = '0px'
+    await hands.task()
+    const at = hands.cell(2)
+    hands.press(at)
+    const first = { top: scroller.scrollTop, symbol: at.symbol }
+    await hands.frames(3)
+    return { before, first, later: { top: scroller.scrollTop, symbol: hands.cell(2).symbol } }
+  })
+  // the browser moved the rows down: there is no more to scroll
+  expect(first.top).toBeLessThan(before)
+  expect(first).toEqual(later)
+  await expect.poll(staged).toEqual([first.symbol])
+})
+
 test('chain: a press before moved rows are on the screen stages nothing, not the neighbour that comes there', async () => {
   const { page, chain, staged } = await openChain()
   await chain.getByRole('button', { name: '±40', exact: true }).click()
@@ -363,6 +394,8 @@ test('chain: a press before moved rows are on the screen stages nothing, not the
   await page.evaluate(chainHands)
   for (const how of ['the header grows', 'back to the money', 'another expiration'] as const) {
     if (how === 'back to the money') {
+      // small enough that the money is out of view at the top
+      await page.evaluate(() => ((document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = '200px'))
       await chain.locator('canvas.grid-canvas').hover()
       await page.mouse.wheel(0, -2000)
       await page.mouse.move(0, 0)
@@ -373,7 +406,7 @@ test('chain: a press before moved rows are on the screen stages nothing, not the
       const { hands } = window as any
       const at = hands.cell(3)
       const el = document.querySelector('[data-panel="chain"] canvas.grid-canvas') as any
-      if (how === 'the header grows') (document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = '200px'
+      if (how === 'the header grows') (document.querySelector('[data-panel="chain"] .opt-header') as HTMLElement).style.marginBottom = '40px'
       else if (how === 'another expiration') {
         const grid = el.__grid
         ;(document.querySelector('[data-panel="chain"] .exp-strip button.on + button') as HTMLElement).click()

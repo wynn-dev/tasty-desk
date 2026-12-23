@@ -24,8 +24,8 @@ test('boots into the simulator with streaming prices', async () => {
   await expect.poll(spyLast, { timeout: 15_000 }).not.toBe(first)
   await expect(panel(page, 'positions').locator('tbody tr').first()).toBeVisible()
   const chart = panel(page, 'chart')
-  await expect(chart).toContainText('Enter a symbol')
-  await pickSymbol(chart, 'SPY')
+  // a new desk opens on the first symbol of the watchlist
+  await expect(chart.locator('.symbol-input input')).toHaveValue('SPY')
   await expect(chart.locator('canvas').first()).toBeVisible()
 })
 

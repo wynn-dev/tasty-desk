@@ -37,64 +37,72 @@ interface Node { type: string; size: number; data: Node[] }
 const columnsOf = (n: Node): Node[] => (n.data.length === 3 ? n.data : columnsOf(n.data.find((d) => d.type === 'branch')!))
 const groupWidth = (page: Page, kind: string) => panel(page, kind).evaluate((el) => Math.round(el.closest('.dv-groupview')!.getBoundingClientRect().width))
 
-test('no result and no lost connection moves the desk by a pixel, at any size', async () => {
-  const server = await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'reject-later' })
-  a = await launch({ server })
-  const { page } = a
-  await expectConnected(page)
-  await expect(panel(page, 'chart').locator('.symbol-input input')).not.toHaveValue('')
-  await showTab(page, 'Positions')
-  const before = await desk(page)
-  expect(before.length).toBeGreaterThan(6)
+/** The desk once it has settled in its window. */
+const settled = async (page: Page) => {
+  let last: string[] = []
+  await expect.poll(async () => {
+    const was = last
+    last = await desk(page)
+    return was.length > 0 && was.join() === last.join()
+  }).toBe(true)
+  return last
+}
 
-  // unknown
-  await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
-  await expect(results(page)).toContainText('Outcome unknown')
-  expect(await desk(page), 'an unknown outcome').toEqual(before)
-  // failed
-  await tryPlaceOrder(page, limit('MSFT', 1.02) as any)
-  await expect(results(page)).toContainText('Rejected: ')
-  await expect(page.locator('.results-more')).toHaveText('1 more')
-  expect(await desk(page), 'a rejected order').toEqual(before)
-  // done
-  await placeOrder(page, limit('NVDA') as any)
-  await expect(doneResult(page)).toContainText('Sent #')
-  expect(await desk(page), 'a sent order').toEqual(before)
-  // the list opens over the desk, upward
-  await openResults(page)
-  await expect(results(page)).toHaveCount(2)
-  expect(await desk(page), 'the open list').toEqual(before)
-  const [list, bar] = [await page.locator('.results-list').boundingBox(), await page.locator('.statusbar').boundingBox()]
-  expect(list!.y).toBeGreaterThan(0)
-  expect(list!.y + list!.height).toBeLessThanOrEqual(bar!.y + 1)
-  await page.keyboard.press('Escape')
-  await expect(page.locator('.results-list')).toHaveCount(0)
-  // what worked has faded; the others stay
-  await expect(doneResult(page)).toHaveCount(0, { timeout: 8000 })
-  await expect(results(page)).toContainText('Rejected: ')
+for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
+  test(`no result and no lost connection moves the desk by a pixel, in a window of ${width} by ${height}`, async () => {
+    const server = await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'reject-later' })
+    a = await launch({ server })
+    const { page } = a
+    await expectConnected(page)
+    await expect(panel(page, 'chart').locator('.symbol-input input')).not.toHaveValue('')
+    await showTab(page, 'Positions')
+    await resize(width, height)
+    const before = await settled(page)
+    expect(before.length).toBeGreaterThan(6)
+    const small = width === 720
+    const more = page.locator('.results-more')
 
-  await resize(720, 480)
-  await expect(page.locator('.results-more')).toHaveText('2 results · Show')
-  const small = await desk(page)
-  await openResults(page)
-  await expect(results(page)).toHaveCount(2)
-  expect(await desk(page), 'the open list in a small window').toEqual(small)
-  await page.keyboard.press('Escape')
+    // unknown
+    await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
+    if (small) await expect(more).toHaveText('1 result · Show')
+    else await expect(results(page)).toContainText('Outcome unknown')
+    expect(await desk(page), 'an unknown outcome').toEqual(before)
+    // failed
+    await tryPlaceOrder(page, limit('MSFT', 1.02) as any)
+    await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
+    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    expect(await desk(page), 'a rejected order').toEqual(before)
+    // done
+    await placeOrder(page, limit('NVDA') as any)
+    if (small) await expect(more).toHaveText('3 results · Show')
+    else await expect(doneResult(page)).toContainText('Sent #')
+    expect(await desk(page), 'a sent order').toEqual(before)
+    // what worked goes by itself; the others stay
+    await expect(more).toHaveText(small ? '2 results · Show' : '1 more', { timeout: 10_000 })
+    await expect(doneResult(page)).toHaveCount(0)
+    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    // the list opens over the desk, upward
+    await openResults(page)
+    await expect(results(page)).toHaveCount(2)
+    expect(await desk(page), 'the open list').toEqual(before)
+    const [list, bar] = [await page.locator('.results-list').boundingBox(), await page.locator('.statusbar').boundingBox()]
+    expect(list!.y).toBeGreaterThan(0)
+    expect(list!.y + list!.height).toBeLessThanOrEqual(bar!.y + 1)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.results-list')).toHaveCount(0)
 
-  await server.stop()
-  servers = []
-  const reconnect = page.locator('.statusbar').getByRole('button', { name: 'Reconnect' })
-  await expect(page.locator('.statusbar .env')).toHaveText('OFFLINE')
-  await expect(reconnect).toBeVisible()
-  await expect(page.locator('.results-more')).toHaveText('2 results · Show')
-  expect(await desk(page), 'offline in a small window').toEqual(small)
-  await resize(1500, 940)
-  await expect(reconnect).toBeVisible()
-  // in the space right beside OFFLINE
-  const [off, re] = [await page.locator('.statusbar .env').boundingBox(), await reconnect.boundingBox()]
-  expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
-  await expect.poll(() => desk(page), 'offline').toEqual(before)
-})
+    await server.stop()
+    servers = []
+    await expect(page.locator('.statusbar .env')).toHaveText('OFFLINE')
+    const reconnect = page.locator('.statusbar').getByRole('button', { name: 'Reconnect' })
+    await expect(reconnect).toBeVisible()
+    // in the space right beside OFFLINE
+    const [off, re] = [await page.locator('.statusbar .env').boundingBox(), await reconnect.boundingBox()]
+    expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
+    await expect(more).toHaveText(width < 1500 ? '2 results · Show' : '1 more')
+    expect(await desk(page), 'offline').toEqual(before)
+  })
+}
 
 test('dismissing an unknown order asks, and is the same in Orders and in the status bar', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
@@ -164,7 +172,6 @@ test('a changed price brings its review, with Send, into view in a low Orders pa
 test('a new desk opens with the first watchlist symbol, room for it, and a bracket that shows what it does', async () => {
   a = await launch()
   const { page } = a
-  await resize(1500, 940)
   await expectConnected(page)
   const chart = panel(page, 'chart')
   const first = await page.evaluate(async () => (await window.tasty.init()).boot.watchlists.lists[0]!.items[0]!)
@@ -183,16 +190,36 @@ test('a new desk opens with the first watchlist symbol, room for it, and a brack
   await showTab(page, 'Orders')
   const orders = panel(page, 'orders')
   await expect(orders.getByRole('button', { name: /^Cancel/ }).first()).toBeVisible()
-  // every cell and column heading beside a button is whole: nothing lies over it
+  /** What lies under a button or outside the window, of the headings and of every order's status. */
   const covered = () =>
     orders.evaluate((el) => {
-      const buttons = [...el.querySelectorAll('tbody button')].filter((b) => /^Cancel/.test(b.textContent ?? '')).map((b) => b.getBoundingClientRect())
-      return [...el.querySelectorAll('thead th')].filter((th) => /^(Status|Fill)$/.test(th.textContent!.trim())).map((th) => {
-        const r = th.getBoundingClientRect()
-        return { name: th.textContent!.trim(), shown: r.width > 0 && r.right <= innerWidth && !buttons.some((b) => b.left < r.right - 1 && b.right > r.left + 1) }
-      })
+      const rows = [...el.querySelectorAll('tbody tr')]
+      const buttons = rows.flatMap((r) => [...r.querySelectorAll('td.actions button')]).map((b) => b.getBoundingClientRect())
+      const hidden = (cell: Element) => {
+        const text = document.createRange()
+        text.selectNodeContents(cell)
+        const r = text.getBoundingClientRect()
+        return r.width === 0 || r.right > innerWidth || buttons.some((b) => b.left < r.right - 1 && b.right > r.left + 1)
+      }
+      return { rows: rows.length, hidden: [...el.querySelectorAll('thead th:is(:nth-child(6), .fill), tbody td:nth-child(6)')].filter(hidden).map((c) => c.textContent) }
     })
-  await expect.poll(covered).toEqual([{ name: 'Status', shown: true }, { name: 'Fill', shown: true }])
+  // The middle as wide as on a new desk of 1500, also where the screen let the window open no wider than itself.
+  await resize(inner < 1500 ? 1760 : 1500, 940)
+  await expect.poll(covered).toEqual({ rows: 3, hidden: [] })
+})
+
+test('on a new desk the strategy builder shows all four legs of an iron condor', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-groupview').filter({ has: page.locator('[data-panel="chart"]') }).getByRole('button', { name: 'Add panel' }).click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await chain.getByRole('button', { name: /Strateg|Build/ }).first().click()
+  await chain.getByRole('tab', { name: 'Iron condor' }).click()
+  const legs = chain.locator('.sb-legs tbody tr')
+  await expect(legs).toHaveCount(4)
+  for (const leg of await legs.all()) await expect(leg).toBeInViewport({ ratio: 1 })
 })
 
 test('the chart toolbar has the same height with and without a symbol', async () => {
@@ -204,12 +231,12 @@ test('the chart toolbar has the same height with and without a symbol', async ()
   await chart.locator('.link-picker > button').click()
   await chart.locator('.link-menu .link-none').click()
   const height = () => chart.locator('.toolbar').first().evaluate((el) => el.getBoundingClientRect().height)
-  const heights = new Set<number>()
+  await expect(chart).toContainText('Enter a symbol')
+  const heights = new Set([await height()])
   for (const s of ['AAPL', 'SPY', '/ES']) {
     await pickSymbol(chart, s)
     heights.add(await height())
   }
-  heights.add(await height())
   expect([...heights]).toHaveLength(1)
 })
 

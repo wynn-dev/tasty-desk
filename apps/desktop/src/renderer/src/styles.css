@@ -1018,7 +1018,7 @@ td.clickable:hover {
   position-anchor: --menu;
   top: anchor(bottom);
   left: min(anchor(left), 100vw - 100px);
-  z-index: 50;
+  z-index: 1000;
   display: flex;
   gap: 4px;
   padding: 6px;
@@ -1045,7 +1045,7 @@ td.clickable:hover {
 .search-hits {
   left: min(anchor(left), 100vw - 268px);
   margin-top: 4px;
-  z-index: 60;
+  z-index: 1000; /* over the dividers between groups too */
   width: 260px;
   background: var(--panel-2);
   border: 1px solid var(--line);

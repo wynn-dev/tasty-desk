@@ -330,7 +330,7 @@ test('Positions: slipping off Close onto the row does not select its underlying'
   await page.mouse.up()
   const symbol = panel(page, 'ticket').locator('.symbol-input input').first()
   await page.evaluate(() => window.tasty.resolve('AAPL'))
-  await expect(symbol).toHaveValue('')
+  await expect(symbol).toHaveValue('SPY') // what a new desk opens with
   await row.locator('td').first().click()
   await expect(symbol).toHaveValue('AAPL')
 })

@@ -682,6 +682,9 @@ test('no blue in the link groups, and the hints can be read', async () => {
   expect(Math.max(r!, g!, b!) - Math.min(r!, g!, b!)).toBeLessThan(10)
   await expect(dot).toHaveAccessibleName('Link group white')
 
+  // the white group has no symbol yet
+  await panel(page, 'chart').locator('.link-picker > button').click()
+  await panel(page, 'chart').locator('.link-menu .link-blue').click()
   const contrast = await page.locator('.empty').first().evaluate((el) => {
     const lum = (css: string) => {
       const [r, g, b] = css.match(/[\d.]+/g)!.map((v) => Number(v) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))

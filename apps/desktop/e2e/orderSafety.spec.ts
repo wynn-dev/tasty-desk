@@ -248,16 +248,15 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
   const win = await a.app.browserWindow(page)
   const date = rows.nth(1).locator('td:nth-child(5) .whole')
   // in a narrow window nothing cuts or covers the date
-  await win.evaluate((w) => w.setSize(1024, 920))
+  await win.evaluate((w) => w.setSize(800, 920))
   await expect.poll(() => rows.nth(1).evaluate((el) => getComputedStyle(el).display)).toBe('flex')
   await expect(date).toBeInViewport({ ratio: 1 })
   await date.click({ trial: true })
-  // at the app's own width Cancel is whole
-  await win.evaluate((w) => w.setSize(1500, 920))
   const past = () =>
     rows.nth(1).evaluate((el) => el.querySelector('.actions button')!.getBoundingClientRect().right - el.closest('.dv-groupview')!.getBoundingClientRect().right)
-  await expect.poll(past).toBeLessThanOrEqual(0)
-  // and there the date goes under its GTD, so that it takes no room from the rest
+  // in columns with little room the date goes under its GTD, so that it takes none from the rest
+  await win.evaluate((w) => w.setSize(1024, 920))
+  await expect.poll(() => rows.nth(1).evaluate((el) => getComputedStyle(el).display)).toBe('table-row')
   const under = () =>
     date.evaluate((el) => {
       const gtd = document.createRange()
@@ -265,6 +264,12 @@ test('Orders shows the date of a GTD order, and never a small quantity as 0', as
       return el.getBoundingClientRect().top - gtd.getBoundingClientRect().bottom
     })
   await expect.poll(under).toBeGreaterThan(-3)
+  await expect.poll(past).toBeLessThanOrEqual(0)
+  // at the app's own width Cancel is whole
+  await win.evaluate((w) => w.setSize(1500, 920))
+  await expect.poll(past).toBeLessThanOrEqual(0)
+  await expect(date).toBeInViewport({ ratio: 1 })
+  await date.click({ trial: true })
 })
 
 const cancelsOf = (page: Launched['page'], orderId: string) =>

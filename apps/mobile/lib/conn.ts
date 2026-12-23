@@ -350,6 +350,8 @@ export async function pair(input: PairInput): Promise<void> {
     client.close()
     setClient(null)
   }
+  // iOS keeps keys when an app is deleted, and a server never registers one twice, not even a revoked device's: an unpaired phone starts with new ones.
+  if (!conn.get().pairing) await forgetDeviceKeys()
   const key = await deviceKey()
   const c = makeClient(url, undefined, key)
   setClient(c)

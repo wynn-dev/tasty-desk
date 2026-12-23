@@ -182,6 +182,35 @@ export async function pickSymbol(scope: ReturnType<Page['locator']>, symbol: str
   await input.press('Enter')
 }
 
+/**
+ * Click a price in the chain, `rows` below the strike at the money, as a person does: once it is drawn,
+ * and still where the pointer went (`unquoted`: a dash will do). Returns the option clicked.
+ */
+export async function clickOption(page: Page, chain: ReturnType<Page['locator']>, column: 'cBid' | 'cAsk' | 'pBid' | 'pAsk', { rows = 0, unquoted = false } = {}) {
+  const cell = () =>
+    chain.locator('canvas.grid-canvas').evaluate(
+      (el: any, [column, rows, unquoted]) => {
+        const g = el.__grid
+        const r = g?.levels().atm + rows
+        if (!g?.still() || !(unquoted ? /./ : /\d/).test(g.drawn(r, column) ?? '')) return null
+        const { left, top } = el.getBoundingClientRect()
+        const { x, y } = g.cellPoint(r, column)
+        const { strike, call, put } = g.getRow(r)
+        return { x: left + x, y: top + y, strike: strike as number, symbol: (column[0] === 'c' ? call : put) as string }
+      },
+      [column, rows, unquoted] as const
+    )
+  let at = await cell()
+  await expect(async () => {
+    at = await cell()
+    expect(at).toBeTruthy()
+    await page.mouse.move(at!.x, at!.y)
+    expect(await cell()).toEqual(at)
+  }).toPass({ timeout: 15_000 })
+  await page.mouse.click(at!.x, at!.y)
+  return at!
+}
+
 /** Main-process test handles (see installTestHooks in src/main/index.ts). */
 export interface TestHooks {
   auth: 'allow' | 'deny' | 'wait'

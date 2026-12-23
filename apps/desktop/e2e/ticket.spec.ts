@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { expectConnected, launch, panel, pickSymbol, type Launched } from './app'
+import { clickOption, expectConnected, launch, panel, pickSymbol, type Launched } from './app'
 
 // The ticket never keeps a price, size or side from something else
 // (order-safety round 3, findings 9, 10 and 16), against a simulator server.
@@ -62,21 +62,15 @@ test('9: a chain click on a quote from a lost connection stages no price', async
   await page.locator('.add-menu').getByText('Option Chain').click()
   const chain = panel(page, 'chain')
   await pickSymbol(chain, 'SPY')
-  const canvas = chain.locator('canvas.grid-canvas')
-  await expect.poll(() => canvas.evaluate((el: any) => el.__grid?.getRow(3)?.cAsk ?? '')).toMatch(/\d/)
-  const box = (await canvas.boundingBox())!
-  // the strikes at the money are in view however small the window
-  const atm = (await canvas.evaluate((el: any) => el.__grid.levels().atm)) as number
-  const askOf = (row: number) => canvas.evaluate((el: any, r) => el.__grid.cellPoint(r, 'cAsk'), row) as Promise<{ x: number; y: number }>
-  const pt = await askOf(atm)
   const t = ticketOf(page)
-  await page.mouse.click(box.x + pt.x, box.y + pt.y)
-  await expect(t.ticket.locator('.legs')).toContainText(/SPY .*C/)
+  // the strikes at the money are in view however small the window
+  const first = await clickOption(page, chain, 'cAsk')
+  await expect(t.ticket.locator('.legs')).toContainText(new RegExp(`SPY .* ${first.strike}C`))
   await expect(t.price).toHaveValue(/\d/)
   await a.server.stop()
   await expect(page.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/, { timeout: 30_000 })
-  const other = await askOf(atm + 1)
-  await page.mouse.click(box.x + other.x, box.y + other.y)
+  const other = await clickOption(page, chain, 'cAsk', { rows: 1, unquoted: true })
+  await expect(t.ticket.locator('.legs')).toContainText(new RegExp(`SPY .* ${other.strike}C`))
   await expect(t.price).toHaveValue('')
   await expect(t.price).toHaveAttribute('placeholder', '0.00')
   await expect(t.review).toBeDisabled()

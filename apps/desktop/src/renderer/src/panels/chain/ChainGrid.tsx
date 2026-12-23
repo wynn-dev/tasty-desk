@@ -277,6 +277,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     let hoverCol: Col | null = null
     let maxOi = 0
     let raf = 0
+    /** the rows have a new place that is not on the screen yet: a press now is meant for what was there */
+    let moving = false
     let flashTimer: number | null = null
     let destroyed = false
 
@@ -287,7 +289,12 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     /** The strikes stay in view: at the edge of the panel, over the quotes, when their place is beyond it. */
     const strikeLeft = () => Math.max(scrollLeft, Math.min(layout.strikeX, scrollLeft + panelW - layout.strikeW))
     const schedule = () => {
-      if (!raf && !destroyed) raf = requestAnimationFrame(paint)
+      if (!raf && !destroyed) raf = requestAnimationFrame(show)
+    }
+    /** Paint within a frame: what is painted is what the reader sees next. */
+    const show = () => {
+      paint()
+      moving = false
     }
     const touch = (r: number, bits: number) => {
       if (r < 0) return
@@ -380,8 +387,10 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const centre = (force = false) => {
       if (force) place.current.moved = false
       if (place.current.moved || !levels || !roomy) return
+      const was = firstRow()
       scrollEl.scrollTop = ROW_H * Math.round(levels.spot - (h - HEADER_H) / 2 / ROW_H)
       scrollTop = scrollEl.scrollTop
+      if (firstRow() !== was) moving = true
       fullDirty = true
       schedule()
     }
@@ -745,8 +754,10 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const spare = Math.ceil(Math.max(nameRoom, twoMarks, widths.get('spot')!))
       ;({ w, ...layout } = layoutColumns(panelW, live.current.columns, new Map(widths).set('strike', least), Math.max(least, widestStrike + 2 * GUTTER_LEAN), widestStrike + 2 * spare, widestStrike + 2 * GUTTER_WIDE))
       gutter = Math.floor((layout.strikeW - widestStrike) / 2)
-      // Measured with the grid in it: a scrollbar under the columns takes some of the height.
+      // Measured with the grid in it: a scrollbar under the columns takes some of the height,
+      // but not one that only the canvas's own old width needs.
       scrollEl.style.overflow = ''
+      canvas.style.width = `${panelW}px`
       spacer.style.width = w > panelW ? `${w}px` : ''
       h = scrollEl.clientHeight
       roomy = panelW >= least + widths.get('ask')! && h >= HEADER_H + ROW_H
@@ -756,13 +767,12 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       }
       // The scroll ends on a whole row too.
       spacer.style.height = `${HEADER_H + n * ROW_H + (Math.max(0, h - HEADER_H) % ROW_H)}px`
-      seen = `${scrollEl.clientWidth}x${scrollEl.clientHeight}x${dpr}`
+      seen = `${scrollEl.clientWidth}x${scrollEl.clientHeight}`
       const [pw, ph] = [Math.round(panelW * dpr), Math.round(h * dpr)]
       if (canvas.width !== pw || canvas.height !== ph) {
         canvas.width = pw
         canvas.height = ph
       }
-      canvas.style.width = `${panelW}px`
       canvas.style.height = `${h}px`
       // Open with the strikes and the calls beside them in view, and stay where the reader scrolls to.
       scrollEl.scrollLeft = readerLeft.current ?? layout.calls.find((c) => layout.strikeX + layout.strikeW - c.x <= panelW)?.x ?? 0
@@ -783,8 +793,13 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       fullDirty = true
       schedule()
     }
+    const resized = () => `${scrollEl.clientWidth}x${scrollEl.clientHeight}` !== seen
+    const still = () => !moving && !resized()
+    /** A new size empties the canvas: it is painted in the same frame, or the reader sees no prices and clicks on none. */
     const resize = () => {
-      if (`${scrollEl.clientWidth}x${scrollEl.clientHeight}x${window.devicePixelRatio || 1}` !== seen) relayout()
+      if (!resized() && dpr === (window.devicePixelRatio || 1)) return
+      relayout()
+      show()
     }
 
     const onScroll = () => {
@@ -871,8 +886,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       look()
     }
     const pick = (e: MouseEvent) => {
-      // A scroll event may still be on its way. Don't pick through it.
-      if (Math.abs(scrollEl.scrollTop - scrollTop) >= 1 || Math.abs(scrollEl.scrollLeft - scrolledTo) >= 1) return
+      // A scroll event, a new size or a frame may still be on its way. Don't pick through it.
+      if (!still() || Math.abs(scrollEl.scrollTop - scrollTop) >= 1 || Math.abs(scrollEl.scrollLeft - scrolledTo) >= 1) return
       const { r, col, strike, spot } = onMove(e)
       if (spot) return { key: 'centre', act: () => centre(true) }
       if (r < 0) return
@@ -939,6 +954,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       },
       /** false while the grid only says that there is not enough room */
       roomy: () => roomy,
+      /** the rows are where the screen shows them: a press now picks */
+      still,
       /** the text last painted in a cell */
       drawn: (row: number, id: string) => drawnText[row * slots + [...layout.calls, ...layout.puts].findIndex((c) => handleId(c) === id)],
       visibleRows: () => [firstRow(), lastRow()],
@@ -960,7 +977,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     const ro = new ResizeObserver(resize)
     ro.observe(scrollEl)
     readLevels()
-    resize()
+    relayout()
     // The strike window moved under a reader who had scrolled: keep their strikes where they were.
     const was = place.current
     if (was.moved && was.topStrike !== undefined) {
@@ -968,8 +985,9 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       scrollEl.scrollTop = (r < 0 ? 0 : r) * ROW_H + was.offset
       scrollTop = scrollEl.scrollTop
     }
-    if (raf) cancelAnimationFrame(raf)
     paint()
+    moving = true
+    schedule()
 
     return () => {
       destroyed = true

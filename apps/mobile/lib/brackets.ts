@@ -48,14 +48,15 @@ export const dropBracket = (id: string) => saveBrackets(brackets.get().filter((b
 /**
  * `b`, by what is known of its exits now; undefined: none can be lost any more.
  * The same rule as the desktop's (`followed` in its uncertain.ts). While more is
- * about to be heard nothing new is said. One that ended without a fill is kept
+ * about to be heard nothing new is said. What was said stays, whatever came
+ * since, until it is dismissed, an order of that exit works again or an exit
+ * filled in full. One that ended without a fill is kept
  * for 30 days, because a fill can be reported late.
  */
 export function judged(b: SentBracket, x: BracketExits, now = Date.now()): SentBracket | undefined {
-  const lost = x.lost.filter((l) => {
-    const seen = b.seen[l.exit]
-    return !(seen && l.ended.every((id) => seen.includes(id))) && (!x.wait || b.lost.some((y) => y.exit === l.exit))
-  })
+  const said = (l: LostExit) => b.lost.some((y) => y.exit === l.exit)
+  const seen = (l: LostExit) => !!b.seen[l.exit] && l.ended.every((id) => b.seen[l.exit]!.includes(id))
+  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
   const over = x.over && !x.wait && !lost.length
   const endedAt = over && !x.filled ? (b.endedAt ?? now) : undefined
   if (over && (x.filled || now - endedAt! > FORGET_MS)) return undefined

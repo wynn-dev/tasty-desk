@@ -440,8 +440,16 @@ describe('a bracket this phone sent loses an exit', () => {
   }
   const said = () => app.brackets.get().flatMap((b) => b.lost.map((x) => x.text))
   const wait = () => vi.advanceTimersByTimeAsync(5000)
+  /** Both its own record and the account say so. */
+  const become = async (list: Order[]) => {
+    app.putIntents({ ...app.intents.get().find((i) => i.id === 'i1')!, updatedAt: ++version, broker: broker({ orderId: '1', complexOrderId: '50', orders: rowsOf(list) as never }) })
+    await arrive(list)
+    await wait()
+  }
+  let version = 0
 
   beforeEach(async () => {
+    version = 1e13
     orders = WORKS
     const reviewed = intentOf({ operation: 'bracket', createdAt: Date.now(), expiresAt: Date.now() + 120_000, request: { 'trigger-order': { legs: [{ symbol: 'MSFT', 'instrument-type': 'Equity', action: 'Buy to Open' }] }, orders: [{ 'order-type': 'Limit', legs: [leg('2')] }, { 'order-type': 'Stop', legs: [leg('3')] }] } })
     world.server.intents.set('i1', reviewed)
@@ -494,6 +502,19 @@ describe('a bracket this phone sent loses an exit', () => {
     expect(said()).toEqual([expect.stringMatching(/#4 Rejected/)])
   })
 
+  it('one that was said stays when no entry fills after all, until it is dismissed', async () => {
+    const stop = held('3', 'Rejected', { rejectReason: 'Exchange closed.' })
+    await become([held('1', 'Live'), held('2', 'Contingent'), stop])
+    expect(said()).toEqual([expect.stringMatching(/^No stop loss .* if its entry filled/)])
+    const none = [held('1', 'Cancelled'), held('2', 'Cancelled'), stop]
+    await become(none)
+    expect(said()).toEqual([expect.stringMatching(/^No stop loss /)])
+    const [b] = app.brackets.get()
+    app.dismissLost(b.id, b.lost[0])
+    await become([...none])
+    expect(said()).toEqual([])
+  })
+
   it('it happened while the app was closed, and the bracket is older than what the server lists', async () => {
     await forceQuit()
     await arrive(REJECTED)
@@ -535,9 +556,10 @@ describe('a bracket this phone sent loses an exit', () => {
   })
 
   it('one without a fill is kept 30 days, as a fill can be reported late', async () => {
+    await become([held('1', 'Live'), held('2', 'Contingent'), held('3', 'Contingent')])
     const none = [held('1', 'Cancelled'), held('2', 'Cancelled'), held('3', 'Cancelled')]
-    await heard({ broker: broker({ orderId: '1', complexOrderId: '50', orders: rowsOf(none) as never }) })
-    await arrive(none)
+    await become(none)
+    expect(said()).toEqual([])
     vi.setSystemTime(Date.now() + 29 * DAY)
     await arrive([...none])
     expect(app.brackets.get()).toHaveLength(1)

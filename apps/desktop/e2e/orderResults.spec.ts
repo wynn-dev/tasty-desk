@@ -568,14 +568,22 @@ const cancelGroup = (page: Page) =>
     const complexOrderId = (await window.tasty.intents()).find((i) => i.operation === 'bracket')!.broker!.complexOrderId!
     await window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', complexOrderId }])).id)
   })
-/** The stop is changed from this computer to a limit of 905. */
-const toLimit = () =>
-  a.page.evaluate(async () => {
+/** The working order of that type in the account, once `page` lists it. */
+async function listed(page: Page, type: string, price?: number) {
+  const find = () => page.evaluate(async ([type, price]) => (await window.tasty.accountSnapshot()).orders.find((o) => o.orderType === type && o.status === 'Live' && (!price || o.price === price))?.id, [type, price] as const)
+  await expect.poll(find).toBeTruthy()
+  return (await find())!
+}
+/** The stop is changed to a limit of 905, from `page`. */
+const toLimit = async (page = a.page) =>
+  page.evaluate(async (orderId) => {
     const t = (window as any).tasty
-    const orderId = (await t.accountSnapshot()).orders.find((o: any) => o.orderType === 'Stop').id
     const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Limit', timeInForce: 'GTC', price: 905, priceEffect: 'Credit' } })
     return (await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
-  })
+  }, await listed(page, 'Stop'))
+/** The bracket's own take profit of 900 is cancelled from this computer. */
+const cancelTakeProfit = async () =>
+  a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), await listed(a.page, 'Limit', 900))
 const noStop = /No stop loss working · #\d+/
 
 test('offline restart: an undismissed rejected stop is said without the server too, until dismissed', async () => {
@@ -772,11 +780,7 @@ test('a stop that became a limit is not reported as a rejected stop', async () =
     await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
     await say('plain')
     expect(await toLimit()).toBe('accepted')
-    await a.page.evaluate(async () => {
-      const t = (window as any).tasty
-      const orderId = (await t.accountSnapshot()).orders.find((o: any) => o.orderType === 'Limit' && o.status === 'Live' && o.price === 900).id
-      await t.cancelOrders((await t.planCancels([{ accountNumber: '5WT00001', orderId }])).id)
-    })
+    await cancelTakeProfit()
     await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
     await quit()
     expect(await say('reject Limit')).toBe('Rejected')
@@ -784,6 +788,49 @@ test('a stop that became a limit is not reported as a rejected stop', async () =
     await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Rejected'])
     await expect.poll(lostExits).toEqual(both)
     expect(await saidEnded()).toBe('Cancelled, Cancelled, Rejected: Exchange closed')
+  })
+})
+
+test('a stop that became a limit stays said when the take profit is cancelled, also after a restart', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    expect(await toLimit()).toBe('accepted')
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await cancelTakeProfit()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await a.page.waitForTimeout(500)
+    expect(await lostExits()).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await a.page.waitForTimeout(500)
+    expect(await lostExits()).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
+test('a stop changed to a limit on another device is said, though the take profit was cancelled from here', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await cancelTakeProfit()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Live'])
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      expect(await toLimit(other.page)).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+    expect(await saidEnded()).toBe('Cancelled, Cancelled')
   })
 })
 

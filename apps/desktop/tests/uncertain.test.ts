@@ -375,6 +375,33 @@ describe('a bracket is followed until none of its exits can be lost', () => {
     expect(lost(seenLost(hear(said, at('Filled', 'Expired', 'Rejected'))!, ids(said, 'stop loss')))).toEqual(['take profit', 'stop loss'])
   })
 
+  it('one that was dismissed is news again when it worked meanwhile, also while nobody looked', () => {
+    const row = (id: string, status: string, orderType: string, from?: string) => ({ id, status, orderType, replacesOrderId: from, accountNumber: 'A1', complexOrderId: '50', quantity: 1, legs: [leg(id === '1' ? 'Buy to Open' : 'Sell to Close')] })
+    const see = (a: SentAction, ...exits: any[]) => {
+      const orders = [row('1', 'Filled', 'Limit'), row('2', 'Live', 'Limit'), ...exits]
+      const i = { ...at('Filled', 'Live'), broker: { orderId: '1', complexOrderId: '50', orders } }
+      return followed(a, bracketExits(i, { orders, intents: [] }, bracketExits(i, { orders, intents: [] }, a.exits, 0).facts, 9000), true, 9000)!
+    }
+    // the stop became a limit, a stop again, and a limit once more
+    const limit = [row('3', 'Cancelled', 'Stop'), row('4', 'Live', 'Limit', '3')]
+    const said = see(sent, ...limit)
+    expect(lost(said)).toEqual(['stop loss'])
+    const seen = seenLost(said, ids(said, 'stop loss'))
+    expect(lost(see(seen, ...limit))).toEqual([])
+    expect(lost(see(seen, limit[0], row('4', 'Cancelled', 'Limit', '3'), row('5', 'Cancelled', 'Stop', '4'), row('6', 'Live', 'Limit', '5')))).toEqual(['stop loss'])
+    // the take profit got another price: no news of the stop
+    const moved = see(seen, ...limit, row('7', 'Live', 'Limit', '2'))
+    expect(lost(moved)).toEqual([])
+  })
+
+  it('one that was said stays when no entry fills after all', () => {
+    const said = hear(sent, at('Live', 'Contingent', 'Rejected'))!
+    expect(lost(said)).toEqual(['stop loss'])
+    const none = hear(said, at('Cancelled', 'Cancelled', 'Rejected'))!
+    expect(lost(none)).toEqual(['stop loss'])
+    expect(lost(hear(seenLost(none, ids(none, 'stop loss')), at('Cancelled', 'Cancelled', 'Rejected')))).toEqual([])
+  })
+
   it('one that turns out to be cancelled by the other one filling is no longer lost', () => {
     const early = hear(sent, at('Filled', 'Live', 'Cancelled'))!
     expect(early.lost).toHaveLength(1)

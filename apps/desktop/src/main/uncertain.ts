@@ -147,15 +147,16 @@ export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'
 /**
  * The stored bracket `a`, by what is known of its exits now: `x` (undefined: nothing is
  * stored of it any more). While more is about to be heard of them nothing new is said.
+ * What was said stays, whatever came since, until it is dismissed, an order of that exit
+ * works again or an exit filled in full.
  * It is kept while an exit can still be lost, or was and nobody dismissed it. When it ended
  * without a fill nothing is lost, but a fill can be heard of late, so it is then kept for as
  * long as a cancel is. `sure`: all there is to know was read; without that none is forgotten.
  */
 export function followed(a: SentAction, x: BracketExits, sure: boolean, now = Date.now()): SentAction | undefined {
-  const lost = x.lost.filter((l) => {
-    const seen = a.lostSeen?.[l.exit]
-    return !(seen && l.ended.every((id) => seen.includes(id))) && (!x.wait || a.lost?.some((y) => y.exit === l.exit))
-  })
+  const said = (l: LostExit) => !!a.lost?.some((y) => y.exit === l.exit)
+  const seen = (l: LostExit) => !!a.lostSeen?.[l.exit] && l.ended.every((id) => a.lostSeen![l.exit]!.includes(id))
+  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
   const over = x.over && !x.wait && !lost.length && !a.failed
   const endedAt = over && !x.filled ? (a.endedAt ?? now) : undefined
   if (over && sure && (x.filled || now - endedAt! > FORGET_MS)) return undefined

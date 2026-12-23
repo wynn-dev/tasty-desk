@@ -186,6 +186,7 @@ describe('the server holds a close to the position it closes', () => {
     working({ 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' })
     working({ 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' })
     working({ 'complex-order-id': 10, 'complex-order-tag': 'OTOCO::order', status: 'Contingent' })
+    working({ 'complex-order-id': 10, 'complex-order-tag': 'OTOCO::trigger-order' }, 'Buy')
     working({}, 'Buy')
     expect((await send(await close())).outcome).toBe('accepted')
   })
@@ -415,6 +416,171 @@ describe('an order that reduced at review never ends beyond zero', () => {
       })
 })
 
+// What the entry of a futures bracket filled is for its exits to close, also while those still wait for the rest of it.
+describe('a close leaves what the exits of a half-filled bracket will close', () => {
+  beforeEach(() => (f = fixture()))
+
+  for (const [side, sign, enter, exit] of [
+    ['long', 1, 'Buy', 'Sell'],
+    ['short', -1, 'Sell', 'Buy']
+  ] as const) {
+    const part = (name: string) => ({ 'complex-order-id': 88, 'complex-order-tag': `OTOCO::${name}` })
+    /** a bracket for 2 whose exits wait, as tastytrade lists it and the server heard */
+    const bracket = (filled: number, status = 'Live') => {
+      const entry = working({ ...part('trigger-order'), status }, enter, 2, 2 - filled)
+      const exits = [1, 2].map(() => working({ ...part('order'), status: 'Contingent' }, exit, 2))
+      f.engine.onOrders('A1', [entry, ...exits].map(mapOrder))
+      return { entry, exits }
+    }
+    /** tastytrade has a newer version of an order; `told`: the server has heard */
+    const now = (raw: any, over: Record<string, unknown>, remaining: number | undefined, told = true) => {
+      Object.assign(raw, over, { 'updated-at': Number(raw['updated-at']) + 5 })
+      raw.legs = [{ ...raw.legs[0], 'remaining-quantity': remaining === undefined ? undefined : String(remaining) }]
+      if (!told) return
+      f.broker.store('A1').orders.set(String(raw.id), mapOrder(raw))
+      f.engine.onOrders('A1', [mapOrder(raw)])
+    }
+    const held = (n: number) => hold(sign * n)
+    const review = (n: number) => close(order(exit, n))
+    const refused = (n: number, why: RegExp) => expect(review(n)).rejects.toThrow(why)
+    const exitsHold = /the exits of bracket #88 will close the 1 its entry filled, so this could open a (short|long)\. Cancel or change that bracket first\./
+
+    it(`${side}: 1 of 2 filled is not there to close, once for both exits, and the rest is`, async () => {
+      bracket(1)
+      held(1)
+      await refused(1, exitsHold)
+      held(3)
+      await refused(3, exitsHold)
+      expect((await send(await review(2))).outcome).toBe('accepted')
+      expect(f.broker.transmits).toHaveLength(1)
+    })
+
+    it(`${side}: nothing filled takes nothing`, async () => {
+      bracket(0)
+      held(1)
+      expect((await send(await review(1))).outcome).toBe('accepted')
+    })
+
+    it(`${side}: a plain order over it that does not say it closes is warned`, async () => {
+      bracket(1)
+      held(1)
+      const i = await f.engine.preview(me, { accountNumber: 'A1', order: order(exit) })
+      expect(i.warnings).toContainEqual({ code: 'also_closing', message: expect.stringMatching(exitsHold) })
+    })
+
+    it(`${side}: an entry that filled completely counts until its exits are live, and then those count, never both`, async () => {
+      const b = bracket(2, 'Filled')
+      held(3)
+      await refused(2, /bracket #88 will close the 2 its entry filled/)
+      for (const o of b.exits) now(o, { status: 'Live' }, 2)
+      await refused(2, /order #\d+ may already close 2/)
+      expect((await send(await review(1))).outcome).toBe('accepted')
+    })
+
+    it(`${side}: exits that are live while the entry still works do not count twice`, async () => {
+      const b = bracket(1)
+      for (const o of b.exits) now(o, { status: 'Live' }, 1)
+      held(2)
+      await refused(2, exitsHold)
+      expect((await send(await review(1))).outcome).toBe('accepted')
+    })
+
+    it(`${side}: an entry cancelled after 1 of 2 counts while its exits wait, and nothing does once they are gone`, async () => {
+      const b = bracket(1, 'Cancelled')
+      held(1)
+      await refused(1, exitsHold)
+      for (const o of b.exits) now(o, { status: 'Cancelled' }, 2)
+      expect((await send(await review(1))).outcome).toBe('accepted')
+    })
+
+    it(`${side}: what filled before the entry was changed counts too`, async () => {
+      const b = bracket(1)
+      now(b.entry, { status: 'Cancelled' }, 1)
+      const changed = working({ ...part('trigger-order'), 'replaces-order-id': b.entry.id }, enter, 1, 1)
+      held(1)
+      await refused(1, exitsHold)
+      now(changed, { status: 'Filled' }, 0)
+      held(3)
+      await refused(2, /bracket #88 will close the 2 its entry filled/)
+      expect((await send(await review(1))).outcome).toBe('accepted')
+    })
+
+    // the entry fills between the review and the send, while someone else closes 1
+    for (const told of [true, false])
+      it(`${side}: the entry fills while the user confirms, ${told ? 'as the server heard' : 'which only tastytrade knows yet'}`, async () => {
+        const { entry } = bracket(0)
+        held(1)
+        const i = await review(1)
+        now(entry, {}, 1, told)
+        expect((await send(i)).outcome).toBe('refused')
+        expect(f.broker.transmits).toHaveLength(0)
+        await refused(1, exitsHold)
+      })
+
+    it(`${side}: a position that shows the fill before the order does is not there to close`, async () => {
+      const { entry } = bracket(0)
+      held(1)
+      now(entry, {}, 1, false)
+      await refused(1, /filled while its position was being read/)
+      await refused(1, exitsHold)
+    })
+
+    const unknown: Record<string, () => unknown> = {
+      'how much of the entry remains is not said': () => now(bracket(0).entry, {}, undefined),
+      'the bracket cannot be read': () => (bracket(0), (f.broker.getComplexOrder = async () => Promise.reject(new Error('timeout')))),
+      'the bracket has no entry': () => working({ ...part('order'), status: 'Contingent' }, exit, 2),
+      'an entry it replaced is gone': () => (bracket(0), working({ ...part('trigger-order'), 'replaces-order-id': 1 }, enter, 1))
+    }
+    for (const [what, happen] of Object.entries(unknown))
+      it(`${side}: nothing is closed when ${what}`, async () => {
+        held(5)
+        const i = await review(1)
+        happen()
+        expect((await send(i)).error).toMatch(/how much of bracket #88 has filled, for its exits to close, is not known.*Cancel or change that bracket first\. Nothing was sent/)
+        expect(f.broker.transmits).toHaveLength(0)
+        await refused(1, /how much of bracket #88 has filled, for its exits to close, is not known/)
+      })
+
+    it(`${side}: a bracket whose outcome is unknown may have filled, until it is acknowledged`, async () => {
+      f.broker.script = () => ({ kind: 'unknown', reason: 'timeout' })
+      const [takeProfit, stopLoss] = [6000 + sign * 100, 6000 - sign * 100]
+      const lost = await send(await f.engine.preview(me, { accountNumber: 'A1', bracket: { entry: order(enter, 2), takeProfit, stopLoss, exitTif: 'GTC' } }))
+      expect(lost.outcome).toBe('unknown')
+      held(1)
+      await refused(1, /how much of an entry whose outcome is unknown \(.*acknowledge it\) has filled/)
+      f.engine.acknowledge(lost.id, 'dev_a', 0)
+      f.broker.script = null
+      expect((await send(await review(1))).outcome).toBe('accepted')
+    })
+
+    it(`${side}: a working close cannot be changed into what the exits will close, at the review and at the send`, async () => {
+      held(1)
+      const mine = await send(await review(1))
+      const raw = f.broker.held.get('A1')!.find((o) => String(o.id) === mine.broker!.orderId)
+      raw.legs = [{ 'instrument-type': 'Future', symbol: ES, quantity: '1', 'remaining-quantity': '1', action: exit, fills: [] }]
+      now(raw, { status: 'Live', 'price-effect': exit === 'Buy' ? 'Debit' : 'Credit' }, 1)
+      const reprice = () => f.engine.preview(me, { accountNumber: 'A1', orderId: String(raw.id), changes: { orderType: 'Limit', timeInForce: 'Day', price: 6050, priceEffect: exit === 'Buy' ? 'Debit' : 'Credit' } })
+      const { entry } = bracket(0)
+      const i = await reprice()
+      now(entry, {}, 1, false)
+      expect((await send(i)).outcome).toBe('refused')
+      expect(f.broker.transmits).toHaveLength(1)
+      await expect(reprice()).rejects.toThrow(/the exits of bracket #88 will close the 1.*Cancel or change that bracket first\. Order #\d+ was there to close that position; it can be cancelled instead/)
+      // with enough for both it can
+      held(2)
+      expect((await send(await reprice())).outcome).toBe('accepted')
+    })
+  }
+
+  it('the exits of an equity bracket say "to Close", which tastytrade enforces: they wait as before', async () => {
+    const legs = (action: LegAction, remaining: number) => [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '2', 'remaining-quantity': String(remaining), action, fills: [] }]
+    working({ 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs: legs('Buy to Open', 1) })
+    working({ 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', status: 'Contingent', legs: legs('Sell to Close', 2) })
+    hold(1, 'AAPL')
+    expect((await send(await f.engine.preview(me, { accountNumber: 'A1', order: order('Sell to Close', 1, 'AAPL', 100) }))).outcome).toBe('accepted')
+  })
+})
+
 describe('against the simulator', () => {
   const flat = '5WT00002'
   const start = async () => {
@@ -487,6 +653,61 @@ describe('against the simulator', () => {
     expect(await s.held(flat, symbol)).toBe(0)
     expect((await s.submit(i)).error).toMatch(/You now hold 0 \/ES\w+, so this would open a short/)
     expect(await s.held(flat, symbol)).toBe(0)
+  }, 30_000)
+
+  for (const [side, enter, exit, takeProfit, stopLoss] of [
+    ['long', 'Buy', 'Sell', 7000, 5000],
+    ['short', 'Sell', 'Buy', 5000, 7000]
+  ] as const)
+    for (const reviewed of ['once 1 of 2 filled', 'before anything filled'] as const)
+      it(`a ${side} bracket half fills, is closed (reviewed ${reviewed}), fills and is stopped out: the position never crosses zero`, async () => {
+        const s = await start()
+        const placed = await s.submit(await s.client.preview({ accountNumber: flat, bracket: { entry: order(enter, 2), takeProfit, stopLoss, exitTif: 'GTC' } }))
+        const [entry, tp, sl] = s.sim.allOrders().filter((o) => o['account-number'] === flat)
+        const symbol = entry.legs[0].symbol as string
+        const history = [0]
+        const fill = async (id: number, fraction?: number) => {
+          await s.fill(flat, id, fraction)
+          history.push(await s.held(flat, symbol))
+        }
+        const review = () => s.client.preview({ accountNumber: flat, order: market(exit, 1), closes: true })
+        const sign = side === 'long' ? 1 : -1
+        let i: OrderIntent | Error
+        if (reviewed === 'before anything filled') {
+          // 1 held from another order, closed elsewhere just as the entry fills 1
+          await fill(Number((await s.submit(await s.client.preview({ accountNumber: flat, order: market(enter, 1) }))).broker!.orderId))
+          i = await review()
+          await fill(Number((await s.submit(await s.client.preview({ accountNumber: flat, order: market(exit, 1) }))).broker!.orderId))
+          await fill(entry.id, 0.5)
+        } else {
+          await fill(entry.id, 0.5)
+          i = await review().catch((e: Error) => e)
+        }
+        expect(history.at(-1)).toBe(sign)
+        const r = i instanceof Error ? undefined : await s.submit(i)
+        if (r?.outcome === 'accepted') await fill(Number(r.broker!.orderId))
+        await fill(entry.id)
+        await fill(sl.id)
+        expect(history.every((n) => n * sign >= 0), history.join(' → ')).toBe(true)
+        expect(history.at(-1)).toBe(0)
+        expect(tp.status).toBe('Cancelled')
+        if (i instanceof Error) expect(i.message).toMatch(/You hold -?1 \/ES\w+ and the exits of bracket #\d+ will close the 1 its entry filled.*Cancel or change that bracket first/)
+        else expect(r!.outcome).toBe('refused')
+        expect(placed.outcome).toBe('accepted')
+      }, 30_000)
+
+  it('once the half-filled bracket is cancelled, what it bought can be closed', async () => {
+    const s = await start()
+    const placed = await s.submit(await s.client.preview({ accountNumber: flat, bracket: { entry: order('Buy', 2), takeProfit: 7000, stopLoss: 5000, exitTif: 'GTC' } }))
+    const group = s.sim.allOrders().filter((o) => o['account-number'] === flat)
+    await s.fill(flat, group[0].id, 0.5)
+    const review = () => s.client.preview({ accountNumber: flat, order: market('Sell', 1), closes: true })
+    await expect(review()).rejects.toThrow(/Cancel or change that bracket first/)
+    await s.submit(await s.client.prepareCancel({ accountNumber: flat, complexOrderId: placed.broker!.complexOrderId!, clientRequestId: crypto.randomUUID() }))
+    while (group.some((o) => o.status !== 'Cancelled')) await new Promise((r) => setTimeout(r, 20))
+    await s.broker.store(flat).resync()
+    await s.fill(flat, Number((await s.submit(await review())).broker!.orderId))
+    expect(await s.held(flat, group[0].legs[0].symbol)).toBe(0)
   }, 30_000)
 
   it('two spellings of one option are one leg twice', async () => {

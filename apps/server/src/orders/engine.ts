@@ -12,6 +12,7 @@ import type {
   IntentOperation,
   IntentOutcome,
   IntentPrincipal,
+  LegEffect,
   Order,
   OrderIntent,
   OrderRequest,
@@ -22,7 +23,7 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
-import { bracketRole, closingLegs, effectOf, effectWords, isOpeningEffect, isPlain, opensInstead, otherCloses, taken } from './effects'
+import { bracketRole, bracketsOver, closingLegs, effectOf, effectWords, entryFilled, groupIdOf, isOpeningEffect, isPlain, opensInstead, otherCloses, taken, type OtherClose } from './effects'
 import { IntentStore, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
@@ -221,6 +222,9 @@ export function replaceBody(o: OrderRequest, externalIdentifier: string): Record
   return body
 }
 
+/** The orders of brackets as tastytrade just answered, by complex order id; one that could not be read is not there. */
+type Brackets = Map<string, Order[]>
+
 interface Facts {
   /** replace, cancel of a group, another cancel: the targets exactly as tastytrade just answered, before any merge */
   answered?: Order[]
@@ -228,6 +232,8 @@ interface Facts {
   group?: Order[]
   /** a bracket's entry, a plain futures order, and one that takes from a position: every position tastytrade just answered */
   held?: Position[]
+  /** an order that takes from a position: the futures brackets over it (`readBrackets`) */
+  brackets?: Brackets
   /** the account's REST snapshot when they were asked for: a later one makes them outdated */
   generation?: number
 }
@@ -995,10 +1001,11 @@ export class OrderEngine {
     const store = port.store(r.account)
     const { generation, readMark } = store
     const held = isEntryIntent(r) || r.context.effects?.some((e) => isPlain(e) || !isOpeningEffect(e.effect)) ? await this.readPositions(port, r.account) : undefined
+    const brackets = await this.readBrackets(port, r.account, r.context.effects?.filter((e) => !isOpeningEffect(e.effect)) ?? [])
     if (r.operation === 'replace' && r.context.original) {
       const o = await port.getOrder(r.account, r.targetOrderId!)
       store.observeOrder(o, readMark)
-      return { answered: [o], held, generation }
+      return { answered: [o], held, brackets, generation }
     }
     if (r.context.resendOf || r.targetComplexId || r.context.listed) {
       let targets: Order[]
@@ -1013,7 +1020,7 @@ export class OrderEngine {
       return { answered: targets, group, generation }
     }
     if (r.operation === 'bracket') return { held }
-    return held ? { held, generation } : {}
+    return held ? { held, brackets, generation } : {}
   }
 
   private async readPositions(port: BrokerPort, account: string): Promise<Position[]> {
@@ -1025,14 +1032,33 @@ export class OrderEngine {
   }
 
   /**
+   * The futures brackets over the positions these legs take from, asked for
+   * after those positions: a position can show a fill of the entry before the
+   * order does here, but not before tastytrade's own answer about it.
+   */
+  private async readBrackets(port: BrokerPort, account: string, legs: Pick<LegEffect, 'symbol' | 'action' | 'quantity'>[]): Promise<Brackets> {
+    const store = port.store(account)
+    const { readMark } = store
+    const read: Brackets = new Map()
+    for (const id of new Set(legs.flatMap((l) => bracketsOver(l, store)))) {
+      try {
+        read.set(id, await this.groupOf(port, account, id, readMark))
+      } catch (e) {
+        this.opts.log?.(`could not read bracket ${id}: ${(e as Error).message}`)
+      }
+    }
+    return read
+  }
+
+  /**
    * What each leg does to its position, and the lines that say so. It throws
    * unless that is certain: the position must be read after the last fill known
    * of, and agree with the one we follow. Only a leg that takes nothing from
    * either one, outside a bracket's entry, may go ahead without. The review is
    * refused when a "to Close" leg, with `closes` any leg, and one in a symbol
    * of `keeps` (what the changed order closes) would do more than close.
-   * `others`: count what else closes the position; not for a change, which
-   * takes the place of its order, so nothing more closes than did before.
+   * `others`: count what else closes the position; for a change, which takes
+   * the place of its order, only what the brackets over it hold.
    */
   private async reviewEffects(
     port: BrokerPort,
@@ -1052,6 +1078,7 @@ export class OrderEngine {
       const store = port.store(account)
       const before = legs.map((l) => this.reconciler.executed(account, l.symbol))
       const held = await this.readPositions(port, account)
+      const brackets = await this.readBrackets(port, account, entry ? [] : legs.filter((l) => !isOpeningEffect(effectOf(l, heldIn(held, l.symbol)))))
       const effects = legs.map((l, i) => {
         const position = heldIn(held, l.symbol)
         const here = store.quantityOf(l.symbol)
@@ -1061,7 +1088,7 @@ export class OrderEngine {
           if (this.executedSince(account, l.symbol, before[i])) throw new Error(`An order in ${l.symbol} filled while its position was being read. Review it again.`)
           if (here !== position) throw new Error(`The ${l.symbol} position here (${here}) is still catching up with tastytrade's (${position}). Review it again in a moment.`)
         }
-        const others = counted ? this.otherCloses(port, account, l) : []
+        const others = counted || (changed && !entry) ? this.otherCloses(port, account, l, brackets, changed) : []
         const more = opensInstead(l, position, others)
         if (more && closing.includes(l)) throw new Error(`${more}.${changed ? ` Order #${changed} was there to close that position; it can be cancelled instead.` : ''}`)
         if (more && !opensInstead(l, position)) warnings.push({ code: 'also_closing', message: `${more}.` })
@@ -1113,9 +1140,20 @@ export class OrderEngine {
     return undefined
   }
 
-  private otherCloses(port: BrokerPort, account: string, leg: Parameters<typeof otherCloses>[0]) {
+  /** What else closes the position a leg closes. For the change of an order (`changed`) that is only what brackets hold, other than its own. */
+  private otherCloses(port: BrokerPort, account: string, leg: Parameters<typeof otherCloses>[0], brackets: Brackets, changed?: string): OtherClose[] {
+    const store = port.store(account)
     const sends = [...this.intents.inFlight(this.opts.env, account).filter((r) => r.dispatch !== 'unknown' || !r.ackAt), ...this.intents.accepted(this.opts.env, account)]
-    return otherCloses(leg, port.store(account), sends)
+    const target = changed ? store.order(changed) : undefined
+    const own = target && groupIdOf(target, store)
+    const filled = (id: string) => {
+      if (id === own) return 0
+      const read = brackets.get(id)
+      // the stream may have told of a new entry since the read
+      const joined = store.workingOrders().filter((o) => groupIdOf(o, store) === id && !read?.some((x) => x.id === o.id))
+      return read && entryFilled(leg, [...read, ...joined].map((o) => this.effective(port, o)))
+    }
+    return otherCloses(leg, store, sends, filled).filter((o) => !changed || o.bracket)
   }
 
   /**
@@ -1126,7 +1164,7 @@ export class OrderEngine {
    * position that shows every fill known of since; a "to Open" one says so to
    * tastytrade itself.
    */
-  private sameEffects(r: IntentRow, port: BrokerPort, held: Position[] = []) {
+  private sameEffects(r: IntentRow, port: BrokerPort, { held = [], brackets = new Map() }: Facts) {
     if (!r.context.effects) throw new Error(`What this does to the position was not known when it was reviewed. Nothing was sent; review it again.`)
     for (const e of r.context.effects) {
       const opening = isOpeningEffect(e.effect)
@@ -1145,8 +1183,8 @@ export class OrderEngine {
       const gone = now !== undefined && !opening && e.effect !== 'reverses' && opensInstead(e, now, [], 'now ')
       if (gone) throw new Error(`${gone}. Nothing was sent; ${r.operation === 'replace' ? `order #${r.targetOrderId} still works and can be cancelled instead` : 'review it again'}.`)
       if (now !== undefined) throw new Error(`The ${e.symbol} position changed since review (${e.position} → ${now}). Nothing was sent; review it again.`)
-      if (r.operation !== 'place') continue
-      const others = this.otherCloses(port, r.account, e)
+      if (isEntryIntent(r)) continue
+      const others = this.otherCloses(port, r.account, e, brackets, r.operation === 'replace' ? r.targetOrderId : undefined)
       const more = taken(others) > e.taken + QTY_EPS && opensInstead(e, e.position, others, 'now ')
       if (more) throw new Error(`${more}. Nothing was sent; review it again.`)
     }
@@ -1189,7 +1227,7 @@ export class OrderEngine {
       if (before.material && canonical(materialOf(o)) !== canonical(before.material))
         throw new Error(`Order ${o.id} changed since the change was reviewed (price, type, time in force or legs); nothing was sent. Review it again.`)
     }
-    if (r.operation !== 'cancel') this.sameEffects(r, port, facts.held)
+    if (r.operation !== 'cancel') this.sameEffects(r, port, facts)
     if (r.operation === 'cancel') {
       const targets = (r.context.components ?? []).map(known)
       // Only a finished order holds back a first cancel: tastytrade decides about any other.

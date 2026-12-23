@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
 import { nameOf, nameOfSymbol } from '@shared/symbols'
 import { changedExits, changedLine } from '@tasty-desk/core/changed'
+import { isTerminal } from '@tasty-desk/core/orderStatus'
 import { describeRequest, plainWords, priceText } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { resultVerdict } from '@shared/results'
@@ -945,17 +946,22 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
   const o = intent.outcome
   const id = intent.broker?.orderId
   const seen = { orders, intents: [...intents.values()] }
-  const text = changedLine(intent, seen) ?? `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
+  const changed = changedLine(intent, seen)
+  const text = changed?.text ?? `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
   if (intent.gone) return <div className="warn-box">{plainWords(intent.error ?? '')}</div>
-  if (o === 'accepted' || o === 'pending')
+  if (o === 'accepted' || o === 'pending') {
+    const exits = changedExits(intent, seen)
+    // an order that ended without filling is no success, whoever ended it
+    const ended = changed ? changed.tone === 'bad' : isTerminal(intent.broker?.status) && intent.broker?.status !== 'Filled'
     return (
-      <div className="ok-box">
+      <div className={ended || exits.some((x) => x.tone === 'bad') ? 'warn-box' : 'ok-box'}>
         {text}
-        {changedExits(intent, seen).map((line) => (
-          <div key={line}>{line}</div>
+        {exits.map((x) => (
+          <div key={x.text}>{x.text}</div>
         ))}
       </div>
     )
+  }
   if (o === 'unknown')
     return (
       <div className="warn-box outcome-unknown">

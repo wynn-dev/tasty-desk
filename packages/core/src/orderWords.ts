@@ -156,7 +156,7 @@ export function pricesOf(o: Priced, net: boolean): string {
 }
 
 /** "LMT 277.95", "STP LMT 95.00/94.50", "LMT 1.25 CR", "MKT" */
-const priceWords = (o: Priced, net: boolean) => `${typeLabel(o.orderType)} ${pricesOf(o, net)}`.trim()
+export const priceWords = (o: Priced, net: boolean) => `${typeLabel(o.orderType)} ${pricesOf(o, net)}`.trim()
 
 /** "DAY", "GTC", "GTD 2026-12-24" */
 export const tifWords = (o: { timeInForce: string; gtcDate?: string }) => (o.timeInForce === 'GTD' ? `GTD ${o.gtcDate ?? '?'}` : tifLabel(o.timeInForce))

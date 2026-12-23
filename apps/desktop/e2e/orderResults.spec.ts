@@ -362,6 +362,41 @@ async function sendAndLeave() {
   await expect.poll(() => outcomes('place')).toEqual(['accepted'])
 }
 
+test('the ticket names a change that was rejected and the type an order was changed to, and is green only while it works or filled', async () => {
+  await withLateReports(async ({ say }) => {
+    const ticket = panel(a.page, 'ticket')
+    const send = async () => {
+      await ticket.locator('.price-row input').fill('1')
+      await ticket.getByRole('button', { name: 'Review' }).click()
+      await ticket.getByRole('button', { name: /^Send/ }).click()
+      await expect(ticket.locator('.ok-box')).toHaveText(/^Sent #\d+ · Live$/)
+    }
+    await pickSymbol(ticket, 'MSFT')
+    await send()
+    await say('refuse')
+    await expect(ticket.locator('.ok-box')).toHaveText(/^Sent #\d+ · Live · change #\d+ Rejected$/)
+    await say('retype Stop')
+    await expect(ticket.locator('.ok-box')).toHaveText(/^Changed to STP 295\.00 · Live · order #\d+, was #\d+$/)
+    await say('retype Market')
+    await expect(ticket.locator('.ok-box')).toHaveText(/^Changed to MKT · Live · order #\d+, was #\d+, #\d+$/)
+    await say('refuse gone')
+    await expect(ticket.locator('.warn-box')).toHaveText(/^Changed to MKT · Cancelled · order #\d+, was #\d+, #\d+ · change #\d+ Rejected$/)
+    await expect(ticket.locator('.ok-box')).toHaveCount(0)
+
+    await ticket.getByRole('button', { name: 'New order' }).click()
+    await send()
+    await say('refuse gone')
+    await expect(ticket.locator('.warn-box')).toHaveText(/^Sent #\d+ · Cancelled · change #\d+ Rejected$/)
+
+    // nobody tried to change this one
+    await ticket.getByRole('button', { name: 'New order' }).click()
+    await send()
+    await say('elsewhere')
+    await expect(ticket.locator('.warn-box')).toHaveText(/^Sent #\d+ · Cancelled$/)
+    await expect(ticket.locator('.ok-box')).toHaveCount(0)
+  })
+})
+
 for (const [when, operation] of [
   ['while the app is closed', 'place'],
   ['after the app was opened again', 'place'],

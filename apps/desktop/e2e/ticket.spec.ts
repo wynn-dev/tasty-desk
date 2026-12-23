@@ -565,7 +565,7 @@ test('the result follows the order through every price change, wherever it was m
       await change(second, 1.03)
       await expect(ok).toHaveText(new RegExp(`^Changed to 1\\.03 · Live · order #\\d+, was #${second}, #${first}$`))
       await phoneCancels(phone, await now())
-      await expect(ok).toContainText('Changed to 1.03 · Cancelled')
+      await expect(t.ticket.locator('.warn-box')).toContainText('Changed to 1.03 · Cancelled')
       await t.ticket.getByRole('button', { name: 'New order' }).click()
     }
   } finally {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedExits, changedLine } from '../src/changed'
+import { changedExits, changedLine, followed } from '../src/changed'
 import type { Order, OrderIntent } from '../src/types'
 
 // What the desktop ticket says of an order it sent, once that was changed. How
@@ -18,7 +18,8 @@ const request = (price: string, legs = 1) => ({
 })
 const intent = (x: object) => ({ id: 'i1', operation: 'place', outcome: 'accepted', accountNumber: 'SIM0001', request: request('277.00'), ...x }) as unknown as OrderIntent
 const sent = intent({ broker: { orderId: '1', status: 'Cancelled', orders: [{ id: '1', status: 'Cancelled', quantity: 1 }] } })
-const line = (orders: Order[], intents: OrderIntent[] = [], i = sent) => changedLine(i, { orders, intents })
+const line = (orders: Order[], intents: OrderIntent[] = [], i = sent) => changedLine(i, { orders, intents })?.text
+const tone = (orders: Order[], intents: OrderIntent[] = []) => changedLine(sent, { orders, intents })?.tone
 const old = order('1', 'Cancelled', 277)
 
 describe('the ticket line of an order that was changed', () => {
@@ -30,7 +31,7 @@ describe('the ticket line of an order that was changed', () => {
   it('is the same for the entry of a bracket, and names both prices of a stop limit and the side of a spread', () => {
     const bracket = intent({ operation: 'bracket', request: { 'trigger-order': request('277.00'), orders: [] }, broker: sent.broker })
     expect(line([old, order('2', 'Live', 277.1, { replacesOrderId: '1' })], [], bracket)).toBe('Changed to 277.10 · Live · order #2, was #1')
-    expect(line([old, order('2', 'Live', 270, { orderType: 'Stop Limit', stopTrigger: 271, replacesOrderId: '1' })])).toContain('Changed to 271.00/270.00 · Live')
+    expect(line([old, order('2', 'Live', 270, { orderType: 'Stop Limit', stopTrigger: 271, replacesOrderId: '1' })])).toContain('Changed to STP LMT 271.00/270.00 · Live')
     expect(line([old, order('2', 'Live', 1.25, { priceEffect: 'Credit', replacesOrderId: '1' })], [], intent({ request: request('1.20', 2), broker: sent.broker }))).toContain('Changed to 1.25 CR · Live')
   })
 
@@ -49,9 +50,72 @@ describe('the ticket line of an order that was changed', () => {
   it('leaves an order that nothing replaced to its own words', () => {
     expect(line([order('1', 'Live', 277)])).toBeUndefined()
     expect(line([old])).toBeUndefined()
-    // the change was refused, or ended without ever taking its place
-    expect(line([order('1', 'Live', 277), order('2', 'Rejected', 277.1, { replacesOrderId: '1' })])).toBeUndefined()
     expect(line([old, order('2', 'Cancelled', 277.1, { replacesOrderId: '1' })])).toBe('Changed to 277.10 · Cancelled · order #2, was #1')
+  })
+
+  it('says the type where it is not the one it was sent with', () => {
+    const stop = order('2', 'Live', 0, { orderType: 'Stop', price: undefined, stopTrigger: 395, replacesOrderId: '1' })
+    const market = order('3', 'Live', 0, { orderType: 'Market', price: undefined, replacesOrderId: '2' })
+    const limit = order('4', 'Live', 396, { replacesOrderId: '3' })
+    const ended = (o: Order): Order => ({ ...o, status: 'Cancelled' })
+    expect(line([old, stop])).toBe('Changed to STP 395.00 · Live · order #2, was #1')
+    expect(line([old, ended(stop), market])).toBe('Changed to MKT · Live · order #3, was #2, #1')
+    // back to the type it was sent with
+    expect(line([old, ended(stop), ended(market), limit])).toBe('Changed to 396.00 · Live · order #4, was #3, #2, #1')
+    const byStop = intent({ request: { ...request('277.00'), 'order-type': 'Stop', price: undefined, 'stop-trigger': '270' }, broker: sent.broker })
+    expect(line([old, order('2', 'Live', 277.1, { replacesOrderId: '1' })], [], byStop)).toBe('Changed to LMT 277.10 · Live · order #2, was #1')
+  })
+
+  // The order, a first change of it that was rejected, and a second one.
+  describe('after a rejected change', () => {
+    const live = intent({ broker: { orderId: '1', status: 'Live', orders: [] } })
+    const second = (outcome: string, x: object = {}) => intent({ id: 'c2', operation: 'replace', targetOrderId: '1', outcome, externalIdentifier: 'td-c2', request: request('277.20'), broker: undefined, ...x })
+    const rejected = (id: string, price: number, x: Partial<Order> = {}) => order(id, 'Rejected', price, { replacesOrderId: '1', ...x })
+    const waits = 'Change sent, result not known yet · order #1 · change #2 Rejected'
+    const both = 'change #2 Rejected · change #3 Rejected'
+    it.each([
+      ['Live', 'none', 'Sent #1 · Live · change #2 Rejected', 'ok'],
+      ['Live', 'rejected', `Sent #1 · Live · ${both}`, 'ok'],
+      ['Live', 'pending', waits, 'wait'],
+      ['Live', 'unknown', waits, 'wait'],
+      ['Cancelled', 'none', 'Sent #1 · Cancelled · change #2 Rejected', 'bad'],
+      ['Cancelled', 'rejected', `Sent #1 · Cancelled · ${both}`, 'bad'],
+      ['Cancelled', 'pending', waits, 'wait'],
+      ['Cancelled', 'unknown', waits, 'wait'],
+      ['Filled', 'none', 'Sent #1 · Filled · change #2 Rejected', 'ok'],
+      ['Filled', 'rejected', `Sent #1 · Filled · ${both}`, 'ok'],
+      // it filled: no change of it can come any more
+      ['Filled', 'pending', 'Sent #1 · Filled · change #2 Rejected', 'ok'],
+      ['Filled', 'unknown', 'Sent #1 · Filled · change #2 Rejected', 'ok']
+    ])('the order %s, a second change %s', (status, then, text, is) => {
+      const orders = [order('1', status, 277, { filled: status === 'Filled' ? 1 : 0 }), rejected('2', 277.1), ...(then === 'rejected' ? [rejected('3', 277.2)] : [])]
+      const intents = then === 'pending' || then === 'unknown' ? [second(then)] : []
+      expect(changedLine(live, { orders, intents })).toEqual({ text, tone: is })
+      // the phone says the same in its own words
+      const phone = followed('SIM0001', '1', { orders, intents })!
+      expect(phone.tone).toBe(is)
+      expect(phone.text.match(/change \d+ Rejected/g)).toHaveLength(then === 'rejected' ? 2 : 1)
+      expect(phone.text.startsWith('Change sent, result not known yet')).toBe(is === 'wait')
+    })
+
+    it('follows a second change that took its place', () => {
+      expect(line([old, rejected('2', 277.1), order('3', 'Live', 277.2, { replacesOrderId: '1' })])).toBe('Changed to 277.20 · Live · order #3, was #1')
+    })
+
+    it('waits no longer once the order of the change is listed, also before the change says so itself', () => {
+      expect(line([order('1', 'Live', 277), rejected('2', 277.2, { externalIdentifier: 'td-c2' })], [second('unknown')], live)).toBe('Sent #1 · Live · change #2 Rejected')
+    })
+
+    it('names it after an earlier change too', () => {
+      const orders = [old, order('2', 'Cancelled', 401, { replacesOrderId: '1' }), rejected('3', 402, { replacesOrderId: '2' })]
+      expect(line(orders)).toBe('Changed to 401.00 · Cancelled · order #2, was #1 · change #3 Rejected')
+      expect(tone(orders)).toBe('bad')
+    })
+  })
+
+  it('says all of it filled only when it did, to the last decimal', () => {
+    const quantity = 1.0000004
+    expect(line([order('1', 'Cancelled', 400, { quantity }), order('2', 'Live', 401, { quantity, filled: 1, replacesOrderId: '1' })])).toBe('Changed to 401.00 · Live, 1 of 1.0000004 filled · order #2, was #1')
   })
 })
 
@@ -65,7 +129,7 @@ describe('the ticket lines of the exits of a bracket', () => {
     broker: { orderId: '1', complexOrderId: '9', status: 'Filled', orders: [{ id: '1', status: 'Filled', quantity: 1 }] }
   })
   const entry = order('1', 'Filled', 277, { filled: 1, complexOrderId: '9', complexOrderTag: 'OTOCO::trigger-order' })
-  const exits = (orders: Order[], intents: OrderIntent[] = []) => changedExits(bracket, { orders: [entry, ...orders], intents })
+  const exits = (orders: Order[], intents: OrderIntent[] = []) => changedExits(bracket, { orders: [entry, ...orders], intents }).map((x) => x.text)
 
   it('say what a changed exit is now, while the entry keeps its own result', () => {
     const orders = [exit('2', 'Cancelled', 300), stop('3', 'Live', 250), exit('4', 'Live', 305, { replacesOrderId: '2' })]
@@ -80,5 +144,16 @@ describe('the ticket lines of the exits of a bracket', () => {
     const orders = [exit('2', 'Live', 300), stop('3', 'Live', 250)]
     expect(exits(orders)).toEqual([])
     expect(exits(orders, [intent({ id: 'c1', operation: 'replace', targetOrderId: '3', outcome: 'unknown' })])).toEqual(['Stop loss: Change sent, result not known yet · order #3'])
+  })
+
+  it('say a changed type and a rejected change, and are bad only when no exit filled', () => {
+    const of = (...orders: Order[]) => changedExits(bracket, { orders: [entry, ...orders], intents: [] })
+    const [profit, loss] = [exit('2', 'Live', 300), stop('3', 'Live', 250)]
+    const refused = stop('4', 'Rejected', 255, { replacesOrderId: '3' })
+    expect(of(profit, stop('3', 'Cancelled', 250), exit('4', 'Live', 0, { orderType: 'Market', price: undefined, replacesOrderId: '3' }))).toEqual([{ text: 'Stop loss: Changed to MKT · Live · order #4, was #3', tone: 'ok' }])
+    expect(of(profit, loss, refused)).toEqual([{ text: 'Stop loss: Sent #3 · Live · change #4 Rejected', tone: 'ok' }])
+    expect(of(profit, { ...loss, status: 'Cancelled' }, refused)).toEqual([{ text: 'Stop loss: Sent #3 · Cancelled · change #4 Rejected', tone: 'bad' }])
+    // the take profit filled, which ends the stop
+    expect(of(exit('2', 'Filled', 300), { ...loss, status: 'Cancelled' }, refused)).toEqual([{ text: 'Stop loss: Sent #3 · Cancelled · change #4 Rejected', tone: 'ok' }])
   })
 })

@@ -2313,21 +2313,23 @@ body:has(.app.locked) .modal-backdrop {
 /* a dot says "connected"; anything else keeps its name */
 @media (max-width: 1100px) {
   .conn-connected .conn-label,
-  .conn-detail,
-  /* OFFLINE and CACHED say it: a result needs the room, for its words and Dismiss */
-  .statusbar.offline:has(.order-results.some) :is(.conn-label, .as-of) {
+  .conn-detail {
     display: none;
   }
-}
-/* room for a result: OFFLINE says it for every dot and for CACHED */
-@media (max-width: 1000px) {
+  /* room for a result: OFFLINE says it for every dot and for CACHED */
   .statusbar.offline:has(.order-results.some) :is(.conn, .badge.stale) {
     display: none;
   }
 }
 /* and a dot that is fine is not missed */
-@media (max-width: 900px) {
+@media (max-width: 1000px) {
   .statusbar:has(.order-results.some) .conn-connected {
+    display: none;
+  }
+}
+/* nor is the clock */
+@media (max-width: 900px) {
+  .statusbar:has(.order-results.some) > .clock {
     display: none;
   }
   .statusbar:has(.order-results.some) {
@@ -2342,6 +2344,13 @@ body:has(.app.locked) .modal-backdrop {
 }
 /* small windows: the account, connection, Agents and Lock always stay */
 @media (max-width: 760px) {
+  /* Agents takes the colour of its ON */
+  .statusbar:has(.order-results.some) .agents-btn .badge.on {
+    display: none;
+  }
+  .statusbar:has(.order-results.some) .agents-btn.on {
+    color: var(--accent);
+  }
   .toolbar .seg button {
     padding: 2px 5px;
   }

@@ -13,24 +13,24 @@
 // - A review is sent once. After that only the server says what happened:
 //   `sent` follows the intent. While its outcome is still `reviewed` the answer
 //   got lost and the outcome is unknown.
-import type { OrderIntent } from '@tasty-desk/core/types'
+import { INTENT_OUTCOMES, type OrderIntent } from '@tasty-desk/core/types'
 
 export type Phase =
   | { kind: 'editing' }
-  | { kind: 'reviewing'; seq: number }
+  | { kind: 'reviewing'; seq: number; note?: string }
   /** nothing to send: the checks or the dry run said no, or the review expired */
   | { kind: 'failed'; messages: string[]; intent?: OrderIntent }
   | Reviewed
   | { kind: 'sending'; intent: OrderIntent; label: string }
   | Sent
 
-/** `note`: why the last try to send did not go out. */
+/** `note`, in any phase: why the last try to send did not go out. */
 export type Reviewed = { kind: 'reviewed'; intent: OrderIntent; label: string; note?: string }
 export type Sent = { kind: 'sent'; intent: OrderIntent; label: string; note?: string }
 
 export type FlowEvent =
   | { type: 'edit' }
-  | { type: 'review'; seq: number }
+  | { type: 'review'; seq: number; note?: string }
   | { type: 'reviewed'; seq: number; intent: OrderIntent; label: string; note?: string }
   | { type: 'reviewFailed'; seq: number; messages: string[] }
   | { type: 'expired'; id: string }
@@ -54,7 +54,7 @@ const reasons = (i: OrderIntent): string[] => {
   return errs.length ? errs : [i.error ?? 'The review did not pass']
 }
 
-const expired = (): Phase => ({ kind: 'failed', messages: ['The review expired. Review again.'] })
+const expired = (note?: string): Phase => ({ kind: 'failed', messages: [...(note ? [note] : []), 'The review expired. Review again.'] })
 
 export function step(p: Phase, e: FlowEvent): Phase {
   switch (e.type) {
@@ -62,7 +62,7 @@ export function step(p: Phase, e: FlowEvent): Phase {
       // a send in flight cannot be recalled: keep showing it until it resolves
       return p.kind === 'sending' || p.kind === 'editing' ? p : { kind: 'editing' }
     case 'review':
-      return p.kind === 'sending' ? p : { kind: 'reviewing', seq: e.seq }
+      return p.kind === 'sending' ? p : { kind: 'reviewing', seq: e.seq, ...(e.note ? { note: e.note } : {}) }
     case 'reviewed':
       if (p.kind !== 'reviewing' || p.seq !== e.seq) return p
       if (e.intent.outcome !== 'reviewed') return { kind: 'failed', messages: [...(e.note ? [e.note] : []), ...reasons(e.intent)], intent: e.intent }
@@ -70,7 +70,7 @@ export function step(p: Phase, e: FlowEvent): Phase {
     case 'reviewFailed':
       return p.kind === 'reviewing' && p.seq === e.seq ? { kind: 'failed', messages: e.messages } : p
     case 'expired':
-      return p.kind === 'reviewed' && p.intent.id === e.id ? expired() : p
+      return p.kind === 'reviewed' && p.intent.id === e.id ? expired(p.note) : p
     case 'send':
       return canSend(p) ? { kind: 'sending', intent: p.intent, label: p.label } : p
     case 'notSent':
@@ -87,14 +87,14 @@ export function step(p: Phase, e: FlowEvent): Phase {
       if (!('intent' in p) || p.intent?.id !== e.intent.id || p.kind === 'failed') return p
       const intent = newer(p.intent, e.intent)
       if (intent === p.intent) return p
-      if (p.kind === 'reviewed' && intent.outcome === 'expired') return expired()
+      if (p.kind === 'reviewed' && intent.outcome === 'expired') return expired(p.note)
       if (p.kind === 'reviewed' && intent.outcome !== 'reviewed') return { kind: 'sent', intent, label: p.label }
       return { ...p, intent, ...(p.kind === 'sent' && intent.outcome !== 'reviewed' ? { note: undefined } : {}) }
     }
   }
 }
 
-/** Events and answers can cross on the wire: never go back to an older state. */
+/** Events and answers can cross on the wire: never go back to an older state, nor to a report that does not say what happened. */
 function newer(a: OrderIntent, b: OrderIntent): OrderIntent {
-  return b.updatedAt >= a.updatedAt ? b : a
+  return INTENT_OUTCOMES.includes(b.outcome) && b.updatedAt >= a.updatedAt ? b : a
 }

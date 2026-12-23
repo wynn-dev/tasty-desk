@@ -14,3 +14,9 @@ it('a price the report lacks is said on the line of the other one; no order but 
   expect(line({ orderType: 'Stop Limit', price: 101 })).toEqual([[101, 'STP LMT, stop unknown']])
   expect(line({ orderType: 'Limit' })).toEqual([])
 })
+
+it('a line says what is left, also when a report lacks the remaining quantity', () => {
+  const at = (remainingQuantity?: number) =>
+    orderLines([{ id: '7', orderType: 'Limit', status: 'Live', price: 1, legs: [{ symbol: 'AMD', action: 'Buy to Open', quantity: 10, remainingQuantity, fills: [{ price: 1, quantity: 6 }] }] } as unknown as Order], 'AMD', { canModify: true, readOnly: false, locked: false })[0]!.quantity
+  expect([at(4), at()]).toEqual([4, 4])
+})

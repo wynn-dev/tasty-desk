@@ -12,19 +12,20 @@ import { shownVersion } from '@tasty-desk/core/cancels'
 import { isDone } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
-import { call, conn, getClient, onServer, signingClient } from './conn'
+import { call, conn, getClient, onServer, signingClient, takeIntents } from './conn'
 import { account, accountLive, chooseAccount, everyOrder, positionQty } from './data'
 import { orderNow } from './changed'
 import { confirmTrade } from './device'
-import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
+import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome } from './intents'
 import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
+import { answerSeen, goOn, keepAnswer, unseen } from './answers'
 import { createStore } from './store'
 import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
-import type { Phase } from './ticketMachine'
+import { canSend, type Phase } from './ticketMachine'
 
 /**
  * Sign an order action and send it, once. Its id is saved in between: from
@@ -75,6 +76,7 @@ onServer('left', () => {
   reviewedFrom = ''
   changing = cancelling = undefined
   noRecord.set([])
+  unseen.set([])
   ticket.set(emptyDraft())
   multiLeg.set(false)
 })
@@ -109,7 +111,7 @@ async function askSent() {
       const i = await call('intents.get', { intentId: a.id })
       if (c !== getClient()) return
       putIntents(i)
-      again ||= i.outcome === 'reviewed'
+      again ||= i.outcome === 'reviewed' || !saysOutcome(i)
     } catch (e) {
       if (c !== getClient()) return
       if (!(e instanceof RpcError) || e.code !== ERR.notFound) again = true
@@ -150,12 +152,15 @@ export function editTicket(fn: (d: TicketDraft) => TicketDraft) {
   if (ticketPhase.get().kind === 'sending') return
   const before = ticket.get()
   ticket.set((d) => withGtd(fn(d)))
-  if (ticket.get() !== before) ticketFlow.edit()
+  if (ticket.get() === before) return
+  goOn(ticketPhase.get())
+  ticketFlow.edit()
 }
 
 /** Start a new order (after a result, or to clear the ticket). */
 export function newTicket(draft: TicketDraft = emptyDraft()) {
   if (ticketPhase.get().kind === 'sending') return
+  goOn(ticketPhase.get())
   ticket.set(draft)
   multiLeg.set(false)
   ticketFlow.edit()
@@ -190,6 +195,7 @@ let reviewedFrom = ''
 
 /** Have the server check and store the current draft as an intent for the chosen account. */
 export async function review(): Promise<void> {
+  goOn(ticketPhase.get())
   ticket.set(pinEffect)
   const d = ticket.get()
   const errs = validateDraft(d, positionQty)
@@ -202,8 +208,14 @@ export async function review(): Promise<void> {
   await ticketFlow.review({ ...params, clientRequestId: requestId() }, describeIntent)
 }
 
-/** Sign the reviewed intent with Face ID / Touch ID and send it, once. */
-export const send = () => ticketFlow.send()
+/** Sign the reviewed intent with Face ID / Touch ID and send it, once. What came of it is kept until it was seen. */
+export async function send(): Promise<void> {
+  const p = ticketPhase.get()
+  // a second try: that the first one did not go out says nothing of this one
+  if (canSend(p)) answerSeen(p.intent.id)
+  const answer = await ticketFlow.send()
+  if (answer && canSend(p)) keepAnswer(p, answer)
+}
 
 // A fill or another account can turn "open" into "close": the reviewed order
 // is then no longer what this ticket means.
@@ -279,8 +291,9 @@ export const cancelPhase = cancelFlow.phase
 
 let cancelling: CancelTarget | undefined
 
-/** Drop the review of a cancel (its sheet closed). */
+/** Drop the review of a cancel (its sheet closed). One being sent is answered first. */
 export function editCancel() {
+  if (cancelPhase.get().kind === 'sending') return
   cancelling = undefined
   cancelFlow.edit()
 }
@@ -325,7 +338,7 @@ export const bracketMates = (o: Order, orders: readonly Order[] = []) =>
   o.complexOrderId ? orders.filter((x) => x.complexOrderId === o.complexOrderId && x.accountNumber === o.accountNumber && x.id !== o.id && isWorking(x)) : []
 
 /** An answer of the server this phone was with when it asked. */
-const putFrom = (c: TastyDeskClient | null, i: OrderIntent) => void (c === getClient() && putIntents(i))
+const putFrom = (c: TastyDeskClient | null, i: OrderIntent) => void (c && c === getClient() && takeIntents(c, i))
 
 /** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
 export const recheck = async (i: OrderIntent) => putFrom(getClient(), await call('intents.recheck', { intentId: i.id }))

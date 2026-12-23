@@ -53,6 +53,9 @@ export function chooseLayout(input: Pick<LayoutInput, 'width' | 'horizontal' | '
   return { mode: 'desk', columns: input.width >= 880 ? 3 : 2 }
 }
 
+/** All that decides which panes are up and where: once any of it differs, what stood on the screen can be out of view. The keyboard and the safe areas move no pane. */
+export const arrangement = (layout: Layout, { width, height }: Pick<LayoutInput, 'width' | 'height'>, fullscreen: boolean) => [JSON.stringify(layout), width, height, fullscreen] as const
+
 // ------------------------------------------------------------------ free space
 
 export interface Size {

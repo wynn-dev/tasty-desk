@@ -13,6 +13,7 @@ import { auditing } from '../lib/testing'
 import { forcedText, measuredText } from '../lib/textScale'
 import { auditScreen } from './audit'
 import { ApprovalSheet, LockCover } from './Overlays'
+import { OrderSheets } from './OrderSheets'
 import { NewInstallNote, Pairing, TradeKeySetup } from './Pairing'
 import { useWindowShape } from './reserve'
 import { Shell } from './Shell'
@@ -64,6 +65,7 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
       ) : (
         <Shell key={desk} />
       )}
+      {paired ? <OrderSheets /> : null}
       {paired ? <ApprovalSheet /> : null}
       <LockCover />
       {TEST_HOOKS ? <FixtureControl /> : null}

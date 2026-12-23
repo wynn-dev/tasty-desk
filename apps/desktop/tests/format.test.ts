@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtExact, fmtFill, fmtPrice, fmtQty, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
+import { fmtExact, fmtFill, fmtLeft, fmtPrice, fmtQty, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
 import { frozenPrice } from '../src/renderer/src/orders'
 
 describe('H14: prices a trader authorizes are never rounded', () => {
@@ -32,6 +32,16 @@ describe('M20: the Fill column', () => {
     expect(fmtFill(filled([0.0123, 0.0123]))).toBe('0.0123')
     expect(fmtFill(filled([110.015625, 110.015625]))).toBe('110.015625')
     expect(fmtFill(filled([110.015625, 110.03125]))).toBe('110.0234')
+  })
+})
+
+describe('the size of an order', () => {
+  it('is what is left while it works, also when a report lacks the remaining quantity, and the original once it is done', () => {
+    const size = (status: string, remainingQuantity?: number) => {
+      const l = { symbol: 'AMD', action: 'Buy to Open', quantity: 10, remainingQuantity, fills: [{ price: 1, quantity: 2 }, { price: 1, quantity: 4 }] }
+      return fmtLeft({ status, legs: [l] } as never, l as never)
+    }
+    expect([size('Live', 4), size('Live'), size('Cancelled', 0), size('Cancelled')]).toEqual(['4 of 10', '4 of 10', '10', '10'])
   })
 })
 

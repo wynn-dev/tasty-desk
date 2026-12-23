@@ -1,7 +1,7 @@
 import type { ChartState, OrderLine, PositionLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order, Position } from '@shared/types'
 import { isDone } from '@tasty-desk/core/orderStatus'
-import { unknownPrices } from '@tasty-desk/core/orderWords'
+import { leftOf, unknownPrices } from '@tasty-desk/core/orderWords'
 
 /** Chart intervals (the engine's notation) and what is asked from the server for each. */
 export const INTERVALS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '1d', '1w', '1M'] as const
@@ -142,7 +142,7 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     const leg = o.legs[0]!
     if (leg.symbol !== symbol) continue
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'
-    const quantity = leg.remainingQuantity ?? leg.quantity
+    const quantity = leftOf(o, leg)
     const base = { quantity, side, cancellable: may && o.cancellable } as const
     if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: 'STP', draggable: may && o.editable })
     else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: 'LMT', draggable: may && o.editable })

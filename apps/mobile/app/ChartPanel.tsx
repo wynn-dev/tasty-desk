@@ -21,7 +21,7 @@ import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import { nameOf } from '@tasty-desk/core/symbols'
-import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
+import type { Candle, Instrument } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -36,13 +36,13 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { cornerHeight, type Size, type Space } from '../lib/layout'
 import { isWorking } from '../lib/orders'
+import { openChange, orderSheet } from '../lib/orderSheet'
 import { useFresh, useQuote } from '../lib/quotes'
 import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
-import { orderPrice } from '../lib/ticket'
+import { leftOf, orderPrice } from '../lib/ticket'
 import { snapLines } from '../lib/ticks'
-import { ChangePrice } from './ChangePrice'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
 import { useSize } from './size'
@@ -114,10 +114,8 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   const [selected, setSelected] = useState<Drawing | null>(null)
   const [note, setNote] = useState<Drawing | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
-  const [redraw, setRedraw] = useState(0)
   /** orders drawn at one spot, one of which was dragged to `price`: which one is asked */
   const [which, setWhich] = useState<{ ids: string[]; price: number } | null>(null)
-  const [pendingDrag, setPendingDrag] = useState<{ order: Order; price: number } | null>(null)
   const iv = INTERVALS.find((i) => i.id === interval) ?? INTERVALS[1]
   const panel = useRef<HTMLDivElement | null>(null)
   const host = useRef<HTMLDivElement | null>(null)
@@ -231,6 +229,12 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     [acct, symbol.symbol]
   )
   const table = useTicks([symbol])
+  // a dragged line stays where it was let go until its sheet closes; then the account's prices are drawn again
+  const asked = useStore(orderSheet, (s) => s?.kind === 'change')
+  const [redraw, setRedraw] = useState(0)
+  useEffect(() => {
+    if (!asked) setRedraw((n) => n + 1)
+  }, [asked])
   useEffect(() => {
     // a line goes to valid prices only, so it stays put until those are known
     const snaps = snapLines(engine, symbol, table)
@@ -240,7 +244,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
       ordersHere.map((o) => ({
         id: o.id,
         price: orderPrice(o) ?? 0,
-        quantity: o.legs[0].remainingQuantity ?? o.legs[0].quantity,
+        quantity: leftOf(o, o.legs[0]),
         side: o.legs[0].action.startsWith('Buy') ? 'buy' : 'sell',
         label: o.orderType === 'Limit' ? 'LMT' : o.orderType === 'Stop' ? 'STP' : o.orderType === 'Stop Limit' ? 'STP LMT' : 'MKT',
         draggable: gate.canModify && o.editable && snaps,
@@ -252,7 +256,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   function dragged(id: string, price: number) {
     const o = ordersHere.find((x) => x.id === id)
     // the price the line is drawn at, as it is
-    if (o) setPendingDrag({ order: o, price })
+    if (o) openChange(o, price)
   }
 
   useEffect(() => {
@@ -473,15 +477,6 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
         />
       ) : null}
       <SymbolSearch open={sheet === 'symbol'} mode="select" onClose={() => setSheet(null)} />
-      <ChangePrice
-        order={pendingDrag?.order ?? null}
-        price={pendingDrag?.price}
-        onDone={() => {
-          setPendingDrag(null)
-          // redraw the lines from the account (snaps back unless the change went through)
-          setRedraw((n) => n + 1)
-        }}
-      />
     </div>
   )
 }

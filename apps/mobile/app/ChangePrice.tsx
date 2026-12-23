@@ -12,6 +12,7 @@ import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { sheetRoom } from '../lib/layout'
 import { changePhase, editChange, isWorking, reviewChange, sendChange } from '../lib/orders'
+import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
 import { parsePrice } from '../lib/priceText'
 import { useStore } from '../lib/store'
@@ -26,12 +27,8 @@ import { PriceBox } from './PriceBox'
 import { windowShape } from './reserve'
 import { SheetBody, SheetTitle } from './SheetBody'
 
-/** `price`: where the line was dragged to; reviewed at once. */
-export function ChangePrice({ order, price, onDone }: { order: Order | null; price?: number; onDone: () => void }) {
-  return order ? <Sheet key={`${order.id}:${price ?? ''}`} order={order} price={price} onDone={onDone} /> : null
-}
-
-function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone: () => void }) {
+/** `price`: where the line was dragged to. */
+export function ChangePrice({ order, price }: { order: Order; price?: number }) {
   const c = useStore(conn)
   const gate = tradeGate(c)
   const phase = useStore(changePhase)
@@ -48,20 +45,11 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
   const sending = phase.kind === 'sending'
   const shape = useStore(windowShape)
 
-  useEffect(() => {
-    editChange()
-    if (price !== undefined && gate.canPreview) void reviewChange(order, price)
-    return editChange
-    // once per sheet: it is keyed by order and price
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
   const accepted = phase.kind === 'sent' && phase.intent.outcome === 'accepted'
   useEffect(() => {
     if (!accepted) return
     haptic.success()
-    onDone()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    closeAnswered()
   }, [accepted])
 
   const edit = (t: string) => {
@@ -81,7 +69,7 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
   const field = <PriceBox value={text} onChange={edit} label="New price" testID="change-input" style={{ ...(large ? {} : { flex: 1 }), minWidth: 0, textAlign: 'center' }} />
 
   return (
-    <UI.Sheet.Root open onOpenChange={(v) => !v && !sending && onDone()}>
+    <UI.Sheet.Root open onOpenChange={(v) => !v && closeOrderSheet()}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody testID="change-price" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
@@ -121,7 +109,7 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
             {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={onDone} data-testid="change-keep">
+              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="change-keep">
                 {phase.kind === 'sent' ? 'Close' : shown ? 'Do not change' : `Keep ${exactPx(old)}`}
               </button>
               {!shown && phase.kind !== 'sent' ? (

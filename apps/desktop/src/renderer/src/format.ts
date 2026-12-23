@@ -1,5 +1,6 @@
 import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
-import type { Order } from '@shared/types'
+import { leftOf } from '@tasty-desk/core/orderWords'
+import type { Order, OrderLeg } from '@shared/types'
 
 function fmtFixed(v: number, decimals: number): string {
   const s = v.toFixed(decimals)
@@ -46,6 +47,12 @@ export function fmtFill(o: Order): string {
   const p = fillPrice(o)
   const averaged = o.legs.some((l) => l.fills?.some((f) => f.price !== l.fills![0].price))
   return p === undefined ? '—' : fmtExact(Number(p.toFixed(averaged ? 4 : 8)))
+}
+
+/** A leg's size: "10", and "4 of 10" while the order works with some of it filled. */
+export function fmtLeft(o: Order, l: OrderLeg): string {
+  const left = leftOf(o, l)
+  return left === l.quantity ? fmtQty(left) : `${fmtQty(left)} of ${fmtQty(l.quantity)}`
 }
 
 /** Decimals to show `v` with: at least 2, and at most `max` when it has more (sub-cent prices, 1/32 ticks, averages). */

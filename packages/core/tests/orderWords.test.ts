@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cancelHeadline, describeIntent, describeRequest, describeSummary, orderPrices, plainWords, priceText, unknownPrices, workingWords } from '../src/orderWords'
+import { cancelHeadline, describeIntent, describeRequest, describeSummary, leftOf, orderPrices, orderWords, plainWords, priceText, unknownPrices, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
@@ -48,6 +48,27 @@ describe('an order in words', () => {
       { instrumentType: 'Equity Option' as const, symbol: 'SPY   261218C00605000', quantity: 1, action: 'Buy to Close' as const }
     ]
     expect(workingWords({ id: '7', orderType: 'Limit', timeInForce: 'GTC', price: 1.25, priceEffect: 'Credit', legs } as unknown as Order)).toBe('#7 SELL CLOSE 1 SPY 12/18/26 600C / BUY CLOSE 1 SPY 12/18/26 605C · LMT 1.25 CR · GTC')
+  })
+})
+
+describe('the size of an order', () => {
+  const of = (status: string, leg: Partial<Order['legs'][0]>) => ({ status, legs: [{ instrumentType: 'Equity', symbol: 'AMD', quantity: 10, action: 'Buy to Open', ...leg }] }) as Order
+  const fills = [2, 4].map((quantity) => ({ price: 1, quantity }) as never)
+  const cases: [string, Order, number][] = [
+    ['nothing filled', of('Live', {}), 10],
+    ['tastytrade says what is left', of('Live', { remainingQuantity: 4, fills }), 4],
+    ['the report lacks it', of('Live', { fills }), 4],
+    ['the report lacks it and its fills, and an earlier one had them', of('Live', { filled: 6 }), 4],
+    ['fills that came before the remaining quantity followed', of('Live', { remainingQuantity: 8, fills }), 4],
+    ['fractional shares', of('Live', { quantity: 0.3, fills: [{ price: 1, quantity: 0.1 } as never] }), 0.2],
+    ['done with a part filled', of('Cancelled', { remainingQuantity: 0, fills }), 10],
+    ['done, and the report lacks it', of('Cancelled', { fills }), 10],
+    ['filled', of('Filled', { remainingQuantity: 0 }), 10],
+    ['filled completely, and still called live', of('Live', { remainingQuantity: 0, filled: 10 }), 10]
+  ]
+  it.each(cases)('%s', (_, o, size) => {
+    expect(leftOf(o, o.legs[0])).toBe(size)
+    expect(orderWords(o)).toBe(`BUY OPEN ${size} AMD`)
   })
 })
 

@@ -214,14 +214,15 @@ describe('a cancel', () => {
     expect(prompts[0]).toMatch(/^An earlier cancel \(intent c1\) has an unknown outcome/)
   })
 
-  it('closed while it is on its way: no new review comes up', async () => {
-    call.mockResolvedValueOnce(listed('c1'))
+  it('its sheet gone while it is on its way: the answer is kept, and what is open now with it', async () => {
+    call.mockResolvedValueOnce(listed('c1')).mockResolvedValueOnce(listed('c2'))
     answers.push({ outcome: 'refused', error: 'Changed since the review' })
     await reviewCancel(bracket)
     const sent = sendCancel()
     editCancel()
     await sent
-    expect(call).toHaveBeenCalledTimes(1)
+    expect(cancelPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: 'c2' }, note: 'Not sent: Changed since the review' })
+    expect(prompts).toHaveLength(1)
   })
 })
 

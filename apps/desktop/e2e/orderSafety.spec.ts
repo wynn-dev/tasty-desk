@@ -198,7 +198,7 @@ test('a quick send says the values that go out, not as typed: on the button, in 
   const { page } = a
   await expectConnected(page)
   const { ticket, send } = await quickTicket(page, '1.000000004', '1.123456789')
-  await expect(send).toContainText('BUY 1.12345679 MSFT · LMT 1 · DAY · SIM')
+  await expect(send).toContainText('BUY 1.12345679 MSFT · LMT 1.00 · DAY · SIM')
   await send.click()
   await expect(ticket.locator('.ok-box')).toBeVisible()
   expect(await hooks(a, (t) => t.prompts.at(-1)!)).toContain('Buy to Open 1.12345679 MSFT (Equity), Limit $1.00 debit, Day')
@@ -220,7 +220,7 @@ test('a quick send whose stored order differs from its button is not sent: the r
   const { ticket, send } = await quickTicket(page, '1')
   await send.click()
   await expect(ticket).toContainText('Not sent: the order differs from what the button said. Check it, then press Send.')
-  await expect(send).toContainText('BUY 1 MSFT · LMT 2 · DAY · SIM')
+  await expect(send).toContainText('BUY 1 MSFT · LMT 2.00 · DAY · SIM')
   expect(await hooks(a, (t) => t.prompts.length)).toBe(prompts)
   expect(await page.evaluate(async () => (await window.tasty.intents()).filter((i) => i.dispatch !== undefined).length)).toBe(0)
   await send.click()

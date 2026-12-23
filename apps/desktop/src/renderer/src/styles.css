@@ -307,6 +307,10 @@ button.row-action {
   overflow-x: hidden;
   scrollbar-gutter: stable;
 }
+.grid-scroll:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
 .grid-sticky {
   position: sticky;
   top: 0;
@@ -535,24 +539,35 @@ table.grid {
   text-align: right;
   width: 1%;
 }
-/* An order is cancelled without a scroll sideways: the rest of its row goes under the buttons. */
+/* An order is cancelled, and a position closed, without a scroll sideways: the rest of the row goes under the buttons. */
+.grid.positions th:last-child,
+.grid.positions td.actions,
 .grid.orders th:last-child,
 .grid.orders td.actions:not(:empty) {
   position: sticky;
   right: 0;
 }
+.grid.positions th:last-child,
 .grid.orders th:last-child {
   z-index: 2;
 }
+.grid.positions td.actions,
 .grid.orders td.actions:not(:empty) {
   background: var(--panel);
   box-shadow: -7px 0 6px -5px #000;
 }
+.grid.positions tr:hover td.actions,
 .grid.orders tr:hover td.actions:not(:empty) {
   background: linear-gradient(var(--hover), var(--hover)), var(--panel);
 }
 .grid.orders td.actions button + button {
   margin-left: 4px;
+}
+/* Δ is the last number: it goes before the buttons cover half of it, as "50" would read "5" */
+@container (max-width: 540px) {
+  .grid.positions :is(th, td):nth-child(7):not(:last-child) {
+    display: none;
+  }
 }
 .grid tr.group-row td {
   color: var(--muted);
@@ -1386,6 +1401,15 @@ select.series-type {
 }
 
 /* ticket */
+.ticket .symbol-input {
+  min-width: 0;
+}
+.ticket .symbol-input input {
+  width: auto;
+  field-sizing: content; /* an option's name is longer than a symbol */
+  min-width: 110px;
+  max-width: 100%;
+}
 .ticket-body {
   padding: 0 0 10px;
   display: flex;
@@ -1409,12 +1433,11 @@ select.series-type {
 .quote-strip > div + div {
   border-left: 1px solid var(--line);
 }
+/* the whole name, on two lines when it is an option's: it says what is ordered */
 .qs-name b {
   font-size: 14px;
   color: var(--text-strong);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .qs-name span {
   font-size: 11px;
@@ -1838,6 +1861,10 @@ body:has(.app.locked) .modal-backdrop {
 .modal label input {
   color: var(--text);
   padding: 6px 8px;
+}
+/* the dialog lays out its fields */
+#pair-form {
+  display: contents;
 }
 .modal .help {
   margin: 0;

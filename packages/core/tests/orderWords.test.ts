@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeIntent, describeRequest, workingWords } from '../src/orderWords'
+import { describeIntent, describeRequest, plainWords, priceText, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
@@ -16,7 +16,7 @@ const bracket: BracketRequest = { entry, takeProfit: 110.0625, stopLoss: 95.5, e
 
 describe('an order in words', () => {
   it('says a bracket with both prices and the date of its entry, and each exit with its price and time in force', () => {
-    const words = 'BUY 2 AAPL · STP LMT 101/101.23456789 · GTD 2026-12-31 · TP 110.0625 GTC / SL 95.5 GTC · SIM'
+    const words = 'BUY 2 AAPL · STP LMT 101.00/101.23456789 · GTD 2026-12-31 · TP 110.0625 GTC / SL 95.50 GTC · SIM'
     expect(describeRequest(bracket, 'mock')).toBe(words)
     // and the same once the server has stored it
     expect(describeIntent({ operation: 'bracket', env: 'mock', request: toApiBracket(bracket, 'td-1') } as unknown as OrderIntent)).toBe(words)
@@ -29,7 +29,7 @@ describe('an order in words', () => {
       stopLoss: 95.999999999,
       exitTif: 'GTC'
     }
-    const words = 'BUY 1.12345679 AAPL · STP LMT 100.12345679/101 · GTD 2026-12-31 · TP 110.00000001 GTC / SL 96 GTC · SIM'
+    const words = 'BUY 1.12345679 AAPL · STP LMT 100.12345679/101.00 · GTD 2026-12-31 · TP 110.00000001 GTC / SL 96.00 GTC · SIM'
     expect(describeRequest(typed, 'mock')).toBe(words)
     expect(describeIntent({ operation: 'bracket', env: 'mock', request: toApiBracket(bracketAsSent(typed), 'td-1') } as unknown as OrderIntent)).toBe(words)
     // a price or date its type does not have is neither sent nor said
@@ -48,5 +48,27 @@ describe('an order in words', () => {
       { instrumentType: 'Equity Option' as const, symbol: 'SPY   261218C00605000', quantity: 1, action: 'Buy to Close' as const }
     ]
     expect(workingWords({ id: '7', orderType: 'Limit', timeInForce: 'GTC', price: 1.25, priceEffect: 'Credit', legs } as unknown as Order)).toBe('#7 SELL CLOSE 1 SPY 12/18/26 600C / BUY CLOSE 1 SPY 12/18/26 605C · LMT 1.25 CR · GTC')
+  })
+})
+
+describe('a price in words', () => {
+  it('has the decimals of a quote, and is always exactly the number that is sent', () => {
+    expect([498, 278.1, 277.95, 0, 0.5, 110.0625, 1.23456789, 0.00000001, 6821.25].map(priceText)).toEqual(['498.00', '278.10', '277.95', '0.00', '0.50', '110.0625', '1.23456789', '0.00000001', '6821.25'])
+    for (const v of [0.1 + 0.2, 504.15000000000003, 1e-9, 123456789.01, 1e22]) expect(Number(priceText(v))).toBe(v)
+  })
+})
+
+describe('contracts by name, never by code', () => {
+  it('names each one in a text the server or tastytrade wrote', () => {
+    expect(plainWords('Buy to Open 1 SPY   261229C00690000 (Equity Option)')).toBe('Buy to Open 1 SPY 12/29/26 690C (Equity Option)')
+    expect(plainWords('Sell to Open 2 SPXW  270115P06012500 / Buy to Open 2 SPXW  270115P06000000')).toBe('Sell to Open 2 SPXW 01/15/27 6012.5P / Buy to Open 2 SPXW 01/15/27 6000P')
+    expect(plainWords('No quote for SPY261229C00690000.')).toBe('No quote for SPY 12/29/26 690C.')
+    expect(plainWords('Sell to Close 1 ./ESH7 ESWF7 270108P6325 (Future Option)')).toBe('Sell to Close 1 ESH7 01/08/27 6325P (ESWF7) (Future Option)')
+  })
+
+  it('leaves every other word, number and order id as it is', () => {
+    for (const text of ['Buy to Open 1 SPY (Equity)', 'Cancel order #261229001', 'Limit $1.05 debit, Good till 2026-12-29', 'Account SIM0001: 2 orders', '/ESH7 1 @ 6325.25']) expect(plainWords(text)).toBe(text)
+    const plain = plainWords('Buy to Open 1 SPY   261229C00690000')
+    expect(plainWords(plain)).toBe(plain)
   })
 })

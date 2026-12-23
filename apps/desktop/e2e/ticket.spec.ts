@@ -367,12 +367,12 @@ test('the button says all of what goes out, exits and expiry included, before an
   await t.price.fill('901.25')
   await t.tif.selectOption('GTD')
   await t.ticket.locator('label', { hasText: 'Good until' }).locator('input').fill('2099-12-31')
-  const says = (exits: string) => `BUY 1 AAPL · STP LMT 900/901.25 · GTD 2099-12-31 · ${exits} · SIM · 5WT00001`
+  const says = (exits: string) => `BUY 1 AAPL · STP LMT 900.00/901.25 · GTD 2099-12-31 · ${exits} · SIM · 5WT00001`
   await t.ticket.getByRole('checkbox', { name: /Attach take-profit/ }).check()
   await expect(t.review).toContainText(says('TP ? GTC / SL ? GTC'))
   await t.ticket.locator('label', { hasText: 'Take profit' }).locator('input').fill('950.5')
   await t.ticket.locator('label', { hasText: 'Stop loss' }).locator('input').fill('800')
-  const words = says('TP 950.5 GTC / SL 800 GTC')
+  const words = says('TP 950.50 GTC / SL 800.00 GTC')
   await expect(t.review).toContainText(words)
   await t.review.click()
   await expect(t.send).toContainText(words)
@@ -387,4 +387,65 @@ test('the button says all of what goes out, exits and expiry included, before an
   await t.ticket.getByRole('button', { name: 'Edit order' }).click()
   await expect(t.send).toContainText(words)
   await expect(t.review).toHaveCount(0)
+})
+
+test('a single option is named whole in the heading, tab, symbol box, review and result, at any ticket width', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const box = t.ticket.locator('.symbol-input input')
+  const divider = async (by: number) => {
+    const r = await page.locator('.dv-groupview', { has: page.locator('[data-panel="ticket"]') }).first().evaluate((g) => g.getBoundingClientRect().toJSON())
+    await page.mouse.move(r.left, r.top + r.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(r.left + by, r.top + r.height / 2, { steps: 6 })
+    await page.mouse.up()
+    return page.locator('[data-panel="ticket"]').first().evaluate((g) => g.getBoundingClientRect().width)
+  }
+  const [code] = await stageCalls(page, [{ strike: 0, side: 'buy' }], true, 1.5)
+  const [, yy, mm, dd, strike] = /^SPY +(\d\d)(\d\d)(\d\d)C(\d{8})$/.exec(code!)!
+  const name = `SPY ${mm}/${dd}/${yy} ${Number(strike) / 1000}C`
+  const heading = t.ticket.locator('.qs-name b')
+  const wide = await divider(-250)
+  for (const width of [wide, await divider(400), await divider(-60)]) {
+    await expect(heading).toHaveText(name)
+    await expect(box).toHaveValue(name)
+    for (const l of [heading, box]) expect(await l.evaluate((el) => el.scrollWidth - el.clientWidth), `cut at ${width}`).toBeLessThanOrEqual(0)
+  }
+  await expect(page.locator('.dv-tab', { hasText: 'Ticket' })).toContainText(name)
+  // Enter on the name keeps the option, not a search for its words
+  await box.press('Enter')
+  await expect(t.ticket.locator('.symbol-input .spinner')).toHaveCount(0)
+  await expect(t.ticket.locator('.symbol-input .search-err')).toHaveCount(0)
+  await expect(heading).toHaveText(name)
+  await expect(box).toHaveValue(name)
+
+  await t.price.fill('1.5')
+  await expect(t.review).toContainText(`BUY 1 ${name} · LMT 1.50`)
+  await t.review.click()
+  await expect(t.ticket.locator('.review-frozen')).toContainText(`Buy to Open 1 ${name}`)
+  await expect(t.ticket).not.toContainText(/\d{6}C\d{8}/)
+  // shown with two decimals and by name, sent as the same number and contract
+  await t.send.click()
+  await expect(t.ticket.locator('.ok-box, .error-box')).toBeVisible()
+  const sent = await page.evaluate(async () => {
+    const i = (await (window as any).tasty.intents()).find((i: any) => i.dispatch !== undefined)
+    return { price: i.request.price, symbols: i.request.legs.map((l: any) => l.symbol) }
+  })
+  expect(sent).toEqual({ price: '1.5', symbols: [code] })
+})
+
+test('a price the ticket fills in has the decimals of a quote', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await stageCalls(page, [{ strike: 0, side: 'buy' }], true, 498.1)
+  await expect(t.price).toHaveValue('498.10')
+  await expect(t.review).toContainText('LMT 498.10')
+  await pickSymbol(t.ticket, 'AAPL')
+  await expect(t.price).toHaveAttribute('placeholder', /^\d+\.\d{2}$/)
+  // several quotes, so that one ending in 0 is among them
+  for (let n = 0; n < 12; n++) {
+    await t.ticket.getByRole('button', { name: ['Bid', 'Ask', 'Mid'][n % 3], exact: true }).click()
+    await expect(t.price).toHaveValue(/^\d+\.\d{2}$/)
+    await page.waitForTimeout(100)
+  }
 })

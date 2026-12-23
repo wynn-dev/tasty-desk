@@ -225,7 +225,7 @@ function setResults(next: OrderResult[]) {
       if (!now || now === r.intent) return r
       return { ...r, intent: now, unseen: r.unseen && resultVerdict(r, now).kind === 'ok' }
     })
-    .filter((r, n) => n < RESULTS || r.unseen || failed(r))
+    .filter((r, n) => n < RESULTS || r.unseen || failed(r) || (resultFadeAt(r) ?? 0) > (lockedAt ?? Date.now()))
   store.setFailed(results.filter((r) => r.unseen || (failed(r) && !(r.intent && sendFailure(r.intent)))))
   broadcast(EVT.results, resultsHere())
 }

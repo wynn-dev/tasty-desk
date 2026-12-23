@@ -10,8 +10,9 @@ import { conn } from '../lib/conn'
 import { account, instrumentOf } from '../lib/data'
 import { compact, dir, money, pnl, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
-import { alarms, cancelOf, intents, isOpen } from '../lib/intents'
+import { alarms, cancelOf, intents, isOpen, unanswered } from '../lib/intents'
 import { tail } from '../lib/orderFlow'
+import { sent } from '../lib/sent'
 import { bracketMates, isWorking, selectAccount, type CancelTarget } from '../lib/orders'
 import { doneStatus, donePrice, doneWords, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, viewOf } from '../lib/pnl'
@@ -24,7 +25,7 @@ import { pt, useTextScale } from '../lib/textScale'
 import { Empty, KV } from './bits'
 import { CancelReview } from './CancelReview'
 import { ChangePrice } from './ChangePrice'
-import { IntentNotice } from './IntentNotice'
+import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 import { useSize } from './size'
 
@@ -184,11 +185,21 @@ function TwoLines({ name, group, short, average, mark, day, open, delta, theta, 
 /** A greek as a whole number, never "-0". */
 const plain = (v: number | undefined) => (v === undefined ? '—' : String(Math.round(v) || 0).replace('-', '−'))
 
+/** What this phone sent this server, and has not heard the result of since it was opened. */
+function useUnanswered() {
+  const sends = useStore(sent)
+  const known = useStore(intents)
+  const serverId = useStore(conn, (c) => c.pairing?.serverId)
+  const env = useStore(conn, (c) => c.status?.env)
+  return unanswered(sends, known, serverId, env)
+}
+
 /** Server alarms, and the order actions that need the owner. */
 function Unresolved({ onCancel }: { onCancel: (t: CancelTarget) => void }) {
   const list = useStore(intents)
   const alarmList = useStore(alarms)
   const deviceId = useStore(conn, (c) => c.device?.id)
+  const waiting = useUnanswered()
   return (
     <>
       {alarmList.map((a) => (
@@ -207,6 +218,9 @@ function Unresolved({ onCancel }: { onCancel: (t: CancelTarget) => void }) {
         .map((i) => (
           <IntentNotice key={i.id} intent={i} testID={`intent-${i.id}`} onCancel={onCancel} />
         ))}
+      {waiting.map((a) => (
+        <UnansweredNotice key={a.id} sent={a} />
+      ))}
     </>
   )
 }
@@ -326,7 +340,8 @@ export function AccountScreen() {
   const a = useStore(account)
   const working = (a?.orders ?? []).filter(isWorking).length
   const deviceId = useStore(conn, (c) => c.device?.id)
-  const unresolved = useStore(intents, (l) => l.some((i) => isOpen(i, deviceId)))
+  const open = useStore(intents, (l) => l.some((i) => isOpen(i, deviceId)))
+  const unresolved = useUnanswered().length > 0 || open
   return (
     <div className="panel grow">
       <AccountPicker />

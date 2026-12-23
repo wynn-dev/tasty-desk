@@ -199,12 +199,12 @@ test('drags a working order line to a new price (confirmed, with Touch ID) and c
     await page.mouse.up()
   }
 
-  // Drag it down: a confirmation shows the old and new price.
+  // Drag it down: a confirmation shows the server's review, with the old and new price.
   const before = (await app.evaluate(() => (globalThis as any).__tastyTest.prompts.length)) as number
   await dragDown(px)
   const dialog = page.getByRole('alertdialog', { name: 'Change order price?' })
   await expect(dialog).toBeVisible()
-  await expect(dialog).toContainText(/#\d+ Buy to Open 3 AAPL · Limit \$[\d.]+ debit, Day · Live/)
+  await expect(dialog).toContainText('Buy to Open 3 AAPL')
   // the reviewed change itself: its exact price, account and environment (H13)
   await expect(dialog.locator('.frozen-change')).toContainText('account 5WT00001')
   await expect(dialog.locator('.frozen-change')).toContainText('SIMULATOR')

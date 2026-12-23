@@ -5,12 +5,14 @@ import { outcomeOf } from '../lib/intents'
 import { createOrderFlow, isLostAnswer } from '../lib/orderFlow'
 import { intentOf } from './intents'
 
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
+
 const params: PreviewParams = { accountNumber: 'SIM0001', operation: 'place', clientRequestId: 'r1' }
 const label = () => 'BUY 1 AAPL · LMT 1 · DAY · SIM'
 
 function setup(submit: (i: OrderIntent, prompt: string) => Promise<OrderIntent>, get: (id: string) => Promise<OrderIntent> = async () => intentOf()) {
   const api = { preview: vi.fn(async () => intentOf()), submit: vi.fn(submit), get: vi.fn(get) }
-  const sink = { put: vi.fn(), lost: vi.fn() }
+  const sink = { put: vi.fn(), lost: vi.fn(), notFound: vi.fn() }
   return { api, sink, flow: createOrderFlow(api, sink) }
 }
 

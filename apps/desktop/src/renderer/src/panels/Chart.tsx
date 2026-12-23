@@ -719,16 +719,21 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           confirmLabel={`Change to ${reviewedChange ? fmtExact(frozenPrice(reviewedChange)) : engine.formatPrice(pending.price)}`}
           busy={!reviewedChange}
           sending={busy}
-          terms={reviewedChange ? intentTerms(reviewedChange, orders) : ''}
+          terms={reviewedChange ? intentTerms(reviewedChange) : ''}
           onConfirm={(terms) => void settle(terms)}
           onCancel={keep}
         >
-          <p className="confirm-order">
-            {describeOpenOrder(pending.order)} · account {pending.order.accountNumber}
-          </p>
-          <p className="confirm-price">
-            <span className="muted">{pending.from !== undefined ? engine.formatPrice(pending.from) : '—'}</span> → <b>{engine.formatPrice(pending.price)}</b>
-          </p>
+          {/* once reviewed, only the review below: this app's copy of the order can be behind it */}
+          {!reviewedChange && (
+            <>
+              <p className="confirm-order">
+                {describeOpenOrder(pending.order)} · account {pending.order.accountNumber}
+              </p>
+              <p className="confirm-price">
+                <span className="muted">{pending.from !== undefined ? engine.formatPrice(pending.from) : '—'}</span> → <b>{engine.formatPrice(pending.price)}</b>
+              </p>
+            </>
+          )}
           {review?.for === pending && review.error ? (
               <p className="error-box">{review.error}</p>
             ) : reviewedChange ? (

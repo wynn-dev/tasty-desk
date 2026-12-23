@@ -1,6 +1,6 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
-import { asSent, bracketAsSent, closingAction, isBuy } from './orders'
+import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
 import { nameOf, parseOcc } from './symbols'
 import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
@@ -172,16 +172,18 @@ export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceW
 /** What "Cancel bracket" ends: the bracket's number and its other working orders. */
 export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexOrderId}${mates.length ? ` with ${mates.map(workingWords).join(' / ')}` : ''}`
 
-/** A stored price change in words: the order it changes, and every price it has and will have. */
-export function describeChange(i: OrderIntent, o: Order): string {
-  if (!i.request) throw new Error('The server did not say what it would send')
-  const r = requestOf(i.request)
-  const net = o.legs.length > 1
-  return `CHANGE #${o.id} ${orderWords(o)} · ${typeLabel(r.orderType)} ${pricesOf(o, net)} → ${pricesOf(r, net)} · ${tifWords(r)} · ${envLabel(i.env)}`
-}
+/**
+ * A stored cancel or price change in words: every line the server stored of
+ * it, never this client's own copy of the order, which can be behind. (The
+ * last line of a change already names the environment.)
+ */
+export const describeSummary = (i: OrderIntent) => [...i.summary, ...(i.operation === 'replace' ? [] : [envLabel(i.env)])].join(' · ')
 
-/** A cancel in words: every line the server stored of it, one for each open order it ends. */
-export const describeSummary = (i: OrderIntent) => [...i.summary, envLabel(i.env)].join(' · ')
+/** What the button under a reviewed change says: which order, and what it becomes. Its legs and old price stand right above, in the summary. */
+export function changeHeadline(i: OrderIntent): string {
+  if (!i.request) throw new Error('The server did not say what it would send')
+  return `Change order #${i.targetOrderId} to ${orderTerms(requestOf(i.request))} · ${envLabel(i.env)}`
+}
 
 /** What the button under that list says: the server's headline, "Cancel complex order 88: 3 open orders · SIM". The orders themselves stand right above it. */
 export function cancelHeadline(i: OrderIntent): string {

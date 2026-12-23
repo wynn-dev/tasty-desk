@@ -111,7 +111,8 @@ describe('1. a group cancel is settled only when the group is', () => {
     'the entry replaced, outside the group': (e) => replace(e, { 'complex-order-id': undefined }),
     'the entry filled': (e) => change(e, { status: 'Filled' }),
     'an exit gone': (_e, [x]) => change(x, { status: 'Cancelled' }),
-    'an exit added': () => member('order')
+    'an exit added': () => member('order'),
+    'a waiting exit started to work': (_e, [x]) => change(x, { status: 'Live' })
   }
   for (const [what, happen] of Object.entries(CHANGES))
     for (const who of [me, agent])
@@ -128,10 +129,10 @@ describe('1. a group cancel is settled only when the group is', () => {
         expect(deletes()).toHaveLength(1)
       })
 
-  it('an unchanged group, statuses moving on, is sent', async () => {
-    const exits = [member('order', 'Contingent'), member('order', 'Contingent')]
+  it('an unchanged group, its orders on their way to the exchange, is sent', async () => {
+    const orders = [member('order', 'Received'), member('order', 'Contingent')]
     const reviewed = await f.engine.prepareCancel(me, { accountNumber, complexOrderId: '88' })
-    change(exits[0], { status: 'Live' })
+    change(orders[0], { status: 'Live' })
     expect((await submit(reviewed)).outcome).not.toBe('refused')
     expect(deletes()).toHaveLength(1)
   })
@@ -474,14 +475,21 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
         for (const c of choices(id)) {
           await expect(again(id, c.orderId, agent)).rejects.toThrow(/Only a paired device/)
           for (let n = 0; n < 2; n++) {
-            const review = await again(id, c.orderId)
+            const review = await again(id, c.orderId).catch((e) => {
+              // It loads the group, which can show that the order no recheck showed is done: the whole group is offered then.
+              expect(recheck).toBe('without the first order')
+              expect(choices(id)).toEqual([{ orders: open }])
+              expect(c.orderId).toBeDefined()
+              expect(e.message).toMatch(/Nothing was sent\. What can be cancelled again: complex order 88\./)
+            })
+            if (!review) continue
             expect(ids(view(review.id).broker!.orders)).toEqual([...c.orders].sort())
             reviews.push(review)
           }
         }
       const sent = deletes().length
       for (const r of reviews) await submit(r)
-      expect(deletes().length).toBeGreaterThan(sent)
+      if (reviews.length) expect(deletes().length).toBeGreaterThan(sent)
     }
     // 3. each went out once, and nothing is left for the same evidence, asked for in any way
     expect(now()).toEqual(expected)
@@ -555,7 +563,9 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
 
             // reviewed after the first ended (or left), the group is the other order alone, once that is stored
             const rest = what === 'a group' && at === 'review' && [...ENDED, 'Live, but all filled'].includes(answer) && save !== 'cannot be saved'
-            expect(deletes()).toHaveLength(WORKS.includes(answer) || rest ? 2 : 1)
+            // the review said that it works: one that waits, or is being replaced, since then is reviewed again
+            const works = WORKS.slice(0, at === 'review' || asOld ? 6 : 4).includes(answer)
+            expect(deletes()).toHaveLength(works || rest ? 2 : 1)
             if (rest) expect(ids(out!.broker!.orders)).toEqual([String(sibling!.id)])
             if (deletes().length === 1 && out) expect(out.outcome).toBe('refused')
           })

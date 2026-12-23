@@ -15,12 +15,12 @@ import { tail } from '../lib/orderFlow'
 import { parsePrice, priceText } from '../lib/priceText'
 import { useStore } from '../lib/store'
 import { useTicks } from '../lib/subs'
-import { intentPrice, orderPrice, orderWords } from '../lib/ticket'
+import { changeHeadline, orderPrice, orderWords } from '../lib/ticket'
 import { canSend } from '../lib/ticketMachine'
 import { stepOf } from '../lib/ticks'
 import { pt } from '../lib/textScale'
 import { EnvTag } from './bits'
-import { IntentOutcome, IntentReview, SendButton } from './IntentView'
+import { IntentOutcome, IntentReview, SendButton, Summary } from './IntentView'
 import { SheetBody, SheetTitle } from './SheetBody'
 
 /** `price`: where the line was dragged to; reviewed at once. */
@@ -69,6 +69,8 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
   const down = inst && stepOf(inst, from, -1, table)
   const up = inst && stepOf(inst, from, 1, table)
   const shown = canSend(phase) || sending ? phase.intent : undefined
+  // From the review on, everything here is what the server stored: this phone's copy of the order can be behind it.
+  const stored = shown ?? (phase.kind === 'sent' ? phase.intent : undefined)
 
   return (
     <UI.Sheet.Root open onOpenChange={(v) => !v && !sending && onDone()}>
@@ -77,49 +79,49 @@ function Sheet({ order, price, onDone }: { order: Order; price?: number; onDone:
           <SheetBody testID="change-price" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>
               <SheetTitle>Change price</SheetTitle>
-              <EnvTag env={c.status?.env} />
+              <EnvTag env={stored?.env ?? c.status?.env} />
               <span className="grow" />
               <span className="muted" style={{ fontSize: pt(12) }}>
-                #{o.id} · {tail(o.accountNumber)}
+                #{stored?.targetOrderId ?? o.id} · account {tail(stored?.accountNumber ?? o.accountNumber)}
               </span>
             </div>
-            <span className="strong">{orderWords(o)}</span>
             {shown ? (
-              <>
-                <span style={{ fontSize: pt(22), fontWeight: 700 }}>
-                  <span className="muted">{exactPx(old)}</span> → <span className="accent">{exactPx(intentPrice(shown))}</span>
-                </span>
-                <IntentReview intent={shown} />
-              </>
+              <IntentReview intent={shown} />
             ) : phase.kind === 'sent' ? (
-              <IntentOutcome intent={phase.intent} testID="change-outcome" />
+              <>
+                <Summary intent={phase.intent} />
+                <IntentOutcome intent={phase.intent} testID="change-outcome" />
+              </>
             ) : (
-              <div className="row" style={{ gap: 8 }}>
-                <button type="button" className="btn" disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>
-                  −{down ? exactPx(down.by) : ''}
-                </button>
-                <input
-                  className="input"
-                  style={{ flex: 1, textAlign: 'center' }}
-                  inputMode="decimal"
-                  value={text}
-                  aria-label="New price"
-                  data-testid="change-input"
-                  onChange={(e) => edit(priceText((e.target as HTMLInputElement).value))}
-                />
-                <button type="button" className="btn" disabled={!up} aria-label={`Up one tick${up ? `, ${exactPx(up.by)}` : ''}`} data-testid="change-up" onClick={() => up && edit(String(up.to))}>
-                  +{up ? exactPx(up.by) : ''}
-                </button>
-              </div>
+              <>
+                <span className="strong">{orderWords(o)}</span>
+                <div className="row" style={{ gap: 8 }}>
+                  <button type="button" className="btn" disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>
+                    −{down ? exactPx(down.by) : ''}
+                  </button>
+                  <input
+                    className="input"
+                    style={{ flex: 1, textAlign: 'center' }}
+                    inputMode="decimal"
+                    value={text}
+                    aria-label="New price"
+                    data-testid="change-input"
+                    onChange={(e) => edit(priceText((e.target as HTMLInputElement).value))}
+                  />
+                  <button type="button" className="btn" disabled={!up} aria-label={`Up one tick${up ? `, ${exactPx(up.by)}` : ''}`} data-testid="change-up" onClick={() => up && edit(String(up.to))}>
+                    +{up ? exactPx(up.by) : ''}
+                  </button>
+                </div>
+              </>
             )}
             {phase.kind === 'failed' ? phase.messages.map((m, i) => <span key={i} className="down">{m}</span>) : null}
             {'note' in phase && phase.note ? <span className="accent">{phase.note}</span> : null}
             {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
-            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" /> : null}
+            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={onDone} data-testid="change-keep">
-                {phase.kind === 'sent' ? 'Close' : `Keep ${exactPx(old)}`}
+                {phase.kind === 'sent' ? 'Close' : shown ? 'Do not change' : `Keep ${exactPx(old)}`}
               </button>
               {!shown && phase.kind !== 'sent' ? (
                 <button

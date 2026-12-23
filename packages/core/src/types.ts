@@ -892,7 +892,7 @@ export interface OrderIntent {
   wasUnknown?: boolean
   /** set by the desktop: this computer sent it, as the device it is now or as one it was before it was paired again */
   own?: boolean
-  /** set by the desktop: an intent of a simulator that was restarted since; no server has it any more */
+  /** set by the apps: an intent of a simulator that was restarted since; no server has it any more */
   gone?: boolean
   /** every device that acknowledged the warning or result, when, and what it was shown: the `broker.updatedAt` (0 without one) and the outcome. Anything newer, and any other outcome, is unseen again */
   acknowledgements?: { by: string; at: number; seen?: number; outcome?: IntentOutcome }[]

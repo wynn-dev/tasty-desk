@@ -8,6 +8,7 @@ import { clearTicks, learnTick } from '../lib/ticks'
 import { intentOf } from './intents'
 
 const market = vi.hoisted(() => ({ quotes: new Map<string, Quote>(), fresh: new Set<string>() }))
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
 vi.mock('../lib/quotes', () => ({ getQuote: (s: string) => market.quotes.get(s), isFresh: (s: string) => market.fresh.has(s) }))
 
 const snap = (accountNumber: string, x: Partial<AccountSnapshot> = {}): AccountSnapshot => ({ accountNumber, accounts: [], positions: [], orders: [], epoch: 'e1', seq: 1, loaded: true, ...x })

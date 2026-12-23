@@ -66,7 +66,7 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
           <SheetBody testID="cancel-review" style={{ padding: 16, gap: 12, maxHeight: shape ? sheetRoom(shape) : '88vh', overflowY: 'auto' }}>
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <SheetTitle>{target.after ? 'Cancel again' : target.complexOrderId ? 'Cancel bracket' : 'Cancel order'}</SheetTitle>
-              <EnvTag env={c.status?.env} />
+              <EnvTag env={canSend(phase) || sending ? phase.intent.env : c.status?.env} />
               <span className="grow" />
               <span className="muted" style={{ fontSize: pt(12) }}>
                 account {tail(target.accountNumber)}
@@ -76,7 +76,7 @@ function Sheet({ target: opened, onDone }: { target: CancelTarget; onDone: () =>
             {canSend(phase) || sending ? <IntentReview intent={phase.intent} /> : null}
             {phase.kind === 'failed' ? phase.messages.map((m, n) => <span key={n} className="down">{m}</span>) : null}
             {'note' in phase && phase.note ? <span className="accent" data-testid="cancel-note">{phase.note}</span> : null}
-            {sent && sent.outcome !== 'unknown' ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
+            {sent && !unknown.includes(sent) ? <IntentOutcome intent={sent} testID="cancel-outcome" /> : null}
             {unknown.map((i) => (
               <IntentNotice key={i.id} intent={i} testID={`cancel-unknown-${i.id}`} onCancel={setTarget} />
             ))}

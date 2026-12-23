@@ -91,15 +91,17 @@ interface Target {
   after?: string
 }
 interface Phone {
-  conn: { get(): { state: string; tradeKey: string; device: { id: string } | null } }
+  conn: { get(): { state: string; tradeKey: string; device: { id: string } | null }; set(f: (s: any) => object): void }
   getClient(): { ws: { close(): void; send(m: string): void }; call: unknown; close(): void }
   pair(p: { url: string; code: string; name: string }): Promise<void>
+  unpair(): Promise<void>
   setUpTradeKey(): Promise<void>
   watchAppState(): () => void
   loadIntents(): Promise<void>
   lock: { get(): { locked: boolean } }
   lockNow(): void
   intents: { get(): OrderIntent[] }
+  putIntents(...i: OrderIntent[]): void
   isOpen(i: OrderIntent, deviceId?: string): boolean
   outcomeOf(i: OrderIntent): { text: string; tone: string }
   cancelPhase: { get(): Phase }
@@ -116,15 +118,19 @@ let h: Harness
 let desk: TestClient
 let app: Phone
 
+async function pairWith(server: Harness) {
+  await app.pair({ url: server.url, code: createPairingCode(server.store, { ttlMs: 60_000, permissions: ['read', 'preview', 'trade', 'modify'] }), name: 'iPhone' })
+  await app.setUpTradeKey()
+  await waitFor(() => app.conn.get().tradeKey === 'ready', 3000, 'trade key')
+}
+
 beforeAll(async () => {
   h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
   await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
   desk = await pairClient(h, ['read', 'preview', 'trade', 'modify'], 'darwin')
   app = Object.assign({}, await load('lock'), await load('conn'), await load('intents'), await load('orders'))
   app.watchAppState()
-  await app.pair({ url: h.url, code: createPairingCode(h.store, { ttlMs: 60_000, permissions: ['read', 'preview', 'trade', 'modify'] }), name: 'iPhone' })
-  await app.setUpTradeKey()
-  await waitFor(() => app.conn.get().tradeKey === 'ready', 3000, 'trade key')
+  await pairWith(h)
 })
 afterAll(async () => {
   // The app asks about a lost answer every 5 s until the server knows. With the server gone that would go on into
@@ -461,7 +467,7 @@ describe('a cancel that did not simply cancel stays on the iPhone until it was s
     h.store.db.query('UPDATE intents SET expires_at = 1 WHERE id = ?').run(i.id)
     expect(h.server.engine.get(null, i.id).outcome).toBe('expired')
     await waitFor(() => notices().length, 5000, 'the notice that it was never sent')
-    expect(app.outcomeOf(known(i.id))).toEqual({ text: 'Not sent: the review expired', tone: 'bad' })
+    expect(app.outcomeOf(known(i.id))).toEqual({ text: 'Never went out: the review expired', tone: 'bad' })
     expect(deletes()).toBe(sent)
     expect(w.open()).toHaveLength(1)
     await app.acknowledge(known(i.id))
@@ -494,3 +500,62 @@ describe('a cancel that did not simply cancel stays on the iPhone until it was s
     expect(notices().map((n) => n.id)).toEqual([i.id])
   }, 15_000)
 })
+
+describe('what the iPhone sent is still told after it was paired again', () => {
+  /** A cancel that came too late for half of the order, not dismissed. */
+  async function tooLate() {
+    const w = await single()
+    const i = await shown(w)
+    sim().faults.push({ on: 'cancel', kind: 'fill-first' })
+    await app.sendCancel()
+    await result(i.id, 'partial')
+    return i.id
+  }
+  async function toldOnce(id: string, sent: number) {
+    await waitFor(() => notices().some((n) => n.id === id), 5000, 'the notice')
+    expect(app.outcomeOf(known(id)).text).toContain('partly filled')
+    await app.acknowledge(known(id))
+    expect(notices()).toEqual([])
+    expect(deletes()).toBe(sent)
+  }
+
+  it('as another device of the same server', async () => {
+    const id = await tooLate()
+    const [device, sent] = [mine(), deletes()]
+    await app.unpair()
+    expect(app.intents.get()).toEqual([])
+    await pairWith(h)
+    expect(mine()).not.toBe(device)
+    await toldOnce(id, sent)
+  }, 15_000)
+
+  it('with another server, and back', async () => {
+    const id = await tooLate()
+    const sent = deletes()
+    const other = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
+    try {
+      await pairWith(other)
+      await app.loadIntents()
+      expect(app.intents.get()).toEqual([])
+    } finally {
+      await app.unpair()
+      await pairWith(h)
+      await other.close()
+    }
+    await toldOnce(id, sent)
+  }, 20_000)
+})
+
+it('a server that comes back in another environment: what was shown of the last one goes', async () => {
+  const w = await single()
+  const i = await shown(w)
+  app.editCancel()
+  app.putIntents({ ...i, id: 'live', env: 'production', outcome: 'pending' })
+  expect(notices().map((n) => n.id)).toContain('live')
+  // as this phone knew it before the server was set up anew
+  app.conn.set((c) => ({ ...c, status: { ...c.status, env: 'production' } }))
+  app.getClient().ws.close()
+  await waitFor(() => app.conn.get().state !== 'ready', 5000, 'disconnect')
+  await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+  expect(notices().map((n) => n.id)).not.toContain('live')
+}, 15_000)

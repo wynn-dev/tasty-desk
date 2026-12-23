@@ -2,9 +2,11 @@
 // acknowledged it as it is known now, and its words claim no more than the
 // server reported.
 import type { IntentBroker, OrderIntent } from '@tasty-desk/core/types'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { cancelOf, clearIntents, intents, isOpen, outcomeOf, putIntents, putLost } from '../lib/intents'
 import { intentOf } from './intents'
+
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
 
 const ME = 'dev_1'
 const cancel = (x: Partial<OrderIntent> = {}) => intentOf({ id: 'c', operation: 'cancel', targetOrderId: '7', outcome: 'accepted', ...x })
@@ -123,7 +125,7 @@ describe('hiding a notice hides the outcome it showed, and no other', () => {
     const never = { ...review, outcome, updatedAt: 4000, acknowledgements: [{ by: ME, at: 3000, seen: 0, outcome: 'unknown' as const }] }
     putIntents(never)
     expect(open()).toEqual(['c'])
-    expect(outcomeOf(intents.get()[0]).text).toMatch(/^Not sent/)
+    expect(outcomeOf(intents.get()[0]).text).toMatch(/^Never went out/)
     putIntents({ ...never, updatedAt: 4001, acknowledgements: [{ by: ME, at: 4001, seen: 0, outcome }] })
     expect(open()).toEqual([])
   })

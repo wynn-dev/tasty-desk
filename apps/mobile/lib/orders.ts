@@ -11,16 +11,38 @@
 import { shownVersion } from '@tasty-desk/core/cancels'
 import { isDone } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
-import { randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams } from '@tasty-desk/protocol'
-import { call, getClient, onServer, signingClient } from './conn'
+import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
+import { call, conn, getClient, onServer, signingClient } from './conn'
 import { account, accountLive, chooseAccount, positionQty } from './data'
 import { confirmTrade } from './device'
-import { outcomeOf, putIntents, putLost } from './intents'
-import { createOrderFlow, type OrderApi } from './orderFlow'
+import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
+import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
+import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { ticket } from './state'
-import { buildBracket, buildOrder, closesFuture, describeApproval, describeChange, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
+import { createStore } from './store'
+import { buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
+
+/**
+ * Sign an order action and send it, once. Its id is saved in between: from
+ * then on this phone asks about it until the server has said what became of it.
+ */
+async function signed<T>(i: Pick<OrderIntent, 'id' | 'env'>, run: (c: TastyDeskClient, confirm: TradeConfirmer) => Promise<T>): Promise<T> {
+  const c = signingClient()
+  const before = isSent(i.id)
+  try {
+    return await run(c, async (payload, prompt) => {
+      const signature = await confirmTrade(payload, prompt)
+      if (!before && c.server && c.deviceId) noteSent({ id: i.id, serverId: c.server.id, env: i.env, deviceId: c.deviceId, sentAt: Date.now() })
+      return signature
+    })
+  } catch (e) {
+    // refused, or never left the phone
+    if (!before && !isLostAnswer(e)) dropSent(i.id)
+    throw e
+  }
+}
 
 const api = {
   async preview(p: PreviewParams) {
@@ -29,10 +51,10 @@ const api = {
     if (p.closes && i.outcome === 'reviewed' && !i.effects) throw new Error('This server cannot check that the order still closes the position. Nothing was sent. Update the server.')
     return i
   },
-  submit: async (i, prompt) => signingClient().submitConfirmed(i, confirmTrade, prompt),
+  submit: (i, prompt) => signed(i, (c, confirm) => c.submitConfirmed(i, confirm, prompt)),
   get: (intentId) => call('intents.get', { intentId })
 } satisfies OrderApi<PreviewParams>
-const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost }
+const sink = { put: (i: OrderIntent) => putIntents(i), lost: putLost, notFound: () => void askSent() }
 
 /** The ticket, a price change of a working order, and a cancel: each reviews and sends one intent at a time. */
 const ticketFlow = createOrderFlow(api, sink)
@@ -53,6 +75,52 @@ onServer('ready', () => {
     const p = flow.phase.get()
     if (p.kind === 'sent' && !tracked.has(p.intent.id)) void c.refreshIntent(p.intent.id).catch((e) => console.warn('intents.get', e))
   }
+})
+
+// ------------------------------------------------------------------ what was sent and not seen yet
+
+/** Sends whose server has no record of them (the simulator forgets its orders when it restarts): only their owner can let them go. */
+export const noRecord = createStore<readonly string[]>([])
+
+const ASK_AGAIN_MS = 5000
+let asking: ReturnType<typeof setTimeout> | undefined
+
+/** Ask this server what became of what this phone sent it: on every connection, and again while one can still arrive or could not be asked about. */
+async function askSent() {
+  clearTimeout(asking)
+  const c = getClient()
+  let again = false
+  for (const a of sentTo(sent.get(), c?.server?.id, conn.get().status?.env)) {
+    try {
+      const i = await call('intents.get', { intentId: a.id })
+      if (c !== getClient()) return
+      putIntents(i)
+      again ||= i.outcome === 'reviewed'
+    } catch (e) {
+      if (c !== getClient()) return
+      if (!(e instanceof RpcError) || e.code !== ERR.notFound) again = true
+      else if (!keptSend(a, 'not found', undefined)) dropSent(a.id)
+      else {
+        noRecord.set((l) => (l.includes(a.id) ? l : [...l, a.id]))
+        // wherever it is on screen, it is not "being sent" or checked any more
+        const shown = flows.map(({ phase }) => phase.get()).flatMap((p) => ('intent' in p && p.intent ? [p.intent] : []))
+        const i = [...intents.get(), ...shown].find((x) => x.id === a.id)
+        const gone = i && goneFrom(i)
+        if (gone) {
+          putIntents(gone)
+          for (const flow of flows) flow.note(gone)
+        }
+      }
+    }
+  }
+  // without a connection the next one asks
+  if (again && conn.get().state === 'ready') asking = setTimeout(() => void askSent(), ASK_AGAIN_MS)
+}
+onServer('ready', () => void askSent())
+
+intents.subscribe(() => {
+  const serverId = getClient()?.server?.id
+  if (serverId) saveSent(keptSends(sent.get(), intents.get(), serverId, conn.get().device?.id))
 })
 
 /** A review is on screen or on its way: what it was made from must not change under it. */
@@ -152,7 +220,7 @@ export async function reviewChange(o: Order, price: number): Promise<void> {
       },
       clientRequestId: requestId()
     },
-    (i) => describeChange(i, o)
+    describeSummary
   )
 }
 
@@ -226,7 +294,19 @@ export const bracketMates = (o: Order, orders: readonly Order[] = []) =>
 /** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
 export const recheck = async (i: OrderIntent) => putIntents(await call('intents.recheck', { intentId: i.id }))
 /** Seen: stop showing the warning on this phone. The server keeps checking. */
-export const acknowledge = async (i: OrderIntent) => putIntents(await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
+export async function acknowledge(i: OrderIntent): Promise<void> {
+  try {
+    putIntents(await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
+  } catch (e) {
+    if (!(e instanceof RpcError) || e.code !== ERR.notFound) throw e
+    letGo(i.id)
+  }
+}
+/** Stop following a send its server has no record of. */
+export function letGo(id: string) {
+  dropSent(id)
+  forgetIntent(id)
+}
 
 /** The stored order behind an agent's request, with its review's warnings: the request leaves them out, and this phone may never have been sent the review. */
 export const approvalReview = (intentId: string) => call('intents.get', { intentId })
@@ -240,6 +320,15 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
   return once(`approval:${a.id}`, async () => {
     if (!approved) return call('approvals.respond', { id: a.id, approved: false })
     if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
+    // approving sends the agent's order: this phone follows it like its own
+    if (shown)
+      return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, describeApproval(a))).catch((e) => {
+        if (isLostAnswer(e)) {
+          putLost(shown)
+          void askSent()
+        }
+        throw e
+      })
     return signingClient().approveConfirmed(a, confirmTrade, describeApproval(a))
   })
 }

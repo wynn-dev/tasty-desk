@@ -17,6 +17,8 @@ export interface IntentSink {
   put(i: OrderIntent): void
   /** sent, and the answer was lost */
   lost(i: OrderIntent): void
+  /** the server asked about a lost send does not know it */
+  notFound(): void
 }
 
 export interface OrderFlow<P> {
@@ -66,7 +68,7 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
       dispatch({ type: 'intent', intent: i })
       if (i.outcome !== 'reviewed') return
     } catch (e) {
-      if (e instanceof RpcError && e.code === ERR.notFound) return
+      if (e instanceof RpcError && e.code === ERR.notFound) return sink.notFound()
     }
     setTimeout(() => void ask(id), RECHECK_MS)
   }
@@ -108,7 +110,7 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
       sending = true
       dispatch({ type: 'send' })
       try {
-        const i = await api.submit(p.intent, `${p.label} · account ${tail(p.intent.accountNumber)}`)
+        const i = await api.submit(p.intent, signedWords(p))
         sink.put(i)
         dispatch({ type: 'answered', intent: i })
       } catch (e) {
@@ -127,6 +129,9 @@ export function createOrderFlow<P extends { accountNumber: string } = PreviewPar
     }
   }
 }
+
+/** What is signed, and what every result of it is headed with: the stored order and its own account, whichever is on screen. */
+export const signedWords = (p: { label: string; intent: OrderIntent }) => `${p.label} · account ${tail(p.intent.accountNumber)}`
 
 /** An account as shown on small screens: …0001 */
 export const tail = (account: string) => `…${account.slice(-4)}`

@@ -1,5 +1,5 @@
-import { describeChange, describeIntent } from '@tasty-desk/core/orderWords'
-import type { AgentApproval, Order, OrderIntent } from './types'
+import { describeIntent } from '@tasty-desk/core/orderWords'
+import type { AgentApproval, OrderIntent } from './types'
 
 // The full terms of what a button sends: action, quantity, contract, price,
 // time in force and account. The button takes them when it is pressed; main
@@ -8,10 +8,9 @@ import type { AgentApproval, Order, OrderIntent } from './types'
 /** What every refusal says when they do not. */
 export const CHANGED = 'It changed while you pressed. Nothing was sent. Check it and press again.'
 
-/** A reviewed order, change or cancel. `orders`: the working orders, to name the one a change is for. */
-export function intentTerms(i: OrderIntent, orders: readonly Order[]): string {
-  const target = orders.find((o) => o.accountNumber === i.accountNumber && o.id === i.targetOrderId)
-  const what = !i.request || i.operation === 'cancel' || (i.operation === 'replace' && !target) ? `${i.operation} ${i.summary.join(' · ')}` : i.operation === 'replace' ? describeChange(i, target!) : describeIntent(i)
+/** A reviewed order, change or cancel: only what the server stored of it, never this app's own copy of the order. */
+export function intentTerms(i: OrderIntent): string {
+  const what = !i.request || i.operation === 'cancel' || i.operation === 'replace' ? `${i.operation} ${i.summary.join(' · ')}` : describeIntent(i)
   return `${what} · ${i.accountNumber}`
 }
 

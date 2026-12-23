@@ -598,7 +598,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** Everything the button's order does, exits included: once reviewed, read from the request the server will send. */
   const describe = () => {
     const intent = reviewed ?? (phase.kind === 'sending' ? phase.intent : undefined)
-    return intent ? intentTerms(intent, []) : `${words()} · ${acct ?? 'no account'}`
+    return intent ? intentTerms(intent) : `${words()} · ${acct ?? 'no account'}`
   }
   const live = status?.env === 'production'
   const sideClass = single ? (legs[0]?.side === 'sell' ? 'sell' : 'buy') : priceEffect === 'Credit' ? 'sell' : 'buy'

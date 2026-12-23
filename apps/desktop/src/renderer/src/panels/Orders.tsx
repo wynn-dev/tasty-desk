@@ -255,7 +255,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
           <div className="frozen-change" data-intent={change.id}>
             <div>
               <b>
-                Change #{o.id} to {fmtExact(frozenPrice(change))}
+                Change #{change.targetOrderId} to {fmtExact(frozenPrice(change))}
               </b>{' '}
               · account {change.accountNumber} · {ENV_NAME[change.env] ?? change.env}
             </div>
@@ -270,7 +270,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
               </div>
             ))}
             <span className="inline-confirm">
-              <ActButton className="small primary" disabled={busy} terms={intentTerms(change, [o])} onAct={(terms) => void sendChange(terms)}>
+              <ActButton className="small primary" disabled={busy} terms={intentTerms(change)} onAct={(terms) => void sendChange(terms)}>
                 Send change{change.env === 'production' ? ' · LIVE' : ''}
               </ActButton>
               <button className="small ghost" disabled={busy} onClick={discard}>
@@ -385,7 +385,7 @@ function InFlight({ account }: { account?: string }) {
                 )}
                 {i.cancelAgain?.map(({ orderId }) => (
                   // stays enabled during its own review: a disabled button loses the focus the dialog gives back
-                  <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} terms={intentTerms(i, [])} onAct={() => void reviewAgain(i, orderId)}>
+                  <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} terms={intentTerms(i)} onAct={() => void reviewAgain(i, orderId)}>
                     {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
                   </ActButton>
                 ))}
@@ -423,7 +423,7 @@ function InFlight({ account }: { account?: string }) {
         </div>
       )}
       {again && (
-        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} terms={intentTerms(again.review, [])} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
+        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} terms={intentTerms(again.review)} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
           {again.review.summary.map((l, n) => (
             <p key={n}>{l}</p>
           ))}

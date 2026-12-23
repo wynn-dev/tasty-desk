@@ -4,6 +4,7 @@ import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrde
 import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
 import { describeRequest, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
+import type { Changed } from '@tasty-desk/core/orderWords'
 
 export * from '@tasty-desk/core/orderWords'
 
@@ -139,6 +140,29 @@ function lowest(d: TicketDraft): TicketDraft {
 
 /** Prices and exits belong to exactly these legs: other legs start without any, as a plain limit order. */
 const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, stop: undefined, priceEffect: undefined, bracket: undefined })
+
+/** The ticket of an order that was sent, with the terms that order has since a change of it. */
+export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Changed): TicketDraft {
+  // each field has the exit that is of its type now: a stop changed to a limit is no stop loss any more
+  const exits =
+    takeProfit || stopLoss
+      ? { takeProfit: [takeProfit, stopLoss].find((x) => x?.orderType === 'Limit')?.price, stopLoss: [stopLoss, takeProfit].find((x) => x?.orderType.startsWith('Stop'))?.stopTrigger }
+      : d.bracket
+  const next: TicketDraft = {
+    ...d,
+    ...(order && {
+      quantity: order.legs.length ? unitsOf(order.legs.map((l) => l.quantity)) : d.quantity,
+      orderType: order.orderType as OrderType,
+      tif: order.timeInForce as TimeInForce,
+      gtdDate: order.gtcDate,
+      limit: order.price,
+      stop: order.stopTrigger,
+      priceEffect: d.legs.length > 1 ? order.priceEffect : d.priceEffect
+    }),
+    bracket: d.bracket && (exits?.takeProfit !== d.bracket.takeProfit || exits?.stopLoss !== d.bracket.stopLoss) ? exits : d.bracket
+  }
+  return (Object.keys(next) as (keyof TicketDraft)[]).every((k) => next[k] === d[k]) ? d : next
+}
 
 /** A new order for these legs: nothing of the one before (size, prices, exits, time in force) carries over. */
 export const draftOf = (legs: TicketLeg[]): TicketDraft => ({ ...emptyDraft(), legs })

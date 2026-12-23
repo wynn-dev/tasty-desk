@@ -1,0 +1,35 @@
+// What the heading of a group of positions opens.
+import type { Position } from '@tasty-desk/core/types'
+import { describe, expect, it } from 'vitest'
+import { groupPositions, headingOf } from '../lib/pnl'
+
+const now = new Date('2026-12-23T12:00:00')
+const held = (symbol: string, underlying: string, instrumentType: Position['instrumentType'], streamerSymbol?: string) => ({ p: { key: symbol, symbol, underlying, instrumentType, streamerSymbol, quantity: 1 } as Position })
+const heading = (...views: ReturnType<typeof held>[]) => {
+  const [g] = groupPositions(views)
+  return { name: g.underlying, opens: headingOf(g, now) }
+}
+const es = (code: string) => held(`/ES${code}`, '/ES', 'Future', `/ES${code[0]}2${code[1]}:XCME`)
+
+describe('the heading of a group of positions', () => {
+  it('opens the contract held, never the product, which has no quotes', () => {
+    expect(heading(es('H7'))).toEqual({ name: '/ES', opens: { symbol: '/ESH7', instrumentType: 'Future', streamerSymbol: '/ESH27:XCME' } })
+  })
+
+  it('opens the nearest of several, also over the turn of the year and of the decade', () => {
+    expect(heading(es('M7'), es('H7'), es('U7')).opens?.symbol).toBe('/ESH7')
+    expect(heading(es('H7'), es('Z6')).opens?.symbol).toBe('/ESZ6')
+    expect(heading(held('/CLF0', '/CL', 'Future', '/CLF30:XNYM'), held('/CLZ9', '/CL', 'Future', '/CLZ29:XNYM')).opens?.symbol).toBe('/CLZ9')
+  })
+
+  it('opens nothing with only options on it held, or before the server has said the name of its quotes', () => {
+    expect(heading(held('./ESH7 ESWF7 270108P6325', '/ES', 'Future Option', './ESWF27P6325:XCME')).opens).toBeUndefined()
+    expect(heading(held('/ESH7', '/ES', 'Future')).opens).toBeUndefined()
+  })
+
+  it('opens a stock itself, with or without shares of it', () => {
+    const spy = { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }
+    expect(heading(held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')).opens).toEqual(spy)
+    expect(heading(held('SPY', 'SPY', 'Equity', 'SPY'), held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')).opens).toEqual(spy)
+  })
+})

@@ -6,10 +6,10 @@ import type { ChainExpiration, ChainStrike, Instrument, OptionChain, TickSize } 
 import * as UI from 'one/ui'
 import { Gestures, useGesture } from 'one/gestures'
 import { useValue } from 'one/values'
-import { memo, useCallback, useMemo, useRef } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useSize } from '../size'
 import { spotOf } from '../../lib/analytics'
-import { cellText, CHAIN_ROW, coversMark, MARK, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
+import { cellText, CHAIN_ROW, coversMark, MARK, priceAway, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
 import { account } from '../../lib/data'
 import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
@@ -38,7 +38,12 @@ export interface ChainGridProps {
   spotSym: string
   draft: TicketDraft
   onStage: (inst: Instrument, side: 'buy' | 'sell') => void
+  /** the price left the view, or came back into it */
+  onAway: (away: PriceAway) => void
 }
+
+/** Which way the price is when it is scrolled out of view. */
+export type PriceAway = ReturnType<typeof priceAway>
 
 const stagedSide = (draft: TicketDraft, symbol: string) => draft.legs.find((l) => l.instrument.symbol === symbol)?.side
 /** Moves that fall between the same two strikes share a line and are both named. */
@@ -64,11 +69,38 @@ export function ChainGrid(p: ChainGridProps) {
   return useGridMode() === 'canvas' ? <CanvasChain {...p} /> : <TextChain {...p} />
 }
 
+/** Says when the price's tag leaves the view, and which way: the strikes' heading then names it. */
+function useAway(p: ChainGridProps): (top: number, height: number) => void {
+  const props = useRef(p)
+  props.current = p
+  const at = useRef({ top: 0, height: 0 })
+  const said = useRef<PriceAway>(null)
+  const look = useCallback(() => {
+    const { rows, spotSym, fit, onAway } = props.current
+    const { top, height } = at.current
+    const line = height ? chainLevels(rows, spotOf(spotSym))?.spot : undefined
+    const now = line === undefined ? null : priceAway(line * CHAIN_ROW - top / fit.zoom, height / fit.zoom)
+    if (now !== said.current) onAway((said.current = now))
+  }, [])
+  // the price moves, or the rows do
+  useEffect(() => quoteTick.subscribe(look), [look])
+  useEffect(look, [look, p.rows, p.spotSym, p.fit])
+  useEffect(() => () => props.current.onAway(null), [])
+  return useCallback(
+    (top, height) => {
+      at.current = { top, height }
+      look()
+    },
+    [look]
+  )
+}
+
 // ------------------------------------------------------------------ canvas
 
 type Col = { kind: 'strike' } | { kind: 'cell'; call: boolean; col: SideColumn }
 
 function CanvasChain(p: ChainGridProps) {
+  const onView = useAway(p)
   const pal = usePalette()
   const marks = useMarks()
   const cols = useMemo<Col[]>(
@@ -126,15 +158,14 @@ function CanvasChain(p: ChainGridProps) {
     if (!levels || spot === undefined) return
     const cx = sx + sw / 2
     const y = levels.spot * g.rowHeight - g.top
-    // scrolled past the money: its tag waits at the edge and says which way it is
-    const off = y < 0 || y > g.height
-    const priceY = !off ? y : y < 0 ? 7.5 : g.height - 7.5
+    // scrolled past the money: the strikes' heading says where it is (useAway), over no strike
+    const off = priceAway(y, g.height) !== null
     const tone = isFresh(p.spotSym) ? pal.accent : pal.stale
     // a tag that would cover a position's mark stands beside the strikes instead, the price's on the left
     const marked = (r: number) => !!p.rows[r] && (marks.has(p.rows[r].call) || marks.has(p.rows[r].put))
     const covers = (at: number) => marks.size > 0 && coversMark(at, g.rowHeight, g.top, marked)
-    const aside = covers(priceY)
-    if (!off) box(c, 0, y - 1.25, g.width, 1.5, tone)
+    const aside = covers(y)
+    if (y >= 0 && y <= g.height) box(c, 0, y - 1.25, g.width, 1.5, tone)
     for (const s of sigmaLabels(levels.sigmas)) {
       const at = s.at * g.rowHeight - g.top - 0.5
       if (at < -8 || at > g.height + 8) continue
@@ -142,15 +173,11 @@ function CanvasChain(p: ChainGridProps) {
       // on the price's own line only the name is needed; beside the price's tag it stands left of the strike column
       if (s.at !== levels.spot) dash(c, 0, at, g.width, false, far ? pal.faint : pal.muted, far ? 2 : 5, 4)
       const out = 7 + textWidth(sigmaText(s), 9.5, 600) / 2
-      const meet = tagsMeet(at, priceY)
+      const meet = !off && tagsMeet(at, y)
       const x = meet && aside ? sx + sw + out : meet || covers(at) ? sx - out : cx
       tag(c, sigmaText(s), x, at, far ? pal.muted : pal.text, pal.panel2, pal.line, 9.5, 600)
     }
-    if (off) {
-      const text = `${y < 0 ? '▲' : '▼'} ${px(spot)}`
-      tag(c, text, aside ? sx - 7 - textWidth(text, 10.5, 700) / 2 : cx, priceY, tone, pal.panel2, tone, 10.5)
-      return
-    }
+    if (off) return
     const text = px(spot)
     const w = Math.min(sw, textWidth(text, 10.5, 700) + 8)
     const x = aside ? sx - 3 - w / 2 : cx
@@ -170,6 +197,7 @@ function CanvasChain(p: ChainGridProps) {
       openAt={{ key: p.openKey, row: openRow(p), live }}
       rowId={(r) => p.rows[r]?.strike ?? r}
       tail={p.tail}
+      onView={onView}
       overlay={overlay}
       testID="chain-canvas"
       onTap={(r, ci) => {
@@ -207,6 +235,11 @@ function TextChain(p: ChainGridProps) {
   const host = useRef<HTMLDivElement | null>(null)
   const { w: width, h: height } = useSize(host)
   const offset = useValue(0)
+  const onView = useAway(p)
+  useEffect(() => {
+    onView(offset.get(), height)
+    return offset.subscribe(() => onView(offset.get(), height))
+  }, [offset, height, onView])
   const marks = useMarks()
   useQuote(p.spotSym)
   const live = useFresh(p.spotSym)
@@ -238,6 +271,7 @@ function TextChain(p: ChainGridProps) {
         onScroll={(e: ScrollEvent) => {
           taps.onScroll(e)
           place.props.onScroll(e)
+          onView(e.offset.y, height)
         }}
       >
         <div ref={touches} style={{ height: p.rows.length * rowH + p.tail, position: 'relative' }}>

@@ -130,6 +130,9 @@ export function coversMark(y: number, rowHeight: number, top: number, marked: (r
 /** Half the height of the tags on the lines, both together: closer than this they cover each other. */
 const TAG_ROOM = 15
 
+/** Which way the price is once its tag no longer stands whole in a view this high: the strikes' heading says it then. */
+export const priceAway = (y: number, height: number): 'above' | 'below' | null => (y < TAG_ROOM / 2 ? 'above' : y > height - TAG_ROOM / 2 ? 'below' : null)
+
 /** Does a line's tag need another place than the strike column, where the price's own tag is? */
 export const tagsMeet = (lineY: number, priceY: number): boolean => Math.abs(lineY - priceY) < TAG_ROOM
 

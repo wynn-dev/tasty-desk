@@ -10,18 +10,19 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { openFollowed, select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
 import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, volTools, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
-import { exactPx } from '../lib/format'
+import { exactPx, px } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
+import { useFresh } from '../lib/quotes'
 import { aside, stagedBar, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
-import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
+import { multiLeg, settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
 import type { TicketDraft } from '../lib/ticket'
 import { barText, pt, useTextScale } from '../lib/textScale'
 import { Empty, Seg } from './bits'
 import { ColumnPicker } from './chain/Columns'
-import { ChainGrid } from './chain/Grid'
+import { ChainGrid, type PriceAway } from './chain/Grid'
 import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
@@ -90,8 +91,9 @@ export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?:
 }
 
 function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument; chain: OptionChain; width: number; height: number; mode: ChainMode; onTrade?: () => void }) {
-  const [multi, setMulti] = useState(false)
+  const multi = useStore(multiLeg)
   const [picker, setPicker] = useState(false)
+  const [away, setAway] = useState<PriceAway>(null)
   const draft = useStore(ticket)
   const each = useStore(settings, (s) => s.chainStrikes)
   const chosen = useStore(settings, (s) => s.chainColumns)
@@ -155,9 +157,9 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
   const onStage = useCallback(
     (inst: Instrument, side: 'buy' | 'sell') => {
       haptic.select()
-      tapStrike(inst, side, multi)
+      tapStrike(inst, side, multiLeg.get())
     },
-    [multi]
+    []
   )
   const onExpiration = useCallback(
     (key: string) => {
@@ -225,7 +227,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
               ))
             ) : (
               <>
-                <button type="button" className={multi ? 'chip chipOn' : 'chip'} onClick={() => setMulti((m) => !m)} data-testid="chain-multi">
+                <button type="button" className={multi ? 'chip chipOn' : 'chip'} onClick={() => multiLeg.set((m) => !m)} data-testid="chain-multi">
                   MULTI-LEG
                 </button>
                 {STRATEGIES.map((s) => (
@@ -268,21 +270,37 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
                 {c.label}
               </span>
             ))}
-            <span className="th" style={{ width: fit.strikeWidth * fit.zoom, textAlign: 'center' }}>
-              STRIKE
-            </span>
+            <StrikeHead width={fit.strikeWidth * fit.zoom} away={away} spotSym={spotSym} />
             {[...fit.side].reverse().map((c) => (
               <span key={c.id} className="th" style={{ width: c.width * fit.zoom, boxSizing: 'border-box', paddingRight: 6 * fit.zoom }}>
                 {c.label}
               </span>
             ))}
           </div>
-          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} tail={draft.legs.some(isOptionLeg) ? 0 : head.staged} spotSym={spotSym} draft={draft} onStage={onStage} />
+          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} tail={draft.legs.some(isOptionLeg) ? 0 : head.staged} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
           <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
         </>
       )}
       <Staged draft={draft} width={width} height={head.staged} slim={!head.strip} onTrade={onTrade} />
     </>
+  )
+}
+
+/** Over the strikes; once the price is scrolled out of view, what it is and which way, so that no strike has to make room for it. */
+function StrikeHead({ width, away, spotSym }: { width: number; away: PriceAway; spotSym: string }) {
+  const spot = useSpot(spotSym)
+  const live = useFresh(spotSym)
+  const text = away && spot !== undefined ? `${away === 'above' ? '▲' : '▼'} ${px(spot)}` : undefined
+  if (!text)
+    return (
+      <span className="th" style={{ width, textAlign: 'center' }}>
+        STRIKE
+      </span>
+    )
+  return (
+    <span className={live ? 'th thPrice' : 'th thPrice stale'} style={{ width }} data-testid="chain-price-away">
+      {text}
+    </span>
   )
 }
 
@@ -327,7 +345,8 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
   const k = barText(useTextScale())
   if (!draft.legs.some(isOptionLeg)) return null
   const price = n ? `${n.mid.effect === 'Debit' ? 'DB' : 'CR'} mid ${exactPx(n.mid.price)}` : 'no quote'
-  const { name, first, mark, rest, count, price: priced, oneLine, tight, drawn } = stagedBar(draft.legs, price, { width, k, slim, isNew }, pageWidth)
+  const bar = stagedBar(draft, price, { width, k, slim, isNew }, pageWidth)
+  const { name, first, mark, rest, count, priceBy, oneLine, tight, drawn } = bar
   const pad = tight ? { padding: '0 5px' } : undefined
   const toTicket = () => {
     haptic.tap()
@@ -339,15 +358,17 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
       <div
         className={oneLine ? 'row grow' : 'col grow'}
         style={{ gap: oneLine ? 12 : 1, overflow: 'hidden', ...(count ? { alignSelf: 'stretch', justifyContent: 'center' } : {}) }}
-        {...(count ? { role: 'button', 'aria-label': `${name}, ${rest}. Show every leg in the ticket`, onClick: toTicket, 'data-testid': 'staged-count' } : {})}
+        {...(count ? { role: 'button', 'aria-label': `${[name, rest, bar.price].filter(Boolean).join(', ')}. Show every leg in the ticket`, onClick: toTicket, 'data-testid': 'staged-count' } : {})}
       >
         <span className="lbl stagedLine" style={{ fontSize: pt(10 * drawn) }} data-testid="staged-name">
           <span className="strong">{name}</span>
-          {first ? ` ${first}` : priced ? ` · ${price}` : ''}
+          {priceBy === 'name' ? ` · ${bar.price}` : ''}
+          {first ? ` ${first}` : ''}
         </span>
         <span style={{ fontSize: pt(11.5 * drawn) }} className="muted stagedLine" data-testid="staged-legs">
           {mark ? <span className="accent">{mark}</span> : null}
           {rest}
+          {priceBy === 'legs' ? <span className="strong">{`${rest ? ' · ' : ''}${bar.price}`}</span> : null}
         </span>
       </div>
       {isNew ? (

@@ -659,7 +659,7 @@ export class AccountStore {
     if (settled) merged = { ...merged, settled: true }
     else if (merged.settled && this.orderConflicts.has(o.id)) merged = { ...merged, settled: undefined }
     // The apps get only how an order is now: that a change's new order was taken on, and so ended the old one, stays on it.
-    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v && !isDone(v)))) merged = { ...merged, takenOn: true }
+    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v?.status && !isDone(v)))) merged = { ...merged, takenOn: true }
     // An order that is not listed gets there only by news: the stream, or a read
     // asked for since it left and since the last resync, and once it left only by
     // a version that is not older. Tastytrade's answer to our own request always

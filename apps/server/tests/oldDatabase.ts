@@ -74,10 +74,11 @@ export function oldDatabase(dir: string, at: number, save?: (intent: SaveIntent,
  * The database that main's own server (b0ef85e9) wrote in `dir`, by running it
  * on the account of these tests: whoever used it reviewed a cancel of group 88
  * while tastytrade listed just the shares of #5000, which had filled, and of
- * group 89 while it listed the 1 of 2 options of #5101 that had; reviewed one
- * of #5200 beside the option #5201 in group 90, and a change of #5400; had
- * #5300 cancelled; placed #5500; and changed #5700, now #5701. #5600 came from
- * elsewhere and had filled in part.
+ * group 89 while it listed the 1 of 2 options of #5101 that had, and of group
+ * 91, where #5810 was to replace #5800 and was only ever reported
+ * Cancelled; reviewed one of #5200 beside the option #5201 in group 90, and a
+ * change of #5400; had #5300 cancelled; placed #5500; and changed #5700, now
+ * #5701. #5600 came from elsewhere and had filled in part.
  */
 export function mainDatabase(dir: string) {
   const db = new Database(join(dir, DB_FILE), { create: true })

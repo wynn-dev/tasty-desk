@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, Brokerage, describeOpenOrder, executedLeg, executedOf, isTerminal, mapOrder, ORDER_STATUS_RANK, orderStatus, orderStatusText, unreadOf, type Transport } from '@tasty-desk/core'
 import type { AccountSnapshot, Order, OrderIntent } from '@tasty-desk/core/types'
+import { replacements } from '@tasty-desk/core/replaced'
 import { Store } from '../src/db'
 import { checkIntentInstruments } from '../src/mcp/guards'
 import { OrderEngine, type EnginePrincipal } from '../src/orders/engine'
@@ -3330,12 +3331,14 @@ describe('the first start on a database that main wrote', () => {
     member(89, 5101, { legs: [option({ quantity: '2', fills: one })] }),
     member(90, 5200),
     member(90, 5201, { legs: [option()] }),
+    member(91, 5800),
     rawOrder({ id: 5400 }),
     rawOrder({ id: 5500 }),
     rawOrder({ id: 5600, legs: [stock({ quantity: '3', 'remaining-quantity': '2', fills: one })] }),
     rawOrder({ id: 5701, 'replaces-order-id': 5700 })
   ]
-  const gone = () => [5300, 5700].map((id) => rawOrder({ id, status: 'Cancelled', cancellable: false, editable: false }))
+  const ended = { status: 'Cancelled', cancellable: false, editable: false }
+  const gone = () => [rawOrder({ id: 5300, ...ended }), rawOrder({ id: 5700, ...ended }), member(91, 5810, { 'replaces-order-id': 5800, ...ended })]
   async function upgrade(orders: any[] = account()) {
     const dir = mkdtempSync(join(tmpdir(), 'td-reconnect-'))
     mainDatabase(dir)
@@ -3387,6 +3390,17 @@ describe('the first start on a database that main wrote', () => {
     d!.socket().push('Order', structuredClone(d!.broker.orders.at(-1)))
     expect(orderStatusText(d!.brokerage.store('A1').recordOf('5300')!)).toBe('Cancelled')
     expect(await cancelled(device(), { orderId: '5300' })).toMatch(/already Cancelled/)
+  })
+
+  it('an order whose replacement was only ever reported as ended is not taken for replaced: it stays in the lists as one that may work', async () => {
+    await upgrade([...account(), gone()[2]])
+    const { orders } = d!.brokerage.snapshot('A1')
+    const { works, maybeReplacedBy } = replacements({ orders, intents: [] })
+    expect(orders.filter((o) => o.complexOrderId === '91').map((o) => [o.id, o.status, o.takenOn, works(o), maybeReplacedBy(o)])).toEqual([
+      ['5810', 'Cancelled', undefined, false, undefined],
+      ['5800', 'Live', undefined, true, '5810']
+    ])
+    expect(await cancelled(device(), { orderId: '5800' })).toBe('DELETE orders/5800')
   })
 
   it('each order that it knew: no agent cancels it, also after another restart, and a device does', async () => {

@@ -1,7 +1,8 @@
 // The order actions this phone signed and sent, by id only: which server has
 // them, live or simulator, and the device the phone was to it then. Saved
-// right before each one leaves and kept until its result is known and seen, so
-// that a force quit, pairing again and a time with another server lose none.
+// right before each one leaves and kept until its result is known, and seen when
+// it is not simply what was asked for, so that a force quit, pairing again and a
+// time with another server lose none.
 // Only ever used to ask that server what became of them (lib/orders.ts):
 // nothing is sent from this list, and no terms or keys are in it.
 import type { Env } from '@tasty-desk/core/types'

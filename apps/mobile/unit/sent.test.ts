@@ -67,7 +67,7 @@ vi.mock('../lib/conn', () => {
 })
 
 const serverOf = (id: string): Server => ({ id, env: 'mock', intents: new Map() })
-const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/data')), ...(await import('../lib/brackets')), ...(await import('../lib/intents')), ...(await import('../lib/sent')) })
+const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/data')), ...(await import('../lib/brackets')), ...(await import('../lib/intents')), ...(await import('../lib/sent')), ...(await import('../lib/answers')), ...(await import('../lib/state')) })
 let app: Awaited<ReturnType<typeof load>>
 
 /** Connected to `server` as `device`. */
@@ -125,6 +125,37 @@ async function sendAndLose(operation: 'cancel' | 'replace' = 'cancel') {
   await settle()
 }
 
+type Operation = 'place' | 'replace' | 'cancel'
+/** Reviewed, signed and sent; the server then has `answer`. */
+async function confirm(operation: Operation, answer: Partial<OrderIntent>, during: () => void = () => {}) {
+  world.server.intents.set('i1', intentOf({ operation, targetOrderId: '7', createdAt: Date.now(), expiresAt: Date.now() + 120_000, updatedAt: Date.now() }))
+  world.onSend = () => now(answer)
+  during()
+  if (operation === 'cancel') {
+    await app.reviewCancel({ accountNumber: 'SIM0001', orderId: '7' })
+    await app.sendCancel()
+  } else if (operation === 'replace') {
+    await app.reviewChange({ id: '7', accountNumber: 'SIM0001', editable: true, orderType: 'Limit', legs: [] } as never, 2)
+    await app.sendChange()
+  } else {
+    const request = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }
+    now({ request: request as never })
+    app.applyAccounts([{ accountNumber: 'SIM0001', accounts: [], positions: [], orders: [] } as unknown as AccountSnapshot], undefined)
+    app.editTicket((d) => ({ ...d, legs: [{ instrument: { symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' }, side: 'buy', ratio: 1 }], limit: 1 }))
+    await app.review()
+    expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed' })
+    await app.send()
+  }
+  await settle()
+}
+/** The ticket, or the sheet of a change or a cancel, is in front of its owner for `ms`. */
+async function see(operation: Operation, ms = 1000) {
+  const away = operation === 'place' ? app.showInTicket(app.ticketPhase.get()) : app.showInSheet()
+  await vi.advanceTimersByTimeAsync(ms)
+  away()
+  await settle()
+}
+
 beforeEach(async () => {
   vi.useFakeTimers({ now: 1_800_000_000_000 })
   Object.assign(world, { disk: new Map(), sends: [], savedAtSend: [], onSend: undefined, faceId: undefined, device: 'dev_1', server: serverOf('home') })
@@ -149,14 +180,17 @@ describe('what is saved', () => {
     expect(JSON.parse(world.savedAtSend[0])).toMatchObject([{ id: 'i1' }])
   })
 
-  it.each([
-    ['Face ID was cancelled', () => (world.faceId = () => { throw new Error('Cancelled') })],
-    ['the server refused it', () => (world.onSend = () => { throw world.error(ERR.badRequest, 'Refused') })]
-  ])('nothing, when it is known not to have been sent: %s', async (_, fault) => {
-    world.server.intents.set('i1', intentOf({ operation: 'cancel', targetOrderId: '7', createdAt: Date.now(), expiresAt: Date.now() + 120_000 }))
-    await app.reviewCancel({ accountNumber: 'SIM0001', orderId: '7' })
-    fault()
-    await app.sendCancel()
+  it('nothing, when Face ID was cancelled', async () => {
+    await confirm('cancel', {}, () => (world.faceId = () => { throw new Error('Cancelled') }))
+    expect(world.sends).toEqual([])
+    expect(saved()).toEqual([])
+  })
+
+  it('one the server would not take, until its sheet was seen', async () => {
+    await confirm('cancel', {}, () => (world.onSend = () => { throw world.error(ERR.badRequest, 'Refused') }))
+    expect(app.unseen.get()).toMatchObject([{ notSent: 'Refused' }])
+    expect(saved()).toEqual(['i1'])
+    await see('cancel')
     expect(saved()).toEqual([])
   })
 
@@ -242,6 +276,62 @@ describe('after a force quit', () => {
     await settle()
     expect(notices()).toEqual([])
     expect(saved()).toEqual([])
+  })
+})
+
+describe('an answer that came', () => {
+  const went = { outcome: 'accepted', broker: broker({ orders: [order('Live')] }) } as const
+  const answers: Record<string, (o: Operation) => Partial<OrderIntent>> = {
+    accepted: (o) => (o === 'cancel' ? { ...went, broker: broker({ cancelResult: 'cancelled', orders: [order('Cancelled')] }) } : went),
+    refused: () => ({ outcome: 'refused', error: 'Changed since the review' }),
+    rejected: () => ({ outcome: 'rejected', error: 'Not possible now' })
+  }
+  const table = (['place', 'replace', 'cancel'] as const).flatMap((operation) =>
+    Object.keys(answers).flatMap((answer) => [true, false].flatMap((seen) => [true, false].map((restart) => ({ operation, answer, seen, restart }))))
+  )
+  it.each(table)('$operation, $answer, seen: $seen, restart: $restart', async ({ operation, answer, seen, restart }) => {
+    await confirm(operation, answers[answer](operation))
+    if (seen) await see(operation)
+    if (restart) await forceQuit()
+    // a cancel tastytrade rejected has its notice at once, whatever was seen of it
+    const own = operation === 'cancel' && answer === 'rejected'
+    const open = answer !== 'accepted' && !seen
+    expect(notices()).toEqual(own || (open && restart) ? [expect.stringMatching(answer === 'refused' ? /^Never went out: Changed/ : /Not possible now/)] : [])
+    // one that cancelled is followed: a fill can still be reported
+    const followed = operation === 'cancel' && answer === 'accepted'
+    expect(saved()).toEqual(own || open || followed ? ['i1'] : [])
+    // dismissed once, whenever that is
+    if (restart) await forceQuit()
+    if (notices().length) await app.acknowledge(app.intents.get()[0])
+    await settle()
+    expect(notices()).toEqual([])
+    await forceQuit()
+    expect(notices()).toEqual(open && !own && !restart ? [expect.any(String)] : [])
+  })
+
+  it('a sheet that was only a moment in view was not seen', async () => {
+    await confirm('cancel', answers.refused('cancel'))
+    await see('cancel', 900)
+    await forceQuit()
+    expect(notices()).toEqual(['Never went out: Changed since the review'])
+  })
+
+  it('away at another server its notice waits at home', async () => {
+    await confirm('replace', answers.refused('replace'))
+    await forceQuit(serverOf('other'), 'dev_9')
+    expect(notices()).toEqual([])
+    expect(saved()).toEqual(['i1'])
+  })
+
+  it.each([['refused', ['i1']], ['accepted', []]])('an agent’s order approved here and %s', async (answer, kept) => {
+    const i = intentOf()
+    world.server.intents.set('i1', i)
+    world.onSend = () => now(answers[answer]('place'))
+    await app.answerApproval({ id: 'a1', intentId: 'i1', action: 'place', lines: [], accountNumber: 'SIM0001', env: 'mock' } as never, true, i)
+    await heard({})
+    expect(saved()).toEqual(kept)
+    await forceQuit()
+    expect(notices()).toHaveLength(kept.length)
   })
 })
 

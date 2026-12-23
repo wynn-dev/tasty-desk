@@ -7,7 +7,7 @@ import { plainWords } from '@tasty-desk/core/orderWords'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
 import { isFollowed } from './brackets'
 import { followed, type Result, type Seen } from './changed'
-import { isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
+import { dropSent, isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
 
 /** Newest first. */
@@ -23,6 +23,8 @@ export const saysOutcome = (i: OrderIntent) => INTENT_OUTCOMES.includes(i.outcom
 const unsaid = new Set<string>()
 const unresolved = (i: OrderIntent) => i.outcome === 'unknown' || i.outcome === 'pending'
 const neverSent = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied'].includes(i.outcome)
+/** The answer is that it did not happen: nothing was sent, or tastytrade said no. */
+export const failed = (i: OrderIntent) => i.outcome === 'rejected' || (neverSent(i) && i.outcome !== 'reviewed')
 
 /**
  * A result its owner has to be told: a cancel that did not simply cancel (an
@@ -103,9 +105,11 @@ const waiting = (i: OrderIntent) => unresolved(i) || i.outcome === 'reviewed' ||
 const FORGET_MS = 30 * 24 * 3600_000
 
 /**
- * What stays saved of a send `a`, the same rule as the desktop's. `heard`: the
- * intent as its server has it now, or that the server does not know it.
+ * What stays saved of a send `a`. `heard`: the intent as its server has it now,
+ * or that the server does not know it.
  *
+ * One that failed stays until its owner has seen that, on the screen it was
+ * made on (`sendSeen`) or as the notice that tells it after a restart.
  * tastytrade can report a fill long after it said "cancelled". So a cancel
  * that ended without one goes only when it was dismissed, when its server no
  * longer knows it, or after 30 days. An unknown one never goes by itself.
@@ -113,10 +117,20 @@ const FORGET_MS = 30 * 24 * 3600_000
 export function keptSend(a: SentAction, heard: OrderIntent | 'not found', deviceId: string | undefined, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a.settledAt ? undefined : a
   const seen = !!acknowledgement(heard, deviceId)
-  if (waiting(heard) || (exceptional(heard) && !seen)) return a.settledAt ? { ...a, settledAt: undefined } : a
+  if (waiting(heard) || ((exceptional(heard) || failed(heard)) && !seen)) return a.settledAt ? { ...a, settledAt: undefined } : a
   if (heard.operation !== 'cancel' || neverSent(heard) || seen) return undefined
   if (!a.settledAt) return { ...a, settledAt: now }
   return now - a.settledAt > FORGET_MS ? undefined : a
+}
+
+/**
+ * Its owner has seen the answer where the action was made. It stays saved only
+ * for what can still change, or has a notice of its own to dismiss.
+ * `notSent`: it is known here that it never went out, and its server only has the review.
+ */
+export function sendSeen(id: string, notSent: boolean) {
+  const i = intents.get().find((x) => x.id === id)
+  if (i && i.outcome !== 'reviewed' ? failed(i) && !exceptional(i) : notSent) dropSent(id)
 }
 
 /** What stays saved, now that this server's intents are `known`. A cancel of this phone's own with a result nobody dismissed is saved again if it was not. */

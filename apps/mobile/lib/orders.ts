@@ -20,11 +20,11 @@ import { orderNow } from './changed'
 import { confirmTrade } from './device'
 import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, outcomeOf, putIntents, putLost, saysOutcome } from './intents'
 import { withGtd } from './gtd'
-import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
+import { createOrderFlow, isLostAnswer, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
-import { answerSeen, goOn, keepAnswer, unseen } from './answers'
+import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
 import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
 import { canSend, type Phase } from './ticketMachine'
@@ -46,11 +46,8 @@ async function signed<T>(i: Pick<OrderIntent, 'id' | 'env' | 'operation' | 'acco
       return signature
     })
   } catch (e) {
-    // refused, or never left the phone
-    if (!before && !isLostAnswer(e)) {
-      dropSent(i.id)
-      dropBracket(i.id)
-    }
+    // refused, or never left the phone: its id stays saved until that was seen (`sendKept`)
+    if (!before && !isLostAnswer(e)) dropBracket(i.id)
     throw e
   }
 }
@@ -275,14 +272,23 @@ export async function review(): Promise<void> {
   await ticketFlow.review({ ...params, clientRequestId: requestId() }, describeIntent)
 }
 
-/** Sign the reviewed intent with Face ID / Touch ID and send it, once. What came of it is kept until it was seen. */
-export async function send(): Promise<void> {
-  const p = ticketPhase.get()
+/**
+ * Sign what this flow has reviewed with Face ID / Touch ID and send it, once.
+ * What came of it is kept until it was seen. `sheet`: the open sheet says it, not the ticket.
+ */
+async function sendKept(flow: Pick<OrderFlow<never>, 'phase' | 'send'>, sheet = false): Promise<void> {
+  const p = flow.phase.get()
   // a second try: that the first one did not go out says nothing of this one
-  if (canSend(p)) answerSeen(p.intent.id)
-  const answer = await ticketFlow.send()
-  if (answer && canSend(p)) keepAnswer(p, answer)
+  if (canSend(p)) {
+    if (sheet) sheetSeen()
+    answerSeen(p.intent.id)
+  }
+  const answer = await flow.send()
+  if (answer && canSend(p)) keepAnswer(p, answer, sheet)
 }
+
+/** Send the ticket's order. */
+export const send = () => sendKept(ticketFlow)
 
 // A fill or another account can turn "open" into "close": the reviewed order
 // is then no longer what this ticket means.
@@ -302,7 +308,7 @@ export function selectAccount(accountNumber: string) {
 // ------------------------------------------------------------------ price changes
 
 export const changePhase = changeFlow.phase
-export const sendChange = () => changeFlow.send()
+export const sendChange = () => sendKept(changeFlow, true)
 
 /** What a change was reviewed against. */
 const materialOf = (o: Order) => JSON.stringify([o.status, o.orderType, o.timeInForce, o.gtcDate, o.price, o.priceEffect, o.stopTrigger, o.legs.map((l) => [l.symbol, l.action, l.quantity, l.remainingQuantity])])
@@ -380,7 +386,7 @@ export async function reviewCancel(target: CancelTarget, note?: string): Promise
  */
 export async function sendCancel(): Promise<void> {
   const target = cancelling
-  await cancelFlow.send()
+  await sendKept(cancelFlow, true)
   const p = cancelPhase.get()
   if (target && target === cancelling && p.kind === 'sent' && p.intent.outcome === 'refused') await reviewCancel(target, outcomeOf(p.intent).text)
 }
@@ -441,9 +447,13 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
     if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
     // approving sends the agent's order: this phone follows it like its own
     const from = getClient()
+    const before = !!shown && isSent(shown.id)
     if (shown)
       return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, approvalWords(a))).catch((e) => {
-        if (isLostAnswer(e) && from === getClient()) {
+        // one that did not go out is said by the request itself, which still waits for its answer
+        if (!isLostAnswer(e)) {
+          if (!before) dropSent(shown.id)
+        } else if (from === getClient()) {
           putLost(shown)
           void askSent()
         }

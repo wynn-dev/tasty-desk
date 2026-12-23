@@ -2,7 +2,7 @@
 // review and its answer are the app's: whatever a fold, a turn or another tab
 // does to the screen it was opened from, it is there as it was.
 import { One } from 'one'
-import { SEEN_MS, keepAnswer } from './answers'
+import { SEEN_MS, keepAnswer, sheetSeen } from './answers'
 import { conn, onServer } from './conn'
 import { tradeGate } from './gate'
 import { lock } from './lock'
@@ -35,6 +35,7 @@ export function screenMoved() {
 function open(s: OrderSheet) {
   // from the sheet of another, the screen under it is still the one that one was opened on
   if (!orderSheet.get()) moved = false
+  else sheetSeen()
   orderSheet.set(s)
 }
 
@@ -58,6 +59,7 @@ export function openChange(order: Order, price?: number) {
 /** The person closed it: a review that was not confirmed is forgotten. */
 export function closeOrderSheet() {
   if (sending()) return
+  sheetSeen()
   editChange()
   editCancel()
   orderSheet.set(null)

@@ -733,6 +733,10 @@ table.grid {
   .grid.orders.stacked td.actions:not(:empty) {
     width: 52px;
   }
+  /* "bracket" stays whole in a Mac's wider letters: broken, the button gets a third line and goes under the next row */
+  .grid.orders.stacked td.actions button {
+    padding-inline: 2px;
+  }
 }
 /* and with room for one row only, one line where it fits */
 @container (max-height: 190px) and (max-width: 640px) {

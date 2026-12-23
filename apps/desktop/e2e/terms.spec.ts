@@ -268,7 +268,9 @@ test('options that differ only in their year read differently wherever something
   await page.getByRole('button', { name: 'Keep' }).click()
   // no position or ticket leg without its year
   await showTab(page, 'Positions')
-  const names = await panel(page, 'positions').locator('tbody td.sym').allTextContents()
+  const cells = panel(page, 'positions').locator('tbody td.sym')
+  await expect(cells.filter({ hasText: / / }).first()).toBeVisible()
+  const names = await cells.allTextContents()
   const opts = names.filter((n) => / /.test(n))
   expect(opts.length).toBeGreaterThan(0)
   for (const n of opts) expect(n).toMatch(/ \d\d\/\d\d\/\d\d /)
@@ -305,11 +307,11 @@ for (const unknown of [1, 3])
       await page.screenshot({ path: test.info().outputPath(`${where}.png`) })
       // both buttons are on the one line that shows first
       for (const name of ['Recheck', 'Dismiss']) await expect(notices.first().getByRole('button', { name })).toBeInViewport({ ratio: 1 })
-      // with the wheel, not only by script
+      // with the wheel, not only by script (one notice may show whole: a Mac's words take fewer lines)
       const n = (await orders.locator('.notices').boundingBox())!
       await page.mouse.move(n.x + 20, n.y + n.height / 2)
       await page.mouse.wheel(0, 2000)
-      await expect.poll(() => orders.locator('.notices').evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+      await expect.poll(() => orders.locator('.notices').evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1)
     }
     await reachable('720x480')
     const g = (await group.boundingBox())!

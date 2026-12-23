@@ -1256,7 +1256,7 @@ export class ChartEngine {
     const y = this.mainScale.toY(price)
     const color = o.side === 'buy' ? t.up : t.down
     this.hLine(p, y, color, SOLID)
-    if (overridePrice !== undefined) this.paintOrderLabel(p, o, price, this.paintCross(p, [o], y), y)
+    if (overridePrice !== undefined) this.paintOrderLabel(p, o, price, this.paintCross(p, [o], y, this.crossApart(p, [o])), y)
   }
 
   private orderText(o: OrderLine, price: number): string {
@@ -1266,7 +1266,11 @@ export class ChartEngine {
   /** The order's label, shorter where the plot is too narrow for all of it. Returns its width. */
   private paintOrderLabel(p: Painter, o: OrderLine, price: number, x: number, y: number): number {
     const side = o.side === 'buy' ? 'BUY' : 'SELL'
-    const texts = [this.orderText(o, price), `${side} ${o.quantity} ${o.label ?? 'LMT'}`, `${side} ${o.quantity}`, `${side[0]} ${o.quantity}`, `${o.quantity}`]
+    const q = `${o.quantity}`
+    const texts = [this.orderText(o, price), `${side} ${q} ${o.label ?? 'LMT'}`, `${side} ${q}`, `${side[0]} ${q}`]
+    // decimals may be cut, and show it; a whole number never is
+    if (q.includes('.')) for (let n = q.length - 1; n > q.indexOf('.') + 1; n--) texts.push(`${side[0]} ${q.slice(0, n)}…`)
+    texts.push(q)
     return this.paintFitting(p, texts, x, y, o.side === 'buy' ? this.theme.up : this.theme.down, this.theme.background)
   }
 
@@ -1277,13 +1281,22 @@ export class ChartEngine {
     return text === undefined ? 0 : labelBox(p, text, x, y, 'right', bg, fg, 10)
   }
 
-  /** The × of these orders, if any can be cancelled; returns where the labels beside it end. */
-  private paintCross(p: Painter, orders: readonly OrderLine[], y: number, box?: (x0: number, x1: number) => void): number {
+  /** Whether the plot is too narrow for an order's side and quantity beside its ×: the × then has a row of its own. */
+  private crossApart(p: Painter, orders: readonly OrderLine[]): boolean {
+    p.setFont(11, 500)
+    const room = this.plotWidth - 9 - (p.measureText('×') + 10)
+    p.setFont(10, 500)
+    return orders.some((o) => o.cancellable !== false && p.measureText(`${o.side === 'buy' ? 'B' : 'S'} ${o.quantity}`) + 10 > room)
+  }
+
+  /** The × of these orders, if any can be cancelled, beside their label or `apart` from it, under it or, at the bottom, above; returns where the label ends. */
+  private paintCross(p: Painter, orders: readonly OrderLine[], y: number, apart: boolean, box?: (x0: number, x1: number, y: number) => void): number {
     const right = this.plotWidth - 8
     if (!orders.some((o) => o.cancellable !== false)) return right
+    if (apart) y += y + ORDER_LABEL_H * 1.5 > this.mainPane.bottom ? -ORDER_LABEL_H : ORDER_LABEL_H
     const w = labelBox(p, '×', right, y, 'right', this.theme.labelBackground, this.theme.textStrong, 11)
-    box?.(right - w, right)
-    return right - w - 1
+    box?.(right - w, right, y)
+    return apart ? right : right - w - 1
   }
 
   /**
@@ -1295,18 +1308,21 @@ export class ChartEngine {
     const { top, bottom } = this.mainPane
     const lines = orders.map((o) => ({ o, y: this.lineY(o) })).filter((l) => l.y >= top && l.y <= bottom)
     lines.sort((a, b) => a.y - b.y)
+    const apart = this.crossApart(p, orders)
+    // room for a × under one label and above the next
+    const near = apart ? ORDER_LABEL_H * 3 : ORDER_LABEL_H
     for (let from = 0, to = 1; from < lines.length; from = to++) {
-      while (to < lines.length && lines[to]!.y - lines[to - 1]!.y < ORDER_LABEL_H) to++
-      this.paintOrderGroup(p, lines.slice(from, to))
+      while (to < lines.length && lines[to]!.y - lines[to - 1]!.y < near) to++
+      this.paintOrderGroup(p, lines.slice(from, to), apart)
     }
   }
 
-  private paintOrderGroup(p: Painter, lines: readonly { o: OrderLine; y: number }[]): void {
+  private paintOrderGroup(p: Painter, lines: readonly { o: OrderLine; y: number }[], apart: boolean): void {
     const t = this.theme
     const middle = (lines[0]!.y + lines[lines.length - 1]!.y) / 2
     const topmost = this.orders.filter((o) => lines.some((l) => l.o === o)).reverse()
     const cancel = topmost.filter((o) => o.cancellable !== false)
-    const end = this.paintCross(p, cancel, middle, (x0, x1) => this.orderBoxes.push({ ids: cancel.map((o) => o.id), x0, x1, y: middle, cancel: true }))
+    const end = this.paintCross(p, cancel, middle, apart, (x0, x1, y) => this.orderBoxes.push({ ids: cancel.map((o) => o.id), x0, x1, y, cancel: true }))
     p.setFont(10, 500)
     const placed: { o: OrderLine; x0: number; x1: number; y: number }[] = []
     for (const { o, y } of lines) {
@@ -1316,7 +1332,7 @@ export class ChartEngine {
       for (let at; (at = placed.find((b) => y - b.y < ORDER_LABEL_H && b.x0 - ORDER_LABEL_GAP < x1 && b.x1 > x1 - w - ORDER_LABEL_GAP)); ) x1 = at.x0 - ORDER_LABEL_GAP
       placed.push({ o, x0: x1 - w, x1, y })
     }
-    if (lines.length > 1 && placed.some((b) => b.x0 < this.plotWidth * ORDER_LABEL_FREE)) {
+    if (lines.length > 1 && (apart || placed.some((b) => b.x0 < this.plotWidth * ORDER_LABEL_FREE))) {
       const count = new Set(lines.map((l) => l.o.order ?? l.o.id)).size
       const own = topmost.find((o) => o.order === undefined) ?? topmost[0]!
       const side = lines.every((l) => l.o.side === own.side) ? own.side : undefined

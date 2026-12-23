@@ -378,7 +378,7 @@ describe('interaction', () => {
       const { ops } = p.main
       return ops.flatMap((o, i) => {
         const box = ops[i - 1]
-        return o.op === 'text' && box?.op === 'fillRect' && /^(BUY|SELL|B) |^×$|^\d+( orders)?$/.test(o.text) ? [{ text: o.text, x: box.x, y: box.y, w: box.w, h: box.h }] : []
+        return o.op === 'text' && box?.op === 'fillRect' && /^(BUY|SELL|B|S) |^×$|^\d+( orders)?$/.test(o.text) ? [{ text: o.text, x: box.x, y: box.y, w: box.w, h: box.h }] : []
       })
     }
     it.each([0, 5, 12, 17, 19, 40])('two orders %d px apart each have their own label, none over another', (at) => {
@@ -436,6 +436,37 @@ describe('interaction', () => {
         }
       expect(labels(narrow([{ id: 'a' }], 128).p).map((l) => l.text)).toEqual(['×', 'BUY 1'])
       expect(labels(narrow([{ id: 'a' }], 260).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/^BUY 1 LMT  \d/)])
+    })
+    it.each([1.5, 1.234567, 1.23456789, 100.12345678, 1_000_000])('at the least width %d shares keep their side and quantity, clear of a × that works', (quantity) => {
+      // alone, two apart, close to the bottom, and near one another
+      for (const lines of [[{ id: 'a', quantity }], [{ id: 'a', quantity }, { id: 'b', at: 60 }], [{ id: 'a', quantity }, { id: 'b', at: 30 }]]) {
+        for (const low of [false, true]) {
+          const { chart, p, click, onOrderCancel } = narrow(lines, 128)
+          if (low) {
+            const at = (l: { at?: number }) => 564 - ((lines.at(-1) as { at?: number }).at ?? 0) + (l.at ?? 0)
+            chart.setOrders(lines.map((l: { id: string; quantity?: number; at?: number }) => ({ id: l.id, side: 'buy', quantity: l.quantity ?? 1, price: chart.mainScale.fromY(at(l)) })))
+            chart.render(p)
+          }
+          const all = labels(p)
+          const texts = all.map((l) => l.text).filter((t) => t !== '×')
+          if (texts.includes('2 orders')) expect(texts).toEqual(['2 orders'])
+          else {
+            const own = texts.find((t) => t !== 'BUY 1')!
+            expect(own).toMatch(quantity === 1_000_000 ? /^1000000$/ : /^B(UY)? \d+\.\d+…?$/)
+            expect(`${quantity}`.startsWith(own.replace(/^\D+|…$/g, ''))).toBe(true)
+          }
+          for (const [i, m] of all.entries()) {
+            expect(m.x).toBeGreaterThanOrEqual(0)
+            for (const n of all.slice(i + 1)) expect(m.x < n.x + n.w && n.x < m.x + m.w && m.y < n.y + n.h && n.y < m.y + m.h, `${m.text} over ${n.text}`).toBe(false)
+          }
+          const crosses = all.filter((l) => l.text === '×')
+          for (const c of crosses) {
+            expect(c.y + c.h).toBeLessThanOrEqual(600 - 24)
+            click({ x: c.x + c.w / 2, y: c.y + c.h / 2 })
+          }
+          expect(onOrderCancel.mock.calls.flatMap(([ids]) => ids).sort()).toEqual(lines.map((l) => l.id))
+        }
+      }
     })
     it.each([0, 6, 12].flatMap((gap) => (['mouse', 'touch'] as const).map((pointer) => [gap, pointer] as const)))('a drag by “2 orders”, %d px apart, by %s, asks which one', (gap, pointer) => {
       const dragCount = (fixed: boolean) => {

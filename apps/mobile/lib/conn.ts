@@ -100,6 +100,8 @@ type Bus = {
   /** the server reported an order action (sent from any device, or by an agent) */
   intent: OrderIntent
   ready: void
+  /** this phone is with another server now, or with the same one in another environment, or with none */
+  left: void
 }
 const bus = new Map<keyof Bus, Set<(p: never) => void>>()
 export function onServer<E extends keyof Bus>(name: E, cb: (p: Bus[E]) => void): () => void {
@@ -204,12 +206,17 @@ function makeClient(url: string, deviceId: string | undefined, key: Awaited<Retu
   return c
 }
 
+/**
+ * What came from a server belongs to it and its environment. All of it goes here, when the phone leaves them, and what is
+ * still on its way from there is dropped when it comes. Only the ids of what was sent stay saved (lib/sent.ts).
+ */
 function forgetServerData() {
   clearAccounts()
   clearIntents()
   clearTicks()
   clearOptionsData()
   dropCache()
+  emit('left', undefined)
 }
 
 let loading: Promise<void> | null = null

@@ -196,6 +196,28 @@ export function Pairing({ initialLink }: { initialLink?: string }) {
   )
 }
 
+/** Said once, after the first pairing of a new install: what an earlier one sent went with it (lib/install.ts). */
+export function NewInstallNote({ onDone }: { onDone: () => void }) {
+  const server = useStore(conn, (c) => c.pairing?.serverName)
+  const page = usePage()
+  return (
+    <div className="col scroll" style={{ flex: 1, ...page.room }} data-testid="new-install">
+      <div className="col" style={{ ...page.pad, flex: '1 0 auto', gap: 18, alignItems: 'center', justifyContent: 'center' }}>
+        <span className="brandMark" style={{ textAlign: 'center' }}>Paired with {server ?? 'your server'}</span>
+        <span className="strong" style={{ fontSize: pt(20), textAlign: 'center' }}>
+          Earlier orders are not tracked here
+        </span>
+        <span className="muted" style={{ textAlign: 'center', maxWidth: 420 }}>
+          This is a new install. If you had Tasty Desk on this iPhone before, it does not know which orders and cancels you sent from there, or how they ended. Check Orders and Positions.
+        </span>
+        <button type="button" className="btn btnPrimary" style={{ minHeight: 48, minWidth: 260 }} onClick={onDone} data-testid="new-install-done">
+          Continue
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** Shown once after pairing when the server supports trade keys and this phone has none. */
 export function TradeKeySetup({ onSkip }: { onSkip: () => void }) {
   const c = useStore(conn)

@@ -92,7 +92,7 @@ interface Target {
 }
 interface Phone {
   conn: { get(): { state: string; tradeKey: string; device: { id: string } | null }; set(f: (s: any) => object): void }
-  getClient(): { ws: { close(): void; send(m: string): void }; call: unknown; close(): void }
+  getClient(): { ws: { close(): void; send(m: string): void; onmessage: unknown }; call(method: string, params: unknown): Promise<unknown>; submitConfirmed(...a: unknown[]): Promise<OrderIntent>; close(): void }
   pair(p: { url: string; code: string; name: string }): Promise<void>
   unpair(): Promise<void>
   setUpTradeKey(): Promise<void>
@@ -108,6 +108,15 @@ interface Phone {
   reviewCancel(t: Target): Promise<void>
   editCancel(): void
   sendCancel(): Promise<void>
+  ticket: { get(): { legs: unknown[]; limit?: number } }
+  ticketPhase: { get(): Phase }
+  newTicket(d?: object): void
+  review(): Promise<void>
+  send(): Promise<void>
+  changePhase: { get(): Phase }
+  reviewChange(o: Order, price: number): Promise<void>
+  account: { get(): { accountNumber: string; orders: Order[] } | null }
+  accountLive: { get(): boolean }
   recheck(i: OrderIntent): Promise<void>
   acknowledge(i: OrderIntent): Promise<void>
   isWorking(o: Order): boolean
@@ -128,7 +137,7 @@ beforeAll(async () => {
   h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
   await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
   desk = await pairClient(h, ['read', 'preview', 'trade', 'modify'], 'darwin')
-  app = Object.assign({}, await load('lock'), await load('conn'), await load('intents'), await load('orders'))
+  app = Object.assign({}, await load('lock'), await load('conn'), await load('data'), await load('intents'), await load('orders'), await load('state'))
   app.watchAppState()
   await pairWith(h)
 })
@@ -559,3 +568,171 @@ it('a server that comes back in another environment: what was shown of the last 
   await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
   expect(notices().map((n) => n.id)).not.toContain('live')
 }, 15_000)
+
+describe('Trade belongs to the server and environment it came from', () => {
+  const NVDA = { quantity: 10, legs: [{ instrument: { symbol: 'NVDA', streamerSymbol: 'NVDA', instrumentType: 'Equity' }, side: 'buy', ratio: 1 }], orderType: 'Limit', limit: 1, tif: 'Day' }
+  const AMD = { ...NVDA, limit: 2, legs: [{ ...NVDA.legs[0], instrument: { symbol: 'AMD', streamerSymbol: 'AMD', instrumentType: 'Equity' } }] }
+  const live = () => waitFor(() => app.accountLive.get(), 5000, 'the account')
+  const nothingOnTrade = () => {
+    expect([app.ticketPhase, app.changePhase, app.cancelPhase].map((p) => p.get().kind)).toEqual(['editing', 'editing', 'editing'])
+    expect(app.ticket.get().legs).toEqual([])
+  }
+  async function reviewed(draft: object) {
+    await live()
+    app.newTicket(draft)
+    await app.review()
+    expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed' })
+    return app.ticketPhase.get().intent
+  }
+  /** On another desk, whose account has the same number, and home again. */
+  async function away(there: (other: Harness) => unknown) {
+    const other = await startServer({ name: 'Other desk', limits: { authPerMinute: 1000, orderActionsPerMinute: 10_000 } })
+    try {
+      await app.unpair()
+      await pairWith(other)
+      await live()
+      expect(app.account.get()!.accountNumber).toBe(A1)
+      await app.loadIntents()
+      await there(other)
+    } finally {
+      await app.unpair()
+      await pairWith(h)
+      await other.close()
+    }
+  }
+  /** The answer to a call comes when it is let through, wherever the phone is by then. */
+  function held() {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    return { gate, release: async () => (release(), await Bun.sleep(20)) }
+  }
+  beforeEach(() => app.newTicket())
+
+  it('a result', async () => {
+    const i = await reviewed(NVDA)
+    await app.send()
+    expect(app.ticketPhase.get()).toMatchObject({ kind: 'sent', intent: { id: i.id, outcome: 'accepted' } })
+    await away(nothingOnTrade)
+  }, 20_000)
+
+  it('a review with its fees, buying power and warnings, and the ticket it was made from', async () => {
+    await reviewed(NVDA)
+    await away(nothingOnTrade)
+  }, 20_000)
+
+  it('the reviews of a cancel and of a price change, and why one failed', async () => {
+    const w = await single()
+    await shown(w)
+    await waitFor(() => app.account.get()!.orders.some((o) => o.id === w.target.orderId), 3000, 'the order')
+    await app.reviewChange(app.account.get()!.orders.find((o) => o.id === w.target.orderId)!, 1.1)
+    expect(app.changePhase.get().kind).toBe('reviewed')
+    await away(async () => {
+      nothingOnTrade()
+      await app.reviewChange({ editable: false } as never, 2)
+      expect(app.changePhase.get().kind).toBe('failed')
+    })
+    nothingOnTrade()
+  }, 20_000)
+
+  it('a review whose answer comes after the switch', async () => {
+    await live()
+    app.newTicket(NVDA)
+    const c = app.getClient()
+    const call = c.call.bind(c)
+    const { gate, release } = held()
+    let asked!: () => void
+    const answered = new Promise<void>((r) => (asked = r))
+    c.call = async (method, params) => {
+      const answer = await call(method, params)
+      if (method === 'orders.preview') {
+        asked()
+        await gate
+      }
+      return answer
+    }
+    const review = app.review()
+    await answered
+    await away(async () => {
+      nothingOnTrade()
+      const mine = await reviewed(AMD)
+      await release()
+      await review
+      expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: mine.id } })
+    })
+  }, 20_000)
+
+  /** Send at home, leave before the answer, and see to an order of its own at the other desk meanwhile. */
+  async function leaveWhileSending(sent: () => Promise<void>, then: () => unknown) {
+    const i = await reviewed(NVDA)
+    sim().mutations.length = 0
+    const send = app.send()
+    await sent()
+    expect(app.ticketPhase.get().kind).toBe('sending')
+    await away(async (other) => {
+      nothingOnTrade()
+      const mine = await reviewed(AMD)
+      await then()
+      await send
+      expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: mine.id } })
+      expect(known(i.id)).toBeUndefined()
+      await app.send()
+      expect(app.ticketPhase.get()).toMatchObject({ kind: 'sent', intent: { id: mine.id, outcome: 'accepted' } })
+      expect((other.server.session.sim as unknown as ReturnType<typeof sim>).mutations).toHaveLength(1)
+    })
+    nothingOnTrade()
+    await waitFor(() => known(i.id), 3000, 'the result, back home')
+    expect(known(i.id).outcome).toBe('accepted')
+    expect(sim().mutations.filter((m) => m.method === 'POST')).toHaveLength(1)
+    return i
+  }
+
+  it('a send whose answer comes after the switch', async () => {
+    const c = app.getClient()
+    const submit = c.submitConfirmed.bind(c)
+    const { gate, release } = held()
+    let left!: () => void
+    const out = new Promise<void>((r) => (left = r))
+    c.submitConfirmed = async (...a) => {
+      const answer = await submit(...a)
+      left()
+      await gate
+      return answer
+    }
+    await leaveWhileSending(() => out, release)
+  }, 20_000)
+
+  it('a send whose answer never comes: it is told at home, and only there', async () => {
+    const { ws } = app.getClient()
+    const send = ws.send.bind(ws)
+    let left!: () => void
+    const out = new Promise<void>((r) => (left = r))
+    ws.send = (m) => {
+      if (m.includes('"orders.submit"')) {
+        ws.onmessage = null
+        left()
+      }
+      send(m)
+    }
+    const arrived = async () => void (await waitFor(() => sim().mutations.some((m) => m.method === 'POST'), 3000, 'the order at the simulator'))
+    const i = await leaveWhileSending(() => out.then(arrived), () => {})
+    expect(notices().map((n) => n.id)).toEqual([i.id])
+  }, 20_000)
+
+  it('when the same server comes back in another environment', async () => {
+    await reviewed(NVDA)
+    app.conn.set((c) => ({ ...c, status: { ...c.status, env: 'production' } }))
+    app.getClient().ws.close()
+    await waitFor(() => app.conn.get().state !== 'ready', 5000, 'disconnect')
+    expect(app.ticketPhase.get().kind).toBe('reviewed')
+    await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+    nothingOnTrade()
+  }, 20_000)
+
+  it('but losing the connection to the same one changes nothing', async () => {
+    const i = await reviewed(NVDA)
+    app.getClient().ws.close()
+    await waitFor(() => app.conn.get().state !== 'ready', 5000, 'disconnect')
+    await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
+    expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: i.id } })
+  }, 20_000)
+})

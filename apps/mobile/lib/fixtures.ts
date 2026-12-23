@@ -4,6 +4,7 @@ import { occToStreamer } from '@tasty-desk/core/symbols'
 import { One } from 'one'
 import { conn, pair, setUpTradeKey, unpair } from './conn'
 import { TEST_HOOKS } from './hooks'
+import { setNewInstall } from './install'
 import type { LayoutInput } from './layout'
 import { lock, lockNow } from './lock'
 import { newTicket } from './orders'
@@ -30,6 +31,8 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     await unpair()
     for (const k of One.Storage.getAllKeys()) if (k.startsWith(stored('td.'))) One.Storage.removeItem(k)
     sent.set([])
+    // `fresh=1`: as if the app had just been installed
+    setNewInstall(p.get('fresh') === '1')
     newTicket(emptyDraft())
     ui.set((s) => ({ ...s, symbol: { symbol: 'SPY', instrumentType: 'Equity', streamerSymbol: 'SPY' }, tab: 'watch', side: 'ticket', chainMode: 'chain', volView: 'smile', chartFullscreen: false, watchlist: 'Main' }))
     settings.set((s) => ({ ...s, grid: 'auto', lockOnOpen: true, lockAfterMinutes: 5 }))

@@ -95,6 +95,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - With a lock on (on open or after idle), the same window covers the app in the app switcher.
   - The app stays paired until you unpair it or the server revokes it; a revoked device is told so and stops.
   - iOS keeps the keys when the app is deleted. An app with no pairing drops them when it pairs, so after a reinstall the phone is a new device with the new code's permissions, and its Face ID key is set up again.
+  - Deleting the app also deletes its record of what it sent (`lib/sent.ts`, below). Orders and cancels sent from an earlier install are not tracked by the new one, not even one whose outcome was unknown. The app says so once, after the first pairing of a new install (`lib/install.ts`): check Orders and Positions. An update, and pairing again, keep the record.
 - **Launch cache.** The cache of quotes, account and lists sits in the app's sandbox (One.Storage) so the first frame has content. Keys live only in the Secure Enclave and keychain.
 - **Order calls.** They all go through `lib/orders.ts`, on the server's order intents (PROTOCOL.md, "Order intents"). The steps are in `lib/orderFlow.ts` and `lib/ticketMachine.ts`: editing → reviewing → reviewed → sending → sent.
   - The server stores the reviewed order. The app shows that stored order, in words made from it and not from the ticket, signs it, and sends only its id and account.
@@ -102,6 +103,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - Only a passing review can be sent, and only once. The app never repeats a send.
   - If the answer is lost, the outcome is shown as unknown. The app asks the server until it knows; what it shows then comes from the server's intent events.
   - Right before a signed action leaves, its id is saved (`lib/sent.ts`) with the server, live or simulator, the device this phone was then, and the time. Nothing of the order is saved, and no key. On every connection the app asks that server for its ids (`intents.get`). One goes when its result is known and was either as asked or hidden. A cancel that cancelled stays 30 days, because tastytrade can report a fill late. Every send still waited for is kept, and the 100 newest settled ones.
+  - What Trade shows belongs to the server and environment it came from: the ticket, its review, a result, and the same of a price change or a cancel. When the phone goes to another one, all of it goes (`forgetServerData` in `lib/conn.ts`), and an answer that comes later is dropped. The saved ids stay, so what became of a send is told when that server is paired again.
 - **Not supported yet:** servers with **self-signed certificates** (pinned fingerprint in the pairing link). The system WebSocket cannot pin a certificate. Use a CA certificate (`tailscale cert`, Let's Encrypt) or the tailnet / LAN address over HTTP (allowed by `NSAllowsLocalNetworking`, and by an exception for Tailscale's 100.64.0.0/10). The app refuses such a link with that explanation. The fix is a small URLSession WebSocket module in Swift.
 
 ## Develop
@@ -175,7 +177,7 @@ Things to know:
   - The suites run on an iPhone simulator and force the Duo's measured window shapes (`pose=closed|flat|book|tabletop`, `lib/testing.ts`), at their real height.
   - The real fold was checked on the Duo simulator with `agent-device fold closed|open|half-open` (the screenshots above).
 - **Streaming canvases never settle.** The runner waits for the app to settle after each touch, so tests pass `canvas=0` to swap the chart and canvas grids for placeholders. The canvas renderers are covered by the benchmark and the screenshots.
-- **The benchmark is opt-in:** `TD_BENCH=1 one test bench/grid.one.test.ts …`, or `scripts/bench-grid.sh`.
+- **The benchmark is opt-in:** `TD_BENCH=1 one test bench/grid.one.test.ts …`, or `scripts/bench-grid.sh`. The runner waits at most 5 s for a page to settle, and the canvas grid settles only when its feed ends, so that case measures 2 s. The script measures 20 s.
 
 ## Performance
 

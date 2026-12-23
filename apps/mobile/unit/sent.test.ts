@@ -51,7 +51,7 @@ vi.mock('../lib/conn', () => {
     conn: { get: () => ({ state: 'ready', device: { id: world.device }, pairing: { serverId: world.server.id }, status: { env: world.server.env } }) },
     getClient: () => world.client,
     signingClient: () => world.client,
-    onServer: (name: string, fn: () => void) => (name === 'ready' ? world.ready : world.events).push(fn),
+    onServer: (name: string, fn: () => void) => (name === 'ready' ? world.ready : name === 'intent' ? world.events : []).push(fn),
     call: async (method: string, p: { intentId: string }) => {
       const { server } = world
       if (server.down) throw world.error(ERR.timeout, 'No answer')
@@ -379,6 +379,16 @@ describe('its server has no record of it any more, while its sheet is still open
           await settle()
           expect([sheet(operation), notices(), saved()]).toEqual([noRecord, [], []])
         })
+})
+
+it('its server has no record of it any more: another cancel is not offered', async () => {
+  await sendAndLose()
+  await heard({ outcome: 'unknown', cancelAgain: [{ orderId: '7', orders: ['7'] }] })
+  expect(app.intents.get()[0].cancelAgain).toHaveLength(1)
+  world.server.intents.clear()
+  await connect()
+  expect(app.intents.get()[0]).toMatchObject({ gone: true, outcome: 'unknown' })
+  expect(app.intents.get()[0].cancelAgain).toBeUndefined()
 })
 
 describe('the same server switched to another environment', () => {

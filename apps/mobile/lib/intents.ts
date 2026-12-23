@@ -59,7 +59,7 @@ export function putLost(i: OrderIntent) {
 /** Its server has no record of it, so nobody is checking and nothing is on its way any more. */
 export const NO_RECORD = 'Outcome unknown. The server has no record of it: check your orders and positions.'
 /** The same for one that was still waited for, marked so. */
-export const goneFrom = (i: OrderIntent): OrderIntent | undefined => (unresolved(i) || i.outcome === 'reviewed' ? { ...i, outcome: 'unknown', wasUnknown: true, gone: true } : undefined)
+export const goneFrom = (i: OrderIntent): OrderIntent | undefined => (unresolved(i) || i.outcome === 'reviewed' ? { ...i, outcome: 'unknown', wasUnknown: true, gone: true, cancelAgain: undefined } : undefined)
 
 /**
  * Needs a notice: being sent, or unknown, or a result of this phone's own that

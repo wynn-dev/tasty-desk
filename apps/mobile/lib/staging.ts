@@ -1,9 +1,9 @@
-// What the option chain stages. An order has one underlying: a leg of another
-// starts a new order, and the one it took the place of waits here, whole, for
-// Undo in the staged order's bar.
+// What the option chain stages. A tap that does not join the staged order takes
+// its place, and a leg of another underlying always does: an order has one. The
+// order it took the place of waits here, whole, for Undo in the staged order's bar.
 import { underlyingSymbol } from '@tasty-desk/core/symbols'
 import { contractWords } from './options'
-import { editTicket } from './orders'
+import { editTicket, wasSent } from './orders'
 import { withMid } from './pricing'
 import { ticket } from './state'
 import { createStore } from './store'
@@ -15,27 +15,33 @@ const underlying = (l: Pick<TicketLeg, 'instrument'>) => underlyingSymbol(l.inst
 /** Every underlying these legs are on; an order staged here has one. */
 export const underlyingsOf = (legs: readonly TicketLeg[]) => [...new Set(legs.map(underlying))]
 
+const sameUnderlying = (d: TicketDraft, instrument: Instrument) => d.legs.every((l) => underlying(l) === underlying({ instrument }))
+
 /** A tapped strike joins the staged order (`append`) or takes its place; one of another underlying always starts a new order. */
 export function stageOn(d: TicketDraft, instrument: Instrument, side: 'buy' | 'sell', append: boolean): TicketDraft {
-  return d.legs.some((l) => underlying(l) !== underlying({ instrument })) ? stageLeg(d, instrument, side, false) : stageLeg(d, instrument, side, append)
+  return stageLeg(d, instrument, side, append && sameUnderlying(d, instrument))
 }
+
+const times = (quantity: number) => (quantity === 1 ? '' : `${quantity} × `)
 
 /**
  * A staged order in its bar. The words of the contracts' shared names that all
  * legs have in common stand once, in `name`: "SPXW 01/15/27" over "+1 6025C".
- * A leg says the others itself, so no two contracts read alike.
+ * A leg says the others itself, so no two contracts read alike. One leg has its
+ * whole size, "+2 180P"; of several each has its ratio, and the name how many
+ * spreads go out: "2 × SPXW 01/15/27".
  */
-export function stagedWords(legs: readonly TicketLeg[]): { name: string; legs: string[] } {
+export function stagedWords(legs: readonly TicketLeg[], quantity = 1): { name: string; legs: string[] } {
   const words = legs.map((l) => contractWords(l.instrument.symbol))
   const options = words.flatMap((w) => w ?? [])
   const common = (k: 'root' | 'date' | 'series') => options.length > 0 && options.every((w) => w[k] === options[0][k])
   const [root, date, series] = [common('root'), common('date'), common('series')]
   const say = (...parts: (string | false | undefined)[]) => parts.filter(Boolean).join(' ')
   return {
-    name: say(root ? options[0].root : underlyingsOf(legs).join(', '), date && options[0].date, series && options[0].series),
+    name: times(legs.length > 1 ? quantity : 1) + say(root ? options[0].root : underlyingsOf(legs).join(', '), date && options[0].date, series && options[0].series),
     legs: legs.map((l, i) => {
       const w = words[i]
-      return say(`${l.side === 'buy' ? '+' : '−'}${l.ratio}`, ...(w ? [!root && w.root, !date && w.date, w.strike, !series && w.series] : [l.instrument.symbol]))
+      return say(`${l.side === 'buy' ? '+' : '−'}${legs.length > 1 ? l.ratio : l.ratio * quantity}`, ...(w ? [!root && w.root, !date && w.date, w.strike, !series && w.series] : [l.instrument.symbol]))
     })
   }
 }
@@ -49,7 +55,9 @@ export interface StagedBar {
   rest: string
   /** the legs do not fit whole: the bar counts them, and leads to the ticket */
   count: boolean
-  price: boolean
+  /** the price, always there: beside the name, or else after the legs */
+  price: string
+  priceBy: 'name' | 'legs'
   oneLine: boolean
   /** the buttons draw in */
   tight: boolean
@@ -57,43 +65,65 @@ export interface StagedBar {
   drawn: number
 }
 
+/** The bar's two lines as they are written. */
+export const barLines = (b: Pick<StagedBar, 'name' | 'first' | 'mark' | 'rest' | 'price' | 'priceBy'>): [string, string] => [
+  [b.name, b.priceBy === 'name' && b.price].filter(Boolean).join(' · ') + (b.first ? ` ${b.first}` : ''),
+  b.mark + [b.rest, b.priceBy === 'legs' && b.price].filter(Boolean).join(' · ')
+]
+
 /**
- * What the staged order's bar says in `width`, at the bar's text size `k`. A leg
- * stands whole or not at all: all legs under the name; else the first half of
- * them beside it; else only how many there are, so two orders never look the
- * same for what was cut off. `measure` gives a text's width at a font size.
+ * What the staged order's bar says in `width`, at the bar's text size `k`. The
+ * price is never left out: what the legs take of its room, they give up first.
+ * A leg stands whole or not at all: all legs under the name; else the first
+ * half of them beside it; else only how many there are, so two orders never
+ * look the same for what was cut off. `measure` gives a text's width at a font size.
  */
-export function stagedBar(legs: readonly TicketLeg[], price: string, { width, k, slim, isNew }: { width: number; k: number; slim: boolean; isNew: boolean }, measure: (t: string, size: number, weight?: number) => number): StagedBar {
-  const { name, legs: said } = stagedWords(legs)
-  const lbl = (t: string) => (measure(t.toUpperCase(), 10, 600) + t.length * 0.8) * k
-  const text = (t: string) => measure(t, 11.5) * k
+export function stagedBar({ legs, quantity }: Pick<TicketDraft, 'legs' | 'quantity'>, price: string, { width, k, slim, isNew }: { width: number; k: number; slim: boolean; isNew: boolean }, measure: (t: string, size: number, weight?: number) => number): StagedBar {
+  const { name, legs: said } = stagedWords(legs, quantity)
+  // digits of one width, and the wider of the two words: a tick never moves anything to another line
+  const still = (t: string) => t.replace(/\d/g, '0').replace(/\bCR\b/, 'DB')
+  const lbl = (t: string) => (measure(still(t).toUpperCase(), 10, 600) + t.length * 0.8) * k
+  const text = (t: string) => measure(still(t), 11.5) * k
   const all = said.join('  ')
   const buttons = ['RISK', 'TRADE', ...(isNew ? ['UNDO'] : [])]
   const bare = width - 20 - buttons.reduce((w, b) => w + measure(b, 11.5, 600) * k, 0)
-  // in the narrowest pane at the largest text the buttons draw in, not the name
-  const tight = Math.max(lbl(name), text((isNew ? 'New ' : '') + all)) > bare - 30 * buttons.length
-  const room = bare - (tight ? 18 : 30) * buttons.length
-  const mark = !isNew ? '' : text(`New order ${all}`) <= room ? 'New order ' : 'New '
 
   const half = Math.ceil(said.length / 2)
-  const on = underlyingsOf(legs).join(', ')
+  const on = times(quantity) + underlyingsOf(legs).join(', ')
   const dates = new Set(legs.flatMap((l) => contractWords(l.instrument.symbol)?.date ?? [])).size
   const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  type Way = Pick<StagedBar, 'name' | 'first' | 'mark' | 'rest' | 'count' | 'price' | 'priceBy'>
+  const way = (w: Partial<Way>): Way => ({ name, first: '', mark: '', rest: '', count: false, price, priceBy: 'legs', ...w })
+  const whole = (['name', 'legs'] as const).flatMap((priceBy) => (isNew ? ['New order ', 'New ', ''] : ['']).map((mark) => way({ mark, rest: all, priceBy })))
+  const counted = { name: `${on} · ${many(legs.length, 'leg')}`, count: true }
+  const least = { name: on, rest: many(legs.length, 'leg'), count: true }
+  const short = price.replace(' mid', '')
+  const halves = way({ first: said.slice(0, half).join('  '), rest: said.slice(half).join('  ') })
   const ways = [
-    { name, first: '', mark, rest: all, count: false },
-    ...(said.length > 1 ? [{ name, first: said.slice(0, half).join('  '), mark: '', rest: said.slice(half).join('  '), count: false }] : []),
-    { name: `${on} · ${many(legs.length, 'leg')}`, first: '', mark: '', rest: many(dates, 'expiration'), count: true }
+    ...whole,
+    ...(said.length > 1 ? [halves, { ...halves, price: short }] : [way({ rest: all, price: short })]),
+    way({ ...counted, rest: many(dates, 'expiration'), priceBy: 'name' }),
+    way({ ...counted, rest: many(dates, 'expiration') }),
+    way(counted),
+    way(least),
+    way({ ...least, price: short }),
+    way({ ...least, rest: '', price: short })
   ]
-  const longest = (w: (typeof ways)[number]) => Math.max(lbl(w.first ? `${w.name} ${w.first}` : w.name), text(w.mark + w.rest))
-  const way = ways.find((w) => longest(w) * Math.min(1, 1 / k) <= room) ?? { name: on, first: '', mark: '', rest: many(legs.length, 'leg'), count: true }
-  const named = lbl(`${way.name} · ${price}`)
+  const longest = (w: Way) => {
+    const [a, b] = barLines(w)
+    return Math.max(lbl(a), text(b))
+  }
+  // in the narrowest pane at the largest text the buttons draw in, not the words
+  const loose = whole.find((w) => longest(w) <= bare - 30 * buttons.length)
+  const room = bare - (loose ? 30 : 18) * buttons.length
+  // else as far in as the lines need, to standard size
+  const chosen = loose ?? ways.find((w) => longest(w) * Math.min(1, 1 / k) <= room) ?? ways[ways.length - 1]
+  const [a, b] = barLines(chosen)
   return {
-    ...way,
-    price: !way.first && named <= room,
-    oneLine: slim && !way.first && named + 12 + text(way.mark + way.rest) <= room,
-    tight,
-    // the longer line at the reader's size where it fits, else as far in as it needs
-    drawn: Math.max(Math.min(1, 1 / k), Math.min(1, room / longest(way)))
+    ...chosen,
+    oneLine: slim && !chosen.first && lbl(a) + 12 + text(b) <= room,
+    tight: !loose,
+    drawn: Math.max(Math.min(1, 1 / k), Math.min(1, room / longest(chosen)))
   }
 }
 
@@ -102,35 +132,48 @@ export interface Aside {
   before: TicketDraft
   /** the new order's legs: while the ticket still has these, Undo can bring the other back */
   legs: TicketLeg[]
+  /** what waited behind that order */
+  behind: Aside | null
 }
 export const aside = createStore<Aside | null>(null)
 
 /** The order waiting behind this one, if any. */
 export const waiting = (a: Aside | null, d: TicketDraft): TicketDraft | undefined => (a && d.legs.length && a.legs === d.legs ? a.before : undefined)
 
-/** What waits after an edit: the order an edit moved to another underlying, else what waited already. */
-export function setAside(a: Aside | null, was: TicketDraft, now: TicketDraft): Aside | null {
+/** What waits after a tap: the whole order it `replaced`, unless that is the same one again; after an edit, what waited already. */
+export function setAside(a: Aside | null, was: TicketDraft, now: TicketDraft, replaced: boolean): Aside | null {
   if (!now.legs.length) return null
-  if (was.legs.length && underlyingsOf(was.legs).join() !== underlyingsOf(now.legs).join()) return { before: was, legs: now.legs }
-  const before = waiting(a, was)
-  return before ? { before, legs: now.legs } : null
+  const behind = waiting(a, was) ? a : null
+  if (replaced && was.legs.length && JSON.stringify(was) !== JSON.stringify(now)) return { before: was, legs: now.legs, behind }
+  return behind && { ...behind, legs: now.legs }
 }
 
-function stage(fn: (d: TicketDraft) => TicketDraft) {
+function stage(fn: (d: TicketDraft) => TicketDraft, replaces: boolean) {
   const was = ticket.get()
+  // one that was sent is not staged any more: it never comes back to be sent again
+  const gone = wasSent()
   editTicket((d) => withMid(fn(d)))
   const now = ticket.get()
   // an order being sent takes no edit
-  if (now !== was) aside.set(setAside(aside.get(), was, now))
+  if (now !== was) aside.set(gone ? null : setAside(aside.get(), was, now, replaces))
 }
 
-export const tapStrike = (instrument: Instrument, side: 'buy' | 'sell', append: boolean) => stage((d) => stageOn(d, instrument, side, append || d.legs.some((l) => l.instrument.symbol === instrument.symbol && d.legs.length > 1)))
-export const stageStrategy = (legs: TicketLeg[]) => stage(() => draftOf(legs))
+/** Whether a tapped strike becomes part of the staged order: with MULTI-LEG on, or when it is a leg of a spread already. */
+const joins = (d: TicketDraft, instrument: Instrument, append: boolean) =>
+  sameUnderlying(d, instrument) && (append || (d.legs.length > 1 && d.legs.some((l) => l.instrument.symbol === instrument.symbol)))
 
-/** Back to the order that was staged before. */
+export function tapStrike(instrument: Instrument, side: 'buy' | 'sell', append: boolean) {
+  // the first tap after a send starts a new order, whatever was sent
+  const join = !wasSent() && joins(ticket.get(), instrument, append)
+  stage((d) => stageOn(d, instrument, side, join), !join)
+}
+export const stageStrategy = (legs: TicketLeg[]) => stage(() => draftOf(legs), true)
+
+/** Back to the order that was staged before, exactly as it was. */
 export function undoNewOrder() {
-  const before = waiting(aside.get(), ticket.get())
-  if (!before) return
+  const [a, was] = [aside.get(), ticket.get()]
+  const before = waiting(a, was)
+  if (!a || !before) return
   editTicket(() => before)
-  aside.set(null)
+  if (ticket.get() !== was) aside.set(a.behind)
 }

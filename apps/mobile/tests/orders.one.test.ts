@@ -58,6 +58,9 @@ test(
     await app.clock.advance(1000)
     await app.getByTestId('tab-trade').tap()
     await until(app, shows(app, `Working · order ${changed.orderId} · changed from ${placed.orderId}`), 'the ticket follows the change')
+    // and says what works now, not what was sent first
+    await until(app, shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.05 · DAY · SIM · account …0001'), 'the new price')
+    expect(await shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM · account …0001')()).toBe(false)
     await app.getByTestId('tab-account').tap()
     await until(app, exists(app, 'tab-orders'), 'account again')
     await app.getByTestId('tab-orders').tap()
@@ -113,6 +116,22 @@ test(
     // the server's own line, and what is signed
     await until(app, shows(app, `Buy to Close 1 ${name} (Equity Option)`), 'the review names it in words')
     expect((await app.getByTestId('ticket-send').text()).startsWith(`BUY TO CLOSE 1 ${name} · LMT 1.00 · DAY · SIM`)).toBe(true)
+  },
+  { targets: ['ios'] }
+)
+
+// "/ES" itself has no quotes or candles: its heading opens the contract that is held.
+test(
+  'positions: the heading of a future opens the contract that is held',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', tab: 'account', pair: s.pairLink() })
+    await until(app, exists(app, 'held-/ES-0'), 'the future that is held')
+    await app.getByTestId('held-/ES').tap()
+    // the header names what every screen now follows, and its price
+    const strip = () => app.getByTestId('symbol-strip').text()
+    await until(app, async () => /^\/ESH7\D+\d+\.\d\d/.test(await strip()), 'the contract, with its price')
+    console.log('follows:', JSON.stringify(await strip()))
   },
   { targets: ['ios'] }
 )

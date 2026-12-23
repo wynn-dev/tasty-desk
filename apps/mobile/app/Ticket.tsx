@@ -7,12 +7,14 @@ import type { OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types
 import { One } from 'one'
 import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
+import { orderNow } from '../lib/changed'
 import { conn } from '../lib/conn'
-import { account, positionQty } from '../lib/data'
+import { account, everyOrder, positionQty } from '../lib/data'
 import { exactPx, px } from '../lib/format'
 import { tradeGate, type Gate } from '../lib/gate'
 import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
+import { intents } from '../lib/intents'
 import { useKeyboardHeight } from '../lib/keyboard'
 import { tradable } from '../lib/openContract'
 import { signedWords, tail } from '../lib/orderFlow'
@@ -23,8 +25,8 @@ import { useFresh, useQuote } from '../lib/quotes'
 import { ticket, ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs, useTicks } from '../lib/subs'
-import { ORDER_TYPES, TIFS, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, plainWords, withOrderType, type TicketDraft } from '../lib/ticket'
-import { isLost } from '../lib/ticketMachine'
+import { ORDER_TYPES, TIFS, describeChanged, describeOrder, draftOf, dropLeg, emptyDraft, flipLeg, plainWords, withOrderType, type TicketDraft } from '../lib/ticket'
+import { isLost, type Sent } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
 import { EnvTag, Seg } from './bits'
 import { IntentOutcome, IntentReview, SendButton } from './IntentView'
@@ -429,6 +431,12 @@ function Bracket({ draft, disabled, onChange }: { draft: TicketDraft; disabled: 
   )
 }
 
+/** The order in the words it was sent with; once it was changed, on the terms it has now, from the record Orders shows. */
+function SentOrder({ phase: p }: { phase: Sent }) {
+  const now = orderNow(p.intent, { orders: useStore(everyOrder), intents: useStore(intents) })
+  return <>{signedWords(now ? { ...p, label: describeChanged(p.intent, now) } : p)}</>
+}
+
 function ReviewPanel({ gate }: { gate: Gate }) {
   const p = useStore(ticketPhase)
   if (p.kind === 'editing') return <div className="section"><span className="muted" style={{ fontSize: pt(12) }}>Review shows the buying-power effect and fees before anything is sent.</span></div>
@@ -448,7 +456,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
     return (
       <div className="section" data-testid="ticket-result">
         <span className="strong" data-testid="ticket-result-order">
-          {signedWords(p)}
+          <SentOrder phase={p} />
         </span>
         <IntentOutcome intent={p.intent} testID="ticket-outcome" />
         {isLost(p) && p.note ? (

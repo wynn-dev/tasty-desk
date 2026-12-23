@@ -13,16 +13,17 @@ import { isDone } from '@tasty-desk/core/orderStatus'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer, signingClient } from './conn'
-import { account, accountLive, chooseAccount, positionQty } from './data'
+import { account, accountLive, chooseAccount, everyOrder, positionQty } from './data'
+import { orderNow } from './changed'
 import { confirmTrade } from './device'
 import { forgetIntent, goneFrom, intents, keptSend, keptSends, outcomeOf, putIntents, putLost } from './intents'
 import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, type OrderApi } from './orderFlow'
 import { pinEffect } from './pricing'
 import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
-import { ticket } from './state'
+import { multiLeg, ticket } from './state'
 import { createStore } from './store'
-import { buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
+import { asChanged, buildBracket, buildOrder, closesFuture, describeApproval, describeIntent, describeSummary, emptyDraft, plainWords, validateDraft, type TicketDraft } from './ticket'
 import type { Phase } from './ticketMachine'
 
 /**
@@ -75,6 +76,7 @@ onServer('left', () => {
   changing = cancelling = undefined
   noRecord.set([])
   ticket.set(emptyDraft())
+  multiLeg.set(false)
 })
 
 // A replacement client has no history. Even a finished order can get a
@@ -155,8 +157,27 @@ export function editTicket(fn: (d: TicketDraft) => TicketDraft) {
 export function newTicket(draft: TicketDraft = emptyDraft()) {
   if (ticketPhase.get().kind === 'sending') return
   ticket.set(draft)
+  multiLeg.set(false)
   ticketFlow.edit()
 }
+
+/** The ticket's order went out: it is the market's now, and nothing staged. Not one that was refused or never left the server. */
+export const wasSent = (p: Phase = ticketPhase.get()) => p.kind === 'sent' && !['refused', 'rejected', 'expired', 'denied'].includes(p.intent.outcome)
+
+let out = false
+ticketPhase.subscribe(() => {
+  const before = out
+  out = wasSent()
+  if (out && !before) multiLeg.set(false)
+})
+
+/** While its result is shown, the ticket has the prices its order works at now, whoever changed them. */
+function followChange() {
+  const p = ticketPhase.get()
+  const now = p.kind === 'sent' ? orderNow(p.intent, { orders: everyOrder.get(), intents: intents.get() }) : undefined
+  if (now) ticket.set((d) => asChanged(d, now))
+}
+for (const s of [everyOrder, intents, ticketPhase]) s.subscribe(followChange)
 
 function paramsFor(d: TicketDraft, accountNumber: string): PreviewParams {
   const bracket = buildBracket(d, positionQty)

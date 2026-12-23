@@ -192,12 +192,43 @@ function requestOf(body: Json): OrderRequest {
   }
 }
 
+/** A stored order, and its bracket's exits. */
+export function partsOf(i: OrderIntent): { order: OrderRequest; exits?: OrderRequest[] } {
+  if (!i.request) throw new Error('The server did not say what it would send')
+  if (i.operation !== 'bracket') return { order: requestOf(i.request) }
+  return { order: requestOf(i.request['trigger-order'] as Json), exits: (i.request.orders as Json[]).map(requestOf) }
+}
+
 /** A stored order in words, read from the exact request the server will send (never from the draft). */
 export function describeIntent(i: OrderIntent): string {
-  if (!i.request) throw new Error('The server did not say what it would send')
-  if (i.operation !== 'bracket') return inWords(requestOf(i.request), i.env)
-  const entry = requestOf(i.request['trigger-order'] as Json)
-  return inWords(entry, i.env, (i.request.orders as Json[]).map((x) => exitWords(requestOf(x), entry)))
+  const { order, exits } = partsOf(i)
+  return inWords(order, i.env, exits?.map((x) => exitWords(x, order)))
+}
+
+/** What a change can move: an order's record has it, and the request of a change (which names no legs). */
+export type Terms = Pick<Order, 'orderType' | 'timeInForce' | 'gtcDate' | 'price' | 'priceEffect' | 'stopTrigger' | 'legs'>
+
+/**
+ * What a sent order was changed to since: itself, only where it was changed,
+ * and every exit its bracket was sent with, as it stands. A change can make a
+ * stop a limit: an exit keeps the name it was sent under, and its own terms
+ * say what it is now.
+ */
+export interface Changed {
+  order?: Terms
+  takeProfit?: Terms
+  stopLoss?: Terms
+}
+
+/** The terms a stored price change sets. */
+export const changedTerms = (i: OrderIntent): Terms | undefined => (i.request ? requestOf(i.request) : undefined)
+
+/** A sent order in the same words, on the terms it has `now`, after a change of it. */
+export function describeChanged(i: OrderIntent, now: Changed): string {
+  const { order, exits } = partsOf(i)
+  const terms = (now.order ?? order) as OrderRequest
+  const exit = (x: OrderRequest) => exitWords({ ...x, ...(x.orderType === 'Limit' ? now.takeProfit : now.stopLoss), legs: x.legs } as OrderRequest, order)
+  return inWords({ ...terms, legs: terms.legs.length ? terms.legs : order.legs }, i.env, exits?.map(exit))
 }
 
 /** A working order's legs in words, with what is left to fill. */

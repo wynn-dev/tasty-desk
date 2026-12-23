@@ -1,5 +1,6 @@
 // Position marks, P/L and greeks from live quotes. Pure apart from the quote read.
-import type { Position, Quote } from '@tasty-desk/core/types'
+import { isOption, parseFutureContract } from '@tasty-desk/core/symbols'
+import type { Instrument, Position, Quote } from '@tasty-desk/core/types'
 
 export function mark(q: Quote | undefined): number | undefined {
   if (!q) return undefined
@@ -61,4 +62,28 @@ export function groupPositions(views: PositionView[]): Group[] {
     g.theta += v.theta ?? 0
   }
   return [...by.values()].sort((a, b) => a.underlying.localeCompare(b.underlying))
+}
+
+/** Months from now to a future's own: "/ESH7" names its year by the last digit, or two. */
+function monthsAway(symbol: string, now: Date): number {
+  const c = parseFutureContract(symbol)
+  if (!c) return Infinity
+  const span = 10 ** c.year.length
+  // one still held a little after its month is the nearest, not ten years out
+  const years = ((Number(c.year) - now.getFullYear()) % span + span + 1) % span - 1
+  return years * 12 + 'FGHJKMNQUVXZ'.indexOf(c.month) - now.getMonth()
+}
+
+/**
+ * What a group's heading opens: what is held of the underlying itself, the
+ * nearest contract of a future. "/ES" is a product, with no quotes and no chart
+ * of its own: with only options on it held, its heading opens nothing.
+ */
+export function headingOf(g: Pick<Group, 'underlying' | 'rows'>, now = new Date()): Instrument | undefined {
+  const own = g.rows
+    .map((v) => v.p)
+    .filter((p) => !isOption(p.instrumentType) && p.streamerSymbol)
+    .sort((a, b) => (a.instrumentType === 'Future' ? monthsAway(a.symbol, now) - monthsAway(b.symbol, now) : 0))[0]
+  if (own) return { symbol: own.symbol, instrumentType: own.instrumentType, streamerSymbol: own.streamerSymbol! }
+  return g.underlying.startsWith('/') ? undefined : { symbol: g.underlying, instrumentType: 'Equity', streamerSymbol: g.underlying }
 }

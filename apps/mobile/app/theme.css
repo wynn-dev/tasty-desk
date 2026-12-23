@@ -486,6 +486,18 @@
   color: var(--faint);
   text-align: right;
 }
+/* the price, in place of a heading, while its line is out of view */
+.thPrice {
+  color: var(--accent);
+  font-size: calc(10.5px * var(--fs));
+  font-weight: 700;
+  letter-spacing: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.thPrice.stale {
+  color: var(--stale);
+}
 .tr {
   /* a row can be a button, which takes no size from around it */
   font-size: calc(13px * var(--fs));

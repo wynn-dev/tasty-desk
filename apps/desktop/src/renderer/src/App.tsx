@@ -34,7 +34,9 @@ function UnsavedNotice() {
   if (!useUnsaved()) return null
   return (
     <div className="unsaved-notice" role="alert">
-      <b>Not saved</b> An order action could not be saved on this Mac. If you quit now, Tasty Desk loses track of it. Check Orders, and free up disk space.
+      <span>
+        <b>Not saved: an order action.</b> If you quit now, Tasty Desk loses track of it. Check Orders and free up disk space.
+      </span>
     </div>
   )
 }
@@ -151,6 +153,45 @@ function seedDefault(api: DockviewApi, seed: PanelSeed[]): boolean {
   return false
 }
 
+/** What a desk is about: room that comes free goes to these, and room for another panel comes from them. */
+const MIDDLE: string[] = ['chart', 'chain', 'surface'] satisfies PanelKind[]
+
+/**
+ * When a panel leaves the desk, comes back or moves, dockview gives every
+ * column the same width. Here the widest of the middle takes what is over, and
+ * what stands beside it keeps its width; a panel that comes back has its old one.
+ */
+function keepWidths(api: DockviewApi) {
+  type Group = DockviewApi['groups'][number]
+  const docked = () => api.groups.filter((g) => g.api.location.type === 'grid')
+  const kindsOf = (g: Group) => g.panels.map((p) => p.api.component)
+  const isMiddle = (g: Group) => kindsOf(g).some((k) => MIDDLE.includes(k))
+  const middle = () => docked().filter(isMiddle).sort((a, b) => b.width - a.width)
+  /** by group, and by what was in it */
+  let widths = new Map<string, number>()
+  const last = new Map<string, number>()
+  let widest: string[] = []
+  api.onWillMutateLayout(() => {
+    widths = new Map(docked().map((g) => [g.id, g.width]))
+    widest = middle().map((g) => g.id)
+    for (const g of docked()) if (!isMiddle(g)) for (const k of kindsOf(g)) last.set(k, g.width)
+  })
+  api.onDidMutateLayout(({ kind }) => {
+    if (!['add', 'remove', 'move', 'float'].includes(kind)) return
+    const left = middle()
+    const takes = widest.map((id) => left.find((g) => g.id === id)).find(Boolean) ?? left[0]
+    if (!takes) return
+    const m = takes.element.getBoundingClientRect()
+    // above or below it is as wide as it
+    const beside = docked().filter((g) => {
+      const r = g.element.getBoundingClientRect()
+      return r.right <= m.left + 1 || r.left >= m.right - 1
+    })
+    const want = beside.map((g) => widths.get(g.id) ?? last.get(kindsOf(g)[0] ?? '') ?? g.width)
+    beside.forEach((g, n) => g.api.setSize({ width: want[n] }))
+  })
+}
+
 /** A new desk opens on the first symbol of the first watchlist, also when the lists come later. One picked before that stays. */
 function useFirstSymbol(newDesk: boolean) {
   const linked = useLinked('red')
@@ -264,6 +305,7 @@ export function App({ init }: { init: DesktopInit }) {
         }
       }
       if (!restored) setNewDesk(seedDefault(api, init.seed ?? [{ component: 'watchlist' }]))
+      keepWidths(api)
       // More groups side by side than the window has room for: the desk scrolls, none is out of reach.
       const fit = () => {
         dockRef.current!.style.minWidth = `${api.minimumWidth}px`

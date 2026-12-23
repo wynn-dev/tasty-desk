@@ -24,8 +24,15 @@ export interface OrderResult {
 export type Verdict = {
   kind: 'ok' | 'warn' | 'bad'
   text: string
-  /** where there is one line only */
+  /** where there is one line only: what happened, which is always whole there */
   brief?: string
+  /** and the rest of it, which gives way */
+  why?: string
+}
+/** `text` as what happened, up to the first `sep`, and the rest. */
+const parts = (text: string, sep: string) => {
+  const at = text.indexOf(sep)
+  return at < 0 ? { text } : { text, brief: text.slice(0, at), why: text.slice(at) }
 }
 
 /** What was confirmed, in the server's words. Its account is always said beside it. */
@@ -55,18 +62,18 @@ export function noticeWords(i: OrderIntent): string {
 }
 
 export function verdict(i: OrderIntent): Verdict {
-  if (endedOtherwise(i)) return { kind: 'warn', text: `${cancelResultText(i)}${i.error ? ` · ${i.error}` : ''}` }
-  if (i.outcome === 'unknown') return i.gone ? { kind: 'warn', text: i.error! } : { kind: 'warn', text: 'Outcome unknown, it will not be sent again. See Orders', brief: 'Outcome unknown' }
+  if (endedOtherwise(i)) return { kind: 'warn', ...parts(`${cancelResultText(i)}${i.error ? ` · ${i.error}` : ''}`, ' · ') }
+  if (i.outcome === 'unknown') return i.gone ? { kind: 'warn', text: i.error!, brief: 'No longer exists' } : { kind: 'warn', text: 'Outcome unknown, it will not be sent again. See Orders', brief: 'Outcome unknown' }
   const failure = cancelFailure(i)
-  if (failure) return { kind: 'bad', text: failure }
+  if (failure) return { kind: 'bad', ...parts(failure, ': ') }
   if (i.outcome === 'pending') return { kind: 'ok', text: 'Sending…' }
-  if (i.operation === 'cancel') return { kind: 'ok', text: cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : 'Cancelled' }
+  if (i.operation === 'cancel') return { kind: 'ok', ...parts(cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : 'Cancelled', ',') }
   return { kind: 'ok', text: i.operation === 'replace' ? 'Change sent' : `Sent${i.broker?.orderId ? ` #${i.broker.orderId}` : ''}` }
 }
 
 /** What came of `r` as its intent is by now. The server's word on it beats why this app thought it was not sent. */
 export function resultVerdict(r: OrderResult, i = r.intent): Verdict {
-  return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', text: outcomeWords('Not sent', r.error) } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
+  return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', ...parts(outcomeWords('Not sent', r.error), ': ') } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
 }
 
 /** The stored results that can be read; anything else is left out. */

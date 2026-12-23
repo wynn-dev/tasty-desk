@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { doneResult, expectConnected, launch, openResults, panel, pickSymbol, placeOrder, results, showTab, tryPlaceOrder, type Launched, type TestHooks } from './app'
+import { doneResult, expectConnected, launch, openResults, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, results, showTab, tryPlaceOrder, type Launched, type TestHooks } from './app'
 
 // The desk itself: how a new one opens, and that nothing which comes or goes moves it.
 
@@ -59,28 +59,25 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
     await resize(width, height)
     const before = await settled(page)
     expect(before.length).toBeGreaterThan(6)
-    const small = width === 720
     const more = page.locator('.results-more')
 
     // unknown
     await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
-    if (small) await expect(more).toHaveText('1 result · Show')
-    else await expect(results(page)).toContainText('Outcome unknown')
+    await expect(results(page)).toContainText('Outcome unknown')
     expect(await desk(page), 'an unknown outcome').toEqual(before)
     // failed
     await tryPlaceOrder(page, limit('MSFT', 1.02) as any)
-    await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
-    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    await expect(more).toHaveText('1 more')
+    await expect(results(page)).toContainText('Rejected: ')
     expect(await desk(page), 'a rejected order').toEqual(before)
     // done
     await placeOrder(page, limit('NVDA') as any)
-    if (small) await expect(more).toHaveText('3 results · Show')
-    else await expect(doneResult(page)).toContainText('Sent #')
+    await expect(doneResult(page)).toContainText('Sent #')
     expect(await desk(page), 'a sent order').toEqual(before)
     // what worked goes by itself; the others stay
-    await expect(more).toHaveText(small ? '2 results · Show' : '1 more', { timeout: 10_000 })
+    await expect(more).toHaveText('1 more', { timeout: 10_000 })
     await expect(doneResult(page)).toHaveCount(0)
-    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    await expect(results(page)).toContainText('Rejected: ')
     // the list opens over the desk, upward
     await openResults(page)
     await expect(results(page)).toHaveCount(2)
@@ -99,17 +96,16 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
     // in the space right beside OFFLINE
     const [off, re] = [await page.locator('.statusbar .env').boundingBox(), await reconnect.boundingBox()]
     expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
-    await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
+    await expect(more).toHaveText('1 more')
     expect(await desk(page), 'offline').toEqual(before)
     // it cannot be dismissed now: the list opens and says why, whole
-    if (small) await openResults(page)
     await results(page).filter({ hasText: 'Rejected: ' }).getByRole('button', { name: 'Dismiss' }).click()
     const why = page.locator('.results-list .result', { hasText: 'Rejected: ' }).locator('.down')
     await expect(why).toHaveText(' · Dismiss failed: Not connected to the Tasty Desk server')
     await expect(why).toBeInViewport({ ratio: 1 })
     expect(await desk(page), 'a failed Dismiss').toEqual(before)
     await page.keyboard.press('Escape')
-    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    await expect(results(page)).toContainText('Rejected: ')
   })
 }
 
@@ -218,6 +214,99 @@ for (const { count, agents, readOnly } of STATES) {
   })
 }
 
+/** Every outcome there is to show: what the bar says of it, and what it is made of. */
+const OUTCOMES: Record<string, object> = {
+  'Sending…': { outcome: 'pending' },
+  'Sent #1000': { outcome: 'accepted', broker: { orderId: '1000' } },
+  'Change sent': { operation: 'replace', outcome: 'accepted' },
+  'Cancel requested': { operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'requested' } },
+  Cancelled: { operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' } },
+  'Outcome unknown': { outcome: 'unknown' },
+  'No longer exists': { outcome: 'unknown', gone: true, error: 'The simulator was restarted; this order no longer exists.' },
+  Rejected: { outcome: 'rejected', error: 'Your account does not have the buying power this order needs. Lower its size or add funds.' },
+  Refused: { outcome: 'refused', error: 'The order changed since it was reviewed' },
+  Denied: { outcome: 'denied', error: 'Orders are off for this device' },
+  'Not sent': { outcome: 'reviewed', error: 'Touch ID was cancelled' },
+  'Expired before it was sent': { outcome: 'expired' },
+  'FILLED before the cancel took effect': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'filled', orders: [{ id: '1000', status: 'Filled' }] } },
+  'partly filled, rest cancelled': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'partial', orders: [{ id: '1000', status: 'Cancelled', quantity: 10, filledQuantity: 5 }] } },
+  'the orders ended differently': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'mixed', orders: [{ id: '1000', status: 'Filled' }, { id: '1001', status: 'Expired' }] } },
+  'ended without a confirmed cancel': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'other', orders: [{ id: '1000', status: 'Expired' }] } },
+  ALARM: { alarm: 'critical' },
+  Warning: { alarm: 'warning' }
+}
+
+test('what happened is whole in the status bar at every width a desk can have, whatever else is in it', async () => {
+  test.setTimeout(240_000)
+  const server = await simServer()
+  a = await launch({ server })
+  const { page, app } = a
+  await expectConnected(page)
+  const win = await app.browserWindow(page)
+  /** Puts one more outcome in this window, as main would, newer than all others. */
+  let at = Date.now() + 3_600_000
+  const show = (made: object) =>
+    win.evaluate(
+      (w, { made, at }) => {
+        if ('alarm' in made) return w.webContents.send('server:alarm', { level: made.alarm, time: at, message: 'The result of an order came back but could not be saved on the server. Check the order at tastytrade before you send it again.' })
+        const operation = (made as { operation?: string }).operation ?? 'place'
+        const summary = [...(operation === 'cancel' ? ['Cancel order #1000'] : operation === 'replace' ? ['Change order #1000 (Live, Limit $1.00 debit, Day) to:'] : []), 'Buy to Open 10 SPY 271215C00900000 (Equity Option)', 'Limit $1.01 debit, Day', 'Account 5WT00001']
+        const intent = { id: `made-${at}`, operation, accountNumber: '5WT00001', env: 'mock', own: true, followed: true, summary, warnings: [], createdAt: at, updatedAt: at, ...made, ...('broker' in made ? { broker: { orders: [], ...(made.broker as object) } } : {}) }
+        w.webContents.send('intent:update', intent)
+        w.webContents.send('intent:results', [{ id: intent.id, at, accountNumber: '5WT00001', intent }])
+      },
+      { made, at: at++ }
+    )
+
+  const sweep = async (state: string) => {
+    for (const [said, made] of Object.entries(OUTCOMES)) {
+      await show(made)
+      const what = page.locator('.results-bar .outcome')
+      await expect(what, state).toHaveText(said)
+      const faults = await win.evaluate(
+        async (w, said) => {
+          const found: string[] = []
+          for (const width of [720, 740, 760, 761, 780, 800, 801, 820, 840, 841, 900, 901, 1000, 1001, 1024, 1100, 1101, 1120, 1280, 1440, 1512, 1920]) {
+            w.setBounds({ x: 0, y: 0, width, height: 480 })
+            found.push(
+              ...(await w.webContents.executeJavaScript(`(async () => {
+                const frame = () => new Promise((r) => requestAnimationFrame(r))
+                for (let n = 0; innerWidth !== ${width}; n++) { if (n > 300) return ['the window is ' + innerWidth + ', not ${width}']; await frame() }
+                await frame(); await frame()
+                const el = document.querySelector('.results-bar .outcome')
+                if (!el) return ['${width}: not there']
+                const r = el.getBoundingClientRect()
+                const at = (x) => el.contains(document.elementFromPoint(x, r.top + r.height / 2))
+                const words = document.createRange()
+                words.selectNodeContents(el)
+                const need = words.getBoundingClientRect()
+                const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
+                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn, .badge.warn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
+                return [...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
+              })()`))
+            )
+          }
+          return found
+        },
+        said
+      )
+      expect.soft(faults, `${said}, ${state}`).toEqual([])
+    }
+  }
+  await sweep('a calm desk')
+
+  // The most the bar can say, in letters 7% wider than here.
+  await page.addStyleTag({ content: '.statusbar, .statusbar * { letter-spacing: 0.4px !important }' })
+  await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
+  await expect(page.locator('.statusbar').getByText('READ-ONLY')).toBeAttached()
+  await expect(page.locator('.agents-btn .badge.on')).toBeAttached()
+  await sweep('a full bar')
+  server.cli(['devices', 'revoke', JSON.parse(server.cli(['devices', 'list', '--json']))[0].id, '--yes'])
+  await expect(page.locator('.statusbar').getByText('The server refused this device')).toBeAttached()
+  await expect(page.locator('.statusbar').getByRole('button', { name: 'Reconnect' })).toBeAttached()
+  await sweep('a full bar, refused')
+})
+
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
   const { page } = a
@@ -302,6 +391,175 @@ test('a changed price brings its review, with Send, into view in a low Orders pa
   const send = orders.getByRole('button', { name: 'Send change' })
   await expect(send).toBeInViewport({ ratio: 1 })
   await expect(orders.locator('.frozen-change')).toBeInViewport({ ratio: 1 })
+})
+
+/** What of a review cannot be seen or pressed: its buttons as it is, each of its lines by scrolling them. */
+const reviewFaults = (page: Page) =>
+  panel(page, 'orders').evaluate(async (el) => {
+    const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    await frame()
+    const faults: string[] = []
+    const seen = (x: Element) => {
+      const r = x.getBoundingClientRect()
+      return [r.top + 1, r.bottom - 1].every((y) => r.width > 0 && x.contains(document.elementFromPoint(r.left + r.width / 2, y)))
+    }
+    const buttons = [...el.querySelectorAll('.frozen-change button')]
+    if (buttons.length !== 2) return [`${buttons.length} buttons`]
+    const list = el.querySelector('.scroll')!
+    const was = list.scrollTop
+    for (const top of [was, 0, 1e6, was]) {
+      list.scrollTop = top
+      await frame()
+      for (const b of buttons) if (!seen(b)) faults.push(`${b.textContent} with the list at ${list.scrollTop}`)
+    }
+    const says = el.querySelector('.frozen-change > .says') ?? el.querySelector('.frozen-change')!
+    for (const line of [...says.children].filter((c) => !c.matches('.inline-confirm'))) {
+      const box = says.getBoundingClientRect()
+      if (line.getBoundingClientRect().right > box.right + 1) faults.push(`"${line.textContent}" is cut`)
+      // its first row, then its last
+      for (const end of ['top', 'bottom'] as const) {
+        says.scrollTop += line.getBoundingClientRect()[end] - box[end]
+        await frame()
+        const r = line.getBoundingClientRect()
+        const y = end === 'top' ? r.top : r.bottom - 14
+        if (y < box.top - 1 || y + 14 > box.bottom + 1 || !line.contains(document.elementFromPoint(r.left + 3, y + 7))) faults.push(`the ${end} of "${line.textContent}" is not readable`)
+      }
+    }
+    says.scrollTop = 0
+    return faults
+  })
+
+for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1024, 680, 'desk'], [480, 380, 'window of its own']] as const) {
+  test(`Send change and Discard stay in view while a change is reviewed, in a ${where} of ${width} by ${height}, whatever Orders says above it`, async () => {
+    a = await launch({ server: await simServer(...Array.from({ length: 3 }, () => ({ on: 'cancel', kind: 'fail-before' }))) })
+    const { page, app } = a
+    await expectConnected(page)
+    const phone = await pairPhone(a.server, 'all')
+    const ids: string[] = []
+    for (const s of ['AAPL', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL']) ids.push((await placeOrder(page, limit(s) as any)).intent.broker.orderId)
+    await showTab(page, 'Orders')
+    let at = page
+    if (where === 'desk') await resize(width, height)
+    else {
+      const group = page.locator('.dv-groupview').filter({ has: panel(page, 'orders') })
+      ;[at] = await Promise.all([app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+      await expectConnected(at)
+      await (await app.browserWindow(at)).evaluate((w, [width, height]) => w.setBounds({ width: width!, height: height! }), [width, height])
+      await expect.poll(() => at.evaluate(() => innerWidth)).toBe(width)
+    }
+    const orders = panel(at, 'orders')
+    const row = orders.locator('tbody tr', { hasText: '1.00 db' })
+    await expect(row).toHaveCount(6)
+    await row.nth(3).getByText('1.00 db').click()
+    await orders.getByLabel('New limit price').fill('1.5')
+    await orders.getByLabel('New limit price').press('Enter')
+    await expect(orders.locator('.frozen-change')).toContainText('to 1.50')
+    expect(await reviewFaults(at), 'alone').toEqual([])
+    // answers get lost while it is read
+    for (let n = 1; n <= 3; n++) {
+      await phoneCancels(phone, ids[n - 1]!)
+      await expect(orders.locator('.inflight-row')).toHaveCount(n)
+      expect(await reviewFaults(at), `with ${n} unknown`).toEqual([])
+    }
+    // the notices are still there, to read and to press
+    await orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' }).scrollIntoViewIfNeeded()
+    await expect(orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' })).toBeInViewport({ ratio: 1 })
+    // and orders come and go
+    await placeOrder(page, limit('AMD', 2) as any)
+    await expect(orders.locator('tbody tr', { hasText: 'AMD' })).toHaveCount(1)
+    expect(await reviewFaults(at), 'with another order').toEqual([])
+    phone.close()
+    if (width === 720) {
+      // the list as low as its divider goes: the review stays, and all above it is reached by scrolling the panel
+      const g = await orders.evaluate((el) => el.closest('.dv-groupview')!.getBoundingClientRect().toJSON())
+      await page.mouse.move(g.x + g.width / 2, g.y)
+      await page.mouse.down()
+      await page.mouse.move(g.x + g.width / 2, g.y + 300, { steps: 6 })
+      await page.mouse.up()
+      await expect.poll(() => orders.locator('.panel').evaluate((el) => el.clientHeight)).toBeLessThan(100)
+      // the first notice is seen without scrolling
+      for (const name of ['Recheck', 'Dismiss']) await expect(orders.locator('.inflight-row').first().getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+      for (const b of await orders.locator('.notices button, .toolbar button').all()) {
+        await b.click({ trial: true, timeout: 2000 })
+        expect(await reviewFaults(at), `lowest, at ${await b.textContent()}`).toEqual([])
+      }
+    }
+    await orders.getByRole('button', { name: 'Send change' }).click()
+    await expect(orders.locator('.frozen-change')).toHaveCount(0)
+    await expect(orders.locator('tbody tr', { hasText: '1.50 db' })).toHaveCount(1)
+  })
+}
+
+test('moving the ticket out gives its width to the middle, and takes it back from there', async () => {
+  a = await launch()
+  const { page, app } = a
+  await expectConnected(page)
+  await resize(1512, 900)
+  await settled(page)
+  const widths = async () => ({ watchlist: await groupWidth(page, 'watchlist'), middle: await groupWidth(page, 'chart') })
+  const before = await widths()
+  const ticket = await groupWidth(page, 'ticket')
+  const group = (kind: string) => page.locator('.dv-groupview').filter({ has: page.locator(`[data-panel="${kind}"]`) })
+  await Promise.all([app.waitForEvent('window'), group('ticket').getByRole('button', { name: 'Move to a new window' }).click()])
+  await expect(panel(page, 'ticket')).toHaveCount(0)
+  await settled(page)
+  const near = (now: number, was: number) => expect(Math.abs(now - was), `${now}, not ${was}`).toBeLessThanOrEqual(2)
+  let now = await widths()
+  near(now.watchlist, before.watchlist)
+  near(now.middle, before.middle + ticket)
+
+  // back: added to the chart, then dragged to the right edge of the desk
+  await group('chart').getByRole('button', { name: 'Add panel' }).click()
+  await page.locator('.add-menu').getByText('Order Ticket').click()
+  const tab = page.locator('.dv-tab', { hasText: 'Ticket' })
+  await expect(tab).toHaveCount(1)
+  near(await groupWidth(page, 'watchlist'), before.watchlist)
+  const body = (await panel(page, 'ticket').evaluate((el) => { const r = el.closest('.dv-groupview')!.getBoundingClientRect(); return { x: r.right - 12, y: r.top + r.height / 2 } }))
+  await tab.hover()
+  await page.mouse.down()
+  await page.mouse.move(body.x - 60, body.y, { steps: 8 })
+  await page.mouse.move(body.x, body.y, { steps: 8 })
+  await page.mouse.up()
+  await expect(panel(page, 'chart')).toBeVisible()
+  await settled(page)
+  now = await widths()
+  near(now.watchlist, before.watchlist)
+  near(await groupWidth(page, 'ticket'), ticket)
+  near(now.middle, before.middle)
+})
+
+test('the keyboard frame around the watchlist is painted on all four sides', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const rows = panel(page, 'watchlist').locator('.grid-scroll')
+  await rows.click({ position: { x: 40, y: 60 } })
+  await page.keyboard.press('ArrowDown')
+  await expect(rows).toBeFocused()
+  /** How much of each edge is in the colour of the frame. */
+  const sides = async () => {
+    const png = (await rows.screenshot()).toString('base64')
+    return rows.evaluate(async (el, png) => {
+      const img = new Image()
+      img.src = `data:image/png;base64,${png}`
+      await img.decode()
+      const c = document.createElement('canvas')
+      const scale = img.width / el.getBoundingClientRect().width
+      const [w, h] = [Math.round(el.clientWidth * scale), Math.round(el.clientHeight * scale)]
+      ;[c.width, c.height] = [img.width, img.height]
+      const g = c.getContext('2d')!
+      const paint = (color: string) => ((g.fillStyle = color), g.fillRect(0, 0, 1, 1), [...g.getImageData(0, 0, 1, 1).data])
+      const accent = paint(getComputedStyle(el).getPropertyValue('--accent').trim())
+      g.drawImage(img, 0, 0)
+      const share = (x: number, y: number, dx: number, dy: number, n: number) => {
+        let hits = 0
+        for (let i = 0; i < n; i++) if ([...g.getImageData(x + dx * i, y + dy * i, 1, 1).data].every((v, k) => Math.abs(v - accent[k]!) < 12)) hits++
+        return Math.round((hits / n) * 100)
+      }
+      return { top: share(0, 0, 1, 0, w), right: share(w - 1, 0, 0, 1, h), bottom: share(0, h - 1, 1, 0, w), left: share(0, 0, 0, 1, h) }
+    }, png)
+  }
+  await expect.poll(sides).toEqual({ top: 100, right: 100, bottom: 100, left: 100 })
 })
 
 test('a new desk opens with the first watchlist symbol, room for it, and a bracket that shows what it does', async () => {

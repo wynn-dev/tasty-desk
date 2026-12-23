@@ -201,7 +201,7 @@ const phase = () => app.cancelPhase.get()
 const mine = () => app.conn.get().device?.id
 /** This intent as the phone has it now. */
 const known = (id: string) => app.intents.get().find((i) => i.id === id)!
-/** The notices of this test's cancels: one of an earlier test may still be settling. */
+/** The notices of this test's cancels: one of an earlier test may still be settling, or on its way to a phone just paired again. */
 const notices = () => app.intents.get().filter((i) => app.isOpen(i, mine()) && !earlier.has(i.id))
 let earlier = new Set<string>()
 const ids = (orders: any[]) => orders.map((o) => String(o.id)).sort()
@@ -225,7 +225,7 @@ beforeEach(async () => {
   ios.unlock = undefined
   ios.signed = []
   app.editCancel()
-  earlier = new Set(app.intents.get().map((i) => i.id))
+  earlier = new Set((h.store.db.query('SELECT id FROM intents').all() as { id: string }[]).map((i) => i.id))
   for (const o of sim().allOrders()) if (['Live', 'Contingent'].includes(o.status)) sim().setStatus(o, 'Cancelled')
 })
 

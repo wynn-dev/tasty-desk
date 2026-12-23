@@ -47,6 +47,12 @@ export function chainWindow(strikes: ChainStrike[], spot: number | undefined, mo
   return strikes.slice(lo, hi + 1)
 }
 
+/** Where a chain has this contract. */
+export function contractIn(chain: OptionChain, symbol: string): { expiry: string; strike: number } | undefined {
+  for (const e of chain.expirations) for (const s of e.strikes) if (s.call === symbol || s.put === symbol) return { expiry: expirationKey(e), strike: s.strike }
+  return undefined
+}
+
 /** The rows no longer centre on the price: more than half of the rows on one side are used up. */
 export function windowIsOff(rows: readonly ChainStrike[], spot: number | undefined): boolean {
   if (spot === undefined || rows.length < 8) return false
@@ -93,6 +99,9 @@ export function sameMiddle(offset: number, was: Space, now: Space, rows: number)
   const middle = Math.min(rows, (offset + was.height / 2) / was.rowHeight)
   return Math.max(0, Math.min(middle * now.rowHeight - now.height / 2, rows * now.rowHeight - now.height))
 }
+
+/** Where a table stands in another room. One that only got lower or higher (the staged order's bar came or went) moves no row. */
+export const resized = (offset: number, was: Space, now: Space, rows: number): number => (was.width !== now.width || was.rowHeight !== now.rowHeight ? sameMiddle(offset, was, now, rows) : offset)
 
 /** The least move that shows the whole row at `keep` (its top edge); none when it is in view, or without one. */
 export function keptOffset(offset: number, rowHeight: number, viewport: number, keep?: number): number {
@@ -178,6 +187,22 @@ export function chainHead(height: number, text: number): ChainHead {
   const holds = (above: number, strikes: number) => height >= k * (above + tools + names + staged) + strikes * CHAIN_ROW * text && height >= k * (above + tools + readout + key + staged + VOL_LEAST)
   const low = !holds(strip, 3)
   return { stats: holds(stats + strip, 4), strip: !low, staged: Math.round((low ? stagedLow : staged) * k) }
+}
+
+/** least room for the figures of a volatility view in the tools, at the standard text size */
+const FACTS_W = 170
+/** with less than this not even a cell's delta and IV fit */
+const FACTS_LEAST = 110
+
+/**
+ * What the tools of a low panel hold beside the expiration's button, in `room`
+ * points: every view's name and the figures of the selected point; else one
+ * button for the views (`oneView`) and the figures; else the button alone, with
+ * the figures in a line of their own (`line`), as a high panel has them.
+ */
+export function volTools(room: number, viewsW: number, oneViewW: number, bar: number): { oneView: boolean; line: boolean } {
+  const oneView = room - viewsW < FACTS_W * bar
+  return { oneView, line: oneView && room - oneViewW - 20 < FACTS_LEAST * bar }
 }
 
 /** The largest text at which two strikes, one each side of the money, show in a panel with everything folded; never under the bars' own. */

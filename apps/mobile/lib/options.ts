@@ -25,7 +25,9 @@ export interface Greeks {
 
 /** European option value. t in years, sigma annualized (0.25 = 25%), r continuous. */
 export function blackScholes(type: 'C' | 'P', s: number, k: number, t: number, sigma: number, r = 0.04): Greeks {
-  if (!(s > 0) || !(k > 0)) return { price: 0, delta: 0, gamma: 0, theta: 0, vega: 0 }
+  if (!(k > 0)) return { price: 0, delta: 0, gamma: 0, theta: 0, vega: 0 }
+  // worthless stock: a put is sure of its strike, whenever it is paid
+  if (!(s > 0)) return { price: type === 'P' ? k * Math.exp(-r * Math.max(0, t)) : 0, delta: type === 'P' ? -1 : 0, gamma: 0, theta: 0, vega: 0 }
   if (t <= 0 || !(sigma > 0)) {
     const intrinsic = type === 'C' ? Math.max(0, s - k) : Math.max(0, k - s)
     const delta = type === 'C' ? (s > k ? 1 : 0) : s < k ? -1 : 0

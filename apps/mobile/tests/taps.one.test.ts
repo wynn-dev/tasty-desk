@@ -67,19 +67,26 @@ test(
     const s = await testServer()
     // a list long enough to coast
     const items = ['SPY', ...Array.from({ length: 60 }, (_, i) => `ZZ${String.fromCharCode(65 + (i % 26))}${i < 26 ? 'A' : i < 52 ? 'B' : 'C'}`)].map((symbol) => ({ symbol, instrumentType: 'Equity', streamerSymbol: symbol }))
-    execFileSync('sqlite3', [join(s.config, 'data', 'simulator', 'tdsrv.db'), `insert or replace into kv (key, value) values ('watchlists', '${JSON.stringify({ lists: [{ name: 'Main', items }], rev: 50 })}')`])
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'closed', tab: 'watch', pair: s.pairLink() })
-    // a picked symbol opens its chart
-    const list = exists(app, 'watch-canvas')
-    await until(app, exists(app, 'watch-swipe-SPY'), 'watchlist')
-    await app.clock.advance(1000)
-    for (const wait of [0, 400]) {
-      await flingThenTap(app, 200, 560, 720, wait)
-      await app.clock.advance(1500)
-      expect(await list()).toBe(true)
+    const sql = (q: string) => execFileSync('sqlite3', [join(s.config, 'data', 'simulator', 'tdsrv.db'), q], { encoding: 'utf8' })
+    const was = sql("select quote(value) from kv where key = 'watchlists'").trim()
+    sql(`insert or replace into kv (key, value) values ('watchlists', '${JSON.stringify({ lists: [{ name: 'Main', items }], rev: 50 })}')`)
+    try {
+      const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'canvas', pose: 'closed', tab: 'watch', pair: s.pairLink() })
+      // a picked symbol opens its chart
+      const list = exists(app, 'watch-canvas')
+      await until(app, exists(app, 'watch-swipe-SPY'), 'watchlist')
+      await app.clock.advance(1000)
+      for (const wait of [0, 400]) {
+        await flingThenTap(app, 200, 560, 720, wait)
+        await app.clock.advance(1500)
+        expect(await list()).toBe(true)
+      }
+      await tap(app, 200, 560)
+      await until(app, async () => !(await list()), 'a tap picks the symbol')
+    } finally {
+      // the suites after this one share the server
+      sql(was ? `update kv set value = ${was} where key = 'watchlists'` : "delete from kv where key = 'watchlists'")
     }
-    await tap(app, 200, 560)
-    await until(app, async () => !(await list()), 'a tap picks the symbol')
   },
   { targets: ['ios'] }
 )

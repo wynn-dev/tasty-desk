@@ -18,6 +18,8 @@ import {
   keptOffset,
   moveText,
   openingOf,
+  resized,
+  volTools,
   opensAgain,
   optionPx,
   rowAtCentre,
@@ -94,6 +96,15 @@ describe('where the chain opens', () => {
       expect(at * h).toBeGreaterThanOrEqual(y)
       expect((at + 1) * h).toBeLessThanOrEqual(y + 380)
     }
+  })
+
+  it('moves no row when only its height changes, as when a strategy brings the staged bar before any row was touched', () => {
+    const was = { width: 402, height: 445, rowHeight: 36 }
+    expect(resized(209.5, was, { ...was, height: 399 }, 25)).toBe(209.5)
+    expect(resized(209.5, { ...was, height: 399 }, was, 25)).toBe(209.5)
+    // turned, or larger text: what was in the middle still is
+    const turned = { width: 750, height: 200, rowHeight: 36 }
+    expect(resized(209.5, was, turned, 25)).toBe(sameMiddle(209.5, was, turned, 25))
   })
 
   it('opens there again at every tap, also after a finger moved the rows', () => {
@@ -289,5 +300,20 @@ describe('an expiration\u2019s cell', () => {
 
   it('keeps the date, days and root on one line in a low panel', () => {
     expect(expirationLines(v, true)[0]).toBe('7d · SPXW')
+  })
+})
+
+describe('the tools of a low volatility panel', () => {
+  // the largest text, whose bars are at 130%: switch 156, a date with its year about 180, HEATMAP about 140, all five views about 560
+  const tools = (width: number, day = 180) => volTools(width - 156 - day, 560, 140, 1.3)
+  it('hold the figures beside one button for the views on a phone on its side', () => {
+    expect(tools(750)).toEqual({ oneView: true, line: false })
+    expect(tools(678)).toEqual({ oneView: true, line: false })
+  })
+  it('leave the figures a line of their own on the closed Duo, where they fit beside nothing', () => {
+    expect(tools(466)).toEqual({ oneView: true, line: true })
+  })
+  it('show every view where there is room', () => {
+    expect(tools(1200)).toEqual({ oneView: false, line: false })
   })
 })

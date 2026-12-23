@@ -5,7 +5,7 @@
 // its place: a row that moves under a finger stages the wrong strike.
 import type { Value } from 'one/values'
 import { useEffect, useRef } from 'react'
-import { centredOffset, keptOffset, opensAgain, sameMiddle, type OpenState, type Space } from '../../lib/chain'
+import { centredOffset, keptOffset, opensAgain, resized, type OpenState, type Space } from '../../lib/chain'
 
 export interface OpenAt {
   /** centre again when this changes */
@@ -69,8 +69,7 @@ export function useOpenAt(o: {
       const first = Math.max(0, Math.floor(y / s.space.rowHeight))
       const at = ids.indexOf(s.ids[first])
       if (at >= 0) y += (at - first) * s.space.rowHeight
-      const turned = s.space.width !== space.width || s.space.rowHeight !== space.rowHeight
-      if (turned || !s.was.touched) y = sameMiddle(y, s.space, space, o.rows)
+      y = resized(y, s.space, space, o.rows)
       const keep = s.tapped === undefined ? -1 : ids.indexOf(s.tapped)
       y = keptOffset(y, o.rowHeight, o.height, keep < 0 ? undefined : keep * o.rowHeight)
       if (Math.abs(y - from) >= 0.5) go(y)

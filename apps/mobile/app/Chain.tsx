@@ -3,12 +3,12 @@
 // bid to sell or an ask to buy; "Multi-leg" appends legs to build spreads and
 // the strategies build theirs at the money. All of it only stages the ticket.
 import { chainLevels, easternDateOf, expirationKey, expirationViews } from '@tasty-desk/core/options'
-import { isOption } from '@tasty-desk/core/symbols'
+import { isOption, underlyingSymbol } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
-import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, windowIsOff } from '../lib/chain'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { openFollowed, select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
+import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, volTools, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
@@ -35,13 +35,12 @@ import { useSize } from './size'
 const SEG_W = 120
 /** what a folded part's button takes beside its words */
 const FOLD_W = 40
-/** least room for the figures of a volatility view in the tools, at the standard text size */
-const FACTS_W = 170
 const chains = new Map<string, OptionChain>()
 
 function underlyingOf(i: Instrument): Instrument {
-  if (!isOption(i.instrumentType) || !i.underlying) return i
-  return { symbol: i.underlying, instrumentType: i.instrumentType === 'Future Option' ? 'Future' : 'Equity', streamerSymbol: i.underlying }
+  if (!isOption(i.instrumentType)) return i
+  const symbol = i.underlying ?? underlyingSymbol(i.symbol)
+  return { symbol, instrumentType: i.instrumentType === 'Future Option' ? 'Future' : 'Equity', streamerSymbol: symbol }
 }
 
 export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?: () => void; testID?: string }) {
@@ -69,6 +68,9 @@ export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?:
       alive = false
     }
   }, [und.symbol, online])
+  useLayoutEffect(() => {
+    if (chain) openFollowed(chain, symbol)
+  }, [chain, symbol])
 
   const status =
     error && !chain
@@ -171,10 +173,11 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
   const dayW = (pageWidth(day, 11.5, 600) + FOLD_W) * bar
   const toolsW = width - segW - (head.strip ? 0 : dayW)
   const viewsW = VOL_VIEWS.reduce((n, v) => n + pageWidth(v.label, 11.5, 600) + 28, 16) * bar
-  const factsW = head.strip || mode !== 'vol' || pick === 'expiration' ? 0 : toolsW - viewsW
-  const oneView = factsW !== 0 && factsW < FACTS_W * bar
   const shownView = VOL_VIEWS.find((v) => v.id === volView)!
   const oneViewW = (pageWidth(shownView.label, 11.5, 600) + FOLD_W) * bar
+  const vol = head.strip || mode !== 'vol' ? undefined : volTools(toolsW, viewsW, oneViewW, bar)
+  const oneView = !!vol?.oneView && pick !== 'expiration'
+  const factsW = !vol || pick === 'expiration' ? 0 : toolsW - viewsW
 
   return (
     <>
@@ -192,13 +195,14 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
             testID="chain-mode"
           />
         </div>
-        {head.strip ? null : <Fold label={day} width={dayW} open={pick === 'expiration'} onPress={() => flip('expiration')} testID="chain-expiration" />}
-        {oneView ? <Fold label={shownView.label} width={oneViewW} open={pick === 'view'} onPress={() => flip('view')} testID="vol-view-pick" /> : null}
+        {/* the names of the views take the room of both buttons while one is picked */}
+        {head.strip || (oneView && pick === 'view') ? null : <Fold label={day} width={dayW} open={pick === 'expiration'} onPress={() => flip('expiration')} testID="chain-expiration" />}
+        {oneView && pick !== 'view' ? <Fold label={shownView.label} width={oneViewW} open={false} onPress={() => flip('view')} testID="vol-view-pick" /> : null}
         {pick === 'expiration' ? (
           <ExpirationStrip views={views} selected={expKey} width={toolsW} slim={toolsH} onSelect={onExpiration} />
         ) : oneView && pick !== 'view' ? (
           <div className="grow" style={{ paddingLeft: 10, overflow: 'hidden' }}>
-            <VolFacts und={und} view={volView} width={width} room={toolsW - oneViewW - 20} exp={exp} metrics={metrics ?? undefined} />
+            {vol?.line ? null : <VolFacts und={und} view={volView} width={width} room={toolsW - oneViewW - 20} exp={exp} metrics={metrics ?? undefined} />}
           </div>
         ) : (
         <UI.Scroll axis="x" ref={tools as never} style={{ flex: 1, height: toolsH }}>
@@ -255,7 +259,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
         ) : null}
       </div>
       {mode === 'vol' ? (
-        <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} low={!head.strip} />
+        <VolView und={und} view={volView} width={width} exp={exp} metrics={metrics ?? undefined} low={!head.strip} line={!vol || vol.line} />
       ) : (
         <>
           <div className="thead" style={{ padding: 0, '--fs': String(Math.min(bar, fit.zoom)) }}>

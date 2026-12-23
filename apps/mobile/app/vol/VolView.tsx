@@ -80,8 +80,8 @@ const Facts = ({ facts }: { facts: Fact[] }) =>
     </span>
   ))
 
-/** `low`: a low panel, where the drawing has all the room and the figures stand in the tools (VolFacts). */
-export function VolView({ low, ...p }: VolProps & { low: boolean }) {
+/** `low`: a low panel, where the drawing has all the room. `line`: the figures have a line here; else they stand in the tools (VolFacts). */
+export function VolView({ low, line, ...p }: VolProps & { low: boolean; line: boolean }) {
   const { und, view, exp, metrics } = p
   const { zoom, width, surface, slices, today, picked, missing, cell } = useVolPick(p)
   const expKey = expirationKey(exp)
@@ -102,7 +102,7 @@ export function VolView({ low, ...p }: VolProps & { low: boolean }) {
   const { slice, point } = picked
   return (
     <div className="col grow" data-testid="vol-view">
-      {low ? null : (
+      {!line ? null : (
         <div className="row volRead" data-testid="vol-readout">
           <span className="strong accent">{expiryDate(slice.date, today)}</span>
           <span className="muted">{slice.dte}d</span>

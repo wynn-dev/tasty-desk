@@ -1,9 +1,10 @@
 // Market metrics, volatility surfaces and the selection the chain and the vol
 // views share. Subscriptions follow component lifetimes; the client replays
 // them after a reconnect.
-import type { ChainExpiration, MarketMetrics, OptionChain, VolSurface } from '@tasty-desk/core/types'
+import { isOption } from '@tasty-desk/core/symbols'
+import type { ChainExpiration, Instrument, MarketMetrics, OptionChain, VolSurface } from '@tasty-desk/core/types'
 import { useEffect, useState } from 'react'
-import { sampleStrip, sumActivity, type Activity, type StripSamples } from './chain'
+import { contractIn, sampleStrip, sumActivity, type Activity, type StripSamples } from './chain'
 import { clientRef, conn } from './conn'
 import { metricsStore, surfaceStore } from './optionsData'
 import { getQuote, quoteTick, subscribeSymbol } from './quotes'
@@ -54,6 +55,16 @@ export const selection = createStore<Record<string, OptionSelection>>({})
 
 export function select(symbol: string, next: OptionSelection) {
   selection.set((s) => ({ ...s, [symbol]: { ...s[symbol], ...next } }))
+}
+
+let followed: Instrument | undefined
+
+/** A tapped position or watched option is followed itself: its underlying's chain opens on that contract, once for each tap. */
+export function openFollowed(chain: OptionChain, symbol: Instrument) {
+  if (followed === symbol) return
+  followed = symbol
+  const at = isOption(symbol.instrumentType) ? contractIn(chain, symbol.symbol) : undefined
+  if (at) select(chain.underlying, { expiry: at.expiry, strike: undefined, delta: undefined, open: { strike: at.strike, n: Date.now() } })
 }
 
 // ------------------------------------------------------------------ prices at a calm pace

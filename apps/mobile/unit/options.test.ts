@@ -106,6 +106,28 @@ describe('risk graph', () => {
     expect(today).toBeLessThan(300)
   })
 
+  it('knows a put is worth its strike at zero, so a put diagonal has no break-even down there', () => {
+    const now = Date.parse('2026-12-23T15:00:00Z')
+    expect(blackScholes('P', 0, 700, 0.1, 0.15).price).toBeCloseTo(blackScholes('P', 0.01, 700, 0.1, 0.15).price, 1)
+    expect(blackScholes('P', 0, 700, 0, 0.15).price).toBe(700)
+    expect(blackScholes('C', 0, 700, 0.1, 0.15).price).toBe(0)
+    const r = riskCurve({
+      legs: [
+        { side: 'sell', ratio: 1, option: { type: 'P', strike: 685, expiration: '2027-01-15' }, iv: 0.1532 },
+        { side: 'buy', ratio: 1, option: { type: 'P', strike: 700, expiration: '2027-02-19' }, iv: 0.1465 }
+      ],
+      quantity: 1,
+      multiplier: 100,
+      netPrice: 12.2,
+      spot: 685,
+      now
+    })
+    expect(r.breakevens).toHaveLength(1)
+    expect(r.breakevens[0]).toBeGreaterThan(690)
+    expect(r.maxLoss).toBeGreaterThan(-1221)
+    expect(r.xs[0]).toBeGreaterThan(600)
+  })
+
   it('flags unlimited profit for a long call and unlimited loss for a short one', () => {
     const long: RiskInput = { ...vertical, legs: [vertical.legs[0]], netPrice: 10 }
     expect(riskCurve(long).maxProfit).toBeNull()

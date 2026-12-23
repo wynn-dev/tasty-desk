@@ -1253,15 +1253,16 @@ export class OrderEngine {
       return same && o.legs.every((l, i) => executedLeg(o.status, l) >= before!.filled[i] - QTY_EPS)
     }
     const sameEntry = (x: { id: string; line?: string }) => x.line === was.entries.find((y) => y.id === x.id)?.line || (!!listed(x.id) && was.entries.some((y) => y.id === x.id && y.line))
+    const moved = known.filter((o) => (listed(o.id) || !isDone(o)) && !sameOrLess(o))
     const changed = [
       ...now.listed.entries.filter((x) => !sameEntry(x)).map((x) => x.line ?? `The entry #${x.id} is not filled`),
-      ...known.filter((o) => (listed(o.id) || !isDone(o)) && !sameOrLess(o)).map((o) => (isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
+      ...moved.map((o) => (isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
       ...was.orders.filter((x) => !orders.some((o) => o.id === x.id)).map((x) => `#${x.id} not found at tastytrade`),
       ...was.entries.filter((x) => x.line && !now.listed.entries.some((y) => y.id === x.id)).map((x) => `The entry #${x.id} not found`)
     ]
     if (!changed.length && !now.open.length) changed.push(...known.map((o) => `#${o.id} is ${orderStatusText(o)}`))
-    // Our own cancel of them changes them too: say that.
-    const [sent] = changed.length && !r.context.resendOf ? this.intents.sentCancels(r, Date.now() - this.ttl) : []
+    // Nothing but a cancel of ours that is still at work on them: say that.
+    const [sent] = changed.length && changed.length === moved.length && moved.every((o) => orderStatus(o) === 'Cancel Requested') && !r.context.resendOf ? this.intents.sentCancels(r, Date.now() - this.ttl) : []
     if (sent) throw new Error(alreadyCancelling(sent))
     if (changed.length) throw new Error(`Changed since the review: ${changed.join('; ')}. Nothing was sent; review it again.`)
   }

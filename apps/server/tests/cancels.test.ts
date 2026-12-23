@@ -1355,6 +1355,33 @@ describe('on the simulator, over two live connections', () => {
       expect((await review()).summary.join()).toContain(`The entry #${placed.broker!.orderId} filled 5 of 10`)
     }, 20_000)
 
+  it('a bracket whose stop another device has cancelled since the review: nothing is sent, and it says what changed', async () => {
+    h = await startServer()
+    await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')
+    const all = ['read', 'preview', 'trade', 'modify'] as const
+    const { client } = await pairClient(h, [...all])
+    const phone = (await pairClient(h, [...all])).client
+    const sim = h.server.session.sim!
+    sim.matching = false
+    const accountNumber = '5WT00001'
+    await waitFor(() => !h.server.session.brokerage!.accountUnavailable(accountNumber), 10_000, 'the account')
+    const entry: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 200, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 1, action: 'Buy to Open' }] }
+    const placed = await client.submitIntent({ accountNumber, intentId: (await client.preview({ accountNumber, bracket: { entry, takeProfit: 320, stopLoss: 150, exitTif: 'GTC' } })).id })
+    const stop = sim.allOrders().find((o) => o['account-number'] === accountNumber && String(o['order-type']).startsWith('Stop') && o['complex-order-id'])!
+    const review = () => client.prepareCancel({ accountNumber, complexOrderId: String(stop['complex-order-id']), clientRequestId: crypto.randomUUID() })
+    const before = await review()
+    expect((await cancelOrder(phone, { accountNumber, orderId: String(stop.id), clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
+    await waitFor(() => stop.status === 'Cancelled', 5000, 'the stop to end')
+    const deletes = () => sim.mutations.filter((m) => m.method === 'DELETE').length
+    expect(await client.submitIntent({ accountNumber, intentId: before.id })).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`Changed since the review: #${stop.id} is Cancelled.*Nothing was sent`)) })
+    expect(deletes()).toBe(1)
+    const again = await review()
+    expect(again.summary.join()).toContain(`#${placed.broker!.orderId}`)
+    expect(again.summary.join()).not.toContain(`#${stop.id}`)
+    expect((await client.submitIntent({ accountNumber, intentId: again.id })).outcome).toBe('accepted')
+    expect(deletes()).toBe(2)
+  }, 20_000)
+
   it('both devices cancel at once: one DELETE, one accepted, one clear answer', async () => {
     h = await startServer()
     await waitFor(() => h.server.session.status.api === 'connected', 10_000, 'simulator brokerage')

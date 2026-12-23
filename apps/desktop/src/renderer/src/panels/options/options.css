@@ -5,8 +5,6 @@
   flex: none;
   border-bottom: 1px solid var(--line);
   overflow: hidden;
-  /* wrapped, it hides nothing */
-  animation-name: none;
   font-variant-numeric: tabular-nums;
 }
 .oh-cell {
@@ -441,12 +439,6 @@
   .opt-header:not(.future) {
     flex-wrap: nowrap;
     overflow-x: auto;
-    animation-name: side-cut-left, side-cut-right;
-  }
-  /* its divider under the clipped edge would count as something hidden */
-  .opt-header:not(.future) > .oh-cell:last-child {
-    border-right: 0;
-    margin-right: 0;
   }
 }
 /* The lowest panels have room for the strikes and nothing else; the date is in the toolbar. */

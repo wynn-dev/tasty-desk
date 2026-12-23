@@ -182,7 +182,11 @@ test('a strike shows a position and an order on the same contract, and every exp
   const body = chain.locator('.panel').first()
   await body.evaluate((el) => (el.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${innerWidth}px;height:400px`))
   await expect.poll(labels).toEqual(expect.arrayContaining(['B10', 'S10']))
-  await body.evaluate((el) => (el.style.cssText = ''))
+  await body.evaluate(async (el) => {
+    el.style.cssText = ''
+    // the size is seen after the first frame, painted in the second
+    for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame(done))
+  })
   const stale = await grid(page).evaluate(
     (el: any) =>
       new Promise<number>((done) => {
@@ -308,7 +312,7 @@ test('figures, dates and strategies fade only where more of them are hidden, and
       const css = getComputedStyle(el)
       return { fade: ['--cut-left', '--cut-right'].map((name) => Math.round(parseFloat(css.getPropertyValue(name)))), hidden: [Math.round(el.scrollLeft), Math.round(el.scrollWidth - el.clientWidth - el.scrollLeft)], masked: css.maskImage.includes('gradient') }
     })
-  const fades = (hidden: number[]) => ({ fade: hidden.map((h) => Math.min(24, h)), hidden, masked: true })
+  const fades = (hidden: number[]) => ({ fade: hidden.map((h) => (h <= 1 ? 0 : Math.min(24, h))), hidden, masked: hidden.some((h) => h > 1) })
 
   await size(290, 640)
   for (const [name, row] of Object.entries(rows)) {
@@ -328,11 +332,12 @@ test('figures, dates and strategies fade only where more of them are hidden, and
   const tabs = rows.strategies.getByRole('tab')
   await tabs.last().evaluate((el: HTMLElement) => el.click())
   await expect.poll(async () => (await sides(rows.strategies)).hidden[1]).toBe(0)
+  await rows.figures.evaluate((el) => void (el.scrollLeft = 5000))
 
-  // Wide enough for all of it: no fade. The figures wrap where they can.
+  // Wide enough for all of it: no fade, also when the end was in view. The figures wrap where they can.
   for (const [w, h] of [[1000, 640], [700, 640], [420, 640]] as const) {
     await size(w, h)
-    await expect.poll(async () => (await sides(rows.figures)).fade, { message: `figures at ${w}` }).toEqual([0, 0])
+    await expect.poll(async () => (await sides(rows.figures)).masked, { message: `figures at ${w}` }).toBe(false)
     if (w === 1000) await expect.poll(() => sides(rows.strategies)).toEqual(fades([0, 0]))
   }
 })

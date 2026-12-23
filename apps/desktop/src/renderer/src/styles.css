@@ -797,39 +797,17 @@ td.clickable:hover {
 .chain-body .grid-scroll {
   overflow-x: auto;
 }
-/* A row that scrolls sideways (SideScroll) fades where something is hidden, and only there: the
-   fade grows with the first 24 px of what is hidden. Its bottom border stays whole. */
-@property --cut-left {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 0px;
-}
-@property --cut-right {
-  syntax: '<length>';
-  inherits: false;
-  initial-value: 0px;
-}
-@keyframes side-cut-left {
-  to {
-    --cut-left: 24px;
-  }
-}
-@keyframes side-cut-right {
-  from {
-    --cut-right: 24px;
-  }
-}
+/* A row that scrolls sideways (SideScroll) fades where something is hidden, and only there.
+   Its bottom border stays whole. */
 .side-scroll {
   display: flex;
   overflow-x: auto;
   scrollbar-width: none;
+}
+.side-scroll[data-cut] {
   mask:
     linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent),
     linear-gradient(#000 0 0) bottom / 100% 1px no-repeat;
-  /* the timeline is the scroll: any time but none will do */
-  animation: side-cut-left 1s linear both, side-cut-right 1s linear both;
-  animation-timeline: scroll(self inline);
-  animation-range: 0 24px, calc(100% - 24px) 100%;
 }
 .exp-strip {
   display: flex;

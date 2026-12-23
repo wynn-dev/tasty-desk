@@ -1,5 +1,5 @@
 import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
-import { acknowledgement, cancelFailure, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
+import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import type { OrderResult } from '@shared/results'
 import type { CancelResult, Env, OrderIntent } from '@shared/types'
 
@@ -39,8 +39,11 @@ export interface SentAction {
 
 const filledOf = (i: OrderIntent) => (i.broker?.orders ?? []).reduce((sum, o) => sum + (o.filledQuantity ?? 0), 0)
 
-/** Is this what was dismissed: the same outcome, and no more filled? */
-const covers = (d: SentAction['dismissed'], i: OrderIntent) => !!d && d.outcome === i.outcome && d.result === i.broker?.cancelResult && filledOf(i) <= d.filled
+/** What dismissing `i` as it is shown dismisses. */
+const dismissal = (i: OrderIntent, at: number): SentAction['dismissed'] => ({ at, outcome: i.outcome, result: i.broker?.cancelResult, filled: filledOf(i) })
+
+/** Is this what was dismissed: the same outcome, and no more filled? The one rule for what a dismissal hides. */
+const covers = (d: SentAction['dismissed'], i: OrderIntent) => !!d && d.outcome === i.outcome && (i.outcome === 'unknown' || d.result === i.broker?.cancelResult) && filledOf(i) <= d.filled
 
 /** A one-call cancel of an older version, whose answer was lost: that knew only its own request id, not the server's id. */
 const OLD_CANCEL = 'local-'
@@ -52,7 +55,7 @@ export const sentTo = <A extends SentAction | OrderResult>(sent: A[], serverId: 
 
 /** The stand-in for a send until the server shows what happened: how it failed if that is known, else unknown. */
 export function standIn(a: SentAction, error = 'Its outcome is not known until the server says what became of it. It is never sent again by itself.'): OrderIntent {
-  return {
+  const i: OrderIntent = {
     id: a.id,
     accountNumber: a.accountNumber,
     env: a.env,
@@ -69,10 +72,10 @@ export function standIn(a: SentAction, error = 'Its outcome is not known until t
     error: a.failed ? a.failed.error : error,
     own: true,
     followed: true,
-    acknowledgedAt: a.dismissed?.outcome === 'unknown' ? a.dismissed.at : undefined,
     // the oldest possible version: whatever the server says later replaces it
     updatedAt: 0
   }
+  return { ...i, acknowledgedAt: covers(a.dismissed, i) ? a.dismissed!.at : undefined }
 }
 
 /**
@@ -107,20 +110,20 @@ export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me:
   const i = withLostAnswer(prev, raw, now)
   const ack = acknowledgement(i, me)
   const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
-  const dismissedAt = covers(sent?.dismissed, i) ? sent!.dismissed!.at : cancelFailure(i) && prev?.outcome === i.outcome ? prev.acknowledgedAt : undefined
-  return { ...i, acknowledgedAt: ack?.at ?? dismissedAt, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
+  const dismissed = [sent?.dismissed, prev?.acknowledgedAt ? dismissal(prev, prev.acknowledgedAt) : undefined].find((d) => covers(d, i))
+  return { ...i, acknowledgedAt: ack?.at ?? dismissed?.at, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 
 /**
  * What to show when the server answers that it has no intent with an id it
- * gave out itself (never so for an older version's cancel). The simulator
- * forgets them when it is restarted: nothing is left to wait for. On a real account this proves nothing about the order, and
- * an outcome already known stands.
+ * gave out itself (never so for an older version's cancel). An outcome already
+ * known stands. The simulator forgets them when it is restarted: nothing is
+ * left to wait for. On a real account this proves nothing about the order.
  */
 export function noRecord(i: OrderIntent, serverEnv: string | undefined): Partial<OrderIntent> {
+  if (!['unknown', 'pending'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))) return {}
   if (i.env === 'mock' && serverEnv === 'mock' && !oldRequest(i.id))
     return { gone: true, outcome: 'unknown', error: 'The simulator was restarted; this order no longer exists.', cancelAgain: undefined, acknowledgedAt: undefined }
-  if (!['unknown', 'pending'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))) return {}
   const what = i.operation === 'cancel' ? 'cancel' : i.operation === 'replace' ? 'change' : 'order'
   return { outcome: 'unknown', error: `What became of this ${what} can't be checked from this pairing. Look at the order's own status in Orders.`, cancelAgain: undefined, lastCheckAt: Date.now(), lastCheckComplete: false }
 }
@@ -160,7 +163,7 @@ const FORGET_MS = 30 * 24 * 3600_000
 export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
   if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
-  if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: { at: now, outcome: heard.outcome, result: heard.broker?.cancelResult, filled: filledOf(heard) } }
+  if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: dismissal(heard, now) }
   const failed = unseenFailure(heard) ? { outcome: heard.outcome, error: heard.error ?? heard.broker?.rejectReason } : undefined
   if (a && (a.failed?.outcome !== failed?.outcome || a.failed?.error !== failed?.error)) a = { ...a, failed }
   if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a

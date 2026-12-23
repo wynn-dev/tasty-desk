@@ -1250,8 +1250,10 @@ for (const [action, prepare] of Object.entries(actions))
       const { page, id, orders, unknown, proxy, back, stop } = await behindProxy()
       const state = join(a.home, 'state.json')
       const notice = page.locator('.unsaved-notice')
-      const sent = () => JSON.parse(readFileSync(state, 'utf8')).sent?.length ?? 0
-      await expect.poll(sent).toBe(0) // the setup's own order is saved, seen and dropped
+      const stored = (): { id: string }[] => JSON.parse(readFileSync(state, 'utf8')).sent ?? []
+      await expect.poll(() => stored().length).toBe(1) // the setup's own order, which still works
+      const setup = stored()[0]!.id
+      const sent = () => stored().filter((x) => x.id !== setup).length
       const act = await prepare(page, orders)
       mkdirSync(`${state}.tmp`)
       if (answer !== 'answered') proxy.lose(answer === 'answers dropped' ? 'answers' : 'requests')
@@ -1275,8 +1277,8 @@ for (const [action, prepare] of Object.entries(actions))
       expect(sent()).toBe(0)
       rmdirSync(`${state}.tmp`)
       await expect(notice).toHaveCount(0)
-      // a cancel stays saved after "cancelled": the server can still learn of a fill
-      expect(sent()).toBe(action === 'send' && answer === 'answered' ? 0 : 1)
+      // also when answered: an order can still be rejected, and the server still learn of a fill after "cancelled"
+      expect(sent()).toBe(1)
       if (answer !== 'answered') await back()
       await stop()
     })

@@ -222,6 +222,59 @@ describe('an order action whose answer was lost (finding 13)', () => {
       })
   })
 
+  describe('a dismissal covers what was dismissed, and nothing that came of it later', () => {
+    const sent = { ...action, serverId: 's1' }
+    const has = (outcome: string, updatedAt: number) => intent({ outcome, updatedAt, broker: outcome === 'rejected' ? { status: 'Rejected', rejectReason: 'Exchange closed', orders: [] } : undefined })
+    /** The stored send and what is shown of it, like main has them. */
+    const desk = () => {
+      let stored: ReturnType<typeof keptSend> = sent
+      let shown: any
+      const note = (i: any) => {
+        shown = shownIntent(shown, i, 'me', stored, 900)
+        stored = keptSend(stored, shown, 's1', 50)
+      }
+      return {
+        note,
+        // in the app only: the server hears of it later or never
+        dismiss: () => (stored = keptSend(stored, (shown = { ...shown, acknowledgedAt: 40 }), 's1', 50)),
+        restart: () => {
+          stored = readSent(JSON.parse(JSON.stringify(stored ? [stored] : [])))[0]
+          shown = stored && !stored.settledAt ? standIn(stored) : undefined
+        },
+        visible: () => !!shown && !shown.acknowledgedAt && (shown.outcome === 'unknown' ? !!shown.own : unseenFailure(shown))
+      }
+    }
+    it.each([
+      ['nothing', 'unknown', true],
+      ['nothing', 'rejected', true],
+      ['nothing', 'rejected, restarted', true],
+      ['unknown', 'unknown', false],
+      ['unknown', 'rejected', true],
+      ['unknown', 'rejected, restarted', true],
+      ['the failure', 'rejected', false],
+      ['the failure', 'rejected, restarted', false]
+    ])('dismissed: %s, now %s: shown %s', (dismissed, now, shown) => {
+      const d = desk()
+      d.note(has('unknown', 5))
+      if (dismissed === 'unknown') d.dismiss()
+      if (now !== 'unknown') d.note(has('rejected', 8))
+      if (dismissed === 'the failure') d.dismiss()
+      if (now === 'rejected, restarted') d.restart()
+      expect(d.visible()).toBe(shown)
+      // and when the server says the same again, on every later connection
+      d.note(has(now === 'unknown' ? 'unknown' : 'rejected', 8))
+      expect(d.visible()).toBe(shown)
+      d.restart()
+      d.note(has(now === 'unknown' ? 'unknown' : 'rejected', 8))
+      expect(d.visible()).toBe(shown)
+    })
+    it('a cancel dismissed as unknown stays so after a restart, whatever the broker had said of it', () => {
+      const cancel = { ...sent, operation: 'cancel' as const }
+      const lost = intent({ operation: 'cancel', outcome: 'unknown', broker: { cancelResult: 'requested', orders: [] }, acknowledgedAt: 9 })
+      expect(standIn(keptSend(cancel, lost, 's1', 50)!)).toMatchObject({ outcome: 'unknown', acknowledgedAt: 50 })
+    })
+  })
+
   it('a cancel of an older version is known by its request id, and the server not knowing its made-up id says nothing', () => {
     expect([oldRequest('local-r1'), oldRequest('i1')]).toEqual(['r1', undefined])
     const said = noRecord(intent({ id: 'local-r1', operation: 'cancel', outcome: 'unknown' }), 'mock')
@@ -243,7 +296,7 @@ describe('an order action whose answer was lost (finding 13)', () => {
         expect(said.error).toMatch(/can't be checked from this pairing\. Look at the order's own status in Orders\.$/)
         expect(said.error).not.toMatch(/no record|again/)
       }
-    // what is known already stands
-    expect(noRecord(intent({ env: 'production', outcome: 'rejected' }), 'production')).toEqual({})
+    // what is known already stands, on the simulator too
+    for (const env of ['production', 'mock']) expect(noRecord(intent({ env, outcome: 'rejected' }), env)).toEqual({})
   })
 })

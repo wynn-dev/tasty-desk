@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
@@ -394,8 +396,40 @@ for (const [when, operation] of [
     })
   })
 
+test('an unknown order that was dismissed and then rejected says so, also after a restart', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await say('lose')
+    await a.page.evaluate(async (order) => {
+      const t = (window as any).tasty
+      const i = await t.preview({ accountNumber: '5WT00001', clientRequestId: crypto.randomUUID(), order })
+      await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).catch(() => {})
+    }, buy({ symbol: 'MSFT' }))
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+    await a.page.getByRole('button', { name: 'I checked, dismiss' }).click()
+    await expect(stays(a.page)).toHaveCount(0)
+    await say('arrive')
+    expect(await say('reject')).toBe('Rejected')
+    const said = /MSFT.*Did not go through: rejected: Exchange closed/
+    await expect(stays(a.page)).toContainText(said)
+    await quit()
+    await reopen()
+    await expect.poll(() => outcomes('place')).toEqual(['rejected'])
+    await a.page.waitForTimeout(500)
+    await expect(stays(a.page)).toContainText(said)
+    await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+    await expect(stays(a.page)).toHaveCount(0)
+    await quit()
+    await reopen()
+    await expect.poll(() => outcomes('place')).toEqual(['rejected'])
+    await quiet()
+  })
+})
+
 test('an order that filled while the app is closed says nothing, nor does one that still works', async () => {
   await withLateReports(async ({ say, quit, reopen }) => {
+    const { home } = a
+    const sent = (): { operation: string }[] => JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')).sent ?? []
     await sendAndLeave()
     await quit()
     await reopen()
@@ -406,6 +440,15 @@ test('an order that filled while the app is closed says nothing, nor does one th
     await reopen()
     await expect.poll(() => a.page.evaluate(async () => (await window.tasty.intents())[0]?.broker?.status)).toBe('Filled')
     await quiet()
+    // nothing is left to follow
+    await quit()
+    expect(sent()).toEqual([])
+    // nor of one that is cancelled
+    await reopen()
+    const id = await place(buy())
+    await expect.poll(() => sent().length).toBe(1)
+    await a.page.evaluate(async (t) => (window as any).tasty.cancelOrders((await (window as any).tasty.planCancels([t])).id), { accountNumber: ACCOUNT, orderId: id })
+    await expect.poll(() => sent().map((x) => x.operation)).toEqual(['cancel'])
   })
 })
 

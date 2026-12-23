@@ -276,6 +276,9 @@ const hearNoFill = () =>
     c.correct = async (intentId: string) => emit('intent', await call('intents.get', { intentId }))
   })
 
+/** The cancels in a saved state; an order that may still work is stored as well. */
+const cancelsIn = (state: any): any[] => state.sent.filter((x: any) => x.operation === 'cancel')
+
 /** An order whose cancel filled 5 of 10, which the app heard as "cancelled" 25 hours ago. It is closed. */
 async function unheardFill() {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify([{ on: 'cancel', kind: 'fill-first' }]) } })
@@ -294,9 +297,9 @@ async function unheardFill() {
   const file = join(home, 'state.json')
   const saved = () => JSON.parse(readFileSync(file, 'utf8'))
   const state = saved()
-  expect(state.sent).toHaveLength(1)
-  expect(state.sent[0].settledAt).toBeGreaterThan(0)
-  for (const k of ['sentAt', 'settledAt']) state.sent[0][k] -= 25 * 3600_000
+  expect(cancelsIn(state)).toHaveLength(1)
+  expect(cancelsIn(state)[0].settledAt).toBeGreaterThan(0)
+  for (const k of ['sentAt', 'settledAt']) cancelsIn(state)[0][k] -= 25 * 3600_000
   writeFileSync(file, JSON.stringify(state))
   return {
     server, proxy, home, intentId, heard, saved,
@@ -313,7 +316,7 @@ async function unheardFill() {
       const result = a.page.locator('.order-results .alarm')
       await result.getByRole('button', { name: 'Dismiss' }).click()
       await expect(result).toHaveCount(0)
-      await expect.poll(() => saved().sent).toMatchObject([{ dismissed: { filled: 5 } }])
+      await expect.poll(() => cancelsIn(saved())).toMatchObject([{ dismissed: { filled: 5 } }])
       await a.close()
       await proxy.stop()
       await server.stop()
@@ -343,7 +346,7 @@ test('a fill the server learns of after it said "cancelled" again a day later sh
   await a.app.evaluate((_e, id) => (globalThis as any).__tastyTest.client().correct(id), intentId)
   await shown()
   await a.close({ keepHome: true, keepServer: true })
-  expect(saved().sent).toHaveLength(1)
+  expect(cancelsIn(saved())).toHaveLength(1)
   await pairAgain()
   await shown()
   await dismiss()
@@ -352,7 +355,7 @@ test('a fill the server learns of after it said "cancelled" again a day later sh
 test('a fill the server learned of while the app was closed for 31 days shows after a lookup that got no answer and pairing again', async () => {
   const { server, proxy, home, saved, pairAgain, shown, dismiss } = await unheardFill()
   const state = saved()
-  for (const k of ['sentAt', 'settledAt']) state.sent[0][k] -= 30 * 24 * 3600_000
+  for (const k of ['sentAt', 'settledAt']) cancelsIn(state)[0][k] -= 30 * 24 * 3600_000
   writeFileSync(join(home, 'state.json'), JSON.stringify(state))
   proxy.cut()
   a = await launch({ server, home })
@@ -370,7 +373,7 @@ test('a fill the server learned of while the app was closed for 31 days shows af
   proxy.restore()
   expect(await a.app.evaluate(() => (globalThis as any).__tastyTest.client().lost)).toEqual(expect.arrayContaining(['intents.list', 'intents.get']))
   await a.close({ keepHome: true, keepServer: true })
-  expect(saved().sent).toHaveLength(1)
+  expect(cancelsIn(saved())).toHaveLength(1)
   await pairAgain()
   await shown()
   await dismiss()

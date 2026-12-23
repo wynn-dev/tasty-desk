@@ -630,6 +630,12 @@ table.grid {
     margin-left: auto;
   }
 }
+/* beside a bracket's two buttons, columns closer together leave Status and Fill in sight */
+@container (max-width: 900px) {
+  .grid.orders:not(.stacked) :is(th, td) {
+    padding-inline: 4px;
+  }
+}
 /* the two buttons of a bracket's order take the room of one */
 @container (max-width: 520px) {
   .grid.orders td.actions button {
@@ -2665,7 +2671,7 @@ body:has(.app.locked) .modal-backdrop {
 @keyframes result-new {
   0%,
   40% {
-    background: var(--mark);
+    background: color-mix(in srgb, var(--mark) 40%, var(--tint));
     box-shadow: 0 0 0 2px var(--mark);
   }
 }

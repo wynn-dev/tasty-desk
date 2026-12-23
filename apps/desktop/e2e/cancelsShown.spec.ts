@@ -411,7 +411,8 @@ test('cancels an older version sent and got no answer to: found by request id, a
   await expect(row).toContainText(`#${lost}`)
   await expect(row).toContainText("can't be checked from this pairing. Look at the order's own status in Orders.")
   await row.getByRole('button', { name: 'Recheck' }).click()
-  await expect(row).not.toContainText(/no longer exists|again/i)
+  await expect(row).not.toContainText(/no longer exists/i)
+  await expect(row.getByRole('button')).toHaveText(['Recheck', 'Dismiss'])
   // what was found is kept under the server's id, for the next pairing
   await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).sent.filter((x: any) => !x.id.startsWith('local-')).map((x: any) => x.target.orderId)).toEqual([arrived])
   await row.getByRole('button', { name: 'Dismiss' }).click()

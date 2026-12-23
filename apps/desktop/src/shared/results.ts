@@ -92,7 +92,9 @@ const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, 
  */
 export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>): ResultLine[] {
   const all = [...intents.values()]
-  const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: Math.max(i.createdAt, i.updatedAt), accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
+  // Checking an unknown one again is not news of it: it keeps its place.
+  const at = (i: OrderIntent) => (i.outcome === 'unknown' ? i.createdAt : Math.max(i.createdAt, i.updatedAt))
+  const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: at(i), accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
   const lines = [
     ...cancelResults(all).map(({ intent, covers }) => line(intent, covers)),
     ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i]))

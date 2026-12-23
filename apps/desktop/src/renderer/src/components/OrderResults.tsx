@@ -9,6 +9,8 @@ import { AskDismiss } from './AskDismiss'
 import { cleanError } from './common'
 
 const FADE_MS = 4000
+/** as long as the `result-new` animation */
+const ARRIVES_MS = 1600
 /** narrower than this there is no room for a result beside its buttons, only for how many there are */
 const LINE_PX = 320
 
@@ -130,6 +132,15 @@ export function OrderResults() {
       </ActButton>
     )
   const newest = shown[0]
+  // What comes while the window is open draws the eye, once. It may have been asked long ago.
+  const key = newest && `${newest.id} ${newest.kind}`
+  const seen = useRef<Set<string>>(null)
+  seen.current ??= new Set(shown.map((r) => `${r.id} ${r.kind}`))
+  useEffect(() => {
+    if (!key) return
+    const t = setTimeout(() => seen.current!.add(key), ARRIVES_MS)
+    return () => clearTimeout(t)
+  }, [key])
   const line = newest && wide && open === undefined
   const count = `${shown.length} result${shown.length === 1 ? '' : 's'}`
   const toggle = () => setOpen(open === undefined ? Date.now() : undefined)
@@ -149,7 +160,7 @@ export function OrderResults() {
       )}
       <div className={`results-bar${none ? '' : ` result-${worst(shown)}`}`} role="status">
         {line && (
-          <div key={newest.id} className={`result result-${newest.kind}${now - newest.at < FADE_MS ? ' new' : ''}`} data-intent={newest.id}>
+          <div key={newest.id} className={`result result-${newest.kind}${seen.current.has(key) ? '' : ' new'}`} data-intent={newest.id}>
             <button className="words" title={`${newest.head} ${newest.about} · ${newest.text}`} onClick={toggle}>
               {words(newest, newest.brief)}
             </button>

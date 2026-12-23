@@ -1,0 +1,260 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, test, type Page } from '@playwright/test'
+import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
+import { doneResult, expectConnected, launch, openResults, panel, pickSymbol, placeOrder, results, showTab, tryPlaceOrder, type Launched, type TestHooks } from './app'
+
+// The desk itself: how a new one opens, and that nothing which comes or goes moves it.
+
+let a: Launched
+let servers: SimServer[] = []
+test.afterEach(async () => {
+  await a?.close()
+  for (const s of servers) await s.stop()
+  servers = []
+})
+const simServer = async (...faults: object[]) => {
+  const s = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify(faults), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  servers.push(s)
+  return s
+}
+
+const limit = (symbol: string, price = 1) => ({ orderType: 'Limit', timeInForce: 'Day', price, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }] })
+const resize = async (width: number, height: number) => {
+  await a.app.evaluate(({ BrowserWindow }, s) => BrowserWindow.getAllWindows()[0]!.setBounds({ x: 0, y: 0, width: s[0]!, height: s[1]! }), [width, height] as const)
+  await expect.poll(() => a.page.evaluate(() => innerWidth)).toBeLessThanOrEqual(width)
+}
+/** Where everything on the desk is, to the pixel: its groups, what is in them, and the bar under it. */
+const desk = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll('.dv-groupview, [data-panel], .chart-body, .statusbar')].map((el) => {
+      const r = el.getBoundingClientRect()
+      return `${el.getAttribute('data-panel') ?? el.className.split(' ')[0]} ${r.x},${r.y} ${r.width}x${r.height}`
+    })
+  )
+interface Node { type: string; size: number; data: Node[] }
+/** The watchlist, the middle and the ticket in a saved layout. */
+const columnsOf = (n: Node): Node[] => (n.data.length === 3 ? n.data : columnsOf(n.data.find((d) => d.type === 'branch')!))
+const groupWidth = (page: Page, kind: string) => panel(page, kind).evaluate((el) => Math.round(el.closest('.dv-groupview')!.getBoundingClientRect().width))
+
+test('no result and no lost connection moves the desk by a pixel, at any size', async () => {
+  const server = await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'reject-later' })
+  a = await launch({ server })
+  const { page } = a
+  await expectConnected(page)
+  await expect(panel(page, 'chart').locator('.symbol-input input')).not.toHaveValue('')
+  await showTab(page, 'Positions')
+  const before = await desk(page)
+  expect(before.length).toBeGreaterThan(6)
+
+  // unknown
+  await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
+  await expect(results(page)).toContainText('Outcome unknown')
+  expect(await desk(page), 'an unknown outcome').toEqual(before)
+  // failed
+  await tryPlaceOrder(page, limit('MSFT', 1.02) as any)
+  await expect(results(page)).toContainText('Rejected: ')
+  await expect(page.locator('.results-more')).toHaveText('1 more')
+  expect(await desk(page), 'a rejected order').toEqual(before)
+  // done
+  await placeOrder(page, limit('NVDA') as any)
+  await expect(doneResult(page)).toContainText('Sent #')
+  expect(await desk(page), 'a sent order').toEqual(before)
+  // the list opens over the desk, upward
+  await openResults(page)
+  await expect(results(page)).toHaveCount(2)
+  expect(await desk(page), 'the open list').toEqual(before)
+  const [list, bar] = [await page.locator('.results-list').boundingBox(), await page.locator('.statusbar').boundingBox()]
+  expect(list!.y).toBeGreaterThan(0)
+  expect(list!.y + list!.height).toBeLessThanOrEqual(bar!.y + 1)
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.results-list')).toHaveCount(0)
+  // what worked has faded; the others stay
+  await expect(doneResult(page)).toHaveCount(0, { timeout: 8000 })
+  await expect(results(page)).toContainText('Rejected: ')
+
+  await resize(720, 480)
+  await expect(page.locator('.results-more')).toHaveText('2 results · Show')
+  const small = await desk(page)
+  await openResults(page)
+  await expect(results(page)).toHaveCount(2)
+  expect(await desk(page), 'the open list in a small window').toEqual(small)
+  await page.keyboard.press('Escape')
+
+  await server.stop()
+  servers = []
+  const reconnect = page.locator('.statusbar').getByRole('button', { name: 'Reconnect' })
+  await expect(page.locator('.statusbar .env')).toHaveText('OFFLINE')
+  await expect(reconnect).toBeVisible()
+  await expect(page.locator('.results-more')).toHaveText('2 results · Show')
+  expect(await desk(page), 'offline in a small window').toEqual(small)
+  await resize(1500, 940)
+  await expect(reconnect).toBeVisible()
+  // in the space right beside OFFLINE
+  const [off, re] = [await page.locator('.statusbar .env').boundingBox(), await reconnect.boundingBox()]
+  expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
+  await expect.poll(() => desk(page), 'offline').toEqual(before)
+})
+
+test('dismissing an unknown order asks, and is the same in Orders and in the status bar', async () => {
+  a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })
+  const { page } = a
+  await expectConnected(page)
+  await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  const notice = orders.locator('.inflight-row')
+  await expect(notice).toHaveCount(1)
+  await expect(notice.locator('.inflight-what > *')).toHaveText(['Outcome unknown', 'Buy to Open 1 MSFT, limit 1.01', /^checked \d\d:\d\d:\d\d$/, 'it will not be sent again'])
+  await expect(notice.getByRole('button')).toHaveText(['Recheck', 'Dismiss'])
+  await expect(results(page)).toContainText('Outcome unknown')
+
+  const dialog = page.getByRole('alertdialog')
+  for (const place of [notice, results(page)]) {
+    await place.getByRole('button', { name: 'Dismiss' }).click()
+    await expect(dialog).toContainText('Is it certain what became of this order?')
+    await dialog.getByRole('button', { name: 'Keep' }).click()
+    await expect(notice).toHaveCount(1)
+    await expect(results(page)).toHaveCount(1)
+  }
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await dialog.getByRole('button', { name: 'I checked, dismiss' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(results(page)).toHaveCount(0)
+})
+
+test('a cancelled Touch ID is said once', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await placeOrder(page, limit('MSFT') as any)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByText('1.00 db').click()
+  await orders.getByLabel('New limit price').fill('1.5')
+  await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+  await a.app.evaluate(() => void (((globalThis as any).__tastyTest as TestHooks).auth = 'deny'))
+  await orders.getByRole('button', { name: 'Send change' }).click()
+  await expect(results(page).locator('.verdict')).toHaveText('Not sent: Touch ID was cancelled')
+})
+
+test('a changed price brings its review, with Send, into view in a low Orders panel', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  for (const s of ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL', 'AMD']) await placeOrder(page, limit(s) as any)
+  await resize(1024, 560)
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  const row = orders.locator('tbody tr', { hasText: '1.00 db' })
+  await expect(row).toHaveCount(8)
+  // the row at the lower edge of what the panel shows, where a review below it is out of sight
+  const at = await row.evaluateAll((all) => {
+    const foot = all[0]!.closest('.scroll, .panel-body, [data-panel]')!.getBoundingClientRect().bottom
+    return Math.max(0, all.findLastIndex((r) => r.getBoundingClientRect().bottom <= foot))
+  })
+  await row.nth(at).getByText('1.00 db').click()
+  await orders.getByLabel('New limit price').fill('1.5')
+  await orders.getByLabel('New limit price').press('Enter')
+  const send = orders.getByRole('button', { name: 'Send change' })
+  await expect(send).toBeInViewport({ ratio: 1 })
+  await expect(orders.locator('.frozen-change')).toBeInViewport({ ratio: 1 })
+})
+
+test('a new desk opens with the first watchlist symbol, room for it, and a bracket that shows what it does', async () => {
+  a = await launch()
+  const { page } = a
+  await resize(1500, 940)
+  await expectConnected(page)
+  const chart = panel(page, 'chart')
+  const first = await page.evaluate(async () => (await window.tasty.init()).boot.watchlists.lists[0]!.items[0]!)
+  await expect(chart.locator('.symbol-input input')).toHaveValue(first.symbol)
+  await expect(panel(page, 'ticket').locator('.symbol-input input')).toHaveValue(first.symbol)
+  const inner = await page.evaluate(() => innerWidth)
+  expect(Math.abs((await groupWidth(page, 'watchlist')) - Math.min(380, inner * 0.28))).toBeLessThanOrEqual(2)
+  expect(Math.abs((await groupWidth(page, 'ticket')) - Math.min(340, inner * 0.27))).toBeLessThanOrEqual(2)
+  // the plot says the last price itself
+  await expect(chart.locator('.quote-head')).toHaveCount(0)
+
+  await page.evaluate(async () => {
+    const i = await (window as any).tasty.preview({ accountNumber: '5WT00001', clientRequestId: crypto.randomUUID(), bracket: { entry: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }] }, takeProfit: 300, stopLoss: 0.5, exitTif: 'GTC' } })
+    await (window as any).tasty.submitIntent({ intentId: i.id, accountNumber: '5WT00001' })
+  })
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await expect(orders.getByRole('button', { name: /^Cancel/ }).first()).toBeVisible()
+  // every cell and column heading beside a button is whole: nothing lies over it
+  const covered = () =>
+    orders.evaluate((el) => {
+      const buttons = [...el.querySelectorAll('tbody button')].filter((b) => /^Cancel/.test(b.textContent ?? '')).map((b) => b.getBoundingClientRect())
+      return [...el.querySelectorAll('thead th')].filter((th) => /^(Status|Fill)$/.test(th.textContent!.trim())).map((th) => {
+        const r = th.getBoundingClientRect()
+        return { name: th.textContent!.trim(), shown: r.width > 0 && r.right <= innerWidth && !buttons.some((b) => b.left < r.right - 1 && b.right > r.left + 1) }
+      })
+    })
+  await expect.poll(covered).toEqual([{ name: 'Status', shown: true }, { name: 'Fill', shown: true }])
+})
+
+test('the chart toolbar has the same height with and without a symbol', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = panel(page, 'chart')
+  await expect(chart.locator('.symbol-input input')).not.toHaveValue('')
+  await chart.locator('.link-picker > button').click()
+  await chart.locator('.link-menu .link-none').click()
+  const height = () => chart.locator('.toolbar').first().evaluate((el) => el.getBoundingClientRect().height)
+  const heights = new Set<number>()
+  for (const s of ['AAPL', 'SPY', '/ES']) {
+    await pickSymbol(chart, s)
+    heights.add(await height())
+  }
+  heights.add(await height())
+  expect([...heights]).toHaveLength(1)
+})
+
+test('a saved desk comes back exactly as it was, and no symbol is picked for it', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const { home, server } = a
+  servers.push(server)
+  const file = join(home, 'state.json')
+  await expect.poll(() => { try { return Object.keys(JSON.parse(readFileSync(file, 'utf8')).layouts).length } catch { return 0 } }).toBe(1)
+  await a.close({ keepHome: true, keepServer: true })
+  const state = JSON.parse(readFileSync(file, 'utf8'))
+  const win = (Object.values(state.layouts)[0] as any).windows[0]
+  // other widths than a new desk gets, and nothing picked yet
+  const columns = columnsOf(win.layout.grid.root)
+  const total = columns.reduce((n, c) => n + c.size, 0)
+  ;[250, total - 750, 500].forEach((w, i) => (columns[i]!.size = w))
+  writeFileSync(file, JSON.stringify(state))
+  const cached = join(home, 'cache.json')
+  const { link, ...cache } = JSON.parse(readFileSync(cached, 'utf8'))
+  expect(link?.red).toBeTruthy()
+  writeFileSync(cached, JSON.stringify(cache))
+  a = await launch({ home, server })
+  const { page } = a
+  await expectConnected(page)
+  const now = async () => [await groupWidth(page, 'watchlist'), await groupWidth(page, 'ticket')]
+  await expect.poll(now).toEqual([250, 500])
+  await page.waitForTimeout(1500)
+  expect(await now()).toEqual([250, 500])
+  await expect(panel(page, 'chart').locator('.symbol-input input')).toHaveValue('')
+})
+
+test('a window with one group has no button that would leave it empty', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const group = page.locator('.dv-groupview').filter({ has: panel(page, 'orders').or(page.locator('.dv-tab', { hasText: 'Orders' })) })
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+  await expect(pop.locator('.dv-groupview')).toHaveCount(1)
+  await expect(pop.getByRole('button', { name: 'Add panel' })).toBeVisible()
+  await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
+  // two tabs are still one group; the desk it came from still has its buttons
+  await pop.getByRole('button', { name: 'Add panel' }).click()
+  await pop.locator('.add-menu').getByText('Watchlist').click()
+  await expect(pop.locator('.dv-tab')).toHaveCount(2)
+  await expect(pop.getByRole('button', { name: 'Move to a new window' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Move to a new window' }).first()).toBeVisible()
+})

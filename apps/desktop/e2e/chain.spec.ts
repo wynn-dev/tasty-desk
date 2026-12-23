@@ -16,7 +16,8 @@ test('the option chain opens at the money, marks what is held and working, remem
   // A slow start shows the pairing dialog before the automatic pairing is done.
   const cancel = page.locator('.modal').getByRole('button', { name: 'Cancel' })
   if (await cancel.isVisible()) await cancel.click()
-  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  // in the chart's group: beside a narrow watchlist the chain starts with fewer columns
+  await page.locator('.dv-actions button[title="Add panel"]').nth(1).click()
   await page.locator('.add-menu').getByText('Option Chain').click()
   const chain = panel(page, 'chain')
   await pickSymbol(chain, 'AAPL')

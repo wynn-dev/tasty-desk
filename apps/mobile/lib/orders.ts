@@ -22,7 +22,7 @@ import { forgetIntent, goneFrom, intents, intentsListed, keptSend, keptSends, ou
 import { withGtd } from './gtd'
 import { createOrderFlow, isLostAnswer, type OrderApi, type OrderFlow } from './orderFlow'
 import { pinEffect } from './pricing'
-import { dropSent, isSent, noteSent, saveSent, sent, sentTo } from './sent'
+import { dropSent, isSent, noteNotSent, noteSent, saveSent, sent, sentTo } from './sent'
 import { multiLeg, ticket } from './state'
 import { answerSeen, goOn, keepAnswer, sheetSeen, unseen } from './answers'
 import { createStore } from './store'
@@ -47,7 +47,10 @@ async function signed<T>(i: Pick<OrderIntent, 'id' | 'env' | 'operation' | 'acco
     })
   } catch (e) {
     // refused, or never left the phone: its id stays saved until that was seen (`sendKept`)
-    if (!before && !isLostAnswer(e)) dropBracket(i.id)
+    if (!before && !isLostAnswer(e)) {
+      noteNotSent(i.id, (e as Error).message)
+      dropBracket(i.id)
+    }
     throw e
   }
 }

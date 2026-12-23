@@ -5,6 +5,7 @@ import { One } from 'one'
 import { SEEN_MS, keepAnswer, sheetSeen } from './answers'
 import { conn, onServer } from './conn'
 import { tradeGate } from './gate'
+import { sendSeen } from './intents'
 import { lock } from './lock'
 import { cancelPhase, changePhase, editCancel, editChange, reviewCancel, reviewChange, type CancelTarget } from './orders'
 import { createStore } from './store'
@@ -25,6 +26,8 @@ const sending = () => cancelPhase.get().kind === 'sending' || changePhase.get().
 let moved = false
 /** What came of the last one, and when its sheet closed. */
 let closed: { p: Phase; at: number } | undefined
+/** Nobody is looking at the screen. */
+const away = () => lock.get().locked || One.AppState.current() === 'background'
 const tell = (p: Phase | undefined) => p?.kind === 'sent' && keepAnswer(p, p)
 export function screenMoved() {
   moved = true
@@ -72,8 +75,13 @@ export function closeOrderSheet() {
  */
 export function closeAnswered() {
   const p = (orderSheet.get()?.kind === 'cancel' ? cancelPhase : changePhase).get()
-  if (moved || lock.get().locked || One.AppState.current() === 'background') tell(p)
-  else closed = { p, at: Date.now() }
+  if (moved || away()) tell(p)
+  else {
+    const last = (closed = { p, at: Date.now() })
+    setTimeout(() => {
+      if (closed === last && !away() && p.kind === 'sent') sendSeen(p.intent.id, false)
+    }, SEEN_MS)
+  }
   closeOrderSheet()
 }
 

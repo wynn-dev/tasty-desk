@@ -588,6 +588,65 @@ describe('the answer to a confirmed action is told although its screen went away
     }
   })
 
+  describe('an order from the ticket, and iOS ends the app before its owner is back', () => {
+    /** Sent as the app goes to the background. */
+    async function sendAway() {
+      await waitFor(() => app.accountLive.get(), 3000, 'the account')
+      app.newTicket(AMD)
+      await app.review()
+      const { id } = app.ticketPhase.get().intent
+      await asItLeaves(() => app.send(), () => go('background'))
+      expect(app.unseen.get()).toMatchObject([{ intent: { id } }])
+      return id
+    }
+
+    it('accepted, and then rejected in the background', async () => {
+      sim().faults.push({ on: 'submit', kind: 'reject-later' })
+      const id = await sendAway()
+      await waitFor(() => known(id).outcome === 'rejected', 3000, 'the late rejection')
+      await relaunch()
+      await app.loadIntents()
+      expect(notices().map((i) => [i.id, i.outcome])).toEqual([[id, 'rejected']])
+      await app.acknowledge(known(id))
+      await relaunch()
+      await app.loadIntents()
+      expect(notices()).toEqual([])
+    }, 20_000)
+
+    it('accepted, and nothing else: no notice', async () => {
+      await sendAway()
+      await relaunch()
+      await app.loadIntents()
+      expect(notices()).toEqual([])
+    }, 20_000)
+
+    it('turned away by read-only mode: it never went out, whatever becomes of its review', async () => {
+      const before = sim().mutations.length
+      ios.onFaceId = () => desk.client.call('server.setReadOnly', { readOnly: true })
+      const id = await sendAway()
+      try {
+        expect(app.unseen.get()).toMatchObject([{ notSent: expect.stringMatching(/^Read-only mode is on/) }])
+        const says = () => app.outcomeOf(known(id)).text
+        await relaunch()
+        await app.loadIntents()
+        expect(notices().map((i) => i.id)).toEqual([id])
+        expect(says()).toMatch(/^Never went out: Read-only mode is on/)
+        h.store.db.query('UPDATE intents SET expires_at = 1 WHERE id = ?').run(id)
+        await relaunch()
+        await app.loadIntents()
+        expect(says()).toMatch(/^Never went out: Read-only mode is on/)
+        await app.acknowledge(known(id))
+        expect(notices()).toEqual([])
+        await relaunch()
+        await app.loadIntents()
+        expect(notices()).toEqual([])
+        expect(sim().mutations).toHaveLength(before)
+      } finally {
+        (h.server as any).session.setReadOnly(false, () => true)
+      }
+    }, 20_000)
+  })
+
   it('a sheet closed before anything was confirmed forgets its review', async () => {
     const w = await single()
     app.openCancel(w.target)

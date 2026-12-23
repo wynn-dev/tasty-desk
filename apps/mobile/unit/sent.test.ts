@@ -37,6 +37,8 @@ vi.mock('../lib/persist', () => ({
   writeJson: (k: string, v: unknown) => void world.disk.set(k, JSON.stringify(v)),
   stored: (k: string) => k
 }))
+vi.mock('one', () => ({ One: { AppState: { current: () => 'active' } } }))
+vi.mock('../lib/lock', () => ({ lock: { get: () => ({ locked: false }) } }))
 vi.mock('../lib/device', () => ({ confirmTrade: async () => world.faceId?.() }))
 vi.mock('../lib/quotes', () => ({ getQuote: () => undefined, isFresh: () => false }))
 vi.mock('../lib/conn', () => {
@@ -53,13 +55,13 @@ vi.mock('../lib/conn', () => {
     signingClient: () => world.client,
     takeIntents: async (_: unknown, i: OrderIntent) => (await import('../lib/intents')).putIntents(i),
     onServer: (name: string, fn: () => void) => (name === 'ready' ? world.ready : name === 'intent' ? world.events : []).push(fn),
-    call: async (method: string, p: { intentId: string }) => {
+    call: async (method: string, p: { intentId: string; outcome?: OrderIntent['outcome'] }) => {
       const { server } = world
       if (server.down) throw world.error(ERR.timeout, 'No answer')
       if (method.startsWith('orders.')) return server.intents.get('i1')
       const i = server.intents.get(p.intentId)
       if (!i || i.env !== server.env) throw world.error(ERR.notFound, 'No such intent')
-      if (method === 'intents.acknowledge') server.intents.set(i.id, { ...i, updatedAt: i.updatedAt + 1, acknowledgements: [{ by: world.device, at: Date.now(), seen: i.broker?.updatedAt ?? 0 }] })
+      if (method === 'intents.acknowledge') server.intents.set(i.id, { ...i, updatedAt: i.updatedAt + 1, acknowledgements: [{ by: world.device, at: Date.now(), seen: i.broker?.updatedAt ?? 0, outcome: p.outcome }] })
       return server.intents.get(p.intentId)
     },
     deliver
@@ -67,7 +69,7 @@ vi.mock('../lib/conn', () => {
 })
 
 const serverOf = (id: string): Server => ({ id, env: 'mock', intents: new Map() })
-const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/data')), ...(await import('../lib/brackets')), ...(await import('../lib/intents')), ...(await import('../lib/sent')), ...(await import('../lib/answers')), ...(await import('../lib/state')) })
+const load = async () => ({ ...(await import('../lib/orders')), ...(await import('../lib/data')), ...(await import('../lib/brackets')), ...(await import('../lib/intents')), ...(await import('../lib/sent')), ...(await import('../lib/answers')), ...(await import('../lib/orderSheet')), ...(await import('../lib/state')) })
 let app: Awaited<ReturnType<typeof load>>
 
 /** Connected to `server` as `device`. */
@@ -150,6 +152,8 @@ async function confirm(operation: Operation, answer: Partial<OrderIntent>, durin
 }
 /** The ticket, or the sheet of a change or a cancel, is in front of its owner for `ms`. */
 async function see(operation: Operation, ms = 1000) {
+  // one that went as asked closes its sheet, and its order shows the rest
+  if (operation === 'replace' && app.changePhase.get().kind === 'sent') app.closeAnswered()
   const away = operation === 'place' ? app.showInTicket(app.ticketPhase.get()) : app.showInSheet()
   await vi.advanceTimersByTimeAsync(ms)
   away()
@@ -299,7 +303,8 @@ describe('an answer that came', () => {
     expect(notices()).toEqual(own || (open && restart) ? [expect.stringMatching(answer === 'refused' ? /^Never went out: Changed/ : /Not possible now/)] : [])
     // one that cancelled is followed: a fill can still be reported
     const followed = operation === 'cancel' && answer === 'accepted'
-    expect(saved()).toEqual(own || open || followed ? ['i1'] : [])
+    // and so is an order or a change until it was seen: it can still be rejected
+    expect(saved()).toEqual(own || open || followed || !seen ? ['i1'] : [])
     // dismissed once, whenever that is
     if (restart) await forceQuit()
     if (notices().length) await app.acknowledge(app.intents.get()[0])
@@ -323,15 +328,81 @@ describe('an answer that came', () => {
     expect(saved()).toEqual(['i1'])
   })
 
-  it.each([['refused', ['i1']], ['accepted', []]])('an agent’s order approved here and %s', async (answer, kept) => {
+  it.each([['refused', 1], ['accepted', 0]])('an agent’s order approved here and %s', async (answer, told) => {
     const i = intentOf()
     world.server.intents.set('i1', i)
     world.onSend = () => now(answers[answer]('place'))
     await app.answerApproval({ id: 'a1', intentId: 'i1', action: 'place', lines: [], accountNumber: 'SIM0001', env: 'mock' } as never, true, i)
     await heard({})
-    expect(saved()).toEqual(kept)
+    expect(saved()).toEqual(['i1'])
     await forceQuit()
-    expect(notices()).toHaveLength(kept.length)
+    expect(notices()).toHaveLength(told)
+  })
+
+  describe.each(['place', 'replace'] as const)('%s, accepted unseen and only then rejected', (operation) => {
+    const late = { outcome: 'rejected', error: 'Exchange closed' } as const
+    it.each(['before the app was closed', 'after it'])('%s: told at the next start, until dismissed', async (when) => {
+      await confirm(operation, went)
+      if (when === 'after it') now(late)
+      else await heard(late)
+      for (let starts = 0; starts < 2; starts++) {
+        await forceQuit()
+        expect(notices()).toEqual([expect.stringMatching(/^Rejected: Exchange closed/)])
+      }
+      await app.acknowledge(app.intents.get()[0])
+      await settle()
+      await forceQuit()
+      expect([notices(), saved()]).toEqual([[], []])
+    })
+    it('and it was opened in between: that it went out is no news, that it was rejected is', async () => {
+      await confirm(operation, went)
+      await forceQuit()
+      await heard({ broker: broker({ updatedAt: 6000, orders: [order('Live', 4)] }) })
+      expect(notices()).toEqual([])
+      await heard(late)
+      expect(notices()).toEqual([expect.stringMatching(/^Rejected: Exchange closed/)])
+    })
+  })
+
+  describe.each(['place', 'replace', 'cancel'] as const)('%s, turned away while its review stays', (operation) => {
+    const turnedAway = () => confirm(operation, {}, () => (world.onSend = () => { throw world.error(ERR.badRequest, 'Read-only mode is on') }))
+    const why = ['Never went out: Read-only mode is on']
+
+    it('at the next start it says so at once, also once the review expired, until dismissed', async () => {
+      await turnedAway()
+      await forceQuit()
+      expect(notices()).toEqual(why)
+      now({ outcome: 'expired' })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(notices()).toEqual(why)
+      await forceQuit()
+      expect(notices()).toEqual(why)
+      await app.acknowledge(app.intents.get()[0])
+      await settle()
+      expect([notices(), saved()]).toEqual([[], []])
+    })
+
+    it('dismissed before the review expired, that says nothing more', async () => {
+      await turnedAway()
+      await forceQuit()
+      await app.acknowledge(app.intents.get()[0])
+      await settle()
+      await heard({ outcome: 'expired' })
+      expect([notices(), saved()]).toEqual([[], []])
+      await forceQuit()
+      expect(notices()).toEqual([])
+    })
+
+    it('sent again, and that answer was lost: unknown', async () => {
+      await turnedAway()
+      world.sends = []
+      world.onSend = () => { throw world.error(ERR.connectionLost, 'The connection was lost') }
+      await (operation === 'place' ? app.send() : operation === 'replace' ? app.sendChange() : app.sendCancel())
+      await settle()
+      expect(world.sends).toHaveLength(1)
+      await forceQuit()
+      expect(notices()).toEqual([expect.stringMatching(/^Outcome unknown/)])
+    })
   })
 })
 

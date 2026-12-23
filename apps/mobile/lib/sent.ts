@@ -17,6 +17,8 @@ export interface SentAction {
   sentAt: number
   /** when nothing was left to wait for or to see; see `keptSend` */
   settledAt?: number
+  /** why it certainly never went out, while its server still has only the review */
+  notSent?: string
 }
 
 const KEY = 'td.sent'
@@ -46,9 +48,14 @@ export function noteSent(a: SentAction) {
   here.add(a.id)
   saveSent([...sent.get().filter((x) => x.id !== a.id), a])
 }
+/** The server turned it away: nothing went out, whatever else it says of the review. */
+export const noteNotSent = (id: string, notSent: string) => saveSent(sent.get().map((a) => (a.id === id ? { ...a, notSent } : a)))
 export const dropSent = (id: string) => saveSent(sent.get().filter((a) => a.id !== id))
 
-export const isSent = (id: string) => sent.get().some((a) => a.id === id)
+const sentAs = (id: string) => sent.get().find((a) => a.id === id)
+export const isSent = (id: string) => !!sentAs(id)
 /** Sent, and since then the app was closed or left that server: no screen follows it any more. */
 export const sentEarlier = (id: string) => !here.has(id) && isSent(id)
+/** What was already known of it then: that it went out, or why it did not. */
+export const heardEarlier = (id: string) => (here.has(id) ? undefined : sentAs(id))
 export const leaveSent = () => here.clear()

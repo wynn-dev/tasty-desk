@@ -3,6 +3,7 @@
 // chart. A fold, a turn, another tab or a new order can take that off the
 // screen first, so the app keeps it here (app/Answers.tsx).
 import type { OrderIntent } from '@tasty-desk/core/types'
+import { failed, sendSeen } from './intents'
 import { signedWords } from './orderFlow'
 import { createStore } from './store'
 import type { Phase } from './ticketMachine'
@@ -13,6 +14,8 @@ export interface Answer {
   intent: OrderIntent
   /** why nothing went out; else what became of it is the intent's to say */
   notSent?: string
+  /** the open sheet of a change or a cancel says it */
+  sheet?: true
 }
 
 export const unseen = createStore<readonly Answer[]>([])
@@ -30,16 +33,29 @@ export const SEEN_MS = 1000
 
 const reasons = (p: Extract<Phase, { kind: 'failed' }>) => p.messages.join(' · ')
 
-/** The action `sent` was confirmed, and `p` is what came of it. */
-export function keepAnswer(sent: { label: string; intent: OrderIntent }, p: Phase) {
+/** The action `sent` was confirmed, and `p` is what came of it. `sheet`: on a sheet, which stays open only to say that it failed. */
+export function keepAnswer(sent: { label: string; intent: OrderIntent }, p: Phase, sheet = false) {
   const why = p.kind === 'failed' ? reasons(p) : p.kind === 'reviewed' ? p.note : undefined
-  if (p.kind !== 'sent' && !why) return
-  const a: Answer = { words: signedWords(sent), intent: p.kind === 'sent' ? p.intent : sent.intent, ...(why ? { notSent: why } : {}) }
+  if (p.kind === 'sent' ? sheet && !failed(p.intent) : !why) return
+  const a: Answer = { words: signedWords(sent), intent: p.kind === 'sent' ? p.intent : sent.intent, ...(why ? { notSent: why } : {}), ...(sheet ? { sheet } : {}) }
   unseen.set((l) => [...l.filter((x) => x.intent.id !== a.intent.id), a])
 }
 
+/** Told, and not only here: what is saved of it for the next start goes too. */
 export function answerSeen(id: string) {
-  unseen.set((l) => (l.some((a) => a.intent.id === id) ? l.filter((a) => a.intent.id !== id) : l))
+  const a = unseen.get().find((x) => x.intent.id === id)
+  if (a) unseen.set((l) => l.filter((x) => x !== a))
+  sendSeen(id, !!a?.notSent)
+}
+
+/** The person goes on from what the sheet says, or closes it. */
+export function sheetSeen() {
+  for (const a of unseen.get()) if (a.sheet) answerSeen(a.intent.id)
+}
+/** The sheet is on the screen, where somebody sees it. Returns what to do when that changes. */
+export function showInSheet(): () => void {
+  const seen = setTimeout(sheetSeen, SEEN_MS)
+  return () => clearTimeout(seen)
 }
 
 /** The ticket says it itself. */

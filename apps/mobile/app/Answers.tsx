@@ -8,16 +8,17 @@ import { conn } from '../lib/conn'
 import { intents } from '../lib/intents'
 import { lock } from '../lib/lock'
 import { ticketPhase } from '../lib/orders'
+import { orderSheet } from '../lib/orderSheet'
 import { sentTo } from '../lib/sent'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { plainWords } from '../lib/ticket'
 import { IntentOutcome } from './IntentView'
 
-/** Nobody reads a screen under a sheet, or of an app that is locked or not in front. */
-export function useVisible(): boolean {
+/** Nobody reads a screen under a sheet, or of an app that is locked or not in front. `sheets`: how many of the open ones belong to what is asked about. */
+export function useVisible(sheets = 0): boolean {
   const locked = useStore(lock, (l) => l.locked)
-  const under = useStore(covered) > 0
+  const under = useStore(covered) > sheets
   const active = useSyncExternalStore((l) => One.AppState.subscribe(l), () => One.AppState.current() === 'active')
   return active && !locked && !under
 }
@@ -26,7 +27,8 @@ function useAnswers(): Answer[] {
   const list = useStore(unseen)
   const phase = useStore(ticketPhase)
   const shown = useStore(ticketShown)
-  return list.filter((a) => !(shown && inTicket(a, phase)))
+  const sheet = useStore(orderSheet, (s) => !!s)
+  return list.filter((a) => !(a.sheet ? sheet : shown && inTicket(a, phase)))
 }
 
 function useBrackets(): SentBracket[] {

@@ -4,12 +4,12 @@ import { followed, type SentAction } from '../src/main/uncertain'
 
 // What is said of a filled bracket's exits, whatever happens to them in whatever order, and
 // however much of it this Mac saw. The expectation is made of what was done, by two rules:
-// 1. An exit that is gone is said, unless nothing ended by itself and it was that exit which was
-//    cancelled from Tasty Desk, or everything was.
+// 1. An exit that is gone is said, unless nothing ended by itself and it was the newest such order
+//    which was cancelled from Tasty Desk, or everything was.
 // 2. What was said stays until such an exit works again (none fills or is dismissed here).
 
-type Step = 'cancel take profit' | 'cancel stop' | 'stop to limit' | 'move stop' | 'reject stop' | 'cancel group'
-const STEPS: Step[] = ['cancel take profit', 'cancel stop', 'stop to limit', 'move stop', 'reject stop', 'cancel group']
+type Step = 'cancel take profit' | 'take profit to stop' | 'cancel stop' | 'stop to limit' | 'move stop' | 'reject stop' | 'cancel group'
+const STEPS: Step[] = ['cancel take profit', 'take profit to stop', 'cancel stop', 'stop to limit', 'move stop', 'reject stop', 'cancel group']
 type Exit = 'take profit' | 'stop loss'
 const typeOf = { 'take profit': 'Limit', 'stop loss': 'Stop' } as const
 
@@ -23,8 +23,8 @@ interface World {
 const start = (): World => ({ exits: [{ id: '2', type: 'Limit', status: 'Live' }, { id: '3', type: 'Stop', status: 'Live' }], intents: [], cancelledHere: [], rejected: false })
 
 const base = { accountNumber: 'A1', env: 'mock', outcome: 'accepted' }
-/** The next state, or undefined where the step is not possible. */
-function step(w: World, what: Step): World | undefined {
+/** The next state, or undefined where the step is not possible. `elsewhere`: a change was made on another site, which only the account tells of. */
+function step(w: World, what: Step, elsewhere = false): World | undefined {
   const next: World = structuredClone(w)
   const works = (type?: string, id?: string) => next.exits.filter((o) => o.status === 'Live' && (!type || o.type === type) && (!id || o.id === id))
   const cancel = (targets: World['exits']) => {
@@ -38,18 +38,18 @@ function step(w: World, what: Step): World | undefined {
   }
   if (what === 'cancel take profit') return cancel(works('Limit', '2'))
   if (what === 'cancel group') return cancel(works())
-  const [stop] = works('Stop')
-  if (!stop) return undefined
-  if (what === 'cancel stop') return cancel([stop])
+  const [order] = what === 'take profit to stop' ? works('Limit', '2') : works('Stop')
+  if (!order) return undefined
+  if (what === 'cancel stop') return cancel([order])
   if (what === 'reject stop') {
-    stop.status = 'Rejected'
+    order.status = 'Rejected'
     next.rejected = true
     return next
   }
-  stop.status = 'Cancelled'
+  order.status = 'Cancelled'
   const id = String(next.exits.length + 2)
-  next.exits.push({ id, type: what === 'move stop' ? 'Stop' : 'Limit', status: 'Live', from: stop.id })
-  next.intents.push({ ...base, operation: 'replace', targetOrderId: stop.id, broker: { orderId: id, orders: [] } })
+  next.exits.push({ id, type: what === 'stop to limit' ? 'Limit' : 'Stop', status: 'Live', from: order.id })
+  if (!elsewhere) next.intents.push({ ...base, operation: 'replace', targetOrderId: order.id, broker: { orderId: id, orders: [] } })
   return next
 }
 
@@ -71,13 +71,15 @@ function gone(w: World, exit: Exit, known: Set<string>): boolean {
   if (works(w, exit)) return false
   if (w.rejected) return true
   const everything = w.cancelledHere.length > 0 && !w.exits.some((o) => o.status === 'Live')
-  return !everything && !w.cancelledHere.some((c) => c.exit === exit && known.has(c.id))
+  // one that was never listed may have been one too
+  const newest = w.exits.findLast((o) => !known.has(o.id) || o.type === typeOf[exit])!.id
+  return !everything && !(known.has(newest) && w.cancelledHere.some((c) => c.id === newest))
 }
 
 const possible = (length: number, w = start()): Step[][] => (length ? STEPS.flatMap((s) => { const next = step(w, s); return next ? possible(length - 1, next).map((rest) => [s, ...rest]) : [] }) : [[]])
 
-/** Goes through `steps`; `seen`: after which of them the Mac was open. It is before the first and after the last. */
-function run(steps: Step[], seen: (n: number) => boolean, dropped: boolean) {
+/** Goes through `steps`; `seen`: after which of them the Mac was open. It is before the first and after the last. `elsewhere`: the last one, if a change, was made there. */
+function run(steps: Step[], seen: (n: number) => boolean, dropped: boolean, elsewhere = false) {
   const sent = { id: 'b', sentAt: 1, accountNumber: 'A1', operation: 'bracket', env: 'mock', deviceId: 'me', summary: [''] } as SentAction
   let w = start()
   let a = look(sent, w, dropped)
@@ -85,7 +87,7 @@ function run(steps: Step[], seen: (n: number) => boolean, dropped: boolean) {
   let expected: Exit[] = []
   const said: { expected: Exit[]; got: string[] }[] = []
   steps.forEach((s, n) => {
-    w = step(w, s)!
+    w = step(w, s, elsewhere && n === steps.length - 1)!
     if (!seen(n) && n < steps.length - 1) return
     for (const o of w.exits) if (!dropped || o.status === 'Live') known.add(o.id)
     // rule 2
@@ -106,17 +108,26 @@ describe('what is said of the exits, by the order of events', () => {
     ['cancel take profit', 'move stop', []],
     ['cancel take profit', 'reject stop', [S, T]],
     ['cancel take profit', 'cancel group', []],
+    ['take profit to stop', 'cancel stop', [T]],
+    ['take profit to stop', 'stop to limit', []],
+    ['take profit to stop', 'move stop', [T]],
+    ['take profit to stop', 'reject stop', [T]],
+    ['take profit to stop', 'cancel group', [T], []],
     ['cancel stop', 'cancel take profit', []],
+    ['cancel stop', 'take profit to stop', [T]],
     ['cancel stop', 'cancel group', []],
     ['stop to limit', 'cancel take profit', [S]],
+    ['stop to limit', 'take profit to stop', []],
     ['stop to limit', 'cancel group', [S], []],
     ['move stop', 'cancel take profit', []],
+    ['move stop', 'take profit to stop', [T]],
     ['move stop', 'cancel stop', []],
     ['move stop', 'stop to limit', [S]],
     ['move stop', 'move stop', []],
     ['move stop', 'reject stop', [S]],
     ['move stop', 'cancel group', []],
     ['reject stop', 'cancel take profit', [S, T]],
+    ['reject stop', 'take profit to stop', [T]],
     ['reject stop', 'cancel group', [S, T]]
   ]
   it('the list has every two steps that are possible', () => {
@@ -128,10 +139,15 @@ describe('what is said of the exits, by the order of events', () => {
       expect(run([one, two], () => false, false).at(-1)!.got).toEqual(closed)
     })
 
+  it('a stop that was cancelled says nothing of a newer one, changed to a limit elsewhere', () => {
+    for (const open of [true, false]) for (const dropped of [true, false]) expect(run(['cancel stop', 'take profit to stop', 'stop to limit'], () => open, dropped, true).at(-1)!.got).toEqual([S])
+  })
+
   for (const steps of [...possible(2), ...possible(3)])
     it(`${steps.join(', ')}: by the rules, whenever the Mac was open`, () => {
-      for (const dropped of [false, true])
-        for (let mask = 0; mask < 1 << (steps.length - 1); mask++)
-          for (const { expected, got } of run(steps, (n) => !!(mask & (1 << n)), dropped)) expect({ dropped, mask, said: got }).toEqual({ dropped, mask, said: expected })
+      for (const elsewhere of [false, true])
+        for (const dropped of [false, true])
+          for (let mask = 0; mask < 1 << (steps.length - 1); mask++)
+            for (const { expected, got } of run(steps, (n) => !!(mask & (1 << n)), dropped, elsewhere)) expect({ elsewhere, dropped, mask, said: got }).toEqual({ elsewhere, dropped, mask, said: expected })
     })
 })

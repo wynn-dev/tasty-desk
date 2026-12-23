@@ -117,6 +117,11 @@ describe('the exits a bracket asked for and no longer has', () => {
     const limit = tp('Live', { id: '5', from: '3' })
     expect(look([entry('Filled'), tp('Cancelled'), sl('Cancelled'), limit], [cancel(['2']), change('3', '5')], works(limit), before)).toMatchObject({ lost: [{ exit: SL }], excused: [] })
   })
+  it('nor does it excuse a later order that was that exit (M15)', () => {
+    const before = look([entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Live', { id: '4', from: '2' })], [cancel(['3']), change('2', '4')]).facts
+    const all = [entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Cancelled', { id: '4', from: '2' }), tp('Live', { id: '5', from: '4' })]
+    for (const orders of [all, all.slice(-1)]) expect(look(all, [cancel(['3']), change('2', '4')], orders.map((o) => inAccount(o)), before)).toMatchObject({ lost: [{ exit: SL }], excused: [] })
+  })
   it('all exits taken off from here says nothing of one that was never heard of', () => {
     expect(look([entry('Filled'), tp('Cancelled')], [cancel(['2'])]).lost.map((l) => l.exit)).toEqual([SL])
   })

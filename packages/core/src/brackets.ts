@@ -66,8 +66,8 @@ const actionsOf = (o: Json | undefined): string[] => ((o?.legs ?? []) as Json[])
  * lost once an exit filled in full. One is excused only when
  * - no part of an entry can have filled, or
  * - every exit that ended, and that no other took the place of, was Cancelled by an
- *   accepted cancel from Tasty Desk, and one of them is known to have been this exit,
- *   or none works any more. A cancel of the one exit says nothing of the other.
+ *   accepted cancel from Tasty Desk, and the newest order that was this exit is one of
+ *   them, or none works any more. A cancel says nothing of the other exit, nor of a later one.
  */
 export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; intents: Iterable<OrderIntent> }, before?: BracketFacts, now = Date.now()): BracketExits {
   const entries = new Set(before?.entries)
@@ -152,7 +152,9 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const last = gone.filter((o) => !replaced.has(o.id))
   const unexplained = last.filter((o) => o.status !== 'Cancelled' || !cancelled.has(o.id))
   const allOff = heard && rows.every((o) => isDone(o) || entries.has(o.id))
-  const excuses = (exit: ExitName) => !mayHaveFilled || (last.length > 0 && !unexplained.length && (allOff || last.some((o) => kinds[o.id] === exit)))
+  /** the last order that was this exit, or may have been: order numbers only go up */
+  const newest = (exit: ExitName) => Math.max(...[...Object.keys(kinds), ...gone.map((o) => o.id)].filter((id) => (kinds[id] ?? exit) === exit).map(Number))
+  const excuses = (exit: ExitName) => !mayHaveFilled || (last.length > 0 && !unexplained.length && (allOff || last.some((o) => kinds[o.id] === exit && Number(o.id) === newest(exit))))
   const wanted = new Set(asked.map((o) => kindOf(o['order-type'])))
   const missing = exitFilled ? [] : EXITS.filter((x) => wanted.has(x) && !working.has(x))
 

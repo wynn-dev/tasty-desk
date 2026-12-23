@@ -834,6 +834,37 @@ test('a stop changed to a limit on another device is said, though the take profi
   })
 })
 
+test('a cancel of the first stop does not hide that a newer one was changed to a limit on another device', async () => {
+  await withLateReports(async ({ links, say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), await listed(a.page, 'Stop'))
+    await expect.poll(exitStates).toEqual(['Live', 'Cancelled'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    // the take profit becomes the new stop
+    const changed = await a.page.evaluate(async (orderId) => {
+      const t = (window as any).tasty
+      const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Stop', timeInForce: 'GTC', stopTrigger: 310 } })
+      return (await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
+    }, await listed(a.page, 'Limit', 900))
+    expect(changed).toBe('accepted')
+    await listed(a.page, 'Stop')
+    await expect.poll(lostExits).toEqual(['take profit'])
+    await quit()
+    const other = await launch({ server: { pair: () => ({ link: links.again }) } as any })
+    try {
+      await expectConnected(other.page)
+      expect(await toLimit(other.page)).toBe('accepted')
+    } finally {
+      await other.close({ keepServer: true })
+    }
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Cancelled', 'Live'])
+    await expect.poll(lostExits).toEqual(['stop loss'])
+    await expect(stays(a.page)).toContainText(noStop)
+  })
+})
+
 test('a replaced stop rejected on the broker site over a day ago does not report only the old cancellation', async () => {
   await withLateReports(async ({ say, quit, reopen }) => {
     await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()

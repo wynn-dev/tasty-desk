@@ -59,28 +59,25 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
     await resize(width, height)
     const before = await settled(page)
     expect(before.length).toBeGreaterThan(6)
-    const small = width === 720
     const more = page.locator('.results-more')
 
     // unknown
     await tryPlaceOrder(page, limit('MSFT', 1.01) as any)
-    if (small) await expect(more).toHaveText('1 result · Show')
-    else await expect(results(page)).toContainText('Outcome unknown')
+    await expect(results(page)).toContainText('Outcome unknown')
     expect(await desk(page), 'an unknown outcome').toEqual(before)
     // failed
     await tryPlaceOrder(page, limit('MSFT', 1.02) as any)
-    await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
-    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    await expect(more).toHaveText('1 more')
+    await expect(results(page)).toContainText('Rejected: ')
     expect(await desk(page), 'a rejected order').toEqual(before)
     // done
     await placeOrder(page, limit('NVDA') as any)
-    if (small) await expect(more).toHaveText('3 results · Show')
-    else await expect(doneResult(page)).toContainText('Sent #')
+    await expect(doneResult(page)).toContainText('Sent #')
     expect(await desk(page), 'a sent order').toEqual(before)
     // what worked goes by itself; the others stay
-    await expect(more).toHaveText(small ? '2 results · Show' : '1 more', { timeout: 10_000 })
+    await expect(more).toHaveText('1 more', { timeout: 10_000 })
     await expect(doneResult(page)).toHaveCount(0)
-    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    await expect(results(page)).toContainText('Rejected: ')
     // the list opens over the desk, upward
     await openResults(page)
     await expect(results(page)).toHaveCount(2)
@@ -99,17 +96,16 @@ for (const [width, height] of [[720, 480], [1024, 680], [1500, 940]] as const) {
     // in the space right beside OFFLINE
     const [off, re] = [await page.locator('.statusbar .env').boundingBox(), await reconnect.boundingBox()]
     expect(re!.x - (off!.x + off!.width)).toBeLessThan(16)
-    await expect(more).toHaveText(small ? '2 results · Show' : '1 more')
+    await expect(more).toHaveText('1 more')
     expect(await desk(page), 'offline').toEqual(before)
     // it cannot be dismissed now: the list opens and says why, whole
-    if (small) await openResults(page)
     await results(page).filter({ hasText: 'Rejected: ' }).getByRole('button', { name: 'Dismiss' }).click()
     const why = page.locator('.results-list .result', { hasText: 'Rejected: ' }).locator('.down')
     await expect(why).toHaveText(' · Dismiss failed: Not connected to the Tasty Desk server')
     await expect(why).toBeInViewport({ ratio: 1 })
     expect(await desk(page), 'a failed Dismiss').toEqual(before)
     await page.keyboard.press('Escape')
-    if (!small) await expect(results(page)).toContainText('Rejected: ')
+    await expect(results(page)).toContainText('Rejected: ')
   })
 }
 
@@ -217,6 +213,99 @@ for (const { count, agents, readOnly } of STATES) {
     await sweep('offline')
   })
 }
+
+/** Every outcome there is to show: what the bar says of it, and what it is made of. */
+const OUTCOMES: Record<string, object> = {
+  'Sending…': { outcome: 'pending' },
+  'Sent #1000': { outcome: 'accepted', broker: { orderId: '1000' } },
+  'Change sent': { operation: 'replace', outcome: 'accepted' },
+  'Cancel requested': { operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'requested' } },
+  Cancelled: { operation: 'cancel', outcome: 'accepted', broker: { cancelResult: 'cancelled' } },
+  'Outcome unknown': { outcome: 'unknown' },
+  'No longer exists': { outcome: 'unknown', gone: true, error: 'The simulator was restarted; this order no longer exists.' },
+  Rejected: { outcome: 'rejected', error: 'Your account does not have the buying power this order needs. Lower its size or add funds.' },
+  Refused: { outcome: 'refused', error: 'The order changed since it was reviewed' },
+  Denied: { outcome: 'denied', error: 'Orders are off for this device' },
+  'Not sent': { outcome: 'reviewed', error: 'Touch ID was cancelled' },
+  'Expired before it was sent': { outcome: 'expired' },
+  'FILLED before the cancel took effect': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'filled', orders: [{ id: '1000', status: 'Filled' }] } },
+  'partly filled, rest cancelled': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'partial', orders: [{ id: '1000', status: 'Cancelled', quantity: 10, filledQuantity: 5 }] } },
+  'the orders ended differently': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'mixed', orders: [{ id: '1000', status: 'Filled' }, { id: '1001', status: 'Expired' }] } },
+  'ended without a confirmed cancel': { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'other', orders: [{ id: '1000', status: 'Expired' }] } },
+  ALARM: { alarm: 'critical' },
+  Warning: { alarm: 'warning' }
+}
+
+test('what happened is whole in the status bar at every width a desk can have, whatever else is in it', async () => {
+  test.setTimeout(240_000)
+  const server = await simServer()
+  a = await launch({ server })
+  const { page, app } = a
+  await expectConnected(page)
+  const win = await app.browserWindow(page)
+  /** Puts one more outcome in this window, as main would, newer than all others. */
+  let at = Date.now() + 3_600_000
+  const show = (made: object) =>
+    win.evaluate(
+      (w, { made, at }) => {
+        if ('alarm' in made) return w.webContents.send('server:alarm', { level: made.alarm, time: at, message: 'The result of an order came back but could not be saved on the server. Check the order at tastytrade before you send it again.' })
+        const operation = (made as { operation?: string }).operation ?? 'place'
+        const summary = [...(operation === 'cancel' ? ['Cancel order #1000'] : operation === 'replace' ? ['Change order #1000 (Live, Limit $1.00 debit, Day) to:'] : []), 'Buy to Open 10 SPY 271215C00900000 (Equity Option)', 'Limit $1.01 debit, Day', 'Account 5WT00001']
+        const intent = { id: `made-${at}`, operation, accountNumber: '5WT00001', env: 'mock', own: true, followed: true, summary, warnings: [], createdAt: at, updatedAt: at, ...made, ...('broker' in made ? { broker: { orders: [], ...(made.broker as object) } } : {}) }
+        w.webContents.send('intent:update', intent)
+        w.webContents.send('intent:results', [{ id: intent.id, at, accountNumber: '5WT00001', intent }])
+      },
+      { made, at: at++ }
+    )
+
+  const sweep = async (state: string) => {
+    for (const [said, made] of Object.entries(OUTCOMES)) {
+      await show(made)
+      const what = page.locator('.results-bar .outcome')
+      await expect(what, state).toHaveText(said)
+      const faults = await win.evaluate(
+        async (w, said) => {
+          const found: string[] = []
+          for (const width of [720, 740, 760, 780, 820, 900, 1000, 1024, 1100, 1120, 1280, 1440, 1512, 1920]) {
+            w.setBounds({ x: 0, y: 0, width, height: 480 })
+            found.push(
+              ...(await w.webContents.executeJavaScript(`(async () => {
+                const frame = () => new Promise((r) => requestAnimationFrame(r))
+                for (let n = 0; innerWidth !== ${width}; n++) { if (n > 300) return ['the window is ' + innerWidth + ', not ${width}']; await frame() }
+                await frame(); await frame()
+                const el = document.querySelector('.results-bar .outcome')
+                if (!el) return ['${width}: not there']
+                const r = el.getBoundingClientRect()
+                const at = (x) => el.contains(document.elementFromPoint(x, r.top + r.height / 2))
+                const words = document.createRange()
+                words.selectNodeContents(el)
+                const need = words.getBoundingClientRect()
+                const whole = el.textContent === ${JSON.stringify(said)} && el.scrollWidth <= el.clientWidth && need.width > 10 && need.height < 20 && at(r.left + 1) && at(r.right - 1)
+                const out = [...document.querySelectorAll('.statusbar :is(.ghost, .results-more, .env, .reconnect, .agents-btn, .lock-btn)')].filter((b) => b.getBoundingClientRect().right > innerWidth || b.scrollWidth > b.clientWidth)
+                return [...(whole ? [] : ['${width}: ' + el.textContent + ' ' + el.clientWidth + ' of ' + el.scrollWidth]), ...out.map((b) => '${width}: ' + b.className + ' ' + b.clientWidth + ' of ' + b.scrollWidth)]
+              })()`))
+            )
+          }
+          return found
+        },
+        said
+      )
+      expect.soft(faults, `${said}, ${state}`).toEqual([])
+    }
+  }
+  await sweep('a calm desk')
+
+  // The most the bar can say, in letters 7% wider than here.
+  await page.addStyleTag({ content: '.statusbar { letter-spacing: 0.4px !important }' })
+  await page.evaluate(() => Promise.all([(window as any).tasty.updateAgent({ enabled: true }), (window as any).tasty.updateSettings({ readOnly: true })]))
+  await expect(page.locator('.statusbar').getByText('READ-ONLY')).toBeAttached()
+  await expect(page.locator('.agents-btn .badge.on')).toBeAttached()
+  await sweep('a full bar')
+  server.cli(['devices', 'revoke', JSON.parse(server.cli(['devices', 'list', '--json']))[0].id, '--yes'])
+  await expect(page.locator('.statusbar').getByText('The server refused this device')).toBeAttached()
+  await expect(page.locator('.statusbar').getByRole('button', { name: 'Reconnect' })).toBeAttached()
+  await sweep('a full bar, refused')
+})
 
 test('an unknown bracket is told from a plain order in Orders and in the question, by its exits', async () => {
   a = await launch({ server: await simServer({ on: 'submit', kind: 'fail-before' }, { on: 'submit', kind: 'fail-before' }) })

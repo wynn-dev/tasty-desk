@@ -2305,6 +2305,13 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
+/* room for a result: a dot that is fine is not missed, and OFFLINE says it for all of them */
+@media (max-width: 900px) {
+  .statusbar:has(.order-results.some) .conn-connected,
+  .statusbar.offline:has(.order-results.some) .conn {
+    display: none;
+  }
+}
 /* small windows: the account, connection, Agents and Lock always stay */
 @media (max-width: 760px) {
   .toolbar .seg button {
@@ -2324,8 +2331,7 @@ body:has(.app.locked) .modal-backdrop {
   .statusbar.offline .conn,
   .statusbar .badge.stale,
   .statusbar .clock,
-  /* room for a result: a dot that is fine is not missed, and one that is not says so by its colour */
-  .statusbar:has(.order-results.some) .conn-connected,
+  /* one that is not says so by its colour */
   .statusbar:has(.order-results.some) .conn-label {
     display: none;
   }
@@ -2662,23 +2668,68 @@ body:has(.app.locked) .modal-backdrop {
   background: none !important;
   border: 0;
 }
-.results-bar .words > * {
+/*
+ * What happened is always whole. What was asked and why it did not work give
+ * way to it, together; then the account; and with them all else in the bar,
+ * down to the least a desk is wide. Each of these is one line that could be
+ * broken anywhere, so it asks for no room of its own.
+ */
+.results-bar .words > *,
+.results-bar .verdict > * {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.results-bar .words > b {
-  flex: none;
+.results-bar .words > .verdict {
+  display: flex;
+  flex-shrink: 1;
+  white-space: pre;
+  font-weight: 600;
 }
-/* what was asked gives way to what came of it */
+.results-bar :is(.words > b:not(.outcome), .about, .why) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  white-space: normal;
+  word-break: break-all;
+  text-align: left;
+}
+.results-bar .words > b:not(.outcome) {
+  flex-shrink: 1e4;
+}
 .results-bar .words > .about {
-  flex-shrink: 100;
+  flex-shrink: 1e8;
   min-width: min(86px, 24%); /* side, size and symbol, wherever they fit */
   color: var(--text);
 }
-.results-bar .verdict {
-  font-weight: 600;
+.results-bar .why {
+  flex-shrink: 1e8;
+}
+@media (min-width: 720px) {
+  .statusbar > .order-results.some,
+  .results-bar,
+  .results-bar .result,
+  .results-bar .words,
+  .results-bar .words > .verdict,
+  .results-bar .outcome {
+    min-width: min-content;
+  }
+  .results-bar .words > .verdict:has(.why) {
+    flex-shrink: 1e8;
+  }
+  .results-bar .words > .about {
+    min-width: 0;
+  }
+  .statusbar:not(.offline) .results-bar .words > b:not(.outcome) {
+    min-width: max-content;
+  }
+}
+/* room for the side, size and symbol beside any of them */
+@media (min-width: 1000px) {
+  .results-bar .words > .about {
+    min-width: 86px;
+  }
 }
 .order-results button.ghost {
   flex: none;

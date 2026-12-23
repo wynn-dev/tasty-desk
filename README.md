@@ -47,7 +47,7 @@ The repository is a pnpm workspace:
 
 ## Install the server
 
-Download `tdsrv` for your platform from the rolling [edge release](../../releases/tag/edge) (check it against `SHA256SUMS`), put it on your `PATH`, and make it executable:
+Download `tdsrv` for your platform from the [latest release](../../releases/latest) (check it against `SHA256SUMS`), put it on your `PATH`, and make it executable. The rolling [edge release](../../releases/tag/edge) has the newest build of `main`.
 
 ```bash
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
@@ -128,7 +128,7 @@ tdsrv status                         # effective mode, URL and device count
 tdsrv service logs                   # follow logs; Ctrl-C to exit
 ```
 
-Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. To upgrade, verify the new download, repeat the `sudo install` command above and run `tdsrv service restart`. Don't run `init` again. If the app then asks you to pair again, see *Upgrading* in step 1.
+Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. To upgrade, verify the new download, repeat the `sudo install` command above and run `tdsrv service restart`. Don't run `init` again. If the app then asks you to pair again, see *Upgrading* in step 1. Update the desktop app to the same release too: a 0.2.0 app cannot cancel orders through a 0.2.1 server, nor a 0.2.1 app through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
 
@@ -163,7 +163,7 @@ It prints a QR code, a one-time code like `7KQ2M-9XD4P` (10 minutes, single use)
 
 The app makes a P-256 key pair, keeps the private key encrypted with the macOS keychain, and registers the public key with the code. After that it authenticates every connection by signing a fresh challenge from the server.
 
-On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…` and pairs at once) or paste the link. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power.
+On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…` and pairs at once) or paste the link. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power. If you delete the iPhone app and install it again, pair it again: it is then a new device with new keys, so revoke the old one.
 
 ```bash
 tdsrv devices list
@@ -192,7 +192,7 @@ New devices get `read` and `preview`. `admin` does not imply `trade`.
 - **Notarized releases** (recommended): download the `.dmg` for your Mac from the latest versioned [release](../../releases) (`arm64` = Apple Silicon, `x64` = Intel). They are signed with a Developer ID and notarized by Apple, so they open without warnings.
 - **Edge builds** are rebuilt on every push to `main` ([edge](../../releases/tag/edge)). They only have an ad-hoc signature, so macOS quarantines them after download: right-click → **Open** the first time, or run `xattr -dr com.apple.quarantine "/Applications/Tasty Desk.app"`.
 
-On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them.
+On a Mac with pnpm or Corepack, run `apps/desktop/scripts/release-mac.sh` from a clean checkout of a commit on `origin/main` whose GitHub checks are green. The script header lists the signing variables for either a temporary keychain or an existing login identity. It leaves verified, versioned Apple silicon and Intel DMGs and ZIPs in `apps/desktop/dist/` without publishing them. [RELEASE_NOTES.md](RELEASE_NOTES.md) is the text of the next release.
 
 On first start it opens the **Server** dialog. It needs a server; there is no direct-to-tastytrade mode any more.
 
@@ -204,6 +204,7 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 - **Order safety** (server-side; details in [PROTOCOL.md](apps/server/PROTOCOL.md#order-intents)):
   - **Every order names its account.** There is no server-wide "selected account": which account a device shows is that device's view state. The server checks the account is on the login and keeps tastytrade's `authority-level`; it refuses to send for an account the login cannot trade.
   - **What you review is what is sent.** Review stores the exact tastytrade request (aliases resolved, external identifier `td-<intentId>`) with its dry-run, for 2 minutes. Send submits that stored request by id; nothing is rebuilt. Dry-run is required for orders, brackets and changes. Review-and-send in one action exists only in the simulator and sandbox.
+  - **A close only closes.** Review says what each leg does to your position (opens, adds, reduces, closes or reverses). An order that takes from a position is sent only while the position is still the one reviewed, so a close that comes too late is refused instead of opening the opposite side. A fill in the moment between that check and tastytrade's can still get past it.
   - **At most once.** A durable claim in SQLite (`synchronous=FULL`) lets exactly one caller send an intent. Repeats (double clicks, retries after a dropped reply, other devices) get the stored outcome. Mutations are never retried at the HTTP level either: no retry after a 401, no redirects followed.
   - **Unknown is unknown.** If tastytrade's answer is lost (timeout, 5xx, crash mid-send), the order is never resent. The server reconciles from the account stream and every page of the order lists, shows a persistent warning (order, last check, Recheck) until there is evidence, and raises an alarm if a result it got could not be saved. Dismissing an order's warning asks first, and hides it on that device only; unresolved intents are never dropped, however old. A cancel counts as done only when tastytrade shows the order Cancel Requested or Cancelled; an order that filled before the cancel took effect is reported as such, never as a successful cancel.
 - **Quotes for valuation** must be live: from the current DXLink connection with a real-time (not delayed) entitlement, executable side only (ask to buy, bid to sell), with an exchange timestamp at most 5 s old, from a book that is not crossed. A disconnect clears bid/ask everywhere. On the desktop, quotes and positions from the startup cache are shown but never price or size an order.

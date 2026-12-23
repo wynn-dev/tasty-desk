@@ -40,6 +40,12 @@ export function stagedWords(legs: readonly TicketLeg[]): { name: string; legs: s
   }
 }
 
+/** The bar's two lines: the name over its legs or, where those are longer than their line, the first half of them beside the name. */
+export function stagedLines(legs: readonly string[], fit: boolean): { first: string; rest: string } {
+  const up = fit || legs.length < 2 ? 0 : Math.ceil(legs.length / 2)
+  return { first: legs.slice(0, up).join('  '), rest: legs.slice(up).join('  ') }
+}
+
 export interface Aside {
   /** the order the new one took the place of */
   before: TicketDraft

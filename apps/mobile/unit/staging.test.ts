@@ -3,7 +3,7 @@ import type { Instrument } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { FUTURE_PRODUCTS } from '../../server/src/sim/market'
 import { MockTransport } from '../../server/src/sim/transport'
-import { aside, setAside, stagedWords, stageOn, stageStrategy, tapStrike, underlyingsOf, undoNewOrder, waiting } from '../lib/staging'
+import { aside, setAside, stagedLines, stagedWords, stageOn, stageStrategy, tapStrike, underlyingsOf, undoNewOrder, waiting } from '../lib/staging'
 import { ticket } from '../lib/state'
 import { draftOf } from '../lib/ticket'
 
@@ -83,6 +83,14 @@ describe('the staged bar names its own legs', () => {
     expect(stagedWords(legs(option('SPX   270115C06025000'), option('SPXW  270115C06025000')))).toEqual({ name: 'SPX 01/15/27', legs: ['+1 SPX 6025C', '−1 SPXW 6025C'] })
     expect(stagedWords(legs(future('./ESH7 ESW 270108P6325'), future('./ESH7 ES 270115P6325')))).toEqual({ name: 'ESH7', legs: ['+1 01/08/27 6325P (ESW)', '−1 01/15/27 6325P (ES)'] })
     expect(stagedWords(legs({ symbol: 'SPY', streamerSymbol: 'SPY', instrumentType: 'Equity' }, spy660))).toEqual({ name: 'SPY 12/29/26', legs: ['+1 SPY', '−1 660C'] })
+  })
+
+  it('legs too long for their line start beside the name, and none is lost', () => {
+    const two = stagedWords(legs(spy660, option('SPY   270219C00660000'))).legs
+    expect(stagedLines(two, true)).toEqual({ first: '', rest: '+1 12/29/26 660C  −1 02/19/27 660C' })
+    expect(stagedLines(two, false)).toEqual({ first: '+1 12/29/26 660C', rest: '−1 02/19/27 660C' })
+    expect(stagedLines(['a', 'b', 'c'], false)).toEqual({ first: 'a  b', rest: 'c' })
+    expect(stagedLines(['a'], false)).toEqual({ first: '', rest: 'a' })
   })
 
   it("no two contracts of the simulator's chains read alike, alone or beside another leg", async () => {

@@ -13,7 +13,7 @@ import { call, conn } from '../lib/conn'
 import { exactPx } from '../lib/format'
 import { haptic } from '../lib/haptics'
 import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
-import { aside, stagedWords, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
+import { aside, stagedLines, stagedWords, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useNetPrices, useQuoteSubs } from '../lib/subs'
@@ -343,16 +343,21 @@ function StagedBar({ draft, width, height, slim, onRisk, onTrade }: { draft: Tic
   const pad = tight ? { padding: '0 5px' } : undefined
   const fresh = !isNew ? '' : legsW('New order ') <= room ? 'New order ' : 'New '
   const oneLine = slim && nameW + 12 + legsW(fresh) <= room
+  // legs that name their own dates run long: at large text the lines draw in as far as their standard size,
+  // and where one line still does not hold the legs, the first ones stand beside the name, for the price
+  const lines = stagedLines(words.legs, legsW(fresh) <= room * k)
+  const longest = lines.first ? Math.max(lblW(`${name} ${lines.first}`), pageWidth(lines.rest, 11.5) * k) : legsW(fresh)
+  const drawn = Math.max(1 / k, Math.min(1, room / longest))
   return (
     <div className="row bar" style={{ flex: 'none', height, boxSizing: 'border-box', padding: '0 10px', gap: tight ? 6 : 8, borderTop: '1px solid var(--line)', backgroundColor: 'var(--panel-2)' }} data-testid="staged-bar">
       <div className={oneLine ? 'row grow' : 'col grow'} style={{ gap: oneLine ? 12 : 1, overflow: 'hidden' }}>
-        <span className="lbl stagedLine" data-testid="staged-name">
+        <span className="lbl stagedLine" style={lines.first ? { fontSize: pt(10 * drawn) } : undefined} data-testid="staged-name">
           <span className="strong">{name}</span>
-          {nameW <= room ? ` · ${price}` : ''}
+          {lines.first ? ` ${lines.first}` : nameW <= room ? ` · ${price}` : ''}
         </span>
-        <span style={{ fontSize: pt(11.5) }} className="muted stagedLine" data-testid="staged-legs">
-          {isNew ? <span className="accent">{fresh}</span> : null}
-          {legs}
+        <span style={{ fontSize: pt(11.5 * drawn) }} className="muted stagedLine" data-testid="staged-legs">
+          {isNew && !lines.first ? <span className="accent">{fresh}</span> : null}
+          {lines.rest}
         </span>
       </div>
       {isNew ? (

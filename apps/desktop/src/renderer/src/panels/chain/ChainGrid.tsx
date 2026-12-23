@@ -53,6 +53,8 @@ const MARK_GAP = 2
 const MARK_CHIP_W = 4
 /** The gutter always holds the fullest strike: a leg, a position, a buy and a sell order. The columns never move for a mark. */
 const GUTTER_LEAST = MARK_GAP + 4 * (MARK_CHIP_W + MARK_GAP)
+/** What the gutter keeps where one more column fits for it: the heading names spot then. */
+const GUTTER_LEAN = 36
 /** Middle-aligned digits sit high in a font's box: one pixel down centres them in the row. */
 const TEXT_Y = ROW_H / 2 + 1
 /** Half the height of a digit. */
@@ -109,14 +111,16 @@ type Widths = Map<WidthId, number>
 const startWidths = (): Widths => new Map<WidthId, number>([...CHAIN_COLUMNS.map((c) => [c.id, c.width] as const), ['strike', 0], ['spot', 0]])
 
 /** Nothing is squeezed below its text: a panel narrower than `w` scrolls sideways, under the strikes. */
-function layoutColumns(panelW: number, chosen: readonly ChainColumnId[], widths: Widths, roomyStrike: number, wideStrike: number): Layout & { w: number } {
+function layoutColumns(panelW: number, chosen: readonly ChainColumnId[], widths: Widths, leanStrike: number, roomyStrike: number, wideStrike: number): Layout & { w: number } {
   const quotes = 2 * (widths.get('bid')! + widths.get('ask')!)
   // What a panel has to spare goes to the strikes first (for marks and the levels' names), then to more columns,
   // and what these leave half to the strikes again, up to `wideStrike`, and half to every column.
   let strikeW = Math.max(widths.get('strike')!, Math.min(roomyStrike, panelW - quotes))
   const w = Math.max(panelW, strikeW + quotes)
-  const fit = visibleChainColumns(chosen, Math.floor((w - strikeW) / 2), 0, widths)
-  strikeW += Math.max(0, Math.min(wideStrike - strikeW, (w - strikeW) / 2 - fit.reduce((sum, c) => sum + c.width, 0)))
+  const fit = visibleChainColumns(chosen, Math.floor((w - Math.min(strikeW, leanStrike)) / 2), 0, widths)
+  const taken = fit.reduce((sum, c) => sum + c.width, 0)
+  strikeW = Math.min(strikeW, w - 2 * taken)
+  strikeW += Math.max(0, Math.min(wideStrike - strikeW, (w - strikeW) / 2 - taken))
   const strikeX = Math.floor((w - strikeW) / 2)
   const place = (cols: ChainColumn[], right: Right, from: number, to: number): Col[] => {
     const extra = (to - from - cols.reduce((s, c) => s + c.width, 0)) / cols.length
@@ -545,11 +549,15 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const y0 = y + (ROW_H - 1 - MARK_H) / 2
       /** the inner edge of the next mark, from the strike's digits */
       let at = MARK_GAP
-      marksOf(r, right).forEach(({ label, style, color }, i, all) => {
-        const rest = (all.length - 1 - i) * (MARK_CHIP_W + MARK_GAP)
+      const marks = marksOf(r, right)
+      // closer together where the narrowest panel has less than room for four
+      const step = Math.max(1, Math.min(MARK_CHIP_W + MARK_GAP, Math.floor((gutter - MARK_GAP) / marks.length)))
+      const chip = Math.max(1, step - MARK_GAP)
+      marks.forEach(({ label, style, color }, i, all) => {
+        const rest = (all.length - 1 - i) * step
         const full = markWidth(label)
         const whole = at + full + MARK_GAP + rest <= gutter
-        const mw = whole ? full : MARK_CHIP_W
+        const mw = whole ? full : chip
         const x0 = right === 'call' ? strikeX + gutter - at - mw : strikeX + layout.strikeW - gutter + at
         if (style === 'order') {
           ctx.strokeStyle = color
@@ -562,7 +570,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
           ctx.globalAlpha = 1
         }
         if (whole) text(label, x0 + mw / 2, y0 + MARK_H / 2 + 0.5, theme.fontSub, style === 'leg' ? '#0a0a0a' : color)
-        at += mw + MARK_GAP
+        at += whole ? full + MARK_GAP : step
       })
     }
 
@@ -731,9 +739,11 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       dpr = window.devicePixelRatio || 1
       atlas = tryGetNumericAtlas(dpr, theme)
       // the narrowest strike column: its text and room for marks, or spot over it
-      const least = Math.max(widths.get('strike')!, widestStrike + 2 * GUTTER_LEAST)
+      // (less for the marks before there is none for a price)
+      const marksRoom = Math.max(PAD_X, Math.min(GUTTER_LEAST, Math.floor((panelW - widths.get('ask')! - widestStrike) / 2)))
+      const least = Math.max(widths.get('strike')!, widestStrike + 2 * marksRoom)
       const spare = Math.ceil(Math.max(nameRoom, twoMarks, widths.get('spot')!))
-      ;({ w, ...layout } = layoutColumns(panelW, live.current.columns, new Map(widths).set('strike', least), widestStrike + 2 * spare, widestStrike + 2 * GUTTER_WIDE))
+      ;({ w, ...layout } = layoutColumns(panelW, live.current.columns, new Map(widths).set('strike', least), Math.max(least, widestStrike + 2 * GUTTER_LEAN), widestStrike + 2 * spare, widestStrike + 2 * GUTTER_WIDE))
       gutter = Math.floor((layout.strikeW - widestStrike) / 2)
       // Measured with the grid in it: a scrollbar under the columns takes some of the height.
       scrollEl.style.overflow = ''

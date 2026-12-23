@@ -92,6 +92,7 @@ Every layout reads the same stores (symbol, staged order, chart and lists). Unfo
   - Too many failed attempts, or turning Face ID off for the app in iPhone Settings, do not open it.
   - With a lock on (on open or after idle), the same window covers the app in the app switcher.
   - The app stays paired until you unpair it or the server revokes it; a revoked device is told so and stops.
+  - iOS keeps the keys when the app is deleted. An app with no pairing drops them when it pairs, so after a reinstall the phone is a new device with the new code's permissions, and its Face ID key is set up again.
 - **Launch cache.** The cache of quotes, account and lists sits in the app's sandbox (One.Storage) so the first frame has content. Keys live only in the Secure Enclave and keychain.
 - **Order calls.** They all go through `lib/orders.ts`, on the server's order intents (PROTOCOL.md, "Order intents"). The steps are in `lib/orderFlow.ts` and `lib/ticketMachine.ts`: editing → reviewing → reviewed → sending → sent.
   - The server stores the reviewed order. The app shows that stored order, in words made from it and not from the ticket, signs it, and sends only its id and account.

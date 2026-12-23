@@ -2,12 +2,12 @@ import { expect, test } from 'one/test'
 import { exists, fixture, shows, type, until } from './support/app'
 import { testServer } from './support/server'
 
-// Pair once with a link, register the biometric trade key, land on live data.
+// Pair a new install once with a link, register the biometric trade key, land on live data.
 test(
-  'pairing: link → device key → trade key → live watchlist',
+  'pairing: link → device key → new install note → trade key → live watchlist',
   async () => {
     const s = await testServer()
-    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', pose: 'closed' })
+    const app = await fixture({ reset: '1', fresh: '1', canvas: '0', biometry: 'pass', lock: '0', pose: 'closed' })
     await until(app, shows(app, 'Pair with your server'), 'pairing screen')
 
     // a wrong code is refused and nothing is stored
@@ -17,7 +17,11 @@ test(
 
     await type(app, 'pair-link', s.pairLink(['read', 'preview', 'trade', 'modify']))
     await app.getByTestId('pair-submit').tap()
+    // said once, before anything else: this phone knows of no earlier sends
+    await until(app, exists(app, 'new-install'), 'the note of a new install')
+    await app.getByTestId('new-install-done').tap()
     await until(app, exists(app, 'tradekey-enable'), 'trade key prompt')
+    expect(await app.getByTestId('new-install').count()).toBe(0)
     await app.getByTestId('tradekey-enable').tap()
     await until(app, exists(app, 'tab-watch'), 'the app')
     await until(app, async () => (await app.getByText('LIVE').count()) > 0, 'live connection')

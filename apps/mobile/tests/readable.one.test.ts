@@ -48,13 +48,17 @@ for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[]) {
 // What stands instead of the desk before it is set up. Both scroll.
 for (const pose of Object.keys(DUO_POSES) as (keyof typeof DUO_POSES)[])
   test(
-    `readable: ${pose}, pairing and the trade key`,
+    `readable: ${pose}, pairing, the note of a new install and the trade key`,
     async () => {
       const s = await testServer()
-      const app = await fixture({ reset: '1', canvas: '0', biometry: 'lockout', lock: '0', audit: '1', pose })
+      const app = await fixture({ reset: '1', fresh: '1', canvas: '0', biometry: 'lockout', lock: '0', audit: '1', pose })
       const bad: string[] = []
-      for (const [screen, there] of [['pairing', 'pairing'], ['trade key', 'tradekey-setup']]) {
-        if (screen === 'trade key') await refixture(app, { pair: s.pairLink(['read', 'preview', 'trade', 'modify']) })
+      for (const [screen, there] of [['pairing', 'pairing'], ['new install', 'new-install'], ['trade key', 'tradekey-setup']]) {
+        if (screen === 'new install') await refixture(app, { pair: s.pairLink(['read', 'preview', 'trade', 'modify']) })
+        if (screen === 'trade key') {
+          await refixture(app, { pose, text: SIZES[0] })
+          await app.getByTestId('new-install-done').tap()
+        }
         await until(app, exists(app, there), screen)
         for (const text of SIZES) {
           await refixture(app, { pose, text })

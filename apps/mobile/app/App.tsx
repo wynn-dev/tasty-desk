@@ -3,6 +3,7 @@ import { One } from 'one'
 import { useEffect, useState } from 'react'
 import { watchCache } from '../lib/cache'
 import { conn, start, watchAppState } from '../lib/conn'
+import { newInstall, setNewInstall } from '../lib/install'
 import { noteActivity, watchLock } from '../lib/lock'
 import { mark } from '../lib/perf'
 import { readJson, writeJson } from '../lib/persist'
@@ -12,7 +13,7 @@ import { auditing } from '../lib/testing'
 import { forcedText, measuredText } from '../lib/textScale'
 import { auditScreen } from './audit'
 import { ApprovalSheet, LockCover } from './Overlays'
-import { Pairing, TradeKeySetup } from './Pairing'
+import { NewInstallNote, Pairing, TradeKeySetup } from './Pairing'
 import { useWindowShape } from './reserve'
 import { Shell } from './Shell'
 import { TextProbe } from './TextProbe'
@@ -24,6 +25,9 @@ import { useDark } from './theme'
 export function App({ pairLink }: { pairLink?: string } = {}) {
   const paired = useStore(conn, (c) => !!c.pairing)
   const tradeKey = useStore(conn, (c) => c.tradeKey)
+  const isNew = useStore(newInstall)
+  // an open sheet, and what it was told, belong to the server and environment they came from
+  const desk = useStore(conn, (c) => `${c.pairing?.serverId} ${c.status?.env}`)
   const dark = useDark()
   const [link, setLink] = useState<string | undefined>(pairLink)
   const [keyLater, setKeyLater] = useState(() => !!readJson<number>('td.tradekey.later'))
@@ -47,6 +51,8 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
     <div className={dark ? 'td' : 'td td-light'} onPointerDown={noteActivity} style={{ position: 'relative' }}>
       {!paired ? (
         <Pairing initialLink={link} />
+      ) : isNew ? (
+        <NewInstallNote onDone={() => setNewInstall(false)} />
       ) : tradeKey === 'setup' && !keyLater ? (
         // instead of the desk, not over it: VoiceOver reads what lies behind a cover
         <TradeKeySetup
@@ -56,7 +62,7 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
           }}
         />
       ) : (
-        <Shell />
+        <Shell key={desk} />
       )}
       {paired ? <ApprovalSheet /> : null}
       <LockCover />

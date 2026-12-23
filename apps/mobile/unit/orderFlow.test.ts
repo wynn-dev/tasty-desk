@@ -207,4 +207,22 @@ describe('order flow', () => {
     expect(isLostAnswer(new RpcError(ERR.forbidden, ''))).toBe(false)
     expect(isLostAnswer(new Error(''))).toBe(false)
   })
+
+  it('leaving the server stops asking what became of a lost send, and tells nobody', async () => {
+    let answer!: (i: OrderIntent) => void
+    const { api, sink, flow } = setup(
+      () => Promise.reject(new RpcError(ERR.connectionLost, 'lost')),
+      () => new Promise((r) => (answer = r))
+    )
+    await flow.review(params, label)
+    await flow.send()
+    expect(api.get).toHaveBeenCalledTimes(1)
+    flow.leave()
+    expect(flow.phase.get()).toEqual({ kind: 'editing' })
+    answer(intentOf({ updatedAt: 3000 }))
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(api.get).toHaveBeenCalledTimes(1)
+    expect(sink.put).not.toHaveBeenCalled()
+    expect(flow.phase.get()).toEqual({ kind: 'editing' })
+  })
 })

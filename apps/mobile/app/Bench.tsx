@@ -93,9 +93,10 @@ export function Bench({ mode, seconds = 10, rate = 900 }: { mode: 'text' | 'canv
     <div className="td">
       <div className="row" style={{ height: 30, gap: 12, padding: '0 12px', paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <span className="lbl">bench · {grid}</span>
-        <span className="mono" data-testid="bench-result">
+        {/* a control: the test runner reads the text of nothing else */}
+        <button type="button" className="mono" style={{ padding: 0, border: 0, textAlign: 'left' }} data-testid="bench-result">
           {result ? JSON.stringify(result) : 'running'}
-        </span>
+        </button>
       </div>
       {mode === 'surface' ? (
         <SpinningSurface spin={spin} draws={draws} />

@@ -65,6 +65,17 @@ onServer('intent', (i) => {
   for (const flow of flows) flow.note(i)
 })
 
+// Another server, or environment: what was reviewed or sent at the last one is not this one's, nor is
+// the ticket, which can hold its quotes, chain and positions.
+onServer('left', () => {
+  clearTimeout(asking)
+  for (const flow of flows) flow.leave()
+  reviewedFrom = ''
+  changing = cancelling = undefined
+  noRecord.set([])
+  ticket.set(emptyDraft())
+})
+
 // A replacement client has no history. Even a finished order can get a
 // corrected fill. Read the displayed results the SDK isn't already refreshing.
 onServer('ready', () => {
@@ -291,12 +302,15 @@ async function once<T>(key: string, fn: () => Promise<T>): Promise<T> {
 export const bracketMates = (o: Order, orders: readonly Order[] = []) =>
   o.complexOrderId ? orders.filter((x) => x.complexOrderId === o.complexOrderId && x.accountNumber === o.accountNumber && x.id !== o.id && isWorking(x)) : []
 
+/** An answer of the server this phone was with when it asked. */
+const putFrom = (c: TastyDeskClient | null, i: OrderIntent) => void (c === getClient() && putIntents(i))
+
 /** Look again for what became of an action whose outcome is unknown. Sends nothing to the market. */
-export const recheck = async (i: OrderIntent) => putIntents(await call('intents.recheck', { intentId: i.id }))
+export const recheck = async (i: OrderIntent) => putFrom(getClient(), await call('intents.recheck', { intentId: i.id }))
 /** Seen: stop showing the warning on this phone. The server keeps checking. */
 export async function acknowledge(i: OrderIntent): Promise<void> {
   try {
-    putIntents(await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
+    putFrom(getClient(), await call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome }))
   } catch (e) {
     if (!(e instanceof RpcError) || e.code !== ERR.notFound) throw e
     letGo(i.id)
@@ -321,9 +335,10 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
     if (!approved) return call('approvals.respond', { id: a.id, approved: false })
     if (a.intentId && shown?.id !== a.intentId) throw new Error('Not approved: the review of this order is not on screen yet')
     // approving sends the agent's order: this phone follows it like its own
+    const from = getClient()
     if (shown)
       return signed(shown, (c, confirm) => c.approveConfirmed(a, confirm, describeApproval(a))).catch((e) => {
-        if (isLostAnswer(e)) {
+        if (isLostAnswer(e) && from === getClient()) {
           putLost(shown)
           void askSent()
         }

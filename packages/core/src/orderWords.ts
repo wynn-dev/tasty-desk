@@ -103,6 +103,33 @@ export function priceText(v: number): string {
   return Number(text) === v ? text : String(v)
 }
 
+/** The prices an order of this type has. A type we do not know has whatever it came with. */
+function pricesFor(o: Priced): ('stop' | 'limit' | 'price')[] {
+  if (/\bMarket$/.test(o.orderType)) return []
+  if (o.orderType === 'Limit') return ['limit']
+  if (o.orderType === 'Stop') return ['stop']
+  if (o.orderType === 'Stop Limit') return ['stop', 'limit']
+  const known = [...(o.stopTrigger !== undefined ? (['stop'] as const) : []), ...(o.price !== undefined ? (['limit'] as const) : [])]
+  return known.length ? known : ['price']
+}
+const priceOf = (o: Priced, which: 'stop' | 'limit' | 'price') => (which === 'stop' ? o.stopTrigger : o.price)
+
+/** The prices of an order that its report does not say: "limit unknown". */
+export const unknownPrices = (o: Priced): string[] => pricesFor(o).flatMap((p) => (priceOf(o, p) === undefined ? `${p} unknown` : []))
+
+/**
+ * What an order in the account asks for, one text per price: "stop 95.00", "94.50 db".
+ * "MKT" is a market order and nothing else: a price its report lacks is said to be unknown.
+ */
+export function orderPrices(o: Priced): string[] {
+  const prices = pricesFor(o).map((p) => {
+    const v = priceOf(o, p)
+    if (v === undefined) return `${p} unknown`
+    return p === 'stop' ? `stop ${priceText(v)}` : `${priceText(v)}${o.priceEffect ? ` ${o.priceEffect === 'Debit' ? 'db' : 'cr'}` : ''}`
+  })
+  return prices.length ? prices : ['MKT']
+}
+
 /** A price as it is sent; "?" where there is none (yet). */
 const px = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? priceText(v) : '?')
 

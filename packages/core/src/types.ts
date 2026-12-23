@@ -1,5 +1,6 @@
 // Types shared by the server, the protocol SDK and every client. Keep this file
 // free of runtime imports so it can be used from any process or platform.
+import type { LostExit } from './brackets'
 
 export type Env = 'sandbox' | 'production' | 'mock'
 
@@ -892,6 +893,8 @@ export interface OrderIntent {
   wasUnknown?: boolean
   /** set by the desktop: this computer still follows what comes of its send, so a failure must still be reported */
   followed?: boolean
+  /** set by the desktop: the exits this bracket of this computer lost, not dismissed yet */
+  lostExits?: LostExit[]
   /** set by the desktop: this computer sent it, as the device it is now or as one it was before it was paired again */
   own?: boolean
   /** set by the apps: an intent of a simulator that was restarted since; no server has it any more */

@@ -1,0 +1,207 @@
+import { describe, expect, it } from 'vitest'
+import { bracketExits, type BracketFacts } from '../src/brackets'
+import { isDone } from '../src/orderStatus'
+import type { IntentBrokerOrder, Order, OrderIntent } from '../src/types'
+
+// A bracket of 10 MSFT: entry 1, take profit 2, stop loss 3. What takes the place of one is numbered from 4.
+interface Is {
+  id: string
+  type: 'Limit' | 'Stop' | 'Stop Limit'
+  status: string
+  filled?: number
+  reason?: string
+  entry?: boolean
+  /** took the place of */
+  from?: string
+}
+const entry = (status: string, extra: Partial<Is> = {}): Is => ({ id: '1', type: 'Limit', status, entry: true, ...extra })
+const tp = (status: string, extra: Partial<Is> = {}): Is => ({ id: '2', type: 'Limit', status, ...extra })
+const sl = (status: string, extra: Partial<Is> = {}): Is => ({ id: '3', type: 'Stop', status, ...extra })
+const rejected = { reason: 'Exchange closed.' }
+
+const row = (o: Is): IntentBrokerOrder => ({ id: o.id, status: o.status, role: o.id === '1' ? 'trigger' : 'exit', quantity: 10, filledQuantity: o.filled ?? (o.status === 'Filled' ? 10 : undefined), rejectReason: o.reason, updatedAt: 5 })
+const leg = (o: Pick<Is, 'entry'>) => ({ symbol: 'MSFT', 'instrument-type': 'Equity', quantity: 10, action: o.entry ? 'Buy to Open' : 'Sell to Close' })
+const inAccount = (o: Is, extra: object = {}) =>
+  ({ id: o.id, accountNumber: '5WT00001', status: o.status, orderType: o.type, complexOrderId: '50', replacesOrderId: o.from, rejectReason: o.reason, updatedAt: 5, legs: [{ ...leg(o), filled: o.filled }], ...extra }) as unknown as Order
+const bracket = (rows: IntentBrokerOrder[], orders: object[] = [{ 'order-type': 'Limit', legs: [leg({})] }, { 'order-type': 'Stop', legs: [leg({})] }]) =>
+  ({ id: 'b', operation: 'bracket', outcome: 'accepted', accountNumber: '5WT00001', env: 'mock', createdAt: 1, updatedAt: 5, request: { 'trigger-order': { legs: [leg({ entry: true })] }, orders }, broker: { orderId: '1', complexOrderId: '50', orders: rows } }) as unknown as OrderIntent
+const action = (operation: string, extra: object) => ({ id: 'x', operation, outcome: 'accepted', accountNumber: '5WT00001', env: 'mock', createdAt: 2, ...extra }) as unknown as OrderIntent
+/** a cancel from Tasty Desk that was for exactly `targets`; what the server found beside them since is not */
+const cancel = (targets: string[], outcome = 'accepted', members: string[] = []) => action('cancel', { targetComplexOrderId: '50', outcome, broker: { orders: [...targets.map((id) => ({ id, role: 'target' })), ...members.map((id) => ({ id, role: 'member' }))] } })
+const change = (from: string, to: string | undefined, outcome = 'accepted') => action('replace', { targetOrderId: from, outcome, broker: to && { orderId: to, orders: [] } })
+
+const LATER = 1e9
+/** as it is once nothing more is about to be heard */
+const look = (all: Is[], intents: OrderIntent[] = [], orders = all.map((o) => inAccount(o)), before?: BracketFacts) => {
+  const i = bracket(all.map(row))
+  return bracketExits(i, { orders, intents }, bracketExits(i, { orders, intents }, before, 0).facts, LATER)
+}
+
+const TP = 'take profit'
+const SL = 'stop loss'
+/** `lost`: which exits are said to be gone, and with which ended orders. `later`: where that is different when the app is first opened a day after, as the account then lists only what works. */
+const CASES: [string, Is[], OrderIntent[], { lost: string[]; ended?: string; ifFilled?: true }, { lost: string[]; ended?: string }?][] = [
+  // nothing to say
+  ['both work', [entry('Filled'), tp('Live'), sl('Live')], [], { lost: [] }],
+  ['both wait for the entry', [entry('Live'), tp('Contingent'), sl('Contingent')], [], { lost: [] }],
+  ['the take profit filled', [entry('Filled'), tp('Filled'), sl('Cancelled')], [], { lost: [] }],
+  ['the stop filled', [entry('Filled'), tp('Cancelled'), sl('Filled')], [], { lost: [] }],
+  ['the take profit filled and the stop was rejected', [entry('Filled'), tp('Filled'), sl('Rejected')], [], { lost: [] }],
+  ['both were cancelled from here', [entry('Filled'), tp('Cancelled'), sl('Cancelled')], [cancel(['2', '3'])], { lost: [] }],
+  // a day later the account no longer tells that it was the stop
+  ['the stop was cancelled from here', [entry('Filled'), tp('Live'), sl('Cancelled')], [cancel(['3'])], { lost: [] }, { lost: [SL], ended: '#3 Cancelled' }],
+  ['the entry never filled', [entry('Cancelled'), tp('Cancelled'), sl('Cancelled')], [], { lost: [] }],
+  ['the entry never filled and an exit was rejected', [entry('Rejected'), tp('Cancelled'), sl('Rejected')], [], { lost: [] }],
+  ['the entry was changed and never filled', [entry('Cancelled'), entry('Expired', { id: '4', from: '1' }), tp('Cancelled'), sl('Cancelled')], [], { lost: [] }],
+  ['the stop was changed and works', [entry('Filled'), tp('Live'), sl('Cancelled'), sl('Live', { id: '5', from: '3' })], [], { lost: [] }],
+  ['a change of the stop was rejected and the stop still works', [entry('Filled'), tp('Live'), sl('Live'), sl('Rejected', { id: '5', from: '3' })], [], { lost: [] }],
+  ['the stop became a stop limit', [entry('Filled'), tp('Live'), sl('Cancelled'), sl('Live', { id: '5', from: '3', type: 'Stop Limit' })], [], { lost: [] }],
+  // the first report
+  ['the stop was rejected', [entry('Filled'), tp('Live'), sl('Rejected', rejected)], [], { lost: [SL], ended: '#3 Rejected: Exchange closed' }],
+  ['the take profit was rejected', [entry('Filled'), tp('Rejected', rejected), sl('Live')], [], { lost: [TP], ended: '#2 Rejected: Exchange closed' }],
+  ['the stop expired', [entry('Filled'), tp('Live'), sl('Expired')], [], { lost: [SL], ended: '#3 Expired' }],
+  ['the stop was cancelled elsewhere', [entry('Filled'), tp('Live'), sl('Cancelled')], [], { lost: [SL], ended: '#3 Cancelled' }],
+  ['both are gone', [entry('Filled'), tp('Cancelled'), sl('Rejected')], [], { lost: [TP, SL], ended: '#2 Cancelled, #3 Rejected' }],
+  ['the entry filled in part, and the stop was rejected', [entry('Cancelled', { filled: 4 }), tp('Live'), sl('Rejected')], [], { lost: [SL], ended: '#3 Rejected' }],
+  ['the entry filled in part, and both work', [entry('Cancelled', { filled: 4 }), tp('Live'), sl('Live')], [], { lost: [] }],
+  ['the take profit filled in part, and the stop was cancelled', [entry('Filled'), tp('Cancelled', { filled: 3 }), sl('Cancelled')], [], { lost: [TP, SL], ended: '#2 Cancelled, 3 of 10 filled, #3 Cancelled' }],
+  ['the entry works, and the stop was rejected', [entry('Live'), tp('Contingent'), sl('Rejected')], [], { lost: [SL], ended: '#3 Rejected', ifFilled: true }],
+  // the entry was changed while nobody looked (M1, M8)
+  ['the entry was changed elsewhere, and the stop was rejected', [entry('Cancelled'), tp('Live'), sl('Rejected'), entry('Filled', { id: '4', from: '1' })], [], { lost: [SL], ended: '#3 Rejected' }],
+  ['the entry was changed elsewhere, and both were rejected', [entry('Cancelled'), tp('Rejected'), sl('Rejected'), entry('Filled', { id: '4', from: '1' })], [], { lost: [TP, SL], ended: '#2 Rejected, #3 Rejected' }],
+  ['the entry was changed elsewhere, and both work', [entry('Cancelled'), tp('Live'), sl('Live'), entry('Filled', { id: '4', from: '1' })], [], { lost: [] }],
+  ['the entry was changed here, and the stop was rejected', [entry('Cancelled'), tp('Live'), sl('Rejected'), entry('Filled', { id: '4', from: '1' })], [change('1', '4')], { lost: [SL], ended: '#3 Rejected' }],
+  ['the entry was changed here and waits, and the stop was rejected', [entry('Cancelled'), tp('Contingent'), sl('Rejected'), entry('Live', { id: '4', from: '1' })], [change('1', '4')], { lost: [SL], ended: '#3 Rejected', ifFilled: true }],
+  // what a cancel from here was not for (M9)
+  ['a new stop came after the group was cancelled from here, and was cancelled elsewhere', [entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Cancelled', { id: '5', from: '3' })], [cancel(['2', '3'], 'accepted', ['5'])], { lost: [SL], ended: '#2 Cancelled, #3 Cancelled, #5 Cancelled' }, { lost: [TP, SL], ended: '#2 Cancelled, #3 Cancelled, #5 Cancelled' }],
+  ['the new stop was cancelled from here', [entry('Filled'), tp('Live'), sl('Cancelled'), sl('Cancelled', { id: '5', from: '3' })], [cancel(['5'])], { lost: [] }, { lost: [SL], ended: '#3 Cancelled, #5 Cancelled' }],
+  // a cancel nobody knows the outcome of excuses nothing, sent from this computer or from another device (M10, M11)
+  ...(['unknown', 'settled', 'rejected', 'refused', 'pending'] as const).flatMap((outcome): (typeof CASES)[number][] => [
+    [`the stop was rejected, and a cancel of both is ${outcome}`, [entry('Filled'), tp('Live'), sl('Rejected')], [cancel(['2', '3'], outcome)], { lost: [SL], ended: '#3 Rejected' }],
+    [`the stop was cancelled, and a cancel of both is ${outcome}`, [entry('Filled'), tp('Live'), sl('Cancelled')], [cancel(['2', '3'], outcome)], { lost: [SL], ended: '#3 Cancelled' }]
+  ]),
+  ['the stop was rejected or expired, whatever was cancelled from here', [entry('Filled'), tp('Cancelled'), sl('Rejected')], [cancel(['2', '3'])], { lost: [SL], ended: '#2 Cancelled, #3 Rejected' }, { lost: [TP, SL], ended: '#2 Cancelled, #3 Rejected' }],
+  // the stop became a limit (M12)
+  ['the stop became a limit, which works, and the take profit was rejected', [entry('Filled'), tp('Rejected', rejected), sl('Cancelled'), tp('Live', { id: '5', from: '3' })], [change('3', '5')], { lost: [SL], ended: '#2 Rejected: Exchange closed, #3 Cancelled' }],
+  ['the stop became a limit, and both work', [entry('Filled'), tp('Live'), sl('Cancelled'), tp('Live', { id: '5', from: '3' })], [change('3', '5')], { lost: [SL], ended: '#3 Cancelled' }],
+  ['the stop became a limit, which was rejected', [entry('Filled'), tp('Cancelled'), sl('Cancelled'), tp('Rejected', { id: '5', from: '3', ...rejected })], [change('3', '5'), cancel(['2'])], { lost: [TP, SL], ended: '#2 Cancelled, #3 Cancelled, #5 Rejected: Exchange closed' }],
+  // a cancel excuses only the exit it was for (M14)
+  ['the take profit was cancelled from here, and the stop became a limit', [entry('Filled'), tp('Cancelled'), sl('Cancelled'), tp('Live', { id: '5', from: '3' })], [cancel(['2']), change('3', '5')], { lost: [SL], ended: '#2 Cancelled, #3 Cancelled' }],
+  ['the stop became a limit, and both were cancelled from here', [entry('Filled'), tp('Cancelled'), sl('Cancelled'), tp('Cancelled', { id: '5', from: '3' })], [change('3', '5'), cancel(['2', '5'])], { lost: [] }],
+  // changed elsewhere and rejected (M13)
+  ['the stop was changed elsewhere, and the new one rejected', [entry('Filled'), tp('Live'), sl('Cancelled'), sl('Rejected', { id: '5', from: '3', ...rejected })], [], { lost: [SL], ended: '#3 Cancelled, #5 Rejected: Exchange closed' }]
+]
+
+describe('the exits a bracket asked for and no longer has', () => {
+  for (const [what, all, intents, soon, later = soon] of CASES)
+    for (const [opened, { lost, ended, ifFilled }] of [['soon', soon], ['a day later', later]] as [string, typeof soon][])
+      it(`${what}, opened ${opened}`, () => {
+        const x = look(all, intents, all.filter((o) => opened === 'soon' || !isDone(row(o))).map((o) => inAccount(o)))
+        expect(x.lost.map((l) => l.text)).toEqual(lost.map((exit) => `No ${exit} is working for bracket #50 (MSFT, …0001)${ifFilled ? ' if its entry filled' : ''}. Ended: ${ended}.`))
+        expect(x.lost.map((l) => l.brief)).toEqual(lost.map((exit) => `No ${exit} working · #50`))
+      })
+
+  it('an app that saw it happen says the same after the account dropped what ended', () => {
+    for (const [what, all, intents, soon] of CASES) {
+      const seen = look(all, intents)
+      const dropped = look(all, [], all.filter((o) => !isDone(row(o))).map((o) => inAccount(o)), seen.facts)
+      expect([what, dropped.lost]).toEqual([what, seen.lost])
+      expect(seen.lost.map((l) => l.exit)).toEqual(soon.lost)
+    }
+  })
+
+  it('a cancel from here excuses only the exit it was for, however long ago the account listed it', () => {
+    const before = look([entry('Filled'), tp('Live'), sl('Live')]).facts
+    const works = (o: Is) => [inAccount(o)]
+    expect(look([entry('Filled'), tp('Live'), sl('Cancelled')], [cancel(['3'])], works(tp('Live')), before)).toMatchObject({ lost: [], excused: [{ exit: SL }] })
+    const limit = tp('Live', { id: '5', from: '3' })
+    expect(look([entry('Filled'), tp('Cancelled'), sl('Cancelled'), limit], [cancel(['2']), change('3', '5')], works(limit), before)).toMatchObject({ lost: [{ exit: SL }], excused: [] })
+  })
+  it('nor does it excuse a later order that was that exit (M15)', () => {
+    const before = look([entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Live', { id: '4', from: '2' })], [cancel(['3']), change('2', '4')]).facts
+    const all = [entry('Filled'), tp('Cancelled'), sl('Cancelled'), sl('Cancelled', { id: '4', from: '2' }), tp('Live', { id: '5', from: '4' })]
+    for (const orders of [all, all.slice(-1)]) expect(look(all, [cancel(['3']), change('2', '4')], orders.map((o) => inAccount(o)), before)).toMatchObject({ lost: [{ exit: SL }], excused: [] })
+  })
+  it('nor an earlier one that worked beside it (M16)', () => {
+    const at = (three: Is, ...more: Is[]) => [entry('Filled'), tp('Cancelled'), three, sl('Cancelled', { id: '4', from: '2' }), ...more]
+    const here = [change('2', '4'), cancel(['4'])]
+    const before = look(at(sl('Live')), here).facts
+    const limit = tp('Live', { id: '5', from: '3' })
+    for (const orders of [at(sl('Cancelled'), limit), [limit]]) expect(look(at(sl('Cancelled'), limit), here, orders.map((o) => inAccount(o)), before)).toMatchObject({ lost: [{ exit: SL, ended: ['3'] }] })
+    // both cancelled from here
+    expect(look(at(sl('Cancelled')), [...here, cancel(['3'])])).toMatchObject({ lost: [], excused: [{ exit: TP }, { exit: SL }] })
+  })
+  it('of two orders that took the place of one, one that is that exit and was not rejected is enough', () => {
+    const all = (five: string) => [entry('Filled'), tp('Live'), sl('Cancelled'), tp('Rejected', { id: '4', from: '3' }), sl(five, { id: '5', from: '3' })]
+    expect(look(all('Cancelled'), [cancel(['5'])])).toMatchObject({ lost: [], excused: [{ exit: SL }] })
+    expect(look(all('Rejected'), [cancel(['5'])])).toMatchObject({ lost: [{ exit: SL, ended: ['3', '5'] }] })
+  })
+  it('all exits taken off from here says nothing of one that was never heard of', () => {
+    expect(look([entry('Filled'), tp('Cancelled')], [cancel(['2'])]).lost.map((l) => l.exit)).toEqual([SL])
+  })
+  it('one that was only asked for one exit has only that one to lose', () => {
+    const i = bracket([row(entry('Filled')), row(sl('Rejected'))], [{ 'order-type': 'Stop', legs: [leg({})] }])
+    expect(bracketExits(i, { orders: [], intents: [] }).lost.map((l) => l.exit)).toEqual([SL])
+  })
+  it('a plain order and a bracket that never went out have none', () => {
+    expect(look([]).lost).toEqual([])
+    expect(bracketExits({ ...bracket([]), outcome: 'rejected' }, { orders: [], intents: [] })).toMatchObject({ lost: [], over: true, filled: false })
+  })
+  it('an exit outside the group counts when it took the place of one of its orders, and another account never does', () => {
+    const at = (extra: object) => look([entry('Filled'), tp('Live'), sl('Cancelled')], [], [inAccount(entry('Filled')), inAccount(tp('Live')), inAccount(sl('Cancelled')), inAccount(sl('Live', { id: '5' }), extra)]).lost.length
+    expect(at({ complexOrderId: undefined, replacesOrderId: '3' })).toBe(0)
+    expect(at({ complexOrderId: undefined })).toBe(1)
+    expect(at({ accountNumber: '5WT00002', replacesOrderId: '3' })).toBe(1)
+  })
+  it('the entry is known by what it does, whatever it is tagged and typed', () => {
+    const all = [entry('Cancelled'), entry('Live', { id: '4', from: '1', type: 'Stop' }), tp('Live'), sl('Rejected')]
+    expect(look(all, [], all.map((o) => inAccount(o, { complexOrderTag: 'OTOCO::order' }))).lost.map((l) => l.exit)).toEqual([SL])
+  })
+})
+
+describe('what is about to be heard is waited for, a few seconds and no longer', () => {
+  const works = [entry('Filled'), tp('Live')]
+  const orders = [...works, sl('Cancelled')].map((o) => inAccount(o))
+  const cases: [string, Is[], OrderIntent[]][] = [
+    ['a change of the stop has no answer yet', [...works, sl('Cancelled')], [change('3', undefined, 'pending')]],
+    ['a change of the stop was accepted, and the new one is nowhere yet', [...works, sl('Cancelled')], [change('3', '5')]],
+    ['the account does not list the new one yet', [...works, sl('Cancelled'), sl('Live', { id: '5' })], []],
+    ['a cancel of the stop has no answer yet', [...works, sl('Cancelled')], [cancel(['3'], 'pending')]],
+    ['the stop is not listed anywhere yet', works, []]
+  ]
+  for (const [what, all, intents] of cases)
+    it(what, () => {
+      const i = bracket(all.map(row))
+      const known = { orders: all === works ? orders.slice(0, 2) : orders, intents }
+      const first = bracketExits(i, known, undefined, 1000)
+      expect(first).toMatchObject({ wait: 5000, over: false })
+      const second = bracketExits(i, known, first.facts, 5999)
+      expect(second.wait).toBe(1)
+      expect(bracketExits(i, known, second.facts, 6000)).toMatchObject({ wait: 0, lost: [{ exit: SL }] })
+      // also when the clock was set back meanwhile
+      expect(bracketExits(i, known, second.facts, 10).wait).toBe(5000)
+    })
+  it('nothing is, when an exit was rejected, whatever was asked for it', () => {
+    for (const x of [change('3', undefined, 'pending'), cancel(['2', '3'], 'pending'), cancel(['2', '3'], 'unknown')])
+      expect(bracketExits(bracket([...works, sl('Rejected')].map(row)), { orders, intents: [x] })).toMatchObject({ wait: 0, lost: [{ exit: SL }] })
+  })
+  it('nor when its change was refused', () => {
+    expect(bracketExits(bracket([...works, sl('Cancelled')].map(row)), { orders, intents: [change('3', undefined, 'refused')] })).toMatchObject({ wait: 0, lost: [{ exit: SL }] })
+  })
+  it('nor while a change or a cancel is on its way for an exit that still works', () => {
+    const all = [...works, sl('Rejected')]
+    expect(bracketExits(bracket(all.map(row)), { orders: all.map((o) => inAccount(o)), intents: [change('2', undefined, 'pending'), cancel(['2'], 'unknown')] })).toMatchObject({ wait: 0, lost: [{ exit: SL }] })
+  })
+})
+
+it('a bracket is over when none of its orders works, and all of them are known', () => {
+  const over = (...all: Is[]) => look(all).over
+  expect(over(entry('Live'), tp('Rejected'), sl('Rejected'))).toBe(false)
+  expect(over(entry('Filled'))).toBe(false)
+  expect(over(entry('Filled'), tp('Live'), sl('Rejected'))).toBe(false)
+  expect(over(entry('Filled'), tp('Cancelled'))).toBe(false)
+  expect(over(entry('Filled'), tp('Filled'))).toBe(true)
+  expect(over(entry('Filled'), tp('Rejected'), sl('Rejected'))).toBe(true)
+  // until its fill is reported after all
+  expect(look([entry('Cancelled')])).toMatchObject({ over: true, filled: false })
+})

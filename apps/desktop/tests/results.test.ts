@@ -72,6 +72,17 @@ describe('the order in a result', () => {
   })
 })
 
+it('an exit a bracket lost is a problem of its own, whatever its entry came to', () => {
+  const lost = { exit: 'stop loss' as const, complexOrderId: '50', at: 30, ended: ['3'], brief: 'No stop loss working · #50', text: 'No stop loss is working for bracket #50 (MSFT, …A1). Ended: #3 Rejected.' }
+  const i = order({ operation: 'bracket', lostExits: [lost], broker: { orderId: '1', orders: [] } })
+  const all = orderResults([{ id: 'a', at: 20, accountNumber: 'A1', intent: i }], new Map([[i.id, i]]))
+  expect(all.map((r) => [r.ids, r.kind, r.accountNumber, r.text])).toEqual([
+    [['a/stop loss/3'], 'bad', 'A1', lost.text],
+    [['a'], 'ok', 'A1', 'Sent #1']
+  ])
+  expect(all[0].asked).toMatch(/MSFT/)
+})
+
 describe('the order of results', () => {
   const ids = (...all: OrderIntent[]) => orderResults([] as OrderResult[], new Map(all.map((i) => [i.id, i]))).map((r) => r.ids[0])
   const failed = { outcome: 'rejected', followed: true }

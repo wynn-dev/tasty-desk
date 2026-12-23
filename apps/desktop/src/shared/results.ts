@@ -1,3 +1,4 @@
+import type { LostExit } from '@tasty-desk/core/brackets'
 import { cancelResultText } from '@tasty-desk/core/cancels'
 import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
@@ -91,11 +92,14 @@ export interface ResultLine extends Verdict {
   seen?: OrderIntent[]
 }
 
+/** A lost exit is a result of its own: no ticket or New order that has its bracket's result hides or ends it. With another order that ended it is a new one. */
+export const lostId = (intentId: string, x: LostExit) => [intentId, x.exit, ...x.ended].join('/')
+
 const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, i?.clientRequestId].filter((x): x is string => !!x)
 
 /**
- * Every result there is to show, newest first. Unknown outcomes, fills, and
- * failures of what was sent come from the intents, so they also survive
+ * Every result there is to show, newest first. Unknown outcomes, fills,
+ * lost exits and failures of what was sent come from the intents, so they also survive
  * a restart; everything else from what main was asked for.
  */
 export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>): ResultLine[] {
@@ -105,7 +109,8 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
   const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: at(i), accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
   const lines = [
     ...cancelResults(all).map(({ intent, covers }) => line(intent, covers)),
-    ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i]))
+    ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i])),
+    ...all.flatMap((i) => (i.lostExits ?? []).map((x): ResultLine => ({ ids: [lostId(i.id, x)], at: x.at, accountNumber: i.accountNumber, asked: askedWords(i), kind: 'bad', text: x.text, brief: x.brief })))
   ]
   for (const r of results) {
     const i = r.intent && (intents.get(r.intent.id) ?? r.intent)

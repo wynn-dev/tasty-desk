@@ -1,0 +1,188 @@
+// What became of a bracket's exits. An entry that filled is only protected by
+// the exits that still work, so an exit that is gone is a result of its own,
+// beside the entry's. The same rule and words in every app.
+//
+// It says only what is known now: which exits work, and which orders ended.
+// Which of those was the stop, and why it ended, is left to who reads it.
+import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText } from './orderStatus'
+import { plainWords } from './orderWords'
+import { nameOf } from './symbols'
+import type { InstrumentType, IntentBrokerOrder, Order, OrderIntent } from './types'
+
+export type ExitName = 'take profit' | 'stop loss'
+const EXITS: ExitName[] = ['take profit', 'stop loss']
+
+/** Of its orders, by id, what was seen at some time and is true for good. Kept, as the account and the actions forget it. */
+export interface BracketFacts {
+  /** opens the position, or was to */
+  entries: string[]
+  /** which orders took its place: more than one, when the first was refused */
+  replacedBy: Record<string, string[]>
+  /** what a cancel from Tasty Desk, on any device, was for, once it is known to be accepted: not what came to the group later */
+  cancelled: string[]
+  /** which exit an order is, from when the account first listed it: a change makes a new order */
+  kinds: Record<string, ExitName>
+  /** since when more is about to be heard of it */
+  waiting: Record<string, number>
+}
+
+/** An exit the bracket asked for, and no order of it is now. */
+export interface LostExit {
+  exit: ExitName
+  complexOrderId?: string
+  at: number
+  /** its orders, or that may have been, of which no cancel from here tells why they are gone: with another one it is a new loss */
+  ended: string[]
+  /** "No stop loss is working for bracket #1000 (MSFT, …0001). Ended: #1002 Cancelled, #1003 Rejected: Exchange closed." */
+  text: string
+  /** where there is little room: "No stop loss working · #1000" */
+  brief: string
+}
+
+export interface BracketExits {
+  /** to be said */
+  lost: LostExit[]
+  /** gone as well, but no news: taken off from here, or no entry filled. One that was said before stays said until it is dismissed. */
+  excused: LostExit[]
+  /** ms until `lost` is certain: the next report may explain it. Look again then; until then nothing new is said. */
+  wait: number
+  /** nothing works any more: none can be lost later. Without a fill (`filled`) that is not the last word, as one can be reported late. */
+  over: boolean
+  filled: boolean
+  facts: BracketFacts
+}
+
+/** A change's new order, and what a cancel came to, are reported a moment after the old one's end. Never waited for longer. */
+const WAIT_MS = 5000
+
+type Json = Record<string, any>
+/** What an exit is, by its type now: a stop changed to a limit is a take profit. */
+const kindOf = (type: string): ExitName | undefined => (type === 'Limit' ? 'take profit' : type.startsWith('Stop') ? 'stop loss' : undefined)
+const actionsOf = (o: Json | undefined): string[] => ((o?.legs ?? []) as Json[]).map((l) => l.action)
+
+/**
+ * The exits a bracket asked for that no order of it is now, by the account's
+ * orders (which list every working one) and the actions of every device. None is
+ * lost once an exit filled in full. One is excused only when
+ * - no part of an entry can have filled, or
+ * - every order that was this exit is accounted for: it was Cancelled by an accepted
+ *   cancel from Tasty Desk, or another one that is this exit took its place. One of which
+ *   it is not known what it was is not accounted for, or
+ * - nothing works any more, and all of it was cancelled from here.
+ */
+export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; intents: Iterable<OrderIntent> }, before?: BracketFacts, now = Date.now()): BracketExits {
+  const entries = new Set(before?.entries)
+  const replacedBy = { ...before?.replacedBy }
+  const replace = (from: string, to: string) => (replacedBy[from] = [...new Set([...(replacedBy[from] ?? []), to])])
+  const cancelled = new Set(before?.cancelled)
+  const kinds = { ...before?.kinds }
+  const expected = new Set<string>()
+  const group = i.broker?.complexOrderId
+  if (i.broker?.orderId) entries.add(i.broker.orderId)
+
+  // Its orders: its own record's, its group's, and what took the place of one of them.
+  const all = new Map((i.broker?.orders ?? []).map((o) => [o.id, o]))
+  const ids = new Set(all.keys())
+  const account = known.orders.filter((o) => o.accountNumber === i.accountNumber)
+  const actions = [...known.intents].filter((x) => x.accountNumber === i.accountNumber && x.env === i.env)
+  for (let size = -1; size !== ids.size; ) {
+    size = ids.size
+    for (const o of account) if ((!!group && o.complexOrderId === group) || ids.has(o.replacesOrderId ?? '')) ids.add(o.id)
+    for (const x of actions) if (x.operation === 'replace' && x.outcome === 'accepted' && x.broker?.orderId && ids.has(x.targetOrderId ?? '')) ids.add(x.broker.orderId)
+  }
+  const inAccount = account.filter((o) => ids.has(o.id))
+  /** what is known of an order from two places: an end and a fill are never taken back */
+  const add = (o: IntentBrokerOrder) => {
+    const was = all.get(o.id)
+    const last = was && (isDone(was) || !isDone(o)) ? was : o
+    all.set(o.id, was ? { ...last, quantity: was.quantity ?? o.quantity, filledQuantity: Math.max(executedOf(was), executedOf(o)), rejectReason: last.rejectReason ?? o.rejectReason } : o)
+  }
+  for (const o of inAccount) {
+    add({ id: o.id, status: o.status, quantity: o.legs.reduce((sum, l) => sum + l.quantity, 0), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt })
+    if (o.replacesOrderId) replace(o.replacesOrderId, o.id)
+  }
+  const ended = (id: string) => all.has(id) && isDone(all.get(id)!)
+  // Only a Cancelled can still turn out to be a change's, or a cancel's from here: a rejection is said at once.
+  const unclear = (id: string) => all.get(id)?.status === 'Cancelled' && ended(id)
+  for (const x of actions) {
+    const open = x.outcome === 'pending' || x.outcome === 'unknown'
+    if (x.operation === 'replace' && ids.has(x.targetOrderId ?? '')) {
+      if (open && unclear(x.targetOrderId!)) expected.add(x.targetOrderId!)
+      const to = x.broker?.orderId
+      if (x.outcome !== 'accepted' || !to) continue
+      replace(x.targetOrderId!, to)
+      const o = x.broker!.orders.find((y) => y.id === to)
+      if (o) add(o)
+      else if (!all.has(to)) expected.add(to)
+    } else if (x.operation === 'cancel')
+      for (const o of x.broker?.orders ?? []) {
+        if (o.role !== 'target' || !ids.has(o.id)) continue
+        if (x.outcome === 'accepted') cancelled.add(o.id)
+        else if (open && unclear(o.id)) expected.add(o.id)
+      }
+  }
+
+  // An exit does the opposite of the entry, whatever group or tag it is listed with.
+  const asked = (i.request?.orders ?? []) as Json[]
+  const closing = new Set(asked.flatMap(actionsOf))
+  const working = new Set<ExitName | undefined>()
+  for (const o of inAccount) {
+    if (!actionsOf(o).some((a) => closing.has(a))) {
+      if (o.legs.length) entries.add(o.id)
+      continue
+    }
+    const kind = kindOf(o.orderType)
+    if (kind) kinds[o.id] ??= kind
+    if (!ended(o.id)) working.add(kind)
+  }
+
+  const rows = [...all.values()]
+  const whole = rows.filter((o) => orderStatus(o) === 'Filled')
+  const filled = rows.some((o) => executedOf(o) > QTY_EPS)
+  // An order of which it is not known what it is may be a changed entry.
+  const exits = new Set(inAccount.filter((o) => !entries.has(o.id) && o.legs.length).map((o) => o.id))
+  const mayHaveFilled = filled || rows.some((o) => !exits.has(o.id) && !isDone(o)) || (rows.length > 0 && !rows.some((o) => entries.has(o.id)))
+  // Only one entry can fill in full: of two that did, one is an exit.
+  const exitFilled = whole.length > 1 || whole.some((o) => exits.has(o.id))
+
+  for (const o of rows) if (!isDone(o) && !inAccount.some((x) => x.id === o.id)) expected.add(o.id)
+  const heard = rows.filter((o) => !entries.has(o.id)).length >= asked.length
+  if (!heard) expected.add('exits')
+  const waiting = Object.fromEntries([...expected].map((id) => [id, Math.min(before?.waiting[id] ?? now, now)]))
+
+  const gone = rows.filter((o) => isDone(o) && orderStatus(o) !== 'Filled' && !entries.has(o.id))
+  // Every order there ever was beside the entries. None filled in full, or nothing is lost.
+  const were = [...new Set([...ids, ...Object.keys(kinds), ...Object.values(replacedBy).flat()])].filter((id) => !entries.has(id) && !whole.some((o) => o.id === id))
+  /** cancelled from here, or another one (that is `as`) took its place */
+  const accounted = (id: string, as?: ExitName) =>
+    (cancelled.has(id) && (all.get(id)?.status ?? 'Cancelled') === 'Cancelled') || !!replacedBy[id]?.some((to) => all.get(to)?.status !== 'Rejected' && (!as || kinds[to] === as))
+  const allOff = heard && rows.every((o) => isDone(o) || entries.has(o.id)) && were.every((id) => accounted(id))
+  /** the orders that were this exit, or may have been, and are not accounted for */
+  const open = (exit: ExitName) => were.filter((id) => !kinds[id] || (kinds[id] === exit && !accounted(id, exit)))
+  const excuses = (exit: ExitName) => !mayHaveFilled || allOff || (were.some((id) => kinds[id] === exit) && !open(exit).length)
+  const wanted = new Set(asked.map((o) => kindOf(o['order-type'])))
+  const missing = exitFilled ? [] : EXITS.filter((x) => wanted.has(x) && !working.has(x))
+
+  const leg = (i.request?.['trigger-order'] as Json | undefined)?.legs?.[0]
+  const about = [...(leg ? [nameOf(leg.symbol, leg['instrument-type'] as InstrumentType)] : []), `…${i.accountNumber.slice(-4)}`].join(', ')
+  const list = gone.map((o) => `#${o.id} ${orderStatusText(o)}${o.rejectReason ? `: ${plainWords(o.rejectReason).replace(/\.$/, '')}` : ''}`).join(', ')
+  const said = (exit: ExitName): LostExit => {
+    const ended = open(exit)
+    return {
+      exit,
+      complexOrderId: group,
+      at: Math.max(0, ...ended.map((id) => all.get(id)?.updatedAt ?? 0)) || i.updatedAt,
+      ended,
+      text: `No ${exit} is working for bracket #${group ?? '?'} (${about})${filled ? '' : ' if its entry filled'}.${list ? ` Ended: ${list}.` : ''}`,
+      brief: `No ${exit} working · #${group ?? '?'}`
+    }
+  }
+  return {
+    lost: missing.filter((x) => !excuses(x)).map(said),
+    excused: missing.filter(excuses).map(said),
+    wait: Math.max(0, ...Object.values(waiting).map((since) => since + WAIT_MS - now)),
+    over: rows.every(isDone) && (rows.length ? heard || exitFilled || !mayHaveFilled : i.outcome === 'rejected'),
+    filled,
+    facts: { entries: [...entries], replacedBy, cancelled: [...cancelled], kinds, waiting }
+  }
+}

@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { orderPrices } from '@tasty-desk/core/orderWords'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { nameOf } from '@shared/symbols'
@@ -62,13 +63,6 @@ function arrange(box: HTMLElement) {
   table.style.setProperty('--room', room)
   // rows of another height, or a lower list, would push an open change out of sight
   if (stacked !== was || resized) intoView(box.querySelector('.frozen-change-row'))
-}
-
-function priceText(o: Order) {
-  const parts: string[] = []
-  if (o.stopTrigger !== undefined) parts.push(`stop ${fmtExact(o.stopTrigger)}`)
-  if (o.price !== undefined) parts.push(`${fmtExact(o.price)}${o.priceEffect ? ` ${o.priceEffect === 'Debit' ? 'db' : 'cr'}` : ''}`)
-  return parts.join(' / ') || 'MKT'
 }
 
 /** Why this device can neither change nor cancel orders, when it cannot. */
@@ -225,7 +219,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
           )
         ) : (
           <span className={editable ? 'clickable' : ''} onClick={() => editable && startEdit()} title={editable ? `Click to change the ${priceName}` : o.editable && working ? noChanges : undefined}>
-            {priceText(o).split(' / ').map((p, i) => (
+            {orderPrices(o).map((p, i) => (
               <Fragment key={i}>
                 {i > 0 && ' / '}
                 <span className="whole">{p}</span>
@@ -243,7 +237,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
       <td className="num">{fmtFill(o)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${priceText(o)}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
+          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${orderPrices(o).join(' / ')}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
             Cancel
           </button>
         )}

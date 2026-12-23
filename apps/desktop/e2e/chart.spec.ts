@@ -3,8 +3,8 @@ import type { TastyDeskClient, UserStateEntry } from '@tasty-desk/protocol'
 import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, type Launched, type TestHooks } from './app'
 
 // The chart panel on @tasty-desk/charts against a simulator server: drawings
-// (tools, keyboard), live sync with another device through the server, and
-// dragging a working order's line to change its price.
+// (tools, keyboard), live sync with another device through the server, scaling
+// by the price axis, and dragging a working order's line to change its price.
 
 let a: Launched
 let phone: TastyDeskClient | null = null
@@ -79,6 +79,37 @@ test('an invalid indicator length reverts to the applied value on blur', async (
   await length.blur()
   await expect(menu.locator('.ind-head')).toContainText('EMA 34 hlc3')
   await expect(length).toHaveValue('34')
+})
+
+test('dragging the price axis up stretches the chart about its middle, down squeezes it, as on TradingView', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = await openChart(page, 'SPY')
+  const b = await canvasBox(chart)
+  const pane = () => engine(chart, ({ __engine: e }) => ({ top: e.mainPane.top, height: e.mainPane.height, high: e.mainScale.fromY(e.mainPane.top), low: e.mainScale.fromY(e.mainPane.top + e.mainPane.height), axis: e.plotWidth }))
+  const dragAxis = async (from: number, to: number) => {
+    const p = await pane()
+    const x = b.x + p.axis + 20
+    await page.mouse.move(x, b.y + p.top + p.height * from)
+    await page.mouse.down()
+    await page.mouse.move(x, b.y + p.top + p.height * to, { steps: 8 })
+    await page.mouse.up()
+    // the scale is as it was dragged after the next frame
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const q = await pane()
+    expect((q.high + q.low) / 2).toBeCloseTo((p.high + p.low) / 2, 3)
+    return (q.high - q.low) / (p.high - p.low)
+  }
+  // a first small drag ends auto-scale, which follows each tick and would move the middle by itself
+  const s = await pane()
+  await page.mouse.move(b.x + s.axis + 20, b.y + s.top + s.height * 0.5)
+  await page.mouse.down()
+  await page.mouse.move(b.x + s.axis + 20, b.y + s.top + s.height * 0.55, { steps: 4 })
+  await page.mouse.up()
+  // from 0.5 to 0.2 of the pane: (0.5 + 0.2) / (0.8 + 0.2) of the prices are left
+  expect(await dragAxis(0.5, 0.2)).toBeCloseTo(0.7, 2)
+  expect(await dragAxis(0.2, 0.5)).toBeCloseTo(1 / 0.7, 2)
 })
 
 test('draws with tools and shortcuts, and syncs drawings with another device', async () => {

@@ -20,6 +20,7 @@ import {
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
+import { nameOf } from '@tasty-desk/core/symbols'
 import type { Candle, Instrument, Order } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
 import * as UI from 'one/ui'
@@ -30,7 +31,7 @@ import { applyLook, chartPrefs, keepInterval, keepLook } from '../lib/chartPrefs
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
 import { bindDrawings } from '../lib/drawings'
-import { dayChange, dayChangePct, dir, pct, px, signed } from '../lib/format'
+import { dayChange, dir, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { cornerHeight, type Size, type Space } from '../lib/layout'
@@ -48,6 +49,7 @@ import { useSize } from './size'
 import { useDark } from './theme'
 import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
+import { quoteSlots, slotWidth } from '../lib/slots'
 import { barText, pt, useTextScale } from '../lib/textScale'
 import { SheetBody, SheetTitle, TallSheet } from './SheetBody'
 
@@ -99,9 +101,10 @@ const NEW_NOTE = 'Note'
 
 const savedInterval = (symbol: string) => (chartPrefs(symbol).interval as IntervalId | undefined) ?? '5m'
 
-/** `space`: full screen, where the panel itself goes round the housing. */
-export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boolean; space?: Space; testID?: string }) {
+/** `space`: full screen, where the panel itself goes round the housing. `corner`: only its first rows do, beside the rest of one. */
+export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compact?: boolean; space?: Space; corner?: Size; testID?: string }) {
   const symbol = useStore(ui, (s) => s.symbol)
+  const title = nameOf(symbol.symbol, symbol.instrumentType)
   const still = useStore(noCanvas)
   const fullscreen = useStore(ui, (s) => s.chartFullscreen)
   const dark = useDark()
@@ -125,7 +128,8 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
   const up = space ? cornerHeight(space) : 0
   const down = space ? Math.max(space.bl?.height ?? 0, space.br?.height ?? 0) : 0
   // points at 100% text, beside the housing
-  const width = ((room.w || 402) - (space?.tl?.width ?? 0) - (space?.tr?.width ?? 0)) / text
+  const right = space?.tr ?? corner
+  const width = ((room.w || 402) - (space?.tl?.width ?? 0) - (right?.width ?? 0)) / text
   const fit = chartFit(width, room.h || 560)
   // a housing deeper than the title and the intervals leaves the quote room beside it
   const statsUp = up > HEAD + STRIP + 20
@@ -134,7 +138,7 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
 
   const surface = useMemo(() => {
     const engine = new ChartEngine({
-      symbol: symbol.symbol,
+      symbol: title,
       interval: engineInterval(interval),
       session: symbol.instrumentType === 'Future' ? CME_SESSION : US_EQUITY_SESSION,
       theme: dark ? darkTheme : lightTheme,
@@ -309,7 +313,7 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
 
   return (
     <div ref={panel} className="panel grow" data-testid={testID}>
-      <div className="col" style={{ flex: 'none', minHeight: up, backgroundColor: 'var(--panel)', ...beside(space?.tl, space?.tr) }}>
+      <div className="col" style={{ flex: 'none', minHeight: Math.max(up, corner?.height ?? 0), backgroundColor: 'var(--panel)', ...beside(space?.tl, right) }}>
         <div className="paneHead" style={{ gap: 6 }}>
           <button
             type="button"
@@ -319,7 +323,7 @@ export function ChartPanel({ compact, space, testID = 'chart' }: { compact?: boo
             aria-label="Change symbol"
           >
             <span className="sym" style={{ fontSize: pt(15) }} data-testid="chart-symbol">
-              {symbol.symbol}
+              {title}
             </span>
             <Last inst={symbol} room={titleRoom(width, text, fit)} />
           </button>
@@ -495,16 +499,19 @@ function Last({ inst, room }: { inst: Instrument; room: number }) {
   const q = useQuote(inst.streamerSymbol)
   const fresh = useFresh(inst.streamerSymbol)
   const ch = dayChange(q)
-  const [last, change, percent] = [px(q?.last), signed(ch), pct(dayChangePct(q))]
-  const show = changeFits(room - (fresh ? 0 : 42), inst.symbol, last, change, percent)
+  // the places keep their width while the numbers tick
+  const { last, change, percent } = quoteSlots(q)
+  const text = barText(useTextScale())
+  const show = changeFits(room - (fresh ? 0 : 42), nameOf(inst.symbol, inst.instrumentType), last.widest, change.widest, percent.widest)
   return (
     <span className="row" style={{ gap: 6, whiteSpace: 'nowrap', flex: 'none' }}>
-      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: pt(14) }}>
-        {last}
+      <span className={fresh ? 'strong' : 'stale'} style={{ fontSize: pt(14), minWidth: slotWidth(last, 14 * text) }}>
+        {last.text}
       </span>
       {show === 'none' ? null : (
-        <span className={fresh ? dir(ch) : 'stale'} style={{ fontSize: pt(12), fontWeight: 600 }}>
-          {show === 'all' ? `${change} ${percent}` : percent}
+        <span className={`row ${fresh ? dir(dayChange(q)) : 'stale'}`} style={{ gap: 5, fontSize: pt(12), fontWeight: 600 }}>
+          {show === 'all' ? <span style={{ minWidth: slotWidth(change, 12 * text) }}>{change.text}</span> : null}
+          <span style={{ minWidth: slotWidth(percent, 12 * text) }}>{percent.text}</span>
         </span>
       )}
       {!fresh ? <span className="lbl stale">stale</span> : null}

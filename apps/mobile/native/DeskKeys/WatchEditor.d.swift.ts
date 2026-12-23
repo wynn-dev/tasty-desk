@@ -5,4 +5,4 @@ import type { InlineStyle } from 'one/style'
 
 export interface WatchEntry { symbol: string; price: string; change: string; fresh: boolean; }
 
-export declare function WatchEditor(props: { rows: WatchEntry[]; selected: string; dark: boolean; onReorder: (value0: string, value1: string, value2: boolean) => void; onRemove: (value0: string) => void; style?: InlineStyle }): ReactElement
+export declare function WatchEditor(props: { rows: WatchEntry[]; selected: string; dark: boolean; scale: number; onReorder: (value0: string, value1: string, value2: boolean) => void; onRemove: (value0: string) => void; style?: InlineStyle }): ReactElement

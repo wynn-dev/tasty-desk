@@ -59,11 +59,18 @@ export function watchName(symbol: string): { name: string; sub?: string } {
 }
 
 /**
- * The list's editor is iOS's own list: one line of 14 points at every text
+ * The list's editor is iOS's own list: one line, 14 points at the standard text
  * size, between the red button and the handle. An option's row shows no price,
- * so its name has all of `room`.
+ * so its name has all of `room`; any other row's price takes `price`. iOS draws
+ * the button and the handle larger with the text.
  */
-export const EDIT = { size: 14, room: (pane: number) => pane - 116 }
+export const EDIT = { size: 14, room: (pane: number, text = 1) => pane - 116 - 50 * Math.max(0, text - 1), price: 72 }
+
+/** The editor's text size: the reader's, or as much of it as shows every name whole. */
+export function editText(names: readonly string[], room: number, text: number): number {
+  const need = Math.max(1, ...names.map((n) => ems(n) * EDIT.size + (n.includes(' ') ? 0 : EDIT.price)))
+  return Math.min(text, Math.max(1, Math.floor((room / need) * 100) / 100))
+}
 
 /**
  * One name per row of the editor, whole in `room` and no two alike: with the
@@ -83,9 +90,9 @@ export function editNames(symbols: string[], room: number): { names: string[]; f
   return { names: differ(full) ? full : symbols, fits: false }
 }
 
-/** The widest a bold character is drawn, as a share of its size: capitals, figures, the rest. */
-const em = (c: string) => (/[A-Z@&]/.test(c) ? (/[MW]/.test(c) ? 0.92 : 0.74) : /[\d×]/.test(c) ? 0.65 : 0.33)
-const ems = (text: string) => [...text].reduce((n, c) => n + em(c), 0)
+/** The widest a bold character is drawn, as a share of its size: capitals, figures and signs, the rest. */
+const em = (c: string) => (/[MW%—]/.test(c) ? 0.92 : /[A-Z@&]/.test(c) ? 0.74 : /[\d×+$]/.test(c) ? 0.65 : c === '-' ? 0.47 : 0.33)
+export const ems = (text: string) => [...text].reduce((n, c) => n + em(c), 0)
 
 /** The size at which `text` stands whole in `room` points, `most` at the largest. */
 export const nameSize = (text: string, room: number, most: number) => Math.min(most, Math.floor((10 * room) / ems(text)) / 10)

@@ -17,6 +17,7 @@ import { bracketMates, isWorking, selectAccount, type CancelTarget } from '../li
 import { doneStatus, donePrice, doneWords, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
+import { daySlot, moneySlot } from '../lib/slots'
 import { selectSymbol } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
@@ -41,11 +42,11 @@ export function AccountLine() {
   const day = positions.reduce((n, p) => n + (viewOf(p, book.quote(p.streamerSymbol)).day ?? 0), 0)
   const b = a?.balances
   return (
-    <div className="drop" style={{ flex: '1 1 0', columnGap: 18 }} data-testid="account-line">
-      <KV k="Net liq" v={money(b?.netLiq, 0)} testID="net-liq" />
-      <KV k="Day P/L" v={positions.length ? pnl(day, 0) : '—'} cls={dir(day, 0)} testID="day-pl" />
-      <KV k="Option BP" v={money(b?.derivativeBp, 0)} />
-      <KV k="Stock BP" v={money(b?.equityBp, 0)} />
+    <div className="drop" style={{ flex: '1 1 0', columnGap: 16 }} data-testid="account-line">
+      <KV k="Net liq" v={moneySlot(b?.netLiq)} testID="net-liq" />
+      <KV k="Day P/L" v={daySlot(positions.length ? day : undefined, b?.netLiq)} cls={dir(day, 0)} testID="day-pl" />
+      <KV k="Option BP" v={moneySlot(b?.derivativeBp)} />
+      <KV k="Stock BP" v={moneySlot(b?.equityBp)} />
       {a?.accountNumber ? <KV k="Account" v={tail(a.accountNumber)} /> : null}
     </div>
   )

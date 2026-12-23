@@ -1,7 +1,7 @@
 import { DEFAULT_CHAIN_COLUMNS } from '@tasty-desk/core/options'
 import { describe, expect, it } from 'vitest'
 import { CHAIN_ROW, fitColumns } from '../lib/chain'
-import { EDIT, editNames, gridZoom, nameSize, WATCH, watchFit, watchName } from '../lib/gridFit'
+import { EDIT, editNames, editText, ems, gridZoom, nameSize, WATCH, watchFit, watchName } from '../lib/gridFit'
 
 const TEXT = [0.9, 1, 1.12, 1.35, 1.6, 2]
 const whole = (n: number) => expect(n).toBeCloseTo(Math.round(n), 6)
@@ -106,6 +106,18 @@ describe('tables at every text size and pane width', () => {
 
     it('stays in the narrowest pane without options', () => {
       expect(editNames(['SPY', '/ESH7', 'BTC/USD'], EDIT.room(232))).toEqual({ names: ['SPY', '/ESH7', 'BTC/USD'], fits: true })
+    })
+
+    it('follow the text size, as far as every name stays whole', () => {
+      const { names } = editNames(['SPY', '/ESH7', ...NAMES.day], EDIT.room(386))
+      expect(editText(['SPY', 'NVDA'], EDIT.room(402, 2), 2)).toBe(2)
+      for (const text of TEXT) {
+        const scale = editText(names, EDIT.room(386, text), text)
+        expect(scale).toBeLessThanOrEqual(text)
+        expect(scale).toBeGreaterThanOrEqual(Math.min(1, text))
+        for (const n of names) expect(ems(n) * EDIT.size * scale).toBeLessThanOrEqual(EDIT.room(386, text))
+      }
+      expect(editText(names, EDIT.room(386, 2), 2)).toBeGreaterThan(1.2)
     })
   })
 

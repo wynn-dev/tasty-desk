@@ -5,7 +5,7 @@
  *
  *   LAYER_BACKGROUND  background, session shading, grid, axes labels   (viewport changes)
  *   LAYER_MAIN        volume, series, indicators, drawings, order lines (data changes)
- *   LAYER_OVERLAY     crosshair, legends, last price tag + countdown,
+ *   LAYER_OVERLAY     crosshair, legends, price tags + countdown,
  *                     the drawing/order currently being dragged         (every pointer move)
  *
  * Host loop: on onRequestRender, schedule a frame; in the frame call `frame(now)` to get
@@ -28,6 +28,7 @@ import {
   TimeZone,
   W_DAY
 } from '../core/time.ts'
+import { placeTags } from '../core/priceTags.ts'
 import { Kinetic, NARROW_PLOT, TimeScale } from '../core/timeScale.ts'
 import { applyHandle, type DrawingCoords, HIT_BODY, HIT_NONE, hitTestDrawing, labelBox, renderDrawing } from '../drawings/tools.ts'
 import { type Drawing, type DrawingPoint, type DrawingType, isDrawing, POINT_COUNT } from '../drawings/types.ts'
@@ -67,6 +68,7 @@ import {
 
 const TIME_AXIS_H = 24
 const MIN_AXIS_W = 58
+const TAG_H = 18
 const LEGEND_TOP = 6
 const LEGEND_ROW = 15
 const MIN_PANE_H = 40
@@ -545,7 +547,7 @@ export class ChartEngine {
 
   setPositions(list: PositionLine[]): void {
     this.positions = list.slice()
-    this.invalidate(LAYER_MAIN)
+    this.invalidate(LAYER_MAIN | LAYER_OVERLAY)
   }
 
   setOrders(list: OrderLine[]): void {
@@ -1211,7 +1213,7 @@ export class ChartEngine {
     const t = this.theme
     p.setFont(t.fontSize, 500)
     p.setFillColor(bg)
-    p.fillRect(this.plotWidth, Math.round(y - 9), this.axisWidth, 18)
+    p.fillRect(this.plotWidth, Math.round(y - TAG_H / 2), this.axisWidth, TAG_H)
     p.setFillColor(fg)
     p.fillText(text, this.plotWidth + 7, y, 'left', 'middle')
   }
@@ -1240,7 +1242,6 @@ export class ChartEngine {
       text += `   ${pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}`
     }
     labelBox(p, text, 8, y, 'left', color, t.background, 10)
-    this.axisTag(p, y, this.formatPrice(pos.price), color, t.background)
   }
 
   private paintOrder(p: Painter, o: OrderLine, overridePrice?: number): void {
@@ -1258,7 +1259,6 @@ export class ChartEngine {
     }
     const w = labelBox(p, `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.linePrice(price)}`, x, y, 'right', color, t.background, 10)
     if (overridePrice === undefined) this.orderBoxes.push({ id: o.id, x0: x - w, x1: x, y, cancel: false })
-    this.axisTag(p, y, this.linePrice(price), color, t.background)
   }
 
   private paintAlert(p: Painter, a: AlertLine, overridePrice?: number): void {
@@ -1267,7 +1267,63 @@ export class ChartEngine {
     const y = this.mainScale.toY(price)
     this.hLine(p, y, t.alert, DASHED)
     labelBox(p, a.label ?? `ALERT ${this.linePrice(price)}`, this.plotWidth * 0.5, y, 'center', t.labelBackground, t.alert, 10)
-    this.axisTag(p, y, this.linePrice(price), t.alert, t.background)
+  }
+
+  /**
+   * The prices of positions, orders, alerts and the last trade on the axis. They are laid out
+   * together, so two close prices stand one above the other and both can be read. In a pane too low for all,
+   * the last price stays, then positions, orders and alerts in that order.
+   */
+  private paintPriceTags(p: Painter): void {
+    const t = this.theme
+    const mp = this.mainPane
+    const tags: { y: number; h: number; text: string; bg: string; note?: string }[] = []
+    const add = (price: number, text: string, bg: string) => {
+      const y = this.mainScale.toY(price)
+      if (!(y >= mp.top && y <= mp.bottom)) return
+      if (!tags.some((g) => g.text === text && g.bg === bg)) tags.push({ y, h: TAG_H, text, bg })
+    }
+    const at = (l: { id: string; price: number }) =>
+      this.drag?.kind === 'order' && this.isDragging(l.id) ? this.drag.price : (this.pending.get(l.id) ?? l.price)
+    for (const pos of this.positions) add(pos.price, this.formatPrice(pos.price), pos.quantity >= 0 ? t.up : t.down)
+    for (const o of this.orders) add(at(o), this.linePrice(at(o)), o.side === 'buy' ? t.up : t.down)
+    for (const a of this.alerts) add(at(a), this.linePrice(at(a)), t.alert)
+
+    // the last price, with its countdown, is the one the others make room for
+    let pin = -1
+    const n = this.series.length
+    if (this.showLastPrice && n > 0) {
+      const last = this.series.close[n - 1]!
+      const y = this.mainScale.toY(last)
+      if (y >= mp.top && y <= mp.bottom) {
+        const remaining = barCloseTime(this.series.time[n - 1]!, this.interval, this.tz) - this.now() / 1000
+        const showCd = this.showCountdown && isIntraday(this.interval) && remaining >= 0 && remaining <= this.step && mp.height >= TAG_H + 12
+        const up = n < 2 || last >= this.series.close[n - 2]!
+        pin = tags.push({
+          y,
+          h: showCd ? TAG_H + 12 : TAG_H,
+          text: this.formatPrice(last),
+          bg: up ? t.up : t.down,
+          note: showCd ? formatCountdown(remaining) : undefined
+        }) - 1
+      }
+    }
+
+    const tops = placeTags(tags, pin, mp.top, mp.bottom)
+    const x = this.plotWidth
+    for (let i = 0; i < tags.length; i++) {
+      const g = tags[i]!, top = tops[i] ?? null
+      if (top === null) continue // no room: its own label still says the price
+      p.setFillColor(g.bg)
+      p.fillRect(x, top, this.axisWidth, g.h)
+      p.setFillColor(t.background)
+      p.setFont(t.fontSize, i === pin ? 600 : 500)
+      p.fillText(g.text, x + 7, top + TAG_H / 2, 'left', 'middle')
+      if (g.note) {
+        p.setFont(t.fontSize - 1, 500)
+        p.fillText(g.note, x + 7, top + TAG_H / 2 + 12, 'left', 'middle')
+      }
+    }
   }
 
   private isDragging(id: string): boolean {
@@ -1309,30 +1365,7 @@ export class ChartEngine {
     }
     p.restore()
 
-    // last price tag with countdown
-    const n = this.series.length
-    if (this.showLastPrice && n > 0) {
-      const last = this.series.close[n - 1]!
-      const up = n < 2 || last >= this.series.close[n - 2]!
-      const y = this.mainScale.toY(last)
-      if (y >= mp.top && y <= mp.bottom) {
-        const bg = up ? t.up : t.down
-        const nowSec = this.now() / 1000
-        const close = barCloseTime(this.series.time[n - 1]!, this.interval, this.tz)
-        const remaining = close - nowSec
-        const showCd = this.showCountdown && isIntraday(this.interval) && remaining >= 0 && remaining <= this.step
-        const h = showCd ? 30 : 18
-        p.setFillColor(bg)
-        p.fillRect(plotW, Math.round(y - 9), this.axisWidth, h)
-        p.setFillColor(t.background)
-        p.setFont(t.fontSize, 600)
-        p.fillText(this.formatPrice(last), plotW + 7, y, 'left', 'middle')
-        if (showCd) {
-          p.setFont(t.fontSize - 1, 500)
-          p.fillText(formatCountdown(remaining), plotW + 7, y + 12, 'left', 'middle')
-        }
-      }
-    }
+    this.paintPriceTags(p)
 
     // crosshair
     if (this.crosshair.visible && this.i1 >= -1) {
@@ -1798,7 +1831,10 @@ export class ChartEngine {
       case 'price-axis': {
         const pane = this.panes[d.pane]
         if (!pane || pane.scale.fixed) return
-        pane.scale.zoom(Math.exp((y - d.lastY) * 0.006), pane.top + pane.height / 2)
+        // As TradingView does: up stretches the prices and down squeezes them, about the middle, and
+        // the same distance does more near the bottom. Each step's ratio multiplies out to the whole drag's.
+        const reach = (at: number) => Math.max(0, pane.top + pane.height - at) + pane.height * 0.2
+        pane.scale.zoom(reach(y) / reach(d.lastY), pane.top + pane.height / 2)
         d.lastY = y
         this.invalidate(LAYER_ALL)
         this.emitState()

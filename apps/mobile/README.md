@@ -12,7 +12,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 ## What it does
 
-- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline. Search suggests symbols as you type. Swipe a row left to remove it, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). EDIT also makes, renames and deletes lists. While the server is away the lists can't be changed, and the screen says so. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
+- **Watchlists.** Synced through the server, so every device sees the same lists. Live rows flash on change and show an intraday sparkline, the rows on screen first. Search suggests symbols as you type. Swipe a row left to remove it, or tap EDIT and [drag a row by its handle](docs/screenshots/watchlist-reorder.png). EDIT also makes, renames and deletes lists. While the server is away the lists can't be changed, and the screen says so. VoiceOver offers Move up and Move down on each row. Drops use the Haptics setting.
 - **Chart.** The Tasty Desk chart engine on Skia:
   - pinch, pan, and long-press for the crosshair; full screen;
   - intervals 1m to 1M, seven series types, 18 indicators;
@@ -47,13 +47,13 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - A cancel that did not simply cancel (partly filled, rejected, or a bracket whose orders ended differently) stays there too, until you hide it on this iPhone. Hiding covers what was shown: it comes back when the server learns more, or when the outcome turns out to be another.
   - With more than one account on the login, you pick which one to look at. Orders and their results always name the account they were reviewed for, whichever one is selected.
   - Each position shows its day and open P/L. In a narrow pane or at large text they share a column, and mark, average and greeks go first.
-  - The account line shows NET LIQ, DAY P/L, option and stock BP and the account, as many as fit, in that order. P/L moves with the quotes.
+  - The account line shows NET LIQ, DAY P/L, option and stock BP and the account, as many as fit, in that order. P/L moves with the quotes, each number in a place wide enough for the day, so nothing beside it moves.
 - **Agent approvals.** MCP order requests from the server appear as a sheet. Approving needs Face ID / Touch ID and the review's warnings on screen; rejecting needs neither. A phone without a trade key says so first, offers to turn it on, and can leave the request to another device: closing the sheet does not reject it.
 - **Settings.**
-  - Server: address, connection state and read-only, which any device can turn on and only an admin can turn off.
+  - Server: address, connection state and read-only, which any device can turn on and only an admin can turn off. Turning it on asks first: it stops trading for every device on the server.
   - This device: name, permissions and trade key.
   - Lock on open, and lock after idle (1, 5, 15 or 60 minutes, or never; default 5).
-  - Appearance, haptics, chain width and table renderer.
+  - Appearance, haptics and chain width.
   - Diagnostics (startup times), about and credits, unpair.
 
 ## Layouts (iPhone Duo)
@@ -62,7 +62,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 
 | Pose | Window | Layout |
 |---|---|---|
-| Closed (outer screen) | 466×678 pt, compact; status/camera island 84×174 pt at the top right | Tab bar: Watch · Chart · Chain · Trade · Account. The header stands beside the island and ends with it. |
+| Closed (outer screen) | 466×678 pt, compact; status/camera island 84×174 pt at the top right | Tab bar: Watch · Chart · Chain · Trade · Account. The header stands beside the island and ends with it: status and Settings, the account, then the symbol (on Chart, the chart's own title). The first two are in the same place on every tab. |
 | Closed, on its side | 678×466 pt; the island at the top left or the bottom right | The same tabs. The header takes one or two lines, and the tab bar stops short of an island at the bottom. |
 | Open flat (inner screen) | 951×669 pt, regular; clock and camera at the top right | The desk: watchlist, chart, and ticket/chain/positions/orders, with two draggable splits. |
 | Open, upright | 669×951 pt; clock and camera 144×82 pt at the top right | The desk with two columns: the chart, and the rest behind tabs. |
@@ -71,9 +71,9 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
 | iPhone 18 Pro | Compact | Tab bar |
 | iPad | Regular | The desk (2 or 3 columns by width) |
 
-**Nothing hides under the housing or the clock.** `spaceIn()` gives each pane the edges and corners it has to keep clear, from the window's insets and occlusions, and headers, tabs, full screen and sheets take their widths from what is left. No device is named anywhere in it. Where something has to give, secondary data goes first, always in the same order: BP and the account, then the day's change in points, then its percentage. The symbol, its price, net liq, the simulator tag and Settings stay.
+**Nothing hides under the housing or the clock.** `spaceIn()` gives each pane the edges and corners it has to keep clear, from the window's insets and occlusions, and headers, tabs, full screen and sheets take their widths from what is left. On an iPhone on its side a sheet fills the window. No device is named anywhere in it. Where something has to give, secondary data goes first, always in the same order: BP and the account, then the day's change in points, then its percentage. The symbol, its price, net liq, the simulator tag and Settings stay.
 
-**Text sizes.** The app follows iOS text size (`lib/textScale.ts`). Content grows up to 200%; bars and tabs up to 130%, as iOS does with its own, and all of them stay on one line. Tables drop columns before they give up size (`lib/gridFit.ts`, `lib/chain.ts`). The words on the chart keep their size.
+**Text sizes.** The app follows iOS text size (`lib/textScale.ts`). Content grows up to 200%; bars and tabs up to 130%, as iOS does with its own, and all of them stay on one line. Tables drop columns before they give up size (`lib/gridFit.ts`, `lib/chain.ts`). A watchlist being edited follows the text size as far as every symbol fits on its line. The words on the chart keep their size.
 
 Every layout reads the same stores (symbol, staged order, chart and lists). Unfolding swaps the arrangement and keeps the state, which the layout test checks.
 
@@ -183,7 +183,7 @@ Things to know:
 
 See [docs/PERFORMANCE.md](docs/PERFORMANCE.md):
 
-- **Dense tables:** the Skia canvas grid holds 60/60 fps with zero long frames under streaming, where text rows drop about 5% of frames. It is the default.
+- **Dense tables:** the Skia canvas grid holds 60/60 fps with zero long frames under streaming, where text rows drop about 5% of frames. It is the default. With VoiceOver or Switch Control on, the tables are text rows, where each bid and ask is a button.
 - **Startup:** on the Duo simulator with protocol v2, median cached content took 1.58 s and live quotes 1.62 s. Even a nearly empty One app took 1.22 s to reach its JS timing module. Both budgets still need checking on hardware.
 - **Resume:** live again in 12–26 ms.
 

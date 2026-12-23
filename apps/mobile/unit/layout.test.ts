@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, sheetRoom, sheetSpace, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
+import { BAR, headerLines, pageIn, tabText, PANE_MIN, SASH, DESK_SPLIT, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerRows, sheetFills, sheetRoom, sheetSpace, sheetWidth, spaceIn, type DeskSplit, type LayoutInput } from '../lib/layout'
 import { DUO_POSES } from '../lib/testing'
 
 const { closed, closedLeft, closedRight, flat, upright, book, tabletop, iphone, iphoneSide } = DUO_POSES
@@ -177,9 +177,29 @@ describe('text', () => {
   })
 })
 
+describe('the compact header', () => {
+  it('its lines are as tall on every tab, so the account and Settings stay where they are', () => {
+    for (const [name, p] of Object.entries({ closed, closedLeft, closedRight, iphone, iphoneSide }))
+      for (const text of [1, 1.3]) {
+        const s = spaceIn(p)
+        const lines = headerLines(p.width, p.height, s, text)
+        expect(headerRows(s, lines, true).row, name).toBe(headerRows(s, lines, false).row)
+      }
+  })
+
+  it('the chart takes the line the symbol leaves, and goes round the rest of the housing', () => {
+    const s = spaceIn(closed)
+    const { row, corner } = headerRows(s, 3, true)
+    expect(corner).toEqual({ width: s.tr!.width, height: s.tr!.height - 2 * row })
+    expect(headerRows(s, 3, false).corner).toBeUndefined()
+    expect(headerRows(spaceIn(iphone), 3, true)).toEqual({ row: 40 })
+  })
+})
+
 describe('sheets', () => {
   it('a tall one ends under the housing or clock its sides reach, in every pose', () => {
     for (const [name, p] of Object.entries(DUO_POSES)) {
+      if (sheetFills(p)) continue
       const room = sheetRoom(p)
       const top = p.height - 8 - p.insets.bottom - room
       const [left, right] = [Math.max(8, (p.width - 652) / 2), Math.min(p.width - 8, (p.width + 652) / 2)]
@@ -208,5 +228,12 @@ describe('sheets', () => {
   it('ends above a housing at the bottom, unless the keyboard is over it', () => {
     expect(sheetSpace(closedRight, 300)).toMatchObject({ right: 0, foot: 48 })
     expect(sheetSpace(closedRight, 300, 250).foot).toBe(0)
+  })
+  it('on an iPhone on its side fills the window: its end is above the home indicator, its sides clear of the housing', () => {
+    expect(Object.entries(DUO_POSES).filter(([, p]) => sheetFills(p)).map(([name]) => name)).toEqual(['iphoneSide'])
+    expect(sheetRoom(iphoneSide)).toBe(402)
+    expect(sheetSpace(iphoneSide, 402)).toEqual({ left: 62, right: 62, deep: 0, foot: 20 })
+    expect(sheetWidth(iphoneSide)).toBe(750)
+    expect(sheetWidth(iphone)).toBe(386)
   })
 })

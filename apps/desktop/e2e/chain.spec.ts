@@ -210,7 +210,8 @@ test('a strike shows a position and an order on the same contract, and every exp
   // An expiration this near has its moves between the same strikes as spot.
   await pickSymbol(chain, 'SPY')
   await expect.poll(() => read<{ call: string } | null>(page, 'getRow', 0).then((r) => r?.call)).toMatch(/^SPY /)
-  await chain.locator('.exp-strip button').first().click()
+  // The panel is about as low as shows the strip of dates: choose there, on screen or not.
+  await chain.locator('.exp-strip button').first().dispatchEvent('click')
   await expect.poll(() => read<{ sigmas: unknown[] }>(page, 'levels').then((l) => l?.sigmas?.length)).toBeGreaterThan(0)
   const names = await painted(page)
   await expect

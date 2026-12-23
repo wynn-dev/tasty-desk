@@ -2,7 +2,7 @@
 // published once per frame. Rows subscribe per symbol; canvas grids redraw from
 // one `quoteTick` value with no React render at all.
 import { quoteMid } from '@tasty-desk/core/orders'
-import { applyQuoteMask } from '@tasty-desk/core/quoteCodec'
+import { applyQuoteMask, QF_LAST, QF_OLD_LAST } from '@tasty-desk/core/quoteCodec'
 import type { Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { Values } from 'one/values'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
@@ -18,8 +18,8 @@ export interface Moves {
 
 const quotes = new Map<string, Quote>()
 const moves = new Map<string, Moves>()
-/** Symbols with a price on this subscription. A quiet price stays current. */
-const fresh = new Set<string>()
+/** Prices received on this subscription. A snapshot can include an older trade. */
+const streamed = new Map<string, 'current' | 'oldLast'>()
 const listeners = new Map<string, Set<() => void>>()
 const dirty = new Set<string>()
 let ids = new Map<number, string>()
@@ -110,16 +110,19 @@ export function applyBatch(b: QuoteBatch) {
     const next: Quote = { ...prev }
     // A feed reconnect sends only changed fields. Keep the summary and greeks,
     // but no price from the cache may make the first patch look live.
-    if (sym && !fresh.has(sym)) {
+    if (sym && !streamed.has(sym)) {
       next.bid = next.ask = next.last = next.ts = undefined
       next.bidSize = next.askSize = next.lastSize = undefined
     }
     i = applyQuoteMask(next, data, i, mask, b.ts)
     if (!sym) continue
     stats.updates++
-    if (quoteMid(next) !== undefined) fresh.add(sym)
-    else {
-      fresh.delete(sym)
+    if (quoteMid(next) !== undefined) {
+      // Only a new trade clears the flag. A live spread can disappear again.
+      const old = mask & QF_OLD_LAST || (!(mask & QF_LAST) && streamed.get(sym) === 'oldLast')
+      streamed.set(sym, old ? 'oldLast' : 'current')
+    } else {
+      streamed.delete(sym)
       // No new mark yet. Keep the last one for display only.
       next.bid = prev?.bid
       next.ask = prev?.ask
@@ -150,23 +153,28 @@ export function releaseQuotes(symbols: string[]) {
   const gone = new Set(symbols)
   for (const [id, sym] of ids) if (gone.has(sym)) ids.delete(id)
   for (const sym of gone) {
-    if (fresh.delete(sym)) dirty.add(sym)
+    if (streamed.delete(sym)) dirty.add(sym)
   }
   if (dirty.size) schedule()
 }
 
 /** The connection went away: every quote is stale again. */
 export function markAllStale() {
-  if (!fresh.size) return
-  for (const s of fresh) dirty.add(s)
-  fresh.clear()
+  if (!streamed.size) return
+  for (const s of streamed.keys()) dirty.add(s)
+  streamed.clear()
   freshTick.set(freshTick.get() + 1)
   schedule()
 }
 
 export const getQuote = (sym: string | undefined) => (sym ? quotes.get(sym) : undefined)
 export const getMoves = (sym: string) => moves.get(sym)
-export const isFresh = (sym: string) => fresh.has(sym)
+export function isFresh(sym: string): boolean {
+  const state = streamed.get(sym)
+  if (state !== 'oldLast') return state === 'current'
+  const q = quotes.get(sym)
+  return quoteMid(q) === quoteMid({ bid: q?.bid, ask: q?.ask })
+}
 
 export function subscribeSymbol(sym: string, cb: () => void): () => void {
   let set = listeners.get(sym)
@@ -188,7 +196,7 @@ export function useQuote(sym: string | undefined): Quote | undefined {
 
 export function useFresh(sym: string | undefined): boolean {
   const sub = useCallback((cb: () => void) => (sym ? subscribeSymbol(sym, cb) : noop()), [sym])
-  return useSyncExternalStore(sub, () => (sym ? fresh.has(sym) : false))
+  return useSyncExternalStore(sub, () => (sym ? isFresh(sym) : false))
 }
 
 /** Snapshot of the given symbols' quotes, for the launch cache. */
@@ -210,7 +218,7 @@ export function injectQuote(sym: string, q: Quote) {
   const db = dirOf(prev?.bid, next.bid)
   const da = dirOf(prev?.ask, next.ask)
   if (dl || db || da) moves.set(sym, { last: dl, bid: db, ask: da, at: performance.now() })
-  fresh.add(sym)
+  streamed.set(sym, 'current')
   dirty.add(sym)
   stats.updates++
   schedule()

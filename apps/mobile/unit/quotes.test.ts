@@ -1,4 +1,4 @@
-import { QF_ASK, QF_BID, QF_CHANGE, QF_DELTA, QF_LAST, QF_OPEN, QF_PREV_CLOSE, QF_TS } from '@tasty-desk/core/quoteCodec'
+import { QF_ASK, QF_BID, QF_CHANGE, QF_DELTA, QF_LAST, QF_OLD_LAST, QF_OPEN, QF_PREV_CLOSE, QF_TS } from '@tasty-desk/core/quoteCodec'
 import type { Position } from '@tasty-desk/core/types'
 import { viewOf } from '../lib/pnl'
 import { TastyDeskClient } from '@tasty-desk/protocol'
@@ -62,4 +62,27 @@ it('keeps the previous close and unchanged fields when only the market feed reco
   expect(getQuote('SPY')).toMatchObject({ last: 686, change: 6, open: 681, prevClose: 680, delta: 0.4 })
   expect(getQuote('SPY')?.bid).toBeUndefined()
   expect(getQuote('SPY')?.ask).toBeUndefined()
+})
+
+it('dims a last trade from before a feed drop or resubscription, even after a live spread goes away', () => {
+  const update = (mask: number, ...values: number[]) =>
+    applyBatch({ ts: Date.now(), data: Float64Array.of(3, mask, ...values) })
+  const subscribe = (mask: number) =>
+    applyBatch({ defs: [[3, 'AAPL']], ts: Date.now(), data: Float64Array.of(3, mask, 105) })
+  subscribe(QF_LAST)
+  expect(isFresh('AAPL')).toBe(true)
+  update(QF_OLD_LAST)
+  expect(getQuote('AAPL')?.last).toBe(105)
+  expect(isFresh('AAPL')).toBe(false)
+  update(QF_LAST, 105)
+  expect(isFresh('AAPL')).toBe(true)
+  releaseQuotes(['AAPL'])
+  subscribe(QF_LAST | QF_OLD_LAST)
+  expect(isFresh('AAPL')).toBe(false)
+  update(QF_BID | QF_ASK, 109, 111)
+  expect(isFresh('AAPL')).toBe(true)
+  update(QF_BID | QF_ASK, NaN, NaN)
+  expect(isFresh('AAPL')).toBe(false)
+  update(QF_LAST, 105)
+  expect(isFresh('AAPL')).toBe(true)
 })

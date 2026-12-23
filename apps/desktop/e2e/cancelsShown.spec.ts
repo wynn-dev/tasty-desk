@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
+import { expectConnected, launch, openResults, pairPhone, panel, pickSymbol, placeOrder, results, showTab, type Launched, type TestHooks } from './app'
 import { dropProxy } from './dropProxy'
 
 // A cancel ends exactly the orders its dialog and Touch ID listed, and what
@@ -219,7 +219,7 @@ test('a fill whose answer was lost shows after pairing again, and after a restar
   const before = (await a.page.evaluate(() => (window as any).tasty.server())).deviceId
   await pairAgain()
   expect((await a.page.evaluate(() => (window as any).tasty.server())).deviceId).not.toBe(before)
-  const result = () => a.page.locator('.order-results .alarm')
+  const result = () => results(a.page)
   await expect(result()).toHaveCount(1)
   await expect(result()).toContainText(`#${id} filled 5 of 10`)
   await expect(a.page.locator('body')).not.toContainText(/no record|cancel it again/)
@@ -243,13 +243,13 @@ test('a fill whose answer was lost waits while the app is paired with another se
   const { id, pairAgain, stop } = await lostFill()
   const other = await startSimServer()
   await pair(other.pair('all').link)
-  await expect(a.page.locator('.order-results .alarm')).toHaveCount(0)
+  await expect(results(a.page)).toHaveCount(0)
   await expect(a.page.locator('.inflight-row')).toHaveCount(0)
   await a.page.evaluate(() => (window as any).tasty.forgetServer()).catch(() => {})
   await a.page.waitForLoadState('load')
   await expect(a.page.locator('.statusbar')).toBeVisible()
   await pairAgain()
-  await expect(a.page.locator('.order-results .alarm')).toContainText(`#${id} filled 5 of 10`)
+  await expect(results(a.page)).toContainText(`#${id} filled 5 of 10`)
   await other.stop()
   await stop()
 })
@@ -311,9 +311,9 @@ async function unheardFill() {
       await expectConnected(a.page)
       expect((await a.page.evaluate(() => (window as any).tasty.server())).deviceId).not.toBe(old.deviceId)
     },
-    shown: () => expect(a.page.locator('.order-results .alarm')).toContainText(`#${orderId} filled 5 of 10`),
+    shown: () => expect(results(a.page)).toContainText(`#${orderId} filled 5 of 10`),
     dismiss: async () => {
-      const result = a.page.locator('.order-results .alarm')
+      const result = results(a.page)
       await result.getByRole('button', { name: 'Dismiss' }).click()
       await expect(result).toHaveCount(0)
       await expect.poll(() => cancelsIn(saved())).toMatchObject([{ dismissed: { filled: 5 } }])
@@ -402,8 +402,9 @@ test('cancels an older version sent and got no answer to: found by request id, a
   a = await launch({ server, home })
   const { page } = a
   await expectConnected(page)
-  await expect(page.locator('.order-results .alarm', { hasText: `#${arrived}` })).toContainText(`#${arrived} filled 5 of 10`)
-  await expect(page.locator('.order-results .alarm', { hasText: `#${lost}` })).toContainText('Outcome unknown')
+  await openResults(page)
+  await expect(results(page).filter({ hasText: `#${arrived}` })).toContainText(`#${arrived} filled 5 of 10`)
+  await expect(results(page).filter({ hasText: `#${lost}` })).toContainText('Outcome unknown')
   await showTab(page, 'Orders')
   const row = page.locator('.inflight-row')
   await expect(row).toHaveCount(1)
@@ -413,7 +414,7 @@ test('cancels an older version sent and got no answer to: found by request id, a
   await expect(row).not.toContainText(/no longer exists|again/i)
   // what was found is kept under the server's id, for the next pairing
   await expect.poll(() => JSON.parse(readFileSync(file, 'utf8')).sent.filter((x: any) => !x.id.startsWith('local-')).map((x: any) => x.target.orderId)).toEqual([arrived])
-  await row.getByRole('button', { name: 'Acknowledge' }).click()
+  await row.getByRole('button', { name: 'Dismiss' }).click()
   await expect(row).toHaveCount(0)
   await a.close()
   await server.stop()

@@ -65,7 +65,7 @@ describe('what became of a cancel (finding 12)', () => {
     expect(lines(first, seven({ broker: { cancelResult: 'cancelled', orders: [] } }))).toEqual([['ok', asked, 'Cancelled']])
     expect(lines(first, seven({ outcome: 'unknown' }))).toEqual([['warn', asked, expect.stringContaining('Outcome unknown')]])
     expect(lines(first, seven({ outcome: 'unknown', acknowledgedAt: 5 }))).toEqual([])
-    for (const wasUnknown of [undefined, true]) expect(lines(first, seven({ outcome: 'refused', error: 'Too late', wasUnknown }))).toEqual([['bad', asked, 'Did not go through: refused: Too late']])
+    for (const wasUnknown of [undefined, true]) expect(lines(first, seven({ outcome: 'refused', error: 'Too late', wasUnknown }))).toEqual([['bad', asked, 'Refused: Too late']])
     const fill = { broker: { cancelResult: 'partial', orders: [{ id: '7', status: 'Cancelled', quantity: 10, filledQuantity: 5 }] } }
     expect(lines(first, seven(fill))).toEqual([['warn', asked, 'partly filled, rest cancelled · #7 filled 5 of 10 (Cancelled)']])
     expect(lines(first, seven({ ...fill, acknowledgedAt: 5 }))).toEqual([])

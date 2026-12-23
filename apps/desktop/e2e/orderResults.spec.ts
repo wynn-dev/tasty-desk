@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
+import { doneResult, expectConnected, launch, openResults, pairPhone, panel, pickSymbol, placeOrder, results, showTab, type Launched, type TestHooks } from './app'
 
 // What came of an order is said in one place of the app, by the account and
 // order it was confirmed for, whatever the window shows by then.
@@ -35,7 +35,7 @@ const buy = (o: { price?: number; quantity?: number; symbol?: string } = {}) => 
 })
 const place = async (request: object) => (await placeOrder(a.page, request as any)).intent.broker.orderId as string
 /** The lines that stay, in this window. */
-const stays = (page: Page) => page.locator('.order-results .alarm')
+const stays = results
 const prompted = () => expect.poll(() => hooks((t) => !!t.settle)).toBe(true)
 const outcomes = (operation: string) => a.page.evaluate(async (op) => (await window.tasty.intents()).filter((i) => i.operation === op).map((i) => i.outcome).sort(), operation)
 
@@ -75,7 +75,7 @@ test('a change refused after its row is gone says which change, on which account
   await expect(orders).toContainText('1.50 db')
   await hooks((t) => t.settle!(true))
   await expect(stays(page)).toHaveCount(1)
-  await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Did not go through`))
+  await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Refused: `))
   // whatever is looked at next
   await showTab(page, 'Positions')
   await page.locator('.acct-select').selectOption('5WT00002')
@@ -91,7 +91,7 @@ test('a change refused after its row is gone says which change, on which account
   }
   await reopen()
   await expect(stays(a.page)).toHaveCount(1)
-  await expect(stays(a.page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Did not go through`))
+  await expect(stays(a.page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Refused: `))
   await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
   await expect(stays(a.page)).toHaveCount(0)
   await reopen()
@@ -111,7 +111,7 @@ for (const [when, first] of [['as', false], ['before', true]] as const)
     await ticket.getByRole('button', { name: /^Send/ }).click()
     if (first) await expect(ticket.locator('.ticket-body')).toContainText('Simulated late rejection')
     await ticket.getByRole('button', { name: 'New order' }).click()
-    await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*MSFT.*Did not go through: rejected`))
+    await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*MSFT.*Rejected: `))
   })
 
 test('dismissing an unknown close says that another one can then go out, and only then lets it', async () => {
@@ -176,9 +176,10 @@ test('a failure is shown only on the desk of the server it was asked of, also wh
   await hooks((t) => t.settle!(false))
   await expect(stays(page)).toHaveCount(0)
   expect(await change('allow')).toBe(id)
-  await expect(page.locator('.order-done')).toContainText(/1\.75.*Change sent/)
+  await expect(doneResult(page)).toContainText(/1\.75.*Change sent/)
   await expect(stays(page)).toHaveCount(0)
   await pairWith(first)
+  await openResults(page)
   await expect(stays(page)).toHaveCount(2)
   await expect(stays(page).filter({ hasText: `#${id}` })).toContainText(/MSFT.*1\.75.*Not sent/)
   await expect(stays(page).filter({ hasText: 'AAPL' })).toContainText('Not sent')
@@ -204,9 +205,12 @@ test('two windows change one order: the refused one is said in both', async () =
   await prompted()
   await hooks((t) => t.settle!(true))
   await expect.poll(() => outcomes('replace')).toEqual(['accepted', 'refused'])
+  // the popout's status bar has no room for the line itself
+  await expect(popout.locator('.results-more')).toHaveText('1 result · Show')
+  await openResults(popout)
   for (const p of [page, popout]) {
     await expect(stays(p)).toHaveCount(1)
-    await expect(stays(p)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Did not go through`))
+    await expect(stays(p)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Refused: `))
   }
 })
 
@@ -297,7 +301,7 @@ for (const what of ['change', 'cancel'] as const)
     await other.locator('.acct-select').selectOption('5WT00002')
     await expect(page.locator('.acct-select')).toHaveValue('5WT00002')
     await hooks((t) => t.release!())
-    const line = page.locator('.order-done')
+    const line = doneResult(page)
     await expect(line).toContainText(ACCOUNT)
     await expect(line).toContainText(`#${id}`)
     await expect(line).toContainText('AAPL')
@@ -344,7 +348,7 @@ async function forget() {
 /** Nothing to report, also a moment later. */
 async function quiet() {
   await a.page.waitForTimeout(500)
-  await expect(a.page.locator('.order-results > *')).toHaveCount(0)
+  await expect(a.page.locator('.results-bar > *')).toHaveCount(0)
 }
 
 /** Sent, seen as sent, and done with. */
@@ -381,7 +385,7 @@ for (const [when, operation] of [
         await quiet()
         expect(await say('reject')).toBe('Rejected')
       }
-      const said = new RegExp(`${ACCOUNT}.*MSFT.*${operation === 'place' ? '' : '1\\.75.*'}Did not go through: rejected: Exchange closed`)
+      const said = new RegExp(`${ACCOUNT}.*MSFT.*${operation === 'place' ? '' : '1\\.75.*'}Rejected: Exchange closed`)
       await expect(stays(a.page)).toHaveCount(1)
       await expect(stays(a.page)).toContainText(said)
       // not seen yet: said again
@@ -412,7 +416,7 @@ test('an unknown order that was dismissed and then rejected says so, also after 
     await expect(stays(a.page)).toHaveCount(0)
     await say('arrive')
     expect(await say('reject')).toBe('Rejected')
-    const said = /MSFT.*Did not go through: rejected: Exchange closed/
+    const said = /MSFT.*Rejected: Exchange closed/
     await expect(stays(a.page)).toContainText(said)
     await quit()
     await reopen()

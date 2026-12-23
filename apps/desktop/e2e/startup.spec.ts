@@ -64,9 +64,9 @@ test('paints the cached desk on the first frame while the server is down', async
   await expect(p2.locator('.statusbar .badge.stale')).toContainText('CACHED')
   await expect(p2.locator('.statusbar .env')).toHaveText('OFFLINE')
   await expect(p2.locator('.statusbar .conn', { hasText: 'Server' })).not.toHaveClass(/conn-connected/)
-  // The offline banner says what is going on.
-  await expect(p2.locator('.conn-banner')).toContainText(/Reconnecting|Connecting/, { timeout: 5000 })
-  await expect(p2.locator('.conn-banner')).toContainText('Showing data from')
+  // OFFLINE says what is going on, with the way to try now beside it.
+  await expect(p2.getByRole('button', { name: 'Reconnect' })).toBeEnabled({ timeout: 5000 })
+  await expect(p2.locator('.statusbar .env')).toHaveAttribute('title', /Not connected[^]*Showing data from/)
 
   // It painted without the server: first content was reported.
   const t = (await a.app.evaluate(() => (globalThis as any).__tastyTest.startup())) as { launchedAt: number; marks: Record<string, number> }

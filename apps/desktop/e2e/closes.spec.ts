@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, pairPhone, panel, pickSymbol, showTab, type Launched, type TestHooks } from './app'
+import { doneResult, expectConnected, launch, pairPhone, panel, pickSymbol, results, showTab, type Launched, type TestHooks } from './app'
 
 // A close stays a close all the way out, and a result stays with the order it
 // is about. Against a simulator server, with a scripted Touch ID.
@@ -90,7 +90,7 @@ for (const quick of [false, true])
       await expect(ticket).toContainText('5WT00002')
       await answer(what !== 'failed')
 
-      const box = page.locator(what === 'accepted' ? '.order-done' : '.order-results .alarm')
+      const box = (what === 'accepted' ? doneResult : results)(page)
       await expect(box).toContainText(says)
       await expect(box).toContainText('BUY 1 MSFT · LMT 1.00')
       await expect(box).toContainText('5WT00001')

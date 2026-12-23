@@ -1178,8 +1178,14 @@ select.iv-more.on {
   border-color: var(--accent);
 }
 /* all of its tools on one row of a starting desk's chart */
+.chart-panel > .toolbar {
+  column-gap: 5px;
+}
 .chart-panel .symbol-input input {
-  width: 84px;
+  width: 80px;
+}
+.chart-panel .seg button {
+  padding-inline: 6px;
 }
 select.series-type {
   width: 88px;
@@ -2263,7 +2269,7 @@ body:has(.app.locked) .modal-backdrop {
     display: none;
   }
 }
-/* the plot's own legend and axis have the price */
+/* no room for the price beside the symbol */
 @container (max-width: 190px) {
   .quote-head {
     display: none !important; /* over the canvas's own style */

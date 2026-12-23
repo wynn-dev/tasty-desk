@@ -275,7 +275,7 @@ test('options that differ only in their year read differently wherever something
 })
 
 for (const unknown of [1, 3])
-  test(`Orders at its lowest: with ${unknown} unknown outcome${unknown > 1 ? 's' : ''}, a row with its Cancel, Recheck and Acknowledge can all be reached`, async () => {
+  test(`Orders at its lowest: with ${unknown} unknown outcome${unknown > 1 ? 's' : ''}, a row with its Cancel, Recheck and Dismiss can all be reached`, async () => {
     process.env.TDSRV_SIM_FAULTS = JSON.stringify(Array.from({ length: unknown }, () => ({ on: 'submit', kind: 'fail-before' })))
     process.env.TDSRV_SIM_RECONCILE = '600000,600000'
     a = await launch()
@@ -299,12 +299,12 @@ for (const unknown of [1, 3])
       expect(room[0], `${where}: ${room}`).toBeGreaterThanOrEqual(Math.min(room[1]!, 24))
       expect(room[2], where).toBeGreaterThanOrEqual(24)
       for (const row of await orders.locator('.orders tbody tr').all()) await row.getByRole('button', { name: 'Cancel', exact: true }).click({ trial: true, timeout: 3000 })
-      for (const n of await notices.all()) for (const name of ['Recheck', 'Acknowledge']) await n.getByRole('button', { name }).click({ trial: true, timeout: 3000 })
+      for (const n of await notices.all()) for (const name of ['Recheck', 'Dismiss']) await n.getByRole('button', { name }).click({ trial: true, timeout: 3000 })
       await notices.first().evaluate((n) => n.closest('.notices')!.scrollTo(0, 0))
       await orders.locator('.scroll').evaluate((s) => s.scrollTo(0, 0))
       await page.screenshot({ path: test.info().outputPath(`${where}.png`) })
       // both buttons are on the one line that shows first
-      for (const name of ['Recheck', 'Acknowledge']) await expect(notices.first().getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+      for (const name of ['Recheck', 'Dismiss']) await expect(notices.first().getByRole('button', { name })).toBeInViewport({ ratio: 1 })
       // with the wheel, not only by script
       const n = (await orders.locator('.notices').boundingBox())!
       await page.mouse.move(n.x + 20, n.y + n.height / 2)
@@ -319,7 +319,7 @@ for (const unknown of [1, 3])
     await page.mouse.up()
     await expect.poll(() => group.evaluate((el) => el.clientHeight)).toBe(120)
     await reachable('divider-stop')
-    // narrower, where Acknowledge goes under Recheck, a scroll bar says so and leads to it
+    // narrower, where Dismiss goes under Recheck, a scroll bar says so and leads to it
     const drag = async (by: number) => {
       const r = (await group.boundingBox())!
       await page.mouse.move(r.x + r.width, r.y + r.height / 2)
@@ -331,20 +331,21 @@ for (const unknown of [1, 3])
       await drag(by)
       const seen = await orders.locator('.notices').evaluate((n) => {
         n.scrollTo(0, 0)
-        const b = [...n.querySelectorAll('button')].find((b) => b.textContent === 'Acknowledge')!.getBoundingClientRect()
+        const b = [...n.querySelectorAll('button')].find((b) => b.textContent === 'Dismiss')!.getBoundingClientRect()
         const box = n.getBoundingClientRect()
         return { whole: b.bottom <= box.top + n.clientHeight, bar: (n as HTMLElement).offsetWidth > n.clientWidth }
       })
       const width = await group.evaluate((el) => el.clientWidth)
       // (a Mac's scroll bars may lie over the panel and take no room)
       if (process.platform !== 'darwin') expect(seen.whole || seen.bar, `${width} wide: ${JSON.stringify(seen)}`).toBe(true)
-      await notices.first().getByRole('button', { name: 'Acknowledge' }).click({ trial: true, timeout: 3000 })
+      await notices.first().getByRole('button', { name: 'Dismiss' }).click({ trial: true, timeout: 3000 })
     }
     expect(await group.evaluate((el) => el.clientWidth)).toBe(160)
     await orders.locator('.notices').evaluate((n) => n.scrollTo(0, 0))
     await page.screenshot({ path: test.info().outputPath('160x120.png') })
     // and they work there
-    await notices.first().getByRole('button', { name: 'Acknowledge' }).click()
+    await notices.first().getByRole('button', { name: 'Dismiss' }).click()
+    await page.getByRole('button', { name: 'I checked, dismiss' }).click()
     await expect(notices).toHaveCount(unknown - 1)
   })
 

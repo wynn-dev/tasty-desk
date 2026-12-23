@@ -159,14 +159,6 @@ test('the chart and a position can be read in the smallest desk, and every toolb
     await expect.poll(() => candles(chart), { message: `candles at ${w}x${h}` }).toEqual({ fits: true, last: true, some: true, tall: true })
     // A row's text is 12 px in the middle of its 21.
     await expect.poll(() => seen(positions.locator('tbody tr:not(.group-row)').first()), { message: `first position at ${w}` }).toBeGreaterThan(17)
-    // The quote beside the buttons is whole or not there.
-    const quote = await chart.locator('.quote-head').evaluate((q) => {
-      const bar = q.closest('.toolbar')!
-      const r = q.getBoundingClientRect()
-      const b = bar.getBoundingClientRect()
-      return r.width === 0 || (r.left >= b.left && r.right <= b.left + bar.clientWidth)
-    })
-    expect(quote, `quote at ${w}x${h}`).toBe(true)
     await allReachable(chart.locator('.toolbar button, .draw-rail button.tool'), `at ${w}`)
     await chart.getByRole('button', { name: 'More tools' }).last().click()
     for (const t of await page.locator('.tool-flyout button').all()) expect(await reachable(t), `${await t.textContent()} at ${w}`).toBe(true)

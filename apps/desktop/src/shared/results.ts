@@ -86,7 +86,7 @@ export interface ResultLine extends Verdict {
 }
 
 /** A lost exit is a result of its own: no ticket or New order that has its bracket's result hides or ends it. */
-export const lostId = (intentId: string, x: LostExit) => `${intentId}/${x.orderId}`
+export const lostId = (intentId: string, x: LostExit) => `${intentId}/${x.exit}`
 
 const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, i?.clientRequestId].filter((x): x is string => !!x)
 

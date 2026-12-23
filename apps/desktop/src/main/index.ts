@@ -163,6 +163,8 @@ function noteIntent(raw: OrderIntent): OrderIntent {
 
 /** Has everything the server knows of the actions so far arrived on this connection? */
 let listed = false
+/** and was none of it missed? Only then is a bracket that needs nothing more forgotten. */
+let allRead = false
 let looking = false
 /**
  * Which exits the brackets sent from here lost, after anything that may say so
@@ -179,7 +181,7 @@ function lookAtExits() {
     for (const a of sentHere()) {
       const i = intents.get(a.id)
       if (a.operation !== 'bracket' || !i?.broker || !liveAccounts.has(i.accountNumber)) continue
-      noteExits(withExits(a, i, bracketFacts(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)), i, true)
+      noteExits(withExits(a, i, bracketFacts(i, { orders: accounts.get(i.accountNumber)?.orders ?? [], intents: intents.values() }, a.exits)), i, allRead)
     }
   })
 }
@@ -537,18 +539,21 @@ function setupLink() {
       const recent = call('intents.list', { limit: 100 }).then(
         (list) => {
           for (const i of list.reverse()) noteIntent(i)
+          return true
         },
-        () => {}
+        () => false
       )
       const open = call('intents.list', { unresolved: true }).then(
         (list) => {
           for (const i of list) noteIntent(i)
+          return true
         },
-        () => {}
+        () => false
       )
-      void Promise.all([recent, open]).then(() => {
+      void Promise.all([recent, open]).then((read) => {
         if (c !== link.client) return
         listed = true
+        allRead = read.every(Boolean)
         lookAtExits()
       })
       // Sent to this server before the app was paired again, or paired with another one.

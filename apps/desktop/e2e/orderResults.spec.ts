@@ -592,7 +592,7 @@ test('entry changed while offline, new entry filled and exits rejected: both are
       await expectConnected(other.page)
       const outcome = await other.page.evaluate(async (orderId) => {
         const i = await window.tasty.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Limit', timeInForce: 'Day', price: 550, priceEffect: 'Debit' } })
-        return (await window.tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
+        return (await (window as any).tasty.submitIntent({ intentId: i.id, accountNumber: i.accountNumber })).outcome
       }, orderId)
       expect(outcome).toBe('accepted')
     } finally {
@@ -604,6 +604,28 @@ test('entry changed while offline, new entry filled and exits rejected: both are
     await reopen()
     await expect.poll(lostExits).toEqual(both)
     await expect(stays(a.page)).toContainText('Rejected')
+  })
+})
+
+test('entry changed on another site while the app was closed for more than a day: the rejected stop is said', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await sentBracket()
+    await quit()
+    await say('moveEntry')
+    expect(await say('fill')).toBe('Filled')
+    expect(await say('reject Stop')).toBe('Rejected')
+    await say('nextDay')
+    await reopen()
+    await expect.poll(lostExits).toEqual(['Stop loss no longer working'])
+    await openResults(a.page)
+    await expect(a.page.locator('.results-list .result-bad')).toContainText(/Stop loss #\d+ is no longer working\. Check that this position is protected\./)
+    await a.page.keyboard.press('Escape')
+    await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+    await expect(stays(a.page)).toHaveCount(0)
+    await quit()
+    await reopen()
+    await expect.poll(exitStates).toContain('Rejected')
+    await quiet()
   })
 })
 
@@ -657,6 +679,27 @@ test('late cancel after restart: Cancelled is said', async () => {
     await say('arrive')
     await said
     await expect(a.page.locator('.results-bar > *')).toHaveCount(0)
+  })
+})
+
+test('a later replacement is not a target of an earlier group cancel', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await (await filledBracket(say)).getByRole('button', { name: 'New order' }).click()
+    await say('plain')
+    await say('lose cancel')
+    await a.page.evaluate(async () => {
+      const complexOrderId = (await window.tasty.intents()).find((i) => i.operation === 'bracket')!.broker!.complexOrderId!
+      await window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', complexOrderId }])).id)
+    })
+    await expect(stays(a.page)).toContainText('Outcome unknown')
+    await quit()
+    await say('moveStop')
+    expect(await say('elsewhere Stop')).toBe('Cancelled')
+    expect(await say('elsewhere Limit')).toBe('Cancelled')
+    await reopen()
+    await expect.poll(exitStates).toEqual(['Cancelled', 'Cancelled', 'Cancelled'])
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted'])
+    await expect(stays(a.page)).toContainText(/Stop loss #\d+ Cancelled/)
   })
 })
 

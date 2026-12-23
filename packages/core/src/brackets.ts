@@ -1,64 +1,79 @@
 // What became of a bracket's exits. An entry that filled is only protected by
-// the exits that still work, so an exit that ended for no good reason is a
-// result of its own, beside the entry's. The same rule and words in every app.
+// the exits that still work, so an exit that is gone is a result of its own,
+// beside the entry's. The same rule and words in every app.
 import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText } from './orderStatus'
-import { orderRole } from './orders'
+import { isEntry, orderRole } from './orders'
 import { plainWords } from './orderWords'
 import type { IntentBrokerOrder, Order, OrderIntent } from './types'
 
-type ExitName = 'take profit' | 'stop loss'
+export type ExitName = 'take profit' | 'stop loss'
 
 /**
  * What the bracket's own record does not say of its orders, gathered from the
- * account's orders and from the other actions. It only grows, and is kept: a
- * later look (after a restart) may no longer find what said it.
+ * account's orders and from the other actions. The first three only grow, and
+ * are kept: a later look (after a restart) may no longer find what said it.
  */
 export interface BracketFacts {
-  names: Record<string, ExitName>
+  names: Record<string, 'entry' | ExitName>
   /** the order this one was to take the place of: a change makes a new order, and one that was rejected can be followed by another */
   replaces: Record<string, string>
-  /** cancelled from Tasty Desk: by itself or with its group, on any device */
+  /** cancelled from Tasty Desk, on any device: exactly these orders, not what came to their group later */
   cancelled: string[]
-  /** a change or a cancel of it is on its way (never carried over) */
+  /** more is about to be heard of it: a change or a cancel is on its way, or the account does not list it yet */
   changing: string[]
+  /** orders of it that its own record does not list (yet) */
+  more: IntentBrokerOrder[]
 }
 
-const NOTHING: BracketFacts = { names: {}, replaces: {}, cancelled: [], changing: [] }
+const NOTHING: BracketFacts = { names: {}, replaces: {}, cancelled: [], changing: [], more: [] }
 
 export function bracketFacts(i: OrderIntent, known: { orders: readonly Order[]; intents: Iterable<OrderIntent> }, before: BracketFacts = NOTHING): BracketFacts {
   const names = { ...before.names }
   const replaces = { ...before.replaces }
   const cancelled = new Set(before.cancelled)
   const changing = new Set<string>()
-  const rows = (i.broker?.orders ?? []).map((o) => o.id)
-  const mine = new Set([...rows, ...Object.keys(replaces)])
+  const rows = i.broker?.orders ?? []
+  const more = new Map<string, IntentBrokerOrder>()
+  const mine = new Set([...rows.map((o) => o.id), ...Object.keys(replaces)])
+  const inAccount = new Set<string>()
   for (const o of known.orders) {
     const group = !!o.complexOrderId && o.complexOrderId === i.broker?.complexOrderId
     if (o.accountNumber !== i.accountNumber || !(group || mine.has(o.id) || mine.has(o.replacesOrderId ?? ''))) continue
     mine.add(o.id)
+    inAccount.add(o.id)
+    more.set(o.id, { id: o.id, status: orderStatus(o), quantity: o.legs.reduce((sum, l) => sum + l.quantity, 0), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt })
     if (o.replacesOrderId) replaces[o.id] = o.replacesOrderId
-    const role = orderRole(o)
-    if (role === 'take profit' || role === 'stop loss') names[o.id] = role
+    const role = isEntry(o) ? 'entry' : orderRole(o)
+    if (role === 'entry' || role === 'take profit' || role === 'stop loss') names[o.id] = role
   }
   for (const x of [...known.intents].sort((a, b) => a.createdAt - b.createdAt)) {
     if (x.accountNumber !== i.accountNumber || x.env !== i.env) continue
-    const group = !!x.targetComplexOrderId && x.targetComplexOrderId === i.broker?.complexOrderId
-    if (!group && !(x.targetOrderId && mine.has(x.targetOrderId))) continue
-    // a cancel of the group is one of what was still open in it, which it lists
-    const targets = group ? (x.broker?.orders ?? []).map((o) => o.id) : [x.targetOrderId!]
-    if (x.outcome === 'pending') for (const id of targets) changing.add(id)
-    else if (x.operation === 'replace' && x.outcome === 'accepted' && x.broker?.orderId) {
-      replaces[x.broker.orderId] = x.targetOrderId!
-      mine.add(x.broker.orderId)
-    } else if (x.operation === 'cancel' && x.outcome === 'unknown') for (const id of targets) changing.add(id)
-    else if (x.operation === 'cancel' && (x.outcome === 'accepted' || x.outcome === 'settled')) for (const id of targets) cancelled.add(id)
+    if (x.operation === 'replace' && mine.has(x.targetOrderId ?? '')) {
+      const to = x.broker?.orderId
+      if (x.outcome === 'pending') changing.add(x.targetOrderId!)
+      else if (x.outcome === 'accepted' && to) {
+        replaces[to] = x.targetOrderId!
+        mine.add(to)
+        const o = x.broker!.orders.find((y) => y.id === to)
+        if (o && !more.has(to)) more.set(to, o)
+      }
+    } else if (x.operation === 'cancel')
+      for (const o of x.broker?.orders ?? []) {
+        if (o.role !== 'target' || !mine.has(o.id)) continue
+        if (x.outcome === 'pending' || x.outcome === 'unknown') changing.add(o.id)
+        else if (x.outcome === 'accepted' || x.outcome === 'settled') cancelled.add(o.id)
+      }
   }
-  return { names, replaces, cancelled: [...cancelled], changing: [...changing] }
+  for (const o of rows) {
+    more.delete(o.id)
+    if (!isDone(o) && !inAccount.has(o.id) && !names[o.id] && !replaces[o.id] && o.id !== i.broker?.orderId) changing.add(o.id)
+  }
+  return { names, replaces, cancelled: [...cancelled], changing: [...changing], more: [...more.values()] }
 }
 
-/** An exit that ended without closing the position, without the other exit doing so, and without anyone here cancelling it. */
+/** An exit the bracket asked for that is gone, though nothing certain says that the position does not need it. */
 export interface LostExit {
-  orderId: string
+  exit: ExitName
   complexOrderId?: string
   at: number
   /** "Stop loss #1002 Rejected: Exchange closed. The position has no stop loss from this bracket now." */
@@ -68,58 +83,66 @@ export interface LostExit {
 }
 
 /**
- * The exits a bracket lost, and whether it can lose none any more (`done`).
- * An entry that ended without a fill made no position: its own result says so.
- * That is not the last word (`filled`): its fill, or the order that took its
- * place, can still be reported.
- * A rejected or expired exit stays lost also once the other one filled.
+ * The exits a bracket lost. Each one it asked for is, once the entry may have
+ * filled in any part, unless one of these is known for certain:
+ * - an order of that kind still works (or is about to be heard of);
+ * - an exit filled;
+ * - the orders of that kind were cancelled from Tasty Desk, exactly those.
+ * What cannot be explained counts towards the loss, and is then said as unsure.
+ *
+ * `done`: as far as is known none can be lost any more. Without a fill
+ * (`filled`) that is not the last word: one can still be reported.
  */
 export function bracketExits(i: OrderIntent, facts: BracketFacts = NOTHING): { lost: LostExit[]; done: boolean; filled: boolean } {
-  const rows = new Map((i.broker?.orders ?? []).map((o) => [o.id, o]))
-  /** an order and all that took its place, as one */
-  const follow = (first: string) => {
-    const ids = [first]
-    for (const id of ids) for (const [to, from] of Object.entries(facts.replaces)) if (from === id && !ids.includes(to)) ids.push(to)
-    const seen = ids.flatMap((id) => rows.get(id) ?? [])
-    const last = seen.at(-1)
-    const filled = seen.some((o) => orderStatus(o) === 'Filled')
-    // one that took its place and is not listed yet is taken to work
-    return { ids, last, filled, open: !filled && (!rows.has(ids.at(-1)!) || seen.some((o) => !isDone(o))), executed: seen.some((o) => executedOf(o) > QTY_EPS) }
+  const rows = [...(i.broker?.orders ?? []), ...facts.more]
+  if (i.operation !== 'bracket' || !rows.length) return { lost: [], done: i.operation !== 'bracket', filled: false }
+  /** an order that took the place of another is of its kind */
+  const kindOf = (id: string): 'entry' | ExitName | undefined => {
+    const chain = [id]
+    for (let from = facts.replaces[id]; from && !chain.includes(from); from = facts.replaces[from]) chain.push(from)
+    return chain.includes(i.broker?.orderId ?? '') ? 'entry' : chain.reverse().map((x) => facts.names[x]).find(Boolean)
   }
-  const entry = follow(i.broker?.orderId ?? '')
-  if (i.operation !== 'bracket' || !entry.last || (!entry.open && !entry.executed)) return { lost: [], done: true, filled: false }
+  const of = (kind: 'entry' | ExitName | undefined) => rows.filter((o) => kindOf(o.id) === kind)
+  const works = (o: IntentBrokerOrder) => !isDone(o)
+  const whole = (o: IntentBrokerOrder) => orderStatus(o) === 'Filled'
+  const executed = (o: IntentBrokerOrder) => executedOf(o) > QTY_EPS
+  const entries = of('entry')
+  const unplaced = of(undefined)
 
-  const replacements = new Set(Object.entries(facts.replaces).flatMap(([to, from]) => (rows.has(from) ? [to] : [])))
-  const exits = [...rows.keys()].filter((id) => !entry.ids.includes(id) && !replacements.has(id)).map(follow)
-  const asked = ((i.request?.orders ?? []) as Record<string, unknown>[]).map((o): ExitName => (o['order-type'] === 'Limit' ? 'take profit' : 'stop loss'))
-  const nameOf = (e: (typeof exits)[number]): ExitName | undefined => {
-    const own = e.ids.map((id) => facts.names[id]).find(Boolean)
-    if (own || asked.length === 1) return own ?? asked[0]
-    // the other one is known: this is what is left
-    const others = exits.filter((x) => x !== e).flatMap((x) => x.ids.map((id) => facts.names[id]).find(Boolean) ?? [])
-    const left = exits.length === asked.length ? asked.filter((n) => !others.includes(n)) : []
-    return left.length === 1 ? left[0] : undefined
-  }
-  const words = (o: IntentBrokerOrder, e: (typeof exits)[number]): LostExit => {
-    const name = nameOf(e)
-    const brief = `${name ? name[0].toUpperCase() + name.slice(1) : 'Exit'} #${o.id} ${orderStatusText(o)}`
-    const why = o.rejectReason ? `: ${plainWords(o.rejectReason).replace(/\.$/, '')}` : ''
-    const other = exits.find((x) => x !== e && x.filled)
-    const now = other
-      ? `The ${nameOf(other) ?? 'other exit'} filled.`
-      : `The position ${entry.executed ? 'has' : 'will have'} no ${name ?? 'such exit'} from this bracket${entry.executed ? ' now' : ''}.`
-    return { orderId: o.id, complexOrderId: i.broker?.complexOrderId, at: o.updatedAt ?? i.updatedAt, brief, text: `${brief}${why}. ${now}` }
-  }
+  const filled = entries.some(executed)
+  const mayHaveFilled = filled || unplaced.some(executed)
+  const entryWorks = !entries.length || entries.some(works)
+  // Only one entry order can fill completely: a second one that did is an exit.
+  const exitFilled = [...of('take profit'), ...of('stop loss')].some(whole) || [...entries, ...unplaced].filter(whole).length > 1
+  // Its exits end with an entry that is being cancelled: a loss only if it filled.
+  const ending = !mayHaveFilled && entries.some((o) => works(o) && (o.status === 'Cancel Requested' || facts.changing.includes(o.id) || facts.cancelled.includes(o.id)))
+  const waits = ending || unplaced.some((o) => works(o) && facts.changing.includes(o.id))
+  const replaced = new Set(Object.values(facts.replaces))
 
   const lost: LostExit[] = []
-  let done = !entry.open && exits.length >= asked.length
-  for (const e of exits) {
-    if (e.filled) continue
-    const o = e.last!
-    const status = orderStatus(o)
-    const refused = status === 'Rejected' || status === 'Expired'
-    if (e.open || (!refused && facts.changing.includes(o.id))) done = false
-    else if (refused || !(facts.cancelled.includes(o.id) || exits.some((x) => x !== e && x.filled))) lost.push(words(o, e))
+  let done = !entryWorks && !waits
+  for (const exit of new Set(((i.request?.orders ?? []) as Record<string, unknown>[]).map((o): ExitName => (o['order-type'] === 'Limit' ? 'take profit' : 'stop loss')))) {
+    const own = of(exit)
+    if (exitFilled || waits || !(mayHaveFilled || entryWorks)) continue
+    if (own.some(works)) {
+      done = false
+      continue
+    }
+    /** which may have been the last of this kind */
+    const last = [...own, ...unplaced].filter((o) => !whole(o) && !replaced.has(o.id))
+    if (last.length && last.every((o) => facts.changing.includes(o.id) || facts.cancelled.includes(o.id))) {
+      if (last.some((o) => facts.changing.includes(o.id))) done = false
+      continue
+    }
+    const sure = last.filter((o) => own.includes(o)).at(-1)
+    const o = sure ?? (last.length === 1 ? last[0] : undefined)
+    const name = `${exit[0].toUpperCase()}${exit.slice(1)}${o ? ` #${o.id}` : ''}`
+    const said = { exit, complexOrderId: i.broker?.complexOrderId, at: o?.updatedAt ?? i.updatedAt }
+    if (sure && (filled || !mayHaveFilled)) {
+      const brief = `${name} ${orderStatusText(sure)}`
+      const why = sure.rejectReason ? `: ${plainWords(sure.rejectReason).replace(/\.$/, '')}` : ''
+      lost.push({ ...said, brief, text: `${brief}${why}. The position ${filled ? 'has' : 'will have'} no ${exit} from this bracket${filled ? ' now' : ''}.` })
+    } else if (mayHaveFilled) lost.push({ ...said, brief: `${name} no longer working`, text: `${name} is no longer working. Check that this position is protected.` })
   }
-  return { lost, done, filled: entry.executed }
+  return { lost, done, filled: mayHaveFilled }
 }

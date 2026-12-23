@@ -1,4 +1,4 @@
-import { bracketExits, type BracketFacts, type LostExit } from '@tasty-desk/core/brackets'
+import { bracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
 import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import { lostId, type OrderResult } from '@shared/results'
@@ -42,8 +42,8 @@ export interface SentAction {
   exits?: BracketFacts
   /** the exits it lost, not dismissed yet */
   lost?: LostExit[]
-  /** and those whose loss was dismissed */
-  lostSeen?: string[]
+  /** and those whose loss was dismissed: for good */
+  lostSeen?: ExitName[]
 }
 
 const filledOf = (i: OrderIntent) => (i.broker?.orders ?? []).reduce((sum, o) => sum + (o.filledQuantity ?? 0), 0)
@@ -146,14 +146,14 @@ export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'
 
 /** `a` with the exits its bracket `i` lost by now, by all that is known of them. */
 export function withExits(a: SentAction, i: OrderIntent, exits: BracketFacts): SentAction {
-  const lost = bracketExits(i, exits).lost.filter((x) => !a.lostSeen?.includes(x.orderId))
+  const lost = bracketExits(i, exits).lost.filter((x) => !a.lostSeen?.includes(x.exit))
   return JSON.stringify([exits, lost]) === JSON.stringify([a.exits, a.lost]) ? a : { ...a, exits, lost }
 }
 
 /** The loss of these exits was seen, which are all named by their bracket. */
 export const seenLost = (a: SentAction, ids: string[]): SentAction => {
-  const seen = (a.lost ?? []).filter((x) => ids.includes(lostId(a.id, x))).map((x) => x.orderId)
-  return seen.length ? { ...a, lost: a.lost!.filter((x) => !seen.includes(x.orderId)), lostSeen: [...(a.lostSeen ?? []), ...seen] } : a
+  const seen = (a.lost ?? []).filter((x) => ids.includes(lostId(a.id, x))).map((x) => x.exit)
+  return seen.length ? { ...a, lost: a.lost!.filter((x) => !seen.includes(x.exit)), lostSeen: [...(a.lostSeen ?? []), ...seen] } : a
 }
 
 /**
@@ -164,7 +164,7 @@ export const seenLost = (a: SentAction, ids: string[]): SentAction => {
  */
 function keptBracket(a: SentAction, i: OrderIntent, looked: boolean, now: number): SentAction | undefined {
   const { lost, done, filled } = bracketExits(i, a.exits)
-  const over = !workingOrder(i) && done && !a.lost?.length && lost.every((x) => a.lostSeen?.includes(x.orderId))
+  const over = !workingOrder(i) && done && !a.lost?.length && lost.every((x) => a.lostSeen?.includes(x.exit))
   const endedAt = over && !filled ? (a.endedAt ?? now) : undefined
   if (over && looked && (filled || now - endedAt! > FORGET_MS)) return undefined
   return a.endedAt === endedAt ? a : { ...a, endedAt }

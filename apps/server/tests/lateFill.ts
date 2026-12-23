@@ -3,7 +3,9 @@
 // later report: `more` of one more fill of that order, `fill` or `reject` of the
 // one that still works (`reject Stop`: the one of that type), `short` a report of
 // it without its price, `elsewhere` that one (`elsewhere Stop`) or all orders
-// (`elsewhere all`) were cancelled on tastytrade's own site, `plain` that no cancel fills anything first any more,
+// (`elsewhere all`) were cancelled on tastytrade's own site, `moveStop` or
+// `moveEntry` that the working one was changed there, `nextDay` that more than 24
+// hours went by, `plain` that no cancel fills anything first any more,
 // `lose` that the next order (`lose cancel`: the next cancel) gets no answer and
 // only `arrive` has it reach the broker.
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
@@ -27,6 +29,19 @@ try {
         const { method, path, body } = sim.mutations.at(-1)!
         await sim.request(method, path, { body })
       }
+      console.log(JSON.stringify(command))
+      continue
+    }
+    if (command === 'nextDay') {
+      const now = Date.now
+      Date.now = () => now() + 25 * 3600_000
+      console.log(JSON.stringify(command))
+      continue
+    }
+    if (command === 'moveStop' || command === 'moveEntry') {
+      const [type, changes] = command === 'moveStop' ? ['Stop', { 'time-in-force': 'GTC', 'stop-trigger': '295' }] : ['Limit', { 'time-in-force': 'Day', price: '550', 'price-effect': 'Debit' }]
+      const order = sim.allOrders().find((o) => o.status === 'Live' && o['order-type'] === type)!
+      await sim.request('PUT', `/accounts/5WT00001/orders/${order.id}`, { body: { 'order-type': type, ...changes } })
       console.log(JSON.stringify(command))
       continue
     }

@@ -307,7 +307,9 @@ describe('a bracket is followed until none of its exits can be lost', () => {
   const at = (entry: string, tp: string, sl?: string) =>
     intent({ operation: 'bracket', outcome: 'accepted', updatedAt: 8, request: { orders: [{ 'order-type': 'Limit' }, { 'order-type': 'Stop' }] }, broker: { orderId: '1', complexOrderId: '50', status: entry, orders: [{ id: '1', status: entry, quantity: 1 }, { id: '2', status: tp, quantity: 1 }, ...(sl ? [{ id: '3', status: sl, quantity: 1 }] : [])] } })
   /** as main does it: the state is noted, then its exits are looked at with the account's orders */
-  const hear = (a: SentAction | undefined, i: any, orders: any[] = [], now = 50) => {
+  const listed = (id: string, orderType: string, tag: string) => ({ id, accountNumber: intent({}).accountNumber, orderType, complexOrderId: '50', complexOrderTag: tag, status: 'Live', legs: [{ action: id === '1' ? 'Buy to Open' : 'Sell to Close', quantity: 1 }] })
+  const account: any[] = [listed('1', 'Limit', 'OTOCO::trigger-order'), listed('2', 'Limit', 'OTOCO::order'), listed('3', 'Stop', 'OTOCO::order')]
+  const hear = (a: SentAction | undefined, i: any, orders = account, now = 50) => {
     const shown = shownIntent(undefined, i, 'me', a)
     const noted = keptSend(a, shown, 's1', now)
     if (!noted) return undefined
@@ -315,21 +317,21 @@ describe('a bracket is followed until none of its exits can be lost', () => {
   }
 
   it('also once its entry filled, and while an exit is not listed yet', () => {
-    for (const i of [at('Filled', 'Live', 'Live'), at('Filled', 'Live'), at('Filled', 'Filled')]) expect(hear(sent, i)).toMatchObject({ id: 'i1' })
-    for (const i of [at('Filled', 'Filled', 'Cancelled')]) expect(hear(sent, i)).toBeUndefined()
+    for (const i of [at('Filled', 'Live', 'Live'), at('Filled', 'Live')]) expect(hear(sent, i)).toMatchObject({ id: 'i1' })
+    for (const i of [at('Filled', 'Filled', 'Cancelled'), at('Filled', 'Filled')]) expect(hear(sent, i)).toBeUndefined()
   })
 
   it('one that ended without a fill is kept for 30 days from when that was heard: its fill can still be reported', () => {
     const day = 24 * 3600_000
     const none = hear(sent, at('Cancelled', 'Cancelled', 'Cancelled'))!
     expect(none.lost).toEqual([])
-    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), [], 29 * day)).toBe(none)
-    expect(hear(none, at('Filled', 'Cancelled', 'Cancelled'), [], 29 * day)!.lost!.map((x) => x.orderId)).toEqual(['2', '3'])
-    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), [], 31 * day)).toBeUndefined()
+    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), account, 29 * day)).toBe(none)
+    expect(hear(none, at('Filled', 'Cancelled', 'Cancelled'), account, 29 * day)!.lost!.map((x) => x.exit)).toEqual(['take profit', 'stop loss'])
+    expect(hear(none, at('Cancelled', 'Cancelled', 'Cancelled'), account, 31 * day)).toBeUndefined()
     expect(keptSend(none, 'not found', 's1')).toBeUndefined()
     // it worked again meanwhile: counted anew
-    const again = hear(none, at('Live', 'Contingent', 'Contingent'), [], 20 * day)!
-    expect(hear(hear(again, at('Cancelled', 'Cancelled', 'Cancelled'), [], 31 * day)!, at('Cancelled', 'Cancelled', 'Cancelled'), [], 32 * day)).toMatchObject({ endedAt: 31 * day })
+    const again = hear(none, at('Live', 'Contingent', 'Contingent'), account, 20 * day)!
+    expect(hear(hear(again, at('Cancelled', 'Cancelled', 'Cancelled'), account, 31 * day)!, at('Cancelled', 'Cancelled', 'Cancelled'), account, 32 * day)).toMatchObject({ endedAt: 31 * day })
     // one that never went out needs none of this
     expect(hear(sent, { ...at('Cancelled', 'Cancelled'), outcome: 'refused', acknowledgements: [{ by: 'me', at: 9, seen: 8, outcome: 'refused' }] })).toBeUndefined()
   })
@@ -339,31 +341,31 @@ describe('a bracket is followed until none of its exits can be lost', () => {
     i.broker.orders.push({ id: '4', status: 'Filled', quantity: 1 })
     expect(keptSend(sent, shownIntent(undefined, i, 'me', sent), 's1', 50)).toBeDefined()
     const lost = hear(sent, i, [{ id: '4', accountNumber: i.accountNumber, replacesOrderId: '1', complexOrderId: '50', status: 'Filled', legs: [] }])!
-    expect(lost.lost!.map((x) => x.orderId)).toEqual(['2', '3'])
+    expect(lost.lost!.map((x) => x.exit)).toEqual(['take profit', 'stop loss'])
   })
 
   it('a lost exit is stored until it is dismissed: over a restart, without the server, and when the server forgot it', () => {
     const lost = hear(sent, at('Filled', 'Cancelled', 'Rejected'))!
-    expect(lost.lost!.map((x) => x.orderId)).toEqual(['2', '3'])
+    expect(lost.lost!.map((x) => x.exit)).toEqual(['take profit', 'stop loss'])
     expect(standIn(lost)).toMatchObject({ outcome: 'accepted', lostExits: lost.lost })
     expect(unseenFailure(standIn(lost))).toBe(false)
     expect(keptSend(lost, 'not found', 's1')).toBe(lost)
     expect(hear(lost, at('Filled', 'Cancelled', 'Rejected'))).toBe(lost)
 
     // each by itself
-    const one = seenLost(lost, ['i1/3'])
-    expect(one.lost!.map((x) => x.orderId)).toEqual(['2'])
-    expect(hear(one, at('Filled', 'Cancelled', 'Rejected'))!.lost!.map((x) => x.orderId)).toEqual(['2'])
-    expect(seenLost(lost, ['i2/3', 'i1'])).toBe(lost)
+    const one = seenLost(lost, ['i1/stop loss'])
+    expect(one.lost!.map((x) => x.exit)).toEqual(['take profit'])
+    expect(hear(one, at('Filled', 'Cancelled', 'Rejected'))!.lost!.map((x) => x.exit)).toEqual(['take profit'])
+    expect(seenLost(lost, ['i2/stop loss', 'i1'])).toBe(lost)
     // and then nothing is left of it
-    expect(hear(seenLost(one, ['i1/2']), at('Filled', 'Cancelled', 'Rejected'))).toBeUndefined()
+    expect(hear(seenLost(one, ['i1/take profit']), at('Filled', 'Cancelled', 'Rejected'))).toBeUndefined()
   })
 
   it('one that was dismissed stays so, and the other one shows when it is lost too', () => {
-    const seen = seenLost(hear(sent, at('Filled', 'Live', 'Rejected'))!, ['i1/3'])
+    const seen = seenLost(hear(sent, at('Filled', 'Live', 'Rejected'))!, ['i1/stop loss'])
     const works = hear(seen, at('Filled', 'Live', 'Rejected'))!
     expect(works.lost).toEqual([])
-    expect(hear(works, at('Filled', 'Expired', 'Rejected'))!.lost!.map((x) => x.orderId)).toEqual(['2'])
+    expect(hear(works, at('Filled', 'Expired', 'Rejected'))!.lost!.map((x) => x.exit)).toEqual(['take profit'])
   })
 
   it('one that turns out to be cancelled by the other one filling is no longer lost', () => {

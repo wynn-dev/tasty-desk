@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildOcc, chartStateKey, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc, underlyingSymbol } from '../src/symbols'
+import { buildOcc, chartStateKey, classifyInput, formatStrike, occToStreamer, optionLabel, parseFutureContract, parseOcc, spell, underlyingSymbol } from '../src/symbols'
 
 describe('OCC symbols', () => {
   it('parses and rebuilds', () => {
@@ -7,6 +7,10 @@ describe('OCC symbols', () => {
     expect(p).toEqual({ root: 'AAPL', expiration: '2023-08-18', type: 'C', strike: 197.5 })
     expect(buildOcc(p)).toBe('AAPL  230818C00197500')
     expect(buildOcc({ root: 'SPXW', expiration: '2022-05-20', type: 'C', strike: 4025 })).toBe('SPXW  220520C04025000')
+  })
+  it('has one spelling, however many spaces it comes with', () => {
+    for (const s of ['AAPL  230818C00197500', 'AAPL 230818C00197500', 'AAPL230818C00197500', ' AAPL   230818C00197500 ']) expect(spell(s)).toBe('AAPL  230818C00197500')
+    for (const s of ['AAPL', 'BRK/B', '/ESZ2', './ESZ2 E1AZ2 221205P3720', 'BTC/USD', undefined]) expect(spell(s as string)).toBe(s as string)
   })
   it('converts to dxFeed streamer symbols', () => {
     expect(occToStreamer('AAPL  230818C00197500')).toBe('.AAPL230818C197.5')

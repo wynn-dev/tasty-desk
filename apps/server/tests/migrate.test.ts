@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { UNREAD } from '@tasty-desk/core'
+import type { Order } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
 import { DB_FILE, SIMULATOR_DIR } from '../src/paths'
@@ -123,6 +125,40 @@ describe('upgrading a database', () => {
     // and it goes on from there after a restart
     open((s) => expect(Math.min(s.next('sim_order'), s.next('sim_complex'))).toBeGreaterThan(1_000_000))
   }, 20_000)
+
+  it('from before the legs and the records of orders were kept, keeping its fills', () => {
+    old(DEVICES, INTENTS, A0C39B2, `
+CREATE TABLE order_fills (env TEXT NOT NULL, account TEXT NOT NULL, order_id TEXT NOT NULL, leg TEXT NOT NULL, filled REAL NOT NULL, PRIMARY KEY (env, account, order_id, leg)) WITHOUT ROWID;
+INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
+    const leg = { action: 'Buy to Open' as const, symbol: 'AAPL', instrumentType: 'Equity' as const }
+    const order = { id: '7', accountNumber: 'A1', status: 'Contingent', complexOrderId: '88', complexOrderTag: 'OCO', orderType: 'Limit', legs: [{ ...leg, quantity: 5 }], cancellable: true, editable: true, localAt: 1, [UNREAD]: ['price'] } as unknown as Order
+    open((s) => {
+      const intents = new IntentStore(s.db)
+      expect(intents.get('i-unknown')).toMatchObject({ dispatch: 'unknown' })
+      expect(intents.fills('mock', 'A1', '7')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
+      expect(intents.legs('mock', 'A1', '7')).toEqual([])
+      for (const quantity of [3, 5, 4]) intents.raiseLeg({ env: 'mock', account: 'A1', orderId: '7', leg: { ...leg, quantity } })
+      expect(intents.savedOrder('mock', 'A1', '7')).toBeUndefined()
+      for (const o of [{ ...order, status: 'Live' as const }, order]) intents.saveOrder('mock', 'A1', { order: o, newest: 5, sized: true })
+    })
+    // and it stays, for that order only
+    open((s) => {
+      const intents = new IntentStore(s.db)
+      expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, quantity: 5 }])
+      const { localAt: _, ...last } = order
+      expect(intents.savedOrder('mock', 'A1', '7')).toEqual({ order: last, newest: 5, sized: true })
+      expect(intents.openOrders('mock', 'A1')).toEqual(['7'])
+      for (const [env, account, id] of [['production', 'A1', '7'], ['mock', 'B2', '7'], ['mock', 'A1', '8']] as const) expect([intents.legs(env, account, id), intents.savedOrder(env, account, id)]).toEqual([[], undefined])
+      for (const [env, account] of [['production', 'A1'], ['mock', 'B2']] as const) expect(intents.openOrders(env, account)).toEqual([])
+      // Open: each in a group that had not ended.
+      for (const o of [{ ...order, status: 'Cancelled' as const }, { ...order, complexOrderId: undefined }]) {
+        intents.saveOrder('mock', 'A1', { order: o })
+        expect([intents.savedOrder('mock', 'A1', '7')?.order.status, intents.openOrders('mock', 'A1')]).toEqual([o.status, []])
+      }
+      intents.forgetSimulator()
+      expect([intents.legs('mock', 'A1', '7'), intents.savedOrder('mock', 'A1', '7')]).toEqual([[], undefined])
+    })
+  })
 
   it('from the iPhone test server, keeping its trade keys', () => {
     old(DEVICES, "ALTER TABLE devices ADD COLUMN trade_key TEXT; UPDATE devices SET trade_key = 'tk-phone' WHERE id = 'dev_desk';")

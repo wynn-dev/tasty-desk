@@ -1,4 +1,4 @@
-import { classifyInput, isOption, occToStreamer, underlyingSymbol } from './symbols'
+import { classifyInput, isOption, occToStreamer, spell, underlyingSymbol } from './symbols'
 import type { Instrument, InstrumentType } from './types'
 import { parseTickSizes } from './orders'
 import type { TickSize } from './types'
@@ -80,7 +80,7 @@ export class SymbolResolver {
   resolveTyped(symbol: string, type: InstrumentType): Promise<Instrument> {
     if (type === 'Equity Option') {
       const streamer = occToStreamer(symbol)
-      if (streamer) return this.equityOption(symbol, streamer)
+      if (streamer) return this.equityOption(spell(symbol), streamer)
     }
     return this.resolve(symbol)
   }

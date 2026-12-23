@@ -1,4 +1,4 @@
-import { Brokerage, HOSTS, HttpTransport, MarketDataHub, type Transport } from '@tasty-desk/core'
+import { Brokerage, HOSTS, HttpTransport, MarketDataHub, type OrderBook, type Transport } from '@tasty-desk/core'
 import type { AccountSnapshot, ConnectionStatus, Env, Order } from '@tasty-desk/core/types'
 import { toCoreEnv, type ServerConfig } from './config'
 import type { Store } from './db'
@@ -31,10 +31,10 @@ export interface SessionEvents {
   account(s: AccountSnapshot): void
   /** an accepted order version (stream, REST or ack), for the reconciler */
   order?(account: string, o: Order): void
-  /** every order of an account in any broker answer, as it arrives (see BrokerageOptions.onOrders); `current`: not one to an earlier session */
-  orders?(account: string, orders: Order[], current: boolean): void
-  /** what each leg of an order was seen to fill before (see BrokerageOptions.knownFills) */
-  knownFills?(account: string, orderId: string): { leg: string; filled: number }[]
+  /** every order of an account in any broker answer, as it arrives (see BrokerageOptions.onOrders) */
+  orders?(account: string, orders: Order[]): void
+  /** what is known of an account's orders in any session; one listener keeps it */
+  orderBook?(account: string): OrderBook
   /** an account finished its REST resync after a stream (re)subscription */
   resynced?(account: string): void
 }
@@ -237,15 +237,16 @@ export class ServerSession {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.account(s)
       },
-      // What an order executed stays true whichever connection heard it.
       onOrders: (acct, orders) => {
-        for (const l of this.listeners) l.orders?.(acct, orders, this.brokerage === b)
+        for (const l of this.listeners) l.orders?.(acct, orders)
       },
+      // What an order is stays true whichever session heard it.
+      onLate: (acct, orders) => (this.brokerage ?? b).hearLate(acct, orders),
       onOrder: (acct, o) => {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.order?.(acct, o)
       },
-      knownFills: (acct, id) => [...this.listeners].flatMap((l) => l.knownFills?.(acct, id) ?? []),
+      orderBook: [...this.listeners].find((l) => l.orderBook)?.orderBook,
       onResynced: (acct) => {
         if (this.brokerage !== b) return
         for (const l of this.listeners) l.resynced?.(acct)

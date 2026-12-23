@@ -2,6 +2,8 @@
 // free of runtime imports so it can be used from any process or platform.
 import type { LostExit } from './brackets'
 
+import type { UNREAD } from './unread'
+
 export type Env = 'sandbox' | 'production' | 'mock'
 
 export type InstrumentType =
@@ -184,6 +186,8 @@ export interface Position {
   /** ms epoch from `updated-at`, when tastytrade sends it */
   updatedAt?: number
   streamerSymbol?: string
+  /** server-local: what of it could not be read */
+  [UNREAD]?: readonly string[]
 }
 
 export type OrderStatus =
@@ -224,6 +228,9 @@ export interface OrderLeg {
   fills?: { price: number; quantity: number; time?: string }[]
 }
 
+/** A leg an order has, and the most it was ever seen to be for (0: never read). `placed`: that is what we placed it for, so all of it. */
+export type LegKnown = Pick<OrderLeg, 'action' | 'symbol' | 'instrumentType' | 'quantity'> & { placed?: boolean }
+
 export interface Order {
   id: string
   accountNumber: string
@@ -253,6 +260,16 @@ export interface Order {
   settled?: boolean
   /** set by the account store and the apps (replaced.ts), never by tastytrade: it ended, and another report showed that tastytrade had taken it on */
   takenOn?: boolean
+  /** server-local: what of it could not be read */
+  [UNREAD]?: readonly string[]
+  /**
+   * What tastytrade's reports of this order disagree in, while they do: it is
+   * shown as last reported, and nothing may be decided on it. A report that it
+   * ended counts all the same.
+   */
+  uncertain?: string
+  /** the legs it is known to have and the report shown leaves out */
+  missingLegs?: LegKnown[]
 }
 
 /**
@@ -813,6 +830,8 @@ export interface IntentBrokerOrder {
   updatedAt?: number
   /** false: open, but tastytrade says it cannot be cancelled (now) */
   cancellable?: boolean
+  /** as on the order: what tastytrade's reports of it disagree in, while they do */
+  uncertain?: string
 }
 
 /** Broker lifecycle of what an intent sent. */

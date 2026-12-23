@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Brokerage, isTerminal, mapOrder } from '@tasty-desk/core'
-import type { IntentDispatch, Order } from '@tasty-desk/core/types'
+import type { CancelResult, IntentDispatch, IntentOutcome, Order } from '@tasty-desk/core/types'
 import { outcomeOf, type IntentRow } from '../src/orders/intents'
 import { device, fixture, limitBuy, rawOrder, type Fixture } from './fakeBroker'
 import { cancelOrder, pairClient, startServer } from './helpers'
@@ -511,7 +511,7 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
         for (const earlier of EARLIER) {
           // a fresh start on the same database: opening one for each takes most of the time
           f.engine.reconciler.stop()
-          for (const t of ['intents', 'order_fills']) f.store.db.run(`DELETE FROM ${t}`)
+          for (const t of ['intents', 'order_fills', 'order_legs', 'order_records']) f.store.db.run(`DELETE FROM ${t}`)
           f.broker.held.set('A1', [])
           f.broker.store('A1').orders.clear()
           Object.assign(f.broker, { transmits: [], script: null, scanScript: null })
@@ -524,7 +524,7 @@ describe('5. an unresolved cancel holds back every cancel of the same orders', (
   // for the review and again for the sending, must show each named order working.
   const ANSWER = ['Received', 'Routed', 'In Flight', 'Live', 'Contingent', 'Replace Requested', 'Cancel Requested', 'Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed', 'Live, but all filled', 'missing', 'a failed read']
   const WORKS = ANSWER.slice(0, 6)
-  const ENDED = ANSWER.slice(7, 13)
+  const ENDED = ANSWER.slice(7, 14)
   const SAVE = ['is saved', 'cannot be saved', 'is as old as another status already stored'] as const
   for (const at of ['review', 'sending'])
     for (const what of ['a single order', 'a group', 'one order of a group'])
@@ -685,3 +685,201 @@ it('a new simulator run starts without the intents and fills of an earlier one; 
     rmSync(dataDir, { recursive: true, force: true })
   }
 }, 30_000)
+
+describe('6. a group cancel goes to exactly the working orders its review listed', () => {
+  /**
+   * What becomes known of the group [x, y] after the review, and why nothing is
+   * sent then: for a cancel in one call, for one somebody reviewed (its `error`
+   * has the lines that changed), and for another one after an unknown one.
+   */
+  const NEWS: Record<string, { tell: (x: any, y: any) => any[]; why?: RegExp; listed?: RegExp; repeat?: RegExp }> = {
+    nothing: { tell: () => [] },
+    'the same orders again, newer': { tell: (x, y) => [change(x, {}), change(y, {})] },
+    'a finished order of the group': { tell: () => [member('order', 'Cancelled')] },
+    'an order of another group': { tell: () => [f.broker.hold('A1', { 'complex-order-id': 89, 'complex-order-tag': 'OTOCO::order' })] },
+    'one more working order': { tell: () => [member('order', 'Live', { 'order-type': 'Stop', 'stop-trigger': '95' })], why: /changed since the review \(#\d+ Live was not there\)/, listed: /^Changed since the review: #\d+ [^;]*trigger \$95\.00, Day · Live\. Nothing was sent/ },
+    'one more, contingent': { tell: () => [member('order', 'Contingent')], why: /#\d+ Contingent was not there/, listed: /^Changed since the review: #\d+ [^;]* · Contingent\. Nothing was sent/ },
+    'one of them is replaced': { tell: (_x, y) => [y, replace(y)].reverse(), why: /#\d+ Live took the place of #\d+, #\d+ Cancelled/, listed: /^Changed since the review: #\d+ [^;]* · Live; #\d+ is Cancelled\. Nothing was sent/ },
+    'one of them is replaced, only the new one is heard of': { tell: (_x, y) => [replace(y)], why: /#\d+ Live took the place of #\d+/, listed: /^Changed since the review: #\d+ [^;]* · Live(; #\d+ is Cancelled)?\. Nothing was sent/ },
+    // a reviewed one goes out for what is left of its list
+    'one of them is done': { tell: (x) => [change(x, { status: 'Filled' })], why: /#\d+ Filled/, repeat: /Now #\d+ is Filled, #\d+ is Live\. Nothing was sent/ }
+  }
+  for (const [what, told] of Object.entries(NEWS))
+    for (const who of [me, agent])
+      for (const kind of who === agent ? (['a cancel in one call', 'the first cancel'] as const) : (['a cancel in one call', 'the first cancel', 'another cancel'] as const)) {
+        const { tell } = told
+        const why = kind === 'a cancel in one call' ? told.why : kind === 'the first cancel' ? told.listed : (told.repeat ?? told.listed)
+        for (const moment of ['before its read', "after its read's answer"] as const)
+          it(`${who.ref.kind}, ${kind}; ${what}, heard ${moment}: ${why ? 'refused' : 'sent'}`, async () => {
+            const [x, y] = [member('order'), member('order')]
+            let earlier = 0
+            let review: { id: string } | undefined
+            if (kind === 'another cancel') {
+              f.broker.script = lost
+              const c = await cancelGroup(who)
+              await f.engine.recheck(c.id)
+              review = await again(c.id)
+              earlier = 1
+            } else if (kind === 'the first cancel') review = await f.engine.prepareCancel(who, { accountNumber, complexOrderId: '88' })
+            f.broker.script = null
+            const news = () => {
+              for (const raw of tell(x, y)) {
+                f.broker.store(accountNumber).observeOrder(mapOrder(raw))
+                heard(raw)
+              }
+            }
+            const get = f.broker.getComplexOrder.bind(f.broker)
+            // A cancel in one call reads the group for its review first.
+            let reads = review ? 1 : 0
+            f.broker.getComplexOrder = async (...args) => {
+              const last = ++reads === 2
+              if (last && moment === 'before its read') news()
+              const answer = await get(...args)
+              if (last && moment !== 'before its read') news()
+              return answer
+            }
+            const r = review ? await submit(review, who) : await cancelGroup(who)
+            expect(reads).toBe(2)
+            if (why) expect(r).toMatchObject({ outcome: 'refused', error: expect.stringMatching(why) })
+            expect(deletes()).toHaveLength(earlier + (why ? 0 : 1))
+          })
+      }
+
+  it('an order the review listed that is missing from the answer refuses it', async () => {
+    const [, y] = [member('order'), member('order')]
+    const review = await f.engine.prepareCancel(me, { accountNumber, complexOrderId: '88' })
+    f.broker.held.set('A1', f.broker.held.get('A1')!.filter((o) => o !== y))
+    expect(await submit(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`^Changed since the review: #${y.id} not found at tastytrade`)) })
+    expect(deletes()).toHaveLength(0)
+  })
+
+  it('an agent cancels no order of a group that got another member, or a type, its review did not show', async () => {
+    const future = { legs: [{ 'instrument-type': 'Future', symbol: '/ESZ6', quantity: '1', 'remaining-quantity': '1', action: 'Sell', fills: [] }] }
+    for (const over of [undefined, {}, future]) {
+      const x = member('order')
+      const review = await f.engine.prepareCancel(agent, { accountNumber, orderId: String(x.id) })
+      const sent = deletes().length
+      if (over) member('order', 'Live', over)
+      const r = await submit(review, agent)
+      if (over) expect(r).toMatchObject({ outcome: 'refused', error: expect.stringMatching(over === future ? /one of type Future/ : /The group of order \d+ changed since the review \(#\d+ Live was not there\)/) })
+      expect(deletes()).toHaveLength(sent + (over ? 0 : 1))
+    }
+  })
+})
+
+it('a futures order sent as a plain Buy, which tastytrade names Buy to Open, has one leg', async () => {
+  const order = { ...limitBuy(), price: 6000, legs: [{ instrumentType: 'Future' as const, symbol: '/ES', quantity: 1, action: 'Buy' as const }] }
+  const i = await f.engine.preview(me, { accountNumber, operation: 'place', order })
+  f.broker.script = lost
+  await submit(i)
+  const { externalId } = f.engine.intents.get(i.id)!
+  const id = '900'
+  const named = (filled: number) => ({ 'instrument-type': 'Future', symbol: '/ESZ6', quantity: '1', 'remaining-quantity': String(1 - filled), action: 'Buy to Open', fills: filled ? [{ quantity: '1', 'fill-price': '6000' }] : [] })
+  for (const [status, filled] of [['Live', 0], ['Filled', 1]] as const) {
+    heard(rawOrder({ id: Number(id), status, 'external-identifier': externalId, legs: [named(filled)], 'updated-at': Date.now() + 10 + filled }))
+    expect(view(i.id).broker!.orders).toEqual([expect.objectContaining({ id, status, quantity: 1 })])
+  }
+  expect(f.engine.reconciler.executed(accountNumber, '/ESZ6')).toBe(1)
+})
+
+describe('7. a send ends only with the answer to its own request, or with a restart', () => {
+  /** What the stream says of the order while the request is out, one after the other. */
+  const SEEN = [[], ['Cancel Requested'], ['Live'], ['Cancel Requested', 'Live'], ['Cancelled'], ['Cancel Requested', 'Cancelled'], ['Filled'], ['Cancel Requested', 'Live', 'Filled'], ['Rejected'], ['Live', 'Expired']]
+  /** What the last of it makes of a cancel once that ended: its result, its outcome without an answer, and with one if that differs. */
+  const COUNTS: Record<string, [CancelResult | undefined, IntentOutcome, IntentOutcome?]> = {
+    Live: [undefined, 'unknown'],
+    'Cancel Requested': ['requested', 'accepted'],
+    Cancelled: ['cancelled', 'accepted'],
+    Filled: ['filled', 'settled', 'accepted'],
+    Rejected: ['other', 'settled', 'rejected'],
+    Expired: ['other', 'settled', 'accepted']
+  }
+  const ENDS = ['no answer', 'acknowledged', 'refused by tastytrade', 'a restart'] as const
+  /** Hold the next request until `end`. */
+  const hold = () => {
+    const started = Promise.withResolvers<void>()
+    const answer = Promise.withResolvers<any>()
+    f.broker.script = () => {
+      if (f.broker.transmits.length > 1) return lost()
+      started.resolve()
+      return answer.promise
+    }
+    return { started: started.promise, end: answer.resolve }
+  }
+  /** While it is out: pending, whatever was seen, and no other cancel. */
+  const pending = async (id: string, cancelled?: { orderId?: string; complexOrderId?: string }) => {
+    for (const recheck of [false, true]) {
+      if (recheck) await f.engine.recheck(id)
+      const v = view(id)
+      expect({ dispatch: v.dispatch, outcome: v.outcome, again: v.cancelAgain ?? [] }).toEqual({ dispatch: 'dispatching', outcome: 'pending', again: [] })
+    }
+    if (!cancelled) return
+    const second = device('dev_b')
+    await expect(again(id, undefined, second)).rejects.toThrow()
+    const r = await cancel(cancelled, second).catch((e) => ({ outcome: 'refused', error: (e as Error).message }))
+    expect(r.outcome).toBe('refused')
+    expect(f.broker.transmits).toHaveLength(1)
+  }
+
+  for (const target of ['an order', 'a group'] as const)
+    for (const seen of SEEN)
+      for (const end of ENDS)
+        it(`a cancel of ${target}; seen ${seen.join(', ') || 'nothing'}; then ${end}`, async () => {
+          const raws = target === 'an order' ? [f.broker.hold('A1')] : [member('order'), member('order')]
+          const what = target === 'an order' ? { orderId: String(raws[0].id) } : { complexOrderId: '88' }
+          const call = hold()
+          const sending = cancel(what)
+          await call.started
+          const id = f.engine.list()[0].id
+          await pending(id, what)
+          for (const status of seen) {
+            for (const raw of raws) {
+              change(raw, { status, cancellable: status === 'Live', editable: status === 'Live', ...(status === 'Filled' ? { legs: [{ ...raw.legs[0], 'remaining-quantity': '0', fills: [{ quantity: '1', 'fill-price': '1' }] }] } : {}) })
+              f.broker.store(accountNumber).observeOrder(mapOrder(raw))
+              heard(raw)
+            }
+            await pending(id, what)
+          }
+          // Recorded, all of it.
+          const last = seen.at(-1) ?? 'Live'
+          expect(targets(id).map((o) => o.status)).toEqual(raws.map(() => last))
+          expect(targets(id).map((o) => o.filledQuantity)).toEqual(raws.map(() => (last === 'Filled' ? 1 : undefined)))
+
+          // From here on it counts.
+          let engine = f.engine
+          if (end === 'a restart') engine = f.restart()
+          else {
+            call.end(end === 'no answer' ? lost() : end === 'acknowledged' ? { kind: 'acknowledged', ...what, orders: [] } : { kind: 'rejected', status: 422, errors: [], message: 'Order is not cancellable' })
+            await sending
+          }
+          const v = engine.view(id)!
+          const [result, outcome, acknowledged = outcome] = COUNTS[last]
+          if (result) expect(v.broker!.cancelResult).toBe(result)
+          expect(v.outcome).toBe(end === 'refused by tastytrade' ? 'rejected' : end === 'acknowledged' ? acknowledged : outcome)
+          if (end === 'a restart') {
+            call.end(lost())
+            await sending
+          }
+          expect(f.broker.transmits).toHaveLength(1)
+        })
+
+  for (const seen of [['Received'], ['Live'], ['Live', 'Filled'], ['Rejected']])
+    for (const end of ['no answer', 'a restart'] as const)
+      it(`a new order; seen ${seen.join(', ')}; then ${end}`, async () => {
+        const call = hold()
+        const i = await f.engine.preview(me, { accountNumber, operation: 'place', order: limitBuy() })
+        const sending = submit(i)
+        await call.started
+        const raw = rawOrder({ 'external-identifier': f.engine.row(i.id)!.externalId })
+        for (const status of seen) {
+          heard(change(raw, { status }))
+          await pending(i.id)
+        }
+        expect(view(i.id).broker).toMatchObject({ orders: [{ id: String(raw.id), status: seen.at(-1) }] })
+        let engine = f.engine
+        if (end === 'a restart') engine = f.restart()
+        call.end(lost())
+        await sending
+        expect(engine.view(i.id)).toMatchObject({ outcome: seen.includes('Rejected') ? 'rejected' : 'accepted', broker: { orderId: String(raw.id) } })
+      })
+})

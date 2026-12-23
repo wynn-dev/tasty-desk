@@ -25,11 +25,11 @@ export function checkInstrumentTypes(types: InstrumentType[], allowed: Instrumen
 }
 
 /**
- * The instrument types an intent touches: its own legs, or for a cancel every
- * leg of every order it would cancel. A type that is not known is refused.
+ * The instrument types an intent touches: its own legs, and for a cancel or a
+ * change every leg of every order it may reach. A type that is not known is refused.
  */
 export function checkIntentInstruments(row: IntentRow, allowed: InstrumentType[]): string | null {
-  const types: (string | undefined)[] = (row.operation === 'cancel' ? row.context.targetTypes : row.context.legs?.map((l) => l.instrumentType)) ?? []
+  const types: (string | undefined)[] = [...(row.context.targetTypes ?? []), ...(row.context.legs?.map((l) => l.instrumentType) ?? [])]
   if (!types.length || types.some((t) => !t || t === 'unknown')) return 'This order has an unknown instrument type, so agents may not act on it'
   return checkInstrumentTypes(types as InstrumentType[], allowed)
 }

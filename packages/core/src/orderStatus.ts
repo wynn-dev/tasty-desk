@@ -11,6 +11,8 @@ export interface OrderVersion {
   legs?: OrderLeg[]
   quantity?: number
   filledQuantity?: number
+  /** its reports disagree: see Order */
+  uncertain?: string
 }
 
 /** Quantities closer than this are equal (fractional shares). */
@@ -58,13 +60,14 @@ export function executedOf(v: OrderVersion): number {
 /**
  * THE status an order is shown with, everywhere: worked out on every read from
  * the status tastytrade reported and the most that was ever seen filled, never
- * saved. An order that filled completely is Filled, whatever was reported last.
+ * saved. An order that filled completely is Filled, whatever was reported last,
+ * unless its reports disagree.
  */
 export function orderStatus(v: OrderVersion): string {
   const whole = v.legs
     ? v.legs.length > 0 && v.legs.every((l) => l.quantity > 0 && executedLeg(v.status, l) >= l.quantity - QTY_EPS)
     : !!v.quantity && executedOf(v) >= v.quantity - QTY_EPS
-  return whole ? 'Filled' : v.status
+  return whole && !v.uncertain ? 'Filled' : v.status
 }
 
 /** Has an order ended? One that filled completely has, whatever status it was last reported with. */
@@ -73,8 +76,9 @@ export const isDone = (o: OrderVersion) => isTerminal(orderStatus(o))
 /** A quantity with all the decimals an order can have (8), so that two are shown the same only when they are: "1", "1.0000004". */
 export const quantityText = (x: number) => x.toFixed(8).replace(/\.?0+$/, '')
 
-/** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"). */
+/** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree ("Live, unconfirmed"). */
 export function orderStatusText(v: OrderVersion): string {
+  if (v.uncertain) return `${orderStatus(v)}, unconfirmed`
   const status = orderStatus(v)
   const filled = executedOf(v)
   if (status === 'Filled' || !isTerminal(status) || filled <= QTY_EPS) return status

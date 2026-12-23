@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compareVersions, mapOrder, type ExecutableQuote, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
+import { ApiError, compareVersions, mapOrder, UNREAD, type ExecutableQuote, type OrderBook, type ScanResult, type TransmitOp, type TransmitResult } from '@tasty-desk/core'
 import type { Account, DryRunResult, Instrument, Order, OrderIntent, Position, ServerAlarm } from '@tasty-desk/core/types'
 import { Store, type AuditRow } from '../src/db'
 import { OrderEngine, type BrokerPort, type EnginePrincipal } from '../src/orders/engine'
@@ -36,25 +36,49 @@ export function rawOrder(over: Record<string, unknown> = {}) {
 class FakeStore {
   positions = new Map<string, number>()
   orders = new Map<string, Order>()
-  positionList(): Position[] {
-    return []
-  }
   workingOrders(): Order[] {
     return [...this.orders.values()].filter((o) => !['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status))
   }
-  snapshot() {
-    return { orders: [...this.orders.values()] }
+  openOrders() {
+    return this.workingOrders()
   }
-  quantityOf(symbol: string) {
-    return this.positions.get(symbol) ?? 0
+  positionClaims(symbol: string) {
+    return [this.positions.get(symbol) ?? 0]
   }
+  unreadIn(symbol: string) {
+    return [...this.orders.values()].filter((o) => o[UNREAD] && o.legs.some((l) => l.symbol === symbol))
+  }
+  /** what the server keeps of its orders, read and written as core's store does */
+  book?: OrderBook
   observeOrder(o: Order) {
-    if (compareVersions(this.orders.get(o.id), o) === 'take') this.orders.set(o.id, o)
+    if (compareVersions(this.recordOf(o.id), o) === 'take') this.orders.set(o.id, o)
+    this.book?.save!({ order: this.recordOf(o.id)! })
+  }
+  /** `onOrders` is always told of an order the store knows already; a test that calls it itself need not do that first. */
+  record(o: Order): Order {
+    this.book?.raise(o)
+    this.observeOrder(o)
+    return this.recordOf(o.id)!
+  }
+  recordOf(id: string): Order | undefined {
+    return this.orders.get(id) ?? this.book?.load!(id)?.order
+  }
+  records() {
+    return [...this.orders.values(), ...(this.book?.open!() ?? []).filter((id) => !this.orders.has(id)).map((id) => this.recordOf(id)!)]
   }
   shown(o: Order) {
-    return o
+    return this.recordOf(o.id) ?? o
   }
-  fillsGrew() {}
+  lineage(id: string): Map<string, Order | undefined> {
+    const o = this.recordOf(id)
+    return new Map([[id, o], ...(o?.replacesOrderId ? this.lineage(o.replacesOrderId) : [])])
+  }
+  groupIdOf(id: string) {
+    return [...this.lineage(id).values()].find((o) => o?.complexOrderId)?.complexOrderId
+  }
+  uncertainIn(): Order[] {
+    return []
+  }
   findOrderByExternalId(ext: string) {
     return [...this.orders.values()].filter((o) => o.externalIdentifier === ext)
   }
@@ -116,6 +140,7 @@ export class FakeBroker implements BrokerPort {
     if (op.kind === 'place' || op.kind === 'replace') {
       const body = op.body as any
       const raw = rawOrder({ 'account-number': op.account, 'external-identifier': body['external-identifier'], status: 'Received', 'order-type': body['order-type'], price: body.price })
+      if (body.legs) raw.legs = body.legs.map((l: any) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] }))
       this.held.get(op.account)!.push(raw)
       if (op.kind === 'replace') {
         const orig = this.held.get(op.account)!.find((o) => String(o.id) === op.orderId)
@@ -142,7 +167,7 @@ export class FakeBroker implements BrokerPort {
 
   async getOrder(acct: string, id: string): Promise<Order> {
     const raw = this.held.get(acct)?.find((o) => String(o.id) === id)
-    if (!raw) throw new Error('Order not found')
+    if (!raw) throw new ApiError('Order not found', 404)
     return mapOrder(raw)
   }
   /** GET positions: the same as the store's, unless a test says otherwise */
@@ -168,7 +193,7 @@ export class FakeBroker implements BrokerPort {
   }
 }
 
-/** Like core `Brokerage`: every order in an answer is handed over (`onOrders`) before the caller gets the answer. */
+/** Like core `Brokerage`: every order in an answer is in the account's state and handed over (`onOrders`) before the caller gets the answer. */
 function watched(broker: FakeBroker, seen: (acct: string, orders: Order[]) => void): BrokerPort {
   const answers = new Set<PropertyKey>(['getOrder', 'getComplexOrder', 'scanOrders', 'transmit'])
   return new Proxy(broker, {
@@ -178,7 +203,13 @@ function watched(broker: FakeBroker, seen: (acct: string, orders: Order[]) => vo
       if (!answers.has(key)) return v.bind(b)
       return async (what: string | TransmitOp, ...rest: unknown[]) => {
         const r = await v.call(b, what, ...rest)
-        seen(typeof what === 'string' ? what : what.account, 'live' in r ? [...r.live.orders, ...r.history.orders] : 'legs' in r ? [r] : (r.orders ?? []))
+        const acct = typeof what === 'string' ? what : what.account
+        const orders: Order[] = 'live' in r ? [...r.live.orders, ...r.history.orders] : 'legs' in r ? [r] : (r.orders ?? [])
+        for (const o of orders) if (o.accountNumber === acct) b.store(acct).observeOrder(o)
+        seen(acct, orders)
+        // A read gives the account's record of an order.
+        if (key === 'getOrder') return b.store(acct).shown(r)
+        if (key === 'getComplexOrder') return { ...r, orders: orders.map((o) => b.store(acct).shown(o)) }
         return r
       }
     }
@@ -195,6 +226,8 @@ export interface Fixture {
   readOnly: { on: boolean }
   quotes: Map<string, ExecutableQuote>
   gen: { value: number }
+  /** Nothing is known of an order any more, nor saved. */
+  forget(id: unknown): void
   /** a new engine on the same database (a server restart) */
   restart(): OrderEngine
   close(): void
@@ -238,6 +271,7 @@ export function fixture(): Fixture {
       reconcile: { fastMs: 30, slowMs: 200, fastForMs: 5000 }
     })
     engines.push(e)
+    for (const [acct, s] of broker.stores) s.book = e.orderBook(acct)
     e.start()
     return e
   }
@@ -252,6 +286,10 @@ export function fixture(): Fixture {
     readOnly,
     quotes,
     gen,
+    forget(id) {
+      for (const s of broker.stores.values()) s.orders.delete(String(id))
+      forgetSaved(store, id)
+    },
     restart: make,
     close() {
       for (const e of engines) e.stop()
@@ -259,6 +297,11 @@ export function fixture(): Fixture {
       rmSync(dir, { recursive: true, force: true })
     }
   }
+}
+
+/** Nothing is saved of what an order was, as if no server ever heard of it. */
+export const forgetSaved = (store: Store, id: unknown) => {
+  for (const table of ['order_records', 'order_legs', 'order_fills']) store.db.query(`DELETE FROM ${table} WHERE order_id = ?`).run(String(id))
 }
 
 export const limitBuy = (symbol = 'AAPL', qty = 1, price = 1) => ({

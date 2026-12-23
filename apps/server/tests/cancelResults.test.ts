@@ -286,6 +286,7 @@ describe('one record of what executed, whoever was watching when it was seen', (
   /** The real account store behind the fake broker: it passes on only the versions that win. */
   const realStore = () => {
     const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+    store.fills = f.engine.orderBook('A1')
     store.onOrder = (o) => f.engine.onOrder('A1', o)
     f.broker.stores.set('A1', store as never)
     f.engine.reconciler.stop()
@@ -353,9 +354,10 @@ describe('one record of what executed, whoever was watching when it was seen', (
     f = fixture()
     noScans()
     const held = f.broker.hold('A1', { legs: legs(10, 10) })
-    f.engine.onOrders('A1', [mapOrder({ ...held, legs: legs(10, 1, 9) })])
+    f.engine.onOrders('A1', [mapOrder({ ...held, legs: legs(10, 6, 4) })])
     const c = await cancel(held)
     f.engine.onOrders('A1', [mapOrder({ ...held, legs: legs(10, 0, 10) })])
+    await expect(f.engine.prepareCancel(me, { accountNumber: 'A1', orderId: String(held.id) })).rejects.toThrow(/is already Filled/)
     stream(held, { status: 'Cancelled', 'updated-at': Date.now() + 50, legs: legs(10, 0) })
     expect(view(c.id).broker).toMatchObject({ cancelResult: 'filled', orders: [{ filledQuantity: 10 }] })
   })
@@ -436,6 +438,7 @@ describe('one record of what executed, whoever was watching when it was seen', (
       const next = f.restart()
       next.reconciler.stop()
       const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+      store.fills = next.orderBook('A1')
       store.onOrder = (o) => next.onOrder('A1', o)
       f.broker.stores.set('A1', store as never)
       const end = at(3, 'Cancelled', 0, 0)

@@ -102,6 +102,28 @@ CREATE TABLE IF NOT EXISTS order_fills (
   filled REAL NOT NULL,
   PRIMARY KEY (env, account, order_id, leg)
 ) WITHOUT ROWID;
+-- The legs each order was ever seen with, in any broker answer, each for the most it was ever for (0: never read).
+CREATE TABLE IF NOT EXISTS order_legs (
+  env TEXT NOT NULL,
+  account TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  instrument_type TEXT NOT NULL,
+  quantity REAL NOT NULL,
+  PRIMARY KEY (env, account, order_id, action, symbol)
+) WITHOUT ROWID;
+-- A copy of what the account's state holds of each order (JSON: SavedOrder in packages/core). To find it: its group, the order it took the place of, and whether by it other sends depend on it (it was uncertain, or in a group and had not ended).
+CREATE TABLE IF NOT EXISTS order_records (
+  env TEXT NOT NULL,
+  account TEXT NOT NULL,
+  order_id TEXT NOT NULL,
+  complex_order_id TEXT,
+  replaces_order_id TEXT,
+  open INTEGER NOT NULL,
+  record TEXT NOT NULL,
+  PRIMARY KEY (env, account, order_id)
+) WITHOUT ROWID;
 `
 
 const CANDLE_SCHEMA = `

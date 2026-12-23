@@ -771,6 +771,29 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
     expect((await prepare(of(moved))).summary).toContain(`The entry #${entry.id} filled 10 of 10: after this cancel that position is without this exit`)
   })
 
+  for (const name of ['one exit of a bracket', 'a bracket'] as const)
+    for (const [what, legs, still] of [
+      ['its legs', undefined, "filled at least 4 of an unknown quantity; the rest couldn't be read"],
+      ['how much of it filled', [{ ...leg(10), 'remaining-quantity': undefined, fills: undefined }], 'filled 4 of 10']
+    ] as const)
+      it(`${name}, of whose entry no report says ${what}: the review says so, and it is not sent once a fill is told`, async () => {
+        f = fixture()
+        reaches()
+        const entry = f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs })
+        const target = name === 'a bracket' ? (f.broker.hold('A1', stop), { complexOrderId: '88' }) : one(f.broker.hold('A1', stop))
+        const review = await prepare(target)
+        const without = `after this cancel that position is without ${name === 'a bracket' ? 'these exits' : 'this exit'}`
+        expect(review.summary).toContain(`What the entry #${entry.id} filled couldn't be read. If it filled, ${without}`)
+        change(entry, { legs: [leg(10, 6)] })
+        expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(`The entry #${entry.id} filled 4 of 10: ${without}`) })
+        expect(cancels()).toBe(0)
+        change(entry, { legs })
+        const known = await prepare(target)
+        expect(known.summary).toContain(`The entry #${entry.id} ${still}: ${without}`)
+        expect((await send(known)).outcome).toBe('accepted')
+        expect(cancels()).toBe(1)
+      })
+
   // tastytrade leaves a replaced order out of its group.
   for (const name of ['one exit of a bracket', 'a bracket'] as const)
     for (const changes of [1, 2]) {
@@ -809,13 +832,69 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
       })
     }
 
+  // Its legs don't say which part it has: a future's action is plain "Buy", whether it opens or closes.
+  for (const name of ['one exit of a bracket', 'a bracket'] as const)
+    it(`${name} on a future, whose repriced entry is told without its group and part: the review says what it filled, and a fill after it is not sent`, async () => {
+      f = fixture()
+      reaches()
+      const future = (action: string, left: number) => ({ ...leg(2, left), 'instrument-type': 'Future', symbol: '/ESZ6', action })
+      const before = f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', legs: [future('Buy', 2)] })
+      const exit = f.broker.hold('A1', { ...stop, legs: [future('Sell', 2)] })
+      change(before, { status: 'Cancelled' })
+      const entry = f.broker.hold('A1', { 'replaces-order-id': before.id, legs: [future('Buy', 2)] })
+      const target = name === 'a bracket' ? { complexOrderId: '88' } : one(exit)
+      const review = await prepare(target)
+      expect(review.summary.join()).not.toMatch(/filled/)
+      change(entry, { status: 'Filled', legs: [future('Buy', 0)] })
+      const line = `The entry #${entry.id} filled 2 of 2: after this cancel that position is without ${name === 'a bracket' ? 'these exits' : 'this exit'}`
+      expect(await send(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(line) })
+      expect(cancels()).toBe(0)
+      const fresh = await prepare(target)
+      expect(fresh.summary).toContain(line)
+      expect((await send(fresh)).outcome).toBe('accepted')
+      expect(cancels()).toBe(1)
+    })
+
+  const uncertain = 'its reports disagree about what filled'
+
+  it('a bracket whose half-filled entry is in doubt: its review says that the size is not known', async () => {
+    f = fixture()
+    targets['a bracket']()
+    const [entry] = f.broker.held.get('A1')!
+    change(entry, { status: 'Live', legs: [leg(10, 5)] })
+    const store = f.broker.store('A1')
+    const shown = store.shown.bind(store)
+    store.shown = (o) => ({ ...shown(o), uncertain })
+    expect((await prepare({ complexOrderId: '88' })).summary.join()).toContain(`The entry #${entry.id} filled 5 of an unknown quantity: after this cancel`)
+  })
+
+  for (const doubt of ['none', 'before the review', 'since the review'] as const)
+    it(`one exit of a bracket, nothing of whose entry is known to have filled, and it is in doubt: ${doubt}`, async () => {
+      f = fixture()
+      reaches()
+      const { moved, of } = targets['one exit of a bracket']()
+      const [entry] = f.broker.held.get('A1')!
+      change(entry, { status: 'Live', legs: [leg(10, 10)] })
+      let when = doubt === 'before the review'
+      const store = f.broker.store('A1')
+      const recordOf = store.recordOf.bind(store)
+      store.recordOf = (id) => (id === String(entry.id) && when ? { ...recordOf(id)!, uncertain } : recordOf(id))
+      const line = `What the entry #${entry.id} filled couldn't be read. If it filled, after this cancel that position is without this exit`
+      const review = await prepare(of(moved))
+      expect(review.summary.includes(line)).toBe(doubt === 'before the review')
+      when = doubt !== 'none'
+      expect(await send(review)).toMatchObject(doubt === 'since the review' ? { outcome: 'refused', error: `Changed since the review: ${line}. Nothing was sent; review it again.` } : { outcome: 'accepted' })
+      expect(cancels()).toBe(doubt === 'since the review' ? 0 : 1)
+    })
+
   // tastytrade may have no record of a replaced order any more; that must not make the rest impossible to cancel.
   for (const name of ['one exit of a bracket', 'a bracket'] as const) {
     const without = `after this cancel that position is without ${name === 'a bracket' ? 'these exits' : 'this exit'}`
-    const answers: [string, Error, 'done' | 'working' | undefined, ((id: number) => string) | undefined][] = [
+    const answers: [string, Error, 'done' | 'in doubt' | 'working' | undefined, ((id: number) => string) | undefined][] = [
       ['not found, but done in our record', new ApiError('Order not found', 404), 'done', (id) => `The entry #${id} filled 5 of 10 by this server's stored record (tastytrade no longer has that order): ${without}`],
       ['not found, nor in our record', new ApiError('Order not found', 404), undefined, (id) => "What the entry #" + id + " filled before the price change couldn't be read (tastytrade no longer has that order). If it filled, " + without],
-      ['not found, and still working in our record', new ApiError('Order not found', 404), 'working', (id) => "What the entry #" + id + " filled before the price change couldn't be read (tastytrade no longer has that order). If it filled, " + without],
+      ['not found, and still working in our record', new ApiError('Order not found', 404), 'working', (id) => `The entry #${id} filled at least 5 of 10; the rest couldn't be read (tastytrade no longer has that order): ${without}`],
+      ['not found, and in our record done, but in doubt', new ApiError('Order not found', 404), 'in doubt', (id) => `The entry #${id} filled at least 5 of an unknown quantity; the rest couldn't be read (tastytrade no longer has that order): ${without}`],
       ['not to be had for now', new ApiError('Service unavailable', 503), 'done', undefined],
       ['a timeout', new ApiError('Network error', 0), 'done', undefined]
     ]
@@ -827,7 +906,8 @@ describe('a reviewed cancel goes out only while its orders are as the review lis
         const orders = f.broker.held.get('A1')!
         const [entry] = orders
         change(entry, { status: stored === 'working' ? 'Live' : 'Cancelled', legs: [leg(10, 5)] })
-        if (!stored) f.broker.store('A1').orders.delete(String(entry.id))
+        if (!stored) f.forget(entry.id)
+        if (stored === 'in doubt') Object.assign(f.broker.store('A1').orders.get(String(entry.id))!, { uncertain })
         orders.splice(0, 1)
         f.broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::trigger-order', 'replaces-order-id': entry.id, legs: [leg(5)] })
         const get = f.broker.getOrder.bind(f.broker)

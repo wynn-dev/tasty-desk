@@ -1,4 +1,4 @@
-import { executedLeg, orderStatus } from './orderStatus'
+import { executedLeg, orderStatusText } from './orderStatus'
 import { midNet, toSigned } from './pricing'
 import { nameOf } from './symbols'
 import type {
@@ -236,7 +236,7 @@ export function orderTerms(o: Pick<Order, 'orderType' | 'price' | 'priceEffect' 
 }
 
 /** The order of a group whose fill makes the position the others are for: by its tag, or by its legs when it has none. */
-export function isEntry(o: Order): boolean {
+export function isEntry(o: { complexOrderTag?: string | null; legs: readonly { action: LegAction }[] }): boolean {
   const part = o.complexOrderTag?.split('::')[1]
   return part ? part === 'trigger-order' : o.legs.some((l) => isOpening(l.action))
 }
@@ -244,7 +244,7 @@ export function isEntry(o: Order): boolean {
 /** What an order does in its group, as far as its tag and legs show it. */
 export function orderRole(o: Order): 'entry' | 'take profit' | 'stop loss' | 'exit' | 'part' {
   const [type, part] = o.complexOrderTag?.split('::') ?? []
-  const closing = o.legs.length > 0 && o.legs.every((l) => (l.action.endsWith(' to Close') ? true : !isOpening(l.action) && !!type?.startsWith('OTO')))
+  const closing = o.legs.length > 0 && o.legs.every((l) => (l.action?.endsWith(' to Close') ? true : !!l.action && !isOpening(l.action) && !!type?.startsWith('OTO')))
   return part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType.startsWith('Stop') ? 'stop loss' : 'exit'
 }
 
@@ -260,9 +260,10 @@ const groupRole = (o: Order) => `${orderRole(o)} of ${o.complexOrderTag?.split('
 export function describeOpenOrder(o: Order): string {
   const legs = o.legs.map((l) => {
     const left = Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
-    return `${l.action} ${left === l.quantity ? `${left} ${nameOf(l.symbol, l.instrumentType)}` : `${left} of ${l.quantity} ${nameOf(l.symbol, l.instrumentType)} remaining`}`
+    return `${l.action || '(action unknown)'} ${left === l.quantity ? `${left} ${nameOf(l.symbol, l.instrumentType)}` : `${left} of ${l.quantity} ${nameOf(l.symbol, l.instrumentType)} remaining`}`
   })
-  return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatus(o)].join(' · ')}`
+  for (const l of o.missingLegs ?? []) legs.push(`${l.action} ${nameOf(l.symbol, l.instrumentType)} (missing from tastytrade's last report)`)
+  return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatusText(o)].join(' · ')}`
 }
 
 /** The exit action for an opening entry action. */

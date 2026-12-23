@@ -681,6 +681,11 @@ describe('what an approval shows', () => {
       ['take profit of OCO 88: Sell to Close 7 of 10 AAPL remaining · Limit $110.00 credit, GTC · Live', 'stop loss of OCO 88: Sell to Close 10 AAPL · Stop Limit $94.50, trigger $95.00, GTC · Live']
     ],
     [
+      'orders tastytrade gave no action for',
+      [exit('OCO::order', { price: '110', legs: [leg(undefined!, '10')] }), exit('OCO::order', { ...stop, legs: [leg('', '10')] })],
+      ['part of OCO 88: (action unknown) 10 AAPL · Limit $110.00 credit, GTC · Live', 'part of OCO 88: (action unknown) 10 AAPL · Stop, trigger $95.00, GTC · Live']
+    ],
+    [
       'futures exits, the entry filled',
       [exit('OTOCO::trigger-order', { ...FUTURE, status: 'Filled' }), exit('OTOCO::order', { ...FUTURE, price: '5000' }), exit('OTOCO::order', { ...FUTURE, ...stop })],
       ['take profit of OTOCO 88: Sell 1 /ESZ6 · Limit $5,000.00 credit, GTC · Live', 'stop loss of OTOCO 88: Sell 1 /ESZ6 · Stop, trigger $95.00, GTC · Live']
@@ -711,4 +716,64 @@ describe('what an approval shows', () => {
     await call('place_order', { accountNumber: 'A1', intentId: i.intentId })
     expect(asked[0].lines).toContain('Warning: Your order will begin working during next valid session.')
   })
+})
+
+describe('an agent reaches no type it may not trade through the group of an order', () => {
+  for (const operation of ['cancel', 'change'] as const)
+    for (const [what, type, why] of [['no group', undefined, undefined], ['a group with a Future', FUTURE, /one of type Future/], ['a group with a stock', {}, /changed since the review.* part of complex order 9/i]] as const)
+      it(`a ${operation}; just before it goes out the order turns out to be in ${what}: ${why ? 'refused' : 'sent'}`, async () => {
+        setup()
+        const target = f.broker.hold('A1')
+        const id = String(target.id)
+        const p = operation === 'change' && (await call('preview_replace', { accountNumber: 'A1', orderId: id, orderType: 'Limit', timeInForce: 'Day', price: 1.1 }))
+        f.broker.prepare = async () => {
+          if (!type) return
+          Object.assign(target, { 'complex-order-id': 9, 'updated-at': target['updated-at'] + 10 })
+          const news = [target, rawOrder({ ...type, 'complex-order-id': 9 })].map(mapOrder)
+          f.engine.onOrders('A1', news)
+          for (const o of news) f.broker.store('A1').observeOrder(o)
+        }
+        const r = await (p ? call('replace_order', { intentId: p.json.intentId, accountNumber: 'A1' }) : call('cancel_order', cancelArgs(id)))
+        if (why) expect(r.text).toMatch(why)
+        expect(f.broker.transmits).toHaveLength(why ? 0 : 1)
+      })
+
+  it('a change of an order whose group has a type it may not trade is refused at the review', async () => {
+    setup()
+    const target = f.broker.hold('A1', { 'complex-order-id': 9 })
+    f.broker.hold('A1', { ...FUTURE, 'complex-order-id': 9 })
+    const p = await call('preview_replace', { accountNumber: 'A1', orderId: String(target.id), orderType: 'Limit', timeInForce: 'Day', price: 1.1 })
+    const r = p.isError ? p : await call('replace_order', { intentId: p.json.intentId, accountNumber: 'A1' })
+    expect(r.text).toMatch(/Future/)
+    expect(f.broker.transmits).toHaveLength(0)
+  })
+})
+
+describe('an agent cancels exactly the orders the owner approved', () => {
+  for (const moment of ['before', 'after', undefined] as const)
+    it(moment ? `an exit replaced ${moment} the answer to the last read: nothing is sent` : 'nothing replaced: it is sent', async () => {
+      setup({ requireApproval: true })
+      const { broker } = f
+      const exit = (over: Record<string, unknown>) =>
+        broker.hold('A1', { 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::order', 'price-effect': 'Credit', legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', action: 'Sell to Close', quantity: '1', 'remaining-quantity': '1' }], ...over })
+      exit({})
+      const stop = exit({ 'order-type': 'Stop', price: undefined, 'stop-trigger': '0.90' })
+      const replace = () => {
+        Object.assign(stop, { status: 'Cancelled', 'updated-at': stop['updated-at'] + 10 })
+        f.engine.onOrders('A1', [mapOrder(exit({ 'order-type': 'Stop', price: undefined, 'stop-trigger': '0.95', 'replaces-order-id': stop.id }))])
+      }
+      const get = broker.getComplexOrder.bind(broker)
+      let reads = 0
+      broker.getComplexOrder = async (...args) => {
+        const last = ++reads === 2
+        if (last && moment === 'before') replace()
+        const answer = await get(...args)
+        if (last && moment === 'after') replace()
+        return answer
+      }
+      const r = await call('cancel_order', cancelArgs(0, { orderId: undefined, complexOrderId: '88' }))
+      expect(asked).toHaveLength(1)
+      if (moment) expect(r.text).toMatch(/Changed since the review: #\d+ stop loss of [^;]*trigger \$0\.95/)
+      expect(broker.transmits).toHaveLength(moment ? 0 : 1)
+    })
 })

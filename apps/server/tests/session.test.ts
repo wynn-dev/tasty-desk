@@ -37,53 +37,54 @@ describe('session lifecycle', () => {
     }
   })
 
-  it('M18: a fill in an answer to the session before new credentials reaches the current one, which publishes it once', async () => {
-    const h = await startServer()
-    const { session, engine } = h.server
-    const account = '5WT00001'
-    try {
-      let resynced = () => {}
-      const published: string[][] = []
-      session.on({ status() {}, account: (s) => s.accountNumber === account && published.push(s.orders.map(orderStatusText)), resynced: (a) => a === account && resynced() })
-      const synced = () => new Promise<void>((r) => (resynced = r))
-      if (!session.brokerage || session.brokerage.accountUnavailable(account)) await synced()
-      const o = rawOrder({ 'account-number': account, status: 'Rejected', editable: false, cancellable: false, 'reject-reason': 'Exchange closed' })
-      const legs = (n: number) => [{ ...o.legs[0], quantity: '2', 'remaining-quantity': '0', fills: [100, 102].slice(0, n).map((price) => ({ quantity: '1', 'fill-price': String(price) })) }]
-      const partial = { ...o, legs: legs(1) }
-      const full = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 1, 'reject-reason': undefined, legs: legs(2) }
-      const late = Promise.withResolvers<any>()
-      const sim = session.sim!
-      const request = sim.request.bind(sim)
-      let first = true
-      sim.request = (async (m: any, p: string, ...rest: any[]) => {
-        if (p !== `/accounts/${account}/orders`) return (request as any)(m, p, ...rest)
-        if (!first) return { data: { items: [partial] } }
-        first = false
-        return late.promise
-      }) as typeof sim.request
-      const asked = session.brokerage!.todayOrders(account)
-      const again = synced()
-      await session.restart()
-      await again
-      const today = async () => orderStatusText((await session.brokerage!.todayOrders(account))[0])
-      expect(await today()).toBe('Rejected, 1 of 2 filled')
-      await new Promise((r) => setTimeout(r, 100))
-      published.length = 0
-      late.resolve({ data: { items: [full] } })
-      expect(fillPrice((await asked)[0])).toBe(101)
-      await new Promise((r) => setTimeout(r, 100))
-      expect(published).toEqual([['Filled']])
-      expect(engine.knownFills(account, String(o.id)).map((f) => f.filled)).toEqual([2])
-      expect(await today()).toBe('Filled')
-      const shown = session.snapshot(account).orders[0]
-      expect(orderStatusText(shown)).toBe('Filled')
-      // M20: this session's last report lists only the $100 fill, so the price is not known (it was shown as $100, not $101)
-      expect(shown.legs[0].fills?.map((f) => f.price)).toEqual([100])
-      expect(fillPrice(shown)).toBeUndefined()
-    } finally {
-      await h.close()
-    }
-  })
+  for (const dated of ['before', 'after'] as const)
+    it(`M18: a fill in an answer to the session before new credentials, dated ${dated} the last report, reaches the current one, which publishes it once`, async () => {
+      const h = await startServer()
+      const { session, engine } = h.server
+      const account = '5WT00001'
+      try {
+        let resynced = () => {}
+        const published: string[][] = []
+        session.on({ status() {}, account: (s) => s.accountNumber === account && published.push(s.orders.map(orderStatusText)), resynced: (a) => a === account && resynced() })
+        const synced = () => new Promise<void>((r) => (resynced = r))
+        if (!session.brokerage || session.brokerage.accountUnavailable(account)) await synced()
+        const o = rawOrder({ 'account-number': account, status: 'Rejected', editable: false, cancellable: false, 'reject-reason': 'Exchange closed' })
+        const legs = (n: number) => [{ ...o.legs[0], quantity: '2', 'remaining-quantity': '0', fills: [100, 102].slice(0, n).map((price) => ({ quantity: '1', 'fill-price': String(price) })) }]
+        const partial = { ...o, legs: legs(1) }
+        const full = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + (dated === 'before' ? -1 : 1), 'reject-reason': undefined, legs: legs(2) }
+        const late = Promise.withResolvers<any>()
+        const sim = session.sim!
+        const request = sim.request.bind(sim)
+        let first = true
+        sim.request = (async (m: any, p: string, ...rest: any[]) => {
+          if (p !== `/accounts/${account}/orders`) return (request as any)(m, p, ...rest)
+          if (!first) return { data: { items: [partial] } }
+          first = false
+          return late.promise
+        }) as typeof sim.request
+        const asked = session.brokerage!.todayOrders(account)
+        const again = synced()
+        await session.restart()
+        await again
+        const today = async () => orderStatusText((await session.brokerage!.todayOrders(account))[0])
+        expect(await today()).toBe('Rejected, 1 of 2 filled')
+        await new Promise((r) => setTimeout(r, 100))
+        published.length = 0
+        late.resolve({ data: { items: [full] } })
+        // M20: where the last report is this session's, it lists only the $100 fill, so the price is not known (it was shown as $100, not $101).
+        const price = dated === 'before' ? undefined : 101
+        expect(fillPrice((await asked)[0])).toBe(price)
+        await new Promise((r) => setTimeout(r, 100))
+        expect(published).toEqual([['Filled']])
+        expect(engine.knownFills(account, String(o.id)).map((f) => f.filled)).toEqual([2])
+        expect(await today()).toBe('Filled')
+        const shown = session.snapshot(account).orders[0]
+        expect(orderStatusText(shown)).toBe('Filled')
+        expect([shown.legs[0].fills?.map((f) => f.price), fillPrice(shown)]).toEqual([dated === 'before' ? [100] : [100, 102], price])
+      } finally {
+        await h.close()
+      }
+    })
 
   it('a new simulator run forgets what orders of an earlier one filled, and nothing else', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'tdsrv-sim-'))

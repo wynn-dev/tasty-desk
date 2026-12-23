@@ -3,6 +3,7 @@ import type {
   Balances,
   ChainExpiration,
   InstrumentType,
+  LegAction,
   OptionChain,
   Order,
   OrderLeg,
@@ -13,16 +14,13 @@ import { parseTickSizes } from '../orders'
 import { mapMarketMetricsResponse } from '../options/metrics'
 import type { MarketMetrics } from '../types'
 import type { Transport } from './http'
+import { spell } from '../symbols'
+import { readNumber, UNREAD } from '../unread'
 
 const n = (v: unknown): number => {
   if (v === null || v === undefined || v === '') return 0
   const x = typeof v === 'number' ? v : Number(v)
   return Number.isFinite(x) ? x : 0
-}
-const opt = (v: unknown): number | undefined => {
-  if (v === null || v === undefined || v === '') return undefined
-  const x = Number(v)
-  return Number.isFinite(x) ? x : undefined
 }
 const enc = encodeURIComponent
 
@@ -42,61 +40,111 @@ export function mapBalances(d: any): Balances {
   }
 }
 
+const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== ''
+/** ms epoch of an `updated-at`, a number or a date; undefined when it is neither */
+const time = (v: unknown): number | undefined => readNumber(v) ?? (text(v) && Number.isFinite(Date.parse(v)) ? Date.parse(v) : undefined)
+
 export function mapPosition(d: any): Position {
-  const qty = n(d.quantity) * (d['quantity-direction'] === 'Short' ? -1 : 1)
+  const size = readNumber(d.quantity)
+  const direction = d['quantity-direction']
+  const unread = [
+    ...(text(d.symbol) ? [] : ['symbol']),
+    ...(size === undefined || size < 0 ? ['quantity'] : []),
+    // Nothing held has no direction.
+    ...(size === 0 || direction === 'Long' || direction === 'Short' ? [] : ['quantity-direction'])
+  ]
+  const qty = unread.length ? 0 : size! * (direction === 'Short' ? -1 : 1)
+  const symbol = spell(d.symbol)
   return {
-    key: `${d['account-number']}|${d.symbol}`,
+    key: `${d['account-number']}|${symbol}`,
     accountNumber: d['account-number'],
-    symbol: d.symbol,
+    symbol,
     instrumentType: d['instrument-type'],
-    underlying: d['underlying-symbol'] ?? d.symbol,
+    underlying: d['underlying-symbol'] ?? symbol,
     quantity: qty,
     averageOpenPrice: n(d['average-open-price']),
     closePrice: n(d['close-price']),
     multiplier: n(d.multiplier) || 1,
     realizedDayGain: n(d['realized-day-gain']) * (d['realized-day-gain-effect'] === 'Debit' ? -1 : 1),
     createdAt: d['created-at'],
-    updatedAt: d['updated-at'] ? (opt(d['updated-at']) ?? (Number.isFinite(Date.parse(d['updated-at'])) ? Date.parse(d['updated-at']) : undefined)) : undefined
+    updatedAt: time(d['updated-at']),
+    ...(unread.length ? { [UNREAD]: unread } : {})
   }
 }
 
-function mapLeg(l: any): OrderLeg {
+/** The positions in a list: closed ones (0) are left out, one that can't be read is not. */
+export const mapPositions = (items: any[]): Position[] => items.map(mapPosition).filter((p) => p.quantity !== 0 || p[UNREAD])
+
+const ACTIONS: ReadonlySet<unknown> = new Set<LegAction>(['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close', 'Buy', 'Sell'])
+
+/** What an order or a leg says. Tastytrade may leave a field out or send null: the same. */
+const said = (d: any): any => (d && typeof d === 'object' ? Object.fromEntries(Object.entries(d).filter(([, v]) => v !== null)) : {})
+
+/** `cannot`: is told what can't be read. A remaining quantity or fills left out are not known, which is no such value. */
+function mapLeg(leg: any, notional: boolean, cannot: (field: string) => void): OrderLeg {
+  const l = said(leg)
+  const size = (field: string, v: unknown) => {
+    const x = readNumber(v)
+    if (x !== undefined && x >= 0) return x
+    cannot(field)
+    return undefined
+  }
+  if (!text(l.symbol) || !ACTIONS.has(l.action)) cannot('legs')
+  if (l.fills !== undefined && !Array.isArray(l.fills)) cannot('fills')
   return {
     instrumentType: l['instrument-type'],
-    symbol: l.symbol,
-    quantity: n(l.quantity),
+    symbol: spell(l.symbol),
+    // An order for an amount of money may name no quantity.
+    quantity: (notional && l.quantity === undefined ? undefined : size('quantity', l.quantity)) ?? 0,
     action: l.action,
-    remainingQuantity: opt(l['remaining-quantity']),
-    fills: Array.isArray(l.fills)
-      ? l.fills.map((f: any) => ({ price: n(f['fill-price']), quantity: n(f.quantity), time: f['filled-at'] }))
-      : []
+    remainingQuantity: l['remaining-quantity'] === undefined ? undefined : size('remaining-quantity', l['remaining-quantity']),
+    fills: Array.isArray(l.fills) ? l.fills.map((f: any) => ({ price: n(f?.['fill-price']), quantity: size('fills', f?.quantity) ?? 0, time: f?.['filled-at'] })) : []
   }
 }
 
-export function mapOrder(d: any): Order {
-  if (!d || typeof d !== 'object') throw new Error('Order payload is not an object')
+export function mapOrder(order: any): Order {
+  if (!order || typeof order !== 'object') throw new Error('Order payload is not an object')
+  const d = said(order)
+  const unread = new Set<string>()
+  const cannot = (field: string) => void unread.add(field)
+  const type = d['order-type']
+  // Orders of another type have no such price.
+  const price = (field: string, needed: boolean) => {
+    const x = readNumber(d[field])
+    if (x === undefined && (needed || ![undefined, ''].includes(d[field]))) cannot(field)
+    return x
+  }
+  for (const field of ['status', 'order-type', 'time-in-force']) if (!text(d[field])) cannot(field)
+  // Left out means no.
+  for (const field of ['cancellable', 'editable']) if (typeof (d[field] ?? false) !== 'boolean') cannot(field)
+  // Every order has a leg.
+  const legs: any[] = Array.isArray(d.legs) ? d.legs : []
+  if (!legs.length) cannot('legs')
+  const limit = price('price', type === 'Limit' || type === 'Stop Limit')
+  if (limit && d['price-effect'] !== 'Debit' && d['price-effect'] !== 'Credit') cannot('price-effect')
   return {
     id: String(d.id),
     accountNumber: d['account-number'],
     status: d.status,
     orderType: d['order-type'],
     timeInForce: d['time-in-force'],
-    price: opt(d.price),
+    price: limit,
     priceEffect: d['price-effect'],
-    stopTrigger: opt(d['stop-trigger']),
+    stopTrigger: price('stop-trigger', type === 'Stop' || type === 'Stop Limit'),
     gtcDate: d['gtc-date'],
     underlying: d['underlying-symbol'] ?? d.legs?.[0]?.symbol ?? '',
-    legs: (d.legs ?? []).map(mapLeg),
-    cancellable: !!d.cancellable,
-    editable: !!d.editable,
-    complexOrderId: d['complex-order-id'] !== undefined && d['complex-order-id'] !== null ? String(d['complex-order-id']) : undefined,
+    legs: legs.map((l) => mapLeg(l, type === 'Notional Market', cannot)),
+    cancellable: d.cancellable === true,
+    editable: d.editable === true,
+    complexOrderId: d['complex-order-id'] !== undefined ? String(d['complex-order-id']) : undefined,
     complexOrderTag: d['complex-order-tag'],
-    replacesOrderId: d['replaces-order-id'] !== undefined && d['replaces-order-id'] !== null ? String(d['replaces-order-id']) : undefined,
+    replacesOrderId: d['replaces-order-id'] !== undefined ? String(d['replaces-order-id']) : undefined,
     externalIdentifier: d['external-identifier'],
     receivedAt: d['received-at'],
-    updatedAt: opt(d['updated-at']) ?? (d['updated-at'] ? Date.parse(d['updated-at']) : undefined),
+    updatedAt: time(d['updated-at']),
     terminalAt: d['terminal-at'],
-    rejectReason: d['reject-reason']
+    rejectReason: d['reject-reason'],
+    ...(unread.size ? { [UNREAD]: [...unread] } : {})
   }
 }
 
@@ -207,7 +255,7 @@ export class TastyApi {
   async positions(acct: string): Promise<Position[]> {
     const r = await this.t.request('GET', `/accounts/${enc(acct)}/positions`)
     if (!Array.isArray(r?.data?.items)) throw new Error('Malformed positions response')
-    return r.data.items.map(mapPosition).filter((p: Position) => p.quantity !== 0)
+    return mapPositions(r.data.items)
   }
 
   /**

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { ApiError, isTerminal, mapOrder } from '@tasty-desk/core'
 import { intentContent } from '@tasty-desk/protocol'
 import type { LegAction, OrderIntent, OrderRequest, Position } from '@tasty-desk/core/types'
-import { device, fixture, type Fixture } from './fakeBroker'
+import { device, fixture, forgetSaved, type Fixture } from './fakeBroker'
 import { pairClient, startServer, type Harness } from './helpers'
 
 // A review states what the order does to the position. An order that takes from
@@ -308,7 +308,7 @@ describe('the server holds a close to the position it closes', () => {
       const first = (await send(await close())).broker!.orderId!
       const elsewhere = working({ 'replaces-order-id': Number(first) })
       if (known) f.broker.store('A1').orders.set(first, mapOrder({ ...f.broker.held.get('A1')!.find((o) => String(o.id) === first), status: 'Cancelled', 'updated-at': Date.now() + 5 }))
-      else f.broker.store('A1').orders.delete(first)
+      else f.forget(first)
       hold(0)
       await expect(change(elsewhere.id)).rejects.toThrow(/You hold 0 \/ESZ6, so this would open a short. Order #\d+ .*can be cancelled instead/)
     })
@@ -466,6 +466,19 @@ describe('a close leaves what the exits of a half-filled bracket will close', ()
       expect(f.broker.transmits).toHaveLength(1)
     })
 
+    for (const [status, left, n] of [
+      ['Live', 1, 1],
+      ['Filled', 0, 2]
+    ] as const)
+      it(`${side}: reports that leave out what instrument it is take no order of the bracket away, its entry ${status}`, async () => {
+        const { entry, exits } = bracket(1)
+        for (const o of [entry, ...exits] as any[]) delete o.legs[0]['instrument-type']
+        now(entry, { status }, left)
+        for (const o of exits) now(o, {}, 2)
+        held(n)
+        await refused(n, new RegExp(`the exits of bracket #88 will close ${n}`))
+      })
+
     it(`${side}: nothing filled takes nothing`, async () => {
       bracket(0)
       held(1)
@@ -591,12 +604,27 @@ describe('a close leaves what the exits of a half-filled bracket will close', ()
       expect((await send(await review(1))).outcome).toBe('accepted')
     })
 
+    for (const status of ['Rejected', 'Cancelled'])
+      it(`${side}: tastytrade no longer has the last exit, and the order that was to take its place is ${status}: ${status === 'Rejected' ? 'it may still work, so no close' : 'nothing is left to close it'}`, async () => {
+        const { exits } = bracket(1)
+        now(exits[0], { status: 'Cancelled' }, 2)
+        const orders = f.broker.held.get('A1')!
+        orders.splice(orders.indexOf(exits[1]), 1)
+        const next = working({ ...part('order'), 'replaces-order-id': exits[1].id, status }, exit, 2)
+        f.engine.onOrders('A1', [mapOrder(next)])
+        const get = f.broker.getOrder.bind(f.broker)
+        f.broker.getOrder = async (acct, id) => (id === String(exits[1].id) ? Promise.reject(new ApiError('Order not found', 404)) : get(acct, id))
+        held(1)
+        if (status === 'Rejected') await refused(1, exitsHold)
+        else expect((await send(await review(1))).outcome).toBe('accepted')
+      })
+
     for (const stored of ['ended', 'still working', undefined] as const)
       it(`${side}: tastytrade no longer has the entry before a change, ${stored ? `which our record shows ${stored}` : 'nor do we'}`, async () => {
         const b = bracket(1)
         const orders = f.broker.held.get('A1')!
         if (stored === 'ended') now(b.entry, { status: 'Cancelled' }, 1)
-        if (!stored) f.broker.store('A1').orders.delete(String(b.entry.id))
+        if (!stored) f.forget(b.entry.id)
         orders.splice(orders.indexOf(b.entry), 1)
         working({ ...part('trigger-order'), 'replaces-order-id': b.entry.id }, enter, 1, 1)
         const get = f.broker.getOrder.bind(f.broker)
@@ -607,7 +635,6 @@ describe('a close leaves what the exits of a half-filled bracket will close', ()
         await send(await f.engine.prepareCancel(me, { accountNumber: 'A1', complexOrderId: '88', clientRequestId: crypto.randomUUID() }))
         expect(f.broker.transmits.map((t) => t.kind)).toEqual(['cancelComplex'])
         for (const o of b.exits) now(o, { status: 'Cancelled' }, 2)
-        if (stored === 'still working') f.broker.store('A1').orders.delete(String(b.entry.id))
         expect((await send(await review(1))).outcome).toBe('accepted')
       })
 
@@ -689,12 +716,30 @@ describe('a close leaves what the exits of a half-filled bracket will close', ()
 
 describe('against the simulator', () => {
   const flat = '5WT00002'
+  /** Asked for one of `lost`, tastytrade says it has no such order, and its answers about a bracket leave out one of `omitted`; its lists have them, but for the `unlisted`. */
+  const loses = (sim: { request: Function }, lost: Set<number>, omitted = lost, unlisted = new Set<number>()) => {
+    const request = sim.request.bind(sim)
+    sim.request = async (method: string, path: string, ...rest: unknown[]) => {
+      const id = Number(/\/orders\/(\d+)$/.exec(path)?.[1])
+      if (method === 'GET' && lost.has(id)) throw new ApiError('Order not found', 404)
+      const res = structuredClone(await request(method, path, ...rest))
+      if (method === 'GET' && /\/orders(\/live)?$/.test(path)) {
+        res.data.items = res.data.items.filter((o: { id: number }) => !unlisted.has(o.id))
+        if (res.pagination) res.pagination['total-items'] = res.pagination['current-item-count'] = res.data.items.length
+      }
+      if (method !== 'GET' || !/\/complex-orders\/\d+$/.test(path)) return res
+      if (omitted.has(res.data['trigger-order']?.id)) delete res.data['trigger-order']
+      res.data.orders = res.data.orders.filter((o: { id: number }) => !omitted.has(o.id))
+      return res
+    }
+  }
   const start = async () => {
-    h = await startServer()
+    const own = (h = await startServer())
     h.config.limits.orderActionsPerMinute = 1e6
     const { session } = h.server
-    await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === flat && r() } as never))
-    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const synced = () => new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === flat && r() } as never))
+    await synced()
+    const { client } = await pairClient(own, ['read', 'preview', 'trade', 'modify'])
     const sim = session.sim!
     const broker = session.brokerage!
     sim.matching = false
@@ -704,10 +749,27 @@ describe('against the simulator', () => {
       sim,
       broker,
       submit,
-      held: async (acct: string, symbol: string) => (await broker.positions(acct)).find((p) => p.symbol === symbol)?.quantity ?? 0,
+      stop: own.close,
+      /** The server begins anew: it has heard of no order but those that tastytrade still tells of. What was reviewed before may be sent, as its connection is the first again. */
+      restart: async () => {
+        const again = synced()
+        ;(session as unknown as { lifeGen: number }).lifeGen--
+        await session.restart()
+        await again
+      },
+      resync: () => session.brokerage!.store(flat).resync(),
+      /** Nothing is known of an order any more, nor saved. A check under way ends first: its answers, from before, would tell of the order again. */
+      forget: async (id: unknown) => {
+        const { scans } = (own.server.engine as unknown as { reconciler: { scans: Map<string, Promise<void>> } }).reconciler
+        while (scans.has(flat)) await scans.get(flat)
+        const { orders, dropped } = session.brokerage!.store(flat) as unknown as Record<'orders' | 'dropped', Map<string, unknown>>
+        for (const known of [orders, dropped]) known.delete(String(id))
+        forgetSaved(own.store, id)
+      },
+      held: async (acct: string, symbol: string) => (await session.brokerage!.positions(acct)).find((p) => p.symbol === symbol)?.quantity ?? 0,
       fill: async (acct: string, id: number, fraction?: number) => {
         sim.fillNow(id, fraction)
-        await broker.store(acct).resync()
+        await session.brokerage!.store(acct).resync()
       },
       /** a filled bracket: its two exits work */
       bracket: async (symbol: string, action: LegAction, price: number, takeProfit: number, stopLoss: number) => {
@@ -720,6 +782,25 @@ describe('against the simulator', () => {
       },
       reprice: (id: unknown, price: number) => client.preview({ accountNumber: flat, orderId: String(id), changes: { orderType: 'Limit', timeInForce: 'GTC', price, priceEffect: 'Credit' } })
     }
+  }
+  /** Asks for these orders now; tastytrade's answers, as they are now, arrive only once the returned function is called. */
+  const asks = async ({ sim, broker }: Awaited<ReturnType<typeof start>>, ids: number[]) => {
+    const { request } = sim
+    let give = () => {}
+    const given = new Promise<void>((r) => (give = r))
+    let all = () => {}
+    const asked = new Promise<void>((r) => (all = r))
+    let left = ids.length
+    sim.request = async <T,>(...of: Parameters<typeof request>) => {
+      const res = structuredClone(await request.apply(sim, of)) as T
+      if (!--left) all()
+      await given
+      return res
+    }
+    const answers = ids.map((id) => broker.getOrder(flat, String(id)).catch(() => {}))
+    await asked
+    sim.request = request
+    return async () => (give(), void (await Promise.all(answers)))
   }
   const market = (action: LegAction, quantity: number): OrderRequest => ({ orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Future', symbol: '/ES', quantity, action }] })
 
@@ -818,7 +899,7 @@ describe('against the simulator', () => {
       const cancel = (target: { orderId: string } | { complexOrderId: string }) => s.client.prepareCancel({ accountNumber: flat, ...target, clientRequestId: crypto.randomUUID() })
       const ended = async (id: unknown) => {
         while (!isTerminal(s.sim.allOrders().find((o) => o.id === Number(id))?.status ?? 'Cancelled')) await new Promise((r) => setTimeout(r, 20))
-        await s.broker.store(flat).resync()
+        await s.resync()
       }
       return { ...s, entry, stop, symbol, group: placed.broker!.complexOrderId!, change, cancel, ended, close: (n = 1) => s.client.preview({ accountNumber: flat, order: market(exit, n), closes: true }) }
     }
@@ -843,13 +924,187 @@ describe('against the simulator', () => {
       expect(await s.held(flat, s.symbol)).toBe(0)
     }, 30_000)
 
+    it(`${side}: an answer about the bracket from before its entry half filled does not undo the fill`, async () => {
+      const s = await oto()
+      const before = await s.broker.getComplexOrder(flat, s.group)
+      await s.fill(flat, s.entry.id, 0.5)
+      s.broker.getComplexOrder = async () => structuredClone(before)
+      await expect(s.close()).rejects.toThrow(/You hold -?1 \/ES\w+ and the exits of bracket #(\d+) will close 1.*Cancel bracket #\1 first/)
+    }, 30_000)
+
+    it(`${side}: a half-filled bracket that a list of the open orders left out still keeps what its exits will close`, async () => {
+      const s = await oto()
+      await s.fill(flat, s.entry.id, 0.5)
+      const { orders, dropped } = s.broker.store(flat) as unknown as { orders: Map<string, unknown>; dropped: Map<string, unknown> }
+      for (const [id, order] of orders) dropped.set(id, { order, at: Date.now() })
+      orders.clear()
+      await expect(s.close()).rejects.toThrow(/You hold -?1 \/ES\w+ and the exits of bracket #(\d+) will close 1.*Cancel bracket #\1 first/)
+    }, 30_000)
+
+    for (const which of ['the exit that works', 'the entry'] as const)
+      it(`${side}: a half-filled bracket, one exit cancelled, and tastytrade's lists have ${which} but it is not found: no close, and the other exit can be cancelled`, async () => {
+        const s = await start()
+        await s.submit(await s.client.preview({ accountNumber: flat, bracket: { entry: order(enter, 2), takeProfit: 12000 - stopLoss, stopLoss, exitTif: 'GTC' } }))
+        const [entry, tp, sl] = s.sim.allOrders().filter((o) => o['account-number'] === flat)
+        const submitCancel = async (id: number) => {
+          const i = await s.client.prepareCancel({ accountNumber: flat, orderId: String(id), clientRequestId: crypto.randomUUID() })
+          expect((await s.submit(i)).outcome).toBe('accepted')
+          while (!isTerminal(s.sim.allOrders().find((o) => o.id === id)!.status)) await new Promise((r) => setTimeout(r, 20))
+          await s.broker.store(flat).resync()
+          return i.summary.join()
+        }
+        const close = () => s.client.preview({ accountNumber: flat, order: market(exit, 1), closes: true })
+        await s.fill(flat, entry.id, 0.5)
+        await submitCancel(tp.id)
+        await expect(close()).rejects.toThrow(/the exits of bracket #(\d+) will close 1.*Cancel bracket #\1 first/)
+        const lost = new Set([which === 'the entry' ? entry.id : sl.id])
+        loses(s.sim, lost)
+        await expect(close()).rejects.toThrow(which === 'the entry' ? /how much of bracket #(\d+) has filled, for its exits to close, is not known.*Cancel bracket #\1 first/ : /the exits of bracket #(\d+) will close 1.*Cancel bracket #\1 first/)
+        expect(await s.held(flat, entry.legs[0].symbol)).toBe(sign)
+        // Nobody is locked out of the last exit, and with it gone the position can be closed.
+        if (which !== 'the entry') lost.clear()
+        const said = await submitCancel(sl.id)
+        expect(said).toContain(which === 'the entry' ? `The entry #${entry.id} filled at least 1 of 2; the rest couldn't be read (tastytrade no longer has that order): after this cancel` : `The entry #${entry.id} filled 1 of 2: after this cancel`)
+        await s.fill(flat, Number((await s.submit(await close())).broker!.orderId))
+        expect(await s.held(flat, entry.legs[0].symbol)).toBe(0)
+      }, 30_000)
+
+    /** A bracket for 2 that filled 1, its take-profit cancelled, and then tastytrade never tells of its stop again. */
+    const lastExitGone = async () => {
+      const s = await start()
+      await s.submit(await s.client.preview({ accountNumber: flat, bracket: { entry: order(enter, 2), takeProfit: 12000 - stopLoss, stopLoss, exitTif: 'GTC' } }))
+      const [entry, tp, stop] = s.sim.allOrders().filter((o) => o['account-number'] === flat)
+      await s.fill(flat, entry.id, 0.5)
+      const cancel = (what: object) => s.client.prepareCancel({ accountNumber: flat, ...what, clientRequestId: crypto.randomUUID() } as never)
+      await s.submit(await cancel({ orderId: String(tp.id) }))
+      while (tp.status !== 'Cancelled') await new Promise((r) => setTimeout(r, 20))
+      await s.resync()
+      const gone = new Set([stop.id as number])
+      loses(s.sim, gone, gone, gone)
+      return { ...s, entry, stop, cancel, group: String(entry['complex-order-id']) }
+    }
+
+    it(`${side}: after a restart, an exit that tastytrade never tells of again still counts: no close beside it`, async () => {
+      const s = await lastExitGone()
+      await s.restart()
+      await expect(s.client.preview({ accountNumber: flat, order: market(exit, 1), closes: true })).rejects.toThrow(/the exits of bracket #(\d+) will close 1.*Cancel bracket #\1 first/)
+      await s.fill(flat, s.entry.id)
+      await s.fill(flat, s.stop.id)
+      expect(await s.held(flat, s.entry.legs[0].symbol)).toBe(0)
+    }, 30_000)
+
+    it(`${side}: after a restart, the review of a bracket's cancel names an exit that tastytrade never tells of again, and it can be sent`, async () => {
+      const s = await lastExitGone()
+      await s.restart()
+      const review = await s.cancel({ complexOrderId: s.group })
+      expect(review.summary).toEqual([
+        `Cancel complex order ${s.group}: 2 open orders`,
+        expect.stringMatching(new RegExp(`^#${s.entry.id} entry of `)),
+        expect.stringMatching(new RegExp(`^#${s.stop.id} stop loss of .* Contingent, as last seen; tastytrade doesn't show it now$`)),
+        `The entry #${s.entry.id} filled 1 of 2: after this cancel that position is without these exits`,
+        'Account 5WT00002'
+      ])
+      expect((await s.submit(review)).outcome).toBe('accepted')
+      while (s.stop.status !== 'Cancelled') await new Promise((r) => setTimeout(r, 20))
+    }, 30_000)
+
+    // A restart changes nothing: whatever tastytrade no longer tells of, the server answers as it would have without one.
+    type Bracket = { entry: any; tp: any; stop: any }
+    const states: Record<string, (s: Awaited<ReturnType<typeof start>>, b: Bracket, cancel: (id: number) => Promise<void>) => Promise<number[]>> = {
+      nothing: async (s, { entry }) => (await s.fill(flat, entry.id, 0.5), []),
+      'the last exit': async (s, { entry, tp, stop }, cancel) => (await s.fill(flat, entry.id, 0.5), await cancel(tp.id), [stop.id]),
+      'both exits': async (s, { entry, tp, stop }) => (await s.fill(flat, entry.id, 0.5), [tp.id, stop.id]),
+      'both exits of a filled entry': async (s, { entry, tp, stop }) => (await s.fill(flat, entry.id), [tp.id, stop.id]),
+      'the entry': async (s, { entry }) => (await s.fill(flat, entry.id, 0.5), [entry.id]),
+      'the entry before a price change': async (s, { entry }) => {
+        s.sim.faults.push({ on: 'replace', kind: 'fill-first' })
+        await s.submit(await s.client.preview({ accountNumber: flat, orderId: String(entry.id), changes: { orderType: 'Limit', timeInForce: 'Day', price: 6010, priceEffect: credit(enter) } }))
+        await s.resync()
+        return [entry.id]
+      },
+      'an exit whose size could not be read': async (s, { entry, tp, stop }, cancel) => {
+        await s.fill(flat, entry.id, 0.5)
+        await cancel(tp.id)
+        stop.legs[0].quantity = 'soon'
+        await s.forget(stop.id)
+        await s.resync()
+        return [stop.id]
+      },
+      'an exit of which nothing says what it is': async (s, { entry, tp, stop }, cancel) => {
+        await s.fill(flat, entry.id, 0.5)
+        await cancel(tp.id)
+        // All that tells of it is an order that was to take its place.
+        ;(s.sim as unknown as { orders: Map<number, unknown> }).orders.set(1, { ...structuredClone(stop), id: 1, status: 'Rejected', 'replaces-order-id': stop.id })
+        await s.resync()
+        await s.forget(stop.id)
+        return [stop.id]
+      }
+    }
+    for (const [missing, happens] of Object.entries(states))
+      for (const lists of missing === 'nothing' ? ['tell all'] : ['still have it', 'leave it out'])
+        for (const target of ['the bracket', 'an exit'] as const)
+          it(`${side}: not found: ${missing}; the lists ${lists}; ${target} is cancelled: the same with a restart before the review or before the send, and with answers that arrive only after it`, async () => {
+            const run = async (restart?: 'review' | 'send', late = false) => {
+              const s = await start()
+              try {
+                await s.submit(await s.client.preview({ accountNumber: flat, bracket: { entry: order(enter, 2), takeProfit: 12000 - stopLoss, stopLoss, exitTif: 'GTC' } }))
+                const [entry, tp, stop] = s.sim.allOrders().filter((o) => o['account-number'] === flat)
+                const cancel = (what: object) => s.client.prepareCancel({ accountNumber: flat, ...what, clientRequestId: crypto.randomUUID() } as never)
+                // What the session before the restart asked for when nothing had happened yet. Of an exit that is made unknown it would say what it is.
+                const arrive = late ? await asks(s, [entry.id, tp.id, ...(missing.startsWith('an exit') ? [] : [stop.id])]) : async () => {}
+                const lost = new Set(
+                  await happens(s, { entry, tp, stop }, async (id) => {
+                    await s.submit(await cancel({ orderId: String(id) }))
+                    while (!isTerminal(s.sim.allOrders().find((o) => o.id === id)!.status)) await new Promise((r) => setTimeout(r, 20))
+                    await s.resync()
+                  })
+                )
+                loses(s.sim, lost, lost, lists === 'leave it out' ? lost : undefined)
+                await s.resync()
+                if (restart === 'review') await s.restart().then(arrive)
+                const said = (i: Promise<OrderIntent>) => i.then((x) => [...(x.summary ?? []), ...(x.warnings ?? []).map((w) => w.message)], (e: Error) => e.message)
+                const close = await said(s.client.preview({ accountNumber: flat, order: market(exit, 1), closes: true }))
+                const others = [await said(cancel({ orderId: String(entry.id) })), await said(s.reprice(stop.id, stopLoss))]
+                const i = await cancel(target === 'the bracket' ? { complexOrderId: String(entry['complex-order-id']) } : { orderId: String(stop.id) }).catch((e: Error) => e)
+                if (restart === 'send') await s.restart().then(arrive)
+                const sent = i instanceof Error ? undefined : await s.submit(i)
+                // Of the two exits of one bracket either may be named.
+                return { close: String(close).replace(new RegExp(`#(${tp.id}|${stop.id}) may`), 'an exit may'), others, review: i instanceof Error ? i.message : i.summary, sent: sent && { outcome: sent.outcome, error: sent.error }, deletes: s.sim.mutations.filter((m) => m.method === 'DELETE').map((m) => m.path) }
+              } finally {
+                await s.stop()
+              }
+            }
+            const [without, ...restarted] = await Promise.all([run(), run('review'), run('send'), run('review', true), run('send', true)]).finally(() => (h = undefined))
+            expect(without.close).toMatch(/so this could open a|can't be read \(quantity of #\d+\)/)
+            expect(restarted).toEqual([without, without, without, without])
+          }, 30_000)
+
+    for (const fills of [0, 1])
+      it(`${side}: tastytrade's lists have an entry that filled ${fills} of 2 but it is not found, and it fills 1 after the review of its exit's cancel: not sent, until a review says so`, async () => {
+        const s = await oto()
+        if (fills) await s.fill(flat, s.entry.id, 0.5)
+        loses(s.sim, new Set([s.entry.id]))
+        const cancel = () => s.cancel({ orderId: String(s.stop.id) })
+        const missing = '(tastytrade no longer has that order)'
+        const without = 'after this cancel that position is without this exit'
+        const review = await cancel()
+        expect(review.summary).toContain(fills ? `The entry #${s.entry.id} filled at least 1 of 2; the rest couldn't be read ${missing}: ${without}` : `What the entry #${s.entry.id} filled couldn't be read ${missing}. If it filled, ${without}`)
+        await s.fill(flat, s.entry.id, fills ? 1 : 0.5)
+        const said = fills ? `The entry #${s.entry.id} filled 2 of 2 by this server's stored record ${missing}: ${without}` : `The entry #${s.entry.id} filled at least 1 of 2; the rest couldn't be read ${missing}: ${without}`
+        expect(await s.submit(review)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(said) })
+        expect(s.sim.mutations.filter((m) => m.method === 'DELETE')).toEqual([])
+        const next = await cancel()
+        expect(next.summary).toContain(said)
+        expect((await s.submit(next)).outcome).toBe('accepted')
+      }, 30_000)
+
     for (const target of ['the bracket', 'its exit, then its entry', 'its entry, then its exit'] as const)
       it(`${side}: a half-filled entry whose order before a price change is gone: ${target} can be cancelled, and then the position closed`, async () => {
         const s = await oto()
         const id = (await s.submit(await s.change(s.entry.id, enter))).broker!.orderId!
         await s.fill(flat, Number(id), 0.5)
         ;(s.sim as unknown as { orders: Map<number, unknown> }).orders.delete(s.entry.id)
-        ;(s.broker.store(flat) as unknown as { dropOrder(id: string): void }).dropOrder(String(s.entry.id))
+        await s.forget(s.entry.id)
         await expect(s.close()).rejects.toThrow(/how much of bracket #(\d+) has filled, for its exits to close, is not known.*Cancel bracket #\1 first/)
         const one = { entry: { orderId: id }, exit: { orderId: String(s.stop.id) } }
         const cancels = target === 'the bracket' ? [{ complexOrderId: s.group }] : target.startsWith('its exit') ? [one.exit, one.entry] : [one.entry, one.exit]
@@ -900,7 +1155,9 @@ describe('against the simulator', () => {
       const store = s.broker.store(flat)
       let seed = side === 'long' ? 55 : 5777
       const pick = (n: number) => (seed = (seed * 48271) % 2147483647) % n
-      const seen = { closed: 0, refused: 0, gone: 0, cancelled: 0, partial: 0 }
+      const seen = { closed: 0, refused: 0, gone: 0, cancelled: 0, partial: 0, lost: 0 }
+      const lost = new Set<number>()
+      loses(s.sim, lost)
       for (let round = 0; round < 10; round++) {
         const log: string[] = []
         const target = 2 + pick(3)
@@ -936,8 +1193,13 @@ describe('against the simulator', () => {
         }
         const close = async () => {
           const n = 1 + pick(2)
+          // for a while tastytrade's lists have the exits, and nothing else of it does
+          if (pick(2)) for (const o of exits()) lost.add(o.id)
+          if (lost.size) seen.lost++
           const i = await s.client.preview({ accountNumber: flat, order: market(exit, n), closes: true }).catch((e: Error) => e)
           const r = i instanceof Error ? undefined : await s.submit(i)
+          if (lost.size) log.push(`#${[...lost]} not found`)
+          lost.clear()
           log.push(`close ${n}: ${r?.outcome ?? (i as Error).message}`)
           if (r?.outcome !== 'accepted') return void seen.refused++
           seen.closed++
@@ -975,7 +1237,7 @@ describe('against the simulator', () => {
             if (!before) return
             log.push(`#${before.id} gone`)
             orders.delete(before.id)
-            if (pick(2)) (store as unknown as { dropOrder(id: string): void }).dropOrder(String(before.id))
+            if (pick(2)) await s.forget(before.id)
             seen.gone++
           },
           // a position of its own, beside the bracket's
@@ -985,8 +1247,8 @@ describe('against the simulator', () => {
           close,
           async () => closes.length && fill(closes.splice(pick(closes.length), 1)[0])
         ]
-        // most rounds the entry fills in part, maybe an exit too, and someone tries to close that
-        const first = [[], [steps[0], close], [steps[0], partial, close], [steps[0], partial, close]][pick(4)]
+        // most rounds the entry fills in part, maybe an exit too, and someone tries to close that; in others it gets a new price
+        const first = [steps.slice(2, 4), [steps[0], close], [steps[0], partial, close], [steps[0], partial, close]][pick(4)]
         for (let n = 0; n < 9; n++) {
           if (n < first.length) await first[n]()
           else await steps[pick(steps.length)]()

@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Brokerage, mapOrder, orderStatusText, type Transport } from '@tasty-desk/core'
-import type { AccountSnapshot, Order } from '@tasty-desk/core/types'
+import { ApiError, Brokerage, describeOpenOrder, executedLeg, executedOf, isTerminal, mapOrder, ORDER_STATUS_RANK, orderStatus, orderStatusText, unreadOf, type Transport } from '@tasty-desk/core'
+import type { AccountSnapshot, Order, OrderIntent } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
-import { OrderEngine } from '../src/orders/engine'
+import { checkIntentInstruments } from '../src/mcp/guards'
+import { OrderEngine, type EnginePrincipal } from '../src/orders/engine'
 import { IntentStore, toView } from '../src/orders/intents'
 import { device, limitBuy, rawOrder, until } from './fakeBroker'
 
@@ -39,7 +40,20 @@ class Socket {
   }
 }
 
-async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-reconnect-'))) {
+/** What the store holds of every order is what is saved of it: a session or a restart that takes it from there changes nothing. */
+function savedAsHeld(d: Awaited<ReturnType<typeof desk>>, fail = (why: string): unknown => expect(why).toBe('')) {
+  const store = d.brokerage.store('A1') as any
+  // The store of a session that ended, while no other runs: nobody reads it any more.
+  if (store.disposed) return
+  const said = (x?: Record<string, any>) => x && JSON.stringify({ ...x, order: { ...x.order, localAt: undefined, settled: undefined, unread: unreadOf(x.order) } }, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))
+  for (const [id, x] of [...store.orders, ...store.dropped]) {
+    const held = said({ order: x.order ?? x, newest: store.newest.get(id) || undefined, sized: store.sized.has(id) || undefined })
+    const saved = said(d.engine.orderBook('A1').load!(id))
+    if (held !== saved) fail(`the store holds ${held}, and saved is ${saved}`)
+  }
+}
+
+async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-reconnect-')), positions: any[] = []) {
   const db = new Store(dir)
   const sent: string[] = []
   const calls: string[] = []
@@ -47,7 +61,7 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
   const heard: Order[] = []
   /** what GET .../orders/live waits for before it answers */
   const gate: { live: Promise<void> } = { live: Promise.resolve() }
-  const broker = { orders, liveError: '', accounts: ['A1'] }
+  const broker = { orders, positions, liveError: '', accounts: ['A1'] }
   const legOf = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open', fills: [] }
   const bpe = { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' }
   const transport: Transport = {
@@ -57,8 +71,9 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
       if (method === 'GET') {
         if (path === '/customers/me/accounts') return { data: { items: broker.accounts.map((a) => ({ account: { 'account-number': a }, 'authority-level': 'owner' })) } }
         if (path === '/instruments/equities') return { data: { items: [{ symbol: 'AAPL', 'instrument-type': 'Equity', 'streamer-symbol': 'AAPL' }] } }
+        if (path === '/instruments/futures') return { data: { items: [{ symbol: '/ESZ6', 'instrument-type': 'Future', 'product-code': 'ES', 'streamer-symbol': '/ESZ26:XCME', 'notional-multiplier': '50' }] } }
         if (p === 'balances') return { data: {} }
-        if (p === 'positions') return { data: { items: [] } }
+        if (p === 'positions') return { data: { items: structuredClone(broker.positions) } }
         if (p === 'orders/live') {
           await gate.live
           if (broker.liveError) throw new Error(broker.liveError)
@@ -67,6 +82,7 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
         const o = broker.orders.find((x) => p === `orders/${x.id}`)
         await new Promise((r) => setTimeout(r, 1))
         if (o) return { data: structuredClone(o) }
+        if (p.startsWith('orders/')) throw new ApiError('Order not found', 404)
       }
       const b = opts.body ?? {}
       if (p === 'complex-orders/dry-run')
@@ -75,7 +91,7 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
       if (method !== 'GET') {
         sent.push(`${method} ${p}`)
         if (p === 'complex-orders') return { data: { 'complex-order': { id: 77, type: b.type, 'trigger-order': rawOrder({ ...b['trigger-order'], 'complex-order-id': 77 }), orders: [] } } }
-        if (p === 'orders') return { data: { order: rawOrder({ ...b, legs: [legOf] }), 'buying-power-effect': bpe } }
+        if (p === 'orders') return { data: { order: rawOrder({ ...b, legs: b.legs.map((l: any) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] })) }), 'buying-power-effect': bpe } }
         return { data: rawOrder({ legs: [legOf], ...b }) }
       }
       throw new Error(`no route ${method} ${path}`)
@@ -88,7 +104,7 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
   const sockets: Socket[] = []
   /** what the devices were sent of an account */
   const published: AccountSnapshot[] = []
-  // As ServerSession wires them: only the current one's news counts, except what an order executed.
+  // As ServerSession wires them: only the current one's news counts, and what the one before still hears goes to the current one.
   const connect = (): Brokerage => {
     const b: Brokerage = new Brokerage({
       env: 'mock',
@@ -98,10 +114,11 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
       onAccount: (s) => b === brokerage && published.push(s),
       onOrders: (acct, os) => {
         heard.push(...os)
-        engine.onOrders(acct, os, b === brokerage)
+        engine.onOrders(acct, os)
       },
-      onOrder: (acct, o) => b === brokerage && engine.onOrder(acct, o),
-      knownFills: (acct, id) => engine.knownFills(acct, id),
+      onLate: (acct, os) => brokerage.hearLate(acct, os),
+      onOrder: (acct, o) => b === brokerage && o.settled && engine.onOrder(acct, o),
+      orderBook: (acct) => engine.orderBook(acct),
       onResynced: (acct) => b === brokerage && engine.onResynced(acct),
       resyncRetryMs: 5,
       streamer: {
@@ -115,11 +132,13 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
     return b
   }
   let brokerage = connect()
+  /** no session runs */
+  let down = false
   const synced = (acct = broker.accounts[0]) => until(() => !brokerage.accountUnavailable(acct) && !brokerage.store(acct).resyncInFlight, 4000, 'the first sync')
   const engine = new OrderEngine({
     intents: new IntentStore(db.db),
     env: 'mock',
-    broker: () => ({ port: brokerage, gen: 1 }),
+    broker: () => (down ? null : { port: brokerage, gen: 1 }),
     quotes: { executable: () => ({ reason: 'missing' }), snapshotQuotes: async () => new Map() },
     guardTrading: () => {},
     publish: () => {},
@@ -136,9 +155,14 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
     get brokerage() {
       return brokerage
     },
-    /** new credentials: another brokerage takes over, and requests of the one before may still be out */
-    async newSession() {
+    /** new credentials: another brokerage takes over, and requests of the one before may still be out. `between`: while there is none */
+    async newSession(between?: () => Promise<unknown>) {
       brokerage.stop()
+      if (between) {
+        down = true
+        await between()
+        down = false
+      }
       brokerage = connect()
       await brokerage.start()
       await synced()
@@ -188,10 +212,10 @@ afterEach(() => {
 
 /** The server stops and starts again on the same database; tastytrade then lists `orders`. */
 async function restart(orders: any[]) {
-  const { dir } = d!
+  const { dir, broker } = d!
   d!.close(true)
   d = undefined
-  d = await desk(orders, dir)
+  d = await desk(orders, dir, broker.positions)
 }
 
 const bracket = {
@@ -199,6 +223,9 @@ const bracket = {
   operation: 'bracket' as const,
   bracket: { entry: { ...limitBuy('AAPL', 1, 100), priceEffect: 'Debit' as const }, takeProfit: 110, stopLoss: 95, exitTif: 'GTC' as const }
 }
+/** Closes that much of a long position. */
+const close = (quantity = 1) => ({ accountNumber: 'A1', operation: 'place' as const, order: { ...limitBuy(), priceEffect: 'Credit' as const, legs: [{ instrumentType: 'Equity' as const, symbol: 'AAPL', quantity, action: 'Sell to Close' as const }] } })
+const long = (quantity: number) => ({ 'account-number': 'A1', symbol: 'AAPL', 'instrument-type': 'Equity', quantity: String(quantity), 'quantity-direction': 'Long' })
 const change = (id: unknown) => ({ accountNumber: 'A1', operation: 'replace' as const, orderId: String(id), changes: { orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 1.1 } })
 
 describe('S4: nothing is sent between a reconnect and its fresh orders and positions', () => {
@@ -436,15 +463,19 @@ describe('S5: a change is never sent over a known fill', () => {
       return r.error
     }
     // the older answer is not what is shown, but it still counts
-    expect(await refused(done(o, 'Cancelled', { 'updated-at': 100 }))).toMatch(/is now Cancelled/)
-    expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Live')
     await refused({ ...o, editable: false, 'updated-at': 100 })
-    await refused({ ...o, status: 'Cancel Requested', 'updated-at': 100 })
+    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': 100 })).toMatch(/is now Cancel Requested/)
+    expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Live')
     // and the other way round: the GET says Live, the stream knows better
     const i = await d.engine.preview(me, change(o.id))
     d.socket().push('Order', { ...o, editable: false, 'updated-at': 300 })
     expect((await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('refused')
     expect(d.sent).toEqual([])
+    // one that says the order ended is what is shown from then on, older or not
+    d.close()
+    d = await desk([o])
+    expect(await refused(done(o, 'Cancelled', { 'updated-at': 100 }))).toMatch(/is now Cancelled/)
+    expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Cancelled')
   })
 
   it('M11: another cancel needs the final GET itself to show the order can still be cancelled', async () => {
@@ -912,19 +943,32 @@ describe('S5: a change is never sent over a known fill', () => {
       }
     }, 30_000)
 
-  it('M18: such an answer adds what filled, never its status, and a change checks the fill', async () => {
-    for (const kind of Object.keys(lateReads)) {
-      const o = two(rawOrder(), 0)
-      d = await desk([o])
-      await answeredLate(kind, o.id, done(two(o, 1), 'Cancelled', { 'updated-at': o['updated-at'] + 5 }), () => {})
-      const [x] = d.brokerage.snapshot('A1').orders
-      expect({ kind, status: x.status, left: x.legs[0].remainingQuantity }).toEqual({ kind, status: 'Live', left: 1 })
-      expect(d.brokerage.store('A1').order(x.id)?.legs[0].remainingQuantity).toBe(1)
-      await expect(d.engine.preview(device(), change(o.id))).rejects.toThrow(/partially filled/)
-      expect(d.sent.filter((s) => s.startsWith('PUT'))).toEqual([])
-      d.close()
-      d = undefined
-    }
+  for (const kind of Object.keys(lateReads))
+    for (const without of [[], ['legs'], ['legs', 'status']])
+      it(`an answer (${kind}) to the session before ${without.length ? `without ${without.join(' and ')} puts the order in doubt: nothing goes out in its symbol` : 'that has everything holds nothing back'}`, async () => {
+        const o = rawOrder({ 'complex-order-id': 88 })
+        d = await desk([o])
+        const said: any = { ...o }
+        for (const field of without) delete said[field]
+        // The new session asks for an order in doubt by itself; that answer isn't there yet.
+        await answeredLate(kind, o.id, said, () => intercept((m, p) => m === 'GET' && p === `orders/${o.id}` && new Promise(() => {})))
+        const sent = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() }).then(sendNow, (e: Error) => ({ outcome: 'refused', error: e.message }))
+        expect(sent).toMatchObject(without.length ? { outcome: 'refused', error: expect.stringContaining(`#${o.id}`) } : { outcome: 'accepted' })
+      })
+
+  it('M18: such an answer adds what filled, and that the order ended, and a change checks both', async () => {
+    for (const kind of Object.keys(lateReads))
+      for (const ended of [false, true]) {
+        const o = two(rawOrder(), 0)
+        d = await desk([o])
+        await answeredLate(kind, o.id, ended ? done(two(o, 1), 'Cancelled', { 'updated-at': o['updated-at'] + 5 }) : two(o, 1), () => {})
+        const [x] = d.brokerage.snapshot('A1').orders
+        expect({ kind, status: x.status, filled: executedOf(x) }).toEqual({ kind, status: ended ? 'Cancelled' : 'Live', filled: 1 })
+        await expect(d.engine.preview(device(), change(o.id))).rejects.toThrow(ended ? /is Cancelled and cannot be changed/ : /partially filled/)
+        expect(d.sent.filter((s) => s.startsWith('PUT'))).toEqual([])
+        d.close()
+        d = undefined
+      }
   })
 
   it('M18: another login or account never gets them, also for an order with the same id', async () => {
@@ -1081,7 +1125,7 @@ describe('S5: a change is never sent over a known fill', () => {
 })
 
 describe('S4 and S5 together: any interleaving', () => {
-  type Status = 'In Flight' | 'Contingent' | 'Cancelled'
+  type Status = 'In Flight' | 'Contingent' | 'Cancel Requested'
   interface Version {
     status: Status
     at?: number
@@ -1091,12 +1135,16 @@ describe('S4 and S5 together: any interleaving', () => {
   class Witness {
     newest = 0
     status?: Status
-    /** two versions of the same time disagree: when that was last heard, and the reads asked for since */
+    /** two versions of the same time disagree: when that was last heard, what the account had then, and the reads asked for since */
     open?: { since: number; first: Status; reads: Status[] }
+    /** the last thing heard: when, and when anything else was heard before it */
+    word?: { status: Status; at: number; other: number }
     clock = 0
 
-    hear(v: Version, askedAt?: number) {
+    hear(v: Version, kept: Status, askedAt?: number) {
       if (v.at !== undefined && v.at < this.newest) return
+      const other = (this.word?.status === v.status ? this.word.other : this.word?.at) ?? 0
+      this.word = { status: v.status, at: ++this.clock, other }
       if (v.at !== undefined && v.at > this.newest) {
         this.newest = v.at
         this.open = undefined
@@ -1104,13 +1152,14 @@ describe('S4 and S5 together: any interleaving', () => {
         return
       }
       if (!this.open) {
-        if (this.status !== v.status) this.open = { since: ++this.clock, first: this.status!, reads: [] }
+        if (this.status !== v.status) this.open = { since: this.clock, first: kept, reads: [] }
         return
       }
       const last = this.open.reads.at(-1)
       if (askedAt === undefined) {
-        if (last !== v.status) this.open = { ...this.open, since: ++this.clock, reads: [] }
-      } else if (askedAt >= this.open.since) {
+        if (last !== v.status) this.open = { since: this.clock, first: kept, reads: [] }
+        // A read says how it is only if nothing else was heard since it was asked for.
+      } else if (askedAt >= Math.max(this.open.since, other)) {
         const confirmsFirst = last === undefined && v.status === this.open.first
         if (last !== undefined && last !== v.status) this.open.reads = []
         this.open.reads.push(v.status)
@@ -1136,10 +1185,11 @@ describe('S4 and S5 together: any interleaving', () => {
     const o = rawOrder({ status: 'In Flight', 'updated-at': 100 })
     const id = String(o.id)
     const w = new Witness()
-    w.hear({ status: 'In Flight', at: 100 })
+    w.hear({ status: 'In Flight', at: 100 }, 'In Flight')
     d = await desk([o])
     const { brokerage, engine, transport } = d
     const store = brokerage.store('A1')
+    const kept = () => store.recordOf(id)!.status as Status
     const me = device()
     const ready: string[] = []
     for (let n = 0; n < 20; n++) ready.push((await engine.preview(me, change(id))).id)
@@ -1153,11 +1203,11 @@ describe('S4 and S5 together: any interleaving', () => {
     const version = (): Version => {
       if (dated && rnd() < 0.15) now += 10
       const at = pick(now, now, now, now - 10, dated ? now : undefined)
-      // an older version may contradict what is shown: finished, so not to be changed
-      if (at !== undefined && at < w.newest && rnd() < 0.3) return { status: 'Cancelled', at }
+      // an older version may contradict what is shown: being cancelled, so not to be changed
+      if (at !== undefined && at < w.newest && rnd() < 0.3) return { status: 'Cancel Requested', at }
       return { status: rnd() < 0.7 ? 'In Flight' : 'Contingent', at }
     }
-    const raw = (v: Version) => ({ ...o, status: v.status, 'updated-at': v.at, ...(v.status === 'Cancelled' ? { editable: false, cancellable: false } : {}) })
+    const raw = (v: Version) => ({ ...o, status: v.status, 'updated-at': v.at, ...(v.status === 'Cancel Requested' ? { editable: false, cancellable: false } : {}) })
     /** answers on their way, released in any order */
     const out: (() => void)[] = []
     const settle = () => new Promise((r) => setTimeout(r, 1))
@@ -1166,13 +1216,20 @@ describe('S4 and S5 together: any interleaving', () => {
     let sends = 0
     /** the last answer the engine itself got about the order, as it came */
     let answer: Status | undefined
-    const getOrder = brokerage.getOrder.bind(brokerage)
-    brokerage.getOrder = async (acct, id) => {
-      const got = await getOrder(acct, id)
-      answer = got.status as Status
-      return got
+    /** which of the engine's reads asks right now, if one does */
+    let own: 'getOrder' | 'scanOrders' | undefined
+    for (const name of ['getOrder', 'scanOrders'] as const) {
+      const read = brokerage[name].bind(brokerage) as (...of: string[]) => Promise<any>
+      brokerage[name] = (...of: string[]) => {
+        own = name
+        const got = read(...of)
+        own = undefined
+        return got
+      }
     }
-    /** the last live list (when it was asked for, and whether it had the order), and the order's last news */
+    /** counts what is asked for and heard */
+    let clock = 0
+    /** the live list of the last resync (when it was asked for, and whether it had the order), and the order's last news */
     let list = { at: 0, has: true }
     let completed = { at: 0, has: true, generation: store.generation, step: 0 }
     let heardAt = 0
@@ -1181,6 +1238,7 @@ describe('S4 and S5 together: any interleaving', () => {
     const request = transport.request.bind(transport)
     transport.request = async (m: any, path: string, ...rest: any[]) => {
       const single = m === 'GET' && path.endsWith(`/orders/${id}`)
+      const mine = own
       const isList = m === 'GET' && path.endsWith('/orders/live')
       if (m === 'PUT' && !path.endsWith('/dry-run')) {
         sends++
@@ -1188,24 +1246,28 @@ describe('S4 and S5 together: any interleaving', () => {
         if (w.open) wrong.push('sent while versions disagree')
         if (freshest !== store.generation) wrong.push('sent on facts older than the last resync')
         if (!store.order(id)) wrong.push('sent for an order that left the list')
-        if (answer === 'Cancelled') wrong.push('sent although the final GET said Cancelled')
+        if (answer === 'Cancel Requested') wrong.push('sent although the final GET said Cancel Requested')
+        if (store.order(id)?.uncertain) wrong.push('sent for an order in doubt')
       }
       if (!single && !isList) return (request as any)(m, path, ...rest)
       const asked = w.clock
       const generation = store.generation
-      const askedAt = Date.now()
+      const askedAt = ++clock
       const askedIn = step
       const v = rnd() < (isList ? 0.35 : 0.1) ? undefined : version()
       await new Promise<void>((r) => out.push(r))
       trace.push(`${isList ? 'list' : 'read'} ${v ? `${v.status}@${v.at}` : 'nothing'}`)
-      if (v) w.hear(v, asked)
+      if (v) w.hear(v, kept(), asked)
+      // An order in a list counts as soon as that arrives, like a read of it.
+      if (v && generation === store.generation) readStep = Math.max(readStep, askedIn)
       if (single) {
         if (!v) throw new Error('HTTP 503')
         freshest = Math.max(freshest, generation)
-        if (generation === store.generation) readStep = Math.max(readStep, askedIn)
+        if (mine === 'getOrder') answer = v.status
         return { data: raw(v) }
       }
-      list = { at: askedAt, has: !!v }
+      // The list of a check by the engine is a read like any other: it leaves nothing out.
+      if (mine !== 'scanOrders') list = { at: askedAt, has: !!v }
       return { data: { items: v ? [raw(v)] : [] } }
     }
     let submitting: Promise<unknown> | undefined
@@ -1225,8 +1287,8 @@ describe('S4 and S5 together: any interleaving', () => {
         const v = version()
         if (d.socket().readyState !== 1 || !brokerage.isReady) continue
         trace.push(`stream ${v.status}@${v.at}`)
-        if (v.at === undefined || v.at >= w.newest) heardAt = Date.now()
-        w.hear(v)
+        if (v.at === undefined || v.at >= w.newest) heardAt = ++clock
+        w.hear(v, kept())
         d.socket().push('Order', raw(v))
       } else if (what < 0.993) {
         trace.push('resync')
@@ -1238,7 +1300,8 @@ describe('S4 and S5 together: any interleaving', () => {
       await settle()
       if (store.generation !== completed.generation) completed = { ...list, generation: store.generation, step }
       // Left out by the last complete resync: only the stream since it was asked for, or a read since it completed, lists it.
-      if (store.order(id) && !completed.has && heardAt < completed.at - 1 && readStep < completed.step) wrong.push(`step ${step}: listed on an answer from before the last resync`)
+      // One in doubt stays until a read of it says what it is; nothing is sent for it.
+      if (store.order(id) && !store.order(id)!.uncertain && !completed.has && heardAt < completed.at && readStep < completed.step) wrong.push(`step ${step}: listed on an answer from before the last resync`)
     }
     if (wrong.length) throw new Error(`seed ${seed}: ${wrong.join(', ')}\n${trace.join('\n')}`)
     for (const r of out.splice(0)) r()
@@ -1604,5 +1667,2764 @@ describe('a bracket never goes out on a position without a known fill', () => {
     const i = await review(device())
     d!.socket().push('Order', rawOrder({ status: 'Filled', legs: [{ ...leg, symbol: 'AAPL  300118C00100000', 'instrument-type': 'Equity Option' }] }))
     expect((await send(device(), i)).outcome).toBe('accepted')
+  })
+})
+
+/** The first seed of the random histories and how many: `ORDER_HISTORIES=<first>,<how many>` runs others than these. */
+const HISTORIES = (process.env.ORDER_HISTORIES ?? '1,300').split(',').map(Number)
+/** Always the same numbers from 0 to 1 for a seed. */
+const seeded = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+/** A line of a cancel's review without what may move by itself: how much of the order is left, and how far a working one got. */
+const unmoved = (line: string) => line.replace(/[\d.]+ of ([\d.]+) (.*?) remaining/g, '$1 $2').replace(/ · (Received|Routed|In Flight|Filled)(?=$|,)/, ' · Live')
+
+/** Answer some requests in another way. `to` gets the path within the account; without an answer from it the usual one is given. */
+function intercept(to: (method: string, path: string, query: any, usual: () => Promise<any>, body?: any) => unknown) {
+  const request = d!.transport.request.bind(d!.transport)
+  d!.transport.request = async (m: any, path: string, opts?: any) => {
+    const usual = () => request(m, path, opts)
+    return ((await to(m, path.replace('/accounts/A1/', ''), opts?.query, usual, opts?.body)) || usual()) as any
+  }
+}
+const group = (orders: any[]) => ({ data: { id: 88, type: 'OCO', orders: structuredClone(orders) } })
+const groupMember = (over: Record<string, unknown> = {}) => rawOrder({ 'complex-order-id': 88, 'complex-order-tag': 'OCO::order', ...over })
+/** An agent that may only trade stock, and needs no approval. */
+const stockAgent = (): EnginePrincipal => ({
+  ...device('agent'),
+  ref: { kind: 'agent', id: 'agent', name: 'Agent' },
+  owns: (r) => r.principal.kind === 'agent',
+  authorize: (r) => {
+    const bad = checkIntentInstruments(r, ['Equity'])
+    if (bad) throw new Error(bad)
+  }
+})
+const sendNow = (i: { id: string }, who = device()) => d!.engine.submit(who, { accountNumber: 'A1', intentId: i.id })
+
+describe('the last decision before a send counts everything received by then, whoever asked for it', () => {
+  /** Ways an order arrives. Each resolves once it has, and gives what lets the read it came in end. */
+  const SOURCES: Record<string, (raw: any) => Promise<() => Promise<unknown>>> = {
+    'the account stream': async (raw) => {
+      d!.socket().push('Order', structuredClone(raw))
+      return async () => {}
+    },
+    'a read of that order': async (raw) => {
+      let arrived = false // the send's own read gets its own answer
+      intercept((m, p) => !arrived && m === 'GET' && p === `orders/${raw.id}` && { data: structuredClone(raw) })
+      await d!.brokerage.getOrder('A1', String(raw.id))
+      arrived = true
+      return async () => {}
+    },
+    'a read of its group': async (raw) => {
+      intercept((m, p) => m === 'GET' && p === 'complex-orders/99' && { data: { ...group([raw]).data, id: 99 } })
+      await d!.brokerage.getComplexOrder('A1', '99').catch(() => {}) // an order of another group is no answer for this one
+      return async () => {}
+    },
+    'page one of the orders, page two still out': (raw) => {
+      const pages = { 'total-pages': 2, 'total-items': 2, 'per-page': 1 }
+      return whileOut(
+        (m, p, q) => m === 'GET' && p === 'orders' && q['page-offset'] === 0 && { data: { items: [structuredClone(raw)] }, pagination: { ...pages, 'page-offset': 0 } },
+        (m, p, q) => m === 'GET' && p === 'orders' && q['page-offset'] === 1 && { data: { items: [rawOrder({ status: 'Cancelled' })] }, pagination: { ...pages, 'page-offset': 1 } },
+        () => d!.brokerage.todayOrders('A1')
+      )
+    },
+    'the live list of a recheck, its history still out': (raw) =>
+      whileOut(
+        (m, p) => m === 'GET' && p === 'orders/live' && { data: { items: [structuredClone(raw)] } },
+        (m, p) => m === 'GET' && p === 'orders' && { data: { items: [] } },
+        () => d!.brokerage.scanOrders('A1', '2026-01-01')
+      )
+  }
+  type Route = (m: string, p: string, q: any) => unknown
+  /** Start a read of which one answer has arrived and another is still out. */
+  async function whileOut(first: Route, second: Route, read: () => Promise<unknown>) {
+    const asked = Promise.withResolvers<void>()
+    const held = Promise.withResolvers<void>()
+    intercept(async (m, p, q) => {
+      const last = second(m, p, q)
+      if (last) {
+        asked.resolve()
+        await held.promise
+      }
+      return last || first(m, p, q)
+    })
+    const reading = read()
+    await asked.promise
+    await new Promise((r) => setTimeout(r, 5))
+    return async () => {
+      held.resolve()
+      await reading
+    }
+  }
+
+  const other = (symbol: string) => rawOrder({ 'price-effect': 'Credit', legs: [{ 'instrument-type': 'Equity', symbol, quantity: '1', 'remaining-quantity': '1', action: 'Sell to Open' }] })
+  /** Each: what is reviewed, the send's own read, what arrives that it must count, and what arrives that changes nothing. */
+  const SENDS = {
+    'a bracket': {
+      reads: () => 'positions',
+      review: () => d!.engine.preview(device(), bracket),
+      news: () => other('AAPL'),
+      same: () => other('MSFT'),
+      why: /working orders in AAPL/,
+      sent: 'POST complex-orders'
+    },
+    'a close': {
+      reads: () => 'positions',
+      review: () => d!.engine.preview(device(), close()),
+      news: () => rawOrder({ 'price-effect': 'Credit', legs: [{ ...tenShares('2')[0], action: 'Sell to Close' }] }),
+      same: () => other('MSFT'),
+      why: /order #\d+ may already close 2, so this could open a short/,
+      sent: 'POST orders'
+    },
+    'a change': {
+      reads: (o: any) => `orders/${o.id}`,
+      review: (o: any) => d!.engine.preview(device(), change(o.id)),
+      news: (o: any) => ({ ...o, status: 'Cancel Requested', editable: false, 'updated-at': o['updated-at'] + 10 }),
+      same: (o: any) => ({ ...o, status: 'Received', editable: false, 'updated-at': o['updated-at'] - 10 }), // from before
+      why: /is now Cancel Requested/,
+      sent: 'PUT orders/'
+    },
+    'a group cancel': {
+      reads: () => 'complex-orders/88',
+      review: () => d!.engine.prepareCancel(device(), { accountNumber: 'A1', complexOrderId: '88' }),
+      news: () => groupMember(),
+      same: () => groupMember({ status: 'Cancelled' }),
+      why: /^Changed since the review: #\d+ [^;]* · Live\. Nothing was sent/,
+      sent: 'DELETE complex-orders/88'
+    }
+  }
+
+  for (const [name, send] of Object.entries(SENDS))
+    for (const [source, arrive] of Object.entries(SOURCES))
+      for (const moment of ['before the send', 'while the send reads'] as const)
+        for (const news of [true, false])
+          it(`${name}: ${source}, ${moment}: ${news ? 'refused' : 'what changes nothing holds nothing back'}`, async () => {
+            const o = name === 'a bracket' ? other('MSFT') : groupMember()
+            const listed = [structuredClone(o)]
+            d = await desk(listed, undefined, [long(2)])
+            intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group(listed))
+            const i = await send.review(o)
+            expect(i.review).toBe('reviewed')
+            const raw = (news ? send.news : send.same)(o)
+            let finish = async (): Promise<unknown> => undefined
+            let own = moment === 'while the send reads'
+            // The send's own answer is from before the news.
+            intercept(async (m, p, _q, usual) => {
+              if (!own || m !== 'GET' || p !== send.reads(o)) return undefined
+              own = false
+              const before = await usual()
+              finish = await arrive(raw)
+              return before
+            })
+            if (!own) finish = await arrive(raw)
+            const r = await sendNow(i)
+            expect(own).toBe(false)
+            if (news) {
+              expect(r.outcome).toBe('refused')
+              expect(r.error).toMatch(send.why)
+              expect(d.sent).toEqual([])
+            } else {
+              expect(d.sent).toEqual([expect.stringContaining(send.sent)])
+            }
+            await finish()
+          })
+
+  const tenShares = (quantity = '10') => [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity, 'remaining-quantity': quantity, action: 'Buy to Open', fills: [] }]
+  /** What a report says of an order whose price is in doubt already. `read`: why the change is refused if that was a read, which the send's own, asked for earlier, does not undo. */
+  const SAYS: Record<string, { over: Record<string, unknown>; same?: boolean; read?: RegExp }> = {
+    'what the read says': { over: {}, same: true },
+    'another size': { over: { legs: tenShares('4') } },
+    'another price': { over: { price: '3' } },
+    'another time in force': { over: { 'time-in-force': 'GTC' } },
+    'that it cannot be changed': { over: { editable: false }, read: /is now Live and cannot be changed/ }
+  }
+  for (const [source, arrive] of Object.entries(SOURCES))
+    for (const [what, { over, same, read }] of Object.entries(SAYS))
+      it(`a change of an order in doubt, and ${source} says ${what} before the send's own read is answered: ${same ? 'sent' : 'refused'}`, async () => {
+        const o = groupMember({ legs: tenShares() })
+        d = await desk([o])
+        intercept((_m, p) => p.endsWith('/dry-run') && { data: { order: rawOrder({ price: '1.1', legs: o.legs }), 'buying-power-effect': { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' } } })
+        const review = await d.engine.preview(device(), change(o.id))
+        let finish = async (): Promise<unknown> => undefined
+        let sending = false
+        intercept(async (m, p, _q, usual) => {
+          if (m !== 'GET' || p !== `orders/${o.id}`) return undefined
+          if (!sending) throw new Error('HTTP 503') // what is asked because of the doubt
+          sending = false
+          const own = await usual()
+          finish = await arrive({ ...o, ...over })
+          return own
+        })
+        d.socket().push('Order', { ...o, price: '2' })
+        await new Promise((r) => setTimeout(r, 5))
+        sending = true
+        const r = await sendNow(review)
+        expect(sending).toBe(false)
+        if (same) expect(d.sent).toEqual([`PUT orders/${o.id}`])
+        else {
+          expect(r).toMatchObject({ outcome: 'refused', error: expect.stringMatching((source !== 'the account stream' && read) || /reports of order #\d+ disagree/) })
+          expect(d.sent).toEqual([])
+        }
+        await finish()
+      })
+
+  for (const [name, send] of Object.entries(SENDS).filter(([name]) => name !== 'a change'))
+    for (const known of [false, true])
+      it(`${name}: a slow read shows an order that the list of the whole account, asked for after it, lacks: ${known ? 'known before, so it ended' : 'new, so it may work: refused'}`, async () => {
+        const o = groupMember({ legs: [{ ...tenShares()[0], symbol: 'MSFT' }] })
+        const fresh = send.news(o)
+        const before = [o, ...(known ? [fresh] : [])]
+        d = await desk(before, undefined, [long(2)])
+        intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group([o]))
+        const answered = Promise.withResolvers<void>()
+        intercept(async (m, p) => {
+          if (m !== 'GET' || p !== 'orders') return undefined
+          await answered.promise
+          return { data: { items: [o, fresh] } }
+        })
+        const slow = d.brokerage.todayOrders('A1')
+        d.broker.orders = [o]
+        await d.brokerage.store('A1').resync()
+        const i = await send.review(o)
+        answered.resolve()
+        await slow
+        const r = await sendNow(i)
+        if (known) expect(d.sent).toEqual([expect.stringContaining(send.sent)])
+        else {
+          expect(r).toMatchObject({ outcome: 'refused', error: expect.stringMatching(send.why) })
+          expect(d.sent).toEqual([])
+          // The next list settles it.
+          await d.brokerage.store('A1').resync()
+          await sendNow(await send.review(o))
+          expect(d.sent).toEqual([expect.stringContaining(send.sent)])
+        }
+      })
+
+  it('a newer answer about the positions that somebody else asked for counts too, and an older one does not', async () => {
+    const position = { 'account-number': 'A1', symbol: 'AAPL', 'instrument-type': 'Equity', quantity: '1', 'quantity-direction': 'Short' }
+    for (const asked of ['since', 'before'] as const) {
+      d = await desk()
+      const i = await d.engine.preview(device(), bracket)
+      const answers = [Promise.withResolvers<any[]>(), Promise.withResolvers<any[]>()]
+      let n = 0
+      intercept(async (m, p) => m === 'GET' && p === 'positions' && { data: { items: await answers[n++].promise } })
+      const [own, theirs] = asked === 'since' ? [0, 1] : [1, 0]
+      const reads: Promise<unknown>[] = []
+      for (const k of [0, 1]) {
+        reads[k] = k === own ? sendNow(i) : d.brokerage.positions('A1')
+        await until(() => n === k + 1)
+      }
+      answers[theirs].resolve([position])
+      await reads[theirs]
+      answers[own].resolve([])
+      expect(await reads[own]).toMatchObject({ outcome: asked === 'since' ? 'refused' : 'accepted' })
+      expect(d.sent.length).toBe(asked === 'since' ? 0 : 1)
+      d.close()
+      d = undefined
+    }
+  })
+})
+
+describe('there is one record of an order, of what tastytrade reported; where its reports disagree it holds back sends', () => {
+  /** Every answer an order can be in: its request, and who makes it. */
+  const ASKED: Record<string, { request: string; answer: (raw: any) => unknown; ask: (id: string) => Promise<unknown> }> = {
+    'a read of that order': { request: 'GET orders/ID', answer: (raw) => ({ data: raw }), ask: (id) => d!.brokerage.getOrder('A1', id) },
+    'a read of its group': { request: 'GET complex-orders/88', answer: (raw) => group([raw]), ask: () => d!.brokerage.getComplexOrder('A1', '88') },
+    'a page of the orders': { request: 'GET orders', answer: (raw) => ({ data: { items: [raw] } }), ask: () => d!.brokerage.todayOrders('A1') },
+    'the live list': { request: 'GET orders/live', answer: (raw) => ({ data: { items: [raw] } }), ask: () => d!.brokerage.scanOrders('A1', '2026-01-01') },
+    'the answer to a request of ours': { request: 'DELETE orders/ID', answer: (raw) => ({ data: raw }), ask: (id) => d!.brokerage.transmit({ kind: 'cancel', account: 'A1', orderId: id }) }
+  }
+  /** Ask, and get the answer only once `arrive` is called. */
+  const asking = (source: string, raw: any) => {
+    const { request, answer, ask } = ASKED[source]
+    const held = Promise.withResolvers<void>()
+    let mine = true
+    intercept(async (m, p) => {
+      if (!mine || `${m} ${p}` !== request.replace('ID', raw.id)) return undefined
+      mine = false
+      await held.promise
+      return answer(structuredClone(raw))
+    })
+    const reading = ask(String(raw.id))
+    return async () => {
+      held.resolve()
+      await reading
+    }
+  }
+  const STREAM = 'the account stream'
+  const stock = (quantity = '1', filled = '0') => ({ 'instrument-type': 'Equity', symbol: 'AAPL', quantity, 'remaining-quantity': String(Number(quantity) - Number(filled)), action: 'Buy to Open', fills: filled === '0' ? [] : [{ quantity: filled, 'fill-price': '1' }] })
+  const option = (filled = '0') => ({ ...stock('1', filled), 'instrument-type': 'Equity Option', symbol: 'AAPL  270115P00100000' })
+  const doubt = (id: unknown) => d!.brokerage.store('A1').record({ id: String(id) } as Order).uncertain
+  /** Ask for an order again, and get what it is now. */
+  const readAgain = async (raw: any) => {
+    d!.broker.orders = [raw]
+    await d!.brokerage.getOrder('A1', String(raw.id))
+  }
+  const DISAGREE = /reports of order #\d+ disagree: /
+
+  const sold = () => {
+    const [shares, put] = [stock('100'), option()].map((l) => ({ ...l, action: 'Sell to Open' }))
+    const o = rawOrder({ 'price-effect': 'Credit', legs: [shares, put] })
+    const filled = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 10 }
+    const done = (l: any) => ({ ...l, 'remaining-quantity': '0' })
+    return { o, short: { ...filled, legs: [done(put)] }, full: { ...filled, legs: [done(shares), done(put)] } }
+  }
+  /** The reports that a sale of shares and an option filled, of which one lists only the option. */
+  const ARRIVE: Record<string, (x: ReturnType<typeof sold>) => Promise<void>> = {
+    'after one of both legs': async ({ o, short }) => {
+      d!.socket().push('Order', o)
+      d!.socket().push('Order', short)
+    },
+    'before a slow read of both legs': async ({ o, short }) => {
+      d!.broker.orders = [o]
+      const slow = asking('a read of that order', o)
+      d!.socket().push('Order', short)
+      await slow()
+    },
+    'before a slow read of both legs that an earlier session asked for': async ({ o, short }) => {
+      const slow = asking('a read of that order', o)
+      await d!.newSession()
+      d!.socket().push('Order', short)
+      await slow()
+    }
+  }
+  for (const [when, arrive] of Object.entries(ARRIVE))
+    it(`a Filled update that lists one leg, ${when}: neither a bracket nor an order in the other goes out until tastytrade says what filled`, async () => {
+      d = await desk()
+      const place = () => d!.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() })
+      const [held, order, later] = [await d.engine.preview(device(), bracket), await place(), await d.engine.preview(device(), bracket)]
+      const x = sold()
+      await arrive(x)
+      expect(doubt(x.o.id)).toBe('one leaves out Sell to Open AAPL')
+      expect(await sendNow(held)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(DISAGREE) })
+      expect(await sendNow(order)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(DISAGREE) })
+      await expect(d.engine.preview(device(), bracket)).rejects.toThrow(DISAGREE)
+      expect((await place()).warnings).toContainEqual(expect.objectContaining({ code: 'uncertain_order', message: expect.stringMatching(DISAGREE) }))
+      await readAgain(x.full)
+      expect([doubt(x.o.id), d.engine.reconciler.executed('A1', 'AAPL')]).toEqual([undefined, 100])
+      expect(await sendNow(later)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/An order in AAPL filled since the review/) })
+      expect(d.sent).toEqual([])
+      expect((await sendNow(await place())).outcome).toBe('accepted')
+    })
+
+  for (const listed of [true, false])
+    it(`an answer that an earlier session asked for does not replace what is saved of an order, which the new one ${listed ? 'has' : 'was never told of'}`, async () => {
+      const o = rawOrder({ 'complex-order-id': 88 })
+      d = await desk([o])
+      const slow = asking('a read of that order', o)
+      const later = { ...o, status: 'Cancel Requested', 'updated-at': o['updated-at'] + 10 }
+      d.socket().push('Order', later)
+      d.broker.orders = listed ? [later] : []
+      await d.newSession()
+      await slow()
+      expect(d.engine.orderBook('A1').load!(String(o.id))?.order.status).toBe('Cancel Requested')
+    })
+
+  /** A read of an order that was asked for now, of which the lists that come next say nothing; `late`: its answer arrives only once a new session began. */
+  const readOnce = async (raw: any, late: boolean, lists: any[]) => {
+    d!.broker.orders = [raw, ...lists]
+    const arrive = asking('a read of that order', raw)
+    d!.broker.orders = lists
+    if (!late) await arrive()
+    await d!.newSession()
+    if (late) await arrive()
+  }
+  for (const late of [false, true]) {
+    const when = late ? 'that arrives only once a new session began' : 'before a new session'
+
+    it(`an answer that adds an option to a group's order, ${when}, whose lists have neither: an agent that may only trade stock cannot cancel that group, a device can`, async () => {
+      const shares = groupMember()
+      const other = groupMember({ status: 'Cancelled' })
+      d = await desk([shares, other])
+      await readOnce({ ...shares, legs: [...shares.legs, { ...shares.legs[0], 'instrument-type': 'Equity Option', symbol: 'AAPL  270115C00105000', action: 'Sell to Open' }] }, late, [other])
+      intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group([other]))
+      const cancel = (who: EnginePrincipal) => d!.engine.prepareCancel(who, { accountNumber: 'A1', complexOrderId: '88' })
+      await expect(cancel(stockAgent()).then((i) => sendNow(i, stockAgent()))).rejects.toThrow(/Equity Option/)
+      expect(d.sent).toEqual([])
+      const i = await cancel(device())
+      expect(i.summary.join()).toContain('AAPL 01/15/27 105C')
+      await sendNow(i)
+      expect(d.sent).toEqual(['DELETE complex-orders/88'])
+    })
+
+    it(`an answer that names the bracket of a stop, ${when}, whose lists leave it out: a close beside it is refused, and the review of the bracket's cancel names it`, async () => {
+      const future = (action: string, left: number) => [{ 'instrument-type': 'Future', symbol: '/ESZ6', action, quantity: '2', 'remaining-quantity': String(left), fills: left < 2 ? [{ quantity: String(2 - left), 'fill-price': '1' }] : [] }]
+      const role = (part: string) => ({ 'complex-order-id': 88, 'complex-order-tag': `OTOCO::${part}`, 'underlying-symbol': '/ESZ6' })
+      const entry = rawOrder({ ...role('trigger-order'), legs: future('Buy', 1) })
+      const tp = rawOrder({ ...role('order'), status: 'Cancelled', legs: future('Sell', 2) })
+      const stop = rawOrder({ ...role('order'), status: 'Contingent', 'order-type': 'Stop', 'stop-trigger': '5000', legs: future('Sell', 2) })
+      d = await desk([entry, tp, { ...stop, 'complex-order-id': undefined, 'complex-order-tag': undefined }], undefined, [{ ...long(1), symbol: '/ESZ6', 'instrument-type': 'Future' }])
+      await readOnce(stop, late, [entry, tp])
+      intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && { data: { id: 88, type: 'OTOCO', 'trigger-order': entry, orders: [tp] } })
+      const closing = d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: { orderType: 'Market', timeInForce: 'Day', legs: [{ symbol: '/ESZ6', instrumentType: 'Future', quantity: 1, action: 'Sell' }] }, closes: true })
+      await expect(closing.then(sendNow)).rejects.toThrow('the exits of bracket #88 will close 1')
+      expect(d.sent).toEqual([])
+      const i = await d.engine.prepareCancel(device(), { accountNumber: 'A1', complexOrderId: '88' })
+      expect(i.summary).toEqual([
+        'Cancel complex order 88: 2 open orders',
+        expect.stringContaining(`#${entry.id} entry of OTOCO 88`),
+        expect.stringContaining(`#${stop.id} stop loss of OTOCO 88`),
+        `The entry #${entry.id} filled 1 of 2: after this cancel that position is without these exits`,
+        'Account A1'
+      ])
+    })
+  }
+
+  for (const [when, again] of Object.entries({ 'and nothing starts anew': async () => {}, 'and a new session begins': () => d!.newSession(), 'and the server restarts': () => restart([]) }))
+    for (const told of ['a read', 'the live list'] as const)
+      it(`an order of somebody else that ended, ${when}: ${told} that still has it as Live does not bring it back, and no change of it goes out`, async () => {
+        const o = rawOrder()
+        d = await desk([o])
+        d.broker.orders = []
+        d.socket().push('Order', { ...o, price: '2' }) // so it is in doubt, and asked for again
+        d.socket().push('Order', { ...o, status: 'Cancelled', cancellable: false, editable: false, 'updated-at': o['updated-at'] + 10 })
+        await again()
+        if (told === 'a read') await readAgain(o)
+        else {
+          d.broker.orders = [o]
+          await d.brokerage.store('A1').resync()
+        }
+        const id = String(o.id)
+        const { order } = d.engine.orderBook('A1').load!(id)!
+        expect([d.brokerage.store('A1').recordOf(id)!.status, order.status, d.brokerage.store('A1').openOrders()]).toEqual(['Cancelled', 'Cancelled', []])
+        await expect(d.engine.preview(device(), change(id)).then(sendNow)).rejects.toThrow(/is Cancelled and cannot be changed|disagree/)
+        expect(d.sent).toEqual([])
+      })
+
+  for (const [when, arrive] of Object.entries(ARRIVE)) for (const again of [false, true])
+    it(`a Filled update that lists one leg, ${when}, and then no list has the order${again ? ' and the server restarts' : ''}: it holds what it held, is asked for, and lets go once tastytrade says what filled`, async () => {
+      d = await desk()
+      const x = sold()
+      const { o, full } = x
+      await arrive(x)
+      d.broker.orders = []
+      if (again) await restart([])
+      else await d.brokerage.store('A1').resync()
+      const order = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() })
+      const asked = () => d!.calls.filter((c) => c === `GET orders/${o.id}`).length
+      const before = asked()
+      await until(() => asked() > before + 1, 1000, 'it to be asked for again')
+      expect(await sendNow(order)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(DISAGREE) })
+      d.broker.orders = [full]
+      await until(() => !d!.brokerage.store('A1').uncertainIn('AAPL').length, 1000, 'its answer to settle it')
+      expect(d.engine.reconciler.executed('A1', 'AAPL')).toBe(100)
+      expect((await sendNow(await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() }))).outcome).toBe('accepted')
+    })
+
+  it.each([
+    ['one leg', []],
+    ['two legs, of which only one has anything left', [option()]]
+  ])('the replacement of an order with %s is for what tastytrade says it is, also when that filled in part before the change reached it', async (_name, more) => {
+    const o = rawOrder({ legs: [stock('10'), ...more] })
+    d = await desk([o])
+    intercept((_m, p) => p.endsWith('/dry-run') && { data: { order: rawOrder({ price: '1.1', legs: o.legs }), 'buying-power-effect': { 'change-in-buying-power': '11', 'change-in-buying-power-effect': 'Debit' } } })
+    const review = await d.engine.preview(device(), change(o.id))
+    const n = rawOrder({ ...review.request, 'replaces-order-id': o.id, legs: [stock('6')] })
+    intercept((m) => {
+      if (m !== 'PUT') return undefined
+      d!.socket().push('Order', { ...o, status: 'Cancelled', legs: [stock('10', '4'), ...more.map(() => option('1'))], 'updated-at': o['updated-at'] + 10 })
+      d!.broker.orders = [n]
+      return { data: n }
+    })
+    expect((await sendNow(review)).outcome).toBe('accepted')
+    const orders = () => d!.engine.view(review.id)!.broker!.orders
+    expect(orders()).toContainEqual(expect.objectContaining({ id: String(n.id), status: 'Live', quantity: 6 }))
+    expect((await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(n.id) })).summary).toContainEqual(expect.stringContaining('Buy to Open 6 AAPL'))
+    d.socket().push('Order', { ...n, status: 'Filled', legs: [stock('6', '6')], 'updated-at': n['updated-at'] + 10 })
+    expect(orders()).toContainEqual(expect.objectContaining({ id: String(n.id), status: 'Filled', quantity: 6, filledQuantity: 6 }))
+    expect(d.engine.reconciler.executed('A1', 'AAPL')).toBe(10)
+    expect(doubt(n.id)).toBeUndefined()
+  })
+
+  for (const [spelt, as] of Object.entries({ 'as we sent it': (s: string) => s, 'with one more space': (s: string) => s.replace(' ', '  '), 'with one space': (s: string) => s.replace(/ +/, ' ') }))
+    it(`an option tastytrade spells ${spelt} is the same leg`, async () => {
+      d = await desk()
+      const leg = (strike: number, action: 'Buy to Open' | 'Sell to Open') => ({ symbol: `AAPL 270115C00${strike}000`, quantity: 1, action, instrumentType: 'Equity Option' as const })
+      const review = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: { ...limitBuy(), legs: [leg(100, 'Buy to Open'), leg(105, 'Sell to Open')] } })
+      const legs = (review.request!.legs as any[]).map((l) => ({ ...l, symbol: as(l.symbol), 'remaining-quantity': '0', fills: [{ quantity: '1', 'fill-price': '1' }] }))
+      const ack = rawOrder({ ...review.request, legs: legs.slice(0, 1) })
+      intercept((m, p) => m === 'POST' && p === 'orders' && { data: { order: ack } })
+      expect((await sendNow(review)).outcome).toBe('accepted')
+      await readAgain({ ...ack, legs, 'updated-at': ack['updated-at'] + 10 })
+      expect(d.brokerage.snapshot('A1').orders.map((o) => [o.status, o.legs.map((l) => l.symbol)])).toEqual([['Filled', ['AAPL  270115C00100000', 'AAPL  270115C00105000']]])
+      expect(d.engine.view(review.id)!.broker!.orders).toEqual([expect.objectContaining({ status: 'Filled', quantity: 2, filledQuantity: 2 })])
+      await expect(d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(ack.id) })).rejects.toThrow(/is already Filled/)
+      expect(d.sent).toEqual([])
+    })
+
+  it('an order placed by an earlier version, saved with the option as it was typed then, is known in full', async () => {
+    d = await desk()
+    const legs = ['Buy to Open', 'Sell to Open'].map((action, i) => ({ symbol: `AAPL 270115C0010${i}000`, quantity: 1, action: action as 'Buy to Open', instrumentType: 'Equity Option' as const }))
+    const review = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: { ...limitBuy(), legs } })
+    const full = rawOrder({ ...review.request, legs: (review.request!.legs as any[]).map((l) => ({ ...l, 'remaining-quantity': '1', fills: [] })) })
+    intercept((m, p) => m === 'POST' && p === 'orders' && { data: { order: full } })
+    expect((await sendNow(review)).outcome).toBe('accepted')
+    const { dir } = d
+    d.close(true)
+    const saved = new Store(dir)
+    expect(saved.db.query(`UPDATE intents SET context = replace(context, 'AAPL  2701', 'AAPL 2701') WHERE id = ?`).run(review.id).changes).toBe(1)
+    expect((saved.db.query(`SELECT context FROM intents WHERE id = ?`).get(review.id) as any).context).toContain('AAPL 2701')
+    saved.close()
+    d = await desk([full], dir)
+    expect([doubt(full.id), d.brokerage.store('A1').record({ id: String(full.id) } as Order).legs.length]).toEqual([undefined, 2])
+  })
+
+  it('two prices in reports of the same moment: a change goes out on neither, whichever arrives last', async () => {
+    const o = rawOrder()
+    d = await desk([o])
+    const review = await d.engine.preview(device(), change(o.id))
+    const other = { ...o, price: '2.0' }
+    let first = true
+    let price: string | undefined
+    intercept(async (m, p, _q, usual) => {
+      if (m !== 'GET' || p !== `orders/${o.id}`) return undefined
+      if (!first && !price) throw new Error('HTTP 503')
+      if (!first) return { data: { ...o, price } }
+      first = false
+      const stale = await usual()
+      const asked = asking('a read of that order', other)
+      d!.socket().push('Order', o)
+      await asked()
+      return stale
+    })
+    expect(await sendNow(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since|disagree: they differ in the price/) })
+    expect(d.sent).toEqual([])
+    // A later read says which it is.
+    expect(doubt(o.id)).toBe('they differ in the price')
+    price = '1.0'
+    await until(() => !doubt(o.id))
+    expect(d.brokerage.store('A1').order(String(o.id))!.price).toBe(1)
+    await sendNow(await d.engine.preview(device(), change(o.id)))
+    expect(d.sent).toEqual([`PUT orders/${o.id}`])
+  })
+
+  for (const source of ['the answer to its own request', STREAM, ...Object.keys(ASKED)])
+    it(`our order of two legs, of which ${source} lists only the one that filled, is not filled and can be cancelled`, async () => {
+      d = await desk()
+      const leg = (strike: number, action: 'Buy to Open' | 'Sell to Open') => ({ symbol: `AAPL  270115C00${strike}000`, quantity: 1, action, instrumentType: 'Equity Option' as const })
+      const order = { ...limitBuy(), legs: [leg(100, 'Buy to Open'), leg(105, 'Sell to Open')] }
+      const review = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order })
+      const [first] = review.request!.legs as any[]
+      const ack = rawOrder({ ...review.request, legs: [{ ...first, 'remaining-quantity': '0', fills: [{ quantity: '1', 'fill-price': '1' }] }] })
+      const own = source === 'the answer to its own request'
+      intercept((m, p) => {
+        if (m === 'GET' && p === 'orders') return { data: { items: [] } }
+        if (m !== 'POST' || p !== 'orders') return undefined
+        if (own) return { data: { order: ack } }
+        throw new Error('answer lost')
+      })
+      expect((await sendNow(review)).outcome).toBe(own ? 'accepted' : 'unknown')
+      if (source === STREAM) d.socket().push('Order', ack)
+      else if (!own) await asking(source, ack)()
+      d.broker.orders = [ack]
+      expect(d.brokerage.snapshot('A1').orders.map((o) => [orderStatusText(o), o.legs.map((l) => l.action)])).toEqual([['Live, unconfirmed', ['Buy to Open']]])
+      expect(doubt(ack.id)).toBe(`one leaves out Sell to Open ${leg(105, 'Sell to Open').symbol}`)
+      const [seen] = d.engine.view(review.id)!.broker!.orders
+      expect(seen).toMatchObject({ id: String(ack.id), status: 'Live', filledQuantity: 1 })
+      expect(seen.quantity).toBeUndefined()
+      const cancel = await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(ack.id) })
+      expect(cancel.review).toBe('reviewed')
+      await sendNow(cancel)
+      expect(d.sent).toEqual([`DELETE orders/${ack.id}`])
+    })
+
+  const NOT_STOCK = /Equity Option/
+  /** Place stock and a short call together; whatever tastytrade says of the order lists only the stock. */
+  const stockOfTwo = async () => {
+    d = await desk()
+    const call = { symbol: 'AAPL  270115C00105000', quantity: 1, action: 'Sell to Open' as const, instrumentType: 'Equity Option' as const }
+    const [shares] = limitBuy('AAPL', 100).legs
+    const review = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: { ...limitBuy(), legs: [shares, call] } })
+    const ack = rawOrder({ ...review.request, legs: [stock('100')] })
+    intercept((m, p) => m === 'POST' && p === 'orders' && { data: { order: ack } })
+    expect((await sendNow(review)).outcome).toBe('accepted')
+    d.sent.length = 0
+    d.broker.orders = [ack]
+    return ack
+  }
+  for (const restarted of [false, true])
+    it(`an order whose option tastytrade leaves out is not a stock agent's to cancel, and the device sees that leg in its review${restarted ? '; after a restart' : ''}`, async () => {
+      const ack = await stockOfTwo()
+      if (restarted) await restart([ack])
+      const target = { accountNumber: 'A1', orderId: String(ack.id) }
+      const agents = await d!.engine.prepareCancel(stockAgent(), target)
+      await expect(sendNow(agents, stockAgent())).rejects.toThrow(NOT_STOCK)
+      expect(d!.sent).toEqual([])
+      const cancel = await d!.engine.prepareCancel(device(), target)
+      expect(cancel.summary.join('\n')).toMatch(/Sell to Open .*105/)
+      await sendNow(cancel)
+      expect(d!.sent).toEqual([`DELETE orders/${ack.id}`])
+    })
+
+  it('a close and a change in the symbol of an order in doubt go out once tastytrade settles it', async () => {
+    const resting = rawOrder({ legs: [stock()] })
+    d = await desk([resting], undefined, [long(2)])
+    const reviews = () => Promise.all([d!.engine.preview(device(), close()), d!.engine.preview(device(), change(resting.id))])
+    const held = await reviews()
+    const x = sold()
+    await ARRIVE['after one of both legs'](x)
+    for (const i of held) expect(await sendNow(i)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(DISAGREE) })
+    for (const i of await reviews()) expect(i.warnings).toContainEqual(expect.objectContaining({ code: 'uncertain_order', message: expect.stringMatching(DISAGREE) }))
+    expect(d.sent).toEqual([])
+    await readAgain(x.full)
+    d.broker.orders = [resting, x.full]
+    for (const i of await reviews()) expect((await sendNow(i)).error).toBeUndefined()
+    expect(d.sent).toEqual(['POST orders', `PUT orders/${resting.id}`])
+  })
+
+  it('an option heard of after the review of a stock agent, and left out again, refuses its cancel', async () => {
+    const o = rawOrder({ legs: [stock('1')] })
+    d = await desk([o])
+    const cancel = () => d!.engine.prepareCancel(stockAgent(), { accountNumber: 'A1', orderId: String(o.id) })
+    const review = await cancel()
+    d.socket().push('Order', { ...o, legs: [stock('1'), option()] })
+    d.socket().push('Order', { ...o, 'updated-at': o['updated-at'] + 10 })
+    expect(await sendNow(review, stockAgent())).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review|Equity Option/) })
+    const again = await cancel()
+    await expect(sendNow(again, stockAgent())).rejects.toThrow(NOT_STOCK)
+    expect(d.sent).toEqual([])
+  })
+
+  it('the group of an order that a list left out while its cancel was reviewed is part of that review', async () => {
+    const o = groupMember({ 'complex-order-tag': 'OTOCO::trigger-order' })
+    d = await desk([o])
+    let first = true
+    intercept(async (m, p) => {
+      if (m !== 'GET' || p !== `orders/${o.id}` || !first) return
+      first = false
+      d!.broker.orders = []
+      await d!.brokerage.store('A1').resync()
+      d!.broker.orders = [o]
+      return { data: o }
+    })
+    const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+    expect(d.engine.row(review.id)!.context.group).toBe('88')
+    await sendNow(review)
+    expect(d.sent).toEqual([`DELETE orders/${o.id}`])
+  })
+
+  it('a stock agent does cancel an order for stock alone', async () => {
+    const o = rawOrder({ legs: [stock('1')] })
+    d = await desk([o])
+    await sendNow(await d.engine.prepareCancel(stockAgent(), { accountNumber: 'A1', orderId: String(o.id) }), stockAgent())
+    expect(d.sent).toEqual([`DELETE orders/${o.id}`])
+  })
+
+  /** While the send asks for the order, the stream says something newer; then the older, still Live answer arrives. */
+  const LATER: Record<string, { news: Record<string, unknown>; why: RegExp }> = {
+    Cancelled: { news: { status: 'Cancelled', cancellable: false, editable: false }, why: /Cancelled/ },
+    'Cancel Requested': { news: { status: 'Cancel Requested', cancellable: false, editable: false }, why: /Cancel Requested/ },
+    'Replace Requested': { news: { status: 'Replace Requested', cancellable: false, editable: false }, why: /Replace Requested/ }
+  }
+  for (const [status, { news, why }] of Object.entries(LATER))
+    for (const disputed of [true, false])
+      for (const again of disputed ? ['fails', 'is slow'] : ['is not needed'])
+        it(`${status} is not undone by a Live answer asked for before it${disputed ? `, with the price in doubt and a new read that ${again}` : ''}: no change goes out`, async () => {
+          const o = rawOrder()
+          d = await desk([o])
+          const review = await d.engine.preview(device(), change(o.id))
+          let reads = 0
+          const slow = Promise.withResolvers<void>()
+          intercept(async (m, p, _q, usual) => {
+            if (m !== 'GET' || p !== `orders/${o.id}`) return undefined
+            const first = disputed ? 2 : 1
+            if (++reads > first || reads < first) {
+              if (again === 'is slow') await slow.promise
+              throw new Error('HTTP 503')
+            }
+            const stale = await usual()
+            d!.socket().push('Order', { ...o, ...news })
+            return stale
+          })
+          if (disputed) d.socket().push('Order', { ...o, price: '2.0' })
+          expect(await sendNow(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(disputed ? new RegExp(`${why.source}|disagree`) : why) })
+          expect(d.brokerage.store('A1').record({ id: String(o.id) } as Order).status).toBe(status as Order['status'])
+          expect(d.sent).toEqual([])
+          slow.resolve()
+        })
+
+  /** After tastytrade answered a cancel of ours with Cancel Requested. */
+  const AFTER: Record<string, { status?: string; restarts?: boolean }> = {
+    'its reads agree that the order is Live': {},
+    'its reads agree that the order is Live, and the server restarts': { restarts: true },
+    'control: its reads go on saying Cancel Requested': { status: 'Cancel Requested' }
+  }
+  for (const [after, { status = 'Live', restarts }] of Object.entries(AFTER))
+    it(`an accepted cancel, and ${after}: ${status === 'Live' ? 'a device may cancel again after a complete check, and an agent never' : 'no other cancel'}`, async () => {
+      const o = rawOrder()
+      const requested = { ...o, status: 'Cancel Requested', cancellable: false, editable: false }
+      d = await desk([o])
+      const target = { accountNumber: 'A1', orderId: String(o.id) }
+      let list = true
+      const answers = () =>
+        intercept((m, p) => {
+          if (m === 'GET' && p === 'orders') return list ? { data: { items: [...d!.broker.orders] } } : Promise.reject(new Error('HTTP 503'))
+          if (m !== 'DELETE') return undefined
+          d!.sent.push(`${m} ${p}`)
+          return { data: requested }
+        })
+      answers()
+      const first = await d.engine.cancel(device(), target)
+      expect(first).toMatchObject({ outcome: 'accepted', broker: { status: 'Cancel Requested', cancelResult: 'requested' } })
+      d.broker.orders = [status === 'Live' ? o : requested]
+      await d.brokerage.getOrder('A1', target.orderId)
+      await until(() => !d!.brokerage.store('A1').unclear(target.orderId))
+      expect(d.brokerage.store('A1').order(target.orderId)!.status).toBe(status as Order['status'])
+      if (restarts) {
+        await restart(d.broker.orders)
+        answers()
+      }
+      const real = Date.now
+      const again = (who: EnginePrincipal) => d!.engine.prepareCancelAgain(who, { accountNumber: 'A1', intentId: first.id, clientRequestId: crypto.randomUUID() })
+      const none = async () => {
+        expect(d!.engine.view(first.id)).toMatchObject(status === 'Live' ? { outcome: 'unknown', broker: { status } } : { outcome: 'accepted', broker: { status } })
+        expect(d!.engine.view(first.id)!.cancelAgain ?? []).toEqual([])
+        await expect(again(device())).rejects.toThrow()
+        expect((await d!.engine.cancel(device('another'), target)).outcome).toBe('refused')
+      }
+      const sent = d.sent.length
+      try {
+        await none()
+        Date.now = () => real() + 3 * 60_000
+        await none() // not from its age
+        list = false
+        await d.engine.recheck(first.id)
+        await none() // nor from a check that is not complete
+        list = true
+        await d.engine.recheck(first.id)
+        if (status !== 'Live') return void (await none())
+        expect(d.engine.view(first.id)!.cancelAgain).toEqual([{ orders: [target.orderId] }])
+        await expect(again(stockAgent())).rejects.toThrow()
+        expect(d.sent).toHaveLength(sent)
+        await sendNow(await again(device()))
+        expect(d.sent.slice(sent)).toEqual([`DELETE orders/${o.id}`])
+      } finally {
+        Date.now = real
+      }
+    })
+
+  /** The account's state starts anew: what it had heard is gone, what was saved of our own requests is not. */
+  const ANEW: Record<string, (orders: any[]) => Promise<void>> = {
+    'the server restarts': restart,
+    'the server restarts twice': async (orders) => {
+      await restart(orders)
+      await restart(orders)
+    },
+    'the login is replaced': async (orders) => {
+      d!.broker.orders = orders
+      await d!.newSession()
+    }
+  }
+  /** It changes nothing: what tastytrade reports then has the same effect as when all goes on. */
+  const ANYWAY: typeof ANEW = {
+    ...ANEW,
+    'control: nothing starts anew': async (orders) => {
+      d!.broker.orders = orders
+      await d!.brokerage.store('A1').resync()
+    }
+  }
+  /** When tastytrade reported the order Live that it lists then, from the moment of the Cancel Requested we have. */
+  const LIVE_AT: Record<string, number | undefined> = { 'nine seconds before': -9000, 'control: at the same moment': 0, 'control: later': 1, 'control: without saying when': undefined }
+  for (const [anew, start] of Object.entries(ANYWAY))
+    for (const [when, by] of Object.entries(LIVE_AT))
+      it(`an accepted cancel, ${anew}, and tastytrade lists the order as Live ${when}: ${by === -9000 ? 'no other cancel and no change until it says something as recent' : 'a device may cancel again after a complete check'}`, async () => {
+        const at = Date.now() - 10_000
+        const o = rawOrder({ 'updated-at': at - 9000 })
+        const live = { ...o, 'updated-at': by === undefined ? undefined : at + by }
+        const target = { accountNumber: 'A1', orderId: String(o.id) }
+        d = await desk([o])
+        intercept((m, p) => m === 'DELETE' && d!.sent.push(`${m} ${p}`) && { data: { ...o, status: 'Cancel Requested', cancellable: false, editable: false, 'updated-at': at } })
+        const first = await d.engine.cancel(device(), target)
+        expect(first).toMatchObject({ outcome: 'accepted', broker: { status: 'Cancel Requested' } })
+        await start([live])
+        const day = () => intercept((m, p) => m === 'GET' && p === 'orders' && { data: { items: structuredClone(d!.broker.orders) } })
+        day()
+        const sent = d.sent.length
+        const again = () => d!.engine.prepareCancelAgain(device(), { accountNumber: 'A1', intentId: first.id, clientRequestId: crypto.randomUUID() })
+        // The first may join a check that began before `day`.
+        await d.engine.recheck(first.id)
+        await d.engine.recheck(first.id)
+        if (by === -9000) {
+          await d.brokerage.getOrder('A1', target.orderId)
+          expect(d.engine.view(first.id)).toMatchObject({ outcome: 'accepted', broker: { status: 'Cancel Requested' } })
+          expect(d.engine.view(first.id)!.cancelAgain).toBeUndefined()
+          await expect(again()).rejects.toThrow()
+          expect(await d.engine.cancel(device('another'), target)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/already being cancelled/) })
+          await expect(d.engine.preview(device(), change(o.id))).rejects.toThrow(/is Cancel Requested and cannot be changed/)
+          expect(d.sent).toHaveLength(sent)
+          d.broker.orders = [{ ...live, 'updated-at': at + 1 }]
+          await d.brokerage.getOrder('A1', target.orderId)
+          await d.engine.recheck(first.id)
+        }
+        expect(d.brokerage.store('A1').order(target.orderId)!.status).toBe('Live')
+        expect(d.brokerage.store('A1').unclear(target.orderId)).toBe(false)
+        expect(d.engine.view(first.id)).toMatchObject({ outcome: 'unknown', broker: { status: 'Live' }, cancelAgain: [{ orders: [target.orderId] }] })
+        await sendNow(await again())
+        expect(d.sent.slice(sent)).toEqual([`DELETE orders/${o.id}`])
+      })
+
+  for (const [anew, start] of Object.entries(ANYWAY))
+    for (const [when, by] of Object.entries(LIVE_AT))
+      it(`an order of ours that filled, ${anew}, and tastytrade lists it as Live ${when.replace('control: ', '')}: it stays Filled`, async () => {
+        const at = Date.now() - 10_000
+        d = await desk()
+        const placed = await sendNow(await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() }))
+        const o = rawOrder({ id: placed.broker!.orderId, 'external-identifier': placed.externalIdentifier })
+        d.socket().push('Order', { ...o, status: 'Filled', editable: false, cancellable: false, 'updated-at': at, legs: [{ ...o.legs[0], 'remaining-quantity': '0', fills: [{ quantity: '1', 'fill-price': '1' }] }] })
+        await start([{ ...o, 'updated-at': by === undefined ? undefined : at + by }])
+        expect({ ...d.brokerage.store('A1').order(String(o.id)) }).toMatchObject({ status: 'Filled', cancellable: false, editable: false })
+        expect(d.brokerage.store('A1').recordOf(String(o.id))!.uncertain).toBeUndefined()
+        expect(d.engine.view(placed.id)).toMatchObject({ broker: { orders: [{ status: 'Filled', filledQuantity: 1 }] } })
+        const sent = d.sent.length
+        await expect(d.engine.preview(device(), change(o.id))).rejects.toThrow()
+        await expect(d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })).rejects.toThrow(/is already Filled/)
+        expect((await d.engine.preview(device(), bracket)).review).toBe('reviewed') // it holds nothing back
+        expect(d.sent).toHaveLength(sent)
+      })
+
+  /** When tastytrade said Cancelled, from the moment of the Expired we have. */
+  const CANCELLED_AT = { 'nine seconds before': -9000, 'at the same moment': 0, 'without saying when': undefined, 'control: later': 1 }
+  for (const [anew, start] of Object.entries(ANYWAY))
+    for (const [when, by] of Object.entries(CANCELLED_AT))
+      it(`an order that expired under our cancel, ${anew}, and the orders of today show it as Cancelled ${when}: ${by === 1 ? 'it was cancelled' : 'it expired'}`, async () => {
+        const at = Date.now() - 10_000
+        const o = rawOrder({ 'updated-at': at - 12_000 })
+        const ended = (status: string, t?: number) => ({ ...o, status, cancellable: false, editable: false, 'updated-at': t })
+        d = await desk([o])
+        intercept((m) => m === 'DELETE' && { data: ended('Cancel Requested', at - 10_000) })
+        const c = await d.engine.cancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+        d.socket().push('Order', ended('Expired', at))
+        expect(d.engine.view(c.id)).toMatchObject({ outcome: 'accepted', broker: { status: 'Expired', cancelResult: 'other' } })
+        await start([])
+        intercept((m, p) => m === 'GET' && p === 'orders' && { data: { items: [ended('Cancelled', by === undefined ? undefined : at + by)] } })
+        await d.brokerage.todayOrders('A1')
+        const [status, cancelResult] = by === 1 ? ['Cancelled', 'cancelled'] : ['Expired', 'other']
+        expect(d.engine.view(c.id)).toMatchObject({ outcome: 'accepted', broker: { status, cancelResult, orders: [{ status, updatedAt: by === 1 ? at + 1 : at }] } })
+        expect(d.brokerage.store('A1').recordOf(String(o.id))!.status).toBe(status as Order['status'])
+      })
+
+  it('orders of ours end up the same whether or not the server restarts or the login is replaced in between', async () => {
+    /**
+     * `at`: its updated-at, from a moment that is the same for all. Every report
+     * here has one: of a latest report without one, what is saved doesn't say
+     * how new it is at least.
+     */
+    type Report = { of: number; status: string; at: number; filled: number; as: 'stream' | 'read' | 'today' }
+    /** Six orders of ours with any reports before and after `anew`: what the server has of them, and of our request for each, at four moments. */
+    const play = async (seed: number, anew: (orders: any[]) => Promise<void>) => {
+      const random = seeded(seed)
+      const pick = <T,>(xs: readonly T[]): T => xs[Math.floor(random() * xs.length)]
+      const base = Date.now() - 60_000
+      const ours = [0, 1, 2, 3, 4, 5].map((n) => ({ id: 900001 + n, what: pick(['place', 'cancel', 'cancel, and the answer is lost']), ext: undefined as string | undefined, intent: '' }))
+      const report = (of: number): Report => {
+        const status = pick(['Received', 'Live', 'Live', 'Cancel Requested', 'Cancel Requested', 'Replace Requested', 'Cancelled', 'Expired', 'Rejected', 'Filled'])
+        return { of, status, at: pick([-3, -2, -1, 0, 0, 1, 2, 3]), filled: status === 'Filled' ? 2 : pick([0, 0, 1]), as: pick(['stream', 'read', 'today'] as const) }
+      }
+      const some = () => Array.from({ length: Math.floor(random() * 10) }, () => report(Math.floor(random() * 6)))
+      const [first, listed, then] = [some(), ours.map((_, n) => report(n)), some()]
+      const raw = ({ of, status, at, filled }: Omit<Report, 'as'>) => ({
+        ...rawOrder({ id: ours[of].id, status, 'updated-at': base + at, 'external-identifier': ours[of].ext, legs: [stock('2', String(filled))] }),
+        ...(status === 'Received' || status === 'Live' ? {} : { editable: false, cancellable: false })
+      })
+      d = await desk(ours.flatMap((o, of) => (o.what === 'place' ? [] : [raw({ of, status: 'Live', at: -5, filled: 0 })])))
+      intercept((m, p, _q, _usual, body) => {
+        if (m === 'POST' && p === 'orders') return { data: { order: { ...raw({ of: ours.findIndex((o) => !o.intent && o.what === 'place'), status: 'Received', at: -4, filled: 0 }), 'external-identifier': body['external-identifier'] } } }
+        const of = ours.findIndex((o) => m === 'DELETE' && p === `orders/${o.id}`)
+        if (of >= 0 && ours[of].what !== 'cancel') throw new Error('answer lost')
+        return of >= 0 && { data: raw({ of, status: 'Cancel Requested', at: -4, filled: 0 }) }
+      })
+      for (const o of ours) {
+        const i = o.what === 'place' ? await sendNow(await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy('AAPL', 2) })) : await d.engine.cancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+        Object.assign(o, { intent: i.id, ext: i.externalIdentifier })
+      }
+      /** What a read of an order, or of the orders of today, is answered with. What nobody here asked for gets nothing. */
+      let answer: any
+      const reads = () => intercept((m, p) => m === 'GET' && /^orders(\/9|$)/.test(p) && answer !== 'as listed' && (answer ? { data: p === 'orders' ? { items: [answer] } : answer } : Promise.reject(new Error('HTTP 503'))))
+      reads()
+      const tell = async (r: Report) => {
+        if (r.as === 'stream') d!.socket().push('Order', raw(r))
+        else {
+          answer = raw(r)
+          await (r.as === 'read' ? d!.brokerage.getOrder('A1', String(answer.id)) : d!.brokerage.todayOrders('A1'))
+          answer = undefined
+        }
+        await new Promise((r) => setImmediate(r))
+      }
+      const at = (x?: number) => x && x - base
+      const has = () =>
+        ours.map((o) => {
+          const { status, updatedAt, legs, uncertain } = d!.brokerage.store('A1').recordOf(String(o.id))!
+          const { outcome, broker } = d!.engine.view(o.intent)!
+          return { uncertain, status, filled: legs.map((l) => executedLeg(status, l)), at: at(updatedAt), outcome, cancelResult: broker!.cancelResult, orders: broker!.orders.map((x) => [x.status, x.filledQuantity, x.quantity, at(x.updatedAt)]) }
+        })
+      for (const r of first) await tell(r)
+      const before = has()
+      const was = d
+      answer = 'as listed'
+      await anew(listed.map(raw))
+      if (d !== was) reads()
+      // Enough reads that agree, for all.
+      for (let n = 0; n < 2; n++) await d.brokerage.store('A1').resync()
+      answer = undefined
+      const after = has()
+      for (const r of then) await tell(r)
+      const told = has()
+      for (const [of, { status }] of told.entries()) {
+        const now = isTerminal(status) ? pick(['Cancelled', 'Expired', 'Filled']) : pick(['Live', 'Cancel Requested', 'Cancelled', 'Filled'])
+        for (let n = 0; n < 3; n++) await tell({ of, status: now, at: 4, filled: now === 'Filled' ? 2 : 1, as: 'today' })
+      }
+      const ended = has()
+      d.close()
+      d = undefined
+      return { before, after, told, ended }
+    }
+    const { 'control: nothing starts anew': control, ...anew } = ANYWAY
+    const [first, many] = HISTORIES
+    for (let seed = first; seed < first + many / 30; seed++) {
+      const same = await play(seed, control)
+      for (const [what, start] of Object.entries(anew)) {
+        const other = await play(seed, start)
+        for (const when of ['before', 'after', 'told', 'ended'] as const)
+          for (const [n, a] of same[when].entries()) {
+            const b = other[when][n]
+            // Only there an older report puts a working order in doubt, until a later answer.
+            const doubt = when !== 'ended' && !a.uncertain && !!b.uncertain?.includes('outdates it')
+            const of = (x: typeof a) => ({ seed, what, when, n, ...(doubt ? { status: x.status, filled: x.filled } : x) })
+            expect(of(b)).toEqual(of(a))
+          }
+      }
+    }
+  }, 3_600_000)
+
+  /** What was heard of an order while the request that placed it was still out, and then the login was replaced. */
+  const SAVED: Record<string, { status: string; at: number; shows: string }> = {
+    'an end': { status: 'Cancelled', at: -10, shows: 'Cancelled' },
+    'something newer': { status: 'Cancel Requested', at: 10, shows: 'Cancel Requested' },
+    'control: something older': { status: 'Live', at: -10, shows: 'Received' }
+  }
+  for (const [what, { status, at, shows }] of Object.entries(SAVED))
+    it(`${what} saved of an order while it was being sent, and the login replaced: the late answer (Received) ${shows === 'Received' ? 'counts' : 'does not undo it'}`, async () => {
+      d = await desk()
+      const i = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() })
+      const o = rawOrder({ status: 'Received', 'external-identifier': i.externalIdentifier })
+      const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+      intercept(async (m, p) => {
+        if (m !== 'POST' || p !== 'orders') return
+        asked.resolve()
+        await held.promise
+        return { data: { order: o } }
+      })
+      const sending = sendNow(i)
+      await asked.promise
+      d.socket().push('Order', { ...o, status, cancellable: false, editable: false, 'updated-at': o['updated-at'] + at })
+      expect(d.engine.row(i.id)!.broker!.orders[0].status).toBe(status)
+      await d.newSession()
+      held.resolve()
+      expect((await sending).broker!.orders).toMatchObject([{ id: String(o.id), status: shows }])
+      expect(d.engine.view(i.id)!.broker!.orders).toMatchObject([{ id: String(o.id), status: shows }])
+    })
+
+  it('an order that someone else is cancelling since the review gets no cancel from us', async () => {
+    const o = rawOrder()
+    d = await desk([o])
+    const review = () => d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+    const [first, second] = [await review(), await review()]
+    /** Told by the stream, and by the read of the send. */
+    const becomes = (raw: any) => d!.socket().push('Order', (d!.broker.orders = [raw])[0])
+    becomes({ ...o, status: 'Cancel Requested', cancellable: false, editable: false })
+    expect(await sendNow(first)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/changed since the review: .*Cancel Requested.*Nothing was sent/i) })
+    expect(d.sent).toEqual([])
+    // tastytrade did not cancel it after all
+    becomes({ ...o, 'updated-at': o['updated-at'] + 10 })
+    await sendNow(second)
+    expect(d.sent).toEqual([`DELETE orders/${o.id}`])
+  })
+
+  /** An answer that names only the part that filled looks like a smaller order, filled completely. */
+  const four = (over: Record<string, unknown> = {}) => rawOrder({ legs: [stock('4', '4')], ...over })
+  const words = (id: unknown) => {
+    const sent = JSON.parse(JSON.stringify(d!.brokerage.snapshot('A1').orders)) as Order[]
+    return orderStatusText(sent.find((o) => o.id === String(id))!)
+  }
+  /** It is still offered for a cancel by a device, and that goes out. */
+  const cancels = async (id: unknown) => {
+    await sendNow(await d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(id) }))
+    expect(d!.sent).toEqual([`DELETE orders/${id}`])
+  }
+
+  it('10 shares placed, and an answer of 4 of 4 filled: not Filled, and a device can cancel it', async () => {
+    d = await desk()
+    const review = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy('AAPL', 10) })
+    const ack = { ...four(review.request!), legs: [stock('4', '4')] }
+    intercept((m, p) => m === 'POST' && p === 'orders' && { data: { order: ack } })
+    expect((await sendNow(review)).outcome).toBe('accepted')
+    d.sent.length = 0
+    d.broker.orders = [ack]
+    // Asking again does not help: we know what we sent.
+    for (let i = 0; i < 2; i++) {
+      expect(words(ack.id)).toBe('Live, unconfirmed')
+      expect(d.engine.view(review.id)!.broker!.orders).toEqual([expect.objectContaining({ status: 'Live', filledQuantity: 4 })])
+      await readAgain(ack)
+    }
+    await cancels(ack.id)
+  })
+
+  it('control: 10 shares placed, and an answer of 10 of 10 filled: Filled', async () => {
+    d = await desk()
+    const review = await d.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy('AAPL', 10) })
+    const ack = rawOrder({ ...review.request, legs: [stock('10', '10')] })
+    intercept((m, p) => m === 'POST' && p === 'orders' && { data: { order: ack } })
+    expect((await sendNow(review)).outcome).toBe('accepted')
+    d.broker.orders = [ack]
+    expect(words(ack.id)).toBe('Filled')
+    await expect(d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(ack.id) })).rejects.toThrow(/is already Filled/)
+  })
+
+  /** An order whose size only tastytrade knows, first heard of with 4 of 4 filled. */
+  const SEEN_FIRST: Record<string, () => Promise<any>> = {
+    'the answer to a change of ours': async () => {
+      const o = rawOrder({ legs: [stock('10')] })
+      d = await desk([o])
+      intercept((_m, p) => p.endsWith('/dry-run') && { data: { order: rawOrder({ price: '1.1', legs: o.legs }), 'buying-power-effect': { 'change-in-buying-power': '11', 'change-in-buying-power-effect': 'Debit' } } })
+      const review = await d.engine.preview(device(), change(o.id))
+      const n = { ...four(review.request!), legs: [stock('4', '4')], 'replaces-order-id': o.id }
+      intercept((m) => m === 'PUT' && { data: n })
+      expect((await sendNow(review)).outcome).toBe('accepted')
+      d.sent.length = 0
+      return n
+    },
+    [STREAM]: async () => {
+      d = await desk()
+      const o = four()
+      d.socket().push('Order', o)
+      return o
+    }
+  }
+  for (const [source, first] of Object.entries(SEEN_FIRST))
+    for (const size of ['4', '10'])
+      it(`${source} shows an order with 4 of 4 filled: not Filled until a later read has said so; it says ${size}`, async () => {
+        const o = await first() // no read of it is answered yet
+        expect(words(o.id)).toBe('Live, unconfirmed')
+        d!.broker.orders = [{ ...o, legs: [stock(size, '4')] }]
+        await until(() => !doubt(o.id), 4000, 'a read of the order')
+        expect(words(o.id)).toBe(size === '4' ? 'Filled' : 'Live')
+        if (size === '10') await cancels(o.id)
+        else await expect(d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })).rejects.toThrow(/is already Filled/)
+      })
+
+  it('a slow answer that an order can be changed does not undo a later one that it cannot', async () => {
+    const o = rawOrder()
+    d = await desk([o])
+    const review = await d.engine.preview(device(), change(o.id))
+    let own = true
+    intercept(async (m, p, _q, usual) => {
+      if (m !== 'GET' || p !== `orders/${o.id}`) return undefined
+      if (!own) return { data: { ...o, editable: false } }
+      own = false
+      const slow = await usual()
+      expect((await d!.brokerage.getOrder('A1', String(o.id))).editable).toBe(false)
+      return slow
+    })
+    expect(await sendNow(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/is now Live and cannot be changed/) })
+    expect(d.brokerage.store('A1').order(String(o.id))!.editable).toBe(false)
+    await until(() => !doubt(o.id))
+    expect(d.brokerage.store('A1').order(String(o.id))!.editable).toBe(false)
+    expect(d.sent).toEqual([])
+  })
+
+  for (const legs of [[], [{ ...stock('2', '2'), symbol: 'MSFT' }]])
+    it(`an order that filled did so with each of its legs, also when that report names ${legs.length ? 'one of the two' : 'none'}`, async () => {
+      const o = rawOrder({ legs: [stock('5', '4'), { ...stock('2'), symbol: 'MSFT' }] })
+      d = await desk([o])
+      d.socket().push('Order', { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 10, legs })
+      d.broker.orders = []
+      await d.newSession()
+      expect(d.engine.knownFills('A1', String(o.id)).sort((a, b) => a.filled - b.filled)).toEqual([{ leg: 'Buy to Open MSFT', filled: 2 }, { leg: 'Buy to Open AAPL', filled: 5 }])
+    })
+
+  it('an update that leaves out the group of an order does not take it out of that: a cancel of the group is refused', async () => {
+    const [x, y] = [groupMember(), groupMember()]
+    d = await desk([x])
+    intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group([x]))
+    const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', complexOrderId: '88' })
+    d.socket().push('Order', y)
+    d.socket().push('Order', { ...y, 'complex-order-id': undefined, 'updated-at': y['updated-at'] + 10 })
+    expect(await sendNow(review)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`^Changed since the review: #${y.id} [^;]* · Live\\. Nothing was sent`)) })
+    expect(d.sent).toEqual([])
+  })
+
+  /** What is heard of an order before and after the review of its cancel, each later than the one before, or `tied`. The send is answered with the last. */
+  const call = (strike: number, action: string, quantity = 1, filled = 0) => ({ ...stock(String(quantity), String(filled)), 'instrument-type': 'Equity Option', symbol: `AAPL  270115C00${strike}000`, action })
+  const [buys, sells, other] = [call(100, 'Buy to Open'), call(105, 'Sell to Open', 2), call(110, 'Buy to Open')]
+  const SINCE: Record<string, { before: any[]; after: any[]; why?: RegExp }> = {
+    'nothing': { before: [{ legs: [buys, sells] }], after: [] },
+    'nothing, of an order with a leg that tastytrade leaves out': { before: [{ legs: [buys] }, { legs: [sells] }], after: [] },
+    'less left to fill': { before: [{ legs: [stock('4')] }], after: [{ legs: [stock('4', '1')] }] },
+    'less left to fill, of an order with a leg that tastytrade leaves out': { before: [{ legs: [buys] }, { legs: [sells] }], after: [{ legs: [call(105, 'Sell to Open', 2, 1)] }] },
+    'another leg, which tastytrade leaves out again': { before: [{ legs: [buys] }, { legs: [sells] }], after: [{ legs: [other] }, { legs: [sells] }], why: /110C \(missing from tastytrade's last report\)/ },
+    'one of its two legs is left out': { before: [{ legs: [buys, sells] }], after: [{ legs: [sells] }], why: /Live, unconfirmed\. Nothing was sent/ },
+    'the leg it left out is back': { before: [{ legs: [buys] }, { legs: [sells] }], after: [{ legs: [buys, sells] }], why: /Changed since the review/ },
+    'another price, from the same moment': { before: [{ legs: [stock('4')] }], after: [{ legs: [stock('4')], price: '3', tied: true }], why: /\$3\.00/ },
+    'nothing left to fill of a smaller order, which nothing confirms': { before: [{ legs: [stock('4')] }], after: [{ legs: [stock('2', '2')] }], why: /Live, unconfirmed\. Nothing was sent/ }
+  }
+  for (const [what, { before, after, why }] of Object.entries(SINCE))
+    for (const whole of [false, true])
+      it(`a cancel of ${whole ? 'a group' : 'an order'}; since its review ${what}: ${why ? 'refused' : 'sent'}`, async () => {
+        const o = groupMember({ 'complex-order-tag': undefined })
+        const [first, ...rest] = [...before, ...after].map(({ tied, ...over }, n) => ({ ...o, ...over, 'updated-at': o['updated-at'] + 10 * (tied ? n - 1 : n) }))
+        d = await desk([first])
+        intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group(d!.broker.orders))
+        const hear = (raw: any) => d!.socket().push('Order', (d!.broker.orders = [raw])[0])
+        rest.slice(0, before.length - 1).forEach(hear)
+        const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', ...(whole ? { complexOrderId: '88' } : { orderId: String(o.id) }) })
+        rest.slice(before.length - 1).forEach(hear)
+        const sent = await sendNow(review)
+        if (why) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(why) })
+        expect(d.sent).toEqual(why ? [] : [`DELETE ${whole ? 'complex-orders/88' : `orders/${o.id}`}`])
+      })
+
+  /** What is heard of the group of an order after a cancel or a change of only that order was reviewed. */
+  const GROUPS: Record<string, { alone?: boolean; news: (o: any, sibling: any) => any[]; why?: RegExp }> = {
+    'nothing new': { news: (o, sibling) => [o, sibling] },
+    'one of it was cancelled': { news: (_, sibling) => [{ ...sibling, status: 'Cancelled', 'updated-at': sibling['updated-at'] + 10 }] },
+    'another order in it': { news: () => [groupMember()], why: /The group of order \d+ changed since the review \(#\d+ Live was not there\)/ },
+    'the order is part of one': { alone: true, news: (o) => [{ ...o, 'complex-order-id': 88, 'updated-at': o['updated-at'] + 10 }], why: /changed since the review.* part of complex order 88/i }
+  }
+  for (const [what, { alone, news, why }] of Object.entries(GROUPS))
+    for (const operation of ['cancel', 'change'] as const)
+      it(`a ${operation} of one order; ${what}: ${why ? 'refused' : 'sent'}`, async () => {
+        const [o, sibling] = alone ? [rawOrder(), rawOrder()] : [groupMember(), groupMember()]
+        d = await desk([o, sibling])
+        intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group(d!.broker.orders.filter((x) => x['complex-order-id'])))
+        const id = String(o.id)
+        const review = () => (operation === 'cancel' ? d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: id }) : d!.engine.preview(device(), change(id)))
+        const before = await review()
+        for (const raw of news(o, sibling)) {
+          d.broker.orders = [...d.broker.orders.filter((x) => x.id !== raw.id), raw]
+          d.socket().push('Order', structuredClone(raw))
+        }
+        if (why) {
+          expect(await sendNow(before)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(why) })
+          expect(d.sent).toEqual([])
+        }
+        await sendNow(why ? await review() : before)
+        expect(d.sent).toEqual([`${operation === 'cancel' ? 'DELETE' : 'PUT'} orders/${id}`])
+      })
+
+  /** How a read of an order in group 88 tells of it, once its group is known. */
+  const TOLD: Record<string, (o: any) => any> = {
+    'with its group': (o) => o,
+    'without its group': (o) => ({ ...o, 'complex-order-id': undefined }),
+    'without group and tag': (o) => ({ ...o, 'complex-order-id': undefined, 'complex-order-tag': undefined }),
+    'as the replacement of one in the group, without the group': (o) => o
+  }
+  const optionLeg = (o: any) => ({ ...o.legs[0], 'instrument-type': 'Equity Option', symbol: 'AAPL  270115C00105000' })
+  for (const [how, read] of Object.entries(TOLD))
+    for (const operation of ['cancel', 'change'] as const) {
+      const start = async (legs?: any[]) => {
+        const was = groupMember()
+        const o = how.startsWith('as') ? rawOrder({ 'replaces-order-id': was.id }) : was
+        const sibling = groupMember({ legs: legs ?? was.legs })
+        d = await desk([was]) // the group's answer alone tells of the sibling
+        const replaced = { ...was, status: 'Cancelled', editable: false, cancellable: false, 'updated-at': Date.now() }
+        intercept((m, p) => m === 'GET' && (p === 'complex-orders/88' ? group([o, sibling]) : p === `orders/${was.id}` && o !== was && { data: replaced }))
+        if (o !== was) for (const raw of [replaced, o]) d.socket().push('Order', raw)
+        d.broker.orders = [read(o)]
+        const id = String(o.id)
+        return { id, ask: (who: EnginePrincipal) => (operation === 'cancel' ? d!.engine.prepareCancel(who, { accountNumber: 'A1', orderId: id }) : d!.engine.preview(who, change(id))) }
+      }
+
+      it(`a ${operation} by an agent for stock, of an order next to an option, read ${how}: refused`, async () => {
+        const { ask } = await start([optionLeg(groupMember())])
+        const review = await ask(stockAgent())
+        await expect(sendNow(review, stockAgent())).rejects.toThrow(/Agents may not trade Equity Option/)
+        expect(d!.sent).toEqual([])
+      })
+
+      it(`control: a ${operation} by that agent, of an order next to stock, read ${how}: sent`, async () => {
+        const { id, ask } = await start()
+        await sendNow(await ask(stockAgent()), stockAgent())
+        expect(d!.sent).toEqual([`${operation === 'cancel' ? 'DELETE' : 'PUT'} orders/${id}`])
+      })
+
+      it(`a ${operation} by an agent, of an order read ${how}, whose group can't be read: refused`, async () => {
+        const { ask } = await start()
+        intercept((m, p) => (m === 'GET' && p === 'complex-orders/88' ? Promise.reject(new Error('HTTP 503')) : undefined))
+        await expect(ask(stockAgent())).rejects.toThrow(/couldn't check bracket #88 right now: HTTP 503/)
+        expect(d!.sent).toEqual([])
+      })
+    }
+
+  for (const [how, read] of Object.entries(TOLD).slice(0, 3))
+    for (const then of ['the entry fills', 'its group cannot be read', 'control: nothing'] as const)
+      it(`a cancel of a bracket's exit; since its review ${then}, and the exit is read ${how}: ${then === 'control: nothing' ? 'sent' : 'refused'}`, async () => {
+        const entry: any = groupMember({ 'complex-order-tag': 'OTOCO::trigger-order' })
+        const exit = groupMember({ status: 'Contingent', 'complex-order-tag': 'OTOCO::order', 'price-effect': 'Credit', legs: [{ ...entry.legs[0], action: 'Sell to Close' }] })
+        d = await desk([entry, exit])
+        let down = false
+        intercept((m, p) => (m === 'GET' && p === 'complex-orders/88' ? (down ? Promise.reject(new Error('HTTP 503')) : { data: { id: 88, type: 'OTOCO', 'trigger-order': { ...entry }, orders: [read(exit)] } }) : undefined))
+        const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(exit.id) })
+        if (then === 'the entry fills') d.socket().push('Order', { ...Object.assign(entry, { status: 'Filled', editable: false, cancellable: false, 'updated-at': Date.now(), legs: [{ ...entry.legs[0], 'remaining-quantity': '0' }] }) })
+        down = then === 'its group cannot be read'
+        d.broker.orders = [read(exit)]
+        const why = { 'the entry fills': /The entry #\d+ filled 1 of 1: after this cancel that position is without this exit/, 'its group cannot be read': /couldn't check bracket #88 right now: HTTP 503\. Nothing was sent/, 'control: nothing': undefined }[then]
+        const sent = await sendNow(review)
+        if (why) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(why) })
+        expect(d.sent).toEqual(why ? [] : [`DELETE orders/${exit.id}`])
+      })
+
+  const cancelled = (o: any) => ({ ...o, status: 'Cancelled', editable: false, cancellable: false, 'updated-at': o['updated-at'] + 10 })
+  /** When the group of the order that this one took the place of becomes known. */
+  const LEARNED = ['before the review', 'before the review, and the server restarts after it', 'only after the review'] as const
+  for (const when of LEARNED)
+    for (const beside of ['an option', 'stock'] as const)
+      for (const operation of ['cancel', 'change'] as const) {
+        const why = beside === 'an option' || when === LEARNED[2]
+        it(`a ${operation} by an agent for stock; the order replaced one of a group with ${beside}, known ${when}: ${why ? 'refused' : 'sent'}`, async () => {
+          const was = groupMember()
+          const o = rawOrder({ 'replaces-order-id': was.id })
+          const sibling = groupMember(beside === 'stock' ? {} : { legs: [optionLeg(was)] })
+          d = await desk([o])
+          const answers = () => intercept((m, p) => m === 'GET' && (p === 'complex-orders/88' ? group([o, sibling]) : p === `orders/${was.id}` && { data: cancelled(was) }))
+          answers()
+          const hears = () => d!.socket().push('Order', cancelled(was))
+          if (when !== LEARNED[2]) hears()
+          const review = operation === 'cancel' ? await d.engine.prepareCancel(stockAgent(), { accountNumber: 'A1', orderId: String(o.id) }) : await d.engine.preview(stockAgent(), change(o.id))
+          if (when === LEARNED[1]) {
+            await restart([o])
+            answers()
+          } else if (when === LEARNED[2]) hears()
+          const sent = await sendNow(review, stockAgent()).catch((e) => ({ outcome: 'refused', error: e.message }))
+          if (why) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(beside === 'stock' ? /changed since the review/i : /Equity Option/) })
+          expect(d.sent).toEqual(why ? [] : [`${operation === 'cancel' ? 'DELETE' : 'PUT'} orders/${o.id}`])
+        })
+      }
+
+  /** What happens to a bracket's entry between the review of a cancel of its exit and the send. Only the exit that this one replaced was ever said to be in the bracket. */
+  const MEANWHILE = {
+    'nothing happens to the entry': undefined,
+    'the entry fills in part': /The entry #\d+ filled 1 of 2: after this cancel that position is without this exit/,
+    'the entry fills in full': /The entry #\d+ filled 2 of 2: after this cancel that position is without this exit/,
+    'tastytrade no longer has the entry': /#\d+ not found at tastytrade/
+  }
+  for (const [what, why] of Object.entries(MEANWHILE))
+    for (const names of ['always names it', 'leaves it out at the send', 'never names it'] as const)
+      for (const again of [false, true])
+        it(`a cancel of a replaced exit${again ? ', and a restart after its review' : ''}; ${what}, and the bracket's answer ${names}: ${why ? 'refused' : 'sent'}`, async () => {
+          const entry: any = groupMember({ 'complex-order-tag': 'OTOCO::trigger-order', legs: [stock('2')] })
+          const sells = { ...stock('2'), action: 'Sell to Close' }
+          const [was, sibling] = ['Limit', 'Stop'].map((type) => groupMember({ status: 'Contingent', 'complex-order-tag': 'OTOCO::order', 'order-type': type, 'stop-trigger': type === 'Stop' ? '0.5' : undefined, 'price-effect': 'Credit', legs: [sells] })) as any[]
+          const exit = { ...was, id: was.id + 5000, 'complex-order-id': undefined, 'replaces-order-id': was.id }
+          d = await desk([exit, entry, sibling])
+          let left = names === 'never names it'
+          const answers = () => intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && { data: { id: 88, type: 'OTOCO', ...(left ? {} : { 'trigger-order': structuredClone(entry) }), orders: [structuredClone(sibling)] } })
+          answers()
+          d.socket().push('Order', cancelled(was))
+          const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(exit.id) })
+          if (again) {
+            await restart([exit, entry, sibling])
+            answers()
+          }
+          if (names === 'leaves it out at the send') left = true
+          const filled = /filled (\d)/.exec(why?.source ?? '')?.[1]
+          if (filled) d.socket().push('Order', structuredClone(Object.assign(entry, { status: filled === '2' ? 'Filled' : 'Live', 'updated-at': entry['updated-at'] + 10, legs: [stock('2', filled)] })))
+          else if (why) {
+            left = true
+            d.broker.orders = [exit, sibling]
+          }
+          const sent = await sendNow(review)
+          if (why) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(why) })
+          expect(d.sent).toEqual(why ? [] : [`DELETE orders/${exit.id}`])
+        })
+
+  for (const when of ['before the review', 'after the review'] as const)
+    for (const again of [false, true])
+      it(`one of the two legs of a bracket's entry fills, and the next report leaves that leg out ${when}${again ? '; then a restart' : ''}: a cancel of the exit ${when === 'after the review' ? 'is refused' : 'says so'}`, async () => {
+        const msft = { ...stock('1'), symbol: 'MSFT' }
+        const entry: any = groupMember({ 'complex-order-tag': 'OTOCO::trigger-order', legs: [stock('2'), msft] })
+        const exit: any = groupMember({ status: 'Contingent', 'complex-order-tag': 'OTOCO::order', 'price-effect': 'Credit', legs: [{ ...stock('2'), action: 'Sell to Close' }] })
+        d = await desk([exit, entry])
+        const answers = () => intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && { data: { id: 88, type: 'OTOCO', 'trigger-order': structuredClone(entry), orders: [structuredClone(exit)] } })
+        answers()
+        const fills = async () => {
+          d!.socket().push('Order', { ...entry, 'updated-at': entry['updated-at'] + 10, legs: [stock('2', '1'), msft] })
+          Object.assign(entry, { 'updated-at': entry['updated-at'] + 20, legs: [msft] })
+          d!.socket().push('Order', structuredClone(entry))
+          if (!again) return
+          await restart([exit, entry])
+          answers()
+        }
+        if (when === 'before the review') await fills()
+        const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(exit.id) })
+        const line = `The entry #${entry.id} filled 1 of an unknown quantity: after this cancel that position is without this exit`
+        if (when === 'before the review') expect(review.summary).toContain(line)
+        else await fills()
+        const sent = await sendNow(review)
+        if (when === 'after the review') expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringContaining(line) })
+        expect(d.sent).toEqual(when === 'after the review' ? [] : [`DELETE orders/${exit.id}`])
+      })
+
+  for (const beside of ['an option', 'stock'] as const)
+    for (const [age, by] of Object.entries({ older: -100, 'just as old': 0, newer: 100 }))
+      for (const inherited of [false, true])
+        for (const operation of ['cancel', 'change'] as const)
+          it(`a ${operation} by an agent for stock; the open orders leave out ${beside} that works in ${inherited ? 'the group of the order it replaced' : 'its group'}, and the group has a version of it ${age}: ${beside === 'stock' ? 'sent' : 'refused'}`, async () => {
+            const was = cancelled(groupMember())
+            const o = inherited ? rawOrder({ 'replaces-order-id': was.id }) : groupMember()
+            const sibling = groupMember(beside === 'stock' ? {} : { legs: [optionLeg(o)] })
+            d = await desk([o, was, sibling])
+            d.broker.orders = [o, was]
+            await d.brokerage.store('A1').resync()
+            intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group([was, ...(inherited ? [] : [o]), { ...sibling, 'updated-at': sibling['updated-at'] + by }]))
+            const review = operation === 'cancel' ? await d.engine.prepareCancel(stockAgent(), { accountNumber: 'A1', orderId: String(o.id) }) : await d.engine.preview(stockAgent(), change(o.id))
+            if (beside === 'an option') await expect(sendNow(review, stockAgent())).rejects.toThrow(/Agents may not trade Equity Option/)
+            else await sendNow(review, stockAgent())
+            expect(d.sent).toEqual(beside === 'an option' ? [] : [`${operation === 'cancel' ? 'DELETE' : 'PUT'} orders/${o.id}`])
+          })
+
+  /** What never changes of an order: a report that says otherwise contradicts the record, however old it is. */
+  const FIXED: Record<string, any[] | undefined> = {
+    'the same': undefined,
+    'fewer shares': [stock('1')],
+    'more shares': [stock('11')],
+    'the other side': [{ ...stock('10'), action: 'Sell to Open' }],
+    'another symbol': [{ ...stock('10'), symbol: 'MSFT' }],
+    'another type': [{ ...stock('10'), 'instrument-type': 'Equity Option' }],
+    'one leg more': [stock('10'), { ...stock('10'), symbol: 'MSFT' }]
+  }
+  for (const [what, legs] of Object.entries(FIXED))
+    for (const [age, by] of Object.entries({ older: -100, 'just as old': 0, newer: 100 }))
+      for (const operation of ['cancel', 'change'] as const)
+        it(`the last read before a ${operation} says ${what} of the order, and is ${age}: ${legs ? 'refused' : 'sent'}`, async () => {
+          const o = rawOrder({ legs: [stock('10')] })
+          d = await desk([o])
+          intercept((_m, p) => p.endsWith('/dry-run') && { data: { order: rawOrder({ price: '1.1', legs: o.legs }), 'buying-power-effect': { 'change-in-buying-power': '11', 'change-in-buying-power-effect': 'Debit' } } })
+          const review = operation === 'cancel' ? await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) }) : await d.engine.preview(device(), change(o.id))
+          d.broker.orders = [{ ...o, 'updated-at': o['updated-at'] + by, legs: legs ?? o.legs }]
+          const sent = await sendNow(review)
+          if (legs) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(operation === 'cancel' ? /Changed since the review: .*unconfirmed/ : /reports of order #\d+ disagree/) })
+          expect(d.sent).toEqual(legs ? [] : [`${operation === 'cancel' ? 'DELETE' : 'PUT'} orders/${o.id}`])
+        })
+})
+
+/**
+ * Any history of the account at tastytrade, told to the server in any order,
+ * late, twice, in part and in another spelling. `ORDER_HISTORIES=<first
+ * seed>,<how many>` runs others than the ones here.
+ */
+describe('whatever happens at tastytrade and however it is told', () => {
+  type Raw = Record<string, any>
+  /** What the server was told of an order. `says`: each field, from the latest version that had it, in this session; that it ended and what it is tied to, in any. */
+  interface Told {
+    legs: Map<string, { symbol: string; quantity: number; filled: number }>
+    whole: boolean
+    says: Record<string, { version: number; value: any }>
+    /** The latest version that came without a status, in this session. */
+    mute: number
+    /** What was heard in this session, in turn; `asked`: for a read, how much had been heard of anything when it was asked for; `late`: by an earlier session. */
+    heard: { at: number; asked?: number; late: boolean; raw: Raw }[]
+  }
+  const GROUP = 88
+  /** Shares the account holds all the while: fills are told as orders only. */
+  const HELD = 4
+  const ENDED = ['Filled', 'Cancelled', 'Expired']
+  /** What counts of a report that an earlier session asked for. */
+  const stays = (field: string) => ['status', 'complex-order-id', 'replaces-order-id'].includes(field)
+  const executed = (raw: Raw, l: Raw) => (raw.status === 'Filled' ? Number(l.quantity) : (l.fills ?? []).reduce((a: number, f: Raw) => a + Number(f.quantity), 0))
+  const legKey = (l: { action: string; symbol: string }) => `${l.action} ${l.symbol.replace(/ +/, '  ')}`
+
+  async function history(seed: number, count: (what: string) => void) {
+    const random = seeded(seed)
+    const chance = (p: number) => random() < p
+    const below = (n: number) => Math.floor(random() * n)
+    const pick = <T,>(xs: readonly T[]): T => xs[below(xs.length)]
+    /** How often a report leaves something out. */
+    const noise = pick([0, 0.1, 0.3, 0.6])
+    const log: string[] = []
+    /** Also kept: what is thrown at tastytrade's side reaches the server as a request that failed. */
+    const errors: Error[] = []
+    const fail = (why: string) => {
+      const e = new Error(`${why}\nhistory ${seed}:\n  ${log.join('\n  ')}`)
+      errors.push(e)
+      throw e
+    }
+
+    // ---- what is true: every version of every order
+    const truth = new Map<string, Raw[]>()
+    let clock = Date.now() - 60_000
+    let ids = 1
+    let groups = GROUP
+    const now = (id: string) => truth.get(id)!.at(-1)!
+    const works = (raw: Raw) => !ENDED.includes(raw.status)
+    /** The order someone is at: what goes on goes on with it more often than with the others. */
+    let at: string | undefined
+    const near = (among: string[]) => (at && among.includes(at) && chance(0.4) ? at : pick(among))
+    const show = (raw: Raw) => `#${raw.id} v${truth.get(String(raw.id))?.indexOf(raw) ?? ''} ${raw.status} ${raw.legs?.map((l: Raw) => `${l.symbol}:${executed(raw, l)}/${l.quantity}`)} $${raw.price}${raw['complex-order-id'] ? ` group ${raw['complex-order-id']}` : ''}${raw.editable ? '' : ' fixed'}`
+    const add = (over: Raw) => {
+      const raw = { ...rawOrder(), 'updated-at': ++clock, ...over, id: ids++ }
+      truth.set(String(raw.id), [raw])
+      log.push(`true: ${show(raw)}`)
+      return raw
+    }
+    const change = (raw: Raw, over: Raw, tied = false) => {
+      const id = String(raw.id)
+      const next = { ...now(id), ...over, 'updated-at': tied ? now(id)['updated-at'] : ++clock }
+      truth.get(id)!.push(next)
+      log.push(`true: ${show(next)}${tied ? ' (same moment)' : ''}`)
+      return next
+    }
+    const end = (raw: Raw, status: string, tied = false) =>
+      change(raw, { status, cancellable: false, editable: false, legs: status === 'Filled' ? raw.legs.map((l: Raw) => fill(l, Number(l.quantity) - executed(raw, l))) : raw.legs }, tied)
+    const fill = (l: Raw, n: number): Raw => (n ? { ...l, 'remaining-quantity': String(Number(l['remaining-quantity']) - n), fills: [...l.fills, { quantity: String(n), 'fill-price': '1' }] } : l)
+    const leg = (kind: 'stock' | 'put' | 'call', quantity: number, action = pick(['Buy to Open', 'Sell to Open'])) => ({
+      'instrument-type': kind === 'stock' ? 'Equity' : 'Equity Option',
+      symbol: { stock: 'AAPL', put: 'AAPL  270115P00100000', call: 'AAPL  270115C00105000' }[kind],
+      quantity: String(quantity),
+      'remaining-quantity': String(quantity),
+      action,
+      fills: []
+    })
+    const order = () => {
+      const n = 1 + below(4)
+      const legs = pick([() => [leg('stock', n)], () => [leg('stock', n), leg('put', n)], () => [leg('call', n), leg('put', n)], () => [leg('put', n)]])()
+      return add({ legs, status: pick(['Received', 'Live', 'Live']), ...(chance(0.4) ? { 'complex-order-id': GROUP } : {}) })
+    }
+    /** Part of an order fills, never all of it: maybe all of one of its legs. */
+    const partly = (raw: Raw, tied: boolean) => {
+      const legs = raw.legs.map((l: Raw, i: number) => fill(l, below(Number(l['remaining-quantity']) + (i ? 1 : 0))))
+      const done = legs.every((l: Raw) => l['remaining-quantity'] === '0')
+      return !done && legs.some((l: Raw, i: number) => l !== raw.legs[i]) ? change(raw, { legs }, tied) : raw
+    }
+    /** An order just sent to tastytrade, which may fill in part before it answers. */
+    const begun = (raw: Raw) => (raw.status === 'Live' && chance(0.4) ? partly(raw, chance(0.5)) : raw)
+    const happens = (to?: string) => {
+      const open = [...truth.keys()].filter((id) => works(now(id)))
+      if (!to && (!open.length || chance(0.1))) return void order()
+      const raw = now(to ?? near(open))
+      if (raw.status === 'Contingent') return void (chance(0.3) && end(raw, 'Cancelled'))
+      if (raw.status === 'Received') return void change(raw, { status: 'Live' })
+      if (raw.status === 'Replace Requested') return void (chance(0.5) ? replaced(raw, { price: String(Number(raw.price) + 1) }) : change(raw, { status: 'Live', editable: true }))
+      const what = below(13)
+      if (what < 3) partly(raw, chance(0.3))
+      else if (what < 5) end(raw, 'Filled', chance(0.3))
+      else if (what < 6 || raw.status === 'Cancel Requested') end(raw, pick(['Cancelled', 'Cancelled', 'Expired']), chance(0.4))
+      else if (what > 10) change(raw, { status: 'Cancel Requested', editable: false, cancellable: false }, chance(0.6))
+      else if (what > 9) change(raw, { status: 'Replace Requested', editable: false }, chance(0.6))
+      else if (what < 7 && !raw['complex-order-id']) change(raw, { 'complex-order-id': GROUP }, chance(0.5))
+      else if (what < 8) replaced(raw, { price: String(Number(raw.price) + 1) })
+      else change(raw, pick<Raw>([{ price: String(Number(raw.price) + 1) }, { 'time-in-force': raw['time-in-force'] === 'Day' ? 'GTC' : 'Day' }, { editable: !raw.editable }, { cancellable: !raw.cancellable }]), chance(0.6))
+    }
+    /** Another order takes the place of one, for what is left of it. */
+    const replaced = (raw: Raw, over: Raw) => {
+      end(raw, 'Cancelled')
+      const legs = raw.legs.flatMap((l: Raw) => (Number(l['remaining-quantity']) ? [{ ...l, quantity: l['remaining-quantity'], fills: [] }] : []))
+      return add({ ...raw, 'external-identifier': undefined, ...over, legs, status: 'Live', editable: true, cancellable: true, 'replaces-order-id': raw.id, 'updated-at': ++clock })
+    }
+
+    // ---- what the server is told of it
+    const told = new Map<string, Told>()
+    /** The legs the server placed an order with, by its identifier. */
+    const placed = new Map<string, Raw[]>()
+    const sentOut: { raw: Raw; version: number; read?: { session: number; words: number }; session: number }[] = []
+    let session = 0
+    /** What was known of an order when this session began. `cancelling`: by a cancel that tastytrade accepted. `by`: the status in each of our requests. */
+    const saved = new Map<string, { status: string; at: number; cancelling: boolean; by: Map<string, string> }>()
+    /** That, while the server has heard nothing as recent since. */
+    const before = (id: string) => {
+      const was = saved.get(id)
+      // What an earlier session asked for counts only if it says more than that.
+      const recent = ({ late, raw }: Told['heard'][number]) => (late ? raw.status && ((raw['updated-at'] ?? 0) > was!.at || (raw['updated-at'] === was!.at && ORDER_STATUS_RANK(raw.status) > ORDER_STATUS_RANK(was!.status))) : (raw['updated-at'] ?? Infinity) >= was!.at)
+      return was && !(told.get(id)?.heard ?? []).some((x) => ENDED.includes(x.raw.status) || (!ENDED.includes(was.status) && recent(x))) ? was : undefined
+    }
+    /** An earlier version that tastytrade still answers with when a session begins: until the server heard a later one, or a while. */
+    const behind = new Map<string, Raw>()
+    const answers = (id: string) => behind.get(id) ?? now(id)
+    /** How many reports the server has heard. */
+    let words = 0
+    let quiet = false
+    /**
+     * One version of an order as it is told this time. The tag in it says
+     * which. Only what filled can be told as if that were all of it, but not
+     * when someone asks (`read`: when that was).
+     */
+    const tell = (raw: Raw, read?: { session: number; words: number }): Raw => {
+      const id = String(raw.id)
+      let said: Raw = structuredClone(raw)
+      if (!quiet) {
+        const filled = said.legs.filter((l: Raw) => executed(said, l))
+        if (!read && said.status !== 'Filled' && filled.length && chance(noise)) said.legs = filled.map((l: Raw) => ({ ...l, quantity: String(executed(said, l)), 'remaining-quantity': '0' }))
+        if (said.legs.length > 1 && chance(noise)) said.legs = [pick(said.legs)]
+        for (let n = 4; n && chance(noise); n--) delete said[pick(['complex-order-id', 'complex-order-id', 'complex-order-tag', 'editable', 'cancellable', 'price', 'external-identifier', 'time-in-force', 'status', 'updated-at', 'replaces-order-id'])]
+        if (chance(noise / 4)) for (const l of said.legs) delete l[pick(['fills', 'remaining-quantity'])]
+        if (chance(noise / 4)) for (const l of said.legs) (delete l.fills, delete l['remaining-quantity'])
+      }
+      const spaces = pick([' ', '  ', '  '])
+      for (const l of said.legs) l.symbol = l.symbol.replace(/ +/, spaces)
+      if (!quiet && chance(noise / 4)) said.legs = []
+      said = { ...said, 'received-at': String(sentOut.length) }
+      sentOut.push({ raw: said, version: truth.get(id)!.indexOf(raw), session: read?.session ?? session, read })
+      return said
+    }
+    /** An order has arrived, and the server has it in its state in this same turn. */
+    const hear = (o: Order) => {
+      const { raw, version, session: of, read } = sentOut[Number(o.receivedAt)]
+      const t: Told = told.get(o.id) ?? { legs: new Map(), whole: false, says: {}, mute: -1, heard: [] }
+      told.set(o.id, t)
+      for (const l of raw.legs) {
+        const was = t.legs.get(legKey(l))
+        // Nothing remaining of an order that ended may have been dropped.
+        const left = l['remaining-quantity'] === undefined || (ENDED.includes(raw.status) && l['remaining-quantity'] === '0') ? 0 : Number(l.quantity) - Number(l['remaining-quantity'])
+        t.legs.set(legKey(l), { symbol: l.symbol.replace(/ +/, '  '), quantity: Math.max(was?.quantity ?? 0, Number(l.quantity)), filled: Math.max(was?.filled ?? 0, executed(raw, l), left) })
+      }
+      for (const l of placed.get(raw['external-identifier']) ?? []) if (!t.legs.has(legKey(l as any))) t.legs.set(legKey(l as any), { symbol: l.symbol, quantity: Number(l.quantity), filled: 0 })
+      if (raw.status === 'Filled') t.whole = true
+      log.push(`told${of === session ? '' : ' by an earlier session'}: #${o.id} v${version} ${JSON.stringify({ ...raw, id: undefined, legs: raw.legs.map((l: Raw) => `${l.symbol}:${l.fills ? executed(raw, l) : '?'}/${l.quantity}`) }, ['status', 'legs', 'price', 'complex-order-id', 'editable', 'cancellable', 'updated-at'])}`)
+      const late = of !== session
+      t.heard.push({ at: ++words, asked: late ? undefined : read?.words, late, raw })
+      for (const [k, value] of Object.entries(raw)) if (value !== undefined && (!late || stays(k)) && version >= (t.says[k]?.version ?? 0)) t.says[k] = { version, value }
+      if (raw.status === undefined) t.mute = Math.max(t.mute, version)
+      if (late) return
+      if (behind.has(o.id) && version > truth.get(o.id)!.indexOf(behind.get(o.id)!)) behind.delete(o.id)
+    }
+    const filledOf = (id: string, symbol?: string) => [...(told.get(id)?.legs.values() ?? [])].filter((l) => !symbol || l.symbol === symbol).reduce((a, l) => a + (told.get(id)!.whole ? l.quantity : l.filled), 0)
+    const says = (id: string, field: string) => told.get(id)?.says[field]?.value
+    const store = () => d!.brokerage.store('A1')
+    const doubt = (id: string) => store().record({ id, legs: [] } as unknown as Order).uncertain
+    /** The orders the server was told of that work, as far as it was told, also before this session. */
+    const working = () => [...told.keys()].filter((id) => says(id, 'status') && ![says(id, 'status'), before(id)?.status].some((s) => ENDED.includes(s!)))
+    /** Was all of it told to have filled? A leg that no report ever named can't be missed. */
+    const filled = (id: string) => told.get(id)!.whole || [...told.get(id)!.legs].every(([name, l]) => l.filled >= Number(now(id).legs.find((x: Raw) => legKey(x as any) === name)?.quantity))
+    /**
+     * Is there a read of an order that nothing heard since it was asked for
+     * contradicts? What came with an older date, or shows it less far along, is no news.
+     */
+    const proven = (id: string, fields: string[]) => {
+      const heard = told.get(id)!.heard.filter((x) => !x.late)
+      const newest = Math.max(...heard.map((x) => x.raw['updated-at'] ?? 0))
+      const furthest = Math.max(...heard.map((x) => (x.raw.status ? ORDER_STATUS_RANK(x.raw.status) : 0)))
+      const news = heard.filter(({ raw }) => (raw['updated-at'] ?? newest) >= newest && (!raw.status || ORDER_STATUS_RANK(raw.status) >= furthest))
+      const legsOf = (raw: Raw) => JSON.stringify(raw.legs.map((l: Raw) => `${legKey(l as any)} ${l.quantity}`).sort())
+      const agree = (a: Raw, b: Raw) => legsOf(a) === legsOf(b) && fields.every((f) => a[f] === undefined || b[f] === undefined || a[f] === b[f])
+      return heard.some((read) => read.asked !== undefined && news.every((x) => x.at <= read.asked! || agree(x.raw, read.raw)))
+    }
+
+    // ---- tastytrade
+    const held: (() => void)[] = []
+    /** Whether the next answers take long, where that is not left to chance. */
+    const late: boolean[] = []
+    /** Some answers take long. */
+    const maybeHeld = async () => {
+      if (quiet || starting || !(late.shift() ?? chance(0.35))) return
+      const { promise, resolve } = Promise.withResolvers<void>()
+      held.push(resolve)
+      await promise
+    }
+    let starting = true
+    /** What left the server, by the intent it was for. */
+    const gone = new Set<string>()
+    const reviews: string[] = []
+    /** The intent a request is for, and whether its review still holds, by what the server was told. */
+    const leaving = (path: string, body: Raw | undefined) => {
+      const ext = body?.['external-identifier'] ?? body?.['trigger-order']?.['external-identifier']
+      const row = d!.engine.list().map((i) => d!.engine.row(i.id)!).find((r) => r?.dispatch === 'dispatching' && !gone.has(r.id) && (ext ? r.externalId === ext : r.operation === 'cancel' && (r.targetComplexId ? path === `complex-orders/${r.targetComplexId}` : path === `orders/${r.targetOrderId}`)))
+      if (!row) return fail(`sent for no review: ${path}`)
+      gone.add(row.id)
+      const what = row.context.resendOf ? 'another cancel' : row.targetComplexId ? 'a group cancel' : row.operation
+      count(what)
+      log.push(`SENT ${what} ${path}`)
+      const no = (why: string) => fail(`${what} ${path} went out: ${why}`)
+      const id = row.targetOrderId
+      const { context } = row
+      const members = (group: unknown) => there().filter((x) => String(says(x, 'complex-order-id')) === String(group))
+      if (id) {
+        const group = says(id, 'complex-order-id')
+        if (group !== undefined && String(group) !== context.group) no(`it is in group ${group}`)
+        const extra = group === undefined ? undefined : members(group).find((x) => x !== id && !context.members?.includes(x))
+        if (extra) no(`#${extra} of its group was not reviewed`)
+        if ([...ENDED, ...(row.operation === 'cancel' ? [] : ['Cancel Requested'])].includes(says(id, 'status'))) no(`it is ${says(id, 'status')}`)
+      }
+      for (const x of new Set([...(id ? [id] : []), ...(context.components ?? [])])) {
+        const was = before(x)
+        if (was && (row.operation === 'replace' || was.cancelling)) no(`#${x} was ${was.status} when the session began, and nothing as recent was heard since`)
+      }
+      const same = (x: string, was: Raw) => {
+        for (const [field, value] of Object.entries({ price: was.price, 'time-in-force': was.timeInForce, 'order-type': was.orderType })) {
+          const is = says(x, field)
+          if ((value ?? undefined) === undefined && context.listed) continue // the review said that it is not known
+          if (is !== undefined && String(is) !== String(value) && Number(is) !== Number(value)) no(`${field} of #${x} is ${is}, not ${value}`)
+        }
+      }
+      if (row.operation === 'replace') {
+        if (!proven(id!, ['price', 'time-in-force', 'editable'])) no('no read of it stands')
+        const was = context.orders![0]!.meaning as Raw
+        same(id!, was)
+        if (says(id!, 'editable') === false) no('it cannot be changed')
+        if (filledOf(id!)) no('it filled')
+        for (const [name, l] of told.get(id!)!.legs) if (!was.legs.some((x: any) => legKey(x) === name && x.quantity === l.quantity)) no(`${name} was not reviewed`)
+        if (doubt(id!)) no('its reports disagree')
+      }
+      if (context.resendOf) {
+        const targets = context.components ?? []
+        for (const x of targets) if (doubt(x) || says(x, 'cancellable') === false || !working().includes(x)) no(`#${x} may not work`)
+        for (const x of targets) if (!proven(x, ['cancellable'])) no(`no read of #${x} stands`)
+      }
+      if (row.targetComplexId) {
+        const open = [...members(row.targetComplexId), ...there().filter((x) => context.components!.includes(String(says(x, 'replaces-order-id'))))]
+        const extra = open.find((x) => !context.components!.includes(x))
+        if (extra) no(`#${extra} was not reviewed`)
+        const less = context.components!.find((x) => !working().includes(x) && !(context.listed && filled(x)))
+        if (less) no(`#${less} ended`)
+        if (context.components!.every((x) => !working().includes(x))) no('all of it ended')
+      }
+      if (context.listed) {
+        for (const x of context.orders!) if (!doubt(x.id) && working().includes(x.id)) same(x.id, x.meaning as Raw)
+        for (const x of context.orders!) {
+          const o = store().record({ id: x.id, legs: [] } as unknown as Order)
+          const [is, was] = [describeOpenOrder(o), row.view.summary.find((l) => l.startsWith(`#${x.id} `))!]
+          if (unmoved(is) !== unmoved(was)) no(`its review said "${was}", and now it is "${is}"`)
+          if (o.uncertain !== (x.meaning as Raw).uncertain) no(`the reports of #${x.id} disagree: ${o.uncertain}, and at its review: ${(x.meaning as Raw).uncertain}`)
+        }
+        const opens = (x: string) => now(x).legs[0].action.endsWith(' to Open')
+        const entry = row.targetComplexId && context.components!.some((x) => there().includes(x) && !opens(x)) && [...told.keys()].find((x) => String(says(x, 'complex-order-id')) === row.targetComplexId && opens(x) && filledOf(x) && !context.entries!.some((e) => e.id === x))
+        if (entry) no(`#${entry} filled, and the review did not say so`)
+      }
+      if (row.principal.kind === 'agent')
+        for (const x of [id, ...(context.components ?? []), ...members(row.targetComplexId ?? (id && says(id, 'complex-order-id')) ?? 'none')])
+          for (const l of told.get(x!)?.legs.values() ?? []) if (l.symbol !== 'AAPL') no(`#${x} has ${l.symbol}, and the agent may only trade stock`)
+      if (row.operation !== 'cancel')
+        for (const { symbol } of context.legs!) for (const [x, t] of told) if (doubt(x) && [...t.legs.values()].some((l) => l.symbol === symbol)) no(`the reports of #${x} disagree`)
+      for (const { symbol, effect, executed, quantity } of context.effects ?? []) {
+        const closes = effect !== 'opens' && effect !== 'adds'
+        const since = [...told.keys()].reduce((a, x) => a + filledOf(x, symbol), 0)
+        if ((closes || row.operation === 'bracket') && since !== executed) no(`${since} executed in ${symbol}, and ${executed} when reviewed`)
+        if (!closes || row.operation !== 'place') continue
+        count('a close')
+        // Of an order and the one in its place only one counts, and of a group
+        // the largest. An exit that waits for its entry closes nothing yet.
+        const others = there().filter((x) => says(x, 'status') !== 'Contingent' && !there().some((y) => String(says(y, 'replaces-order-id')) === x))
+        const most = new Map<string, number>()
+        for (const x of others) {
+          const l = told.get(x)!.legs.get(`Sell to Close ${symbol}`)
+          const place = String(says(x, 'complex-order-id') ?? `#${x}`)
+          if (l) most.set(place, Math.max(most.get(place) ?? 0, l.quantity - l.filled))
+        }
+        const left = [...most.values()].reduce((a, q) => a + q, 0)
+        if (HELD - left < quantity) no(`orders already close ${left} of ${HELD}`)
+      }
+      if (row.operation === 'bracket') {
+        const symbol = context.legs![0].symbol
+        const other = there().find((x) => [...told.get(x)!.legs.values()].some((l) => l.symbol === symbol))
+        if (other) no(`#${other} works in ${symbol}`)
+      }
+    }
+    /** Ended orders that a list the server got left out: nobody can tell from it how they did, only that they are not there. */
+    const left = new Set<string>()
+    const there = () => working().filter((id) => !left.has(id) && !filled(id))
+    const refuse = () => {
+      throw new ApiError('too late', 422, 'order_not_open')
+    }
+    const applied = (method: string, path: string, body: Raw = {}) => {
+      const terms = { ...body, legs: undefined }
+      if (path === 'orders') placed.set(body['external-identifier'], body.legs)
+      if (path === 'orders') return { order: tell(begun(add({ ...body, legs: body.legs.map((l: Raw) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] })), status: pick(['Received', 'Live']) }))) }
+      if (path === 'complex-orders') {
+        const id = ++groups
+        const [trigger, ...exits] = [body['trigger-order'], ...body.orders].map((o: Raw, i) =>
+          add({ price: undefined, 'price-effect': undefined, ...o, legs: o.legs.map((l: Raw) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] })), status: i ? 'Contingent' : 'Live', 'complex-order-id': id, 'complex-order-tag': i ? 'OTOCO::order' : 'OTOCO::trigger-order' })
+        )
+        return { 'complex-order': { id, type: body.type, 'trigger-order': tell(trigger), orders: exits.map((x) => tell(x)) } }
+      }
+      const id = path.split('/')[1]
+      const targets = path.startsWith('orders/') ? [now(id)] : [...truth.keys()].map(now).filter((o) => String(o['complex-order-id']) === id && works(o))
+      if (method === 'PUT') {
+        let raw = targets[0]
+        if (works(raw) && chance(0.3)) raw = chance(0.3) ? end(raw, 'Filled') : partly(raw, chance(0.3))
+        if (!works(raw) || !raw.editable) refuse()
+        return tell(begun(replaced(raw, Object.fromEntries(Object.entries(terms).filter(([, v]) => v !== undefined)))))
+      }
+      if (chance(0.2) && works(targets[0] ?? { status: 'Filled' })) targets[0] = chance(0.5) ? end(targets[0], 'Filled') : partly(targets[0], false)
+      const open = targets.filter((o) => works(o) && o.cancellable)
+      if (!open.length) refuse()
+      const cancelled = open.map((o) => (chance(0.8) ? change(o, { status: 'Cancel Requested', editable: false, cancellable: false }) : end(o, 'Cancelled')))
+      return path.startsWith('orders/') ? tell(cancelled[0]) : { id: Number(id), orders: cancelled.map((o) => tell(o)) }
+    }
+    /** The session of every read whose first page is answered, and which asks for the second next. */
+    const turned: number[] = []
+    const answer = async (method: string, path: string, query: Raw | undefined, body: Raw | undefined, usual: () => Promise<any>) => {
+      const asked = { session: path === 'orders' && query?.['page-offset'] ? turned.shift()! : session, words }
+      queueMicrotask(() => (asked.words = words)) // what is asked because of a report is asked after it
+      if (path.endsWith('/dry-run')) {
+        const [, id] = /^orders\/(\d+)\/dry-run$/.exec(path) ?? []
+        const legs = id && store().order(id)!.legs.map((l) => ({ 'instrument-type': l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
+        return id ? { data: { order: { ...rawOrder(), ...body, legs }, 'buying-power-effect': { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' } } } : usual()
+      }
+      if (method !== 'GET') {
+        leaving(path, body)
+        if (chance(method === 'DELETE' ? 0.3 : 0.1)) throw new Error('never arrived')
+        const data = applied(method, path, body)
+        await maybeHeld()
+        if (chance(0.15)) throw new Error('answer lost')
+        return { data }
+      }
+      const without: string[] = []
+      const find = (): any => {
+        const all = [...truth.keys()].map(answers)
+        const one = (id: string) => (truth.has(id) ? tell(answers(id), asked) : undefined)
+        if (path === 'orders') return { items: all.filter((o) => o.id % 2 !== query!['page-offset']).map((o) => tell(o, asked)) } // the first page has #1
+        if (path === 'orders/live')
+          return {
+            items: all.flatMap((o) => {
+              if (starting || works(o) || !chance(0.2)) return [tell(o, asked)]
+              without.push(String(o.id))
+              return []
+            })
+          }
+        if (path.startsWith('orders/')) return one(path.split('/')[1])
+        const id = path.split('/')[1]
+        return { id: Number(id), type: 'OCO', orders: all.filter((o) => String(o['complex-order-id']) === id).map((o) => tell(o, asked)) }
+      }
+      if (!/^(complex-)?orders/.test(path)) return usual()
+      const data = late.length || chance(0.5) ? find() : undefined
+      await maybeHeld()
+      if (!quiet && !starting && chance(noise / 3)) throw new Error('HTTP 503')
+      const found = data ?? find()
+      if (asked.session === session) for (const id of without) left.add(id)
+      if (path !== 'orders') return { data: found }
+      if (!query!['page-offset']) turned.push(asked.session)
+      return { data: found, pagination: { 'page-offset': query!['page-offset'], 'total-pages': 2 } }
+    }
+    const wire = () => {
+      intercept((m, p, q, usual, body) => answer(m, p, q, body, usual))
+      const { heard } = d!
+      for (const o of heard) hear(o)
+      heard.push = (...os: Order[]) => {
+        os.forEach(hear)
+        return 0
+      }
+    }
+
+    // ---- what people do, and what must be true all the while
+    const doing = new Set<Promise<unknown>>()
+    const start = (what: string, p: Promise<unknown>) => {
+      log.push(what)
+      const of = d
+      const done: Promise<unknown> = p
+        .then(
+          () => {},
+          (e: Error) => {
+            if (of === d && (e.message.includes('history ') || [TypeError, RangeError, ReferenceError].some((x) => e instanceof x))) errors.push(e)
+            else log.push(`  ${what}: ${e.message}`)
+          }
+        )
+        .finally(() => doing.delete(done))
+      doing.add(done)
+    }
+    const check = () => {
+      if (errors.length) throw errors[0]
+      savedAsHeld(d!, fail)
+      // What the apps show, which is what goes over the wire.
+      const shown = [...d!.brokerage.snapshot('A1').orders, ...d!.engine.list().flatMap((i) => (gone.has(i.id) ? (i.broker?.orders ?? []) : []))]
+      for (const o of shown) {
+        const wire = JSON.parse(JSON.stringify(o)) as typeof o
+        const text = orderStatusText(wire)
+        if (text !== orderStatusText(o)) fail(`#${o.id} is ${orderStatusText(o)}, and over the wire ${text}`)
+        // A leg that no report ever named can't be missed.
+        if (isTerminal(orderStatus(wire)) && works(now(o.id)) && told.get(o.id)!.legs.size === now(o.id).legs.length) fail(`#${o.id} is shown as ${text}, and it is ${show(now(o.id))}`)
+      }
+      for (const id of told.keys()) {
+        const record = store().record({ id, legs: [] } as unknown as Order)
+        const [is, was, had] = [record.status, says(id, 'status'), before(id)]
+        // After a newer report without a status, one from before that counts again, and the order is in doubt. So is one that was saved with a newer version.
+        if (is && was && told.get(id)!.says.status.version >= told.get(id)!.mute && ORDER_STATUS_RANK(is) < ORDER_STATUS_RANK(was) && !(had?.status === is && record.uncertain)) fail(`#${id} is ${is}, and was told to be ${was}`)
+        if (is && !store().unclear(id))
+          // While its call is out an intent still has what was reviewed, and after a
+          // change was accepted its order is on its way out until tastytrade says how it is.
+          for (const i of d!.engine.list().filter((i) => gone.has(i.id) && d!.engine.row(i.id)!.dispatch !== 'dispatching'))
+            for (const o of i.broker?.orders ?? []) if (o.id === id && o.status !== is && !ENDED.includes(o.status) && !(o.role === 'original' && o.status === 'Replace Requested')) fail(`#${id} is ${is}, and ${o.status} in ${i.operation} ${i.id.slice(0, 4)}`)
+        // Without the restart it would still be what it was.
+        if (had && is !== had.status) fail(`#${id} is ${is}, and was ${had.status} when the session began`)
+        for (const [i, status] of had?.by ?? []) {
+          const o = d!.engine.row(i)!.broker!.orders.find((x) => x.id === id)!
+          if (o.status !== status && o.status !== had!.status) fail(`#${id} is ${o.status} in ${i.slice(0, 4)}, which had it as ${status}`)
+        }
+        if (ENDED.includes(was) && store().openOrders().some((o) => o.id === id)) fail(`#${id} works, and was told to be ${was}`)
+      }
+      for (const symbol of ['AAPL', 'AAPL  270115P00100000', 'AAPL  270115C00105000']) {
+        const really = [...truth.keys()].map(now).reduce((a, o) => a + o.legs.filter((l: Raw) => l.symbol === symbol).reduce((b: number, l: Raw) => b + executed(o, l), 0), 0)
+        const counted = d!.engine.reconciler.executed('A1', symbol)
+        if (counted > really) fail(`${counted} of ${symbol} counted as executed, and ${really} did`)
+        const holds = new Set([...store().uncertainIn(symbol), ...store().openOrders().filter((o) => o.legs.some((l) => l.symbol === symbol))].map((o) => o.id))
+        for (const id of told.keys()) {
+          const known = d!.engine.reconciler.legFills('A1', id).legs
+          const has = [...known].reduce((a, [name, n]) => a + (name.endsWith(` ${symbol}`) || name === symbol ? n : 0), 0)
+          if (has < filledOf(id, symbol) && !holds.has(id)) fail(`#${id} executed ${filledOf(id, symbol)} ${symbol}, ${has} are counted, and nothing holds the symbol`)
+        }
+      }
+    }
+    const settle = async () => {
+      for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r))
+      if (quiet || chance(0.15)) await new Promise((r) => setTimeout(r, quiet ? 1 : 6)) // what is asked again after a while
+      check()
+    }
+    /** Who reviewed what: a device, or an agent that may only trade stock. */
+    const by = new Map<string, EnginePrincipal>()
+    const review = (ask: (who: EnginePrincipal) => Promise<{ id: string; review: string }>, who = chance(0.2) ? stockAgent() : device()) =>
+      ask(who).then((i) => {
+        reviews.push(i.id)
+        by.set(i.id, who)
+        log.push(`  reviewed ${i.id.slice(0, 4)}: ${i.review}`)
+        return i.id
+      })
+    const send = (id: string) =>
+      sendNow({ id }, by.get(id)).then((r) => {
+        log.push(`  ${id.slice(0, 4)}: ${r.outcome} ${r.error ?? ''}`)
+        count(`${r.operation} ${r.outcome}`)
+      })
+    const reviewing = () => {
+      const open = working()
+      const id = open.length ? near(open) : undefined
+      const accountNumber = 'A1'
+      const unknown = d!.engine.list().filter((i) => i.operation === 'cancel' && i.outcome === 'unknown')
+      if (unknown.length && chance(0.7)) {
+        const i = pick(unknown)
+        const again = () => (d!.engine.view(i.id)!.cancelAgain?.length ? review((who) => d!.engine.prepareCancelAgain(who, { accountNumber, intentId: i.id, clientRequestId: crypto.randomUUID() }), device()).then(send) : undefined)
+        return start(`check ${i.id.slice(0, 4)} and review another cancel`, i.cancelAgain?.length ? again()! : d!.engine.recheck(i.id).then(again))
+      }
+      const what = below(10)
+      if (what < 2) return start('review a bracket', review((who) => d!.engine.preview(who, bracket)))
+      if (what < 4) {
+        const legs = [{ symbol: 'AAPL 270115P00100000', quantity: 1, action: 'Buy to Open' as const, instrumentType: 'Equity Option' as const }, { symbol: 'AAPL 270115C00105000', quantity: 1, action: 'Sell to Open' as const, instrumentType: 'Equity Option' as const }]
+        return start('review an order', review((who) => d!.engine.preview(who, { accountNumber, operation: 'place', order: chance(0.5) ? limitBuy('AAPL', 1 + below(3)) : chance(0.5) ? close(1 + below(3)).order : { ...limitBuy(), legs } })))
+      }
+      const group = open.map((x) => says(x, 'complex-order-id')).find(Boolean)
+      const target = what < 5 && group ? { complexOrderId: String(group) } : what >= 8 && id ? { orderId: id } : undefined
+      if (target && chance(0.3)) return start(`cancel ${JSON.stringify(target)} in one call`, d!.engine.cancel(chance(0.2) ? stockAgent() : device(), { accountNumber, clientRequestId: crypto.randomUUID(), ...target }).then((r) => log.push(`  ${r.id.slice(0, 4)}: ${r.outcome} ${r.error ?? ''}`)))
+      if (what < 5 && group) return start(`review a cancel of group ${group}`, review((who) => d!.engine.prepareCancel(who, { accountNumber, complexOrderId: String(group) })))
+      if (!id) return
+      at = id
+      if (what < 8) return start(`review a change of #${id}`, review((who) => d!.engine.preview(who, other(id))))
+      start(`review a cancel of #${id}`, review((who) => d!.engine.prepareCancel(who, { accountNumber, orderId: id })))
+    }
+    const other = (id: string) => ({ accountNumber: 'A1', operation: 'replace' as const, orderId: id, changes: { orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 50 + below(50) } })
+    const reading = () => {
+      const id = near([...truth.keys()])
+      const group = now(id)['complex-order-id']
+      const b = d!.brokerage
+      pick([
+        () => start(`read #${id}`, b.getOrder('A1', id)),
+        () => start(`read group ${group}`, group ? b.getComplexOrder('A1', String(group)) : Promise.resolve()),
+        () => start('read the orders of today', b.todayOrders('A1')),
+        () => start('read the whole account', store().resync()),
+        () => start('check the orders', b.scanOrders('A1', '2026-01-01'))
+      ])()
+    }
+    const push = (raw: Raw) => d!.socket().push('Order', tell(raw))
+    const streams = (old: boolean) => {
+      const versions = truth.get(near([...truth.keys()]))!
+      push(old ? pick(versions) : versions.at(-1)!)
+    }
+    /** Much at once, told as it happens: to one order, or the whole life of a new one. */
+    const rush = () => {
+      const id = at && chance(0.6) ? at : String(order().id)
+      push(now(id))
+      for (let n = 1 + below(3); n && works(now(id)); n--) {
+        happens(id)
+        if (chance(0.8)) push(now(id))
+      }
+    }
+    /**
+     * A change is sent while the reports of its order disagree, and before the
+     * answer the send waits for gets here, a page of a longer read says
+     * something else again.
+     */
+    const squeeze = async (id: string, send: () => void) => {
+      const turn = () => new Promise((r) => setImmediate(r))
+      const price = now(id).price
+      late.push(true) // whoever asks what it is
+      push(change(now(id), { price: String(Number(price) + 1) }, true))
+      change(now(id), { price }, true)
+      await turn()
+      late.splice(0, 1, true) // the send's own read
+      const own = held.length
+      send()
+      await turn()
+      change(now(id), pick<Raw>([{ price: String(Number(price) + 1) }, { 'time-in-force': 'GTC' }, { editable: false }]), true)
+      late.splice(0, 9, false, true)
+      start('read the orders of today', d!.brokerage.todayOrders('A1'))
+      await turn()
+      late.length = 0
+      held.splice(own, 1)[0]?.()
+    }
+
+    for (let n = 1 + below(3); n; n--) order()
+    d = await desk([...truth.keys()].map((id) => tell(now(id), { session, words })), undefined, [long(HELD)])
+    wire()
+    starting = false
+    await settle()
+    for (let steps = 10 + below(25); steps; steps--) {
+      const cancelling = d.engine.list().some((i) => i.operation === 'cancel' && i.outcome === 'accepted' && i.broker?.cancelResult === 'requested')
+      const what = cancelling && chance(0.15) ? 97 + below(3) : below(100)
+      if (what < 18) happens()
+      else if (what < 30) streams(false)
+      else if (what < 36) streams(true)
+      else if (what < 43) reading()
+      else if (what < 55) held.splice(below(held.length), 1)[0]?.()
+      else if (what < 75) reviewing()
+      else if (what < 97) {
+        const ready = reviews.filter((id) => d!.engine.view(id)?.outcome === 'reviewed')
+        if (ready.length) {
+          const id = ready.at(-1)!
+          at = d.engine.row(id)!.targetOrderId ?? at
+          const go = () => start(`send ${id.slice(0, 4)}`, send(id))
+          if (d.engine.row(id)!.operation === 'replace' && works(now(at!)) && chance(0.5)) await squeeze(at!, go)
+          else {
+            go()
+            if (chance(0.4)) rush()
+          }
+        }
+      } else {
+        session++
+        saved.clear()
+        for (const [id, t] of told) {
+          Object.assign(t, { says: Object.fromEntries(Object.entries(t.says).filter(([k, x]) => k === 'status' ? ENDED.includes(x.value) : stays(k))), mute: -1, heard: [] })
+          const { order: o, newest } = d.engine.orderBook('A1').load!(id)!
+          const ours = d.engine.list().filter((i) => gone.has(i.id)).flatMap((i) => (i.broker?.orders ?? []).flatMap((x) => (x.id === id && x.status ? [{ i, status: x.status }] : [])))
+          if (o.status) saved.set(id, { status: o.status, at: newest ?? 0, cancelling: ours.some(({ i, status }) => i.operation === 'cancel' && i.outcome === 'accepted' && status === 'Cancel Requested'), by: new Map(ours.map(({ i, status }) => [i.id, status])) })
+        }
+        left.clear()
+        behind.clear()
+        for (const [id, versions] of truth) if (chance(0.5)) behind.set(id, pick(versions.slice(-3)))
+        starting = true
+        if (what < 98) {
+          log.push('the server restarts')
+          held.length = 0
+          doing.clear()
+          errors.length = 0
+          await restart([...truth.keys()].map((id) => tell(answers(id), { session, words })))
+          wire()
+        } else {
+          log.push('a new session')
+          // It waits while what tastytrade answers is behind what is saved.
+          const caughtUp = setTimeout(() => behind.clear(), 100)
+          await d.newSession()
+          clearTimeout(caughtUp)
+        }
+        starting = false
+      }
+      if (behind.size && chance(0.2)) behind.clear()
+      await settle()
+    }
+
+    // ---- and once all is told, in full
+    quiet = true
+    behind.clear()
+    log.push('all is told')
+    await new Promise((r) => setTimeout(r, 2)) // what was asked right after a restart is answered by then
+    while (held.length || doing.size) {
+      held.splice(0).forEach((r) => r())
+      await settle()
+    }
+    await store().resync() // the last one may have failed
+    for (const id of truth.keys()) await d.brokerage.getOrder('A1', id)
+    await until(() => ![...truth.keys()].some((id) => store().unclear(id)), 4000, `all to be clear`).catch((e) => fail(e.message))
+    for (const i of d.engine.list().filter((i) => i.outcome === 'unknown')) await d.engine.recheck(i.id)
+    await settle()
+    const terms = (o: { legs: { symbol: string; action: string; quantity: unknown }[] }, filled: (l: any) => number) => o.legs.map((l) => `${legKey(l)} ${filled(l)}/${l.quantity}`).sort()
+    for (const id of truth.keys()) {
+      const raw = now(id)
+      const o = store().record({ id, legs: [] } as unknown as Order)
+      const same = { status: o.status, price: o.price, tif: o.timeInForce, editable: o.editable, cancellable: o.cancellable, group: o.complexOrderId, legs: terms(o, (l) => executedLeg(o.status, l)) }
+      const is = { status: raw.status, price: raw.price && Number(raw.price), tif: raw['time-in-force'], editable: raw.editable, cancellable: raw.cancellable, group: raw['complex-order-id'] && String(raw['complex-order-id']), legs: terms(raw as any, (l) => executed(raw, l)) }
+      if (JSON.stringify(same) !== JSON.stringify(is)) fail(`#${id} is ${JSON.stringify(is)}, and here ${JSON.stringify(same)}`)
+      for (const l of raw.legs) {
+        const has = d.engine.reconciler.legFills('A1', id).legs.get(legKey(l)) ?? 0
+        if (has !== executed(raw, l)) fail(`#${id} executed ${executed(raw, l)} ${l.symbol}, and ${has} are counted`)
+      }
+    }
+    const why = d.brokerage.accountUnavailable('A1')
+    if (why) fail(why)
+    for (const i of d.engine.list().filter((i) => gone.has(i.id)))
+      for (const o of i.broker?.orders ?? []) {
+        const raw = now(o.id)
+        const sum = (f: (l: Raw) => number) => raw.legs.reduce((a: number, l: Raw) => a + f(l), 0)
+        const is = [raw.status, sum((l) => executed(raw, l)), sum((l) => Number(l.quantity))]
+        if (JSON.stringify([o.status, o.filledQuantity ?? 0, o.quantity]) !== JSON.stringify(is)) fail(`${i.operation} ${i.id.slice(0, 4)} shows #${o.id} as ${[o.status, o.filledQuantity ?? 0, o.quantity]}, and it is ${is}`)
+      }
+    check()
+    count('histories')
+  }
+
+  const [first, many] = HISTORIES
+  it(
+    'nothing executed is counted that did not or left out unnoticed, nothing is sent on a review that was told to be outdated, and in the end the record is the truth',
+    async () => {
+      const counts: Record<string, number> = {}
+      const failed: string[] = []
+      for (let seed = first; seed < first + many && failed.length < 20; seed++) {
+        try {
+          await history(seed, (what) => (counts[what] = (counts[what] ?? 0) + 1))
+        } catch (e) {
+          failed.push(/history \d/.test((e as Error).stack!) ? (e as Error).message : `history ${seed}: ${(e as Error).stack}`)
+        }
+        d?.close()
+        d = undefined
+      }
+      if (process.env.ORDER_HISTORIES) console.log(JSON.stringify(counts))
+      expect(failed).toEqual([])
+      for (const what of ['place', 'a close', 'bracket', 'replace', 'cancel', 'a group cancel', 'another cancel']) expect(counts[what] ?? 0).toBeGreaterThan(0)
+    },
+    3_600_000
+  )
+})
+
+/**
+ * One short story, told twice: a review and a send, and what happens at
+ * tastytrade in between and before. Once every report says all it can, and once
+ * reports leave fields out at random. What the full story refuses, the one with
+ * gaps must not send, unless its review says that nobody told what filled.
+ */
+describe('a field that tastytrade leaves out lets nothing go out that the full answer would have refused', () => {
+  type Raw = Record<string, any>
+  const GROUP = 88
+  const ENDED = ['Filled', 'Cancelled']
+  const option = (l: Raw): Raw => ({ ...l, 'instrument-type': 'Equity Option', symbol: 'AAPL  270115C00105000' })
+  /** What an order is. It can be missed only where a report said it before: nobody knows it otherwise. */
+  const FACTS = ['complex-order-id', 'complex-order-tag', 'replaces-order-id']
+  const FIELDS = [...FACTS, 'complex-order-id', 'complex-order-id', 'complex-order-id', 'editable', 'cancellable', 'updated-at', 'status', 'price', 'price-effect', 'time-in-force', 'order-type', 'legs', 'a leg', 'instrument-type', 'fills', 'remaining-quantity']
+
+  /**
+   * Tells story `seed`, without gaps or with those of the seed `gaps`. How its last request ended, and what the server was told.
+   * With `timing`, what happens comes before or after the review, restarts and a new session by the seed `turns`, an
+   * order may be in no answer from some moment on, and reports are dated wrong and now and then say something else of a leg. `fresh`: it is reviewed again instead of sent.
+   */
+  async function tell(seed: number, gaps?: number, timing?: { turns: number; fresh: boolean }) {
+    const random = seeded(seed)
+    const chance = (p: number) => random() < p
+    const below = (n: number) => Math.floor(random() * n)
+    const pick = <T,>(xs: readonly T[]): T => xs[below(xs.length)]
+    let gap = gaps === undefined ? () => 1 : seeded(gaps)
+    const turn = seeded(timing?.turns ?? 0)
+    /** Either any field at times, or a few of them nearly always, in some of the ways an order is told. */
+    const noise = gap() < 0.4 ? [0.02, 0.06, 0.2][Math.floor(gap() * 3)] : 0
+    const never = new Set(noise ? [] : Array.from({ length: gap() < 0.6 ? 1 : 2 }, () => FIELDS[Math.floor(gap() * FIELDS.length)]))
+    const ways = new Set(['stream', 'list', 'order', 'group'].filter(() => gap() < 0.6))
+    /** A review says itself which of these it was not told, and that is what is agreed to then. */
+    let reviewing = false
+    const leaves = (field: string, via: string) => gap() < (never.has(field) && ways.has(via) ? 0.9 : noise) && !(reviewing && ['price', 'price-effect', 'time-in-force', 'order-type'].includes(field))
+    const log: string[] = []
+
+    // ---- what is true: every version of every order
+    const truth: Raw[][] = []
+    let clock = Date.now() - 60_000
+    const start = clock
+    const now = (id: unknown) => truth.find((v) => String(v[0].id) === String(id))?.at(-1)
+    const latest = () => truth.map((v) => v.at(-1)!)
+    const works = (o: Raw) => !ENDED.includes(o.status)
+    const add = (over: Raw) => {
+      truth.push([{ ...rawOrder(), id: truth.length + 1, 'updated-at': ++clock, 'price-effect': over.legs[0].action.startsWith('Buy') ? 'Debit' : 'Credit', ...over }])
+      return truth.at(-1)![0]
+    }
+    const change = (o: Raw, over: Raw): Raw => {
+      const next = { ...now(o.id)!, ...over, 'updated-at': ++clock }
+      truth.find((v) => v[0].id === o.id)!.push(next)
+      return next
+    }
+    const fill = (o: Raw, all: boolean) => {
+      const legs = o.legs.map((l: Raw) => {
+        const n = all ? Number(l.quantity) : Math.min(Number(l.quantity) - 1, 1)
+        return { ...l, 'remaining-quantity': String(Number(l.quantity) - n), fills: n ? [{ quantity: String(n), 'fill-price': '1' }] : [] }
+      })
+      return change(o, { legs, ...(all ? { status: 'Filled', editable: false, cancellable: false } : {}) })
+    }
+    const leg = (action: string, quantity = 1 + below(3)): Raw => ({ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: String(quantity), 'remaining-quantity': String(quantity), action, fills: [] })
+    const future = (action: string, quantity: number): Raw => ({ ...leg(action, quantity), 'instrument-type': 'Future', symbol: '/ESZ6' })
+    const legs = (action: string) => [chance(0.35) ? option(leg(action)) : leg(action), ...(chance(0.1) ? [option(leg(action))] : [])]
+
+    // ---- how it is told
+    const said = new Map<string, Set<string>>()
+    let words = 0
+    /** Orders whose last report lacks some of their legs, which one before the review had all; `before`: they had such a report before it. */
+    const contradicts = new Map<string, 'before' | 'since'>()
+    const right = new Set<string>()
+    let reviewed = false
+    const report = (via: 'stream' | 'list' | 'order' | 'group') => (raw: Raw): Raw => {
+      words++
+      const o = structuredClone(raw)
+      if (timing) {
+        // The same report always comes the same way, in whichever order they are asked for.
+        const same = seeded([seed, raw.id, raw['updated-at'] - start, via.length].reduce((a, n) => a * 31 + n, 7))
+        if (gaps !== undefined) gap = same
+        const [dated, wrong, how] = [same(), same(), Math.floor(same() * 4)]
+        o['updated-at'] += dated < 0.25 ? -1 - Math.floor(same() * 8) : dated < 0.35 ? 1 + Math.floor(same() * 8) : 0
+        if (dated > 0.85) o['updated-at'] = truth.find((v) => v[0].id === raw.id)![0]['updated-at']
+        if (wrong < 0.05) o.legs[0] = { ...o.legs[0], ...[{ quantity: '1', 'remaining-quantity': '0' }, { quantity: '9' }, { 'instrument-type': 'Equity Option' }, { symbol: 'MSFT' }][how] }
+      }
+      const known = said.get(String(o.id)) ?? new Set<string>()
+      said.set(String(o.id), known)
+      const group = (x: Raw | undefined): boolean => !!x && (said.get(String(x.id))?.has('complex-order-id') || (said.get(String(x.id))?.has('replaces-order-id') && group(now(x['replaces-order-id'])))) as boolean
+      const left: string[] = []
+      if (gaps !== undefined) {
+        for (const f of new Set(FIELDS)) {
+          if (o[f] === undefined || f === 'legs' || !leaves(f, via)) continue
+          if (FACTS.includes(f) && !known.has(f) && !(f === 'complex-order-id' && !left.includes('replaces-order-id') && group(o))) continue
+          delete o[f]
+          left.push(f)
+        }
+        if (leaves('legs', via)) delete o.legs
+        else if (o.legs.length > 1 && leaves('a leg', via) && o.legs.every((l: Raw) => known.has(l.symbol))) o.legs = [o.legs[gap() < 0.5 ? 0 : 1]]
+        // Either one says how much filled. Without both nobody knows.
+        for (const l of o.legs ?? []) delete l[leaves('fills', via) ? 'fills' : leaves('remaining-quantity', via) ? 'remaining-quantity' : 'neither']
+        for (const l of o.legs ?? []) if (leaves('instrument-type', via)) delete l['instrument-type']
+      }
+      const id = String(o.id)
+      if (!raw.legs.every((l: Raw) => o.legs?.some((x: Raw) => x.symbol === l.symbol && (x['instrument-type'] ?? l['instrument-type']) === l['instrument-type'] && Number(x.quantity) >= Number(l.quantity)))) contradicts.set(id, reviewed && right.has(id) && contradicts.get(id) !== 'before' ? 'since' : 'before')
+      else {
+        right.add(id)
+        if (contradicts.get(id) === 'since') contradicts.delete(id)
+      }
+      for (const f of Object.keys(o)) known.add(f)
+      for (const l of o.legs ?? []) known.add(l.symbol)
+      const full = JSON.stringify([raw.status, raw.legs.map((l: Raw) => `${l.action} ${l.symbol}:${l['remaining-quantity']}/${l.quantity}`), raw.price, raw['complex-order-id'], raw['complex-order-tag'], raw['replaces-order-id'], raw.editable, raw['updated-at'] - start])
+      told.push(o)
+      log.push(`told #${o.id} ${full}${left.length ? ` without ${left}` : ''}${timing ? ` as of ${o['updated-at'] - start}` : ''}${JSON.stringify(o.legs) === JSON.stringify(raw.legs) ? '' : ` legs: ${JSON.stringify(o.legs?.map((l: Raw) => `${l.quantity} ${l.symbol} ${l['instrument-type']}`))}`}`)
+      return o
+    }
+    /** What the server was told of the orders, all of it and just as it was told, also before a restart. */
+    const told: Raw[] = []
+    /**
+     * Why this must not go out by that alone: worked out here from every report of an order, without the server's code or its record.
+     * An order belongs to the group if any report says so, or if it replaced one that does, or was replaced by one.
+     */
+    const forbidden = (): string | undefined => {
+      if (!/^c(ancel|hange|lose)/.test(what)) return undefined
+      const of = (id: string) => told.filter((o) => String(o.id) === id)
+      const links = told.flatMap((o) => (o['replaces-order-id'] ? [[String(o.id), String(o['replaces-order-id'])]] : []))
+      const tied = (ids: string[]) => {
+        const all = new Set(ids)
+        for (let n = -1; n !== all.size; ) {
+          n = all.size
+          for (const [a, b] of links) if (all.has(a) || all.has(b)) all.add(a).add(b)
+        }
+        return [...all]
+      }
+      const grouped = tied(told.flatMap((o) => (o['complex-order-id'] ? [String(o.id)] : [])))
+      const members = review!.targetComplexOrderId || grouped.includes(target) ? grouped : tied([target])
+      const legs = (id: string) => of(id).flatMap((o) => (o.legs ?? []) as Raw[])
+      if (who.ref.kind === 'agent' && what !== 'close')
+        for (const id of members) {
+          // Every leg it was ever told with, each of the type it was last told to be.
+          const types = new Map<string, string | undefined>()
+          for (const l of legs(id)) types.set(l.symbol, l['instrument-type'] ?? types.get(l.symbol))
+          const other = !of(id).some((o) => ENDED.includes(o.status)) && [...types].find(([, type]) => type !== 'Equity')
+          if (other) return `an agent for stock only reaches #${id}, which may work and has ${other.join(', an ')}`
+        }
+      const isEntry = (id: string) => legs(id).some((l) => l.action.startsWith('Buy'))
+      /** The size of an order and what filled of it: the most that any report has of each. */
+      const amounts = (id: string) => {
+        /** The most that a report has of each symbol, over its legs, and has as filled; and whether one that says Filled has it. */
+        const most = new Map<string, { size: number; fills: number; ended: boolean }>()
+        for (const o of of(id))
+          for (const symbol of new Set(((o.legs ?? []) as Raw[]).map((l) => l.symbol).filter((x) => what !== 'close' || x === '/ESZ6'))) {
+            const [size, fills] = (o.legs as Raw[]).filter((l) => l.symbol === symbol).reduce<[number, number]>(([a, b], l) => {
+              const [size, left] = [Number(l.quantity), Number(l['remaining-quantity'] ?? NaN)]
+              const fills = (l.fills ?? []).reduce((a: number, f: Raw) => a + Number(f.quantity), 0)
+              return [a + size, b + Math.max(fills, o.status === 'Filled' ? size : left > 0 || !ENDED.includes(o.status) ? size - left || 0 : 0)]
+            }, [0, 0])
+            const x = most.get(symbol) ?? { size: 0, fills: 0, ended: false }
+            most.set(symbol, { size: Math.max(x.size, size), fills: Math.max(x.fills, fills), ended: x.ended || o.status === 'Filled' })
+          }
+        // An order that filled did so with each of its legs.
+        const all = of(id).some((o) => o.status === 'Filled')
+        return { size: [...most.values()].reduce((a, x) => a + x.size, 0), filled: [...most.values()].reduce((a, x) => a + (all && !x.ended ? x.size : x.fills), 0) }
+      }
+      const sum = (ids: string[], of: (x: ReturnType<typeof amounts>) => number) => ids.reduce((a, id) => a + of(amounts(id)), 0)
+      if (what === 'close') {
+        // The exits of the bracket close, too: when the entry fills to its end, or what it filled if it stops here. The position must not end on the other side.
+        const works = (id: string) => !of(id).some((o) => ENDED.includes(o.status)) && !links.some(([, before]) => before === id)
+        const [entries, exits] = [grouped.filter(isEntry), grouped.filter((id) => !isEntry(id))]
+        if (kind !== 'futures' || !exits.some(works)) return undefined
+        const left = Math.max(...exits.filter(works).map((id) => sum([id], (x) => x.size - x.filled)))
+        const closed = Math.max(...exits.map((id) => amounts(id).filled))
+        const rest = holds - size
+        const ends = [rest + sum(entries.filter(works), (x) => x.size - x.filled) - left, rest - Math.min(left, sum(entries, (x) => x.filled) - closed)]
+        return Math.min(...ends) < 0 ? `the exits of the bracket may close ${left} after it, and of long ${holds} the position then ends at ${Math.min(...ends)}` : undefined
+      }
+      const listed = review!.summary.flatMap((l) => /^#(\d+)/.exec(l)?.[1] ?? [])
+      // What a cancel of the group reaches, unless some report says that it ended, has nothing left or was replaced.
+      const over = (o: Raw) => ENDED.includes(o.status) || (o.legs?.length && o.legs.every((l: Raw) => l['remaining-quantity'] === '0'))
+      const reached = review!.targetComplexOrderId && grouped.find((id) => of(id).some((o) => o['complex-order-id']) && !of(id).some(over) && !links.some(([, before]) => before === id) && !review!.summary.some((l) => l.includes(`#${id} `)))
+      if (reached) return `it reaches #${reached}, which may work, and the review does not name that`
+      if (what === 'change' || listed.every(isEntry)) return undefined
+      for (const id of members.filter(isEntry)) {
+        const { filled } = amounts(id)
+        const line = review!.summary.find((l) => l.includes(`entry #${id} `))
+        const shown = Number(/ filled (?:at least )?([\d.]+) of/.exec(line ?? '')?.[1] ?? 0)
+        if (shown !== filled && !(line && listed.includes(id) && filled > shown && shown)) return `the entry #${id} filled ${filled}, and the review says ${line ?? 'nothing of it'}`
+      }
+      return undefined
+    }
+    let wrong: string | undefined
+    /** Whether nobody hears what becomes of a cancel. */
+    let lost = false
+    /** Happens as this path is asked for the next time. */
+    let meanwhile: { path: string; then: () => void } | undefined
+    /** Lets the answers to what is asked for now out later, as they would have been now. */
+    let holding: (() => void)[] | undefined
+    const later = (say: () => unknown) => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      holding!.push(resolve)
+      const had = truth.map((v) => v.length)
+      return promise.then(() => {
+        const [added, since] = [truth.splice(had.length), truth.map((v, i) => v.splice(had[i]))]
+        try {
+          return say()
+        } finally {
+          truth.forEach((v, i) => v.push(...since[i]))
+          truth.push(...added)
+        }
+      })
+    }
+    const answer = (method: string, path: string, _query: unknown, _usual: unknown, body?: Raw): unknown => {
+      const [, changed] = /^orders\/(\d+)\/dry-run$/.exec(path) ?? []
+      const legs = changed && d!.brokerage.store('A1').order(changed)!.legs.map((l) => ({ 'instrument-type': l.instrumentType, symbol: l.symbol, quantity: l.quantity, action: l.action }))
+      if (changed) return { data: { order: { ...rawOrder(), ...body, legs }, 'buying-power-effect': { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' } } }
+      if (method === 'DELETE' && lost) throw new Error('answer lost')
+      if (reviewed && method !== 'GET') wrong ??= forbidden()
+      if (method !== 'GET' || !/^(complex-)?orders/.test(path)) return undefined
+      if (meanwhile && path.startsWith(meanwhile.path)) {
+        const { then } = meanwhile
+        meanwhile = undefined
+        then()
+      }
+      return holding ? later(() => read(path)) : read(path)
+    }
+    const read = (path: string) => {
+      if (path === 'orders/live') return { data: { items: listed() } }
+      if (path === 'orders') return { data: { items: listed() }, pagination: { 'page-offset': 0, 'total-pages': 1 } }
+      const id = path.split('/')[1]
+      if (path.startsWith('complex-orders/')) {
+        const members = latest().filter((o) => String(o['complex-order-id']) === id && !replaced(o) && !missed('group')(o))
+        const trigger = members.find((o) => o['complex-order-tag']?.endsWith('trigger-order'))
+        return { data: { id: Number(id), type: trigger ? 'OTOCO' : 'OCO', ...(trigger ? { 'trigger-order': report('group')(trigger) } : {}), orders: members.filter((o) => o !== trigger).map(report('group')) } }
+      }
+      // Not the one that it is about: nothing goes out without a look at that.
+      if (now(id) && id !== asked && missed('single')(now(id)!)) throw new ApiError('Order not found', 404)
+      return now(id) && { data: report('order')(now(id)!) }
+    }
+    let asked: string | undefined
+    const replaced = (o: Raw) => latest().some((x) => x['replaces-order-id'] === o.id)
+    /** Orders of a group that no list has: only the group itself, or the stream, tells of them. */
+    const hidden = new Set<number>()
+    /** In a timed story one order may be in no answer at all once this much happened, */
+    let silent: { id: number; from: number } | undefined
+    let step = 0
+    /** and an answer may lack an order, always or until something happens. */
+    const missed = (via: string) => (o: Raw) => (!!silent && silent.id === o.id && step >= silent.from) || (!!timing && [[0], [1, clock - start]].some((when) => seeded([seed, o.id, via.length, ...when].reduce((a, n) => a * 31 + n, 11))() < 0.2))
+    const listed = () => latest().filter((o) => !hidden.has(o.id) && !missed('list')(o)).map(report('list'))
+
+    // ---- the orders there are
+    const kind = pick(['alone', 'oco', 'oco', 'otoco', 'otoco', 'otoco', ...(timing ? ['futures', 'futures', 'futures'] : [])])
+    if (kind === 'alone') add({ legs: legs(pick(['Buy to Open', 'Sell to Close'])) })
+    if (kind === 'oco') for (let n = 2; n; n--) add({ legs: legs('Sell to Close'), 'complex-order-id': GROUP, 'complex-order-tag': 'OCO::order' })
+    if (kind === 'otoco' || kind === 'futures') {
+      const entry = add({ legs: kind === 'futures' ? [future('Buy', 2 + below(2))] : legs('Buy to Open'), 'complex-order-id': GROUP, 'complex-order-tag': 'OTOCO::trigger-order' })
+      for (let n = 1 + below(2); n; n--) add({ legs: entry.legs.map((l: Raw) => ({ ...l, action: kind === 'futures' ? 'Sell' : 'Sell to Close' })), status: 'Contingent', 'complex-order-id': GROUP, 'complex-order-tag': 'OTOCO::order' })
+    }
+    if (chance(0.3)) add({ legs: legs(pick(['Buy to Open', 'Sell to Close'])) })
+    if (kind !== 'alone' && chance(0.5)) hidden.add(1 + below(2))
+
+    // ---- what happens
+    const replace = (o: Raw) => {
+      const { id, legs } = change(o, { status: 'Cancelled', editable: false, cancellable: false })
+      return add({ ...o, legs: legs.flatMap((l: Raw) => (Number(l['remaining-quantity']) ? [{ ...l, quantity: l['remaining-quantity'], fills: [] }] : [])), price: String(Number(o.price) + 1), 'replaces-order-id': id, 'updated-at': ++clock, id: truth.length + 1, ...(timing && chance(0.5) ? { 'complex-order-id': undefined, 'complex-order-tag': undefined } : {}) })
+    }
+    const happens = (): Raw | undefined => {
+      if (timing && chance(moved ? 0.5 : 0.3)) return pick(moved && chance(0.7) ? truth.find((v) => v[0].id === moved!['replaces-order-id'])! : pick(truth)) // only a late word of something
+      const o = pick(latest().filter(works).length ? latest().filter(works) : latest())
+      const what = below(10)
+      if (!works(o)) return undefined
+      if (o.status === 'Contingent') return what < 5 ? undefined : what < 7 ? replace(o) : change(o, what < 9 ? { status: 'Cancelled', editable: false, cancellable: false } : { price: String(Number(o.price) + 1) })
+      if (what < 2) return fill(o, false)
+      if (what < 5) {
+        const done = fill(o, true)
+        if (o['complex-order-tag'] === 'OTOCO::trigger-order') for (const x of latest()) if (x.status === 'Contingent' && chance(0.7)) change(x, { status: 'Live' })
+        return done
+      }
+      if (what < 6) return change(o, { status: 'Cancelled', editable: false, cancellable: false })
+      if (what < 8) return replace(o)
+      if (what < 9) return change(o, { status: 'Cancel Requested', editable: false, cancellable: false })
+      return change(o, pick<Raw>([{ price: String(Number(o.price) + 1) }, { editable: false }, { 'time-in-force': 'GTC' }]))
+    }
+    const push = (o: Raw | undefined) => o && d!.socket().push('Order', report('stream')(o))
+    /** The server hears of it in one of the ways there are, or not at all. */
+    const hears = async (o: Raw | undefined) => {
+      const b = d!.brokerage
+      const what = below(8)
+      const id = o ? String(o.id) : '1'
+      log.push(`then ${['', '', '', 'read', 'group', 'today', 'all', 'nothing'][what] || 'stream'} (#${id})`)
+      if (what < 3) push(o)
+      else await [() => b.getOrder('A1', id), () => (o?.['complex-order-id'] ? b.getComplexOrder('A1', String(GROUP)) : b.getOrder('A1', id)), () => b.todayOrders('A1'), () => b.store('A1').resync(), async () => {}][what - 3]().catch(() => {})
+      if (what < 3 && chance(0.2)) push(pick(truth.find((v) => v[0].id === o?.id) ?? truth[0])) // late or twice
+      await quiet()
+      check()
+    }
+    /** What is saved that is not what the store holds. */
+    let unlike: string | undefined
+    const check = () => savedAsHeld(d!, (why) => (unlike ??= `${why}, after ${log.length} lines`))
+    /** Until what was asked because of a report is answered. */
+    const quiet = async () => {
+      for (let still = 0, asked = 0; still < 3; still = d!.calls.length + words === asked ? still + 1 : 0, asked = d!.calls.length + words) await new Promise((r) => setTimeout(r, 1))
+    }
+
+    /** One of the group took the place of another before, which no list has any more. */
+    let moved: Raw | undefined
+    if (timing && kind !== 'alone' && chance(0.6)) {
+      moved = replace(pick(latest().filter((o) => o['complex-order-id'])))
+      hidden.add(moved['replaces-order-id'])
+    }
+    /** What is held of the future. */
+    const holds = kind === 'futures' ? 1 + below(4) : 0
+    d = await desk(listed(), undefined, holds ? [{ ...long(holds), symbol: '/ESZ6', 'instrument-type': 'Future' }] : pick([[], [long(3)], [long(9)], [long(9), { ...long(9), ...option(long(9)) }]]))
+    intercept(answer)
+    /** What happens in a timed story, how much of it before the review, and after how much of the rest the server restarts, if it does. */
+    const all = timing ? 1 + below(4) : 0
+    const early = Math.floor(turn() * (all + 1))
+    const stops = timing && turn() < 0.5 ? Math.floor(turn() * (all - early + 1)) : -1
+    const stopped = timing && turn() < 0.4 ? Math.floor(turn() * (early + 1)) : -1
+    if (timing && turn() < 0.4) silent = { id: 1 + Math.floor(turn() * truth.length), from: Math.floor(turn() * (all + 1)) }
+    const restarts = async () => {
+      log.push('restart')
+      await restart(listed())
+      intercept(answer)
+      check()
+    }
+    /** After how much of all that new credentials come in, while answers to the session before are still out, and when those arrive. */
+    const renewed = timing && turn() < 0.5 ? Math.floor(turn() * (all + 1)) : -1
+    const arrive = Math.floor(turn() * 3)
+    const owed: (() => void)[] = []
+    const arrives = async () => {
+      if (owed.length) log.push('what the session before asked for is answered')
+      for (const release of owed.splice(0)) (release(), await quiet())
+      check()
+    }
+    const renews = async () => {
+      log.push('a new session')
+      const b = d!.brokerage
+      holding = owed
+      for (const o of latest()) if (turn() < 0.4) b.getOrder('A1', String(o.id)).catch(() => {})
+      if (kind !== 'alone' && turn() < 0.4) b.getComplexOrder('A1', String(GROUP)).catch(() => {})
+      if (!owed.length || turn() < 0.4) b.store('A1').resync().catch(() => {})
+      holding = undefined
+      await d!.newSession(arrive === 0 ? arrives : undefined)
+      if (arrive === 1) await arrives()
+      check()
+    }
+    /** One of the things that happen, in a new session if it is time for that. */
+    const next = async () => {
+      if (step === renewed) await renews()
+      await hears(happens())
+      if (arrive === 2) await arrives()
+      step++
+    }
+    if (!timing) for (let n = below(3); n; n--) await hears(happens())
+
+    // ---- the request
+    const accountNumber = 'A1'
+    const open = latest().filter(works)
+    const target = (asked = String((moved && chance(0.7) ? moved : open.length ? pick(open) : latest()[0]).id))
+    const grouped = open.some((o) => o['complex-order-id'])
+    const what = kind === 'futures' && chance(0.5) ? 'close' : pick(['cancel', 'cancel', 'cancel', 'cancel again', 'cancel again', 'change', 'change', ...(grouped ? ['cancel group', 'cancel group'] : []), 'close', 'bracket', 'order'])
+    const who = what !== 'cancel again' && !(kind === 'futures' && what === 'close') && chance(timing ? 0.5 : 0.35) ? stockAgent() : device()
+    const [whole, between] = [grouped && chance(0.4), chance(0.4)]
+    let first: string | undefined
+    const ask = async () => {
+      const e = d!.engine
+      if (what === 'cancel again') {
+        if (!first) {
+          lost = true
+          const { id } = await e.cancel(who, { accountNumber, ...(whole ? { complexOrderId: String(GROUP) } : { orderId: target }) })
+          lost = false
+          first = id
+          if (between) await hears(happens())
+          await e.recheck(id)
+        }
+        return e.prepareCancelAgain(who, { accountNumber, intentId: first, clientRequestId: crypto.randomUUID() })
+      }
+      if (what === 'cancel') return e.prepareCancel(who, { accountNumber, orderId: target })
+      if (what === 'cancel group') return e.prepareCancel(who, { accountNumber, complexOrderId: String(GROUP) })
+      if (what === 'change') return e.preview(who, { accountNumber, operation: 'replace', orderId: target, changes: { orderType: 'Limit', timeInForce: 'Day', price: 99 } })
+      return e.preview(who, what === 'close' ? (holds ? { ...close(), closes: true, order: { ...close().order, legs: [{ instrumentType: 'Future', symbol: '/ESZ6', quantity: size, action: 'Sell' }] } } : close(size)) : what === 'bracket' ? bracket : { accountNumber, operation: 'place', order: limitBuy() })
+    }
+    const size = 1 + below(3)
+    const [after, during, at] = [timing ? all - early : below(3), chance(0.4), pick(['orders/', 'complex-orders/'])]
+    for (let n = 0; n <= early; n++) {
+      if (n === stopped) await restarts()
+      if (n < early) await next()
+    }
+    log.push(`review: ${what}${what.startsWith('c') && what !== 'close' ? ` #${target}` : ''} by ${who.ref.kind}`)
+    let why = ''
+    let review: OrderIntent | undefined
+    /** The review made again at the moment of the send. */
+    let fresh: OrderIntent | undefined
+    try {
+      reviewing = !timing
+      review = await ask()
+      reviewing = false
+      reviewed = true
+      log.push(`reviewed: ${review.summary.join(' | ')}`)
+      check()
+      for (let n = 0; n <= after; n++) {
+        if (n === stops) await restarts()
+        if (n < after) await next()
+      }
+      if (step === renewed) await renews()
+      await arrives()
+      if (during) meanwhile = { path: at, then: () => push(happens()) }
+      log.push('send')
+      if (timing?.fresh) {
+        const again = await ask()
+        log.push(`reviewed again: ${again.summary.join(' | ')}`)
+        who.authorize(d!.engine.row(again.id)!)
+        if (again.review === 'reviewed') fresh = again
+        else why = `it is ${again.review}`
+      } else {
+        const r = await sendNow(review, who)
+        why = d!.sent.length ? '' : (r.error ?? r.outcome)
+      }
+    } catch (e) {
+      why = (e as Error).message
+    }
+    check()
+    const sent = [...d!.sent]
+    log.push(sent.length ? `SENT ${sent}` : why && `refused: ${why}`)
+    const filled = d!.brokerage.store('A1').snapshot().orders.filter((o) => o.status === 'Filled').map((o) => o.id)
+    d!.close()
+    d = undefined
+    // A line that only says that nobody knows what an entry filled shows nothing of it that a report could deny.
+    const against = [...contradicts].flatMap(([id, when]) => (when === 'since' && (review?.operation === 'cancel' || what === 'change' ? review!.summary.some((l) => l.includes(`#${id} `) && !l.startsWith(`What the entry #${id} filled`)) || id === review!.targetOrderId : now(id)!.legs.some((l: Raw) => l.symbol === (holds && what === 'close' ? '/ESZ6' : 'AAPL'))) ? [id] : []))
+    /** Did no report ever say this entry's legs, and does the review say that what it filled couldn't be read? */
+    const unread = (entry?: string) => !told.some((o) => String(o.id) === entry && o.legs) && !!review?.summary.some((l) => l.startsWith(`What the entry #${entry} filled couldn't be read`))
+    return { sent, why, log, what, review, fresh, filled, against, wrong, unread, unlike }
+  }
+
+  const [first, many] = process.env.ORDER_HISTORIES ? HISTORIES : [60001450, 150]
+  it(
+    'whatever is left out, wherever and whenever',
+    async () => {
+      const failed: string[] = []
+      const counts: Record<string, number> = {}
+      const count = (what: string) => (counts[what] = (counts[what] ?? 0) + 1)
+      for (let seed = first; seed < first + many && failed.length < 20; seed++) {
+        const full = await tell(seed)
+        count(`${full.what}, ${full.sent.length ? 'sent' : 'refused'}`)
+        if (full.unlike) failed.push(`story ${seed}: ${full.unlike}:\n  ${full.log.join('\n  ')}`)
+        for (let n = full.sent.length ? 1 : 3; n; n--) {
+          const gaps = await tell(seed, seed * 10 + n)
+          if (gaps.sent.length) count(`${full.what}, sent with gaps`)
+          if (gaps.unlike) failed.push(`story ${seed}, gaps ${n}: ${gaps.unlike}:\n  ${gaps.log.join('\n  ')}`)
+          const [, entry] = /^Changed since the review: The entry #(\d+) filled [^;]*\. Nothing was sent; review it again\.$/.exec(full.why) ?? []
+          if (gaps.sent.length && !full.sent.length && !gaps.unread(entry)) failed.push(`story ${seed}, gaps ${n}: in full it was refused (${full.why}):\n  ${full.log.join('\n  ')}\nand with gaps ${gaps.sent} went out:\n  ${gaps.log.join('\n  ')}`)
+        }
+      }
+      if (process.env.ORDER_HISTORIES) console.log(JSON.stringify(counts))
+      expect(failed).toEqual([])
+      for (const what of ['cancel', 'cancel again', 'cancel group', 'change', 'close', 'bracket']) for (const end of ['sent', 'refused', 'sent with gaps']) expect([what, end, counts[`${what}, ${end}`]]).toEqual([what, end, expect.any(Number)])
+    },
+    3_600_000
+  )
+
+  /** What a review made at the moment of the send shows otherwise than the one that was sent, besides less left to fill of an order that both list, and that tastytrade shows one again just as it was last seen. */
+  const shownOtherwise = (was: OrderIntent, now: OrderIntent, filled: string[]): string | undefined => {
+    if (was.operation !== 'cancel') return JSON.stringify([was.summary, was.effects]) === JSON.stringify([now.summary, now.effects]) ? undefined : `${now.summary} ${JSON.stringify(now.effects)}`
+    const lines = (i: OrderIntent) => new Map(i.summary.flatMap((l) => (/^#|entry #/.test(l) ? [[/^#\d+|^.*?entry #\d+/.exec(l)![0], l] as const] : [])))
+    const [before, after] = [lines(was), lines(now)]
+    const entry = (l?: string) => l?.replace(/filled [\d.]+ of/, 'filled of')
+    for (const [name, line] of after) {
+      const old = before.get(name)
+      if (old === `${line}, as last seen; tastytrade doesn't show it now`) continue
+      const listed = name.startsWith('#') || before.has(name.slice(name.indexOf('#')))
+      if (!old || !(line === old || (listed && (name.startsWith('#') ? unmoved(line) === unmoved(old) : entry(line) === entry(old))))) return `"${line}", and not "${old}"`
+    }
+    for (const [name, line] of before) if (!after.has(name) && !(name.startsWith('#') && filled.includes(name.slice(1)))) return `no "${line}"`
+    return undefined
+  }
+
+  it(
+    'whenever it is told and however it is dated: what goes out is what a review made at that moment shows',
+    async () => {
+      const failed: string[] = []
+      const counts: Record<string, number> = {}
+      const count = (what: string) => (counts[what] = (counts[what] ?? 0) + 1)
+      for (let seed = first; seed < first + many && failed.length < 20; seed++)
+        for (let turns = seed * 10; turns < seed * 10 + 3; turns++) {
+          const gaps = turns % 2 ? turns : undefined
+          const { sent, review, what, log, against, wrong, unlike } = await tell(seed, gaps, { turns, fresh: false })
+          count(`${what}, ${sent.length ? 'sent' : 'refused'}`)
+          if (unlike) failed.push(`story ${seed}, turns ${turns}: ${unlike}:\n  ${log.join('\n  ')}`)
+          if (!sent.length) continue
+          if (against.length) failed.push(`story ${seed}, turns ${turns}: ${sent} went out, though the last report of #${against} says something else of its legs:\n  ${log.join('\n  ')}`)
+          if (wrong) failed.push(`story ${seed}, turns ${turns}: ${sent} went out, though ${wrong}:\n  ${log.join('\n  ')}`)
+          const now = await tell(seed, gaps, { turns, fresh: true })
+          // Up to the send the two must have heard the same.
+          const heard = (lines: string[]) => lines.slice(0, lines.indexOf('send')).join().replace(/intent [\w-]+/g, '')
+          if (heard(now.log) !== heard(log)) {
+            count('told in another way')
+            if (process.env.ORDER_HISTORIES) console.log(`APART ${seed} ${turns}\n${log.join('\n')}\n--\n${now.log.join('\n')}`)
+            continue
+          }
+          const other = now.fresh ? shownOtherwise(review!, now.fresh, now.filled) : `nothing: ${now.why}`
+          if (other) failed.push(`story ${seed}, turns ${turns}: ${sent} went out, and a review made then shows ${other}:\n  ${log.join('\n  ')}\nand made again:\n  ${now.log.slice(now.log.indexOf('send')).join('\n  ')}`)
+        }
+      if (process.env.ORDER_HISTORIES) console.log(JSON.stringify(counts))
+      expect(failed).toEqual([])
+      for (const what of ['cancel', 'cancel again', 'cancel group', 'change', 'close', 'bracket']) for (const end of ['sent', 'refused']) expect([what, end, counts[`${what}, ${end}`]]).toEqual([what, end, expect.any(Number)])
+    },
+    3_600_000
+  )
+})
+
+describe('what an order was seen to be for never shrinks', () => {
+  const option = (strike: number, action: string, quantity: number, filled: number) => ({
+    'instrument-type': 'Equity Option',
+    symbol: `AAPL  270115C00${strike}000`,
+    quantity: String(quantity),
+    'remaining-quantity': String(quantity - filled),
+    action,
+    fills: filled ? [{ quantity: String(filled), 'fill-price': '1' }] : []
+  })
+  const buy = (quantity = 2, filled = 1) => option(100, 'Buy to Open', quantity, filled)
+  const sell = (quantity = 2, filled = 1) => option(105, 'Sell to Open', quantity, filled)
+  /** The legs a newer version shows. All of them are filled where it says they are for. `less`: what it lacks. */
+  const SHOWS: Record<string, { legs: any[]; whole?: boolean; less?: RegExp }> = {
+    'both legs': { legs: [buy(), sell()] },
+    'the first leg only': { legs: [buy()], less: /leaves out Sell to Open/ },
+    'the second leg only': { legs: [sell()], less: /leaves out Buy to Open/ },
+    'the first leg only, filled': { legs: [buy(2, 2)], less: /leaves out Sell to Open/ },
+    'the second leg only, filled': { legs: [sell(2, 2)], less: /leaves out Buy to Open/ },
+    'both legs, for what filled only': { legs: [buy(1, 1), sell(1, 1)], less: /is for 1 in one and 2 in another/ },
+    'one leg, for what filled only': { legs: [buy(1, 1)], less: /is for 1 in one and 2 in another|leaves out/ },
+    'both legs, filled': { legs: [buy(2, 2), sell(2, 2)], whole: true }
+  }
+  for (const [shows, { legs, whole }] of Object.entries(SHOWS))
+    for (const restarted of ['never', 'before it', 'after it'] as const)
+      it(`a newer version shows ${shows}; restart ${restarted}: ${whole ? 'filled' : 'not filled, and no other cancel goes out'}`, async () => {
+        const o = rawOrder({ legs: [buy(), sell()] })
+        d = await desk([o])
+        const lose = () => intercept((m) => { if (m === 'DELETE') { d!.sent.push('DELETE'); throw new Error('answer lost') } })
+        lose()
+        const accountNumber = 'A1'
+        const orderId = String(o.id)
+        const c = await d.engine.cancel(device(), { accountNumber, orderId })
+        expect(c.outcome).toBe('unknown')
+        const deletes = [...d.sent]
+        const newer = { ...o, legs, 'updated-at': o['updated-at'] + 10 }
+        if (restarted === 'before it') await restart([])
+        d.socket().push('Order', newer)
+        if (restarted === 'after it') await restart([newer])
+        const text = () => orderStatusText(d!.brokerage.snapshot('A1').orders.find((x) => x.id === orderId)!)
+        expect(text()).toBe(whole ? 'Filled' : SHOWS[shows].less ? 'Live, unconfirmed' : 'Live')
+        // Shown as tastytrade reported it, and in doubt where a report says less than an earlier one.
+        const doubt = d.brokerage.store('A1').order(orderId)!.uncertain
+        if (SHOWS[shows].less) expect(doubt).toMatch(SHOWS[shows].less!)
+        else expect(doubt).toBeUndefined()
+        const [seen] = d.engine.view(c.id)!.broker!.orders
+        expect([d.engine.view(c.id)!.outcome, seen.id, seen.status]).toEqual(whole ? ['settled', orderId, 'Filled'] : ['unknown', orderId, 'Live'])
+        expect([4, undefined]).toContain(seen.quantity)
+        lose()
+        const next = await d.engine.cancel(device('another'), { accountNumber, orderId }).catch((e) => ({ outcome: 'refused', error: (e as Error).message }))
+        expect(next.outcome).toBe('refused')
+        expect(deletes).toHaveLength(1)
+        expect(d.sent.filter((x) => x === 'DELETE')).toHaveLength(restarted === 'never' ? 1 : 0)
+        // Nor is a change of it reviewed on part of it.
+        await expect(d.engine.preview(device(), change(orderId))).rejects.toThrow()
+      })
+
+  it('a leg no version showed before is part of it from then on: the order is not filled until that is', async () => {
+    const o = rawOrder({ legs: [buy(2, 2)] })
+    d = await desk([o])
+    d.socket().push('Order', { ...o, legs: [buy(2, 2), sell()], 'updated-at': o['updated-at'] + 10 })
+    const status = () => orderStatusText(d!.brokerage.snapshot('A1').orders[0])
+    expect(status()).toBe('Live, unconfirmed')
+    d.socket().push('Order', { ...o, legs: [sell(2, 2)], 'updated-at': o['updated-at'] + 20 })
+    expect(status()).toBe('Live, unconfirmed')
+    d.broker.orders = [{ ...o, legs: [buy(2, 2), sell(2, 2)], 'updated-at': o['updated-at'] + 20 }]
+    await until(() => status() === 'Filled')
+  })
+})
+
+describe('a value tastytrade sent that cannot be read never decides a send', () => {
+  const NUMBERS = { missing: undefined, null: null, 'an empty text': '', words: 'n/a', 'an object': {}, 'a list': ['1'], 'true': true, 'below zero': -1 }
+  const position = (over: Record<string, unknown> = {}) => ({ 'account-number': 'A1', symbol: 'AAPL', 'instrument-type': 'Equity', quantity: '2', 'quantity-direction': 'Long', ...over })
+  /** What tastytrade answers when asked for the positions. */
+  const positions = (...items: any[]) => intercept((m, p) => m === 'GET' && p === 'positions' && { data: { items: structuredClone(items) } })
+  /** Nothing goes out: a refusal with the reason. */
+  const refuses = async (send: Promise<{ outcome: string; error?: string }>, why: RegExp) => {
+    const before = d!.sent.length
+    const r = await send.catch((e) => ({ outcome: 'refused', error: (e as Error).message }))
+    expect(r).toEqual(expect.objectContaining({ outcome: 'refused', error: expect.stringMatching(why) }))
+    expect(d!.sent).toHaveLength(before)
+  }
+
+  const POSITION: Record<string, Record<string, unknown>> = {
+    quantity: NUMBERS,
+    'quantity-direction': { missing: undefined, null: null, 'an empty text': '', 'another word': 'Sideways', 'a number': 1 },
+    symbol: { missing: undefined, null: null, 'an empty text': '', 'a number': 5 }
+  }
+  for (const [name, request] of Object.entries({ 'a bracket': bracket, 'a close': close() }))
+    for (const [field, value, what] of Object.entries(POSITION).flatMap(([field, values]) => Object.entries(values).map(([what, value]) => [field, value, what] as const)))
+      it(`${name}, the position's ${field}: ${what}`, async () => {
+        d = await desk()
+        positions(position())
+        await d.brokerage.store('A1').resync()
+        const held = await d.engine.preview(device(), request)
+        const other = await d.engine.preview(device(), request)
+        positions(position({ [field]: value }))
+        await refuses(sendNow(held), /can't be read/)
+        await refuses(d.engine.preview(device(), request).then((i) => ({ outcome: i.review })), /can't be read/)
+        // In a list read whole, for the state everything else is decided on.
+        await d.brokerage.store('A1').resync()
+        positions(position())
+        await refuses(sendNow(other), /can't be read/)
+        // Read again, and readable: it goes out.
+        await d.brokerage.store('A1').resync()
+        expect((await sendNow(await d.engine.preview(device(), request))).outcome).toBe('accepted')
+      })
+
+  it('a position the account stream sent unreadable is neither what it was nor gone', async () => {
+    for (const over of [{ quantity: null }, { quantity: 'n/a' }, { 'quantity-direction': undefined }]) {
+      d = await desk()
+      positions(position())
+      await d.brokerage.store('A1').resync()
+      const [i, j] = [await d.engine.preview(device(), bracket), await d.engine.preview(device(), close())]
+      d.gate.live = new Promise(() => {}) // the read it starts does not come back
+      d.socket().push('CurrentPosition', position(over))
+      expect(d.brokerage.snapshot('A1').positions.map((p) => p.quantity)).toEqual([2])
+      await refuses(sendNow(i), /can't be read|still loading/)
+      await refuses(sendNow(j), /can't be read|still loading/)
+      expect(d.brokerage.store('A1').positionClaims('AAPL')).toContain(undefined)
+      d.close()
+      d = undefined
+    }
+  })
+
+  it('numbers in digits, a zero and no positions at all are read as what they are', async () => {
+    const held: Record<string, any[]> = {
+      digits: [position({ quantity: '2.0' })],
+      number: [position({ quantity: 2 })],
+      zero: [position({ quantity: 0, 'quantity-direction': 'Zero' })],
+      'zero in digits': [position({ quantity: '0', 'quantity-direction': null })],
+      none: [],
+      'one in another symbol that cannot be read': [position({ symbol: 'MSFT', quantity: null })]
+    }
+    for (const [what, items] of Object.entries(held)) {
+      d = await desk()
+      positions(...items)
+      await d.brokerage.store('A1').resync()
+      const r = await sendNow(await d.engine.preview(device(), bracket))
+      expect({ what, outcome: r.outcome, sent: d.sent }).toEqual({ what, outcome: 'accepted', sent: ['POST complex-orders'] })
+      d.close()
+      d = undefined
+    }
+    d = await desk()
+    const flat = await d.engine.preview(device(), bracket)
+    positions(position({ quantity: '2', 'quantity-direction': 'Short' }))
+    await refuses(sendNow(flat), /The AAPL position changed since review \(0 → -2\)/)
+  })
+
+  const leg = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open', fills: [] }
+  const legsWith = (over: Record<string, unknown>) => ({ legs: [{ ...leg, ...over }] })
+  /** field: what an order says instead of a value of it that can be read. */
+  const ORDER: Record<string, Record<string, Record<string, unknown>>> = {
+    status: { missing: { status: undefined }, null: { status: null }, 'an empty text': { status: '' }, 'a number': { status: 4 } },
+    legs: { missing: { legs: undefined }, none: { legs: [] }, 'an object': { legs: {} }, 'no symbol': legsWith({ symbol: null }), 'an unknown action': legsWith({ action: 'Hold' }) },
+    quantity: Object.fromEntries(Object.entries(NUMBERS).map(([k, v]) => [k, legsWith({ quantity: v })])),
+    'remaining-quantity': Object.fromEntries(Object.entries(NUMBERS).filter(([k]) => k !== 'missing' && k !== 'null').map(([k, v]) => [k, legsWith({ 'remaining-quantity': v })])),
+    fills: {
+      'an object': legsWith({ fills: {} }),
+      ...Object.fromEntries(Object.entries(NUMBERS).map(([k, v]) => [`its quantity ${k}`, legsWith({ fills: [{ quantity: v, 'fill-price': '1' }] })]))
+    },
+    cancellable: { words: { cancellable: 'yes' }, 'a number': { cancellable: 1 } },
+    editable: { words: { editable: 'yes' }, 'a number': { editable: 1 } },
+    price: Object.fromEntries(Object.entries(NUMBERS).filter(([k]) => k !== 'below zero').map(([k, v]) => [k, { price: v }])),
+    'price-effect': { missing: { 'price-effect': undefined }, 'another word': { 'price-effect': 'Free' } },
+    'stop-trigger': { missing: { 'order-type': 'Stop', 'stop-trigger': undefined }, words: { 'stop-trigger': 'n/a' } },
+    'order-type': { missing: { 'order-type': undefined }, 'a number': { 'order-type': 1 } },
+    'time-in-force': { missing: { 'time-in-force': undefined }, 'an empty text': { 'time-in-force': '' } }
+  }
+  const progress = ['status', 'legs', 'quantity', 'remaining-quantity', 'fills']
+  const cancel = (o: any) => d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+  /** What a cancel's review shows of an order besides: an earlier review goes out only while it says the same. */
+  const shown = ['legs', 'quantity', 'price', 'price-effect', 'order-type', 'time-in-force']
+  /** Every send that rests on an order, the fields it reads of it, and for one that goes out only without a working order: a finished one, not heard of before. */
+  const SENDS: Record<string, { reads: string[]; shows?: string[]; finished?: Record<string, unknown>; review: (o: any) => Promise<any> }> = {
+    'a change': { reads: Object.keys(ORDER), review: (o) => d!.engine.preview(device(), { ...change(o.id), changes: { ...change(o.id).changes, price: 1.2 } }) },
+    'a close in its symbol': { reads: progress, review: () => d!.engine.preview(device(), close()) },
+    'a bracket in its symbol': { reads: progress, finished: { status: 'Cancelled', cancellable: false, editable: false }, review: () => d!.engine.preview(device(), bracket) },
+    'a cancel': { reads: ['status'], shows: shown, review: cancel },
+    'another cancel after one without an answer': {
+      reads: [...progress, 'cancellable'],
+      shows: shown,
+      review: async (o) => {
+        const first = d!.engine.list().find((i) => i.outcome === 'unknown') ?? (await d!.engine.cancel(device(), { accountNumber: 'A1', orderId: String(o.id) }))
+        if (!d!.engine.view(first.id)!.cancelAgain) await d!.engine.recheck(first.id)
+        return d!.engine.prepareCancelAgain(device(), { accountNumber: 'A1', intentId: first.id, clientRequestId: crypto.randomUUID() })
+      }
+    }
+  }
+  for (const [name, { reads, shows, finished, review }] of Object.entries(SENDS))
+    for (const [field, values] of Object.entries(ORDER))
+      for (const [what, over] of Object.entries(values))
+        it(`${name}, the order's ${field}: ${what}: ${reads.includes(field) ? 'refused' : 'sent'}`, async () => {
+          const o = rawOrder({ legs: [leg], ...finished })
+          d = await desk(finished ? [] : [o], undefined, [long(2)])
+          intercept((m, p) => {
+            if (m === 'GET' && p === 'orders') return { data: { items: structuredClone(d!.broker.orders) } }
+            if (m !== 'DELETE') return undefined
+            d!.sent.push('DELETE')
+            throw new Error('answer lost')
+          })
+          const i = await review(o)
+          const j = await review(o)
+          expect([i.review, j.review]).toEqual(['reviewed', 'reviewed'])
+          const before = d.sent.length
+          // Known from another read, then also in the send's and the review's own.
+          const bad = { ...o, ...over, 'updated-at': o['updated-at'] + 10 }
+          if (reads.includes(field)) {
+            d.socket().push('Order', structuredClone(bad))
+            await refuses(sendNow(i), /can't be read|remains/)
+            d.broker.orders = [bad]
+            await d.brokerage.getOrder('A1', String(o.id))
+            await refuses(sendNow(j), /can't be read|remains/)
+            // A review that only warns of it is not sent either.
+            const warns = (x: any) => x.warnings.some((w: any) => w.code === 'uncertain_order' && w.message.includes("can't be read"))
+            await refuses(review(o).then((x) => (warns(x) ? sendNow(x) : { outcome: x.review })), /can't be read|remains|cannot be cancelled again|only for orders|only while/)
+          } else {
+            d.broker.orders = [bad]
+            await d.brokerage.getOrder('A1', String(o.id))
+            if (shows?.includes(field) || (shows && over['order-type'])) {
+              await refuses(sendNow(i), /^Changed since the review: #\d+ .*Nothing was sent; review it again/)
+              // The next review says what can't be read, and goes out.
+              await sendNow(await review(o))
+            } else await sendNow(i)
+            expect(d.sent).toHaveLength(before + 1)
+          }
+        })
+
+  it('a missing cancellable flag still means no', async () => {
+    const o = rawOrder({ legs: [leg], cancellable: undefined })
+    d = await desk([o])
+    intercept((m, p) => (m === 'GET' && p === 'orders' ? { data: { items: structuredClone([o]) } } : m === 'DELETE' && Promise.reject(new Error('answer lost'))))
+    const first = await d.engine.cancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+    await d.engine.recheck(first.id)
+    expect(d.engine.view(first.id)).toMatchObject({ outcome: 'unknown', broker: { orders: [{ cancellable: false }] } })
+    expect(d.engine.view(first.id)!.cancelAgain ?? []).toEqual([])
+  })
+
+  it('a finished order for an amount of money, which names no quantity, holds back no bracket', async () => {
+    d = await desk([rawOrder({ status: 'Filled', 'order-type': 'Notional Market', price: undefined, legs: [{ ...leg, quantity: undefined, 'remaining-quantity': '0', fills: [{ quantity: '0.4', 'fill-price': '250' }] }] })])
+    expect((await sendNow(await d.engine.preview(device(), bracket))).outcome).toBe('accepted')
   })
 })

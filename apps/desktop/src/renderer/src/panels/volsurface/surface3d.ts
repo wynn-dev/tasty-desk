@@ -23,6 +23,8 @@ import type { Stage, View } from './stage'
 
 const MORPH_MS = 240
 const HALF_Y = 0.46
+/** Between the IV labels and the edge of the box they name. */
+const IV_GAP = 8
 const AMBER: readonly number[] = [0.878, 0.639, 0.212]
 
 const AXIS_TITLE: Record<SurfaceAxis, string> = { strike: 'Strike', moneyness: 'Moneyness', delta: 'Delta' }
@@ -296,7 +298,11 @@ export class Surface3D implements View {
     const roomy = w > 520 && h > 300
     const g = this.build(Math.round((w / Math.max(1, h)) * 20) / 20, roomy)
     if (!g) return
-    const cam = (this.cam = makeCamera(this.pose, this.half, w, h, roomy ? { left: 52, right: 84, top: 24, bottom: 24 } : { left: 38, right: 38, top: 14, bottom: 22 }))
+    // however the box is turned, its IV labels fit beside it
+    ctx.font = FONT
+    const scale = this.m.scale!
+    const ivW = Math.ceil(Math.max(...scale.ticks.map((t) => ctx.measureText(ivTick(t, scale) + '%').width))) + IV_GAP + 4
+    const cam = (this.cam = makeCamera(this.pose, this.half, w, h, roomy ? { left: Math.max(52, ivW), right: 84, top: 24, bottom: 24 } : { left: Math.max(38, ivW), right: 38, top: 14, bottom: 22 }))
     const turning = !!this.morph
     this.room(ctx, cam, g, turning)
     if (!this.hold.draw(ctx, g.scene, cam, w, h)) text(ctx, 'Restoring the graphics context…', w / 2, h / 2, c.muted, 'center')
@@ -442,14 +448,20 @@ export class Surface3D implements View {
       const s = m.scale!
       const every = Math.max(1, Math.ceil((s.ticks.length * 13) / tall))
       edge([v[0] * hx, -hy, v[1] * hz], [v[0] * hx, hy, v[1] * hz])
+      // whole or not at all: zoomed in, the box reaches past the panel
+      const iv = (name: string, x: number, y: number, color: string, font = FONT) => {
+        ctx.font = font
+        if (x - ctx.measureText(name).width < 2 || x > w - 2 || y < 6 || y > h - 6) return
+        if (taken.text(ctx, name, x, y, 'right', font)) text(ctx, name, x, y, color, 'right', font)
+      }
       s.ticks.forEach((t, i) => {
         if (i % every || (i === 0 && s.ticks.length > 3)) return
         const p = project(cam, [v[0] * hx, this.y(t), v[1] * hz])
         line(ctx, p[0] - 4, p[1], p[0], p[1], c.strong)
-        if (taken.text(ctx, ivTick(t, s) + '%', p[0] - 8, p[1], 'right')) text(ctx, ivTick(t, s) + '%', p[0] - 8, p[1], c.muted, 'right')
+        iv(ivTick(t, s) + '%', p[0] - IV_GAP, p[1], c.muted)
       })
       const top = project(cam, [v[0] * hx, hy, v[1] * hz])
-      if (roomy && taken.text(ctx, 'IV', top[0] - 8, top[1] - 15, 'right')) text(ctx, 'IV', top[0] - 8, top[1] - 15, c.text, 'right', FONT_TITLE)
+      if (roomy) iv('IV', top[0] - IV_GAP, top[1] - 15, c.text, FONT_TITLE)
     }
 
     // expirations, the selected one first so it always has its label
@@ -517,7 +529,8 @@ export class Surface3D implements View {
     if (on && sel?.point) {
       drop(on, 'rgba(224, 163, 54, 0.5)')
       const [x, y] = ring(on, c.accent)
-      if (!over) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
+      // out of the picture, zoomed in: its tag would be cut
+      if (!over && y > 0 && y < h) tag(ctx, `${strikeText(sel.point.strike)}  ${pct(sel.point.iv)}%`, x, y < 27 ? Math.min(y + 19, h - 9) : y - 19, { fg: '#111111', bg: c.accent, x0: 4, x1: w - 4 })
     }
     if (over && hover) {
       drop(over, 'rgba(255, 255, 255, 0.55)')

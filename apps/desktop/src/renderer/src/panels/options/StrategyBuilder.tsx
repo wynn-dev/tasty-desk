@@ -6,6 +6,7 @@ import type { ChainExpiration, ChainStrike, Instrument, LinkColor, OptionChain }
 import { tasty } from '../../api'
 import { ActButton } from '../../components/ActButton'
 import { Icon, Seg } from '../../components/common'
+import { SideScroll } from '../../components/SideScroll'
 import { fmtExact, fmtMoney, fmtPrice } from '../../format'
 import { getLiveIv, getLiveQuote, getQuote, useQuoteSubscriptions, useThrottledQuotes } from '../../store/quotes'
 import { defaultFar, farExpirations, legKey, legsOf, liveT, NEEDS_RIGHT, PAIR, place, usualDelta, usualSide, whole, widthPoints, type BuilderChoice, type Placement } from './builder'
@@ -215,13 +216,14 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
 
   return (
     <section className="sb" aria-label="Strategy builder">
-      <div className="sb-tabs" role="tablist">
-        {KINDS.map((k) => (
-          <button key={k.kind} role="tab" aria-selected={k.kind === c.kind} className={k.kind === c.kind ? 'on' : ''} onClick={() => pickKind(k.kind)}>
-            {k.label}
-          </button>
-        ))}
-        <span className="spacer" />
+      <div className="sb-tabs">
+        <SideScroll role="tablist" chosen={c.kind}>
+          {KINDS.map((k) => (
+            <button key={k.kind} role="tab" aria-selected={k.kind === c.kind} className={k.kind === c.kind ? 'on' : ''} onClick={() => pickKind(k.kind)}>
+              {k.label}
+            </button>
+          ))}
+        </SideScroll>
         <button className="icon" onClick={onClose} aria-label="Close strategy builder" title="Close">
           <Icon name="close" />
         </button>

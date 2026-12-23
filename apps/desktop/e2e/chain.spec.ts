@@ -81,6 +81,10 @@ async function painted(page: Page): Promise<() => Promise<string[]>> {
       el.__labels.add(label)
       draw.call(this, label, x, y)
     }
+    ctx.strokeRect = function (this: CanvasRenderingContext2D, ...box: [number, number, number, number]) {
+      el.__labels.add('stroke')
+      CanvasRenderingContext2D.prototype.strokeRect.apply(this, box)
+    }
   })
   return () => grid(page).evaluate((el: any) => [...el.__labels])
 }
@@ -126,13 +130,24 @@ test('a strike shows a position and an order on the same contract, and every exp
 
   // Twelve calls held, ten more bid for and ten offered: every mark is on the strike.
   const labels = await painted(page)
+  const { atm: held } = await read<{ atm: number }>(page, 'levels')
+  /** Where every column is: a mark that comes or goes moves none of them. */
+  const columns = async () => {
+    const ids = await read<string[]>(page, 'columns')
+    return Promise.all([...ids, 'strike'].map(async (id) => `${id} ${(await read<{ x: number }>(page, 'cellPoint', held, id)).x}`))
+  }
+  // every quote is in, so no column is still to grow
+  await expect.poll(() => grid(page).evaluate((el: any) => [...Array(el.__grid.rowCount()).keys()].every((r) => /\d/.test(el.__grid.getRow(r).cAsk) && /\d/.test(el.__grid.getRow(r).pAsk)))).toBe(true)
+  const steady = await columns()
   const call = (await read<{ call: string }>(page, 'getRow', (await read<{ atm: number }>(page, 'levels')).atm)).call
   const leg = (action: string, quantity: number) => [{ instrumentType: 'Equity Option', symbol: call, quantity, action }]
   await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 90, priceEffect: 'Debit', legs: leg('Buy to Open', 12) })
   await expect.poll(labels).toContain('+12')
   await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 0.01, priceEffect: 'Debit', legs: leg('Buy to Open', 10) })
   await placeOrder(page, { orderType: 'Limit', timeInForce: 'Day', price: 99, priceEffect: 'Credit', legs: leg('Sell to Close', 10) })
-  await expect.poll(labels).toEqual(expect.arrayContaining(['B10', 'S10']))
+  await expect.poll(() => read<string>(page, 'describe', held)).toMatch(/Long 12 call(?=[^]*Buy 10 call)[^]*Sell 10 call/)
+  await expect.poll(labels).toEqual(expect.arrayContaining(['+12', 'stroke']))
+  expect(await columns()).toEqual(steady)
 
   // The marks take no room from the prices: every digit fits its column (6 px of
   // it padding), and the last column can be scrolled to.
@@ -163,6 +178,15 @@ test('a strike shows a position and an order on the same contract, and every exp
   await page.getByLabel('Extrinsic value').check()
   await page.keyboard.press('Escape')
   await expect.poll(() => read<string[]>(page, 'columns')).toContain('cExtrinsic')
+  // With room for them, the orders on the strike have their numbers too.
+  const body = chain.locator('.panel').first()
+  await body.evaluate((el) => (el.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${innerWidth}px;height:400px`))
+  await expect.poll(labels).toEqual(expect.arrayContaining(['B10', 'S10']))
+  await body.evaluate(async (el) => {
+    el.style.cssText = ''
+    // the size is seen after the first frame, painted in the second
+    for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame(done))
+  })
   const stale = await grid(page).evaluate(
     (el: any) =>
       new Promise<number>((done) => {
@@ -186,15 +210,135 @@ test('a strike shows a position and an order on the same contract, and every exp
   // An expiration this near has its moves between the same strikes as spot.
   await pickSymbol(chain, 'SPY')
   await expect.poll(() => read<{ call: string } | null>(page, 'getRow', 0).then((r) => r?.call)).toMatch(/^SPY /)
-  await chain.locator('.exp-strip button').first().click()
+  // The panel is about as low as shows the strip of dates: choose there, on screen or not.
+  await chain.locator('.exp-strip button').first().dispatchEvent('click')
   await expect.poll(() => read<{ sigmas: unknown[] }>(page, 'levels').then((l) => l?.sigmas?.length)).toBeGreaterThan(0)
   const names = await painted(page)
   await expect
     .poll(async () => {
       const { sigmas } = await read<{ sigmas: { sigma: number; at: number }[] }>(page, 'levels')
       const [first, last] = await read<[number, number]>(page, 'visibleRows')
-      const on = await names()
+      // two on spot's own line are named together: "±1 ±2σ"
+      const on = (await names()).flatMap((name) => (/^[+−±]1 [+−±]2σ$/.test(name) ? [`${name.slice(0, 2)}σ`, name.slice(3)] : [name]))
       return sigmas.filter((s) => s.at > first && s.at <= last && !on.includes(`${s.sigma > 0 ? '+' : '−'}${Math.abs(s.sigma)}σ`) && !on.includes(`±${Math.abs(s.sigma)}σ`))
     }, { timeout: 15_000 })
     .toEqual([])
+})
+
+test('spot’s tag covers no strike and no other name, at any width of the panel', async () => {
+  test.setTimeout(120_000)
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  for (const symbol of ['AAPL', 'SPX', 'SPY']) {
+    await pickSymbol(chain, symbol)
+    await expect.poll(() => read<{ call: string } | null>(page, 'getRow', 0).then((r) => r?.call)).toMatch(symbol === 'SPX' ? /^SPXW? / : new RegExp(`^${symbol} `))
+    // The first date's expected moves are on spot's own line, or close to it.
+    await chain.locator('.exp-strip button').first().click()
+    await expect.poll(() => read<{ sigmas: unknown[] }>(page, 'levels').then((l) => l?.sigmas?.length)).toBeGreaterThan(0)
+    const look = () =>
+      chain.locator('.panel').first().evaluate(async (panel: HTMLElement) => {
+        const canvas = panel.querySelector('canvas.grid-canvas') as any
+        const ctx = canvas.getContext('2d') as CanvasRenderingContext2D
+        const { fillText, fillRect } = CanvasRenderingContext2D.prototype
+        type Drawn = { is: string; bold: boolean; l: number; r: number; t: number; b: number }
+        let drawn: Drawn[] = []
+        const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+        const probe = document.createElement('canvas').getContext('2d')!
+        probe.fillStyle = accent
+        ctx.fillRect = function (x, y, w, h) {
+          // the tag, not spot's line
+          if (this.fillStyle === probe.fillStyle && h > 2) drawn.push({ is: 'tag', bold: false, l: x, r: x + w, t: y, b: y + h })
+          fillRect.call(this, x, y, w, h)
+        }
+        ctx.fillText = function (s: string, x: number, y: number) {
+          const w = this.measureText(s).width
+          const l = this.textAlign === 'center' ? x - w / 2 : this.textAlign === 'right' ? x - w : x
+          drawn.push({ is: s, bold: /600|700|bold/.test(this.font), l, r: l + w, t: y - 4, b: y + 4 })
+          fillText.call(this, s, x, y)
+        }
+        const bad: string[] = []
+        const seen = { tag: 0, head: 0 }
+        for (let w = 200; w <= innerWidth; w += 12) {
+          drawn = []
+          panel.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:460px`
+          // the size is seen after the first frame, painted in the second
+          for (let i = 0; i < 3; i++) await new Promise((done) => requestAnimationFrame(done))
+          const { price } = canvas.__grid.levels()
+          const tag = drawn.filter((d) => d.is === 'tag').at(-1)
+          const named = drawn.filter((d) => /\d/.test(d.is) && Math.abs(Number(d.is.replace(/[^\d.]/g, '')) - price) < price * 0.001 && !d.bold)
+          if (!named.length) bad.push(`${w}: spot is nowhere`)
+          if (!tag) {
+            seen.head++
+            if (named.some((d) => d.t > 37)) bad.push(`${w}: spot has no ground`)
+            continue
+          }
+          seen.tag++
+          const mid = (tag.t + tag.b) / 2
+          for (const d of drawn) {
+            if (d.is === 'tag' || Math.abs((d.t + d.b) / 2 - mid) > 20 || named.includes(d)) continue
+            if (d.l < tag.r && d.r > tag.l && (d.bold || (d.t < tag.b && d.b > tag.t))) bad.push(`${w}: ${d.is}`)
+          }
+        }
+        delete (ctx as any).fillText
+        delete (ctx as any).fillRect
+        panel.style.cssText = ''
+        return { bad, both: seen.tag > 0 }
+      })
+    await expect(async () => expect(await look(), symbol).toEqual({ bad: [], both: true })).toPass({ timeout: 40_000 })
+  }
+})
+
+test('figures, dates and strategies fade only where more of them are hidden, and the mouse wheel moves them', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').first().click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  const chain = panel(page, 'chain')
+  await pickSymbol(chain, 'AAPL')
+  await chain.getByRole('button', { name: 'Strategy' }).click()
+  await expect(chain.locator('.sb-legs tbody tr').first()).toBeVisible({ timeout: 20_000 })
+  const size = async (w: number, h: number) => {
+    await chain.locator('.panel').first().evaluate((el, [w, h]) => void (el.style.cssText = `position:fixed;left:0;top:0;z-index:1500;width:${w}px;height:${h}px`), [w, h])
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  }
+  const rows = { figures: chain.locator('.opt-header'), dates: chain.locator('.exp-strip'), strategies: chain.getByRole('tablist') }
+  /** How wide each side fades, and how much is hidden there. */
+  const sides = (row: (typeof rows)['dates']) =>
+    row.evaluate((el) => {
+      const css = getComputedStyle(el)
+      return { fade: ['--cut-left', '--cut-right'].map((name) => Math.round(parseFloat(css.getPropertyValue(name)))), hidden: [Math.round(el.scrollLeft), Math.round(el.scrollWidth - el.clientWidth - el.scrollLeft)], masked: css.maskImage.includes('gradient') }
+    })
+  const fades = (hidden: number[]) => ({ fade: hidden.map((h) => (h <= 1 ? 0 : Math.min(24, h))), hidden, masked: hidden.some((h) => h > 1) })
+
+  await size(290, 640)
+  for (const [name, row] of Object.entries(rows)) {
+    await expect(row, name).toBeVisible()
+    const start = await sides(row)
+    expect(start.hidden[1], name).toBeGreaterThan(40)
+    expect(start, name).toEqual(fades(start.hidden))
+    const hidden = start.hidden[0]! + start.hidden[1]!
+    await row.hover()
+    // to the end, a step from it, and back to the start
+    for (const [turn, left] of [[5000, hidden], [-40, hidden - 40], [-5000, 0]] as const) {
+      await page.mouse.wheel(0, turn)
+      await expect.poll(() => sides(row), { message: `${name} after ${turn}` }).toEqual(fades([left, hidden - left]))
+    }
+  }
+  // The strategy in use is in view, clear of the fade.
+  const tabs = rows.strategies.getByRole('tab')
+  await tabs.last().evaluate((el: HTMLElement) => el.click())
+  await expect.poll(async () => (await sides(rows.strategies)).hidden[1]).toBe(0)
+  await rows.figures.evaluate((el) => void (el.scrollLeft = 5000))
+
+  // Wide enough for all of it: no fade, also when the end was in view. The figures wrap where they can.
+  for (const [w, h] of [[1000, 640], [700, 640], [420, 640]] as const) {
+    await size(w, h)
+    await expect.poll(async () => (await sides(rows.figures)).masked, { message: `figures at ${w}` }).toBe(false)
+    if (w === 1000) await expect.poll(() => sides(rows.strategies)).toEqual(fades([0, 0]))
+  }
 })

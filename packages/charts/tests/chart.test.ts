@@ -322,20 +322,21 @@ describe('interaction', () => {
     expect(dragTo(chart, p, 3.1, 2.94)).toEqual({ during: '2.95', after: '2.95', reported: 2.95 })
     expect(dragTo(chart, p, 2.95, 3.16)).toEqual({ during: '3.2', after: '3.2', reported: 3.2 })
     // an order's own price too, whatever the axis shows
-    chart.setOrders([{ id: 'o2', price: 117.53125, quantity: 2, side: 'buy', label: 'LMT' }])
+    chart.setOrders([{ id: 'o2', price: 3.03125, quantity: 2, side: 'buy', label: 'LMT' }])
     chart.render(p)
-    expect(p.main.texts()).toContain('BUY 2 LMT  117.53125')
+    expect(p.main.texts()).toContain('BUY 2 LMT  3.03125')
     chart.setPriceSnap(null)
     expect(dragTo(chart, p, 3.1, 2.94).reported).toBe(2.9)
   })
   describe('orders at one price', () => {
     /** Orders drawn `at` px from one another, painted in this order (the last on top), and where each × is drawn. */
-    const stacked = (lines: { id: string; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
+    const stacked = (lines: { id: string; order?: string; label?: string; quantity?: number; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
       const onOrderCancel = vi.fn()
       const onOrderDrag = vi.fn()
       const { chart, p } = makeChart({ onOrderCancel, onOrderDrag })
-      const y = chart.mainScale.toY(chart.series.close[499]! - 1)
+      let y = 0
       const set = (list: typeof lines) => {
+        y = chart.mainScale.toY(chart.series.close[499]! - 1)
         chart.setOrders(list.map(({ at = 0, ...o }) => ({ price: chart.mainScale.fromY(y + at), quantity: 1, side: 'buy', label: 'LMT', ...o })))
         chart.render(p)
       }
@@ -354,7 +355,8 @@ describe('interaction', () => {
     }
     it('the × names every order there, the one painted on top first', () => {
       const { cross, click, onOrderCancel } = stacked([{ id: 'day' }, { id: 'gtc' }])
-      click(cross[1]!)
+      expect(cross).toHaveLength(1)
+      click(cross[0]!)
       expect(onOrderCancel.mock.calls).toEqual([[['gtc', 'day']]])
     })
     it('a × painted alone names its own order, wherever its line was before', () => {
@@ -365,10 +367,152 @@ describe('interaction', () => {
       click(at[1]!)
       expect(onOrderCancel.mock.calls).toEqual([[['b']], [['a']]])
     })
-    it('a × hidden under the label of an order that has none cancels nothing', () => {
+    it('a × beside an order that has none names only the others', () => {
       const { cross, click, onOrderCancel } = stacked([{ id: 'under' }, { id: 'top', cancellable: false }])
+      expect(cross).toHaveLength(1)
       click(cross[0]!)
-      expect(onOrderCancel).not.toHaveBeenCalled()
+      expect(onOrderCancel.mock.calls).toEqual([[['under']]])
+    })
+    /** The boxes painted under the orders' labels and ×. */
+    const labels = (p: { main: RecordingPainter }) => {
+      const { ops } = p.main
+      return ops.flatMap((o, i) => {
+        const box = ops[i - 1]
+        return o.op === 'text' && box?.op === 'fillRect' && /^(BUY|SELL|B|S) |^×$|^\d+( orders)?$/.test(o.text) ? [{ text: o.text, x: box.x, y: box.y, w: box.w, h: box.h }] : []
+      })
+    }
+    it.each([0, 5, 12, 17, 19, 40])('two orders %d px apart each have their own label, none over another', (at) => {
+      const { chart, p } = stacked([{ id: 'a' }, { id: 'b', at }])
+      const all = labels(p)
+      expect(all.filter((l) => l.text.startsWith('BUY'))).toHaveLength(2)
+      expect(all.filter((l) => l.text === '×')).toHaveLength(at < 18 ? 1 : 2)
+      for (const [i, m] of all.entries()) {
+        expect(m.x).toBeGreaterThanOrEqual(0)
+        expect(m.x + m.w).toBeLessThanOrEqual(chart.plotWidth)
+        for (const n of all.slice(i + 1)) expect(m.x < n.x + n.w && n.x < m.x + m.w && m.y < n.y + n.h && n.y < m.y + m.h, `${m.text} over ${n.text}`).toBe(false)
+      }
+    })
+    it.each(['mouse', 'touch'] as const)('%s: a drag by a label moves the order it names, also over another line', (pointer) => {
+      const { chart, p, onOrderDrag } = stacked([{ id: 'a' }, { id: 'b' }, { id: 'fixed', draggable: false }])
+      const own = labels(p).filter((l) => l.text.startsWith('BUY'))
+      expect(own).toHaveLength(3)
+      for (const l of own) {
+        const [x, y] = [l.x + l.w / 2, l.y + l.h / 2]
+        chart.handleGesture(down(x, y, pointer))
+        chart.handleGesture(move(x, y - 40, pointer))
+        chart.handleGesture(up(x, y - 40, pointer))
+      }
+      expect(onOrderDrag.mock.calls.map((c) => [c[0], c[2]]).sort()).toEqual([['a', ['a']], ['b', ['b']]])
+    })
+    it('a chart too narrow for labels side by side says how many orders there are', () => {
+      const { chart, p, click, onOrderCancel } = stacked([{ id: 'a' }, { id: 'b' }])
+      chart.resize(260, 600)
+      chart.render(p)
+      const [cross, count, ...more] = labels(p)
+      expect([cross!.text, count!.text, more.length]).toEqual(['×', '2 orders', 0])
+      expect(count!.x).toBeGreaterThan(0)
+      click({ x: cross!.x + 5, y: cross!.y + 5 })
+      expect(onOrderCancel.mock.calls).toEqual([[['b', 'a']]])
+    })
+    const narrow = (lines: Parameters<typeof stacked>[0], width: number) => {
+      const it = stacked(lines)
+      it.chart.resize(width, 600)
+      it.chart.render(it.p)
+      // the prices have another scale now: as far apart as asked again
+      it.set(lines)
+      return it
+    }
+    it('counts orders, not lines: a stop-limit with its trigger beside it is one', () => {
+      const stopLimit = [{ id: 'a', label: 'STP LMT', draggable: false }, { id: 'a:stop', order: 'a', label: 'STP', at: 3, draggable: false, cancellable: false }]
+      expect(labels(narrow(stopLimit, 260).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/^BUY 1 STP LMT/)])
+      expect(labels(narrow([...stopLimit, { id: 'b', at: 6 }], 260).p).map((l) => l.text)).toEqual(['×', '2 orders'])
+    })
+    it('at any width the labels are whole, with the quantity or the count, and ten of them end', () => {
+      for (let width = 124; width <= 420; width += 4)
+        for (const lines of [[{ id: 'a' }], [{ id: 'a', quantity: 100 }], Array.from({ length: 10 }, (_, i) => ({ id: `${i}` }))]) {
+          const all = labels(narrow(lines, width).p).filter((l) => l.text !== '×')
+          expect(all.length, `${lines.length} at ${width}`).toBeGreaterThan(0)
+          for (const l of all) expect(l.x, `${l.text} at ${width}`).toBeGreaterThanOrEqual(0)
+        }
+      expect(labels(narrow([{ id: 'a' }], 128).p).map((l) => l.text)).toEqual(['×', 'BUY 1'])
+      expect(labels(narrow([{ id: 'a' }], 260).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/^BUY 1 LMT  \d/)])
+    })
+    it.each([1.5, 1.234567, 1.23456789, 100.12345678, 1_000_000])('at the least width %d shares keep their side and quantity, clear of a × that works', (quantity) => {
+      // alone, two apart, close to the bottom, and near one another
+      for (const lines of [[{ id: 'a', quantity }], [{ id: 'a', quantity }, { id: 'b', at: 60 }], [{ id: 'a', quantity }, { id: 'b', at: 30 }]]) {
+        for (const low of [false, true]) {
+          const { chart, p, click, onOrderCancel } = narrow(lines, 128)
+          if (low) {
+            const at = (l: { at?: number }) => 564 - ((lines.at(-1) as { at?: number }).at ?? 0) + (l.at ?? 0)
+            chart.setOrders(lines.map((l: { id: string; quantity?: number; at?: number }) => ({ id: l.id, side: 'buy', quantity: l.quantity ?? 1, price: chart.mainScale.fromY(at(l)) })))
+            chart.render(p)
+          }
+          const all = labels(p)
+          const texts = all.map((l) => l.text).filter((t) => t !== '×')
+          if (texts.includes('2 orders')) expect(texts).toEqual(['2 orders'])
+          else {
+            const own = texts.find((t) => t !== 'BUY 1')!
+            expect(own).toMatch(quantity === 1_000_000 ? /^1000000$/ : /^B(UY)? \d+\.\d+…?$/)
+            expect(`${quantity}`.startsWith(own.replace(/^\D+|…$/g, ''))).toBe(true)
+          }
+          for (const [i, m] of all.entries()) {
+            expect(m.x).toBeGreaterThanOrEqual(0)
+            for (const n of all.slice(i + 1)) expect(m.x < n.x + n.w && n.x < m.x + m.w && m.y < n.y + n.h && n.y < m.y + m.h, `${m.text} over ${n.text}`).toBe(false)
+          }
+          const crosses = all.filter((l) => l.text === '×')
+          for (const c of crosses) {
+            expect(c.y + c.h).toBeLessThanOrEqual(600 - 24)
+            click({ x: c.x + c.w / 2, y: c.y + c.h / 2 })
+          }
+          expect(onOrderCancel.mock.calls.flatMap(([ids]) => ids).sort()).toEqual(lines.map((l) => l.id))
+        }
+      }
+    })
+    it.each([63, 80, 120, 200])('a chart %d px high keeps every label and a × that works, wherever the line is', (height) => {
+      const { chart, p } = stacked([])
+      for (const indicators of [0, 2]) {
+        if (indicators) (chart.addIndicator('rsi'), chart.addIndicator('macd'))
+        chart.resize(128, height)
+        chart.render(p)
+        const { top, bottom } = chart.mainPane
+        for (const quantity of [1, 1.234567, 1.23456789, 100.12345678, 1_000_000])
+          for (const gap of [0, 20])
+            for (let y = top + 1; y + gap < bottom; y += 2) {
+              const orders = gap ? ['a', 'b'] : ['a']
+              chart.setOrders(orders.map((id, i) => ({ id, side: 'buy', quantity, price: chart.mainScale.fromY(y + i * gap) })))
+              chart.render(p)
+              const what = `${quantity} at ${y} of ${bottom}, ${gap} apart`
+              const boxes = p.main.ops.flatMap((o, i) => {
+                const box = p.main.ops[i - 1]
+                return o.op === 'text' && box?.op === 'fillRect' && /^B|^\d|^×$/.test(o.text) ? [{ text: o.text, x: box.x, top: Math.max(top, box.y), bottom: Math.min(bottom, box.y + box.h) }] : []
+              })
+              expect(boxes.some((b) => b.text !== '×'), what).toBe(true)
+              // at least half of each shows, as the line itself does
+              for (const b of boxes) expect([b.x >= 0, b.bottom - b.top >= 8], `${b.text}: ${what}`).toEqual([true, true])
+              const cancels = new Set<string>()
+              for (let cy = top; cy < bottom; cy++) {
+                const hit = chart.hitTest(chart.plotWidth - 16, cy)
+                if (hit.kind === 'order-cancel') for (const id of hit.ids) cancels.add(id)
+              }
+              expect([...cancels].sort(), what).toEqual(orders)
+            }
+      }
+    })
+    it.each([0, 6, 12].flatMap((gap) => (['mouse', 'touch'] as const).map((pointer) => [gap, pointer] as const)))('a drag by “2 orders”, %d px apart, by %s, asks which one', (gap, pointer) => {
+      const dragCount = (fixed: boolean) => {
+        const { chart, p, onOrderDrag } = narrow([{ id: 'day', draggable: !fixed }, { id: 'gtc', at: gap }], 260)
+        const l = labels(p).find((o) => o.text === '2 orders')!
+        for (const y of [l.y + 1, l.y + l.h / 2, l.y + l.h - 1]) {
+          chart.handleGesture(down(l.x + 9, y, pointer))
+          chart.handleGesture(move(l.x + 9, y - 40, pointer))
+          chart.handleGesture(up(l.x + 9, y - 40, pointer))
+          chart.render(p)
+        }
+        return onOrderDrag.mock.calls.map((c) => c[2])
+      }
+      expect(dragCount(false)).toEqual(Array(3).fill(['gtc', 'day']))
+      // only one of them can move: the label doesn't say which, so it moves neither
+      expect(dragCount(true)).toEqual([])
     })
     it('the × acts on release, and only on the order it was pressed on', () => {
       const { chart, set, cross, click, onOrderCancel } = stacked([{ id: 'a' }, { id: 'b', at: 60 }])

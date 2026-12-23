@@ -33,6 +33,8 @@ export interface OrderLine {
   side: 'buy' | 'sell'
   /** e.g. "LMT", "STP", "STP LMT". */
   label?: string
+  /** For a second line of one order, as a stop-limit's trigger: the id of that order's own line. */
+  order?: string
   draggable?: boolean
   cancellable?: boolean
 }
@@ -59,7 +61,7 @@ export interface ChartCallbacks {
   onRequestRender?(): void
   /**
    * Final price after dragging a working order line (snapped to tickSize, or by setPriceSnap): the price the line is
-   * drawn at. `at` is every order drawn where the line was taken, topmost (`id`) first: with more than one, ask which
+   * drawn at. `at` is every order drawn where the line was taken, or that the label there counts, topmost (`id`) first: with more than one, ask which
    * (the line is back at its order's own price).
    */
   onOrderDrag?(id: string, price: number, at: string[]): void

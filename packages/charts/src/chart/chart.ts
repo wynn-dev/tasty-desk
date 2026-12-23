@@ -125,6 +125,11 @@ const TOUCH_REACH = 22
 const MOUSE_REACH = 4
 /** Order lines drawn this close to one another look like one. */
 const SAME_SPOT = 2
+/** An order's label, and the room between two that stand side by side. */
+const ORDER_LABEL_H = 18
+const ORDER_LABEL_GAP = 2
+/** The part of the plot that order labels side by side leave to the candles. */
+const ORDER_LABEL_FREE = 0.25
 
 let idCounter = 0
 export function newId(prefix = 'd'): string {
@@ -180,8 +185,8 @@ export class ChartEngine {
   private pinchPrev = 1
   private pinchFocalX = 0
   cursor: Cursor = 'crosshair'
-  /** Where each order's label and × were painted, the topmost last. */
-  private orderBoxes: { id: string; x0: number; x1: number; y: number; cancel: boolean }[] = []
+  /** Where the orders' labels and × are painted; a × stands for every order beside it, topmost first. */
+  private orderBoxes: { ids: string[]; x0: number; x1: number; y: number; cancel: boolean }[] = []
 
   // options
   theme: ChartTheme
@@ -1140,8 +1145,9 @@ export class ChartEngine {
     p.clipRect(0, mp.top, this.width, mp.height)
     for (const pos of this.positions) this.paintPosition(p, pos)
     for (const a of this.alerts) if (!this.isDragging(a.id)) this.paintAlert(p, a)
-    this.orderBoxes = []
-    for (const o of this.orders) if (!this.isDragging(o.id)) this.paintOrder(p, o)
+    const orders = this.orders.filter((o) => !this.isDragging(o.id))
+    for (const o of orders) this.paintOrder(p, o)
+    this.paintOrderLabels(p, orders)
     p.restore()
   }
 
@@ -1250,15 +1256,100 @@ export class ChartEngine {
     const y = this.mainScale.toY(price)
     const color = o.side === 'buy' ? t.up : t.down
     this.hLine(p, y, color, SOLID)
+    if (overridePrice !== undefined) this.paintOrderLabel(p, o, price, this.paintCross(p, [o], y, this.crossApart(p, [o])), y)
+  }
+
+  private orderText(o: OrderLine, price: number): string {
+    return `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.linePrice(price)}`
+  }
+
+  /** The order's label, shorter where the plot is too narrow for all of it. Returns its width. */
+  private paintOrderLabel(p: Painter, o: OrderLine, price: number, x: number, y: number): number {
+    const side = o.side === 'buy' ? 'BUY' : 'SELL'
+    const q = `${o.quantity}`
+    const texts = [this.orderText(o, price), `${side} ${q} ${o.label ?? 'LMT'}`, `${side} ${q}`, `${side[0]} ${q}`]
+    // decimals may be cut, and show it; a whole number never is
+    const cut = q.includes('.') ? Array.from({ length: q.length - q.indexOf('.') - 2 }, (_, i) => `${q.slice(0, -1 - i)}…`) : []
+    texts.push(...cut.map((c) => `${side[0]} ${c}`), q, ...cut, `${side[0]} …`)
+    return this.paintFitting(p, texts, x, y, o.side === 'buy' ? this.theme.up : this.theme.down, this.theme.background)
+  }
+
+  /** A label ending at `x` with the first of the texts that is whole there; returns its width, 0 when none is. */
+  private paintFitting(p: Painter, texts: string[], x: number, y: number, bg: string, fg: string): number {
+    p.setFont(10, 500)
+    const text = texts.find((s) => p.measureText(s) + 10 <= x)
+    return text === undefined ? 0 : labelBox(p, text, x, y, 'right', bg, fg, 10)
+  }
+
+  /** Whether the plot is too narrow for an order's side and quantity beside its ×: the × then has a row of its own. */
+  private crossApart(p: Painter, orders: readonly OrderLine[]): boolean {
+    p.setFont(11, 500)
+    const room = this.plotWidth - 9 - (p.measureText('×') + 10)
+    p.setFont(10, 500)
+    return orders.some((o) => o.cancellable !== false && p.measureText(`${o.side === 'buy' ? 'B' : 'S'} ${o.quantity}`) + 10 > room)
+  }
+
+  /** The × of these orders, if any can be cancelled, beside their label or, `apart` and with room in the pane, on the row under or above it; returns where the label ends. */
+  private paintCross(p: Painter, orders: readonly OrderLine[], y: number, apart: boolean, box?: (x0: number, x1: number, y: number) => void): number {
     const right = this.plotWidth - 8
-    let x = right
-    if (o.cancellable !== false) {
-      const w = labelBox(p, '×', x, y, 'right', t.labelBackground, t.textStrong, 11)
-      if (overridePrice === undefined) this.orderBoxes.push({ id: o.id, x0: x - w, x1: x, y, cancel: true })
-      x -= w + 1
+    if (!orders.some((o) => o.cancellable !== false)) return right
+    const { top, bottom } = this.mainPane
+    const reach = ORDER_LABEL_H * 1.5
+    const row = !apart ? 0 : y + reach <= bottom ? ORDER_LABEL_H : y - reach >= top ? -ORDER_LABEL_H : 0
+    y += row
+    const w = labelBox(p, '×', right, y, 'right', this.theme.labelBackground, this.theme.textStrong, 11)
+    box?.(right - w, right, y)
+    return row ? right : right - w - 1
+  }
+
+  /**
+   * Each order's label, on its line. Where lines are too close for labels above one another they stand side by side,
+   * the highest price first, with one × that means them all; where that takes too much of the plot, one label counts them.
+   */
+  private paintOrderLabels(p: Painter, orders: readonly OrderLine[]): void {
+    this.orderBoxes = []
+    const { top, bottom } = this.mainPane
+    const lines = orders.map((o) => ({ o, y: this.lineY(o) })).filter((l) => l.y >= top && l.y <= bottom)
+    lines.sort((a, b) => a.y - b.y)
+    const apart = this.crossApart(p, orders)
+    // room for a × under one label and above the next
+    const near = apart ? ORDER_LABEL_H * 3 : ORDER_LABEL_H
+    for (let from = 0, to = 1; from < lines.length; from = to++) {
+      while (to < lines.length && lines[to]!.y - lines[to - 1]!.y < near) to++
+      this.paintOrderGroup(p, lines.slice(from, to), apart)
     }
-    const w = labelBox(p, `${o.side === 'buy' ? 'BUY' : 'SELL'} ${o.quantity} ${o.label ?? 'LMT'}  ${this.linePrice(price)}`, x, y, 'right', color, t.background, 10)
-    if (overridePrice === undefined) this.orderBoxes.push({ id: o.id, x0: x - w, x1: x, y, cancel: false })
+  }
+
+  private paintOrderGroup(p: Painter, lines: readonly { o: OrderLine; y: number }[], apart: boolean): void {
+    const t = this.theme
+    const middle = (lines[0]!.y + lines[lines.length - 1]!.y) / 2
+    const topmost = this.orders.filter((o) => lines.some((l) => l.o === o)).reverse()
+    const cancel = topmost.filter((o) => o.cancellable !== false)
+    const end = this.paintCross(p, cancel, middle, apart, (x0, x1, y) => this.orderBoxes.push({ ids: cancel.map((o) => o.id), x0, x1, y, cancel: true }))
+    p.setFont(10, 500)
+    const placed: { o: OrderLine; x0: number; x1: number; y: number }[] = []
+    for (const { o, y } of lines) {
+      const w = p.measureText(this.orderText(o, this.pending.get(o.id) ?? o.price)) + 10
+      let x1 = end
+      // the same subtraction on both sides: rounded any other way, a label already moved aside can seem not to be, for ever
+      for (let at; (at = placed.find((b) => y - b.y < ORDER_LABEL_H && b.x0 - ORDER_LABEL_GAP < x1 && b.x1 > x1 - w - ORDER_LABEL_GAP)); ) x1 = at.x0 - ORDER_LABEL_GAP
+      placed.push({ o, x0: x1 - w, x1, y })
+    }
+    if (lines.length > 1 && (apart || placed.some((b) => b.x0 < this.plotWidth * ORDER_LABEL_FREE))) {
+      const count = new Set(lines.map((l) => l.o.order ?? l.o.id)).size
+      const own = topmost.find((o) => o.order === undefined) ?? topmost[0]!
+      const side = lines.every((l) => l.o.side === own.side) ? own.side : undefined
+      // the lines of one order are not two of them: its own label stands for both
+      const w = count === 1
+        ? this.paintOrderLabel(p, own, this.pending.get(own.id) ?? own.price, end, middle)
+        : this.paintFitting(p, [`${count} orders`, `${count}`], end, middle, side ? (side === 'buy' ? t.up : t.down) : t.labelBackground, side ? t.background : t.textStrong)
+      this.orderBoxes.push({ ids: count === 1 ? [own.id] : topmost.map((o) => o.id), x0: end - w, x1: end, y: middle, cancel: false })
+      return
+    }
+    for (const { o, x1, y } of placed) {
+      const w = this.paintOrderLabel(p, o, this.pending.get(o.id) ?? o.price, x1, y)
+      this.orderBoxes.push({ ids: [o.id], x0: x1 - w, x1, y, cancel: false })
+    }
   }
 
   private paintAlert(p: Painter, a: AlertLine, overridePrice?: number): void {
@@ -1532,6 +1623,8 @@ export class ChartEngine {
     if (pane === 0) {
       const crosses = this.cancelsAt(x, y)
       if (crosses.length) return { kind: 'order-cancel', id: crosses[0]!, ids: crosses }
+      const label = this.labelAt(x, y)
+      if (label) return label.length ? { kind: 'order', id: label[0]!, ids: label } : { kind: 'pane', pane }
       const orders = this.ordersNear(y, MOUSE_REACH)
       if (orders.length) return { kind: 'order', id: orders[0]!, ids: orders }
       for (let k = this.alerts.length - 1; k >= 0; k--) {
@@ -1557,16 +1650,23 @@ export class ChartEngine {
     return this.mainScale.toY(this.pending.get(l.id) ?? l.price)
   }
 
-  /** The orders whose × is painted at (x, y), topmost first; none under another order's label. */
+  private orderBoxAt(x: number, y: number, cancel: boolean): string[] | undefined {
+    return this.orderBoxes.find((b) => b.cancel === cancel && x >= b.x0 && x <= b.x1 && Math.abs(y - b.y) <= ORDER_LABEL_H / 2)?.ids
+  }
+
+  /** The orders whose × is painted at (x, y), topmost first. */
   private cancelsAt(x: number, y: number): string[] {
-    const ids: string[] = []
-    for (let k = this.orderBoxes.length - 1; k >= 0; k--) {
-      const b = this.orderBoxes[k]!
-      if (x < b.x0 || x > b.x1 || Math.abs(y - b.y) > 9 || !this.orders.some((o) => o.id === b.id)) continue
-      if (!b.cancel) break
-      ids.push(b.id)
-    }
-    return ids
+    return this.orderBoxAt(x, y, true)?.filter((id) => this.orders.some((o) => o.id === id)) ?? []
+  }
+
+  /**
+   * What the label painted at (x, y) can move, also with another line under it: its own order, or every one it counts,
+   * topmost first. A label that counts orders of which only one can move takes none: it doesn't say which.
+   */
+  private labelAt(x: number, y: number): string[] | undefined {
+    const at = this.orderBoxAt(x, y, false)
+    const ids = at?.filter((id) => this.orders.some((o) => o.id === id && o.draggable !== false))
+    return ids?.length === 1 && at!.length > 1 ? [] : ids
   }
 
   /**
@@ -1585,8 +1685,13 @@ export class ChartEngine {
     return there[0]?.draggable === false ? [] : there.filter((o) => o.draggable !== false).map((o) => o.id)
   }
 
-  /** The draggable order or alert line a finger at `y` is on or next to: the nearest one. */
-  private lineNear(y: number): { id: string; at: string[]; alert: boolean; price: number; grab: number } | null {
+  /** The draggable order or alert line a finger at (x, y) is on or next to: the one whose label it is on, else the nearest. */
+  private lineNear(x: number, y: number): { id: string; at: string[]; alert: boolean; price: number; grab: number } | null {
+    const label = this.labelAt(x, y)
+    if (label) {
+      const top = this.orders.find((o) => o.id === label[0])
+      return top ? { id: top.id, at: label, alert: false, price: this.pending.get(top.id) ?? top.price, grab: y - this.lineY(top) } : null
+    }
     const at = this.ordersNear(y, TOUCH_REACH)
     let line: OrderLine | AlertLine | undefined = this.orders.find((o) => o.id === at[0])
     let grab = line ? y - this.lineY(line) : NaN
@@ -1728,7 +1833,7 @@ export class ChartEngine {
     }
     let hit = this.hitTest(x, y)
     if (pointer === 'touch' && (hit.kind === 'order' || hit.kind === 'alert' || (hit.kind === 'pane' && hit.pane === 0))) {
-      const line = this.lineNear(y)
+      const line = this.lineNear(x, y)
       if (line) {
         this.startPan(x, y, 0, pointer, time)
         this.drag = { kind: 'line-touch', ...line, downX: x, downY: y, other: this.drag }

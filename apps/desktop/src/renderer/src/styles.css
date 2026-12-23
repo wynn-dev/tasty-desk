@@ -797,6 +797,18 @@ td.clickable:hover {
 .chain-body .grid-scroll {
   overflow-x: auto;
 }
+/* A row that scrolls sideways (SideScroll) fades where something is hidden, and only there.
+   Its bottom border stays whole. */
+.side-scroll {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.side-scroll[data-cut] {
+  mask:
+    linear-gradient(to right, transparent, #000 var(--cut-left), #000 calc(100% - var(--cut-right)), transparent),
+    linear-gradient(#000 0 0) bottom / 100% 1px no-repeat;
+}
 .exp-strip {
   display: flex;
   overflow-x: auto;

@@ -563,10 +563,35 @@ table.grid {
 .grid.orders td.actions button + button {
   margin-left: 4px;
 }
-/* Δ is the last number: it goes before the buttons cover half of it, as "50" would read "5" */
-@container (max-width: 540px) {
-  .grid.positions :is(th, td):nth-child(7):not(:last-child) {
-    display: none;
+/* A number shows only while all of it is clear of Close, at any width and scroll: half of "100" would read "10". */
+.grid.positions {
+  --close-w: 62px;
+}
+.grid.positions td.actions button {
+  width: calc(var(--close-w) - 12px);
+  padding-inline: 0;
+}
+.grid.positions tr:not(.group-row) > :not(:first-child, :last-child) {
+  animation: clear-of-close linear both;
+  animation-timeline: view(inline 0 var(--close-w));
+  animation-range: entry 0% entry 100%;
+}
+@keyframes clear-of-close {
+  from,
+  99% {
+    visibility: hidden;
+  }
+}
+@container (max-width: 180px) {
+  .grid.positions {
+    --close-w: 52px;
+  }
+}
+/* so narrow, a contract's name takes more lines and leaves the quantity its place */
+@container (max-width: 260px) {
+  .grid.positions td.sym {
+    white-space: normal;
+    min-width: calc(100cqw - 114px);
   }
 }
 .grid tr.group-row td {

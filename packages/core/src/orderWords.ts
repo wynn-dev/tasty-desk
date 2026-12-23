@@ -191,10 +191,10 @@ export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexO
 
 /**
  * A stored cancel or price change in words: every line the server stored of
- * it, never this client's own copy of the order, which can be behind. (The
+ * it, contracts by name, never this client's own copy of the order, which can be behind. (The
  * last line of a change already names the environment.)
  */
-export const describeSummary = (i: OrderIntent) => [...i.summary, ...(i.operation === 'replace' ? [] : [envLabel(i.env)])].join(' · ')
+export const describeSummary = (i: OrderIntent) => plainWords([...i.summary, ...(i.operation === 'replace' ? [] : [envLabel(i.env)])].join(' · '))
 
 /** What the button under a reviewed change says: which order, and what it becomes. Its legs and old price stand right above, in the summary. */
 export function changeHeadline(i: OrderIntent): string {
@@ -205,5 +205,5 @@ export function changeHeadline(i: OrderIntent): string {
 /** What the button under that list says: the server's headline, "Cancel complex order 88: 3 open orders · SIM". The orders themselves stand right above it. */
 export function cancelHeadline(i: OrderIntent): string {
   const headline = i.summary.find((l) => l.startsWith('Cancel '))
-  return headline ? `${headline} · ${envLabel(i.env)}` : describeSummary(i)
+  return headline ? `${plainWords(headline)} · ${envLabel(i.env)}` : describeSummary(i)
 }

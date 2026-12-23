@@ -14,12 +14,10 @@ import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
 import { AgentDialog } from './components/AgentDialog'
 import { Icon, PanelLink } from './components/common'
-import { ConnectionBanner } from './components/ConnectionBanner'
 import { LockScreen } from './components/LockScreen'
-import { OrderResults } from './components/OrderResults'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
-import { dismissAlarm, useAlarms, useFreshness, useLock, useStatus, useUnsaved } from './store/app'
+import { setLinked, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -31,25 +29,7 @@ import type { BaseParams, PanelProps } from './panels/types'
 import { VolSurface } from './panels/VolSurface'
 import { Watchlist } from './panels/Watchlist'
 
-/** Server alarms (e.g. an order result that could not be saved): shown until dismissed. */
-function AlarmBar() {
-  const alarms = useAlarms()
-  if (!alarms.length) return null
-  return (
-    <div className="alarm-bar">
-      {alarms.map((a, i) => (
-        <div key={`${a.time}-${i}`} className={`alarm alarm-${a.level}`}>
-          <b>{a.level === 'critical' ? 'ALARM' : 'Warning'}</b> {new Date(a.time).toLocaleTimeString([], { hour12: false })} {a.message}
-          <button className="small ghost" onClick={() => dismissAlarm(a)}>
-            Dismiss
-          </button>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-/** A fact about this computer, not about one order: above everything, dialogs and the lock screen too, until a save works. */
+/** A fact about this computer, not about one order: over the title bar, dialogs and the lock screen, until a save works. */
 function UnsavedNotice() {
   if (!useUnsaved()) return null
   return (
@@ -143,31 +123,52 @@ function addPanel(api: DockviewApi, seed: PanelSeed, position?: Parameters<Dockv
   })
 }
 
-function seedDefault(api: DockviewApi, seed: PanelSeed[]) {
+/** Lays out a new window. A desk's panels: side by side, the rest of its width to the middle. Says whether it was the desk. */
+function seedDefault(api: DockviewApi, seed: PanelSeed[]): boolean {
   const kinds = seed.map((s) => s.component)
   // Default desk: watchlist | chart | ticket on top, account tabs below.
   if (kinds.join() === 'watchlist,chart,ticket,positions,orders,account') {
     const wl = addPanel(api, seed[0])
     const chart = addPanel(api, seed[1], { referencePanel: wl, direction: 'right' })
-    addPanel(api, seed[2], { referencePanel: chart, direction: 'right' })
+    const ticket = addPanel(api, seed[2], { referencePanel: chart, direction: 'right' })
     const pos = addPanel(api, seed[3], { referencePanel: chart, direction: 'below' })
     addPanel(api, seed[4], { referencePanel: pos, direction: 'within' })
     addPanel(api, seed[5], { referencePanel: pos, direction: 'within' })
     pos.api.setActive()
     try {
-      wl.group.api.setSize({ width: 430 })
-      pos.group.api.setSize({ height: 280 })
+      wl.group.api.setSize({ width: Math.min(380, Math.round(api.width * 0.28)) })
+      ticket.group.api.setSize({ width: Math.min(340, Math.round(api.width * 0.27)) })
+      pos.group.api.setSize({ height: Math.round(api.height * 0.36) })
     } catch {
       /* sizing is best-effort */
     }
-    return
+    return true
   }
   let prev: ReturnType<typeof addPanel> | undefined
   for (const s of seed) prev = addPanel(api, s, prev ? { referencePanel: prev, direction: 'right' } : undefined)
+  return false
+}
+
+/** A new desk opens on the first symbol of the first watchlist, also when the lists come later. One picked before that stays. */
+function useFirstSymbol(newDesk: boolean) {
+  const linked = useLinked('red')
+  const first = useWatchlists().lists[0]?.items[0]
+  useEffect(() => {
+    if (newDesk && !linked && first && !wasPicked('red')) setLinked('red', first)
+  }, [newDesk, linked, first])
 }
 
 function HeaderActions(props: IDockviewHeaderActionsProps) {
   const [open, setOpen] = useState(false)
+  /** this group is all the window holds: moved out, it would leave an empty one behind */
+  const [alone, setAlone] = useState(props.containerApi.groups.length === 1)
+  useEffect(() => {
+    const count = () => setAlone(props.containerApi.groups.length === 1)
+    count()
+    const added = props.containerApi.onDidAddGroup(count)
+    const removed = props.containerApi.onDidRemoveGroup(count)
+    return () => (added.dispose(), removed.dispose())
+  }, [props.containerApi])
   const moveTitle = props.activePanel?.api.component === 'ticket'
     ? 'Move to a new window (clears the draft and unlinks the ticket)'
     : 'Move to a new window (drag it to any monitor)'
@@ -187,9 +188,11 @@ function HeaderActions(props: IDockviewHeaderActionsProps) {
       <button className="icon" title="Add panel" aria-label="Add panel" onClick={() => setOpen((o) => !o)}>
         <Icon name="plus" />
       </button>
-      <button className="icon" title={moveTitle} aria-label="Move to a new window" onClick={popout}>
-        <Icon name="popout" />
-      </button>
+      {!alone && (
+        <button className="icon" title={moveTitle} aria-label="Move to a new window" onClick={popout}>
+          <Icon name="popout" />
+        </button>
+      )}
       {open && (
         <div className="add-menu" onMouseLeave={() => setOpen(false)}>
           {(Object.keys(PANELS) as PanelKind[]).map((k) => (
@@ -223,6 +226,8 @@ export function App({ init }: { init: DesktopInit }) {
   const locked = !!lock?.locked
   const [connectionDialog, setConnectionDialog] = useState<'initial' | 'prompt' | 'manual' | 'closed'>('initial')
   const [showAgents, setShowAgents] = useState(false)
+  const [newDesk, setNewDesk] = useState(false)
+  useFirstSymbol(newDesk)
 
   useEffect(() => {
     if (status?.server?.state === 'unpaired' && connectionDialog === 'initial') setConnectionDialog('prompt')
@@ -255,7 +260,7 @@ export function App({ init }: { init: DesktopInit }) {
           api.clear()
         }
       }
-      if (!restored) seedDefault(api, init.seed ?? [{ component: 'watchlist' }])
+      if (!restored) setNewDesk(seedDefault(api, init.seed ?? [{ component: 'watchlist' }]))
       // More groups side by side than the window has room for: the desk scrolls, none is out of reach.
       const fit = () => {
         dockRef.current!.style.minWidth = `${api.minimumWidth}px`
@@ -281,9 +286,6 @@ export function App({ init }: { init: DesktopInit }) {
           Modal.tsx makes it inert under any overlay. */}
       <div className="desk" aria-hidden={locked || undefined}>
         <AccountStrip />
-        <AlarmBar />
-        <OrderResults />
-        <ConnectionBanner />
         <div className="workspace">
           <div className="dock" ref={dockRef}>
             <DockviewReact components={components} onReady={onReady} rightHeaderActionsComponent={HeaderActions} theme={themeDark} />

@@ -4,9 +4,34 @@ import { tasty } from '../api'
 import { fmtTimeET } from '../format'
 import { useAccount, useAgent, useFreshness, useLock, useSettings, useStatus } from '../store/app'
 import { cleanError, Icon } from './common'
-import { fmtAsOf } from './ConnectionBanner'
+import { OrderResults } from './OrderResults'
 
 const ENV_LABEL: Record<Env | 'unknown', string> = { mock: 'SIMULATOR', sandbox: 'SANDBOX', production: 'LIVE', unknown: 'UNKNOWN' }
+
+const ET_TIME = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const ET_DAY = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric' })
+
+/** "14:32 ET", or "Dec 19 14:32 ET" when not today (same zone as the clock). */
+const fmtAsOf = (t: number) => {
+  const day = ET_DAY.format(t)
+  return `${day === ET_DAY.format(Date.now()) ? '' : `${day} `}${ET_TIME.format(t)} ET`
+}
+
+/** Beside OFFLINE. The app also tries by itself, less and less often; this tries now. Not in the first moment of a connect, so a fast start does not flash it. */
+function Reconnect() {
+  const [show, setShow] = useState(false)
+  const [trying, setTrying] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => (setShow(true), setTrying(false)), trying ? 1500 : 900)
+    return () => clearTimeout(t)
+  }, [trying])
+  if (!show) return null
+  return (
+    <button className="small reconnect" disabled={trying} onClick={() => (setTrying(true), void tasty.reconnectServer())}>
+      {trying ? 'Connecting…' : 'Reconnect'}
+    </button>
+  )
+}
 
 function Dot({ state, label, detail, title }: { state: ConnState; label: string; detail?: string; title?: string }) {
   return (
@@ -55,19 +80,32 @@ export function StatusBar({
   if (!status) return <div className="statusbar" />
   const server = status.server ?? { state: 'unpaired' as const, permissions: [] }
   const serverUp = server.state === 'connected'
+  const offline = !serverUp && server.state !== 'unpaired'
+  const refused = server.state === 'error'
   return (
-    <div className="statusbar">
+    <div className={`statusbar${offline ? ' offline' : ''}`}>
       <button
         className={`env ${serverUp ? `env-${status.env}` : 'env-offline'}`}
         onClick={onOpenConnection}
-        title={server.url ? `Server: ${server.url}` : 'Server settings'}
+        title={[
+          server.url ? `Server: ${server.url}` : 'Server settings',
+          offline && !refused && 'Not connected. Trying again by itself.',
+          offline && server.error,
+          offline && fresh.asOf && `Showing data from ${fmtAsOf(fresh.asOf)}.`
+        ].filter(Boolean).join('\n')}
       >
         {serverUp ? ENV_LABEL[status.env] : server.state === 'unpaired' ? 'NOT PAIRED' : 'OFFLINE'}
       </button>
+      {offline && <Reconnect />}
+      {refused && (
+        <button className="link-btn note down" title={server.error} onClick={onOpenConnection}>
+          The server refused this device
+        </button>
+      )}
       {settings?.readOnly && <span className="badge warn">READ-ONLY</span>}
       {!fresh.live && fresh.asOf && server.state !== 'unpaired' && (
-        <span className="badge stale" title="The numbers on screen are from the last session; live data replaces them once the server is connected">
-          CACHED {fmtAsOf(fresh.asOf)}
+        <span className="badge stale" title={`Showing data from ${fmtAsOf(fresh.asOf)}. Live data replaces it once the server is connected.`}>
+          CACHED<span className="as-of"> {fmtAsOf(fresh.asOf)}</span>
         </span>
       )}
       <Dot
@@ -99,16 +137,16 @@ export function StatusBar({
         </select>
       ) : null}
       {server.state === 'unpaired' && (
-        <button className="link-btn" onClick={onOpenConnection}>
+        <button className="link-btn note" onClick={onOpenConnection}>
           Pair with your Tasty Desk server…
         </button>
       )}
       {serverUp && !status.hasCredentials && (
-        <span className="muted" title="Run tdsrv login on the server">
+        <span className="muted note" title="Run tdsrv login on the server">
           The server has no tastytrade login
         </span>
       )}
-      <span className="spacer" />
+      <OrderResults />
       {stats && (
         <span className="muted perf" title={stats.processes.map((p) => `${p.type} ${p.cpu.toFixed(1)}% ${p.memMB.toFixed(0)}MB`).join('\n')}>
           {stats.ticksPerSec} ev/s · {stats.patchesPerSec} p/s · {stats.subscriptions} subs · main {stats.mainCpu.toFixed(1)}% · {stats.totalMemMB.toFixed(0)} MB

@@ -1,16 +1,18 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { intentTerms } from '@shared/terms'
+import { noticeWords } from '@shared/results'
 import { nameOf } from '@shared/symbols'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
+import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtFill, fmtQty, fmtTimeET } from '../format'
-import { CHECK_FIRST, ENV_NAME, frozenPrice } from '../orders'
+import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
 import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
@@ -39,16 +41,16 @@ function Legs({ o }: { o: Order }) {
 
 /**
  * Orders in columns, or each a block beside its buttons (`stacked`): in a small panel,
- * and wherever the columns would put a price under the buttons, whatever makes them wide.
+ * and wherever the columns would put anything but the buttons under the buttons, whatever makes them wide.
  */
 function arrange(box: HTMLElement) {
   const table = box.querySelector('table')!
   const { clientWidth: width, clientHeight: height } = box.closest('.panel')!
   const top = box.scrollTop
   table.classList.remove('stacked')
-  const price = table.querySelector<HTMLElement>('th.price')!
+  const last = table.querySelector<HTMLElement>('th.fill')!
   const buttons = table.querySelector<HTMLElement>('th:last-child')!
-  const covered = price.offsetLeft + price.offsetWidth > box.clientWidth - buttons.offsetWidth
+  const covered = last.offsetLeft + last.offsetWidth > box.clientWidth - buttons.offsetWidth
   table.classList.toggle('stacked', width <= 440 || (height <= 190 && width <= 640) || covered)
   box.scrollTop = top
 }
@@ -66,6 +68,9 @@ function useNoChanges(): string | undefined {
   const noModify = useLacks('modify')
   return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : undefined
 }
+
+/** A row that opens under an order comes into view with its buttons, wherever in the list that order is. */
+const intoView = (row: HTMLElement | null) => row?.scrollIntoView({ block: 'nearest' })
 
 const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
   const [editing, setEditing] = useState(false)
@@ -231,7 +236,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
       </td>
     </tr>
     {editing && !change && (
-      <tr className="frozen-change-row">
+      <tr className="frozen-change-row" ref={intoView}>
         <td colSpan={8}>
           <div className="price-change">
             <span className={err ? 'down' : 'muted'}>{err ?? `New ${priceName}. The order stays as it is until a reviewed change is sent.`}</span>
@@ -249,7 +254,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
     )}
     {editing && change && (
       // The exact change Send will send, visibly: price, account, environment, warnings (H13).
-      <tr className="frozen-change-row">
+      <tr className="frozen-change-row" ref={intoView}>
         <td colSpan={8}>
           <div className="frozen-change" data-intent={change.id}>
             <div>
@@ -285,9 +290,9 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
 })
 
 /**
- * Order actions sent but not settled: pending, or unknown and not acknowledged.
+ * Order actions sent but not settled: pending, or unknown and not dismissed.
  * An unknown cancel whose order a recheck still shows working stays even when
- * acknowledged: this is the only place another cancel can be sent from.
+ * dismissed: this is the only place another cancel can be sent from.
  * What came of the rest is in the app's results.
  */
 function InFlight({ account }: { account?: string }) {
@@ -301,6 +306,8 @@ function InFlight({ account }: { account?: string }) {
   const [notes, setNotes] = useState<Record<string, string | undefined>>({})
   const err = notes[account ?? '']
   const note = (acct: string, failed?: string) => setNotes((all) => ({ ...all, [acct]: failed }))
+  /** the unknown order whose Dismiss was pressed */
+  const [asking, setAsking] = useState<string>()
   const sending = useRef(false)
   /** `sending` for the dialog; not `busy`, which another row's Recheck clears when it ends */
   const [submitting, setSubmitting] = useState(false)
@@ -356,45 +363,42 @@ function InFlight({ account }: { account?: string }) {
       .then(putIntent, (e) => failed(`${what} failed: ${cleanError(e)}`))
       .finally(() => setBusy(null))
   }
+  const dismiss = (i: OrderIntent) => act(i.id, 'Dismiss', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))
+  const asked = open.find((i) => i.id === asking && !i.acknowledgedAt && mayBeOut(i))
   return (
     <div className="inflight">
       {open.map((i) => (
-        // what to do comes first: it stays in view where the panel leaves this block one line
-        <div key={i.id} className={`inflight-row ${i.outcome === 'unknown' ? 'warn-box' : ''}`} data-intent={i.id}>
-          <div className="inflight-head">
-            <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? <><span className="if-room">Outcome </span>unknown</> : 'Sending'}</b>
-            {i.outcome === 'unknown' && (
-              <>
-                {!i.gone && (
-                  <button className="small" disabled={busy === i.id} onClick={() => act(i.id, 'Recheck', () => tasty.recheckIntent(i.id))}>
-                    Recheck
-                  </button>
-                )}
-                {!i.acknowledgedAt && (
-                  <button className="small ghost" disabled={busy === i.id} title={i.operation === 'cancel' || i.gone ? 'Hide this warning (the record stays)' : CHECK_FIRST} onClick={() => act(i.id, 'Acknowledge', () => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))}>
-                    Acknowledge
-                  </button>
-                )}
-                {i.cancelAgain?.map(({ orderId }) => (
-                  // stays enabled during its own review: a disabled button loses the focus the dialog gives back
-                  <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} terms={intentTerms(i)} onAct={() => void reviewAgain(i, orderId)}>
-                    {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
-                  </ActButton>
-                ))}
-              </>
-            )}
+        <div key={i.id} className={`inflight-row${i.outcome === 'unknown' ? ' warn-box' : ''}`} data-intent={i.id} title={`Account ${i.accountNumber} · ref ${i.externalIdentifier ?? i.id}${i.error ? `\n${i.error}` : ''}`}>
+          <div className="inflight-what">
+            <b>{i.gone ? 'No longer exists' : i.outcome === 'unknown' ? 'Outcome unknown' : 'Sending'}</b>
+            <span>{noticeWords(i)}</span>
+            {i.lastCheckAt && <span>{`checked ${fmtTimeET(i.lastCheckAt)}${i.lastCheckComplete === false ? ' (incomplete)' : ''}`}</span>}
+            {i.outcome === 'unknown' && !i.gone && <span>it will not be sent again</span>}
+            {i.cancelAgain && <span>{`${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working`}</span>}
+            {/* only what the line does not say already */}
+            {i.outcome === 'unknown' && i.error && !/^(Outcome unknown|Its outcome is not known)/.test(i.error) && <span>{i.error}</span>}
           </div>
+          {i.outcome === 'unknown' && (
+            <div className="inflight-acts">
+              {!i.gone && (
+                <button className="small" disabled={busy === i.id} onClick={() => act(i.id, 'Recheck', () => tasty.recheckIntent(i.id))}>
+                  Recheck
+                </button>
+              )}
+              {!i.acknowledgedAt && (
+                <button className="small ghost" disabled={busy === i.id} onClick={() => (mayBeOut(i) ? setAsking(i.id) : dismiss(i))}>
+                  Dismiss
+                </button>
+              )}
+              {i.cancelAgain?.map(({ orderId }) => (
+                // stays enabled during its own review: a disabled button loses the focus the dialog gives back
+                <ActButton key={orderId ?? ''} className="small danger" disabled={!!noChanges || (!!busy && busy !== i.id)} title={noChanges ?? (orderId ? 'Review a cancel of this order only' : 'Review another cancel of what is still working')} terms={intentTerms(i)} onAct={() => void reviewAgain(i, orderId)}>
+                  {orderId ? `Cancel only #${orderId}…` : 'Cancel again…'}
+                </ActButton>
+              ))}
+            </div>
+          )}
           {actErrs[i.id] && <div className="down">{actErrs[i.id]}</div>}
-          <div>
-            {i.operation} · {i.summary[0]}
-            <span className="muted">
-              {' '}
-              · account {i.accountNumber} · ref {i.externalIdentifier ?? i.id}
-              {i.lastCheckAt ? ` · checked ${fmtTimeET(i.lastCheckAt)} ET${i.lastCheckComplete === false ? ' (incomplete)' : ''}` : ''}
-              {i.outcome === 'unknown' && !i.gone && ` · never resent automatically${i.cancelAgain ? ` · ${i.cancelAgain[0].orderId ? i.cancelAgain.map((c) => `#${c.orderId}`).join(', ') : i.targetComplexOrderId ? 'an order of the group is' : 'the order is'} still working` : ''}`}
-            </span>
-          </div>
-          {i.outcome === 'unknown' && i.error && <div className="muted">{i.error}</div>}
         </div>
       ))}
       {err && (
@@ -404,6 +408,18 @@ function InFlight({ account }: { account?: string }) {
             Dismiss
           </button>
         </div>
+      )}
+      {asked && (
+        <AskDismiss
+          terms={intentTerms(asked)}
+          onConfirm={() => {
+            setAsking(undefined)
+            dismiss(asked)
+          }}
+          onCancel={() => setAsking(undefined)}
+        >
+          <b>{asked.accountNumber}</b> {noticeWords(asked)}
+        </AskDismiss>
       )}
       {again && (
         <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} terms={intentTerms(again.review)} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
@@ -438,7 +454,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
     arrange(box)
     const ro = new ResizeObserver(() => arrange(box))
     ro.observe(box)
-    ro.observe(box.querySelector('th.price')!)
+    ro.observe(box.querySelector('th.fill')!)
     return () => ro.disconnect()
   }, [orders, filter, account])
 
@@ -477,7 +493,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
                 <th className="num price">Price</th>
                 <th>TIF</th>
                 <th>Status</th>
-                <th className="num">Fill</th>
+                <th className="num fill">Fill</th>
                 <th />
               </tr>
             </thead>

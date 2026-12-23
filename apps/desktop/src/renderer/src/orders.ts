@@ -29,5 +29,7 @@ export const ENV_NAME: Record<string, string> = { production: 'LIVE', sandbox: '
 /** Who checks and takes orders in an environment. */
 export const BROKER_NAME: Record<string, string> = { production: 'tastytrade', sandbox: 'the tastytrade sandbox', mock: 'the simulator' }
 
-/** What acknowledging an unknown order does: from then on the server's check against closing twice leaves it out. */
+/** Is dismissing it also telling the server to stop counting an order that may still be out there? Then it asks first, wherever it is dismissed. */
+export const mayBeOut = (i: OrderIntent) => i.outcome === 'unknown' && i.operation !== 'cancel' && !i.gone
+/** What dismissing an unknown order does: from then on the server's check against closing twice leaves it out. */
 export const CHECK_FIRST = 'Check it at tastytrade first. Once you dismiss it, it no longer holds back another order that closes the same position. If both fill, that opens the opposite position.'

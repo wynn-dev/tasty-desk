@@ -1,6 +1,7 @@
 import { cancelResultText } from '@tasty-desk/core/cancels'
 import { describeIntent } from '@tasty-desk/core/orderWords'
-import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, sendFailure } from './cancels'
+import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
+import { nameOf } from './symbols'
 import type { OrderIntent } from './types'
 
 /** One send, change or cancel this app was asked for, and what came of it. Main keeps them: no window, panel or account switch loses one. */
@@ -20,7 +21,12 @@ export interface OrderResult {
 }
 
 /** Fades, or stays until dismissed: something is not known or filled, or it did not happen. */
-export type Verdict = { kind: 'ok' | 'warn' | 'bad'; text: string }
+export type Verdict = {
+  kind: 'ok' | 'warn' | 'bad'
+  text: string
+  /** where there is one line only */
+  brief?: string
+}
 
 /** What was confirmed, in the server's words. Its account is always said beside it. */
 export function askedWords(i: OrderIntent): string {
@@ -32,11 +38,25 @@ export function askedWords(i: OrderIntent): string {
   return i.targetOrderId && orders.length ? `Cancel ${orders.join(', ')}` : [headline, ...orders].join(', ')
 }
 
+const LEG = /^(.+ [\d.]+) (.+) \((Equity|Equity Option|Future|Future Option|Cryptocurrency)\)$/
+/** The same for a notice about that order alone, without its account: "Buy to Open 1 MSFT, limit 1.01". */
+export function noticeWords(i: OrderIntent): string {
+  if (i.operation === 'cancel') return askedWords(i)
+  const lines = i.summary.slice(0, i.summary.length > 1 ? -1 : undefined)
+  const [change, order] = i.operation === 'replace' ? [`${lines[0]} `, lines.slice(1)] : ['', lines]
+  const at = order.findIndex((l) => !LEG.test(l))
+  const legs = order.slice(0, at < 0 ? undefined : at).map((l) => l.replace(LEG, (_, what, symbol, type) => `${what} ${nameOf(symbol, type)}`))
+  if (at < 0 || !legs.length) return change + order.join(', ')
+  const terms = order[at].replace(/\$(?=\d)/g, '').replace(/, Day$/, '')
+  // paid or received is said of a spread; one leg says it by itself
+  return `${change}${legs.join(' / ')}, ${terms[0].toLowerCase()}${(legs.length > 1 ? terms : terms.replace(/ (debit|credit)\b/, '')).slice(1)}`
+}
+
 export function verdict(i: OrderIntent): Verdict {
   if (endedOtherwise(i)) return { kind: 'warn', text: `${cancelResultText(i)}${i.error ? ` · ${i.error}` : ''}` }
-  if (i.outcome === 'unknown') return { kind: 'warn', text: i.gone ? i.error! : 'Outcome unknown, never sent again by itself. See Orders' }
+  if (i.outcome === 'unknown') return i.gone ? { kind: 'warn', text: i.error! } : { kind: 'warn', text: 'Outcome unknown, it will not be sent again. See Orders', brief: 'Outcome unknown' }
   const failure = cancelFailure(i)
-  if (failure) return { kind: 'bad', text: `Did not go through: ${failure}` }
+  if (failure) return { kind: 'bad', text: failure }
   if (i.outcome === 'pending') return { kind: 'ok', text: 'Sending…' }
   if (i.operation === 'cancel') return { kind: 'ok', text: cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : 'Cancelled' }
   return { kind: 'ok', text: i.operation === 'replace' ? 'Change sent' : `Sent${i.broker?.orderId ? ` #${i.broker.orderId}` : ''}` }
@@ -44,7 +64,7 @@ export function verdict(i: OrderIntent): Verdict {
 
 /** What came of `r` as its intent is by now. The server's word on it beats why this app thought it was not sent. */
 export function resultVerdict(r: OrderResult, i = r.intent): Verdict {
-  return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', text: `Not sent: ${r.error}` } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
+  return r.error && (!i || i.outcome === 'reviewed' || i.outcome === 'expired') ? { kind: 'bad', text: outcomeWords('Not sent', r.error) } : i ? verdict(i) : { kind: 'bad', text: 'Not sent' }
 }
 
 /** The stored results that can be read; anything else is left out. */
@@ -72,7 +92,7 @@ const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, 
  */
 export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>): ResultLine[] {
   const all = [...intents.values()]
-  const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: i.createdAt, accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
+  const line = (i: OrderIntent, seen: OrderIntent[]): ResultLine => ({ ids: idsOf(i, i), at: Math.max(i.createdAt, i.updatedAt), accountNumber: i.accountNumber, asked: askedWords(i), seen, ...verdict(i) })
   const lines = [
     ...cancelResults(all).map(({ intent, covers }) => line(intent, covers)),
     ...all.filter((i) => i.own && !i.acknowledgedAt && (i.outcome === 'unknown' || sendFailure(i))).map((i) => line(i, [i]))

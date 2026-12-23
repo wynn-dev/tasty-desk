@@ -242,6 +242,8 @@ export function useLinked(color: LinkColor): Instrument | undefined {
 
 const picks: Partial<Record<LinkColor, number>> = {}
 const countPick = (color: LinkColor) => (picks[color] = (picks[color] ?? 0) + 1)
+/** A symbol was asked for in that link group since this window opened, also one still being looked up. */
+export const wasPicked = (color: LinkColor) => !!picks[color]
 
 /**
  * Call when a symbol is asked for in a link group, before looking it up. The

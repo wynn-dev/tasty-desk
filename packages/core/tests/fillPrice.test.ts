@@ -21,6 +21,8 @@ const shares = (price: number, quantity: number, filled = quantity) => ({ ...opt
 describe('a fill price is shown only when the listed fills cover what executed and, for several legs, are whole spreads in one unit on the side of the order', () => {
   const cases: [string, string, OrderLeg[], number | undefined, boolean[], (PriceEffect | 'none stated')?][] = [
     ['the fills cover the whole order', 'Filled', [leg([100, 102])], 101, [true]],
+    ['a fill without a price still counts toward the quantity', 'Filled', [leg(undefined, { fills: [{ quantity: 1, price: 10 }, { quantity: 1 }] })], undefined, [true]],
+    ['a spread needs every price', 'Filled', [option(3, 1), { ...option(1, 1, 'Sell to Open'), fills: [{ quantity: 1 }] }], undefined, [true, true]],
     ['they cover the part that filled', 'Cancelled', [leg([100], { filled: 1 })], 100, [true]],
     ['a working order, part filled', 'Live', [leg([100], { remainingQuantity: 1 })], 100, [true]],
     ['fractional shares', 'Filled', [leg(undefined, { quantity: 0.3, fills: [0.1, 0.2].map((quantity) => ({ price: 10, quantity })) })], 10, [true]],

@@ -1,5 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { mapOrder, mapPosition } from '@tasty-desk/core'
 import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
@@ -229,6 +230,27 @@ describe('tool permissions', () => {
     expect(names({ ...none, 'orders:place': true })).toEqual(['place_order'])
     expect(names({ ...none, 'orders:modify': true }).sort()).toEqual(['cancel_order', 'preview_replace', 'replace_order'])
     for (const t of listTools(DEFAULTS.permissions)) expect(t.inputSchema.type).toBe('object')
+  })
+
+  it('get_positions keeps market value and omits only unknown cost and profit', async () => {
+    const { ctx } = toolContext()
+    const stock = { 'account-number': 'A1', symbol: 'AMD', 'instrument-type': 'Equity', quantity: '10', 'quantity-direction': 'Long' }
+    const positions = [undefined, '0', '100'].map((price) => ({ ...mapPosition({ ...stock, 'average-open-price': price }), streamerSymbol: 'AMD' }))
+    const snapshot = ctx.session().snapshot('A1')
+    ctx.session().snapshot = () => ({ ...snapshot, positions })
+    const [missing, zero, complete] = json(await callTool(ctx, 'get_positions', { accountNumber: 'A1' }))
+    expect(missing).toMatchObject({ mark: 99.5, marketValue: 995, quantity: 10 })
+    expect(missing).not.toHaveProperty('averageOpenPrice')
+    expect(missing).not.toHaveProperty('unrealizedPnl')
+    expect(zero).toMatchObject({ averageOpenPrice: 0, unrealizedPnl: 995 })
+    expect(complete).toMatchObject({ averageOpenPrice: 100, unrealizedPnl: -5 })
+  })
+
+  it('get_orders keeps the fill quantity without inventing a price', async () => {
+    const { ctx } = toolContext()
+    ctx.session().todayOrders = async () => [mapOrder({ id: 1, status: 'Filled', legs: [{ symbol: 'AMD', quantity: 10, fills: [{ quantity: 10 }] }] })]
+    const [order] = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))
+    expect(order.legs[0].fills).toEqual([{ quantity: 10 }])
   })
 
   it('M20: get_orders says for which leg the fill prices are partial', async () => {

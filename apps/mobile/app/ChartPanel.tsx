@@ -19,6 +19,7 @@ import {
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
+import { positionLines } from '@tasty-desk/core/pnl'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import { nameOf } from '@tasty-desk/core/symbols'
 import type { Candle, Instrument } from '@tasty-desk/core/types'
@@ -240,8 +241,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   useEffect(() => {
     // a line goes to valid prices only, so it stays put until those are known
     const snaps = snapLines(engine, symbol, table)
-    const pos = (acct?.positions ?? []).filter((p) => p.symbol === symbol.symbol)
-    engine.setPositions(pos.map((p) => ({ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier })))
+    engine.setPositions(positionLines(acct?.positions ?? [], symbol.symbol))
     engine.setOrders(
       ordersHere.map((o) => ({
         id: o.id,

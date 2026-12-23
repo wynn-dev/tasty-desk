@@ -163,6 +163,15 @@ describe('marks on strikes', () => {
       legs: legs.map(([symbol, action, quantity, remainingQuantity]) => ({ symbol, action, quantity, remainingQuantity, instrumentType: 'Equity Option' }))
     }) as unknown as Order
 
+  it('leaves the opening price unknown if any lot lacks a cost, in either order', () => {
+    const known = pos('A C100', -2, 0)
+    const missing = { ...pos('A C100', -1), averageOpenPrice: undefined }
+    expect(chainMarks([known], []).get(known.symbol)?.averageOpenPrice).toBe(0)
+    for (const lots of [[missing, known], [known, missing]]) {
+      expect(chainMarks(lots, []).get(known.symbol)).toMatchObject({ quantity: -3, averageOpenPrice: undefined })
+    }
+  })
+
   it('shows option positions and only what still works of live orders', () => {
     const m = chainMarks(
       [pos('A C100', -2, 3), pos('A C100', -1, 6), pos('AAPL', 100, 1, 'Equity'), pos('A P90', 0)],

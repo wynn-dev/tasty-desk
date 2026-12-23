@@ -49,6 +49,6 @@ export function donePrice(order: Order, intents: readonly OrderIntent[] = []): s
   const at = fillPrice(o)
   if (at === undefined) return '—'
   // the price of one fill is exact (/ZB trades in 0.03125); an average is rounded, to no less than its fills have
-  const places = Math.max(4, ...o.legs.flatMap((l) => (l.fills ?? []).map((f) => decimals(f.price))))
+  const places = Math.max(4, ...o.legs.flatMap((l) => (l.fills ?? []).map((f) => f.price === undefined ? 0 : decimals(f.price))))
   return `${exactPx(Number(at.toFixed(places)))}${o.legs.length > 1 ? spreadEffect(o.priceEffect) : ''}`
 }

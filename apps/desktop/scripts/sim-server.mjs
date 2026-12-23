@@ -16,7 +16,7 @@ function cli(configDir, args, env = {}) {
 }
 
 /**
- * @param {{ readOnly?: boolean, env?: Record<string, string>, startArgs?: string[], initArgs?: string[],
+ * @param {{ readOnly?: boolean, preload?: string, env?: Record<string, string>, startArgs?: string[], initArgs?: string[],
  *           setup?: (cli: (args: string[]) => string) => void }} [opts]
  *   initArgs: extra `tdsrv init` flags (e.g. ['--env', 'production'] for the live test)
  *   setup: runs after init, before start (e.g. `tdsrv login`)
@@ -37,7 +37,7 @@ export async function startSimServer(opts = {}) {
 
   async function start(extra = []) {
     log = ''
-    child = spawn('bun', ['--preload', PARENT, CLI, 'start', '--config', configDir, ...(opts.readOnly ? ['--read-only'] : []), ...(opts.startArgs ?? []), ...extra], {
+    child = spawn('bun', ['--preload', PARENT, ...(opts.preload ? ['--preload', opts.preload] : []), CLI, 'start', '--config', configDir, ...(opts.readOnly ? ['--read-only'] : []), ...(opts.startArgs ?? []), ...extra], {
       env: { ...process.env, ...(opts.env ?? {}) }
     })
     let timer

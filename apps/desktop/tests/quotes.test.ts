@@ -103,6 +103,18 @@ it('bounds inactive snapshots after browsing many chains without evicting live q
 })
 
 describe('the sum of the positions', () => {
+  it('dims partial sums and leaves a dash when no cost is known, even with live quotes', async () => {
+    const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
+    const p = { symbol: 'AAPL', streamerSymbol: 'AAPL', instrumentType: 'Equity', quantity: 10, multiplier: 1 } as Position
+    store.retain(['AAPL'])
+    push(batch({ bid: 109, ask: 111 }, true))
+    const waiting = 'Not current: waiting for the price of AAPL (average cost)'
+    expect(positionTotals([p])).toEqual({ day: undefined, open: undefined, waiting })
+    expect(positionTotals([{ ...p, closePrice: 100 }])).toEqual({ day: 100, open: undefined, waiting })
+    expect(positionTotals([p, { ...p, averageOpenPrice: 90 }])).toEqual({ day: 200, open: 200, waiting })
+    expect(positionTotals([{ ...p, averageOpenPrice: 0 }])).toEqual({ day: 1100, open: 1100, waiting: undefined })
+  })
+
   it('is not called current until every price in it is live, and again once one is not', async () => {
     const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
     const p = (symbol: string) => ({ key: symbol, accountNumber: 'SIM', symbol, streamerSymbol: symbol, instrumentType: 'Equity', underlying: symbol, quantity: 10, multiplier: 1, averageOpenPrice: 90, closePrice: 100, realizedDayGain: 0 }) as unknown as Position

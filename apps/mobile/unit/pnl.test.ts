@@ -54,6 +54,14 @@ describe('position totals', () => {
     expect(totals([shares, viewOf(p, q, true)])).toMatchObject({ day: 150, open: 300, stale: false })
   })
 
+  it('dims partial totals even when the quote is fresh but the opening cost is missing', () => {
+    const missing = viewOf({ ...p, averageOpenPrice: undefined, createdAt: new Date().toISOString() }, q, true)
+    expect(missing).toMatchObject({ mark: 5, day: undefined, open: undefined })
+    expect(totals([missing])).toMatchObject({ day: undefined, open: undefined, stale: true })
+    expect(groupPositions([shares, missing])[0]).toMatchObject({ day: 50, open: 100, stale: true })
+    expect(totals([shares, missing])).toMatchObject({ day: 50, open: 100, stale: true })
+  })
+
   it('uses the previous close like the Mac and dims the result', () => {
     const atClose = viewOf({ ...p, realizedDayGain: 7 }, undefined, false)
     expect(atClose).toMatchObject({ mark: 4, open: 100, day: 7, stale: true })

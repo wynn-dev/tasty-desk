@@ -33,7 +33,7 @@ export function totals(rows: PositionView[]) {
   let theta: number | undefined = 0
   let stale = false
   for (const v of rows) {
-    stale ||= v.stale
+    stale ||= v.stale || v.day === undefined || v.open === undefined
     if (v.day !== undefined) day = (day ?? 0) + v.day
     if (v.open !== undefined) open = (open ?? 0) + v.open
     delta = delta === undefined || v.delta === undefined ? undefined : delta + v.delta

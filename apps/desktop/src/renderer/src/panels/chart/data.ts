@@ -1,5 +1,5 @@
-import type { ChartState, OrderLine, PositionLine, SymbolChartState } from '@tasty-desk/charts'
-import type { Candle, Order, Position } from '@shared/types'
+import type { ChartState, OrderLine, SymbolChartState } from '@tasty-desk/charts'
+import type { Candle, Order } from '@shared/types'
 import { isDone } from '@tasty-desk/core/orderStatus'
 import { leftOf, unknownPrices } from '@tasty-desk/core/orderWords'
 
@@ -116,14 +116,6 @@ export interface OverlayRights {
   canModify: boolean
   readOnly: boolean
   locked: boolean
-}
-
-/** Average-price lines for positions in the charted symbol. */
-export function positionLines(positions: Position[], symbol: string | undefined, streamer: string | undefined): PositionLine[] {
-  if (!symbol && !streamer) return []
-  return positions
-    .filter((p) => (streamer && p.streamerSymbol === streamer) || p.symbol === symbol)
-    .map((p) => ({ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier || 1 }))
 }
 
 /**

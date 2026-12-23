@@ -62,7 +62,7 @@ export function mapPosition(d: any): Position {
     instrumentType: d['instrument-type'],
     underlying: d['underlying-symbol'] ?? symbol,
     quantity: qty,
-    averageOpenPrice: n(d['average-open-price']),
+    averageOpenPrice: readNumber(d['average-open-price']),
     closePrice: n(d['close-price']),
     multiplier: n(d.multiplier) || 1,
     realizedDayGain: n(d['realized-day-gain']) * (d['realized-day-gain-effect'] === 'Debit' ? -1 : 1),
@@ -98,7 +98,7 @@ function mapLeg(leg: any, notional: boolean, cannot: (field: string) => void): O
     quantity: (notional && l.quantity === undefined ? undefined : size('quantity', l.quantity)) ?? 0,
     action: l.action,
     remainingQuantity: l['remaining-quantity'] === undefined ? undefined : size('remaining-quantity', l['remaining-quantity']),
-    fills: Array.isArray(l.fills) ? l.fills.map((f: any) => ({ price: n(f?.['fill-price']), quantity: size('fills', f?.quantity) ?? 0, time: f?.['filled-at'] })) : []
+    fills: Array.isArray(l.fills) ? l.fills.map((f: any) => ({ price: readNumber(f?.['fill-price']), quantity: size('fills', f?.quantity) ?? 0, time: f?.['filled-at'] })) : []
   }
 }
 

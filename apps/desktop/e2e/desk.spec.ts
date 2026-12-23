@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { doneResult, expectConnected, launch, openResults, panel, pickSymbol, placeOrder, results, showTab, tryPlaceOrder, type Launched, type TestHooks } from './app'
+import { doneResult, expectConnected, launch, openResults, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, results, showTab, tryPlaceOrder, type Launched, type TestHooks } from './app'
 
 // The desk itself: how a new one opens, and that nothing which comes or goes moves it.
 
@@ -392,6 +392,88 @@ test('a changed price brings its review, with Send, into view in a low Orders pa
   await expect(send).toBeInViewport({ ratio: 1 })
   await expect(orders.locator('.frozen-change')).toBeInViewport({ ratio: 1 })
 })
+
+/** What of a review cannot be seen or pressed: its buttons as it is, each of its lines by scrolling them. */
+const reviewFaults = (page: Page) =>
+  panel(page, 'orders').evaluate(async (el) => {
+    const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    await frame()
+    const faults: string[] = []
+    const seen = (x: Element) => {
+      const r = x.getBoundingClientRect()
+      return [r.top + 1, r.bottom - 1].every((y) => r.width > 0 && x.contains(document.elementFromPoint(r.left + r.width / 2, y)))
+    }
+    const buttons = [...el.querySelectorAll('.frozen-change button')]
+    if (buttons.length !== 2) return [`${buttons.length} buttons`]
+    const list = el.querySelector('.scroll')!
+    const was = list.scrollTop
+    for (const top of [was, 0, 1e6, was]) {
+      list.scrollTop = top
+      await frame()
+      for (const b of buttons) if (!seen(b)) faults.push(`${b.textContent} with the list at ${list.scrollTop}`)
+    }
+    const says = el.querySelector('.frozen-change > .says') ?? el.querySelector('.frozen-change')!
+    for (const line of [...says.children].filter((c) => !c.matches('.inline-confirm'))) {
+      const box = says.getBoundingClientRect()
+      if (line.getBoundingClientRect().right > box.right + 1) faults.push(`"${line.textContent}" is cut`)
+      // its first row, then its last
+      for (const end of ['top', 'bottom'] as const) {
+        says.scrollTop += line.getBoundingClientRect()[end] - box[end]
+        await frame()
+        const r = line.getBoundingClientRect()
+        const y = end === 'top' ? r.top : r.bottom - 14
+        if (y < box.top - 1 || y + 14 > box.bottom + 1 || !line.contains(document.elementFromPoint(r.left + 3, y + 7))) faults.push(`the ${end} of "${line.textContent}" is not readable`)
+      }
+    }
+    says.scrollTop = 0
+    return faults
+  })
+
+for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1024, 680, 'desk'], [480, 380, 'window of its own']] as const) {
+  test(`Send change and Discard stay in view while a change is reviewed, in a ${where} of ${width} by ${height}, whatever Orders says above it`, async () => {
+    a = await launch({ server: await simServer(...Array.from({ length: 3 }, () => ({ on: 'cancel', kind: 'fail-before' }))) })
+    const { page, app } = a
+    await expectConnected(page)
+    const phone = await pairPhone(a.server, 'all')
+    const ids: string[] = []
+    for (const s of ['AAPL', 'NVDA', 'TSLA', 'AMZN', 'META', 'GOOGL']) ids.push((await placeOrder(page, limit(s) as any)).intent.broker.orderId)
+    await showTab(page, 'Orders')
+    let at = page
+    if (where === 'desk') await resize(width, height)
+    else {
+      const group = page.locator('.dv-groupview').filter({ has: panel(page, 'orders') })
+      ;[at] = await Promise.all([app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+      await expectConnected(at)
+      await (await app.browserWindow(at)).evaluate((w, [width, height]) => w.setBounds({ width: width!, height: height! }), [width, height])
+      await expect.poll(() => at.evaluate(() => innerWidth)).toBe(width)
+    }
+    const orders = panel(at, 'orders')
+    const row = orders.locator('tbody tr', { hasText: '1.00 db' })
+    await expect(row).toHaveCount(6)
+    await row.nth(3).getByText('1.00 db').click()
+    await orders.getByLabel('New limit price').fill('1.5')
+    await orders.getByLabel('New limit price').press('Enter')
+    await expect(orders.locator('.frozen-change')).toContainText('to 1.50')
+    expect(await reviewFaults(at), 'alone').toEqual([])
+    // answers get lost while it is read
+    for (let n = 1; n <= 3; n++) {
+      await phoneCancels(phone, ids[n - 1]!)
+      await expect(orders.locator('.inflight-row')).toHaveCount(n)
+      expect(await reviewFaults(at), `with ${n} unknown`).toEqual([])
+    }
+    // the notices are still there, to read and to press
+    await orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' }).scrollIntoViewIfNeeded()
+    await expect(orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' })).toBeInViewport({ ratio: 1 })
+    // and orders come and go
+    await placeOrder(page, limit('AMD', 2) as any)
+    await expect(orders.locator('tbody tr', { hasText: 'AMD' })).toHaveCount(1)
+    expect(await reviewFaults(at), 'with another order').toEqual([])
+    phone.close()
+    await orders.getByRole('button', { name: 'Send change' }).click()
+    await expect(orders.locator('.frozen-change')).toHaveCount(0)
+    await expect(orders.locator('tbody tr', { hasText: '1.50 db' })).toHaveCount(1)
+  })
+}
 
 test('a new desk opens with the first watchlist symbol, room for it, and a bracket that shows what it does', async () => {
   a = await launch()

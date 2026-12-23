@@ -2586,6 +2586,52 @@ body:has(.app.locked) .modal-backdrop {
   display: inline-flex;
   gap: 4px;
 }
+/*
+ * While a change is under review its Send and Discard are in view, wherever the
+ * list is scrolled, however low it is and whatever is said above it: the review
+ * stays inside the list, what it says scrolls above its buttons, and the
+ * notices give way. Two at once take their own places, or one would lie over the other.
+ */
+.grid.orders tr.under-review {
+  position: sticky;
+  top: 0;
+  bottom: 0;
+  z-index: 3; /* over the column names and the buttons of other orders */
+}
+.grid.orders tbody:has(.under-review ~ .under-review) tr.under-review {
+  position: relative;
+}
+.grid.orders tr.under-review > td {
+  background: var(--panel);
+  box-shadow: 0 -1px var(--line);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.frozen-change {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  max-height: calc(var(--room) - 9px); /* the row's own edges */
+  padding: 3px 0;
+}
+.frozen-change > .says {
+  align-self: stretch;
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.frozen-change > .inline-confirm {
+  flex: none;
+}
+.panel:has(.under-review) > .notices {
+  flex-shrink: 1;
+  min-height: 0;
+}
+.panel:has(.under-review) > .scroll {
+  min-height: min(64px, 100cqh - 31px);
+}
 .cancel-list {
   max-height: 45vh;
   overflow: auto;

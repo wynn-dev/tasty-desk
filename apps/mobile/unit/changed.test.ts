@@ -163,7 +163,7 @@ describe('the ticket of an order that was changed', () => {
     const now = asChanged(d, orderNow(strangle, { orders: [old, works('1000005', 4.2, { replacesOrderId: '1000002' })], intents: [] })!)
     expect(now).toEqual({ ...d, limit: 4.2 })
     expect(now.legs).toBe(d.legs)
-    expect(asChanged(now, works('1000005', 4.2))).toBe(now)
+    expect(asChanged(now, { order: works('1000005', 4.2) })).toBe(now)
   })
 
   it('a bracket keeps its exits beside the new entry', () => {
@@ -173,5 +173,55 @@ describe('the ticket of an order that was changed', () => {
     const i = sent({ operation: 'bracket', request: { 'trigger-order': entry, orders: [exit] } })
     const now = orderNow(i, { orders: [order('1000002', 'Cancelled'), order('1000005', 'Live', { price: 201.5, replacesOrderId: '1000002' })], intents: [] })!
     expect(describeChanged(i, now)).toBe('BUY 1 AAPL · LMT 201.50 · DAY · TP 220.00 GTC · SIM')
+  })
+
+  describe('of a bracket whose exits were changed', () => {
+    const buy = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: 1 }
+    const close = [{ ...buy, action: 'Sell to Close' }]
+    const request = {
+      'trigger-order': { 'order-type': 'Limit', 'time-in-force': 'Day', price: '200', 'price-effect': 'Debit', legs: [{ ...buy, action: 'Buy to Open' }] },
+      orders: [
+        { 'order-type': 'Limit', 'time-in-force': 'GTC', price: '220', 'price-effect': 'Credit', legs: close },
+        { 'order-type': 'Stop', 'time-in-force': 'GTC', 'stop-trigger': '190', legs: close }
+      ]
+    }
+    const i = sent({ operation: 'bracket', request, broker: { orderId: '1000002', complexOrderId: '77', status: 'Filled', orders: [] } as unknown as OrderIntent['broker'] })
+    const part = (id: string, status: string, x: Partial<Order>) => order(id, status, { complexOrderId: '77', complexOrderTag: 'OTOCO::part', ...x })
+    const exit = (id: string, status: string, x: Partial<Order>) =>
+      part(id, status, { timeInForce: 'GTC', legs: [{ symbol: 'AAPL', instrumentType: 'Equity', quantity: 1, remainingQuantity: 1, action: 'Sell to Close' }], ...x })
+    const entry = part('1000002', 'Cancelled', { complexOrderTag: 'OTOCO::trigger-order' })
+    const filled = part('1000005', 'Filled', { price: 201.5, replacesOrderId: '1000002', complexOrderTag: 'OTOCO::trigger-order', filled: 1 } as Partial<Order>)
+    const tp = exit('1000003', 'Live', { price: 220 })
+    const sl = exit('1000004', 'Live', { orderType: 'Stop', price: undefined, stopTrigger: 190 })
+    const ended = (o: Order): Order => ({ ...o, status: 'Cancelled' })
+    const words = (orders: Order[], intents: OrderIntent[] = []) => {
+      const now = orderNow(i, { orders, intents })
+      return now && describeChanged(i, now)
+    }
+    const higher = exit('1000006', 'Live', { price: 230, replacesOrderId: '1000003' })
+    const closer = exit('1000007', 'Live', { orderType: 'Stop', price: undefined, stopTrigger: 195, replacesOrderId: '1000004' })
+
+    it('says each exit at the price it works at now, beside the entry as it filled', () => {
+      expect(words([entry, filled, tp, sl])).toBe('BUY 1 AAPL · LMT 201.50 · DAY · TP 220.00 GTC / SL 190.00 GTC · SIM')
+      expect(words([entry, filled, ended(tp), sl, higher])).toBe('BUY 1 AAPL · LMT 201.50 · DAY · TP 230.00 GTC / SL 190.00 GTC · SIM')
+      expect(words([entry, filled, ended(tp), ended(sl), higher, closer])).toBe('BUY 1 AAPL · LMT 201.50 · DAY · TP 230.00 GTC / SL 195.00 GTC · SIM')
+    })
+
+    it('also when only an exit was changed, or the change is all there is of it yet', () => {
+      const stands = part('1000002', 'Filled', { complexOrderTag: 'OTOCO::trigger-order' })
+      expect(words([stands, tp, sl])).toBeUndefined()
+      expect(words([stands, tp, ended(sl), closer])).toBe('BUY 1 AAPL · LMT 200.00 · DAY · TP 220.00 GTC / SL 195.00 GTC · SIM')
+      // the exit it replaced is not listed any more
+      expect(words([stands, higher, sl])).toContain('TP 230.00 GTC / SL 190.00 GTC')
+      const moved = change('i2', '1000003', { broker: became('1000006', '1000003'), request: { 'order-type': 'Limit', 'time-in-force': 'GTC', price: '230', 'price-effect': 'Credit' } })
+      expect(words([stands, ended(tp), sl], [moved])).toContain('TP 230.00 GTC / SL 190.00 GTC')
+    })
+
+    it('has them in its exit fields too', () => {
+      const d = { ...draftOf([{ instrument: { symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' }, side: 'buy', ratio: 1 }]), limit: 200, bracket: { takeProfit: 220, stopLoss: 190 } }
+      const now = asChanged(d, orderNow(i, { orders: [entry, filled, ended(tp), ended(sl), higher, closer], intents: [] })!)
+      expect(now).toMatchObject({ limit: 201.5, bracket: { takeProfit: 230, stopLoss: 195 } })
+      expect(asChanged(now, orderNow(i, { orders: [entry, filled, ended(tp), ended(sl), higher, closer], intents: [] })!)).toBe(now)
+    })
   })
 })

@@ -22,6 +22,7 @@ import {
   volTools,
   opensAgain,
   optionPx,
+  priceAway,
   rowAtCentre,
   sameMiddle,
   sumActivity,
@@ -288,6 +289,13 @@ describe('the tag of the price', () => {
     expect(coversMark(3 * 36, 36, 0, marked)).toBe(false)
     expect(coversMark(4 * 36 + 18, 36, 0, marked)).toBe(false)
     expect(coversMark(4 * 36 - 8, 36, 0, () => false)).toBe(false)
+  })
+
+  it('stands whole in the view, or the heading over the strikes says the price', () => {
+    // a view of 432, the tag 7.5 to each side of the line
+    expect([-1, 0, 7].map((y) => priceAway(y, 432))).toEqual(['above', 'above', 'above'])
+    expect([7.5, 200, 424.5].map((y) => priceAway(y, 432))).toEqual([null, null, null])
+    expect([425, 432, 433].map((y) => priceAway(y, 432))).toEqual(['below', 'below', 'below'])
   })
 })
 

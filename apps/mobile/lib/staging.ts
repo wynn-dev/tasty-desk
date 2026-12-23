@@ -151,7 +151,7 @@ export function setAside(a: Aside | null, was: TicketDraft, now: TicketDraft, re
 function stage(fn: (d: TicketDraft) => TicketDraft, replaces: boolean) {
   const was = ticket.get()
   // one that was sent is not staged any more: it never comes back to be sent again
-  const gone = replaces && wasSent()
+  const gone = wasSent()
   editTicket((d) => withMid(fn(d)))
   const now = ticket.get()
   // an order being sent takes no edit
@@ -163,7 +163,8 @@ const joins = (d: TicketDraft, instrument: Instrument, append: boolean) =>
   sameUnderlying(d, instrument) && (append || (d.legs.length > 1 && d.legs.some((l) => l.instrument.symbol === instrument.symbol)))
 
 export function tapStrike(instrument: Instrument, side: 'buy' | 'sell', append: boolean) {
-  const join = joins(ticket.get(), instrument, append)
+  // the first tap after a send starts a new order, whatever was sent
+  const join = !wasSent() && joins(ticket.get(), instrument, append)
   stage((d) => stageOn(d, instrument, side, join), !join)
 }
 export const stageStrategy = (legs: TicketLeg[]) => stage(() => draftOf(legs), true)

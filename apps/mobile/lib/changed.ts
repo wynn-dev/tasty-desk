@@ -4,7 +4,8 @@
 // changes is followed, through what the account lists and what the server says
 // of each change. Pure; unit tested.
 import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
-import { changedTerms, type Terms } from '@tasty-desk/core/orderWords'
+import { orderRole } from '@tasty-desk/core/orders'
+import { changedTerms, type Changed, type Terms } from '@tasty-desk/core/orderWords'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 
 /** What this phone knows to follow an order with: every account's orders, and every order action. */
@@ -82,18 +83,32 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
   return { orders, changes, targetOf, stateOf, before, all, shown }
 }
 
+/** The terms of the order that stands now where `id` was changed: from its own record, or from the change while that is still on its way. */
+function termsNow(accountNumber: string, id: string, seen: Seen): Terms | undefined {
+  const { orders, changes, shown } = chainOf(accountNumber, id, seen)
+  const own = orders.find((o) => o.id === shown)
+  if (shown === id && !own?.replacesOrderId) return undefined
+  const change = changes.find((x) => x.broker?.orderId === shown)
+  return own ?? (change && changedTerms(change))
+}
+
 /**
- * The terms of the order that stands now where a sent one was changed, by
- * whoever changed it: from its own record, which Orders shows too, or from the
- * change while that is still on its way. Undefined while the order sent stands.
+ * What a sent order was changed to, by whoever changed it, from the records
+ * Orders shows too; for a bracket its exits as well. Undefined while all of it
+ * stands as it was sent.
  */
-export function orderNow(i: OrderIntent, seen: Seen): Terms | undefined {
+export function orderNow(i: OrderIntent, seen: Seen): Changed | undefined {
   const id = i.outcome === 'accepted' && i.operation !== 'cancel' ? i.broker?.orderId : undefined
   if (!id) return undefined
-  const { orders, changes, shown } = chainOf(i.accountNumber, id, { ...seen, intents: [i, ...seen.intents] })
-  if (shown === id) return undefined
-  const change = changes.find((x) => x.broker?.orderId === shown)
-  return orders.find((o) => o.id === shown) ?? (change && changedTerms(change))
+  const all = { ...seen, intents: [i, ...seen.intents] }
+  const group = i.operation === 'bracket' ? i.broker?.complexOrderId : undefined
+  // the first of them still listed: a change takes the group and the role of what it changes
+  const exit = (role: 'take profit' | 'stop loss') => {
+    const first = group && seen.orders.filter((o) => o.accountNumber === i.accountNumber && o.complexOrderId === group && orderRole(o) === role).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))[0]
+    return first ? termsNow(i.accountNumber, first.id, all) : undefined
+  }
+  const now: Changed = { order: termsNow(i.accountNumber, id, all), takeProfit: exit('take profit'), stopLoss: exit('stop loss') }
+  return now.order || now.takeProfit || now.stopLoss ? now : undefined
 }
 
 /**

@@ -28,7 +28,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - COLS picks the columns, from the desktop's list. Bid and ask always show; of the rest, as many as the width takes, the one chosen last first. The picker fills the columns that show now and outlines the ones that wait for a wider chain.
   - Tap a bid to sell or an ask to buy. With MULTI-LEG on, the tapped strike joins the staged order; without it, it takes its place. MULTI-LEG belongs to the order: it stays as you left it on every tab and through folding and turning, until you tap it or the order is sent or cleared.
   - The bar under the strikes names the staged order by its own underlying and dates, also after you change the symbol. An order has one underlying: tapping a strike of another one starts a new order.
-  - Whenever a tap takes the place of a staged order, UNDO in the bar brings that one back exactly as it was, price included. An order that was sent never comes back.
+  - Whenever a tap takes the place of a staged order, UNDO in the bar brings that one back exactly as it was, price included. An order that was sent never comes back. The first tap after a send starts a new order.
   - The bar always says the credit or debit. Where there is little room the legs are shortened first, then only counted.
   - It says the size that goes out too: the total for one leg (`+2 180P`), and for several their ratios and the number of spreads (`2 × SPY 12/30/26`).
   - On its side or at large text, where the panel is low, the figures give way first and the expirations fold into a button, so the strikes and the volatility views keep their room.
@@ -42,7 +42,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
   - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290.00 GTC / SL 270.00 GTC · LIVE`. Exits are GTC, also for a DAY or GTD entry. The same words go to the biometric prompt, but Face ID may scan without showing them: the button is where to read them.
   - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.
-  - After a price change the result follows the order through every replacement: "Working · order 1000005 · changed from 1000002". The line above it says what the order is now, its new price included, from the same record as Orders, also when another device changed it. It says "Cancelled" only when nothing of the order still works, and that the order was changed while the newer one is not known here yet (`lib/changed.ts`).
+  - After a price change the result follows the order through every replacement: "Working · order 1000005 · changed from 1000002". The line above it says what the order is now, its new price included, and a bracket's changed exits, from the same record as Orders, also when another device changed it. It says "Cancelled" only when nothing of the order still works, and that the order was changed while the newer one is not known here yet (`lib/changed.ts`).
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
   - Positions are grouped by underlying, with day and open P/L, delta and theta.

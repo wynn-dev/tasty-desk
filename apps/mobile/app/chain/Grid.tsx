@@ -9,7 +9,7 @@ import { useValue } from 'one/values'
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useSize } from '../size'
 import { spotOf } from '../../lib/analytics'
-import { cellText, CHAIN_ROW, coversMark, MARK, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
+import { cellText, CHAIN_ROW, coversMark, MARK, priceAway, tagsMeet, type ChainColumnsFit, type SideColumn } from '../../lib/chain'
 import { account } from '../../lib/data'
 import { px } from '../../lib/format'
 import { optionInstrument } from '../../lib/options'
@@ -43,7 +43,7 @@ export interface ChainGridProps {
 }
 
 /** Which way the price is when it is scrolled out of view. */
-export type PriceAway = 'above' | 'below' | null
+export type PriceAway = ReturnType<typeof priceAway>
 
 const stagedSide = (draft: TicketDraft, symbol: string) => draft.legs.find((l) => l.instrument.symbol === symbol)?.side
 /** Moves that fall between the same two strikes share a line and are both named. */
@@ -69,7 +69,7 @@ export function ChainGrid(p: ChainGridProps) {
   return useGridMode() === 'canvas' ? <CanvasChain {...p} /> : <TextChain {...p} />
 }
 
-/** Says when the price's line leaves the view, and which way: the strikes' heading then names it. */
+/** Says when the price's tag leaves the view, and which way: the strikes' heading then names it. */
 function useAway(p: ChainGridProps): (top: number, height: number) => void {
   const props = useRef(p)
   props.current = p
@@ -79,8 +79,7 @@ function useAway(p: ChainGridProps): (top: number, height: number) => void {
     const { rows, spotSym, fit, onAway } = props.current
     const { top, height } = at.current
     const line = height ? chainLevels(rows, spotOf(spotSym))?.spot : undefined
-    const y = line === undefined ? undefined : line * CHAIN_ROW * fit.zoom - top
-    const now = y === undefined ? null : y < 0 ? 'above' : y > height ? 'below' : null
+    const now = line === undefined ? null : priceAway(line * CHAIN_ROW - top / fit.zoom, height / fit.zoom)
     if (now !== said.current) onAway((said.current = now))
   }, [])
   // the price moves, or the rows do
@@ -160,13 +159,13 @@ function CanvasChain(p: ChainGridProps) {
     const cx = sx + sw / 2
     const y = levels.spot * g.rowHeight - g.top
     // scrolled past the money: the strikes' heading says where it is (useAway), over no strike
-    const off = y < 0 || y > g.height
+    const off = priceAway(y, g.height) !== null
     const tone = isFresh(p.spotSym) ? pal.accent : pal.stale
     // a tag that would cover a position's mark stands beside the strikes instead, the price's on the left
     const marked = (r: number) => !!p.rows[r] && (marks.has(p.rows[r].call) || marks.has(p.rows[r].put))
     const covers = (at: number) => marks.size > 0 && coversMark(at, g.rowHeight, g.top, marked)
     const aside = covers(y)
-    if (!off) box(c, 0, y - 1.25, g.width, 1.5, tone)
+    if (y >= 0 && y <= g.height) box(c, 0, y - 1.25, g.width, 1.5, tone)
     for (const s of sigmaLabels(levels.sigmas)) {
       const at = s.at * g.rowHeight - g.top - 0.5
       if (at < -8 || at > g.height + 8) continue

@@ -4,7 +4,7 @@ import { isBuy, isEntry, orderRole, resolveAction, validateBracket, validateOrde
 import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
 import { describeRequest, tifWords, unitsOf, type ShownEnv } from '@tasty-desk/core/orderWords'
 import type { AgentApproval, BracketRequest, Instrument, Order, OrderRequest, OrderType, PriceEffect, TimeInForce } from '@tasty-desk/core/types'
-import type { Terms } from '@tasty-desk/core/orderWords'
+import type { Changed } from '@tasty-desk/core/orderWords'
 
 export * from '@tasty-desk/core/orderWords'
 
@@ -142,16 +142,20 @@ function lowest(d: TicketDraft): TicketDraft {
 const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, legs, orderType: 'Limit', limit: undefined, stop: undefined, priceEffect: undefined, bracket: undefined })
 
 /** The ticket of an order that was sent, with the terms that order has since a change of it. */
-export function asChanged(d: TicketDraft, now: Terms): TicketDraft {
+export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Changed): TicketDraft {
+  const exits = { takeProfit: takeProfit?.price ?? d.bracket?.takeProfit, stopLoss: stopLoss?.stopTrigger ?? d.bracket?.stopLoss }
   const next: TicketDraft = {
     ...d,
-    quantity: now.legs.length ? unitsOf(now.legs.map((l) => l.quantity)) : d.quantity,
-    orderType: now.orderType as OrderType,
-    tif: now.timeInForce as TimeInForce,
-    gtdDate: now.gtcDate,
-    limit: now.price,
-    stop: now.stopTrigger,
-    priceEffect: d.legs.length > 1 ? now.priceEffect : d.priceEffect
+    ...(order && {
+      quantity: order.legs.length ? unitsOf(order.legs.map((l) => l.quantity)) : d.quantity,
+      orderType: order.orderType as OrderType,
+      tif: order.timeInForce as TimeInForce,
+      gtdDate: order.gtcDate,
+      limit: order.price,
+      stop: order.stopTrigger,
+      priceEffect: d.legs.length > 1 ? order.priceEffect : d.priceEffect
+    }),
+    bracket: d.bracket && (exits.takeProfit !== d.bracket.takeProfit || exits.stopLoss !== d.bracket.stopLoss) ? exits : d.bracket
   }
   return (Object.keys(next) as (keyof TicketDraft)[]).every((k) => next[k] === d[k]) ? d : next
 }

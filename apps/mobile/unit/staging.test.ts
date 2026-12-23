@@ -129,6 +129,34 @@ describe('a tap that replaces the order in the ticket', () => {
   })
 })
 
+describe('the first tap after a send', () => {
+  const spy670 = option('SPY   261229C00670000')
+  const sendSpread = () => {
+    tapStrike(spy660, 'buy', true)
+    tapStrike(spy665, 'sell', true)
+    editTicket((d) => ({ ...d, quantity: 3, tif: 'GTC' }))
+    ticketPhase.set({ kind: 'sent', intent: intentOf({ outcome: 'accepted' }), label: '' })
+  }
+
+  it('on a strike of the order that was sent stages that option, on the side tapped', () => {
+    sendSpread()
+    tapStrike(spy660, 'buy', false)
+    expect(ticket.get().legs).toEqual([{ instrument: spy660, side: 'buy', ratio: 1 }])
+    expect(ticket.get()).toMatchObject({ quantity: 1, tif: 'Day' })
+    expect(aside.get()).toBeNull()
+  })
+
+  it('starts a new order with MULTI-LEG on too, and the next tap joins that one', () => {
+    sendSpread()
+    tapStrike(spy670, 'buy', true)
+    expect(symbols()).toEqual([spy670.symbol])
+    expect(ticket.get()).toMatchObject({ quantity: 1, tif: 'Day' })
+    tapStrike(spy665, 'sell', true)
+    expect(symbols()).toEqual([spy670.symbol, spy665.symbol])
+    expect(aside.get()).toBeNull()
+  })
+})
+
 describe('MULTI-LEG belongs to the order', () => {
   const phase = async (p: Phase) => {
     ticketPhase.set(p)

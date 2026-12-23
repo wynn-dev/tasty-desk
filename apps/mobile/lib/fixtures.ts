@@ -67,9 +67,13 @@ export async function applyFixture(p: URLSearchParams): Promise<void> {
     if (!(await wait(() => conn.get().state === 'ready' && conn.get().tradeKey !== 'unknown', 8000))) throw new Error('not connected')
     if (conn.get().tradeKey === 'setup') await setUpTradeKey()
   }
-  // stages an option no screen has asked quotes for
+  // stages options no screen has asked quotes for: "SYMBOL,-SYMBOL", a minus sells
   const leg = p.get('leg')
-  if (leg) newTicket({ ...stageLeg(emptyDraft(), { symbol: leg, streamerSymbol: occToStreamer(leg) ?? leg, instrumentType: 'Equity Option', multiplier: 100 }, 'buy', false), limit: 10 })
+  if (leg) {
+    const option = (symbol: string) => ({ symbol, streamerSymbol: occToStreamer(symbol) ?? symbol, instrumentType: 'Equity Option' as const, multiplier: 100 })
+    const draft = leg.split(',').reduce((d, x) => stageLeg(d, option(x.replace(/^-/, '')), x.startsWith('-') ? 'sell' : 'buy', true), emptyDraft())
+    newTicket({ ...draft, limit: 10 })
+  }
   const l = p.get('lock')
   if (l === '0' || l === '1') {
     settings.set((s) => ({ ...s, lockOnOpen: l === '1' }))

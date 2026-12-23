@@ -40,10 +40,61 @@ export function stagedWords(legs: readonly TicketLeg[]): { name: string; legs: s
   }
 }
 
-/** The bar's two lines: the name over its legs or, where those are longer than their line, the first half of them beside the name. */
-export function stagedLines(legs: readonly string[], fit: boolean): { first: string; rest: string } {
-  const up = fit || legs.length < 2 ? 0 : Math.ceil(legs.length / 2)
-  return { first: legs.slice(0, up).join('  '), rest: legs.slice(up).join('  ') }
+export interface StagedBar {
+  name: string
+  /** the first legs, beside the name in the price's place */
+  first: string
+  /** "New order", where Undo stands */
+  mark: string
+  rest: string
+  /** the legs do not fit whole: the bar counts them, and leads to the ticket */
+  count: boolean
+  price: boolean
+  oneLine: boolean
+  /** the buttons draw in */
+  tight: boolean
+  /** how far the lines draw in; never below standard size */
+  drawn: number
+}
+
+/**
+ * What the staged order's bar says in `width`, at the bar's text size `k`. A leg
+ * stands whole or not at all: all legs under the name; else the first half of
+ * them beside it; else only how many there are, so two orders never look the
+ * same for what was cut off. `measure` gives a text's width at a font size.
+ */
+export function stagedBar(legs: readonly TicketLeg[], price: string, { width, k, slim, isNew }: { width: number; k: number; slim: boolean; isNew: boolean }, measure: (t: string, size: number, weight?: number) => number): StagedBar {
+  const { name, legs: said } = stagedWords(legs)
+  const lbl = (t: string) => (measure(t.toUpperCase(), 10, 600) + t.length * 0.8) * k
+  const text = (t: string) => measure(t, 11.5) * k
+  const all = said.join('  ')
+  const buttons = ['RISK', 'TRADE', ...(isNew ? ['UNDO'] : [])]
+  const bare = width - 20 - buttons.reduce((w, b) => w + measure(b, 11.5, 600) * k, 0)
+  // in the narrowest pane at the largest text the buttons draw in, not the name
+  const tight = Math.max(lbl(name), text((isNew ? 'New ' : '') + all)) > bare - 30 * buttons.length
+  const room = bare - (tight ? 18 : 30) * buttons.length
+  const mark = !isNew ? '' : text(`New order ${all}`) <= room ? 'New order ' : 'New '
+
+  const half = Math.ceil(said.length / 2)
+  const on = underlyingsOf(legs).join(', ')
+  const dates = new Set(legs.flatMap((l) => contractWords(l.instrument.symbol)?.date ?? [])).size
+  const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`
+  const ways = [
+    { name, first: '', mark, rest: all, count: false },
+    ...(said.length > 1 ? [{ name, first: said.slice(0, half).join('  '), mark: '', rest: said.slice(half).join('  '), count: false }] : []),
+    { name: `${on} · ${many(legs.length, 'leg')}`, first: '', mark: '', rest: many(dates, 'expiration'), count: true }
+  ]
+  const longest = (w: (typeof ways)[number]) => Math.max(lbl(w.first ? `${w.name} ${w.first}` : w.name), text(w.mark + w.rest))
+  const way = ways.find((w) => longest(w) * Math.min(1, 1 / k) <= room) ?? { name: on, first: '', mark: '', rest: many(legs.length, 'leg'), count: true }
+  const named = lbl(`${way.name} · ${price}`)
+  return {
+    ...way,
+    price: !way.first && named <= room,
+    oneLine: slim && !way.first && named + 12 + text(way.mark + way.rest) <= room,
+    tight,
+    // the longer line at the reader's size where it fits, else as far in as it needs
+    drawn: Math.max(Math.min(1, 1 / k), Math.min(1, room / longest(way)))
+  }
 }
 
 export interface Aside {

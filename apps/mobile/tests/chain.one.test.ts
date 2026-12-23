@@ -44,6 +44,24 @@ test(
   { targets: ['ios'] }
 )
 
+// Four legs over two expirations are too long for the bar: it counts them, and a tap shows each in the ticket.
+test(
+  'chain: legs that do not fit the bar whole are counted, and all in the ticket',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', grid: 'text', pose: 'closed', tab: 'chain', pair: s.pairLink() })
+    await until(app, exists(app, 'strategy-call-vertical'), 'chain')
+    await refixture(app, { leg: '-SPXW  270108C06850000,-SPXW  270108P06850000,SPX   270115C06850000,SPX   270115P06850000' })
+    await until(app, exists(app, 'staged-count'), 'the count')
+    expect(await app.getByTestId('staged-name').text()).toBe('SPX · 4 legs')
+    expect(await app.getByTestId('staged-legs').text()).toBe('2 expirations')
+    await app.getByTestId('staged-count').tap()
+    await until(app, exists(app, 'ticket-review'), 'ticket')
+    for (const leg of ['SPXW 01/08/27 6850C', 'SPXW 01/08/27 6850P', 'SPX 01/15/27 6850C', 'SPX 01/15/27 6850P']) await until(app, shows(app, leg), leg)
+  },
+  { targets: ['ios'] }
+)
+
 // The server's lines above the button name the contract with the words that are signed, never by its code.
 test(
   'ticket: the review of an option names its contract as the button under it does',

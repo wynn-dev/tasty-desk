@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite'
 import { join } from 'node:path'
 import type { Order } from '@tasty-desk/core/types'
 import { DB_FILE } from '../src/paths'
+import written from './golden/main-b0ef85e9.json'
 
 // What the servers before the records of orders left behind (0.2.0, and main up
 // to 79f79e9c: the same tables). Written out here on purpose, as those versions
@@ -34,6 +35,11 @@ CREATE TABLE order_fills (
 
 type SaveIntent = (id: string, operation: string, target: { order?: string; group?: string }, request: unknown, context: unknown, broker: unknown, updated?: number, dispatch?: string | null) => unknown
 
+const saveIntent = (db: Database, at: number): SaveIntent => (id, operation, target, request, context, broker, updated = at, dispatch = broker ? 'acknowledged' : 'unknown') =>
+  db
+    .query("INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, target_order_id, target_complex_id, external_id, request, view, context, brokerage_gen, review, dispatch, broker, created_at, expires_at, dispatched_at, updated_at) VALUES (?, 'mock', 'A1', ?, 'device', 'dev_a', ?, ?, ?, ?, ?, ?, 1, 'reviewed', ?, ?, ?, ?, ?, ?)")
+    .run(id, operation, target.order ?? null, target.group ?? null, request ? `td-${id}` : null, request ? JSON.stringify(request) : null, '{"summary":[],"warnings":[]}', JSON.stringify(context), dispatch, broker ? JSON.stringify(broker) : null, at - 50, at + 120_000, at - 40, updated)
+
 /** Such a database in `dir`, of account A1, whose orders tastytrade last updated at `at`: with what `save` puts there, or something of everything. */
 export function oldDatabase(dir: string, at: number, save?: (intent: SaveIntent, fills: (id: string, leg: string, filled: number) => unknown) => void) {
   const db = new Database(join(dir, DB_FILE), { create: true })
@@ -41,10 +47,7 @@ export function oldDatabase(dir: string, at: number, save?: (intent: SaveIntent,
   const buys = (quantity: number) => ({ legs: [{ symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL', multiplier: 1, action: 'Buy to Open', quantity }], orderType: 'Limit' })
   const order = (id: string, status: string, role: string, quantity = 1, over = {}) => ({ id, status, role, quantity, updatedAt: at, ...over })
   const cancels = (components: string[], group?: string) => ({ components, targetTypes: components.map(() => 'Equity'), done: [], group })
-  const intent: SaveIntent = (id, operation, target, request, context, broker, updated = at, dispatch = broker ? 'acknowledged' : 'unknown') =>
-    db
-      .query("INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, target_order_id, target_complex_id, external_id, request, view, context, brokerage_gen, review, dispatch, broker, created_at, expires_at, dispatched_at, updated_at) VALUES (?, 'mock', 'A1', ?, 'device', 'dev_a', ?, ?, ?, ?, ?, ?, 1, 'reviewed', ?, ?, ?, ?, ?, ?)")
-      .run(id, operation, target.order ?? null, target.group ?? null, request ? `td-${id}` : null, request ? JSON.stringify(request) : null, '{"summary":[],"warnings":[]}', JSON.stringify(context), dispatch, broker ? JSON.stringify(broker) : null, at - 50, at + 120_000, at - 40, updated)
+  const intent = saveIntent(db, at)
   const fills = (id: string, leg: string, filled: number) => db.query("INSERT INTO order_fills VALUES ('mock', 'A1', ?, ?, ?)").run(id, leg, filled)
   if (save) {
     save(intent, fills)
@@ -67,6 +70,23 @@ export function oldDatabase(dir: string, at: number, save?: (intent: SaveIntent,
   db.close()
 }
 
+/**
+ * The database that main's own server (b0ef85e9) wrote in `dir`, by running it
+ * on the account of these tests: whoever used it reviewed a cancel of group 88
+ * while tastytrade listed just the shares of #5000, which had filled, and of
+ * group 89 while it listed the 1 of 2 options of #5101 that had; reviewed one
+ * of #5200 beside the option #5201 in group 90, and a change of #5400; had
+ * #5300 cancelled; placed #5500; and changed #5700, now #5701. #5600 came from
+ * elsewhere and had filled in part.
+ */
+export function mainDatabase(dir: string) {
+  const db = new Database(join(dir, DB_FILE), { create: true })
+  db.exec(TABLES)
+  for (const [table, rows] of Object.entries(written))
+    for (const r of rows) db.query(`INSERT INTO ${table} (${Object.keys(r)}) VALUES (${Object.keys(r).map(() => '?')})`).run(...Object.values(r).map((x) => (typeof x === 'object' ? JSON.stringify(x) : x)))
+  db.close()
+}
+
 /** What main kept with a request, as far as it says something of an order. */
 export interface OldRequest {
   id: string
@@ -78,11 +98,10 @@ export interface OldRequest {
   context: {
     legs?: { symbol: string; action: string; quantity: number }[]
     components?: string[]
-    targetTypes?: string[]
     group?: string
     done?: string[]
     original?: { status: string; updatedAt?: number; legs: { symbol: string; action: string; quantity: number }[] }
-    listed?: { orders: { id: string; meaning: { legs: { symbol: string; action: string; quantity: number }[]; types: string[] } }[]; entries: { id: string }[] }
+    listed?: { orders: { id: string; meaning: { legs: { symbol: string; action: string; quantity: number }[] } }[]; entries: { id: string }[] }
   }
 }
 
@@ -90,10 +109,13 @@ export interface OldRequest {
  * Turns the database in `dir` into what main would have left there: no records
  * of orders, and with each request what main kept instead. `originals`: the
  * order that each change was reviewed on. `dateless`: the orders tastytrade
- * never dated. What it then says of any order, for a test to judge by.
+ * never dated. `groups`: those whose cancel was reviewed last of all, with
+ * what main then took for open and for done. What it then says of any order,
+ * for a test to judge by.
  */
-export function madeOld(dir: string, originals: Map<string, Order>, dateless: (id: string) => boolean) {
+export function madeOld(dir: string, originals: Map<string, Order>, dateless: (id: string) => boolean, groups: Map<string, { open: string[]; done: string[] }>) {
   const db = new Database(join(dir, DB_FILE))
+  for (const [group, { open, done }] of groups) saveIntent(db, Date.now())(crypto.randomUUID(), 'cancel', { group }, null, { components: open, targetTypes: [], done }, { complexOrderId: group, orders: [] }, undefined, null)
   const at = (id: string, x?: number) => (dateless(id) ? undefined : x)
   for (const { id, target_order_id: target, broker, context } of db.query('SELECT id, target_order_id, broker, context FROM intents').all() as { id: string; target_order_id: string; broker: string | null; context: string }[]) {
     const { around, read, orders, members, entries, listed, ...c } = JSON.parse(context)

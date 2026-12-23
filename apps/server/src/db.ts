@@ -103,7 +103,7 @@ CREATE TABLE IF NOT EXISTS order_fills (
   filled REAL NOT NULL,
   PRIMARY KEY (env, account, order_id, leg)
 ) WITHOUT ROWID;
--- The legs each order was ever seen with, in any broker answer, each for the most it was ever for (0: never read). One without a symbol, from a database before this table: what all of them are for, or that one of its type is there.
+-- The legs each order was ever seen with, in any broker answer, each for the most it was ever for (0: never read). One without a symbol, from a database before this table: what all of them are for.
 CREATE TABLE IF NOT EXISTS order_legs (
   env TEXT NOT NULL,
   account TEXT NOT NULL,

@@ -60,8 +60,8 @@ export function legsOf(o: Order): LegKnown[] {
   return [...legs.values()]
 }
 
-/** The legs that a known one is about. One without a symbol says what all of them together are for, or all of its type. */
-const about = (k: LegKnown, legs: readonly LegKnown[]) => legs.filter((l) => (k.symbol ? sameLeg(l, k) : !k.instrumentType || !l.instrumentType || l.instrumentType === k.instrumentType))
+/** The legs that a known one is about. One without a symbol says what all of them together are for. */
+const about = (k: LegKnown, legs: readonly LegKnown[]) => legs.filter((l) => !k.symbol || sameLeg(l, k))
 const inAll = (legs: readonly LegKnown[]) => legs.reduce((a, l) => a + l.quantity, 0)
 
 /** How a report falls short of the legs an order is known to have, if it does: those never change. */
@@ -72,7 +72,7 @@ function lacks(o: Order, known: readonly LegKnown[]): string | undefined {
   for (const k of known) {
     const as = about(k, legs)
     const quantity = inAll(as)
-    const name = k.symbol ? legName(k) : `all ${k.instrumentType || 'of it'}`
+    const name = k.symbol ? legName(k) : 'all of it'
     if (!as.length) return `one leaves out ${name}`
     const other = as.find((l) => k.instrumentType && l.instrumentType && l.instrumentType !== k.instrumentType)
     if (other) return `${name} is ${other.instrumentType} in one and ${k.instrumentType} in another`
@@ -145,7 +145,7 @@ const showsAll = (a: Order, b: Order) => {
 }
 
 /** What an order is, and a report may leave out. That means not said, never gone. */
-const FACTS = ['complexOrderId', 'complexOrderTag', 'replacesOrderId', 'externalIdentifier', 'gtcDate'] as const
+const FACTS = ['complexOrderId', 'complexOrderTag', 'replacesOrderId', 'externalIdentifier', 'gtcDate', 'beforeUpgrade'] as const
 
 /** A report of an order with the `FACTS` that are known otherwise and it leaves out. */
 function withFacts(o: Order, by: Order | undefined): Order {
@@ -176,7 +176,7 @@ class OrderMemory implements OrderBook {
 }
 
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
-function shown({ localAt: _l, settled: _s, ...o }: Order): Order {
+function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
   const status = orderStatus(o) as OrderStatus
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
 }

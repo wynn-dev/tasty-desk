@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { isTerminal, UNREAD } from '@tasty-desk/core'
+import { UNREAD } from '@tasty-desk/core'
 import type { Order } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
@@ -139,7 +139,8 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
       expect(intents.fills('mock', 'A1', '7')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
       expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, instrumentType: '' as never, quantity: 2 }])
       for (const quantity of [3, 5, 4]) intents.raiseLeg({ env: 'mock', account: 'A1', orderId: '7', leg: { ...leg, quantity } })
-      expect(intents.savedOrder('mock', 'A1', '7')).toBeUndefined()
+      expect(intents.savedOrder('mock', 'A1', '7')).toMatchObject({ order: { status: '', beforeUpgrade: true } })
+      expect(intents.openOrders('mock', 'A1')).toEqual([])
       for (const o of [{ ...order, status: 'Live' as const }, order]) intents.saveOrder('mock', 'A1', { order: o, newest: 5, sized: true })
     })
     // and it stays, for that order only
@@ -161,34 +162,35 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
     })
   })
 
-  it('from before the records of orders were kept: each order is what our requests last heard of it, once, and what they lack is unknown', () => {
+  it('from before the records of orders were kept: an order ended if tastytrade said so there, any other is in doubt, and that is done once', () => {
     dir = join(mkdtempSync(join(tmpdir(), 'td-migrate-')), SIMULATOR_DIR)
     mkdirSync(dir)
     const at = Date.now() - 60_000
     oldDatabase(dir, at)
-    const stock = (action: string, quantity = 1) => ({ action, symbol: 'AAPL', instrumentType: 'Equity', quantity, fills: [] })
+    const buy = { action: 'Buy to Open', symbol: 'AAPL', instrumentType: 'Equity', quantity: 1 }
+    const nameless = { action: '', symbol: '', instrumentType: '', quantity: 1 }
+    const doubt = (...missingLegs: object[]) => ({ uncertain: 'none since this server was upgraded says all of it', missingLegs })
     const records: Record<string, { status: string; updatedAt?: number; [field: string]: unknown }> = {
-      '101': { status: 'Cancelled', legs: [] },
-      '102': { status: 'Cancel Requested', legs: [] },
-      '201': { status: 'Cancelled', legs: [], complexOrderId: '88' },
-      '202': { status: 'Cancelled', legs: [], complexOrderId: '88' },
-      '301': { status: 'Filled', legs: [stock('Buy to Open', 2)], externalIdentifier: 'td-filled' },
-      '401': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-placed' },
-      '402': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-changed', replacesOrderId: '401' },
-      '501': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::trigger-order' },
-      '502': { status: 'Contingent', legs: [stock('Sell to Close')], complexOrderId: '77', complexOrderTag: 'OTOCO::order' },
-      '503': { status: 'Cancelled', updatedAt: at + 5, legs: [stock('Sell to Close')], complexOrderId: '77', complexOrderTag: 'OTOCO::order' }
+      '101': { status: 'Cancelled' },
+      '102': { status: 'Cancel Requested', ...doubt(nameless) },
+      '201': { status: 'Cancelled', complexOrderId: '88' },
+      '202': { status: 'Cancelled', complexOrderId: '88' },
+      '301': { status: 'Filled', externalIdentifier: 'td-filled' },
+      '401': { status: 'Live', externalIdentifier: 'td-placed', ...doubt(buy) },
+      '402': { status: 'Live', externalIdentifier: 'td-changed', replacesOrderId: '401', ...doubt(buy) },
+      '501': { status: 'Live', externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::trigger-order', ...doubt(buy) },
+      '502': { status: 'Contingent', complexOrderId: '77', ...doubt(nameless) },
+      '503': { status: 'Cancelled', updatedAt: at + 5, complexOrderId: '77' }
     }
-    const lacking = (status: string) => ({ orderType: '', timeInForce: '', underlying: '', [UNREAD]: isTerminal(status as never) ? undefined : ['order-type', 'time-in-force', 'price'] })
     const ids = (s: Store) => (s.db.query('SELECT order_id AS id FROM order_records').all() as { id: string }[]).map((x) => x.id)
     open((s) => {
       const intents = new IntentStore(s.db)
       expect(ids(s)).toEqual(Object.keys(records))
       for (const [id, has] of Object.entries(records)) {
-        const order = { id, accountNumber: 'A1', updatedAt: at, ...lacking(has.status), ...has }
+        const order = { id, accountNumber: 'A1', updatedAt: at, orderType: '', timeInForce: '', underlying: '', legs: [], beforeUpgrade: true, ...has }
         expect(intents.savedOrder('mock', 'A1', id)).toEqual({ order, newest: order.updatedAt } as never)
       }
-      expect(intents.openOrders('mock', 'A1')).toEqual(['402', '501', '502'])
+      expect(intents.openOrders('mock', 'A1')).toEqual(['102', '401', '402', '501', '502'])
       expect(intents.fills('mock', 'A1', '301')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
       // What is heard from here on is what counts.
       intents.saveOrder('mock', 'A1', { order: { ...intents.savedOrder('mock', 'A1', '402')!.order, status: 'Cancelled' } })

@@ -260,6 +260,8 @@ export interface Order {
   settled?: boolean
   /** set by the account store and the apps (replaced.ts), never by tastytrade: it ended, and another report showed that tastytrade had taken it on */
   takenOn?: boolean
+  /** server-local: the database of an older server named it or one of its fills (`fillRecords`), so no agent may change or cancel it */
+  beforeUpgrade?: boolean
   /** server-local: what of it could not be read */
   [UNREAD]?: readonly string[]
   /**

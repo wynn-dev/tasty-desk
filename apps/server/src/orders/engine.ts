@@ -1261,6 +1261,8 @@ export class OrderEngine {
     const around = r.targetComplexId ?? store.groupIdOf(r.targetOrderId!) ?? r.context.around
     const { orders: was = [], entries: had = [], members = [] } = r.context
     const all = this.recordsOf(port, r.account, [...read, ...[...was, ...had].map((x) => x.id), ...members, ...this.tiedTo(port, r.account, around, r.targetOrderId)])
+    const old = r.principal.kind === 'agent' && all.find((o) => store.recordOf(o.id)?.beforeUpgrade)
+    if (old) throw new OrderError('bad_request', `Order #${old.id} was placed or seen before this server was upgraded. An agent can't change or cancel it, or an order tied to it; use the app. Nothing was sent.`)
     const works = (o: Order) => mayWork(o, all, gone)
     const isTarget = (o: Order) => (r.targetOrderId ? o.id === r.targetOrderId : o.complexOrderId === group || was.some((x) => x.id === o.id))
     const orders = all.filter((o) => isTarget(o) && (isDone(o) || works(o)))

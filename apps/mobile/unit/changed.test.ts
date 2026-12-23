@@ -1,11 +1,11 @@
 // The result of an order that was changed after it was sent: it follows every
 // change of it, and never says more than is known.
+import { orderNow } from '@tasty-desk/core/changed'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, load: () => undefined, save: () => {} }))
 
-import { orderNow } from '../lib/changed'
 import { outcomeOf } from '../lib/intents'
 import { asChanged, describeChanged, describeIntent, draftOf } from '../lib/ticket'
 import { toApiOrder } from '@tasty-desk/core/orders'

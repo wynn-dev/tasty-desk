@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
 import { nameOf, nameOfSymbol } from '@shared/symbols'
+import { changedExits, changedLine } from '@tasty-desk/core/changed'
 import { describeRequest, plainWords, priceText } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { resultVerdict } from '@shared/results'
@@ -934,17 +935,27 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   )
 }
 
-/** The outcome of a sent intent, live from server events; unknown outcomes can be rechecked. */
+/** The outcome of a sent intent, live from server events, and of the order in its place once it was changed; unknown outcomes can be rechecked. */
 export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: string }) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  const { orders } = useAccount()
+  const intents = useIntents()
   if (error || !intent) return <div className="error-box">{plainWords(error ?? 'Failed')}</div>
   const o = intent.outcome
   const id = intent.broker?.orderId
-  const text = `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
+  const seen = { orders, intents: [...intents.values()] }
+  const text = changedLine(intent, seen) ?? `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
   if (intent.gone) return <div className="warn-box">{plainWords(intent.error ?? '')}</div>
   if (o === 'accepted' || o === 'pending')
-    return <div className="ok-box">{text}</div>
+    return (
+      <div className="ok-box">
+        {text}
+        {changedExits(intent, seen).map((line) => (
+          <div key={line}>{line}</div>
+        ))}
+      </div>
+    )
   if (o === 'unknown')
     return (
       <div className="warn-box outcome-unknown">

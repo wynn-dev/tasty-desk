@@ -1,29 +1,19 @@
-import { useMemo } from 'react'
 import { fmtMoney, signClass } from '../format'
 import { useAccount, useStatus } from '../store/app'
-import { getQuote, useThrottledQuotes } from '../store/quotes'
-import { pnl } from '../panels/Positions'
+import { usePositionTotals } from '../store/positionTotals'
 
 /** Title-bar account summary, like the account line on a TWS desk. */
 export function AccountStrip() {
   const status = useStatus()
   const { balances, positions, selected } = useAccount()
-  const syms = useMemo(() => positions.map((p) => p.streamerSymbol ?? ''), [positions])
-  useThrottledQuotes(syms, 1000)
-  let day = 0
-  let open = 0
-  for (const p of positions) {
-    const r = pnl(p, getQuote(p.streamerSymbol))
-    day += r.day ?? 0
-    open += r.open ?? 0
-  }
+  const { day, open, waiting } = usePositionTotals(positions, 1000)
   if (!status) return <div className="titlebar" />
   const env = status.env === 'production' ? 'LIVE' : status.env === 'sandbox' ? 'SANDBOX' : status.env === 'mock' ? 'SIMULATOR' : 'UNKNOWN'
-  const items: [string, string, string?][] = balances
+  const items: [string, string, string?, string?][] = balances
     ? [
         ['Net liq', fmtMoney(balances.netLiq)],
-        ['Day P&L', fmtMoney(day), signClass(day)],
-        ['Unrealized', fmtMoney(open), signClass(open)],
+        ['Day P&L', fmtMoney(day), signClass(day), waiting],
+        ['Unrealized', fmtMoney(open), signClass(open), waiting],
         ['Cash', fmtMoney(balances.cash)],
         ['Option BP', fmtMoney(balances.derivativeBp)],
         ['Stock BP', fmtMoney(balances.equityBp)],
@@ -37,10 +27,10 @@ export function AccountStrip() {
       {selected && <span className="acct mono">{selected}</span>}
       {/* Most important first: a number that does not fit whole is not shown (the Account panel has them all). */}
       <div className="kvs">
-        {items.map(([k, v, cls]) => (
-          <span className="kv" key={k}>
+        {items.map(([k, v, cls, old]) => (
+          <span className="kv" key={k} title={old}>
             <span>{k}</span>
-            <b className={cls}>{v}</b>
+            <b className={`${cls ?? ''}${old ? ' not-current' : ''}`}>{v}</b>
           </span>
         ))}
       </div>

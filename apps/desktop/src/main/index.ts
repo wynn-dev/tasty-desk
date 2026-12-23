@@ -1016,7 +1016,7 @@ const PANEL_MENU: [PanelKind, string, string][] = [
   ['positions', 'Positions', 'CmdOrCtrl+5'],
   ['orders', 'Orders', 'CmdOrCtrl+6'],
   ['account', 'Account', 'CmdOrCtrl+7'],
-  ['timesales', 'Time & Sales', 'CmdOrCtrl+8'],
+  ['timesales', 'Time && Sales', 'CmdOrCtrl+8'],
   ['surface', 'Vol Surface', 'CmdOrCtrl+9']
 ]
 

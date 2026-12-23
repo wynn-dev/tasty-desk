@@ -56,11 +56,18 @@ function clampToPrimary(b: Rectangle): Rectangle {
   return { x: a.x + Math.max(0, (a.width - width) / 2), y: a.y + Math.max(0, (a.height - height) / 2), width, height }
 }
 
+/** How far a new window is moved from the one it would cover: that one's window buttons stay in sight. */
+const STEP = 32
+
 interface Managed {
   id: string
   win: BrowserWindow
   visible?: boolean
   record: WindowRecord
+  /** reads the window's size and place into `record` */
+  track: () => void
+  /** runs while a move or resize is not read yet */
+  settling?: NodeJS.Timeout
   seed?: PanelSeed[]
 }
 
@@ -80,6 +87,7 @@ export class WindowManager {
 
   setQuitting() {
     this.quitting = true
+    for (const m of this.windows.values()) if (m.settling) m.track()
     this.persist()
   }
 
@@ -101,9 +109,33 @@ export class WindowManager {
     return Object.values(layouts).sort((a, b) => b.updatedAt - a.updatedAt)[0]
   }
 
+  /** Where a new window goes: steps down and right of the one in front, else from the corner, the first place that hides no other window; whole on that one's display. */
+  private beside(size: Rectangle): Rectangle {
+    const all = this.all()
+    const front = all.find((w) => w.isFocused()) ?? all.at(-1)
+    if (!front) return size
+    const others = all.map((w) => w.getBounds())
+    let { x, y } = front.getBounds()
+    const a = screen.getDisplayMatching(front.getBounds()).workArea
+    const [right, bottom] = [a.x + a.width, a.y + a.height]
+    const fits = (x: number, y: number) => x + DESK_MIN.width <= right && y + DESK_MIN.height <= bottom
+    const at = (x: number, y: number, s = size) => ({ x, y, width: Math.min(s.width, right - x), height: Math.min(s.height, bottom - y) })
+    const hides = (n: Rectangle) => others.some((b) => b.x >= n.x && b.y >= n.y && b.x + b.width <= n.x + n.width && b.y + b.height <= n.y + n.height)
+    do {
+      x = Math.max(a.x, x + STEP)
+      y = Math.max(a.y, y + STEP)
+    } while (fits(x, y) && (hides(at(x, y)) || others.some((b) => b.x === x && b.y === y)))
+    if (fits(x, y)) return at(x, y)
+    // no room left below it for a desk: the first place that hides no other window whole, if need be at a desk's smallest size
+    for (const s of [size, { ...size, ...DESK_MIN }])
+      for (y = a.y; fits(a.x, y); y += STEP)
+        for (x = a.x; fits(x, y); x += STEP) if (!hides(at(x, y, s))) return at(x, y, s)
+    return at(a.x, a.y)
+  }
+
   create(record?: WindowRecord, seed?: PanelSeed[], at?: { x: number; y: number }): BrowserWindow {
     const id = record?.id && !this.windows.has(record.id) ? record.id : this.newId()
-    let bounds: Rectangle = record?.bounds ?? { ...clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 }) }
+    let bounds: Rectangle = record?.bounds ?? this.beside(clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 }))
     if (at) bounds = { x: Math.round(at.x - 40), y: Math.round(at.y - 20), width: 720, height: 520 }
     if (!visibleOnSomeDisplay(bounds)) bounds = clampToPrimary(bounds)
     const min = minimumFor(record?.layout, seed)
@@ -131,6 +163,15 @@ export class WindowManager {
       id,
       win,
       record: { id, bounds, maximized: record?.maximized, fullscreen: record?.fullscreen, layout: record?.layout },
+      track: () => {
+        clearTimeout(m.settling)
+        m.settling = undefined
+        if (win.isDestroyed() || win.isMinimized()) return
+        m.record.maximized = win.isMaximized()
+        m.record.fullscreen = win.isFullScreen()
+        if (!m.record.maximized && !m.record.fullscreen) m.record.bounds = win.getBounds()
+        this.schedulePersist()
+      },
       seed
     }
     this.windows.set(id, m)
@@ -151,13 +192,15 @@ export class WindowManager {
     win.on('focus', syncVisibility)
     win.webContents.on('did-navigate', () => { m.visible = undefined })
 
-    const track = () => {
-      if (win.isDestroyed()) return
-      m.record.maximized = win.isMaximized()
-      m.record.fullscreen = win.isFullScreen()
-      if (!m.record.maximized && !m.record.fullscreen) m.record.bounds = win.getBounds()
-      this.schedulePersist()
+    const { track } = m
+    // A window tool sets a size in one step, which ends without `resized`. It is
+    // read once it settled: on its way to full screen a window is no size of its own.
+    const settle = () => {
+      clearTimeout(m.settling)
+      m.settling = setTimeout(track, 1000)
     }
+    win.on('move', settle)
+    win.on('resize', settle)
     win.on('moved', track)
     win.on('resized', track)
     win.on('maximize', track)

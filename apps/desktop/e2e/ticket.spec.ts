@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { clickOption, expectConnected, launch, panel, pickSymbol, type Launched } from './app'
+import { clickOption, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, showTab, type Launched } from './app'
 
 // The ticket never keeps a price, size or side from something else
 // (order-safety round 3, findings 9, 10 and 16), against a simulator server.
@@ -522,5 +522,79 @@ test('a price the ticket fills in has the decimals of a quote', async () => {
     await t.ticket.getByRole('button', { name: ['Bid', 'Ask', 'Mid'][n % 3], exact: true }).click()
     await expect(t.price).toHaveValue(/^\d+\.\d{2}$/)
     await page.waitForTimeout(100)
+  }
+})
+
+test('the result follows the order through every price change, wherever it was made, and says cancelled only once nothing works', async () => {
+  test.slow()
+  const page = await open()
+  const t = ticketOf(page)
+  const phone = await pairPhone(a.server, 'all')
+  const accountNumber = '5WT00001'
+  const ok = t.ticket.locator('.ok-box')
+  /** The number of the order that works now, as the ticket says it. */
+  const now = async () => /#(\d+)/.exec((await ok.textContent())!)![1]!
+  const change = async (orderId: string, price: number) => {
+    const i = await phone.call('orders.preview', { accountNumber, operation: 'replace', orderId, changes: { orderType: 'Limit', timeInForce: 'Day', price, priceEffect: 'Debit' }, clientRequestId: crypto.randomUUID() })
+    expect((await phone.submitIntent({ intentId: i.id, accountNumber })).outcome).toBe('accepted')
+  }
+  try {
+    for (const bracket of [false, true]) {
+      if (!bracket) await pickSymbol(t.ticket, 'AAPL')
+      await expect(t.ticket.locator('.legs')).toContainText('AAPL')
+      await t.price.fill('1.01')
+      if (bracket) {
+        await t.ticket.getByLabel(/OTOCO/).check()
+        await t.ticket.locator('label', { hasText: /take profit/i }).locator('input').fill('900')
+        await t.ticket.locator('label', { hasText: /stop loss/i }).locator('input').fill('0.5')
+      }
+      await t.review.click()
+      await t.send.click()
+      await expect(ok).toHaveText(/^Sent #\d+ · Live$/)
+      const first = await now()
+      // from this app, in Orders
+      await showTab(page, 'Orders')
+      const orders = panel(page, 'orders')
+      await orders.locator('tbody tr .clickable', { hasText: '1.01' }).first().click()
+      await orders.locator('.inline-num').fill('1.02')
+      await orders.locator('.inline-num').press('Enter')
+      await orders.getByRole('button', { name: /^Send change/ }).click()
+      await expect(ok).toHaveText(new RegExp(`^Changed to 1\\.02 · Live · order #\\d+, was #${first}$`))
+      // and from another device
+      const second = await now()
+      await change(second, 1.03)
+      await expect(ok).toHaveText(new RegExp(`^Changed to 1\\.03 · Live · order #\\d+, was #${second}, #${first}$`))
+      await phoneCancels(phone, await now())
+      await expect(ok).toContainText('Changed to 1.03 · Cancelled')
+      await t.ticket.getByRole('button', { name: 'New order' }).click()
+    }
+  } finally {
+    phone.close()
+  }
+})
+
+test('a bracket exit changed on another device after the entry filled is on the ticket, beside the result of the entry', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  const phone = await pairPhone(a.server, 'all')
+  const accountNumber = '5WT00001'
+  const ok = t.ticket.locator('.ok-box')
+  const live = (price: number) => page.evaluate(async (p) => (await window.tasty.accountSnapshot()).orders.find((o) => o.price === p && o.status === 'Live')?.id, price)
+  try {
+    await pickSymbol(t.ticket, 'MSFT')
+    await t.price.fill('600')
+    await t.ticket.getByLabel(/OTOCO/).check()
+    await t.ticket.locator('label', { hasText: /take profit/i }).locator('input').fill('900')
+    await t.ticket.locator('label', { hasText: /stop loss/i }).locator('input').fill('300')
+    await t.review.click()
+    await t.send.click()
+    await expect(ok).toHaveText(/^Sent #\d+ · Filled$/)
+    await expect.poll(() => live(900)).toBeTruthy()
+    const orderId = (await live(900))!
+    const i = await phone.call('orders.preview', { accountNumber, operation: 'replace', orderId, changes: { orderType: 'Limit', timeInForce: 'GTC', price: 905, priceEffect: 'Credit' }, clientRequestId: crypto.randomUUID() })
+    expect((await phone.submitIntent({ intentId: i.id, accountNumber })).outcome).toBe('accepted')
+    await expect(ok).toHaveText(new RegExp(`^Sent #\\d+ · FilledTake profit: Changed to 905\\.00 · Live · order #\\d+, was #${orderId}$`))
+  } finally {
+    phone.close()
   }
 })

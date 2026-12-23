@@ -31,6 +31,8 @@ export const QF_VEGA = 1 << 18
 export const QF_RHO = 1 << 19
 export const QF_THEO = 1 << 20
 export const QF_TS = 1 << 21
+/** Has no value of its own: the last trade is one from before its stream was lost or started again. Clients that don't know it skip it. */
+export const QF_OLD_LAST = 1 << 22
 export const QF_MAX_FLOATS_PER_QUOTE = 23 // id + mask + up to 21 data fields
 
 /** Compute the bitmask of all defined fields on a Quote snapshot. */

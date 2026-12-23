@@ -1,7 +1,7 @@
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { cancelOf } from '../lib/intents'
-import { donePrice, doneStatus, orderActions, priceName, priceOf } from '../lib/orderRows'
+import { donePrice, doneStatus, lineLabel, linePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { orderWords } from '../lib/ticket'
 import { intentOf } from './intents'
 
@@ -20,7 +20,7 @@ describe('order rows', () => {
     const o = order({ status: 'Cancelled', legs: [leg({ quantity: 3, remainingQuantity: 0, fills: [{ price: 10, quantity: 1 } as never, { price: 11, quantity: 1 } as never] })] })
     expect([orderWords(o), doneStatus(o), donePrice(o)]).toEqual(['BUY OPEN 3 JPM', 'Cancelled, 2 of 3 filled', '10.50'])
     expect(donePrice(order({ status: 'Cancelled' }))).toBe('315.83')
-    expect(donePrice(order({ status: 'Cancelled', orderType: 'Market', price: undefined, priceEffect: undefined }))).toBe('—')
+    expect(donePrice(order({ status: 'Cancelled', orderType: 'Market', price: undefined, priceEffect: undefined }))).toBe('MKT')
   })
 
   it('shows the price of a fill exactly, and rounds an average to its ticks', () => {
@@ -33,6 +33,19 @@ describe('order rows', () => {
   it('an unfilled stop shows its trigger; a fill the server has no price for shows a dash', () => {
     expect(donePrice(order({ status: 'Cancelled', orderType: 'Stop', price: undefined, stopTrigger: 290 }))).toBe('290.00')
     expect(donePrice(order({ status: 'Filled', legs: [leg({ quantity: 2, fills: [{ price: 10, quantity: 1 } as never] })] }))).toBe('—')
+  })
+
+  it.each<[string, Partial<Order>, string, number | undefined, string]>([
+    ['Limit', { price: undefined }, 'limit unknown', undefined, 'LMT, limit unknown'],
+    ['Stop', { price: undefined }, 'stop unknown', undefined, 'STP, stop unknown'],
+    ['Stop Limit', { price: undefined, stopTrigger: 95 }, '95.00/limit unknown', 95, 'STP LMT, limit unknown'],
+    ['Stop Limit', { price: 94.5 }, 'stop unknown/94.50', 94.5, 'STP LMT, stop unknown'],
+    ['Stop Limit', { price: 94.5, stopTrigger: 95 }, '95.00/94.50', 94.5, 'STP LMT'],
+    ['Market', { price: undefined }, 'MKT', undefined, 'MKT'],
+    ['Trailing Stop', { price: undefined }, 'price unknown', undefined, 'Trailing Stop, price unknown']
+  ])('a price that the report of a %s order lacks is said to be unknown, never 0 or MKT: %o', (orderType, x, row, line, label) => {
+    const o = order({ orderType: orderType as never, ...x })
+    expect([priceOf(o), linePrice(o), lineLabel(o)]).toEqual([row, line, label])
   })
 
   it('nets what a spread traded at', () => {

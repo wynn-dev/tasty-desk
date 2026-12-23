@@ -2,7 +2,7 @@
 // reported (sent, unknown, settled) and its alarms. The server decides each
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
-import { isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { isDone, isTerminal, orderStatus, orderStatusText, quantityText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
 import { followed, type Result, type Seen } from './changed'
@@ -175,7 +175,7 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
     const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
     const status = order ? orderStatus(order) : b?.status
     if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status === 'Filled' ? 'ok' : 'bad' }
-    if (order?.filledQuantity) return { text: `${order.filledQuantity}${order.quantity ? ` of ${order.quantity}` : ''} filled${suffix}`, tone: 'wait' }
+    if (order?.filledQuantity) return { text: `${quantityText(order.filledQuantity)}${order.quantity ? ` of ${quantityText(order.quantity)}` : ''} filled${suffix}`, tone: 'wait' }
     return { text: `Sent${suffix}`, tone: 'ok' }
   }
   if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${plainWords(i.broker.rejectReason)}` : '')}${fills}`, tone: 'bad' }

@@ -79,6 +79,14 @@ describe('the result of an order that was changed', () => {
     expect(outcomeOf(sent(), { orders, intents: [] }).tone).toBe('wait')
   })
 
+  it('says all of it filled only when it did', () => {
+    const [quantity, filled] = [1.0000004, 1]
+    const reported = { orderId: '1000002', status: 'Live', orders: [{ ...order('1000002', 'Live'), quantity, filledQuantity: filled }] } as unknown as OrderIntent['broker']
+    expect(outcomeOf(sent({ broker: reported })).text).toBe('1 of 1.0000004 filled · order 1000002')
+    const changed = [order('1000002', 'Cancelled', { quantity, filled }), order('1000005', 'Live', { quantity, filled, replacesOrderId: '1000002' })]
+    expect(text(changed)).toBe('Working, 1 of 1.0000004 filled · order 1000005 · changed from 1000002 (1 of 1.0000004 filled)')
+  })
+
   it('says cancelled only once nothing of it works', () => {
     const last = (status: string, filled = 0) => outcomeOf(sent(), { orders: [order('1000002', 'Cancelled'), order('1000005', status, { filled, replacesOrderId: '1000002' })], intents: [] })
     expect(last('Cancelled')).toEqual({ text: 'Cancelled · order 1000005 · changed from 1000002', tone: 'bad' })

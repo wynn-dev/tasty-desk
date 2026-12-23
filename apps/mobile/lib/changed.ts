@@ -3,7 +3,7 @@
 // changed reads "Cancelled" while it still works. Here the whole chain of
 // changes is followed, through what the account lists and what the server says
 // of each change. Pure; unit tested.
-import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
+import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, type OrderVersion } from '@tasty-desk/core/orderStatus'
 import { orderRole } from '@tasty-desk/core/orders'
 import { changedTerms, partsOf, type Changed, type Terms } from '@tasty-desk/core/orderWords'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
@@ -20,9 +20,8 @@ export interface Result {
 }
 
 const quantity = (v: OrderVersion) => (v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity)
-const n = (x: number) => String(Number(x.toFixed(6)))
 /** "1 of 3 filled", or nothing when nothing did. */
-const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${n(executedOf(v))}${quantity(v) ? ` of ${n(quantity(v)!)}` : ''} filled` : '')
+const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${quantityText(executedOf(v))}${quantity(v) ? ` of ${quantityText(quantity(v)!)}` : ''} filled` : '')
 /** "1000002", or "1000002 (1 of 3 filled)": each order says its own fills, which are never added up. */
 const named = (id: string, v: OrderVersion | undefined) => (fillWords(v) ? `${id} (${fillWords(v)})` : id)
 

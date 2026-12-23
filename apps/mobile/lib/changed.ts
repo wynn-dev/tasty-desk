@@ -3,7 +3,7 @@
 // changed reads "Cancelled" while it still works. Here the whole chain of
 // changes is followed, through what the account lists and what the server says
 // of each change. Pure; unit tested.
-import { executedOf, isDone, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
+import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 
 /** What this phone knows to follow an order with: every account's orders, and every order action. */
@@ -73,8 +73,14 @@ export function followed(accountNumber: string, id: string, seen: Seen): Result 
     const v = stateOf(x)
     return !!v && !isDone(v)
   }
-  // a change can end while the order it was for works on
-  const shown = works(newest) || !stateOf(newest) ? newest : (all.filter(works).pop() ?? newest)
+  const last = (is: (status: string) => boolean) =>
+    all.filter((x) => {
+      const v = stateOf(x)
+      return !!v && is(orderStatus(v))
+    }).pop()
+  // A change can end while the order it was for works on, or after that order
+  // filled; one that was rejected never took its place.
+  const shown = works(newest) || !stateOf(newest) ? newest : (last((s) => !isTerminal(s)) ?? last((s) => s === 'Filled') ?? last((s) => s !== 'Rejected') ?? newest)
 
   const path: string[] = []
   for (let x = before.get(shown); x !== undefined; x = before.get(x)) path.push(x)
@@ -92,7 +98,13 @@ export function followed(accountNumber: string, id: string, seen: Seen): Result 
   if (all.length === 1) return undefined
   if (!v) return { text: `Changed · order ${shown}${from}`, tone: 'wait' }
   // the changes of it that ended instead: "change 1000005 Rejected"
-  const ended = all.filter((x) => before.get(x) === shown).map((x) => ` · change ${x} ${stateWords(stateOf(x)!)}`).join('')
+  const ended = all
+    .filter((x) => before.get(x) === shown)
+    .map((x) => {
+      const ofIt = stateOf(x)
+      return ` · change ${x} ${ofIt ? stateWords(ofIt) : 'not known yet'}`
+    })
+    .join('')
   const tone = isDone(v) ? (orderStatus(v) === 'Filled' ? 'ok' : 'bad') : fillWords(v) ? 'wait' : 'ok'
   return { text: `${stateWords(v)} · order ${shown}${from}${ended}`, tone }
 }

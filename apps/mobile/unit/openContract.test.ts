@@ -1,7 +1,7 @@
 import type { Instrument, Position } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { selection } from '../lib/analytics'
-import { contractAt, openContract } from '../lib/openContract'
+import { contractAt, openContract, tradable } from '../lib/openContract'
 import { selectSymbol, ticket, ui } from '../lib/state'
 import { emptyDraft } from '../lib/ticket'
 
@@ -33,6 +33,23 @@ describe('tapping an option that is held', () => {
     expect(openContract(held('SPY   261229C00690000'), never)).toBe(true)
     expect(ui.get()).toMatchObject({ symbol: SPY, tab: 'chain', side: 'chain', chainMode: 'chain', contract: { symbol: 'SPY   261229C00690000', instrumentType: 'Equity Option', underlying: 'SPY' } })
     expect(selection.get().SPY).toMatchObject({ expiry: '2026-12-29|SPY', open: { strike: 690 } })
+  })
+
+  it('offers exactly it before the server has said the name of its quotes, never its underlying', () => {
+    openContract(held('SPY   261229C00690000', { streamerSymbol: undefined }), never)
+    const { contract } = ui.get()
+    expect(contract).toMatchObject({ symbol: 'SPY   261229C00690000', instrumentType: 'Equity Option' })
+    expect(tradable(contract!, undefined)).toMatchObject({ symbol: 'SPY   261229C00690000', streamerSymbol: '.SPY261229C690' })
+  })
+
+  it('an option on a future waits for that name, and can be traded once its position has it', () => {
+    const option = held('./ESH7 ESWF7 270108P6325', { instrumentType: 'Future Option', streamerSymbol: undefined, multiplier: 50 })
+    openContract(option, never)
+    const { contract } = ui.get()
+    expect(contract?.symbol).toBe('./ESH7 ESWF7 270108P6325')
+    expect(tradable(contract!, undefined)).toBeUndefined()
+    expect(tradable(contract!, [held('SPY   261229C00690000'), option])).toBeUndefined()
+    expect(tradable(contract!, [{ ...option, streamerSymbol: './ESWF27P6325:XCME' }])).toEqual({ ...contract, streamerSymbol: './ESWF27P6325:XCME' })
   })
 
   it('a second tap on the same one is another one: the chain goes there again', () => {

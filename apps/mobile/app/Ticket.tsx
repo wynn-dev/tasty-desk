@@ -14,6 +14,7 @@ import { tradeGate, type Gate } from '../lib/gate'
 import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
 import { haptic } from '../lib/haptics'
 import { useKeyboardHeight } from '../lib/keyboard'
+import { tradable } from '../lib/openContract'
 import { signedWords, tail } from '../lib/orderFlow'
 import { editTicket, newTicket, review, send, ticketPhase } from '../lib/orders'
 import { parsePrice, parseQuantity } from '../lib/priceText'
@@ -37,7 +38,10 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   const phase = useStore(ticketPhase)
   const c = useStore(conn)
   // a position that was tapped, else what every panel follows
+  const contract = useStore(ui, (s) => s.contract)
   const symbol = useStore(ui, (s) => s.contract ?? s.symbol)
+  const positions = useStore(account, (a) => a?.positions)
+  const offered = contract ? tradable(contract, positions) : symbol
   const name = nameOf(symbol.symbol, symbol.instrumentType)
   const gate = tradeGate(c)
   // the number pad has no Done key: Review and Send stay above it
@@ -80,7 +84,8 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               className="btn"
               style={{ ...EITHER, borderColor: 'var(--up)', color: 'var(--up)' }}
               data-testid="ticket-buy-symbol"
-              onClick={() => editTicket(() => withMid(draftOf([{ instrument: symbol, side: 'buy', ratio: 1 }])))}
+              disabled={!offered}
+              onClick={() => offered && editTicket(() => withMid(draftOf([{ instrument: offered, side: 'buy', ratio: 1 }])))}
             >
               BUY {name}
             </button>
@@ -88,11 +93,13 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               type="button"
               className="btn"
               style={{ ...EITHER, borderColor: 'var(--down)', color: 'var(--down)' }}
-              onClick={() => editTicket(() => withMid(draftOf([{ instrument: symbol, side: 'sell', ratio: 1 }])))}
+              disabled={!offered}
+              onClick={() => offered && editTicket(() => withMid(draftOf([{ instrument: offered, side: 'sell', ratio: 1 }])))}
             >
               SELL {name}
             </button>
           </div>
+          {!offered ? <span className="muted">Its quotes are still on their way from the server.</span> : null}
           {gate.reason ? <Why text={gate.reason} /> : null}
         </div>
       </div>

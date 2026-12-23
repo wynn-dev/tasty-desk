@@ -39,7 +39,7 @@ export type SideTab = 'ticket' | 'chain' | 'positions' | 'orders'
 export interface UiState {
   /** the symbol every panel follows */
   symbol: Instrument
-  /** the option of it that was tapped: what an empty ticket offers to trade */
+  /** the option of it that was tapped: what an empty ticket offers to trade. Its `streamerSymbol` is empty until the server has said it. */
   contract?: Instrument
   tab: CompactTab
   side: SideTab

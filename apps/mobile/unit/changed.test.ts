@@ -94,6 +94,24 @@ describe('the result of an order that was changed', () => {
     expect(text([], [change('c1', '1000002', { outcome: 'unknown' })], filled)).toBe('Filled · order 1000002')
   })
 
+  it('leads with the fill when the order filled and its change was rejected', () => {
+    const orders = [order('1000002', 'Filled', { filled: 1 }), order('1000005', 'Rejected', { replacesOrderId: '1000002' })]
+    expect(outcomeOf(sent(), { orders, intents: [] })).toEqual({ text: 'Filled · order 1000002 · change 1000005 Rejected', tone: 'ok' })
+    // after an earlier change too, and when the late change reads cancelled
+    const chain = [order('1000002', 'Cancelled'), order('1000005', 'Filled', { filled: 1, replacesOrderId: '1000002' }), order('1000009', 'Cancelled', { replacesOrderId: '1000005' })]
+    expect(text(chain)).toBe('Filled · order 1000005 · changed from 1000002 · change 1000009 Cancelled')
+  })
+
+  it('leads with what filled in part when its change was rejected', () => {
+    const orders = [order('1000002', 'Cancelled', { quantity: 3, filled: 1 }), order('1000005', 'Rejected', { quantity: 2, replacesOrderId: '1000002' })]
+    expect(outcomeOf(sent(), { orders, intents: [] })).toEqual({ text: 'Cancelled, 1 of 3 filled · order 1000002 · change 1000005 Rejected', tone: 'bad' })
+  })
+
+  it('says so when a change beside the shown one is not known', () => {
+    const orders = [order('1000002', 'Live'), order('1000006', 'Rejected', { replacesOrderId: '1000002' })]
+    expect(text(orders, [change('c1', '1000002', { broker: became('1000005', '1000002') })])).toBe('Working · order 1000002 · change 1000005 not known yet · change 1000006 Rejected')
+  })
+
   it("never follows another account's order of the same number", () => {
     expect(text([order('1000005', 'Live', { replacesOrderId: '1000002', accountNumber: 'SIM0002' })])).toBe('Sent · order 1000002')
   })

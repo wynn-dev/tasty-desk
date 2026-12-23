@@ -92,6 +92,22 @@ describe('AccountStore resync (finding #8)', () => {
     store.dispose()
   })
 
+  // the apps get a snapshot every 50 ms at most: a new order can be taken on and end between two of them
+  it('says of a new order that ended that it had been taken on, whichever report of it came first', () => {
+    const after = (...reports: [string, number][]) => {
+      const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], () => {})
+      for (const [status, at] of reports) store.apply({ type: 'Order', data: { ...rawOrder(2, status, Date.now() + at), 'replaces-order-id': 1 } })
+      const o = store.snapshot().orders[0]!
+      store.dispose()
+      return [o.status, o.takenOn]
+    }
+    expect(after(['Live', 100], ['Cancelled', 200])).toEqual(['Cancelled', true])
+    expect(after(['Live', 100], ['Cancelled', 200], ['Cancelled', 300])).toEqual(['Cancelled', true])
+    expect(after(['Cancelled', 200], ['Live', 100])).toEqual(['Cancelled', true])
+    expect(after(['Live', 100])).toEqual(['Live', undefined])
+    expect(after(['Cancelled', 200])).toEqual(['Cancelled', undefined])
+  })
+
   it('a deleted position stays deleted against an older REST snapshot (tombstone)', async () => {
     const pos = deferred<unknown>()
     const t = scripted({

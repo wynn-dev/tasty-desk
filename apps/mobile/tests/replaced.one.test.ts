@@ -124,6 +124,22 @@ for (const [what, changes, left, reads] of [
   )
 
 test(
+  'replaced: a new order that nobody saw work leaves it open whether the old one does, and says so',
+  () =>
+    withLateReports(async (app, happens) => {
+      await sent(app)
+      await happens('hold', 'miss', 'change Limit Limit 101', 'end')
+      await until(app, shows(app, 'Not known whether it still works · order 1000000 · change 1000001 Cancelled'), 'the ticket')
+      await toOrders(app)
+      await working(app, '1000000')
+      expect((await app.getByTestId('open-1000000').text()).includes('Not known whether it still works: it was changed to #1000001, which ended')).toBe(true)
+      await happens('release')
+      await working(app)
+    }),
+  { targets: ['ios'] }
+)
+
+test(
   'replaced: a change that was rejected or has no answer leaves the old order working',
   () =>
     withLateReports(async (app, happens) => {

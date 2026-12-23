@@ -155,6 +155,11 @@ describe('an order whose end is reported late', () => {
     expect(text(orders)).toBe('Filled · order 1000005 · changed from 1000002 (end not reported yet)')
   })
 
+  it('is not said to work when the new one ended and nobody saw that one work', () => {
+    const orders = reports([order('1000002', 'Live'), next('Cancelled')])
+    expect(outcomeOf(sent(), { orders, intents: [] })).toEqual({ text: 'Not known whether it still works · order 1000002 · change 1000005 Cancelled', tone: 'wait' })
+  })
+
   it('works on after a change that was rejected, and its row names no other order', () => {
     const orders = reports([order('1000002', 'Live'), next('Rejected')])
     expect(text(orders)).toBe('Working · order 1000002 · change 1000005 Rejected')

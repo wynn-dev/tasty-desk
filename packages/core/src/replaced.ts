@@ -77,9 +77,14 @@ export function replacements({ orders, intents }: Seen) {
     const next = isDone(o) ? undefined : successor(o)
     return next?.accepted ? next.id : undefined
   }
-  /** Neither ended nor replaced. */
+  /** The order that may have taken the place of this one: it ended, and nobody saw it work. */
+  const maybeReplacedBy = (o: Order): string | undefined => {
+    const next = isDone(o) ? undefined : successor(o)
+    return next && !next.accepted ? next.id : undefined
+  }
+  /** Neither ended nor replaced, as far as is known (`maybeReplacedBy`). */
   const works = (o: Order) => !isDone(o) && !replacedBy(o)
-  return { successor, replacedBy, works }
+  return { successor, replacedBy, maybeReplacedBy, works }
 }
 
 /** The orders that work: neither ended nor replaced. */
@@ -93,6 +98,10 @@ export function replacedText(o: Order, by: string): string {
   const part = filled > QTY_EPS ? `, ${quantityText(filled)} of ${quantityText(o.legs.reduce((a, l) => a + l.quantity, 0))} filled` : ''
   return `Replaced by #${by}${part} · its end and any last fills not reported yet`
 }
+
+export const UNSURE = 'Not known whether it still works'
+/** What a list says of an order that may have been replaced (`maybeReplacedBy`), and not that it is live. */
+export const unsureText = (by: string) => `${UNSURE}: it was changed to #${by}, which ended`
 
 /**
  * Orders as they arrive, with what only an earlier report showed: that one which

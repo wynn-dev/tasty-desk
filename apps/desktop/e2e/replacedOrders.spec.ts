@@ -164,6 +164,53 @@ for (const [what, changes, stop, left, reads] of [
       for (const page of both) await expect(results(page)).toHaveCount(0)
     }))
 
+// the apps hear of an account every 50 ms at most, so of the new order only that it ended
+test('a change that is made and cancelled between two reports to the app leaves nothing working', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    const both = await twoWindows()
+    expect(await happens('hold', 'change Limit Limit 550', 'end')).toEqual(['1000000 Limit Cancelled', '1000001 Limit Cancelled'])
+    await expect(says()).toHaveText('Changed to 550.00 · Cancelled · order #1000001, was #1000000 (end not reported yet)')
+    await working(both)
+  }))
+
+test('an old order is not said to be live when its change ended and nobody saw that one work', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    const both = await twoWindows()
+    await happens('hold', 'miss', 'change Limit Limit 550', 'end')
+    await expect(says()).toHaveText('Sent #1000000 · Not known whether it still works · change #1000001 Cancelled')
+    await expect(says()).toHaveClass(/warn-box/)
+    await working(both, 'Not known whether it still works: it was changed to #1000001, which ended')
+    await picture('unknown')
+    await happens('release')
+    await expect(says()).toHaveText('Changed to 550.00 · Cancelled · order #1000001, was #1000000')
+    await working(both)
+  }))
+
+test('a price being changed in All is closed when its order is replaced elsewhere', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    const rows = await ordersOf(a.page, 'All')
+    const box = panel(a.page, 'orders')
+    const edit = async (shown: string, price: string) => {
+      await rows.getByText(shown).click()
+      await box.getByLabel('New limit price').fill(price)
+    }
+    await edit('400.00 db', '410')
+    await happens('hold', 'change Limit Limit 550')
+    await expect(rows.filter({ hasText: 'Replaced by #1000001' })).toBeVisible()
+    await expect(box.getByLabel('New limit price')).toHaveCount(0)
+    await expect(box.getByRole('button', { name: 'Review' })).toHaveCount(0)
+    // the same with a review on screen, which says why it is gone
+    await edit('550.00 db', '555')
+    await box.getByRole('button', { name: 'Review' }).click()
+    await expect(box.getByRole('button', { name: /^Send change/ })).toBeVisible()
+    await happens('hold', 'change Limit Limit 560')
+    await expect(rows.filter({ hasText: 'Replaced by #1000002' })).toContainText('The order changed while its change was being reviewed')
+    await expect(box.getByRole('button', { name: /^Send change|^Review$/ })).toHaveCount(0)
+  }))
+
 test('a change that was rejected or has no answer leaves the old order working', () =>
   withLateReports(async ({ happens }) => {
     await sent(true)

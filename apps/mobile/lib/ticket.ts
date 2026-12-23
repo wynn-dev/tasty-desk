@@ -127,7 +127,7 @@ function roleWords(o: Order): string[] {
 }
 
 /** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · Stop loss · STOP · GTC · Live" */
-export const rowWords = (o: Order) => [`#${o.id}`, ...roleWords(o), o.orderType.toUpperCase(), tifWords(o), o.status].join(' · ')
+export const rowWords = (o: Order, state: string = o.status) => [`#${o.id}`, ...roleWords(o), o.orderType.toUpperCase(), tifWords(o), state].join(' · ')
 
 /** An agent's request in words: every line the server wrote about the exact intent. */
 export const describeApproval = (a: AgentApproval) => `APPROVE on ${a.env}: ${[a.title, ...a.lines].join(' · ')}`

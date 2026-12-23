@@ -11,6 +11,7 @@
 //   lose                           the next change sent from an app gets no answer, and never arrives
 //   hold                           the report of the next cancelled order is held back
 //   release                        and now arrives, as it was
+//   miss                           the report that the next new order works is lost
 //   book                           nothing: the answer lists every order as the broker has it
 import { createInterface } from 'node:readline'
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
@@ -26,14 +27,19 @@ try {
   sim.matching = false
   const push = sim.push.bind(sim)
   const held = []
+  const next = new Set()
+  sim.push = (kind, data) => {
+    if (kind === 'Order' && data.status === 'Cancelled' && next.delete('hold')) held.push(structuredClone(data))
+    else if (kind !== 'Order' || data.status !== 'Live' || !data['replaces-order-id'] || !next.delete('miss')) push(kind, data)
+  }
   const link = () => formatPairingLink({ url: h.url, code: createPairingCode(h.store, { ttlMs: 600_000, permissions: ['read', 'preview', 'trade', 'modify'] }) })
   const works = (type) => sim.allOrders().find((o) => o.status === 'Live' && (!type || o['order-type'] === type))
   const happens = {
     fill: (type) => sim.fillNow(works(type).id, 1),
     part: (type) => sim.fillNow(works(type).id, 0.4),
-    change: (type, next, price) => {
+    change: (type, to, price) => {
       const o = works(type)
-      const body = { 'order-type': next, 'time-in-force': o['time-in-force'], ...(next === 'Stop' ? { 'stop-trigger': price } : { price, 'price-effect': o.legs[0].action.startsWith('Buy') ? 'Debit' : 'Credit' }) }
+      const body = { 'order-type': to, 'time-in-force': o['time-in-force'], ...(to === 'Stop' ? { 'stop-trigger': price } : { price, 'price-effect': o.legs[0].action.startsWith('Buy') ? 'Debit' : 'Credit' }) }
       return sim.request('PUT', `/accounts/${ACCOUNT}/orders/${o.id}`, { body })
     },
     refuse: (type) => {
@@ -45,13 +51,8 @@ try {
     },
     end: (type) => sim.setStatus(works(type), 'Cancelled'),
     lose: () => sim.faults.unshift({ on: 'replace', kind: 'fail-before' }),
-    hold: () => {
-      sim.push = (kind, data) => {
-        if (kind !== 'Order' || data.status !== 'Cancelled') return push(kind, data)
-        sim.push = push
-        held.push(structuredClone(data))
-      }
-    },
+    hold: () => next.add('hold'),
+    miss: () => next.add('miss'),
     release: () => held.splice(0).forEach((data) => push('Order', data)),
     book: () => {}
   }

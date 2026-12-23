@@ -270,7 +270,7 @@ describe('changes, cancels and requests of agents in words', () => {
 
   it('a working row names the order and the bracket a swipe would cancel', () => {
     // two orders alike in everything but their number
-    expect([order({ id: '1000' }), order({ id: '1001' })].map(rowWords)).toEqual(['#1000 · LIMIT · DAY · Live', '#1001 · LIMIT · DAY · Live'])
+    expect([order({ id: '1000' }), order({ id: '1001' })].map((o) => rowWords(o))).toEqual(['#1000 · LIMIT · DAY · Live', '#1001 · LIMIT · DAY · Live'])
     const entry = order({ complexOrderId: '9', complexOrderTag: 'OTOCO' })
     expect(rowWords(entry)).toBe('#77 · Entry · LIMIT · DAY · Live')
     // its exits by what they do, never by the broker's tag; a plain order has no part

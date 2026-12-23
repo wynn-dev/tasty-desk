@@ -3,10 +3,11 @@ import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { AccountSnapshot, AgentApproval, BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { account, applyAccounts, chooseAccount } from '../lib/data'
+import { putIntents } from '../lib/intents'
 import { signedWords } from '../lib/orderFlow'
 import { answerApproval, approvalReview, cancelPhase, changePhase, editCancel, editTicket, newTicket, review, reviewCancel, reviewChange, send, sendCancel, sendChange, ticketPhase } from '../lib/orders'
 import { emptyDraft } from '../lib/ticket'
-import type { Sent } from '../lib/ticketMachine'
+import { canSend, type Sent } from '../lib/ticketMachine'
 import { intentOf } from './intents'
 
 const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
@@ -14,7 +15,7 @@ const { prompts, answers, call, listeners, client } = vi.hoisted(() => ({
   /** what the server says to a send, first to last; accepted when there is nothing here */
   answers: [] as object[],
   call: vi.fn(),
-  listeners: [] as [name: string, fn: () => void][],
+  listeners: [] as [name: string, fn: (x?: unknown) => void][],
   client: { pendingIntents: [] as string[], refreshIntent: vi.fn(async () => {}) }
 }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
@@ -27,7 +28,7 @@ vi.mock('../lib/conn', () => {
   }
   return {
     call,
-    onServer: (name: string, fn: () => void) => listeners.push([name, fn]),
+    onServer: (name: string, fn: (x?: unknown) => void) => listeners.push([name, fn]),
     conn: { get: () => ({ state: 'ready', device: { id: 'dev_1' } }) },
     getClient: () => client,
     signingClient: () => ({ submitConfirmed: sign, approveConfirmed: sign })
@@ -103,6 +104,21 @@ it('a future that only brings its position down is reviewed as a close', async (
   expect(await asked('sell', 1)).toBe(true)
   expect(ticketPhase.get()).toMatchObject({ kind: 'failed', messages: [expect.stringContaining('Update the server')] })
   newTicket()
+})
+
+it('a reviewed change cannot be sent once another device replaced its order, also before the account says so', async () => {
+  const mine = intentOf({ operation: 'replace', targetOrderId: '82', request: { 'order-type': 'Limit', 'time-in-force': 'GTC', price: '4', 'price-effect': 'Credit' }, summary: ['Change order #82 to 4.00'] })
+  const other = (outcome: OrderIntent['outcome']) =>
+    intentOf({ ...mine, id: 'another', outcome, principal: { kind: 'device', id: 'dev_2' }, ...(outcome === 'accepted' && { broker: { orderId: '83', originalOrderId: '82', orders: [{ id: '83', status: 'Live', quantity: 1 }] } }) } as Partial<OrderIntent>)
+  call.mockResolvedValueOnce(mine)
+  await reviewChange(account.get()!.orders.find((o) => o.id === '82')!, 4)
+  putIntents(other('pending'))
+  await Promise.resolve()
+  expect(canSend(changePhase.get())).toBe(true)
+  putIntents(other('accepted'))
+  await Promise.resolve()
+  expect(canSend(changePhase.get())).toBe(false)
+  expect(changePhase.get()).toMatchObject({ kind: 'failed', messages: [expect.stringContaining('The order changed')] })
 })
 
 it('a bracket: the entry and both exits, each with its own price and time in force', async () => {

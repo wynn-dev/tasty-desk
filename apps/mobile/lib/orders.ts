@@ -346,12 +346,14 @@ export async function reviewChange(o: Order, price: number): Promise<void> {
   )
 }
 
-account.subscribe(() => {
+/** An order that changed, ended or was replaced, by its own report or by what another device did, is not what was reviewed. */
+function checkChange() {
   const a = account.get()
   if (!changing || !inReview(changePhase.get())) return
   const now = a?.accountNumber === changing.accountNumber ? a.orders.find((o) => o.id === changing!.id) : undefined
   if (!now || !replacements({ orders: a!.orders, intents: intents.get() }).works(now) || materialOf(now) !== changing.material) changeFlow.fail(['The order changed while its new price was being reviewed. Look at it again.'])
-})
+}
+for (const s of [account, intents]) s.subscribe(checkChange)
 
 // ------------------------------------------------------------------ cancels
 

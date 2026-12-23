@@ -3,6 +3,7 @@
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
 import { executedOf, orderStatus } from '@tasty-desk/core/orderStatus'
+import { replacements, unsureText } from '@tasty-desk/core/replaced'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
 import { useRef, useState, type ReactNode } from 'react'
@@ -295,6 +296,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const known = useStore(intents)
   const orders = a?.orders ?? []
   const { working, done: over } = useOrders()
+  const { maybeReplacedBy } = replacements({ orders, intents: known })
   const done = over.slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
     <div className="col scroll grow" data-testid={testID}>
@@ -309,6 +311,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
         const price = priceOf(o, known)
         const open = opened === o.id
         const can = orderActions(o, gate.canModify)
+        const maybeBy = maybeReplacedBy(o)
         const row = (
           <div className="tr" style={{ minHeight: 48, gap: 10, flexWrap: 'wrap', justifyContent: 'flex-end' }} data-testid={`order-${o.id}`}>
             <div className="col" style={{ flex: `1 1 ${pt(130)}`, gap: 1 }}>
@@ -325,7 +328,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
               >
                 <span style={{ fontSize: pt(12.5), fontWeight: 600 }}>{orderWords(o)}</span>
                 <span className="faint" style={{ fontSize: pt(10.5) }}>
-                  {rowWords(o)}
+                  {rowWords(o, maybeBy && unsureText(maybeBy))}
                 </span>
                 {o.complexOrderId ? (
                   <span className="faint" style={{ fontSize: pt(10.5) }}>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { keepTakenOn, replacedText, replacements, workingOrders } from '../src/replaced'
+import { keepTakenOn, replacedText, replacements, unsureText, workingOrders } from '../src/replaced'
 import type { Order, OrderIntent } from '../src/types'
 
 const order = (id: string, status: string, from?: string, x: { quantity?: number; filled?: number; accountNumber?: string } = {}): Order => {
@@ -40,6 +40,13 @@ describe('the orders that work', () => {
     expect(working([live, order('2', 'Cancelled', '1')])).toEqual(['1'])
     for (const x of [change('pending'), change('unknown'), change('rejected', { orderId: '2', orders: [] }), change('accepted', { orderId: '2', orders: [] })])
       expect(workingOrders({ orders: [live], intents: [x] })).toEqual([live])
+  })
+  it('are told apart from one of which it is not known', () => {
+    const maybe = (...orders: Order[]) => replacements({ orders, intents: [] }).maybeReplacedBy(orders[0]!)
+    expect(maybe(live, order('2', 'Cancelled', '1'))).toBe('2')
+    expect(unsureText('2')).toBe('Not known whether it still works: it was changed to #2, which ended')
+    for (const x of [order('2', 'Live', '1'), order('2', 'Filled', '1'), order('2', 'Rejected', '1'), { ...order('2', 'Cancelled', '1'), takenOn: true }]) expect(maybe(live, x)).toBeUndefined()
+    expect(maybe(order('1', 'Cancelled'), order('2', 'Cancelled', '1'))).toBeUndefined()
   })
   it('follow several changes', () => {
     const [two, three] = [order('2', 'Live', '1'), order('3', 'Live', '2')]

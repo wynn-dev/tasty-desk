@@ -78,10 +78,17 @@ describe('the ticket line of an order that was changed', () => {
       // the second change was rejected: the first still stands
       expect(says([works, next('Live'), { ...third, status: 'Rejected' }])).toBe('Changed to 277.10 · Live · order #2, was #1 (end not reported yet) · change #3 Rejected')
     })
-    it('is the old order again when the change was rejected, had no answer, or ended without ever being seen to work', () => {
+    it('is the old order again when the change was rejected, or had no answer', () => {
       expect(says([works, next('Rejected', ended())])).toBe('Sent #1 · Live · change #2 Rejected')
-      expect(says([works, next('Cancelled')])).toBe('Sent #1 · Live · change #2 Cancelled')
       expect(says([works], [intent({ id: 'c1', operation: 'replace', targetOrderId: '1', outcome: 'unknown', request: request('277.10') })])).toBe('Change sent, result not known yet · order #1')
+    })
+    it('does not say that the old order is live when the change ended and nobody saw it work', () => {
+      expect(says([works, next('Cancelled')])).toBe('Sent #1 · Not known whether it still works · change #2 Cancelled')
+      expect(changedLine(live, { orders: [works, next('Cancelled')], intents: [] })?.tone).toBe('wait')
+      const part = order('1', 'Live', 277, { quantity: 10, filled: 4 })
+      expect(says([part, next('Cancelled')])).toBe('Sent #1 · Not known whether it still works, 4 of 10 filled · change #2 Cancelled')
+      // its end arrives: it is known
+      expect(says([old, next('Cancelled')])).toBe('Changed to 277.10 · Cancelled · order #2, was #1')
     })
     it('is the old order when that one filled instead', () => {
       expect(says([order('1', 'Filled', 277), next('Cancelled', ended())])).toBe('Sent #1 · Filled · change #2 Cancelled')

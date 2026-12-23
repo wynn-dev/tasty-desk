@@ -551,7 +551,7 @@ export class AccountStore {
    * The record is always one of tastytrade's own reports: the latest, and
    * between two with the same status the one that names every leg the order is
    * known to have. Nothing is filled in but `FACTS`. Where the reports disagree
-   * the record is marked `uncertain`.
+   * the record is marked `uncertain`. Returns whether anyone is shown a change.
    * What a read proves: one asked for after the last thing heard of the order
    * settles what is open about it. One that has the status go back needs a
    * second that agrees, and none makes an order that ended work again. One
@@ -568,7 +568,9 @@ export class AccountStore {
     if (report.accountNumber && report.accountNumber !== this.accountNumber) return false
     if (!report.id || report.id === 'undefined') return false
     const listed = this.orders.get(report.id)
-    const prev = this.mine(report.id)
+    const had = this.mine(report.id)
+    // Made from what an older server kept, which wasn't its legs (`fillRecords`): no report left those out.
+    const prev = had && !had.legs.length && !unreadOf(had, ['legs']).length ? { ...had, legs: legsOf(report).map((l) => ({ ...l, fills: [] })) } : had
     const gone = listed ? undefined : this.dropped.get(report.id)
     const o = withFacts(report, prev)
     const legs = [...this.fills.legs(o), ...(prev ? legsOf(prev) : []), ...legsOf(o)]
@@ -653,7 +655,7 @@ export class AccountStore {
     const news = source === 'stream' || asOf >= Math.max(this.listedSeq, gone?.left ?? 0)
     const list = !!listed || (source === 'ack' ? !(gone?.left && isTerminal(merged.status)) : news && !(gone?.left && past))
     if (!this.disposed) this.fills.save?.({ order: merged, newest: newest || undefined, sized: this.sized.has(o.id) || undefined })
-    if (merged === prev && (listed || !list)) {
+    if (merged === had && (listed || !list)) {
       if (opened) this.onUnclear?.(o.id)
       return grew && !!listed
     }
@@ -666,7 +668,8 @@ export class AccountStore {
     else this.dropped.set(o.id, { order: merged, at: merged.localAt })
     if (opened) this.onUnclear?.(o.id)
     this.onOrder?.(merged, source)
-    return true
+    // Heard again and the same: nobody is sent that a second time.
+    return list && (grew || !listed || JSON.stringify(shown(merged)) !== JSON.stringify(shown(listed)))
   }
 
   /** An order returned by an HTTP call (submit/replace/cancel ack). Never overrides newer stream state. */

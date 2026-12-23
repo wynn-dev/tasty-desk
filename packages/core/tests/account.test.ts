@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AccountStore, compareOrder } from '../src/account'
 import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage, classifyAck, mapDryRun } from '../src/brokerage'
@@ -106,6 +106,25 @@ describe('AccountStore resync (finding #8)', () => {
     expect(after(['Cancelled', 200], ['Live', 100])).toEqual(['Cancelled', true])
     expect(after(['Live', 100])).toEqual(['Live', undefined])
     expect(after(['Cancelled', 200])).toEqual(['Cancelled', undefined])
+  })
+
+  it('sends out an order again only when it shows something new, however it is heard again', () => {
+    vi.useFakeTimers()
+    try {
+      const sent: string[] = []
+      const store = new AccountStore('A1', new TastyApi(scripted({})), resolver, () => [], (s) => sent.push(...s.orders.map((o) => `${o.status} ${o.price}`)))
+      const after = (does: () => unknown) => (does(), vi.advanceTimersByTime(1000), sent.splice(0))
+      const now = Date.now()
+      const live = mapOrder(rawOrder(7, 'Live', now))
+      const stream = (raw: unknown) => store.apply({ type: 'Order', data: raw } as never)
+      expect(after(() => store.upsertOrder(live))).toEqual(['Live 1'])
+      for (const again of [() => store.upsertOrder(live), () => store.hearOrder(live, store.readMark), () => store.observeOrder(live, store.readMark), () => stream(rawOrder(7, 'Live', now))]) expect(after(again)).toEqual([])
+      expect(after(() => store.observeOrder(mapOrder({ ...rawOrder(7, 'Live', now + 1), price: '2.00' }), store.readMark))).toEqual(['Live 2'])
+      expect(after(() => stream({ ...rawOrder(7, 'Filled', now + 2), price: '2.00' }))).toEqual(['Filled 2'])
+      store.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a deleted position stays deleted against an older REST snapshot (tombstone)', async () => {

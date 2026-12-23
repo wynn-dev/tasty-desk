@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import { isDone, isTerminal, ORDER_STATUS_RANK, orderStatus, orderStatusText, PROGRESS, UNREAD, unreadOf, type LegKnown, type OrderVersion, type SavedOrder } from '@tasty-desk/core'
+import { closingAction, compareVersions, isDone, isTerminal, ORDER_STATUS_RANK, orderStatus, orderStatusText, PROGRESS, QTY_EPS, spell, UNREAD, unreadOf, type LegKnown, type OrderVersion, type SavedOrder } from '@tasty-desk/core'
 import type {
   CancelChoice,
   DryRunResult,
@@ -499,6 +499,52 @@ export class IntentStore {
            WHERE record != excluded.record`
       )
       .run(env, account, o.id, o.complexOrderId ?? null, o.replacesOrderId ?? null, !!o.uncertain || (!isDone(o) && !!(o.complexOrderId || o.replacesOrderId)), JSON.stringify({ ...marks, order: { ...o, unread: o[UNREAD] } }))
+  }
+
+  /**
+   * For a database from before these records, once: each order as the intents
+   * last heard of it. They kept less than a record does: what they lack reads
+   * as unknown until tastytrade reports the order again. Its legs are those we
+   * sent, if it was reported for as many; one without any may be anything
+   * (`recordsOf` in the engine).
+   */
+  fillRecords() {
+    const heard = new Map<string, { r: IntentRow; o: IntentBrokerOrder }[]>()
+    for (const r of (this.db.query('SELECT * FROM intents WHERE broker IS NOT NULL ORDER BY updated_at').all() as Raw[]).map(fromRaw))
+      for (const o of r.broker!.orders) {
+        // The order a change replaces starts with what we expect of it: nobody reported that.
+        if (o.role === 'original' && !o.updatedAt) continue
+        const key = JSON.stringify([r.env, r.account, o.id])
+        heard.set(key, [...(heard.get(key) ?? []), { r, o }])
+      }
+    for (const all of heard.values()) {
+      const known = <T>(fact: (r: IntentRow, o: IntentBrokerOrder) => T | undefined) => all.map(({ r, o }) => fact(r, o)).find((x) => x !== undefined)
+      const { id, status, updatedAt, rejectReason, cancellable } = all.map(({ o }) => o).reduce((a, b) => (compareVersions(a, b) === 'keep' ? a : b))
+      const { env, account } = all[0].r
+      const order = {
+        id,
+        accountNumber: account,
+        status,
+        updatedAt,
+        rejectReason,
+        cancellable,
+        orderType: '',
+        timeInForce: '',
+        underlying: '',
+        legs:
+          known((r, o) => {
+            const sent = r.operation === 'cancel' || o.role === 'original' ? [] : (r.context.legs ?? [])
+            if (!o.quantity || Math.abs(sent.reduce((a, l) => a + l.quantity, 0) - o.quantity) > QTY_EPS) return undefined
+            return sent.map(({ action, symbol, instrumentType, quantity }) => ({ action: o.role === 'exit' ? closingAction(action) : action, symbol: spell(symbol), instrumentType, quantity, fills: [] }))
+          }) ?? [],
+        complexOrderId: known((r, o) => (r.operation === 'bracket' ? r.broker!.complexOrderId : o.role === 'target' || o.role === 'member' ? (r.targetComplexId ?? r.context.group) : undefined)),
+        complexOrderTag: known((r, o) => (r.operation === 'bracket' && r.request ? `${r.request.type}::${o.role === 'trigger' ? 'trigger-order' : 'order'}` : undefined)),
+        replacesOrderId: known((r, o) => (r.operation === 'replace' && o.role === 'replacement' ? r.targetOrderId : undefined)),
+        externalIdentifier: known((r, o) => (r.operation !== 'cancel' && o.role !== 'original' ? r.externalId : undefined)),
+        [UNREAD]: ['order-type', 'time-in-force', 'price']
+      } as unknown as Order
+      this.saveOrder(env, account, { order, newest: Math.max(...all.map(({ o }) => o.updatedAt ?? 0)) || undefined })
+    }
   }
 
   /** That copy. */

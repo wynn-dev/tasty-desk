@@ -9,6 +9,7 @@ import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
 import { DB_FILE, SIMULATOR_DIR } from '../src/paths'
 import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
+import { oldDatabase } from './oldDatabase'
 
 // Databases as earlier versions left them. The tables are written out here on
 // purpose: they must not follow the current schema.
@@ -157,6 +158,45 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
       }
       intents.forgetSimulator()
       expect([intents.legs('mock', 'A1', '7'), intents.savedOrder('mock', 'A1', '7')]).toEqual([[], undefined])
+    })
+  })
+
+  it('from before the records of orders were kept: each order is what our requests last heard of it, once, and what they lack is unknown', () => {
+    dir = join(mkdtempSync(join(tmpdir(), 'td-migrate-')), SIMULATOR_DIR)
+    mkdirSync(dir)
+    const at = Date.now() - 60_000
+    oldDatabase(dir, at)
+    const stock = (action: string, quantity = 1) => ({ action, symbol: 'AAPL', instrumentType: 'Equity', quantity, fills: [] })
+    const records: Record<string, object> = {
+      '101': { status: 'Cancelled', legs: [] },
+      '102': { status: 'Cancel Requested', legs: [] },
+      '201': { status: 'Cancelled', legs: [], complexOrderId: '88' },
+      '202': { status: 'Cancelled', legs: [], complexOrderId: '88' },
+      '301': { status: 'Filled', legs: [stock('Buy to Open', 2)], externalIdentifier: 'td-filled' },
+      '401': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-placed' },
+      '402': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-changed', replacesOrderId: '401' },
+      '501': { status: 'Live', legs: [stock('Buy to Open')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::trigger-order' },
+      '502': { status: 'Contingent', legs: [stock('Sell to Close')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::order' },
+      '503': { status: 'Cancelled', updatedAt: at + 5, legs: [stock('Sell to Close')], externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::order' }
+    }
+    const lacking = { orderType: '', timeInForce: '', underlying: '', [UNREAD]: ['order-type', 'time-in-force', 'price'] }
+    const ids = (s: Store) => (s.db.query('SELECT order_id AS id FROM order_records').all() as { id: string }[]).map((x) => x.id)
+    open((s) => {
+      const intents = new IntentStore(s.db)
+      expect(ids(s)).toEqual(Object.keys(records))
+      for (const [id, has] of Object.entries(records)) {
+        const order = { id, accountNumber: 'A1', updatedAt: at, ...lacking, ...has }
+        expect(intents.savedOrder('mock', 'A1', id)).toEqual({ order, newest: order.updatedAt } as never)
+      }
+      expect(intents.openOrders('mock', 'A1')).toEqual(['402', '501', '502'])
+      expect(intents.fills('mock', 'A1', '301')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
+      // What is heard from here on is what counts.
+      intents.saveOrder('mock', 'A1', { order: { ...intents.savedOrder('mock', 'A1', '402')!.order, status: 'Cancelled' } })
+      s.db.exec("DELETE FROM order_records WHERE order_id = '101'")
+    })
+    open((s) => {
+      expect(new IntentStore(s.db).savedOrder('mock', 'A1', '402')?.order.status).toBe('Cancelled')
+      expect(ids(s)).not.toContain('101')
     })
   })
 

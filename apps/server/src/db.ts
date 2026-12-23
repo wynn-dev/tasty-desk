@@ -5,6 +5,7 @@ import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tas
 import type { UserStateEntry } from '@tasty-desk/protocol'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import { ensureDir } from './config'
+import { IntentStore } from './orders/intents'
 import { DB_FILE } from './paths'
 
 // All server state lives in one SQLite file (WAL mode, so the CLI and a
@@ -113,7 +114,7 @@ CREATE TABLE IF NOT EXISTS order_legs (
   quantity REAL NOT NULL,
   PRIMARY KEY (env, account, order_id, action, symbol)
 ) WITHOUT ROWID;
--- A copy of what the account's state holds of each order (JSON: SavedOrder in packages/core). To find it: its group, the order it took the place of, and whether by it other sends depend on it (it was uncertain, or in a group and had not ended).
+-- A copy of what the account's state holds of each order (JSON: SavedOrder in packages/core). To find it: its group, the order it took the place of, and whether by it other sends depend on it (it was uncertain, or in a group and had not ended). A database from before this table gets them from its intents, once (IntentStore.fillRecords).
 CREATE TABLE IF NOT EXISTS order_records (
   env TEXT NOT NULL,
   account TEXT NOT NULL,
@@ -272,8 +273,10 @@ export class Store {
       this.exclusive(() => {
         const empty = !this.db.query('SELECT 1 FROM sqlite_master LIMIT 1').get()
         if (world && !empty) this.refuseOther(world)
+        const records = this.db.query("SELECT 1 FROM sqlite_master WHERE name = 'order_records'").get()
         this.db.exec(SCHEMA)
         this.migrate()
+        if (!records) new IntentStore(this.db).fillRecords()
         if (empty) this.setMeta('world', 'new')
       })
     } catch (e) {

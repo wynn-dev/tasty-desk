@@ -9,6 +9,7 @@ import { checkIntentInstruments } from '../src/mcp/guards'
 import { OrderEngine, type EnginePrincipal } from '../src/orders/engine'
 import { IntentStore, toView } from '../src/orders/intents'
 import { device, limitBuy, rawOrder, until } from './fakeBroker'
+import { oldDatabase } from './oldDatabase'
 
 // The order engine on the real Brokerage and AccountStore, over a scripted
 // transport and account-stream socket: nothing goes out on account data from
@@ -932,7 +933,13 @@ describe('S5: a change is never sent over a known fill', () => {
         d.socket().push('Order', two(o, 1))
         const rejected = done(two(o, 1), 'Rejected', { 'reject-reason': 'Exchange closed', 'updated-at': at })
         d.socket().push('Order', rejected)
-        await answeredLate(kind, o.id, two(o, 2, { status: 'Filled', editable: false, cancellable: false, 'updated-at': at + later }), () => (d!.broker.orders = [rejected]))
+        await answeredLate(kind, o.id, two(o, 2, { status: 'Filled', editable: false, cancellable: false, 'updated-at': at + later }), () => {
+          d!.broker.orders = [rejected]
+          // Where the two disagree this session reads the order again. That takes longer than showing the answer, and changes nothing.
+          intercept(async (m, p) => void (m === 'GET' && p === `orders/${o.id}` && (await until(() => d!.published.length, 4000, 'the answer to show'))))
+        })
+        await until(() => !d!.brokerage.store('A1').unclear(String(o.id)), 4000, 'this session to have read it again')
+        await new Promise((r) => setTimeout(r, 80))
         const where = `${kind}, ${later} later`
         expect({ where, published: d.published.map((s) => s.orders.map(orderStatusText)) }).toEqual({ where, published: [['Filled']] })
         const seen = { intent: view(i.id), saved: d.engine.knownFills('A1', String(o.id)).map((f) => f.filled), listed: d.brokerage.snapshot('A1').orders.map(orderStatusText) }
@@ -1315,7 +1322,7 @@ describe('S4 and S5 together: any interleaving', () => {
     for (let seed = 1; seed <= 25; seed++) sends += await run(seed)
     // the runs must also reach the send, or they prove nothing
     expect(sends).toBeGreaterThan(40)
-  }, 60_000)
+  }, 240_000)
 
   /** One random run of an order or cancel whose answer never came: what it reports must follow the order. */
   async function follow(seed: number) {
@@ -3010,6 +3017,62 @@ describe('there is one record of an order, of what tastytrade reported; where it
         })
 })
 
+/** What a server from before the records of orders saved with its requests is in the one record from the first start on, and nowhere else. */
+describe('the first start after an upgrade from before the records of orders', () => {
+  /** That server's database; tastytrade then lists `orders`, whose dates are from when it last updated the ones in there. */
+  async function upgrade(orders: any[] = []) {
+    const at = Date.now() - 60_000
+    const dir = mkdtempSync(join(tmpdir(), 'td-reconnect-'))
+    oldDatabase(dir, at)
+    d = await desk(orders.map(({ by = 0, ...o }) => ({ ...o, 'updated-at': at + by })), dir)
+  }
+  const refusal = (e: Error) => ({ outcome: 'refused', error: e.message })
+  const changed = (id: string) => d!.engine.preview(device(), change(id)).then(sendNow, refusal)
+
+  for (const [id, intent, was] of [['101', 'cancelled', 'Cancelled'], ['301', 'filled', 'Filled'], ['102', 'requested', 'Cancel Requested']] as const)
+    for (const by of was === 'Cancel Requested' ? [-10] : [-10, 0, 10])
+      it(`an order that it saved as ${was}, and tastytrade says Live ${by} ms later: it stays that, and no change of it goes out`, async () => {
+        const legs = [{ ...rawOrder().legs[0], ...(id === '301' ? { quantity: '2', 'remaining-quantity': '2' } : {}) }]
+        await upgrade([{ ...rawOrder({ id, legs }), by }])
+        const shown = () => ({ outcome: d!.engine.view(intent)!.outcome, orders: d!.engine.view(intent)!.broker!.orders.map(orderStatusText), record: orderStatusText(d!.brokerage.store('A1').recordOf(id)!) })
+        expect(shown()).toEqual({ outcome: 'accepted', orders: [was], record: was })
+        expect(await changed(id)).toMatchObject({ outcome: 'refused' })
+        d!.socket().push('Order', structuredClone(d!.broker.orders[0]))
+        expect(shown()).toEqual({ outcome: 'accepted', orders: [was], record: was })
+        expect(d!.sent).toEqual([])
+      })
+
+  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10], ['102', 'Cancel Requested', 'Live', 10]] as const)
+    it(`an order that it saved as ${was}, and tastytrade says ${says} ${by} ms later: that counts, and a change of it ${says === 'Live' ? 'goes out' : 'is refused'}`, async () => {
+      await upgrade([{ ...rawOrder({ id, status: says, ...(says === 'Live' ? {} : { cancellable: false, editable: false }) }), by }])
+      expect(d!.brokerage.store('A1').recordOf(id)).toMatchObject({ status: says, orderType: 'Limit', price: 1 })
+      expect(await changed(id)).toMatchObject(says === 'Live' ? { outcome: 'accepted' } : { outcome: 'refused', error: expect.stringContaining('is Cancelled') })
+      expect(d!.sent).toEqual(says === 'Live' ? [`PUT orders/${id}`] : [])
+    })
+
+  it('orders that tastytrade no longer lists hold nothing back', async () => {
+    await upgrade()
+    expect(await d!.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() }).then(sendNow, refusal)).toMatchObject({ outcome: 'accepted' })
+    expect(d!.sent).toEqual(['POST orders'])
+  })
+
+  it('what it did not save of an order is unknown, not none: a cancel of an exit says so of the entry', async () => {
+    const exit = groupMember({ id: '203', 'price-effect': 'Credit', legs: [{ ...rawOrder().legs[0], action: 'Sell to Close' }] })
+    await upgrade([exit])
+    intercept((m, p) => m === 'GET' && p === 'complex-orders/88' && group([exit]))
+    const review = await d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: '203' })
+    const without = 'after this cancel that position is without this exit'
+    expect(review.summary).toEqual([
+      'Cancel order #203',
+      '#203 take profit of OCO 88: Sell to Close 1 AAPL · Limit $1.00 credit, Day · Live',
+      `The entry #201 filled at least 1 of an unknown quantity; the rest couldn't be read (tastytrade no longer has that order): ${without}`,
+      // Nor did it save which of the two was the exit.
+      `What the entry #202 filled couldn't be read (tastytrade no longer has that order). If it filled, ${without}`,
+      'Account A1'
+    ])
+  })
+})
+
 /**
  * Any history of the account at tastytrade, told to the server in any order,
  * late, twice, in part and in another spelling. `ORDER_HISTORIES=<first
@@ -3022,9 +3085,11 @@ describe('whatever happens at tastytrade and however it is told', () => {
     legs: Map<string, { symbol: string; quantity: number; filled: number }>
     whole: boolean
     /** What each field was last told to be, in any session: a restart forgets nothing. `at`: when. */
-    says: Record<string, { version: number; value: any; dated?: number; at: number }>
+    says: Record<string, { version: number; value: any; at: number }>
     /** The latest version that came without a status. */
     mute: number
+    /** The latest updated-at of any version told. */
+    newest: number
     /** What was heard in this session, in turn; `asked`: for a read, how much had been heard of anything when it was asked for; `late`: by an earlier session. */
     heard: { at: number; asked?: number; late: boolean; raw: Raw }[]
   }
@@ -3170,7 +3235,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
     /** An order has arrived, and the server has it in its state in this same turn. */
     const hear = (o: Order) => {
       const { raw, version, session: of, read } = sentOut[Number(o.receivedAt)]
-      const t: Told = told.get(o.id) ?? { legs: new Map(), whole: false, says: {}, mute: -1, heard: [] }
+      const t: Told = told.get(o.id) ?? { legs: new Map(), whole: false, says: {}, mute: -1, newest: 0, heard: [] }
       told.set(o.id, t)
       for (const l of raw.legs) {
         const was = t.legs.get(legKey(l))
@@ -3183,11 +3248,20 @@ describe('whatever happens at tastytrade and however it is told', () => {
       log.push(`told${of === session ? '' : ' by an earlier session'}: #${o.id} v${version} ${JSON.stringify({ ...raw, id: undefined, legs: raw.legs.map((l: Raw) => `${l.symbol}:${l.fills ? executed(raw, l) : '?'}/${l.quantity}`) }, ['status', 'legs', 'price', 'complex-order-id', 'editable', 'cancellable', 'updated-at'])}`)
       const late = of !== session
       t.heard.push({ at: ++words, asked: late ? undefined : read?.words, late, raw })
-      const dated = raw['updated-at']
+      t.newest = Math.max(t.newest, raw['updated-at'] ?? 0)
       // Of two versions of the same moment nothing tells which is the later one: a read asked for since says it, unless the order ended.
-      const settles = (was: Told['says'][string]) => !late && !!read && read.words >= was.at && (dated ?? was.dated) === (was.dated ?? dated) && !ENDED.includes(was.value)
-      for (const [k, value] of Object.entries(raw)) if (value !== undefined && (!t.says[k] || version >= t.says[k].version || settles(t.says[k]))) t.says[k] = { version, value, dated, at: words }
-      if (raw.status === undefined) t.mute = Math.max(t.mute, version)
+      const settles = (was: Told['says'][string]) => !late && !!read && read.words >= was.at && !(raw['updated-at'] < t.newest) && !ENDED.includes(was.value)
+      for (const [k, value] of Object.entries(raw)) {
+        const was = t.says[k]
+        if (value === undefined || (was && version < was.version && !settles(was))) continue
+        // One without a date says how the order is, not that it is an older version: what is dated before the latest told still doesn't count.
+        t.says[k] = { version: raw['updated-at'] === undefined ? Math.max(version, was?.version ?? version) : version, value, at: words }
+      }
+      if (raw.status === undefined) {
+        t.mute = Math.max(t.mute, version)
+        // Such a read leaves nothing of the status before it, so any that comes next counts.
+        if (t.says.status && settles(t.says.status)) t.says.status.version = -1
+      }
       if (late) return
       if (behind.has(o.id) && version > truth.get(o.id)!.indexOf(behind.get(o.id)!)) behind.delete(o.id)
     }

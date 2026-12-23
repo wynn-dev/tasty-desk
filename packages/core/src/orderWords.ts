@@ -166,7 +166,7 @@ function requestOf(body: Json): OrderRequest {
 }
 
 /** A stored order, and its bracket's exits. */
-function partsOf(i: OrderIntent): { order: OrderRequest; exits?: OrderRequest[] } {
+export function partsOf(i: OrderIntent): { order: OrderRequest; exits?: OrderRequest[] } {
   if (!i.request) throw new Error('The server did not say what it would send')
   if (i.operation !== 'bracket') return { order: requestOf(i.request) }
   return { order: requestOf(i.request['trigger-order'] as Json), exits: (i.request.orders as Json[]).map(requestOf) }
@@ -181,7 +181,12 @@ export function describeIntent(i: OrderIntent): string {
 /** What a change can move: an order's record has it, and the request of a change (which names no legs). */
 export type Terms = Pick<Order, 'orderType' | 'timeInForce' | 'gtcDate' | 'price' | 'priceEffect' | 'stopTrigger' | 'legs'>
 
-/** What a sent order was changed to since: itself, and the exits of a bracket. Each only where it was changed. */
+/**
+ * What a sent order was changed to since: itself, only where it was changed,
+ * and every exit its bracket was sent with, as it stands. A change can make a
+ * stop a limit: an exit keeps the name it was sent under, and its own terms
+ * say what it is now.
+ */
 export interface Changed {
   order?: Terms
   takeProfit?: Terms

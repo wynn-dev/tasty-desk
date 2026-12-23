@@ -143,7 +143,11 @@ const withLegs = (d: TicketDraft, legs: TicketLeg[]): TicketDraft => ({ ...d, le
 
 /** The ticket of an order that was sent, with the terms that order has since a change of it. */
 export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Changed): TicketDraft {
-  const exits = { takeProfit: takeProfit?.price ?? d.bracket?.takeProfit, stopLoss: stopLoss?.stopTrigger ?? d.bracket?.stopLoss }
+  // each field has the exit that is of its type now: a stop changed to a limit is no stop loss any more
+  const exits =
+    takeProfit || stopLoss
+      ? { takeProfit: [takeProfit, stopLoss].find((x) => x?.orderType === 'Limit')?.price, stopLoss: [stopLoss, takeProfit].find((x) => x?.orderType.startsWith('Stop'))?.stopTrigger }
+      : d.bracket
   const next: TicketDraft = {
     ...d,
     ...(order && {
@@ -155,7 +159,7 @@ export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Chang
       stop: order.stopTrigger,
       priceEffect: d.legs.length > 1 ? order.priceEffect : d.priceEffect
     }),
-    bracket: d.bracket && (exits.takeProfit !== d.bracket.takeProfit || exits.stopLoss !== d.bracket.stopLoss) ? exits : d.bracket
+    bracket: d.bracket && (exits?.takeProfit !== d.bracket.takeProfit || exits?.stopLoss !== d.bracket.stopLoss) ? exits : d.bracket
   }
   return (Object.keys(next) as (keyof TicketDraft)[]).every((k) => next[k] === d[k]) ? d : next
 }

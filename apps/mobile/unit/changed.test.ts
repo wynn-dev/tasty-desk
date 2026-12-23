@@ -223,5 +223,34 @@ describe('the ticket of an order that was changed', () => {
       expect(now).toMatchObject({ limit: 201.5, bracket: { takeProfit: 230, stopLoss: 195 } })
       expect(asChanged(now, orderNow(i, { orders: [entry, filled, ended(tp), ended(sl), higher, closer], intents: [] })!)).toBe(now)
     })
+
+    describe('to another type', () => {
+      const ticketOf = (bracket: { takeProfit?: number; stopLoss?: number }) => ({ ...draftOf([{ instrument: { symbol: 'AAPL', instrumentType: 'Equity', streamerSymbol: 'AAPL' }, side: 'buy', ratio: 1 }]), limit: 200, bracket })
+      const stands = part('1000002', 'Filled', { complexOrderTag: 'OTOCO::trigger-order' })
+      const limit = exit('1000008', 'Live', { price: 230, replacesOrderId: '1000007' })
+
+      it('shows no stop loss once the only stop became a limit, and none of the limit once that is a stop again', () => {
+        const only = { ...i, request: { ...request, orders: request.orders.slice(1) } }
+        let d: ReturnType<typeof ticketOf> = ticketOf({ stopLoss: 190 })
+        const after = (orders: Order[]) => {
+          const now = orderNow(only, { orders: [stands, ...orders], intents: [] })!
+          d = asChanged(d, now) as typeof d
+          return [d.bracket, describeChanged(only, now)]
+        }
+        expect(after([ended(sl), closer])).toEqual([{ stopLoss: 195 }, 'BUY 1 AAPL · LMT 200.00 · DAY · SL 195.00 GTC · SIM'])
+        expect(after([ended(sl), ended(closer), limit])).toEqual([{ takeProfit: 230 }, 'BUY 1 AAPL · LMT 200.00 · DAY · TP 230.00 GTC · SIM'])
+        // the same when the stops before it are not listed any more
+        d = ticketOf({ stopLoss: 190 })
+        expect(after([limit])).toEqual([{ takeProfit: 230 }, 'BUY 1 AAPL · LMT 200.00 · DAY · TP 230.00 GTC · SIM'])
+        const again = exit('1000009', 'Live', { orderType: 'Stop', price: undefined, stopTrigger: 185, replacesOrderId: '1000008' })
+        expect(after([ended(sl), ended(closer), ended(limit), again])).toEqual([{ stopLoss: 185 }, 'BUY 1 AAPL · LMT 200.00 · DAY · SL 185.00 GTC · SIM'])
+      })
+
+      it('keeps the take profit in its field beside a stop that became a limit, and names both', () => {
+        const now = orderNow(i, { orders: [stands, tp, ended(sl), ended(closer), limit], intents: [] })!
+        expect(asChanged(ticketOf({ takeProfit: 220, stopLoss: 190 }), now).bracket).toEqual({ takeProfit: 220 })
+        expect(describeChanged(i, now)).toContain('TP 220.00 GTC / TP 230.00 GTC')
+      })
+    })
   })
 })

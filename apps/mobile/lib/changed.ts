@@ -5,7 +5,7 @@
 // of each change. Pure; unit tested.
 import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, type OrderVersion } from '@tasty-desk/core/orderStatus'
 import { orderRole } from '@tasty-desk/core/orders'
-import { changedTerms, type Changed, type Terms } from '@tasty-desk/core/orderWords'
+import { changedTerms, partsOf, type Changed, type Terms } from '@tasty-desk/core/orderWords'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 
 /** What this phone knows to follow an order with: every account's orders, and every order action. */
@@ -92,6 +92,19 @@ function termsNow(accountNumber: string, id: string, seen: Seen): Terms | undefi
   return own ?? (change && changedTerms(change))
 }
 
+/** The exits of a bracket the account lists, each once: what took the place of another is that same exit. */
+function exitsOf(accountNumber: string, group: string, seen: Seen): Order[] {
+  const listed = seen.orders
+    .filter((o) => o.accountNumber === accountNumber && o.complexOrderId === group && !['entry', 'part'].includes(orderRole(o)))
+    .sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))
+  const known = new Set<string>()
+  return listed.filter((o) => {
+    if (known.has(o.id)) return false
+    for (const x of chainOf(accountNumber, o.id, seen).all) known.add(x)
+    return true
+  })
+}
+
 /**
  * What a sent order was changed to, by whoever changed it, from the records
  * Orders shows too; for a bracket its exits as well. Undefined while all of it
@@ -101,14 +114,24 @@ export function orderNow(i: OrderIntent, seen: Seen): Changed | undefined {
   const id = i.outcome === 'accepted' && i.operation !== 'cancel' ? i.broker?.orderId : undefined
   if (!id) return undefined
   const all = { ...seen, intents: [i, ...seen.intents] }
-  const group = i.operation === 'bracket' ? i.broker?.complexOrderId : undefined
-  // the first of them still listed: a change takes the group and the role of what it changes
-  const exit = (role: 'take profit' | 'stop loss') => {
-    const first = group && seen.orders.filter((o) => o.accountNumber === i.accountNumber && o.complexOrderId === group && orderRole(o) === role).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }))[0]
-    return first ? termsNow(i.accountNumber, first.id, all) : undefined
+  const now: Changed = { order: termsNow(i.accountNumber, id, all) }
+  let changed = !!now.order
+  const group = i.operation === 'bracket' && i.request ? i.broker?.complexOrderId : undefined
+  if (group) {
+    const listed = exitsOf(i.accountNumber, group, all)
+    const sent = (partsOf(i).exits ?? []).map((x) => {
+      const isLimit = x.orderType === 'Limit'
+      return { x, name: isLimit ? ('takeProfit' as const) : ('stopLoss' as const), first: listed.find((o) => orderRole(o) === (isLimit ? 'take profit' : 'stop loss')) }
+    })
+    // an exit whose first order is not listed any more can be of the other type by now
+    const rest = listed.filter((o) => !sent.some((s) => s.first === o))
+    for (const { x, name, first = rest.shift() } of sent) {
+      const terms = first && termsNow(i.accountNumber, first.id, all)
+      changed ||= !!terms
+      now[name] = terms ?? x
+    }
   }
-  const now: Changed = { order: termsNow(i.accountNumber, id, all), takeProfit: exit('take profit'), stopLoss: exit('stop loss') }
-  return now.order || now.takeProfit || now.stopLoss ? now : undefined
+  return changed ? now : undefined
 }
 
 /**

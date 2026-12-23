@@ -1,5 +1,19 @@
-import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
+import { contextBridge, ipcRenderer, webFrame, type IpcRendererEvent } from 'electron'
 import { EVT, IPC, SEND, type TastyApi } from '@shared/ipc'
+
+// The Mac window buttons stay the same size when the page zooms.
+if (process.platform === 'darwin') {
+  let fullScreen = false
+  const updateInset = () => {
+    document.documentElement.style.setProperty('--titlebar-zoom', String(fullScreen ? 1 : webFrame.getZoomFactor()))
+  }
+  window.addEventListener('DOMContentLoaded', updateInset)
+  window.addEventListener('resize', updateInset)
+  ipcRenderer.on(EVT.fullScreen, (_, full: boolean) => {
+    fullScreen = full
+    updateInset()
+  })
+}
 
 const events: Record<string, string> = {
   quotes: EVT.quotes,

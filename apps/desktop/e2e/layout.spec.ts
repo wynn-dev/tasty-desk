@@ -91,6 +91,21 @@ for (const kind of ['classic', 'overlay'])
     }
   })
 
+test('zoom leaves room for the Mac window buttons and keeps native menus dark', async () => {
+  a = await launch()
+  const { app, page } = a
+  await expectConnected(page)
+  const mac = process.platform === 'darwin'
+  if (mac) expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('dark')
+  const win = await app.browserWindow(page)
+  for (const step of [-2, 2, 0]) {
+    await win.evaluate((w, level) => w.webContents.setZoomLevel(level), step / 2)
+    const zoom = 1.2 ** (step / 2)
+    await expect.poll(() => page.locator('.titlebar').evaluate(el => parseFloat(getComputedStyle(el).paddingLeft)))
+      .toBeCloseTo(mac ? 80 / zoom : 80, 1)
+  }
+})
+
 test('small windows keep the account, connection, Agents and Lock, and never cut a number', async () => {
   a = await launch()
   const { page } = a

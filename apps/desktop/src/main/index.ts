@@ -1,7 +1,7 @@
 import { enableCompileCache } from 'node:module'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, Menu, nativeTheme, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
 import { cancelLabel, cancelWaiting, sendFailure, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
@@ -1039,6 +1039,7 @@ function buildMenu() {
 }
 
 app.whenReady().then(async () => {
+  if (process.platform === 'darwin') nativeTheme.themeSource = 'dark'
   // Packaged builds get the icon from the bundle; show it in dev too.
   if (!app.isPackaged && process.platform === 'darwin') {
     const icon = join(import.meta.dirname, '../../../../assets/icon.png')

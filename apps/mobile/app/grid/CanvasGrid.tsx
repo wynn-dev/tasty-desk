@@ -15,7 +15,9 @@ import { TEST_HOOKS } from '../../lib/hooks'
 import { noCanvas } from '../../lib/testing'
 import { useStore } from '../../lib/store'
 import { rowAtCentre } from '../../lib/chain'
+import { TAP_DRIFT } from '../../lib/tap'
 import { useOpenAt, type OpenAt, type ScrollEvent } from './openAt'
+import { useTaps } from './taps'
 
 /** how far a cell's two lines stand from its middle */
 const SUB_DY = 6.5
@@ -77,6 +79,8 @@ export interface CanvasGridProps {
   /** the row the table opens on, in the middle (see openAt.ts) */
   openAt?: OpenAt
   rowId?: (row: number) => string | number
+  /** empty room under the last row, in points: what a bar that is not there now will take, so its coming moves nothing */
+  tail?: number
   /** drawn over the visible rows (level lines, marks) */
   overlay?: (canvas: SkContext, g: GridGeometry) => void
   testID?: string
@@ -185,22 +189,28 @@ export function CanvasGrid(p: CanvasGridProps) {
     return { row, col: widths.length - 1 }
   }
 
+  const taps = useTaps()
+  const tapped = useRef<(row: number) => void>(() => {})
   const gestures = useGesture(
     useMemo(
       () =>
         Gestures.exclusive(
           Gestures.longPress({
             minDurationMs: 450,
+            maxDist: TAP_DRIFT,
             onStart: (e) => {
-              const h = hit(e.x, e.y)
+              const h = taps.deliberate() ? hit(e.x, e.y) : null
               if (h) propsRef.current.onLongPress?.(h.row, h.col)
             }
           }),
           Gestures.tap({
+            maxDist: TAP_DRIFT,
+            onPointers: taps.onPointers,
             onEnd: (e, ok) => {
-              if (!ok) return
-              const h = hit(e.x, e.y)
-              if (h) propsRef.current.onTap?.(h.row, h.col)
+              const h = ok && taps.deliberate() ? hit(e.x, e.y) : null
+              if (!h) return
+              tapped.current(h.row)
+              propsRef.current.onTap?.(h.row, h.col)
             }
           })
         ),
@@ -210,7 +220,8 @@ export function CanvasGrid(p: CanvasGridProps) {
   )
 
   const rowH = p.rowHeight * zoom
-  const scroll = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: rowH, viewport: size.h, offset: scrollY, rowId: p.rowId })
+  const place = useOpenAt({ openAt: p.openAt, rows: p.rows, rowHeight: rowH, width: size.w, height: size.h, offset: scrollY, rowId: p.rowId })
+  tapped.current = place.tapped
 
   return (
     <div ref={host} data-testid={p.testID} style={{ flex: 1, minHeight: 0, position: 'relative' }}>
@@ -222,10 +233,17 @@ export function CanvasGrid(p: CanvasGridProps) {
       <UI.Scroll
         style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
         scrollOffset={scrollY}
-        {...(p.openAt ? scroll : null)}
-        {...(TEST_HOOKS && still ? { onScroll: (e: ScrollEvent) => (scroll.onScroll(e), heard.set(e.offset.y)) } : null)}
+        {...place.props}
+        onScroll={(e: ScrollEvent) => {
+          taps.onScroll(e)
+          place.props.onScroll(e)
+          if (TEST_HOOKS && still) heard.set(e.offset.y)
+        }}
       >
-        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * rowH), width: '100%' }}>{p.rowLayer}</div>
+        <div ref={gestures} style={{ height: Math.max(size.h, p.rows * rowH + (p.tail ?? 0)), width: '100%' }}>
+          {/* not on the div over it: a click handler there would take the canvas's own taps */}
+          {p.rowLayer ? <div onClickCapture={taps.onClickCapture}>{p.rowLayer}</div> : null}
+        </div>
       </UI.Scroll>
       {TEST_HOOKS && still && p.rowId ? <CentreRow offsets={[scrollY, heard]} rows={p.rows} rowHeight={rowH} height={size.h} rowId={p.rowId} testID={`${p.testID}-centre`} /> : null}
       {p.children}

@@ -181,6 +181,8 @@ export function label(c: SkContext, t: string, x: number, y: number, col: string
 }
 
 export const textWidth = (t: string, size: number, weight = 500) => textCache.measure(t, size, weight)
+/** About what the same text takes on the page, where small letters stand further apart. */
+export const pageWidth = (t: string, size: number, weight = 500) => textWidth(t, size, weight) * 1.15
 
 /** Text on a small filled box, centred on (x, y). Returns its half width. */
 export function tag(c: SkContext, t: string, x: number, y: number, ink: string, bg: string, outline?: string, size = 10, weight = 700): number {

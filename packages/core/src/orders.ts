@@ -241,13 +241,15 @@ export function isEntry(o: Order): boolean {
   return part ? part === 'trigger-order' : o.legs.some((l) => isOpening(l.action))
 }
 
-/** What an order does in its group ("stop loss of OTOCO 88"), as far as its tag and legs show it. */
-function groupRole(o: Order): string {
+/** What an order does in its group, as far as its tag and legs show it. */
+export function orderRole(o: Order): 'entry' | 'take profit' | 'stop loss' | 'exit' | 'part' {
   const [type, part] = o.complexOrderTag?.split('::') ?? []
   const closing = o.legs.length > 0 && o.legs.every((l) => (l.action.endsWith(' to Close') ? true : !isOpening(l.action) && !!type?.startsWith('OTO')))
-  const role = part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType.startsWith('Stop') ? 'stop loss' : 'exit'
-  return `${role} of ${type || 'complex order'} ${o.complexOrderId}`
+  return part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType.startsWith('Stop') ? 'stop loss' : 'exit'
 }
+
+/** "stop loss of OTOCO 88" */
+const groupRole = (o: Order) => `${orderRole(o)} of ${o.complexOrderTag?.split('::')[0] || 'complex order'} ${o.complexOrderId}`
 
 /**
  * An open order in full, the same words wherever someone allows its cancel

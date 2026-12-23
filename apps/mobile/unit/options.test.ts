@@ -1,6 +1,6 @@
 import type { OptionChain } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, type RiskInput } from '../lib/options'
+import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, riskRange, type RiskInput } from '../lib/options'
 
 const strikes = [580, 585, 590, 595, 600, 605, 610, 615, 620].map((k) => ({
   strike: k,
@@ -106,6 +106,28 @@ describe('risk graph', () => {
     expect(today).toBeLessThan(300)
   })
 
+  it('knows a put is worth its strike at zero, so a put diagonal has no break-even down there', () => {
+    const now = Date.parse('2026-12-23T15:00:00Z')
+    expect(blackScholes('P', 0, 700, 0.1, 0.15).price).toBeCloseTo(blackScholes('P', 0.01, 700, 0.1, 0.15).price, 1)
+    expect(blackScholes('P', 0, 700, 0, 0.15).price).toBe(700)
+    expect(blackScholes('C', 0, 700, 0.1, 0.15).price).toBe(0)
+    const r = riskCurve({
+      legs: [
+        { side: 'sell', ratio: 1, option: { type: 'P', strike: 685, expiration: '2027-01-15' }, iv: 0.1532 },
+        { side: 'buy', ratio: 1, option: { type: 'P', strike: 700, expiration: '2027-02-19' }, iv: 0.1465 }
+      ],
+      quantity: 1,
+      multiplier: 100,
+      netPrice: 12.2,
+      spot: 685,
+      now
+    })
+    expect(r.breakevens).toHaveLength(1)
+    expect(r.breakevens[0]).toBeGreaterThan(690)
+    expect(r.maxLoss).toBeGreaterThan(-1221)
+    expect(r.xs[0]).toBeGreaterThan(600)
+  })
+
   it('flags unlimited profit for a long call and unlimited loss for a short one', () => {
     const long: RiskInput = { ...vertical, legs: [vertical.legs[0]], netPrice: 10 }
     expect(riskCurve(long).maxProfit).toBeNull()
@@ -124,5 +146,30 @@ describe('risk graph', () => {
     expect(be).toHaveLength(2)
     expect(be[0]).toBeCloseTo(580, 0)
     expect(be[1]).toBeCloseTo(620, 0)
+  })
+
+  it('is as wide as the trade needs: strikes, break-evens and the expected move', () => {
+    const now = Date.parse('2026-12-11T15:00:00Z')
+    const leg = (side: 'buy' | 'sell', type: 'C' | 'P', strike: number, expiration = '2026-12-18') => ({ side, ratio: 1, option: { type, strike, expiration }, iv: 0.12 })
+    const week: RiskInput = { ...vertical, now, spot: 600, netPrice: -1.5, legs: [leg('buy', 'P', 585), leg('sell', 'P', 590), leg('sell', 'C', 610), leg('buy', 'C', 615)] }
+    const [lo, hi] = riskRange(week)
+    // the strikes fill most of it: a week's condor is no needle in the middle
+    expect(30 / (hi - lo)).toBeGreaterThan(0.7)
+    expect(lo).toBeLessThan(585)
+    expect(hi).toBeGreaterThan(615)
+    const r = riskCurve(week)
+    expect(r.breakevens.map((b) => Math.round(b * 10) / 10)).toEqual([588.5, 611.5])
+    // every corner of the line is a sample
+    for (const k of [585, 590, 610, 615]) expect(r.xs).toContain(k)
+
+    // a year's call: the expected move is what counts
+    const year: RiskInput = { ...week, netPrice: 40, legs: [leg('buy', 'C', 600, '2027-12-17')] }
+    const [ylo, yhi] = riskRange(year)
+    expect(ylo).toBeLessThan(600 * (1 - 0.12))
+    expect(yhi).toBeGreaterThan(600 * (1 + 0.12))
+    // a break-even far away is still on it
+    const dear: RiskInput = { ...week, netPrice: 100, legs: [leg('buy', 'C', 600)] }
+    expect(riskCurve(dear).breakevens[0]).toBeCloseTo(700, 0)
+    expect(riskRange(dear)[1]).toBeGreaterThan(700)
   })
 })

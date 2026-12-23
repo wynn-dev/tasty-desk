@@ -188,6 +188,15 @@ test('the strategy builder fills the ticket and sends nothing', async () => {
 
   const ticket = panel(page, 'ticket')
   await expect(ticket.locator('.legs tbody tr')).toHaveCount(3)
+
+  // Chromium's thead rule also computes to auto on screen, but retains media
+  // queries as quotes change. Use a distinct fallback to check both overrides.
+  const fallback = await page.addStyleTag({ content: 'thead { break-inside: avoid }' })
+  for (const header of [builder.locator('.sb-legs thead'), ticket.locator('.legs thead')]) {
+    expect(await header.evaluate((el) => getComputedStyle(el).breakInside)).toBe('auto')
+  }
+  await fallback.evaluate((el) => el.parentNode?.removeChild(el))
+
   // Three units of 1-2-1, not one of 3-6-3; bought for a debit, in the $50 contract.
   expect(await ticket.locator('.legs tbody input').evaluateAll((els: any[]) => els.map((e) => e.value))).toEqual(['1', '2', '1'])
   await expect(ticket.locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('3')

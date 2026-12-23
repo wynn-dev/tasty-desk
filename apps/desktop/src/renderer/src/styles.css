@@ -484,6 +484,14 @@ table.grid {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* Chromium's default thead rule retains a print media query as leg quotes
+   change. Keep the screen value explicit and leave printing alone. */
+@media screen {
+  .sb-legs thead,
+  .grid.legs thead {
+    break-inside: auto;
+  }
+}
 .grid th {
   position: sticky;
   top: 0;

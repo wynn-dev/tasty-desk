@@ -5,6 +5,7 @@ import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, 
 import { followed, type Result, type Seen } from '@tasty-desk/core/changed'
 import { isDone, isTerminal, orderStatus, orderStatusText, quantityText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
+import { replacements } from '@tasty-desk/core/replaced'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
 import { isFollowed } from './brackets'
 import { dropSent, heardEarlier, isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
@@ -176,7 +177,7 @@ export function cancelOf(list: OrderIntent[], o: Order): OrderIntent | undefined
 }
 
 /** A price change closes the old order. Its history row follows the same chain as the ticket. */
-export const replacementOf = (o: Order, seen: Seen) => orderStatus(o) === 'Cancelled' ? followed(o.accountNumber, o.id, seen) : undefined
+export const replacementOf = (o: Order, seen: Seen) => orderStatus(o) === 'Cancelled' || replacements(seen).replacedBy(o) ? followed(o.accountNumber, o.id, seen) : undefined
 
 /** The cancels of these orders, and those named by id, whose outcome is not known. */
 export const unknownCancels = (list: OrderIntent[], orders: Order[], ids: (string | undefined)[]) =>

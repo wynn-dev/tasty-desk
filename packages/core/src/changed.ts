@@ -6,13 +6,10 @@
 import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, type OrderVersion } from './orderStatus'
 import { orderRole } from './orders'
 import { changedTerms, partsOf, pricesOf, priceWords, type Changed, type Terms } from './orderWords'
+import { later, replacements, type Seen } from './replaced'
 import type { Order, OrderIntent } from './types'
 
-/** What an app knows to follow an order with: every account's orders, and every order action. */
-export interface Seen {
-  orders: readonly Order[]
-  intents: readonly OrderIntent[]
-}
+export type { Seen } from './replaced'
 
 export interface Result {
   text: string
@@ -22,8 +19,14 @@ export interface Result {
 const quantity = (v: OrderVersion) => (v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity)
 /** "1 of 3 filled", or nothing when nothing did. */
 const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${quantityText(executedOf(v))}${quantity(v) ? ` of ${quantityText(quantity(v)!)}` : ''} filled` : '')
-/** "1000002", or "1000002 (1 of 3 filled)": each order says its own fills, which are never added up. */
-const named = (id: string, v: OrderVersion | undefined) => (fillWords(v) ? `${id} (${fillWords(v)})` : id)
+/**
+ * "1000002", or "1000002 (1 of 3 filled)": each order says its own fills, which are never added up.
+ * One that was replaced and whose own end is not reported yet says so: it may have filled more.
+ */
+const named = (id: string, v: OrderVersion | undefined, was = false) => {
+  const words = [fillWords(v), was && v && !isDone(v) ? 'end not reported yet' : ''].filter(Boolean).join(', ')
+  return words ? `${id} (${words})` : id
+}
 
 /** An order's state in words. Only one tastytrade calls live is "Working". */
 function stateWords(v: OrderVersion): string {
@@ -31,13 +34,6 @@ function stateWords(v: OrderVersion): string {
   const text = orderStatusText(v)
   const words = text === 'Live' ? 'Working' : text === 'Replace Requested' ? 'Change requested' : text
   return fillWords(v) ? `${words}, ${fillWords(v)}` : words
-}
-
-/** The later of two versions: an order that ended stays ended, and what filled stays filled. */
-const later = (a: OrderVersion | undefined, b: OrderVersion | undefined) => {
-  if (!a || !b) return a ?? b
-  const [x, y] = [isDone(a), isDone(b)]
-  return x !== y ? (x ? a : b) : executedOf(b) > executedOf(a) ? b : a
 }
 
 const refused = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied', 'rejected'].includes(i.outcome)
@@ -70,13 +66,16 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
     const v = stateOf(x)
     return !!v && !isDone(v)
   }
+  const { successor } = replacements({ orders, intents: mine })
+  const replaced = (x: string) => !!successor({ accountNumber, id: x })?.accepted
   const last = (is: (status: string) => boolean) =>
     all.filter((x) => {
       const v = stateOf(x)
-      return !!v && is(orderStatus(v))
+      return !!v && is(orderStatus(v)) && (isDone(v) || !replaced(x))
     }).pop()
   // A change can end while the order it was for works on, or after that order
-  // filled; one that was rejected never took its place.
+  // filled; one that was rejected never took its place, and one that tastytrade
+  // took on did, whatever is still said of the order before it.
   const shown = works(newest) || !stateOf(newest) ? newest : (last((s) => !isTerminal(s)) ?? last((s) => s === 'Filled') ?? last((s) => s !== 'Rejected') ?? newest)
 
   return { orders, changes, targetOf, stateOf, before, all, shown }
@@ -195,7 +194,7 @@ function lineOf(accountNumber: string, id: string, all: Seen, was: Terms | undef
   const tone = !change && v && !isDone(v) ? 'ok' : stands
   const stateText = (x: OrderVersion | undefined) => (!x ? 'not known yet' : isDone(x) || !fillWords(x) ? orderStatusText(x) : `${orderStatusText(x)}, ${fillWords(x)}`)
   const others = ended.map((x) => ` · change #${x.id} ${stateText(x.v)}`).join('')
-  const order = `order #${shown}${path.length ? `, was ${path.map((x) => `#${named(x, stateOf(x))}`).join(', ')}` : ''}${others}`
+  const order = `order #${shown}${path.length ? `, was ${path.map((x) => `#${named(x, stateOf(x), true)}`).join(', ')}` : ''}${others}`
   if (change) return { text: `${change.outcome === 'accepted' || change.outcome === 'settled' ? 'Changed, the new order is not known yet' : 'Change sent, result not known yet'} · ${order}`, tone }
   if (!path.length) return { text: `Sent #${shown} · ${stateText(v)}${others}`, tone }
   const terms = termsNow(accountNumber, id, all)
@@ -210,7 +209,7 @@ function lineOf(accountNumber: string, id: string, all: Seen, was: Terms | undef
  */
 export function followed(accountNumber: string, id: string, seen: Seen): Result | undefined {
   const { path, v, change, stateOf, all, shown, ended, tone } = standing(accountNumber, id, seen)
-  const from = path.length ? ` · changed from ${path.map((x) => named(x, stateOf(x))).join(', ')}` : ''
+  const from = path.length ? ` · changed from ${path.map((x) => named(x, stateOf(x), true)).join(', ')}` : ''
   // "change 1000005 Rejected"
   const others = ended.map((x) => ` · change ${x.id} ${x.v ? stateWords(x.v) : 'not known yet'}`).join('')
   if (change) {

@@ -151,7 +151,7 @@ Pure logic has unit tests in the repo's vitest run (`unit/`): the ticket, the or
 
 ## Tests on the iOS Simulator (`one test`)
 
-The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --simulator`. Each file starts its own server on a random port (`tests/support/server.ts`).
+The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --simulator`. Each file starts its own server on a random port (`tests/support/server.ts`), and `replaced` one per case.
 
 | Suite | What it checks |
 |---|---|
@@ -164,6 +164,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | `ticket` (read-only) | Read-only disables sending and says why; review still works; no order reaches the server. |
 | `orders` | Place, open the order with a tap, change its price (typed as `1,04`, the way many regions' number pads do, then one tick up), see the ticket follow the change and say the new price, and cancel with a swipe, after the review that names the order: three server intents, each signed once with the trade key and sent once. |
 | `orders` (fold) | The ticket's answer is told on another tab. The ticket's answer is not counted as seen while Settings covers it. The sheet of a cancel stays open through a fold, sends the cancel after it, and the result is told as a strip. |
+| `replaced` | The old order's end is reported late (`apps/desktop/scripts/late-reports.mjs`): after two changes and a fill the ticket says Filled and no old order works; a bracket whose changed stop is cancelled or became a limit warns once; after a rejected or an unanswered change the old order still works. |
 | `orders` (positions) | A tapped option opens its chain, and the ticket, the server's review and Send all name that contract in the same words. The heading of a future opens the contract that is held. |
 | `chain` | A one-tap vertical stages two legs, the risk graph shows breakeven and max profit, and the ticket shows the VERTICAL. |
 | `chain` (what a tap does) | MULTI-LEG stays on through another tab, unfolding, turning and folding, and goes with the order. Without it a strike replaces the order, and UNDO brings it back with its price. Scrolled away, the price is in the heading. |

@@ -12,6 +12,7 @@ import { bracketExits } from '@tasty-desk/core/brackets'
 import { shownVersion } from '@tasty-desk/core/cancels'
 import { orderNow } from '@tasty-desk/core/changed'
 import { isDone } from '@tasty-desk/core/orderStatus'
+import { replacements } from '@tasty-desk/core/replaced'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
 import { ERR, RpcError, randomBase64Url, type CancelAgainParams, type CancelParams, type PreviewParams, type TastyDeskClient, type TradeConfirmer } from '@tasty-desk/protocol'
 import { call, conn, getClient, onServer, signingClient, takeIntents } from './conn'
@@ -349,7 +350,7 @@ account.subscribe(() => {
   const a = account.get()
   if (!changing || !inReview(changePhase.get())) return
   const now = a?.accountNumber === changing.accountNumber ? a.orders.find((o) => o.id === changing!.id) : undefined
-  if (!now || materialOf(now) !== changing.material) changeFlow.fail(['The order changed while its new price was being reviewed. Look at it again.'])
+  if (!now || !replacements({ orders: a!.orders, intents: intents.get() }).works(now) || materialOf(now) !== changing.material) changeFlow.fail(['The order changed while its new price was being reviewed. Look at it again.'])
 })
 
 // ------------------------------------------------------------------ cancels
@@ -466,4 +467,5 @@ export function answerApproval(a: AgentApproval, approved: boolean, shown?: Orde
   })
 }
 
+/** By its own report alone. What a list shows as working comes from `useOrders`, which knows of replaced orders too. */
 export const isWorking = (o: Order) => !isDone(o)

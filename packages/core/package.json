@@ -9,6 +9,7 @@
     "./types": "./src/types.ts",
     "./cancels": "./src/cancels.ts",
     "./changed": "./src/changed.ts",
+    "./replaced": "./src/replaced.ts",
     "./pnl": "./src/pnl.ts",
     "./brackets": "./src/brackets.ts",
     "./agentSettings": "./src/agentSettings.ts",

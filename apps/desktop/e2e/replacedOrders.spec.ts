@@ -1,0 +1,203 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { expect, test, type Page } from '@playwright/test'
+import { expectConnected, launch, panel, pickSymbol, results, showTab, type Launched } from './app'
+
+// tastytrade changes an order by ending it and putting another in its place, and
+// that the old one ended can be reported late: after the new one worked, filled or
+// was cancelled. The old order never shows as working again, in any window.
+
+let a: Launched
+
+/** What a test does with the broker of scripts/late-reports.mjs, and with the app: `reopen` starts it again on the same profile. */
+interface Late {
+  /** one or more things that happen, in this order; answers with every order as the broker has it then */
+  happens(...what: string[]): Promise<string[]>
+  reopen(): Promise<void>
+}
+async function withLateReports(run: (t: Late) => Promise<void>) {
+  const child = spawn('bun', ['scripts/late-reports.mjs'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+    const read = async () => JSON.parse(String((await lines.next()).value))
+    const [link, again] = await read()
+    const server = { pair: () => ({ link, again }) } as any
+    a = await launch({ server })
+    const { home } = a
+    await expectConnected(a.page)
+    await run({
+      async happens(...what) {
+        let book: string[] = []
+        for (const x of what) {
+          child.stdin.write(`${x}\n`)
+          book = await read()
+        }
+        return book
+      },
+      async reopen() {
+        await a.close({ keepHome: true, keepServer: true })
+        a = await launch({ server, home })
+        await expectConnected(a.page)
+        await expect.poll(() => a.app.windows().length).toBe(2)
+      }
+    })
+  } finally {
+    await a?.close()
+    child.stdin.end()
+    await exited
+  }
+}
+
+/** This window, and one with Orders alone. It comes back with the app, so it is opened only once. */
+async function twoWindows() {
+  if (a.app.windows().length < 2) await Promise.all([a.app.waitForEvent('window'), a.page.evaluate(() => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, 200, 200))])
+  const both = a.app.windows()
+  expect(both).toHaveLength(2)
+  for (const page of both) await expectConnected(page)
+  return both
+}
+/** The rows of Orders in this window, under Working or All. */
+async function ordersOf(page: Page, filter: 'Working' | 'All') {
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.locator('.toolbar').getByRole('button', { name: new RegExp(`^${filter}`) }).click()
+  return orders.locator('tbody tr')
+}
+/** Exactly these orders work, in every window: listed, counted, and each with a Cancel button. */
+async function working(pages: Page[], ...orders: (string | RegExp)[]) {
+  for (const page of pages) {
+    const rows = await ordersOf(page, 'Working')
+    const box = panel(page, 'orders')
+    await expect(box.getByRole('button', { name: `Working (${orders.length})` })).toBeVisible()
+    await expect(rows).toHaveCount(orders.length)
+    for (const o of orders) await expect(rows.filter({ hasText: o }).getByRole('button', { name: 'Cancel', exact: true })).toHaveCount(1)
+    await expect(box.getByRole('button', { name: 'Cancel all' })).toBeEnabled({ enabled: orders.length > 0 })
+  }
+}
+const says = () => panel(a.page, 'ticket').locator('.ok-box,.warn-box')
+
+/** 10 MSFT for 400, or a bracket of them with a take profit at 900 and a stop at 300. */
+async function sent(bracket = false) {
+  const ticket = panel(a.page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('label', { hasText: 'Quantity' }).locator('input').fill('10')
+  await ticket.locator('.price-row input').fill('400')
+  if (bracket) {
+    await ticket.getByRole('checkbox', { name: /Attach take-profit/ }).check()
+    await ticket.locator('label', { hasText: 'Take profit' }).locator('input').fill('900')
+    await ticket.locator('label', { hasText: 'Stop loss' }).locator('input').fill('300')
+  }
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(says()).toContainText('Sent #1000000 · Live')
+}
+const LOST = 'No stop loss working'
+/** Where a test keeps its picture for the pull request, when asked to. */
+const picture = async (name: string) => {
+  if (process.env.TD_SHOTS) await a.page.screenshot({ path: join(process.env.TD_SHOTS, `${name}.png`) })
+}
+
+test('an order that was changed and then filled whole stays filled in the ticket and out of Working', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    const both = await twoWindows()
+    await happens('hold', 'change Limit Limit 550')
+    await expect(says()).toHaveText('Changed to 550.00 · Live · order #1000001, was #1000000 (end not reported yet)')
+    await working(both, '550.00 db')
+    expect(await happens('fill')).toEqual(['1000000 Limit Cancelled', '1000001 Limit Filled'])
+    await expect(says()).toHaveText('Changed to 550.00 · Filled · order #1000001, was #1000000 (end not reported yet)')
+    await working(both)
+    await picture('filled')
+    for (const page of both) {
+      const old = (await ordersOf(page, 'All')).filter({ hasText: '400.00 db' })
+      await expect(old).toContainText('Replaced by #1000001 · its end and any last fills not reported yet')
+      await expect(old.getByRole('button')).toHaveCount(0)
+    }
+    await picture('filled-all')
+    await happens('release')
+    await expect(says()).toHaveText('Changed to 550.00 · Filled · order #1000001, was #1000000')
+    for (const page of both) await expect((await ordersOf(page, 'All')).filter({ hasText: '400.00 db' })).toContainText('Cancelled')
+    await working(both)
+  }))
+
+for (const [what, changes, stop, left, reads] of [
+  ['was changed and then cancelled elsewhere', [['change Stop Stop 295', '295.00 · Live'], ['end Stop', '295.00 · Cancelled']], '295.00 · Cancelled', ['900.00'], 'Ended: #1000003 Cancelled. '],
+  ['became a limit', [['change Stop Limit 850', 'LMT 850.00 · Live']], 'LMT 850.00 · Live', ['900.00', '850.00'], '']
+] as const)
+  test(`a bracket whose stop ${what} says that no stop works, also after a restart`, () =>
+    withLateReports(async ({ happens, reopen }) => {
+      await sent(true)
+      await happens('fill Limit')
+      await expect(says()).toContainText('Filled')
+      let both = await twoWindows()
+      await working(both, '900.00', '300.00')
+      await happens('hold')
+      for (const [change, seen] of changes) {
+        await happens(change)
+        await expect(says()).toContainText(`Stop loss: Changed to ${seen}`)
+      }
+      await expect(says()).toContainText(`Stop loss: Changed to ${stop} · order #1000003, was #1000002 (end not reported yet)`)
+      const warns = async (words: string) => {
+        for (const page of both) {
+          await expect(results(page)).toHaveCount(1)
+          await expect(results(page)).toContainText(LOST)
+          await expect(page.locator('.results-bar .words')).toHaveAttribute('title', new RegExp(`${words.replace(/[.?]/g, '\\$&')}$`))
+        }
+      }
+      const late = `${reads}#1000002 was replaced by #1000003; its end is not reported yet.`
+      await warns(late)
+      await working(both, ...left)
+      await picture(left.length > 1 ? 'limit' : 'stop')
+      await reopen()
+      both = await twoWindows()
+      await warns(late)
+      await working(both, ...left)
+      // dismissed in one window: the late report is no new loss
+      await results(both[1]!).getByRole('button', { name: 'Dismiss' }).click()
+      for (const page of both) await expect(results(page)).toHaveCount(0)
+      await happens('release')
+      await expect((await ordersOf(both[0]!, 'All')).filter({ hasText: '300.00' })).toContainText('Cancelled')
+      await working(both, ...left)
+      for (const page of both) await expect(results(page)).toHaveCount(0)
+    }))
+
+test('a change that was rejected or has no answer leaves the old order working', () =>
+  withLateReports(async ({ happens }) => {
+    await sent(true)
+    await happens('fill Limit')
+    const both = await twoWindows()
+    await happens('refuse Stop')
+    await expect(says()).toContainText('Stop loss: Sent #1000002 · Live · change #1000003 Rejected')
+    await working(both, '900.00', '300.00')
+    await happens('lose')
+    const orders = panel(both[0]!, 'orders')
+    await orders.getByText('300.00').click()
+    await orders.getByLabel('New stop trigger').fill('290')
+    await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+    await orders.getByRole('button', { name: /^Send change/ }).click()
+    await expect(says()).toContainText('Change sent, result not known yet')
+    await working(both, '900.00', '300.00')
+    for (const page of both) await expect(page.locator('.order-results')).not.toContainText(LOST)
+  }))
+
+test('two changes in a row after four of ten filled say the fills that are known, and what is not', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    const both = await twoWindows()
+    await happens('part')
+    await expect((await ordersOf(both[1]!, 'Working'))).toContainText('6 of 10')
+    await happens('hold', 'change Limit Limit 550', 'change Limit Limit 560')
+    await expect(says()).toContainText('Changed to 560.00 · Live')
+    await expect(says()).toContainText('was #1000001, #1000000 (4 of 10 filled, end not reported yet)')
+    await working(both, '560.00 db')
+    await happens('end')
+    await expect(says()).toContainText('Changed to 560.00 · Cancelled')
+    await working(both)
+    for (const page of both) await expect((await ordersOf(page, 'All')).filter({ hasText: '400.00 db' })).toContainText('Replaced by #1000001, 4 of 10 filled · its end and any last fills not reported yet')
+    await happens('release')
+    await expect(says()).toContainText('was #1000001, #1000000 (4 of 10 filled)')
+    for (const page of both) await expect((await ordersOf(page, 'All')).filter({ hasText: '400.00 db' })).toContainText('Cancelled, 4 of 10 filled')
+  }))

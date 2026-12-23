@@ -1,5 +1,6 @@
 // Server-fed data: accounts, agent approvals, synced watchlists. Seeded from
 // the launch cache so the first frame has content; replaced when live.
+import { keepTakenOn } from '@tasty-desk/core/replaced'
 import type { AccountSnapshot, AgentApproval, Instrument, Order, SyncedWatchlists, Watchlist, WatchItem } from '@tasty-desk/core/types'
 import { createStore } from './store'
 
@@ -14,6 +15,9 @@ interface Book {
 }
 
 const books = new Map<string, Book>()
+/** orders that took the place of another and were seen working */
+const takenOn = new Set<string>()
+const kept = (s: AccountSnapshot): AccountSnapshot => ({ ...s, orders: keepTakenOn(takenOn, s.orders) })
 let chosen: string | undefined
 
 export const account = createStore<AccountSnapshot | null>(null)
@@ -44,7 +48,7 @@ export function chooseAccount(accountNumber: string) {
 /** The last known state, shown at launch until the server sends the real one. */
 export function seedAccount(s: AccountSnapshot | null | undefined) {
   if (!s?.accountNumber || books.has(s.accountNumber)) return
-  books.set(s.accountNumber, { snap: s, live: false })
+  books.set(s.accountNumber, { snap: kept(s), live: false })
   chosen ??= s.accountNumber
   publish()
 }
@@ -55,7 +59,7 @@ export function applyAccount(s: AccountSnapshot) {
   if (!id) return
   const prev = books.get(id)
   if (prev?.live && prev.snap.epoch === s.epoch && (s.seq ?? 0) < (prev.snap.seq ?? 0)) return
-  books.set(id, { snap: s, live: s.loaded !== false })
+  books.set(id, { snap: kept(s), live: s.loaded !== false })
   publish()
 }
 
@@ -79,6 +83,7 @@ export function markAccountsStale() {
 
 export function clearAccounts() {
   books.clear()
+  takenOn.clear()
   chosen = undefined
   publish()
 }

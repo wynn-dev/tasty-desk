@@ -48,6 +48,46 @@ describe('the ticket line of an order that was changed', () => {
     expect(line([old], [change({ outcome: 'unknown' })])).toBe('Change sent, result not known yet · order #1')
   })
 
+  // tastytrade's report that the changed order was cancelled comes late
+  describe('while the end of the order it was is not reported yet', () => {
+    const works = order('1', 'Live', 277)
+    const next = (status: string, x: Parameters<typeof order>[3] = {}) => order('2', status, 277.1, { replacesOrderId: '1', ...x })
+    const live = intent({ broker: { orderId: '1', status: 'Live', orders: [{ id: '1', status: 'Live', quantity: 1 }] } })
+    const says = (orders: Order[], intents: OrderIntent[] = []) => line(orders, intents, live)
+    /** ended, after it was seen working */
+    const ended = (x = {}) => ({ takenOn: true, ...x })
+
+    it('stays with the new order, also after that one ended', () => {
+      expect(says([works, next('Live')])).toBe('Changed to 277.10 · Live · order #2, was #1 (end not reported yet)')
+      expect(says([works, next('Filled')])).toBe('Changed to 277.10 · Filled · order #2, was #1 (end not reported yet)')
+      expect(says([works, next('Cancelled', ended())])).toBe('Changed to 277.10 · Cancelled · order #2, was #1 (end not reported yet)')
+      // what the app was told itself: tastytrade accepted the change
+      const change = intent({ id: 'c1', operation: 'replace', targetOrderId: '1', request: request('277.10'), broker: { orderId: '2', originalOrderId: '1', orders: [{ id: '2', status: 'Cancelled', quantity: 1 }] } })
+      expect(says([works], [change])).toBe('Changed to 277.10 · Cancelled · order #2, was #1 (end not reported yet)')
+    })
+    it('says the fills that are known of each', () => {
+      const part = order('1', 'Live', 277, { quantity: 10, filled: 4 })
+      expect(says([part, next('Filled', { quantity: 6 })])).toBe('Changed to 277.10 · Filled · order #2, was #1 (4 of 10 filled, end not reported yet)')
+      expect(says([part, next('Cancelled', { quantity: 6, filled: 1 })])).toBe('Changed to 277.10 · Cancelled, 1 of 6 filled · order #2, was #1 (4 of 10 filled, end not reported yet)')
+    })
+    it('follows two changes in a row, whichever end is late', () => {
+      const third = order('3', 'Filled', 277.25, { replacesOrderId: '2' })
+      expect(says([works, next('Live'), third])).toBe('Changed to 277.25 · Filled · order #3, was #2 (end not reported yet), #1 (end not reported yet)')
+      expect(says([works, next('Cancelled'), third])).toBe('Changed to 277.25 · Filled · order #3, was #2, #1 (end not reported yet)')
+      expect(says([old, next('Live'), third])).toBe('Changed to 277.25 · Filled · order #3, was #2 (end not reported yet), #1')
+      // the second change was rejected: the first still stands
+      expect(says([works, next('Live'), { ...third, status: 'Rejected' }])).toBe('Changed to 277.10 · Live · order #2, was #1 (end not reported yet) · change #3 Rejected')
+    })
+    it('is the old order again when the change was rejected, had no answer, or ended without ever being seen to work', () => {
+      expect(says([works, next('Rejected', ended())])).toBe('Sent #1 · Live · change #2 Rejected')
+      expect(says([works, next('Cancelled')])).toBe('Sent #1 · Live · change #2 Cancelled')
+      expect(says([works], [intent({ id: 'c1', operation: 'replace', targetOrderId: '1', outcome: 'unknown', request: request('277.10') })])).toBe('Change sent, result not known yet · order #1')
+    })
+    it('is the old order when that one filled instead', () => {
+      expect(says([order('1', 'Filled', 277), next('Cancelled', ended())])).toBe('Sent #1 · Filled · change #2 Cancelled')
+    })
+  })
+
   it('leaves an order that nothing replaced to its own words', () => {
     expect(line([order('1', 'Live', 277)])).toBeUndefined()
     expect(line([old])).toBeUndefined()

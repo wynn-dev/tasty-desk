@@ -7,7 +7,7 @@ import { getGridTheme } from '../components/canvasGrid'
 import { cleanError, Empty, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { decimalsFor, fmtPrice } from '../format'
 import { useMetrics } from '../store/analytics'
-import { setLinked, useAccount, useLinked } from '../store/app'
+import { setLinked, useAccount, useLinked, useWorkingOrders } from '../store/app'
 import { useChainColumns } from '../store/chainColumns'
 import { getLiveQuote, getQuote, release, retain, subscribeQuote, useQuoteSubscriptions } from '../store/quotes'
 import { ChainGrid, type Right } from './chain/ChainGrid'
@@ -222,7 +222,8 @@ export function OptionChain({ params, update, setTitle }: PanelProps<ChainParams
   const strikeSyms = useMemo(() => strikes.flatMap((s) => [s.callStreamer, s.putStreamer]), [strikes])
   useQuoteSubscriptions(strikeSyms)
 
-  const { positions, orders } = useAccount()
+  const { positions } = useAccount()
+  const orders = useWorkingOrders()
   const marks = useMemo(() => chainMarks(positions, orders), [positions, orders])
   const columns = useChainColumns()
   const [visible, setVisible] = useState<ChainColumnId[]>([])

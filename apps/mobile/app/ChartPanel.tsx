@@ -35,7 +35,6 @@ import { dayChange, dir, px } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { cornerHeight, type Size, type Space } from '../lib/layout'
-import { isWorking } from '../lib/orders'
 import { openChange, orderSheet } from '../lib/orderSheet'
 import { useFresh, useQuote } from '../lib/quotes'
 import { ui } from '../lib/state'
@@ -52,6 +51,7 @@ import { TEST_HOOKS } from '../lib/hooks'
 import { noCanvas } from '../lib/testing'
 import { quoteSlots, slotWidth } from '../lib/slots'
 import { barText, pt, useTextScale } from '../lib/textScale'
+import { useOrders } from '../lib/useOrders'
 import { SheetBody, SheetTitle, TallSheet } from './SheetBody'
 
 const INTERVALS = [
@@ -225,9 +225,10 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   const acct = useStore(account)
   const c = useStore(conn)
   const gate = tradeGate(c)
+  const { working } = useOrders()
   const ordersHere = useMemo(
-    () => (acct?.orders ?? []).filter((o) => isWorking(o) && o.legs.length === 1 && o.legs[0].symbol === symbol.symbol && (o.price !== undefined || o.stopTrigger !== undefined)),
-    [acct, symbol.symbol]
+    () => working.filter((o) => o.legs.length === 1 && o.legs[0].symbol === symbol.symbol && (o.price !== undefined || o.stopTrigger !== undefined)),
+    [working, symbol.symbol]
   )
   const table = useTicks([symbol])
   // a dragged line stays where it was let go until its sheet closes; then the account's prices are drawn again

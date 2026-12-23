@@ -17,7 +17,7 @@ import { tail } from '../lib/orderFlow'
 import { openCancel, openChange } from '../lib/orderSheet'
 import { sent, sentTo } from '../lib/sent'
 import { openContract } from '../lib/openContract'
-import { bracketMates, isWorking, selectAccount } from '../lib/orders'
+import { bracketMates, selectAccount } from '../lib/orders'
 import { doneStatus, donePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
 import { groupPositions, headingOf, totals, viewOf } from '../lib/pnl'
 import { useQuoteBook } from '../lib/quotes'
@@ -27,6 +27,7 @@ import { useStore } from '../lib/store'
 import { useQuoteSubs } from '../lib/subs'
 import { bracketWords, orderWords, plainWords, rowWords } from '../lib/ticket'
 import { pt, useTextScale } from '../lib/textScale'
+import { useOrders } from '../lib/useOrders'
 import { Empty, KV } from './bits'
 import { IntentNotice, UnansweredNotice } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
@@ -293,8 +294,8 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const [opened, setOpened] = useState<string>()
   const known = useStore(intents)
   const orders = a?.orders ?? []
-  const working = orders.filter(isWorking)
-  const done = orders.filter((o) => !isWorking(o)).slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
+  const { working, done: over } = useOrders()
+  const done = over.slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
     <div className="col scroll grow" data-testid={testID}>
       <Unresolved />
@@ -304,7 +305,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
       </span>
       {!working.length ? <Empty>No working orders.</Empty> : null}
       {working.map((o) => {
-        const mates = bracketMates(o, orders)
+        const mates = bracketMates(o, working)
         const price = priceOf(o, known)
         const open = opened === o.id
         const can = orderActions(o, gate.canModify)
@@ -422,7 +423,7 @@ export function AccountPicker() {
 export function AccountScreen() {
   const [tab, setTab] = useState<'positions' | 'orders'>('positions')
   const a = useStore(account)
-  const working = (a?.orders ?? []).filter(isWorking).length
+  const working = useOrders().working.length
   const deviceId = useStore(conn, (c) => c.device?.id)
   const open = useStore(intents, (l) => l.some((i) => isOpen(i, deviceId)))
   const unresolved = useUnanswered().length > 0 || open

@@ -21,7 +21,6 @@ import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
 import type { CancelTarget } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
 import { intentTerms } from '@shared/terms'
-import { isDone } from '@tasty-desk/core/orderStatus'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import type { Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
@@ -31,7 +30,7 @@ import { Modal } from '../components/Modal'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
-import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus } from '../store/app'
+import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus, useWorkingOrders } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
@@ -106,7 +105,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   const status = useStatus()
   const settings = useSettings()
   const lock = useLock()
-  const { positions, orders } = useAccount()
+  const { positions } = useAccount()
+  const orders = useWorkingOrders()
   const symbol = linked?.symbol ?? params.symbol
   const streamer = linked?.streamerSymbol ?? params.streamer
   const tick = linked?.tickSize ?? params.tick
@@ -628,7 +628,7 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           )}
         </div>
       </div>
-      {ask && <WhichOrder orders={orders.filter((o) => ask.ids.includes(o.id) && !isDone(o))} onPick={(o) => start(o, ask.price)} onKeep={keep} />}
+      {ask && <WhichOrder orders={orders.filter((o) => ask.ids.includes(o.id))} onPick={(o) => start(o, ask.price)} onKeep={keep} />}
       {cancelling && <CancelDialog targets={cancelling} onClose={() => setCancelling(null)} />}
       {pending && engine && (
         <Confirm

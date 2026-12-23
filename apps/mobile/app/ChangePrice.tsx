@@ -11,7 +11,7 @@ import { exactPx } from '../lib/format'
 import { tradeGate } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { sheetRoom } from '../lib/layout'
-import { changePhase, editChange, isWorking, reviewChange, sendChange } from '../lib/orders'
+import { changePhase, editChange, reviewChange, sendChange } from '../lib/orders'
 import { closeAnswered, closeOrderSheet } from '../lib/orderSheet'
 import { tail } from '../lib/orderFlow'
 import { parsePrice } from '../lib/priceText'
@@ -21,6 +21,7 @@ import { changeHeadline, orderPrice, orderWords, plainWords } from '../lib/ticke
 import { canSend } from '../lib/ticketMachine'
 import { stepOf } from '../lib/ticks'
 import { pt, useTextScale } from '../lib/textScale'
+import { useOrders } from '../lib/useOrders'
 import { EnvTag } from './bits'
 import { IntentOutcome, IntentReview, SendButton, Summary } from './IntentView'
 import { PriceBox } from './PriceBox'
@@ -38,7 +39,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const old = orderPrice(o)
   const [text, setText] = useState(String(price ?? old ?? ''))
   const next = parsePrice(text) ?? NaN
-  const working = !!live && isWorking(live)
+  const working = useOrders().working.some((x) => x === live)
   // an order does not carry its tick: no stepping until the server has said it
   const inst = order.legs[0]
   const table = useTicks([inst])

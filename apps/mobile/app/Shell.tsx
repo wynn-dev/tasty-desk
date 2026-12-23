@@ -25,7 +25,7 @@ import { useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
 import { barText, useTextScale } from '../lib/textScale'
 import { AccountLine, AccountPicker, AccountScreen, Orders, Positions } from './Account'
-import { Answers } from './Answers'
+import { Answers, LostExits } from './Answers'
 import { EnvTag } from './bits'
 import { Chain } from './Chain'
 import { ChartPanel } from './ChartPanel'
@@ -141,10 +141,11 @@ export function ConnBadge() {
   )
 }
 
-/** What belongs on every screen: a refused connection, and what became of an order whose ticket is gone from the screen. */
+/** What belongs on every screen: a refused connection, an exit a bracket lost, and what became of an order whose ticket is gone from the screen. */
 const Banners = () => (
   <>
     <FailedBanner />
+    <LostExits />
     <Answers />
   </>
 )

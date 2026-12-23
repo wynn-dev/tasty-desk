@@ -5,6 +5,7 @@ import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, 
 import { isDone, isTerminal, orderStatus, orderStatusText, quantityText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
+import { isFollowed } from './brackets'
 import { followed, type Result, type Seen } from './changed'
 import { isSent, leaveSent, sentEarlier, sentTo, type SentAction } from './sent'
 import { createStore } from './store'
@@ -12,6 +13,8 @@ import { createStore } from './store'
 /** Newest first. */
 export const intents = createStore<OrderIntent[]>([])
 export const alarms = createStore<ServerAlarm[]>([])
+/** Everything the server knows of the actions so far, of every device, has arrived on this connection. */
+export const intentsListed = createStore(false)
 
 const KEEP = 200
 /** Whether a report says what became of its intent: with an outcome this app knows. Any other says nothing, and is asked for again (lib/conn.ts). */
@@ -61,7 +64,7 @@ export function putIntents(...list: OrderIntent[]) {
       by.set(i.id, waiting(told) || exceptional(told) ? told : { ...told, wasUnknown: undefined })
     }
     const all = [...by.values()].sort((a, b) => b.createdAt - a.createdAt)
-    return all.filter((i, n) => n < KEEP || unresolved(i) || exceptional(i))
+    return all.filter((i, n) => n < KEEP || unresolved(i) || exceptional(i) || isFollowed(i.id))
   })
 }
 

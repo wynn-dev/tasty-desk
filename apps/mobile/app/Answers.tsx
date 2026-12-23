@@ -3,9 +3,12 @@
 import { One } from 'one'
 import { useSyncExternalStore } from 'react'
 import { answerSeen, covered, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
+import { brackets, dismissLost } from '../lib/brackets'
+import { conn } from '../lib/conn'
 import { intents } from '../lib/intents'
 import { lock } from '../lib/lock'
 import { ticketPhase } from '../lib/orders'
+import { sentTo } from '../lib/sent'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
 import { plainWords } from '../lib/ticket'
@@ -30,6 +33,27 @@ export function Answers() {
         .map((a) => (
           <Strip key={a.intent.id} answer={a} />
         ))}
+    </>
+  )
+}
+
+/** The exits this phone's brackets lost at this server, until dismissed. Also offline: it is what was last known. */
+export function LostExits() {
+  const list = useStore(brackets)
+  const serverId = useStore(conn, (c) => c.pairing?.serverId)
+  const env = useStore(conn, (c) => c.status?.env)
+  return (
+    <>
+      {sentTo(list, serverId, env).flatMap((b) =>
+        b.lost.map((x) => (
+          <div key={`${b.id}/${x.exit}`} className="banner bannerErr" style={{ flex: 'none', padding: '4px 0 4px 12px' }} role="alert" data-testid="lost-exit">
+            <span style={{ flex: 1, minWidth: 0 }}>{x.text}</span>
+            <button type="button" className="iconBtn" style={{ width: 44, minHeight: 44, flex: 'none' }} onClick={() => dismissLost(b.id, x)} aria-label="Dismiss" data-testid="lost-exit-close">
+              ✕
+            </button>
+          </div>
+        ))
+      )}
     </>
   )
 }

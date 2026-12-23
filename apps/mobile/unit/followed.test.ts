@@ -24,22 +24,33 @@ describe('following an option', () => {
   it("opens its underlying's chain on its expiration and strike, again at the next tap", () => {
     vi.useFakeTimers()
     const tapped = put()
-    openFollowed(chain, tapped)
+    openFollowed('NVDA', chain, tapped)
     const first = selection.get().NVDA
     expect(first).toMatchObject({ expiry: '2027-01-08|NVDA', open: { strike: 180 } })
     // the chain is shown again, on an expiration picked by hand since
     select('NVDA', { expiry: '2026-12-31|NVDA', open: undefined })
-    openFollowed(chain, tapped)
+    openFollowed('NVDA', chain, tapped)
     expect(selection.get().NVDA).toMatchObject({ expiry: '2026-12-31|NVDA', open: undefined })
     vi.advanceTimersByTime(500)
-    openFollowed(chain, put())
+    openFollowed('NVDA', chain, put())
     expect(selection.get().NVDA.open).toMatchObject({ strike: 180 })
     expect(selection.get().NVDA.open!.n).not.toBe(first.open!.n)
     vi.useRealTimers()
   })
+  it("opens a future's chain, which names itself by its product, where the panel looks for it", () => {
+    const es = {
+      underlying: '/ES',
+      expirations: [
+        { date: '2027-01-01', root: 'ESW', dte: 9, strikes: [{ strike: 5825, call: './ESH7 ESW 270101C5825', put: './ESH7 ESW 270101P5825' }] },
+        { date: '2027-01-29', root: 'ESW', dte: 37, strikes: [{ strike: 5825, call: './ESH7 ESW 270129C5825', put: './ESH7 ESW 270129P5825' }] }
+      ]
+    } as unknown as OptionChain
+    openFollowed('/ESH7', es, { symbol: './ESH7 ESW 270129P5825', instrumentType: 'Future Option', streamerSymbol: './ESW5F27P5825:XCME' })
+    expect(selection.get()['/ESH7']).toMatchObject({ expiry: '2027-01-29|ESW', open: { strike: 5825 } })
+  })
   it('leaves the chain of a stock, or of a contract it does not have, where it is', () => {
-    openFollowed(chain, { symbol: 'NVDA', instrumentType: 'Equity', streamerSymbol: 'NVDA' })
-    openFollowed(chain, { ...put(), symbol: 'NVDA  250108P180' })
+    openFollowed('NVDA', chain, { symbol: 'NVDA', instrumentType: 'Equity', streamerSymbol: 'NVDA' })
+    openFollowed('NVDA', chain, { ...put(), symbol: 'NVDA  250108P180' })
     expect(selection.get()).toEqual({})
   })
 })

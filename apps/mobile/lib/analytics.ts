@@ -59,12 +59,12 @@ export function select(symbol: string, next: OptionSelection) {
 
 let followed: Instrument | undefined
 
-/** A tapped position or watched option is followed itself: its underlying's chain opens on that contract, once for each tap. */
-export function openFollowed(chain: OptionChain, symbol: Instrument) {
+/** A tapped position or watched option is followed itself: its underlying's chain opens on that contract, once for each tap. `underlying`: what the chain was asked for; a future's calls itself /ES, not /ESH7. */
+export function openFollowed(underlying: string, chain: OptionChain, symbol: Instrument) {
   if (followed === symbol) return
   followed = symbol
   const at = isOption(symbol.instrumentType) ? contractIn(chain, symbol.symbol) : undefined
-  if (at) select(chain.underlying, { expiry: at.expiry, strike: undefined, delta: undefined, open: { strike: at.strike, n: Date.now() } })
+  if (at) select(underlying, { expiry: at.expiry, strike: undefined, delta: undefined, open: { strike: at.strike, n: Date.now() } })
 }
 
 // ------------------------------------------------------------------ prices at a calm pace

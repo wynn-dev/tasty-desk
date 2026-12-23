@@ -69,8 +69,8 @@ export function Chain({ onTrade, testID = 'chain' }: { wide?: boolean; onTrade?:
     }
   }, [und.symbol, online])
   useLayoutEffect(() => {
-    if (chain) openFollowed(chain, symbol)
-  }, [chain, symbol])
+    if (chain) openFollowed(und.symbol, chain, symbol)
+  }, [und.symbol, chain, symbol])
 
   const status =
     error && !chain

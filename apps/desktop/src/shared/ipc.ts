@@ -105,6 +105,7 @@ export const EVT = {
   settings: 'settings:update',
   addPanel: 'win:addPanel',
   windowVisible: 'win:visible',
+  fullScreen: 'win:fullScreen',
   agentStatus: 'agent:statusUpdate',
   agentApproval: 'agent:approval',
   agentApprovalDone: 'agent:approvalDone',

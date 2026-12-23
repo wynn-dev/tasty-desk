@@ -68,7 +68,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 0 12px 0 80px; /* clear the macOS traffic lights */
+  padding: 0 12px 0 calc(80px / var(--titlebar-zoom, 1)); /* clear the macOS traffic lights */
   font-size: 11px;
   white-space: nowrap;
   overflow: hidden;

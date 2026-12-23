@@ -123,11 +123,12 @@ export function getNumericAtlas(dpr: number, theme: GridTheme): NumericAtlas {
   if (hit) return hit
 
   const colors = [theme.text, theme.textStrong, theme.up, theme.down, theme.muted]
-  const padX = 2
-  const cellCssW = 16
-  const cellCssH = 18
-  const cellPxW = Math.round(cellCssW * dpr)
-  const cellPxH = Math.round(cellCssH * dpr)
+  const padX = Math.round(2 * dpr) / dpr
+  // Draw on the same pixel boundaries drawImage reads, even at fractional zoom.
+  const cellPxW = Math.round(16 * dpr)
+  const cellPxH = Math.round(18 * dpr)
+  const cellCssW = cellPxW / dpr
+  const cellCssH = cellPxH / dpr
 
   const canvas = document.createElement('canvas')
   canvas.width = ATLAS_CHARS.length * cellPxW

@@ -164,6 +164,12 @@ export class WindowManager {
     win.on('unmaximize', track)
     win.on('enter-full-screen', track)
     win.on('leave-full-screen', track)
+    if (process.platform === 'darwin') {
+      const syncFullScreen = () => win.webContents.send(EVT.fullScreen, win.isFullScreen())
+      win.webContents.on('dom-ready', syncFullScreen)
+      win.on('enter-full-screen', syncFullScreen)
+      win.on('leave-full-screen', syncFullScreen)
+    }
     win.on('closed', () => {
       this.windows.delete(id)
       this.byWebContents.delete(wcId)

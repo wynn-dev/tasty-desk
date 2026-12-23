@@ -68,6 +68,24 @@ describe('ChartEngine rendering', () => {
     chart.render(p)
     expect(p.overlay.texts()).toEqual(expect.arrayContaining(['O ', 'H ', 'L ', 'C ', 'Vol ']))
   })
+  it('no price tag on the axis covers another, whatever is near the last price', () => {
+    const { chart, p } = makeChart()
+    const last = chart.series.close[499]!
+    chart.setPositions([{ id: 'p', price: last + 0.01, quantity: 100 }])
+    chart.setOrders([
+      { id: 'a', price: last, side: 'buy', quantity: 1 },
+      { id: 'b', price: last - 0.02, side: 'sell', quantity: 1 },
+      { id: 'c', price: last - 0.02, side: 'sell', quantity: 2 }
+    ])
+    chart.setAlerts([{ id: 'x', price: last + 0.02 }])
+    chart.render(p)
+    expect(p.main.ops.filter((o) => o.op === 'fillRect' && o.x === chart.plotWidth)).toEqual([])
+    const tags = p.overlay.ops.flatMap((o) => (o.op === 'fillRect' && o.x === chart.plotWidth ? [o] : [])).sort((a, b) => a.y - b.y)
+    expect(tags.length).toBe(5) // two orders at one price share a tag
+    for (let i = 1; i < tags.length; i++) expect(tags[i]!.y).toBeGreaterThanOrEqual(tags[i - 1]!.y + tags[i - 1]!.h)
+    // the last price stays at its price
+    expect(tags.some((g) => g.h === 30 && g.y === Math.round(chart.mainScale.toY(last) - 9))).toBe(true)
+  })
   it('batches candles into one fill per color', () => {
     const { p } = makeChart()
     const fills = p.main.ops.filter((o) => o.op === 'fill')
@@ -475,6 +493,25 @@ describe('interaction', () => {
       chart.handleGesture(up(300, y - 40, 'touch'))
       expect(onOrderDrag).toHaveBeenCalledTimes(1)
     })
+  })
+  it.each(['mouse', 'touch'] as const)('dragging the price axis up stretches the prices, down squeezes them (%s), as TradingView does', (pointer) => {
+    const span = (c: ChartEngine) => c.mainScale.max - c.mainScale.min
+    const drag = (from: number, ...to: number[]) => {
+      const { chart } = makeChart()
+      const pane = chart.panes[0]!
+      const before = span(chart), middle = (chart.mainScale.max + chart.mainScale.min) / 2
+      const y = (f: number) => pane.top + pane.height * f
+      chart.handleGesture(down(980, y(from), pointer))
+      for (const f of to) chart.handleGesture(move(980, y(f), pointer))
+      chart.handleGesture(up(980, y(to.at(-1)!), pointer))
+      expect(chart.mainScale.autoScale).toBe(false)
+      expect((chart.mainScale.max + chart.mainScale.min) / 2).toBeCloseTo(middle, 6)
+      return span(chart) / before
+    }
+    expect(drag(0.5, 0.2)).toBeCloseTo(0.7 / 1, 6) // up: fewer prices, further apart
+    expect(drag(0.5, 0.8)).toBeCloseTo(0.7 / 0.4, 6) // down: more prices, closer together
+    expect(drag(0.5, 0.4, 0.3, 0.2)).toBeCloseTo(drag(0.5, 0.2), 6) // however many steps it came in
+    expect(drag(0.5, 0.2, 1.5, 0.5)).toBeCloseTo(1, 6) // and back again, past the bottom too
   })
   it('price axis double-tap restores auto-scale', () => {
     const { chart } = makeChart()

@@ -99,7 +99,7 @@ The engine paints three layers. Each layer is invalidated separately, and the ho
 |---|---|---|
 | `LAYER_BACKGROUND` | background, ETH shading, grid, axis labels | viewport or scale range changes |
 | `LAYER_MAIN` | volume, series, indicators, drawings, position/order/alert lines | data tick, edits |
-| `LAYER_OVERLAY` | crosshair and its labels, legends, last-price tag and bar-close countdown, and whatever drawing or order line is being dragged | every pointer move, once a second |
+| `LAYER_OVERLAY` | crosshair and its labels, legends, the price tags of the last trade (with the bar-close countdown), positions, orders and alerts, laid out so none covers another, and whatever drawing or order line is being dragged | every pointer move, once a second |
 
 The engine calls `onRequestRender` when anything becomes dirty, and the host schedules one frame. During a drag, the item being dragged is drawn on the overlay, so the candles are not repainted while you move a drawing or an order line.
 
@@ -112,7 +112,8 @@ Hosts translate platform input into `GestureEvent`s: `pointer-down/move/up/leave
 | Drag on a pane | Pans, with kinetic coasting on release. If auto-scale is off, a vertical drag also pans the price. |
 | Wheel or trackpad pinch | Zooms, anchored at the cursor. |
 | Horizontal trackpad swipe | Scrolls. |
-| Wheel or drag on the price axis | Scales vertically. |
+| Wheel on the price axis | Scales vertically, about the cursor. |
+| Drag on the price axis | As TradingView: up stretches the prices, down squeezes them, about the middle of the pane. |
 | Drag on the time axis | Zooms. |
 | Double-tap on an axis | Resets that axis. |
 | Drag a pane separator | Resizes the panes. |

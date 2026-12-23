@@ -1,3 +1,4 @@
+import { placeTags } from '../src/core/priceTags.ts'
 import { describe, expect, it } from 'vitest'
 import { PriceScale, decimalsFor, niceStep } from '../src/core/priceScale.ts'
 import { BarSeries, heikinAshi } from '../src/core/series.ts'
@@ -204,5 +205,39 @@ describe('scales', () => {
     expect(crispLine(10.3, 1, 2)).toBe(10.5) // 2 device px wide: edge at 20 device px... centred on boundary 21
     expect(crispLine(10, 1, 2) * 2 % 1).toBe(0)
     expect((crispLine(10.2, 1, 3) * 3) % 1).toBe(0.5)
+  })
+})
+
+describe('price tags on the axis', () => {
+  const tag = (y: number, h = 18) => ({ y, h })
+  const clear = (tags: { y: number; h: number }[], tops: number[]) => {
+    const rows = tags.map((t, i) => ({ top: tops[i]!, end: tops[i]! + t.h })).sort((a, b) => a.top - b.top)
+    for (let i = 1; i < rows.length; i++) expect(rows[i]!.top).toBeGreaterThanOrEqual(rows[i - 1]!.end)
+  }
+  it('leaves tags with room between them where their prices are', () => {
+    expect(placeTags([tag(100), tag(200), tag(150, 30)], 2, 0, 400)).toEqual([91, 191, 141])
+  })
+  it('makes room around the last price, which keeps its place, in price order', () => {
+    const tags = [tag(148), tag(155), tag(150, 30)]
+    const tops = placeTags(tags, 2, 0, 400)
+    expect(tops).toEqual([123, 171, 141])
+    clear(tags, tops)
+  })
+  it('a tag at the very same price goes above the last price', () => {
+    expect(placeTags([tag(150), tag(150, 30)], 1, 0, 400)).toEqual([123, 141])
+  })
+  it('keeps every tag inside the pane while they fit', () => {
+    for (const y of [0, 1, 5, 200, 396, 400]) {
+      const tags = [tag(y), tag(Math.min(400, y + 1)), tag(Math.max(0, y - 1)), tag(y, 30)]
+      const tops = placeTags(tags, 3, 0, 400)
+      clear(tags, tops)
+      expect(Math.min(...tops)).toBeGreaterThanOrEqual(0)
+      expect(Math.max(...tops.map((t, i) => t + tags[i]!.h))).toBeLessThanOrEqual(400)
+    }
+  })
+  it('works without a last price, and without tags', () => {
+    expect(placeTags([], -1, 0, 400)).toEqual([])
+    const tags = [tag(100), tag(100), tag(104)]
+    clear(tags, placeTags(tags, -1, 0, 400))
   })
 })

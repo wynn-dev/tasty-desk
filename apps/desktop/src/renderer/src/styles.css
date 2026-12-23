@@ -2292,8 +2292,8 @@ body:has(.app.locked) .modal-backdrop {
 @media (max-width: 1100px) {
   .conn-connected .conn-label,
   .conn-detail,
-  /* OFFLINE says it: a result needs the room, for its words and Dismiss */
-  .statusbar.offline:has(.order-results.some) .conn-label {
+  /* OFFLINE and CACHED say it: a result needs the room, for its words and Dismiss */
+  .statusbar.offline:has(.order-results.some) :is(.conn-label, .as-of) {
     display: none;
   }
 }

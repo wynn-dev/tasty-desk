@@ -39,7 +39,7 @@ interface StateFile {
   server?: ServerRecord
   /** order actions of this computer, to any server, whose order has not ended or whose result is not known and seen yet */
   sent?: SentAction[]
-  /** what never went out, on any server, and is not dismissed yet; what did is in `sent` */
+  /** Undismissed failures before dispatch and successes still hidden by the lock. */
   failed?: OrderResult[]
   /** app lock (Touch ID) preferences for this Mac */
   lock?: LockSettings

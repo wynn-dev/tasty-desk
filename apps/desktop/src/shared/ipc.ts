@@ -71,6 +71,7 @@ export const IPC = {
 
 /** send() channels: renderer -> main fire-and-forget */
 export const SEND = {
+  resultsShown: 'intent:resultsShown',
   quoteSub: 'md:sub',
   quoteUnsub: 'md:unsub',
   candleSub: 'md:candleSub',
@@ -191,6 +192,7 @@ export interface TastyApi {
   acknowledgeIntent(intentId: string, seen: number, outcome: OrderIntent['outcome']): Promise<OrderIntent>
   /** These results were seen: this app shows them nowhere any more. By intent id, or the id a quick send asked with. */
   dismissResults(ids: string[]): Promise<void>
+  resultsShown(ids: string[]): void
 
   /** The owner's lists at tastytrade, to import. */
   remoteWatchlists(): Promise<Watchlist[]>

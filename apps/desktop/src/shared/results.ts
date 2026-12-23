@@ -11,6 +11,8 @@ export interface OrderResult {
   /** the intent's id, or the id a quick send asked with when it did not even get one */
   id: string
   at: number
+  /** Received behind the lock. The first unlocked window to show it starts the fade for all windows. */
+  unseen?: boolean
   /** A success interrupted by the lock or received during it gets its full time from unlock. Keep `at` for ordering. */
   unlockedAt?: number
   accountNumber: string
@@ -79,7 +81,7 @@ export function resultVerdict(r: OrderResult, i = r.intent): Verdict {
 }
 
 /** Only successes fade. A later check of the same outcome changes neither time. */
-export const resultFadeAt = (r: OrderResult, v = resultVerdict(r)) => v.kind === 'ok' ? Math.max(r.at, r.unlockedAt ?? 0) + 4000 : undefined
+export const resultFadeAt = (r: OrderResult, v = resultVerdict(r)) => v.kind === 'ok' && !r.unseen ? Math.max(r.at, r.unlockedAt ?? 0) + 4000 : undefined
 
 /** The stored results that can be read; anything else is left out. */
 export const readResults = (raw: unknown): OrderResult[] =>
@@ -123,6 +125,9 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
     // listed above, or dismissed
     if (i && (endedOtherwise(i) || i.outcome === 'unknown' || sendFailure(i))) continue
     const v = resultVerdict(r, i)
+    // The order may have filled or ended while its confirmation was hidden.
+    const status = i?.broker?.status
+    if ((r.unseen || r.unlockedAt) && i?.outcome === 'accepted' && i.operation !== 'cancel' && status && status !== 'Live') v.text += ` · ${status}`
     lines.push({ ids: idsOf(r, i), at: r.at, fadeAt: resultFadeAt(r, v), accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...v })
   }
   return lines.sort((a, b) => b.at - a.at)

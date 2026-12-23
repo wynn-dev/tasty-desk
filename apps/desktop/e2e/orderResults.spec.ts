@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { expect, test, type Page } from '@playwright/test'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { doneResult, expectConnected, launch, openResults, pairPhone, panel, pickSymbol, placeOrder, results, showTab, type Launched, type TestHooks } from './app'
+import { confirmCancel, doneResult, expectConnected, launch, openResults, pairPhone, panel, pickSymbol, placeOrder, results, showTab, type Launched, type TestHooks } from './app'
 
 // What came of an order is said in one place of the app, by the account and
 // order it was confirmed for, whatever the window shows by then.
@@ -1047,6 +1047,178 @@ for (const [when, restart] of [
       expect(await outcomes('place')).toEqual(['accepted'])
     })
   })
+
+/** Lock after dispatch, before the real answer, without changing either. */
+async function lockAfterSend() {
+  await hooks((t) => {
+    const c = t.client!()
+    const submit = c.submitIntent.bind(c)
+    c.submitIntent = (...args: unknown[]) => {
+      const answer = submit(...args)
+      // The cancels in a batch go out together, in this same turn.
+      queueMicrotask(() => t.lockNow())
+      return answer
+    }
+  })
+}
+
+async function sendBehindLock() {
+  const ticket = panel(a.page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await ticket.locator('.price-row input').fill('400')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await lockAfterSend()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect(a.page.locator('.lock-screen')).toBeVisible()
+  await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+  await expect(ticket.locator('.ok-box')).toContainText('Sent #1000000')
+  return ticket
+}
+
+test('quit before unlocking after a successful send', async () => {
+  await withLateReports(async ({ quit, reopen }) => {
+    await sendBehindLock()
+    await quit()
+    await reopen()
+    await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+    await expect(doneResult(a.page)).toContainText(/MSFT.*Sent #1000000/, { timeout: 2000 })
+    await a.page.screenshot({ path: test.info().outputPath('sent-after-restart.png') })
+    await expect((await workingOrders(a.page)).locator('tbody')).toContainText('400.00 db')
+    await quit()
+    await reopen()
+    await expect.poll(() => outcomes('place')).toEqual(['accepted'])
+    await quiet()
+  })
+})
+
+test('a success behind the lock can still be read when the server is offline at restart', async () => {
+  await withLateReports(async ({ quit }) => {
+    await sendBehindLock()
+    await quit()
+  })
+  a = await launch({ home: a.home, server: a.server })
+  await expect(doneResult(a.page)).toContainText(/MSFT.*Sent #1000000/, { timeout: 3000 })
+})
+
+test('two cancels behind one lock survive two quits before unlocking, without the already seen sends', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await say('plain')
+    const ids = [await place(buy()), await place(buy({ symbol: 'MSFT' }))]
+    await openResults(a.page)
+    await expect(doneResult(a.page)).toHaveCount(2)
+    await lockAfterSend()
+    await a.page.evaluate(async (orderIds) => {
+      const plan = await window.tasty.planCancels(orderIds.map((orderId) => ({ accountNumber: '5WT00001', orderId })))
+      await window.tasty.cancelOrders(plan.id)
+    }, ids)
+    await expect(a.page.locator('.lock-screen')).toBeVisible()
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted', 'accepted'])
+    await quit()
+    await reopen(undefined, 'wait')
+    await prompted()
+    await expect.poll(() => outcomes('cancel')).toEqual(['accepted', 'accepted'])
+    await a.page.waitForTimeout(4500) // Both original timers would have expired.
+    await expect(a.page.locator('.lock-screen')).toBeVisible()
+    await quit()
+    await reopen()
+    await openResults(a.page)
+    await expect(doneResult(a.page)).toHaveCount(2)
+    for (const id of ids) await expect(doneResult(a.page).filter({ hasText: `#${id}` })).toContainText('Cancelled')
+  })
+})
+
+test('51 confirmed cancels through lock and restart', async () => {
+  const server = await simServer()
+  a = await launch({ server })
+  const { home } = a
+  await expectConnected(a.page)
+  // Two devices keep each below the simulator's per-device order limit.
+  const ids: string[] = []
+  for (const count of [26, 25]) {
+    const phone = await pairPhone(server, 'read,preview,trade,modify')
+    try {
+      for (let n = 0; n < count; n++) {
+        const i = await phone.preview({ accountNumber: ACCOUNT, order: buy() as any, clientRequestId: crypto.randomUUID() })
+        const sent = await phone.submitIntent({ intentId: i.id, accountNumber: ACCOUNT })
+        expect(sent.outcome, sent.error).toBe('accepted')
+        ids.push(sent.broker!.orderId!)
+      }
+    } finally {
+      phone.close()
+    }
+  }
+  await hooks((t) => {
+    const c = t.client!()
+    const submit = c.submitIntent.bind(c)
+    let dispatched = 0
+    c.submitIntent = (...args: unknown[]) => {
+      const answer = submit(...args)
+      if (++dispatched === 51) queueMicrotask(() => t.lockNow())
+      return answer
+    }
+  })
+  const orders = await workingOrders(a.page)
+  await expect(orders.getByRole('button', { name: 'Working (51)' })).toBeVisible()
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  await (await confirmCancel(a.page)).click()
+  await expect(a.page.locator('.lock-screen')).toBeVisible()
+  await expect.poll(() => a.page.evaluate(async () => (await window.tasty.init()).boot.results.filter((r) => r.unseen && r.intent?.broker?.cancelResult === 'cancelled').length)).toBe(51)
+  await a.close({ keepHome: true, keepServer: true })
+  a = await launch({ server, home })
+  await expectConnected(a.page)
+  await openResults(a.page)
+  await expect(doneResult(a.page)).toHaveCount(51, { timeout: 2000 })
+  const list = await a.page.locator('.results-list').innerText()
+  for (const id of ids) expect(list).toContain(`#${id}`)
+})
+
+test('a change behind the lock shows its later fill when reopened', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await place(buy({ symbol: 'MSFT' }))
+    const orders = await workingOrders(a.page)
+    await reviewChange(orders, '1.75')
+    await lockAfterSend()
+    await orders.getByRole('button', { name: 'Send change' }).click()
+    await expect(a.page.locator('.lock-screen')).toBeVisible()
+    await expect.poll(() => outcomes('replace')).toEqual(['accepted'])
+    await quit()
+    await say('fill')
+    await reopen()
+    await expect(doneResult(a.page)).toContainText(/MSFT.*1\.75.*Change sent · Filled/)
+  })
+})
+
+test('a rejection behind the lock replaces the unseen success and stays until dismissed', async () => {
+  await withLateReports(async ({ say, quit, reopen }) => {
+    await sendBehindLock()
+    await say('reject')
+    await expect.poll(() => outcomes('place')).toEqual(['rejected'])
+    await quit()
+    await reopen()
+    await expect(stays(a.page)).toContainText(/MSFT.*Rejected: Exchange closed/)
+    await expect(doneResult(a.page)).toHaveCount(0)
+    await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+    await quiet()
+  })
+})
+
+test('control for lock after send in two windows, same process and another account', async () => {
+  await withLateReports(async ({ quit, reopen }) => {
+    const other = await secondWindow()
+    const ticket = await sendBehindLock()
+    await other.keyboard.press('Space')
+    await expect(a.page.locator('.lock-screen')).toHaveCount(0)
+    await expect(ticket.locator('.ok-box')).toContainText('Sent #1000000')
+    await expect(doneResult(other)).toContainText('Sent #1000000')
+    await other.locator('.acct-select').selectOption('5WT00002')
+    await expect(a.page.locator('.acct-select')).toHaveValue('5WT00002')
+    await expect(ticket).not.toContainText('Sent #1000000')
+    await expect(doneResult(a.page)).toContainText(ACCOUNT)
+    await quit()
+    await reopen()
+    await quiet()
+  })
+})
 
 for (const launchLocked of [false, true])
   test(`an order accepted behind the ${launchLocked ? 'launch' : 'manual'} lock gets its full time after unlock`, async () => {

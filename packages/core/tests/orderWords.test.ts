@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { describeIntent, describeRequest, plainWords, priceText, workingWords } from '../src/orderWords'
+import { cancelHeadline, describeIntent, describeRequest, describeSummary, plainWords, priceText, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
@@ -70,5 +70,12 @@ describe('contracts by name, never by code', () => {
     for (const text of ['Buy to Open 1 SPY (Equity)', 'Cancel order #261229001', 'Limit $1.05 debit, Good till 2026-12-29', 'Account SIM0001: 2 orders', '/ESH7 1 @ 6325.25']) expect(plainWords(text)).toBe(text)
     const plain = plainWords('Buy to Open 1 SPY   261229C00690000')
     expect(plainWords(plain)).toBe(plain)
+  })
+
+  it('a cancel says the same on its lines, its button and to Face ID', () => {
+    const i = { operation: 'cancel', env: 'mock', summary: ['Cancel order #7 SPY   261229C00690000', '#7 Buy to Open 1 SPY   261229C00690000 · Limit $1.05 debit'] } as unknown as OrderIntent
+    expect(cancelHeadline(i)).toBe('Cancel order #7 SPY 12/29/26 690C · SIM')
+    expect(describeSummary(i)).toBe([...i.summary.map(plainWords), 'SIM'].join(' · '))
+    expect(describeSummary(i)).not.toContain('261229C')
   })
 })

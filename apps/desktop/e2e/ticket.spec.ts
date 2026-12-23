@@ -399,14 +399,14 @@ test('a single option is named whole in the heading, tab, symbol box, review and
     await page.mouse.down()
     await page.mouse.move(r.left + by, r.top + r.height / 2, { steps: 6 })
     await page.mouse.up()
-    return page.locator('[data-panel="ticket"]').first().evaluate((g) => g.getBoundingClientRect().width)
+    return page.locator('.dv-groupview', { has: page.locator('[data-panel="ticket"]') }).first().evaluate((g) => Math.round(g.getBoundingClientRect().width))
   }
   const [code] = await stageCalls(page, [{ strike: 0, side: 'buy' }], true, 1.5)
   const [, yy, mm, dd, strike] = /^SPY +(\d\d)(\d\d)(\d\d)C(\d{8})$/.exec(code!)!
   const name = `SPY ${mm}/${dd}/${yy} ${Number(strike) / 1000}C`
   const heading = t.ticket.locator('.qs-name b')
-  const wide = await divider(-250)
-  for (const width of [wide, await divider(400), await divider(-60)]) {
+  for (const by of [-250, 120, 120, 120, 500]) {
+    const width = await divider(by)
     await expect(heading).toHaveText(name)
     await expect(box).toHaveValue(name)
     for (const l of [heading, box]) expect(await l.evaluate((el) => el.scrollWidth - el.clientWidth), `cut at ${width}`).toBeLessThanOrEqual(0)
@@ -432,6 +432,33 @@ test('a single option is named whole in the heading, tab, symbol box, review and
     return { price: i.request.price, symbols: i.request.legs.map((l: any) => l.symbol) }
   })
   expect(sent).toEqual({ price: '1.5', symbols: [code] })
+})
+
+test('a quote in 1/32 shows every decimal that a click on it fills in', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pickSymbol(t.ticket, '/ZB')
+  const cell = (name: string) => t.ticket.locator('.qs-cell', { hasText: name }).locator('b')
+  await expect(cell('Bid')).toHaveText(/^\d+\.\d{2,}$/)
+  let long = 0
+  await expect(async () => {
+    for (const side of ['Bid', 'Ask']) {
+      // one read of both, so that no newer quote comes between them
+      const [shown, filled] = await t.ticket.evaluate(async (el, side) => {
+        const cell = [...el.querySelectorAll('.qs-cell')].find((c) => c.querySelector('span')!.textContent === side)!
+        const before = cell.querySelector('b')!.textContent
+        ;[...el.querySelectorAll('button')].find((b) => b.textContent === side)!.click()
+        await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))
+        const after = cell.querySelector('b')!.textContent
+        return before === after ? [after, el.querySelector<HTMLInputElement>('.price-row input')!.value] : []
+      }, side)
+      if (!shown) continue
+      expect(filled).toBe(shown)
+      if (/\.\d{3,}$/.test(shown)) long++
+    }
+    expect(long).toBeGreaterThan(2)
+  }).toPass({ timeout: 20_000, intervals: [150] })
+  for (const name of ['Bid', 'Ask', 'Last']) expect(await cell(name).evaluate((b) => b.scrollWidth - b.clientWidth)).toBeLessThanOrEqual(0)
 })
 
 test('a price the ticket fills in has the decimals of a quote', async () => {

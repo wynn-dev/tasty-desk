@@ -20,7 +20,7 @@ import type {
 import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
-import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET } from '../format'
+import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals } from '../format'
 import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox, resultsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
@@ -52,6 +52,8 @@ function legActions(leg: TicketLeg, single: boolean): LegAction[] {
 
 /** A quote as field text, without binary noise (504.15000000000003 is 504.15). */
 const quoteText = (v: number) => priceText(Number(v.toPrecision(12)))
+/** The same where a quote is shown, with every decimal it has: a click on Bid fills in the price it says. */
+const shownQuote = (v: number | undefined) => fmtPrice(v, v === undefined ? 2 : priceDecimals(v, 8))
 
 function ActionSelect({ leg, single = true, onChange }: { leg: TicketLeg; single?: boolean; onChange: (l: TicketLeg) => void }) {
   const action = legAction(leg, single)
@@ -85,7 +87,7 @@ function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; 
         {nameOf(leg.instrument.symbol, leg.instrument.instrumentType)}
       </td>
       <td className="num">
-        {fmtPrice(q?.bid)} × {fmtPrice(q?.ask)}
+        {shownQuote(q?.bid)} × {shownQuote(q?.ask)}
       </td>
       <td className="num muted">{q?.delta !== undefined ? q.delta.toFixed(2) : ''}</td>
       <td className="actions">
@@ -114,17 +116,17 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
       </div>
       <div className="qs-cell">
         <span>Bid</span>
-        <b>{fmtPrice(q?.bid)}</b>
+        <b>{shownQuote(q?.bid)}</b>
         <em>{q?.bidSize !== undefined ? `× ${q.bidSize}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Ask</span>
-        <b>{fmtPrice(q?.ask)}</b>
+        <b>{shownQuote(q?.ask)}</b>
         <em>{q?.askSize !== undefined ? `× ${q.askSize}` : ''}</em>
       </div>
       <div className="qs-cell">
         <span>Last</span>
-        <b>{fmtPrice(q?.last)}</b>
+        <b>{shownQuote(q?.last)}</b>
         <em className={dir}>{q?.change !== undefined ? `${fmtSigned(q.change)}${pct !== undefined ? ` (${fmtPct(pct)})` : ''}` : ''}</em>
       </div>
       <div className="qs-cell">
@@ -820,7 +822,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <dl className="facts">
             <dt>{priceEffect === 'Credit' ? 'Est. credit' : 'Est. cost'}</dt>
-            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${fmtPrice(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
+            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${priceText(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
             {review?.ok && (
               <>
                 <dt>Buying power effect</dt>

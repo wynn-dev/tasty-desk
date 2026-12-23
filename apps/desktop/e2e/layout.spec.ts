@@ -1256,24 +1256,41 @@ test('Close stays whole and in view in Positions at any width, and no number bes
   const positions = panel(page, 'positions')
   await expect(positions.locator('tbody tr', { hasText: 'NVDA' })).toBeVisible()
   const check = async (at: string) => {
-    const rows = await positions.locator('.scroll').evaluate((s) => {
-      s.scrollLeft = 0
+    const rows = await positions.locator('.scroll').evaluate(async (s) => {
       const b = s.getBoundingClientRect()
-      return [...s.querySelectorAll('td.actions')].map((td) => {
-        const r = td.querySelector('button')!.getBoundingClientRect()
-        const delta = (td.previousElementSibling as HTMLElement).getBoundingClientRect()
-        const hit = document.elementFromPoint(r.right - 3, Math.min(r.top + r.height / 2, b.bottom - 1))
-        return { inView: r.left >= b.left && r.right <= b.left + s.clientWidth, onTop: r.top >= b.bottom - 1 || td.contains(hit), delta: delta.width === 0 || delta.right <= td.getBoundingClientRect().left + 1 }
-      })
+      const right = b.left + s.clientWidth
+      const bottom = b.top + s.clientHeight
+      const seen = []
+      // at every scroll sideways, not only where it starts
+      for (let left = 0; ; left += 23) {
+        s.scrollLeft = left
+        await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))
+        for (const td of s.querySelectorAll<HTMLElement>('td.actions')) {
+          const r = td.querySelector('button')!.getBoundingClientRect()
+          const y = r.top + r.height / 2
+          const edge = td.getBoundingClientRect().left
+          const shown = [...td.parentElement!.children].slice(1, -1).filter((c) => getComputedStyle(c).visibility === 'visible')
+          seen.push({
+            inView: r.left >= b.left && r.right <= right,
+            onTop: y >= bottom || td.contains(document.elementFromPoint(r.right - 3, y)),
+            cut: shown.filter((c) => c.getBoundingClientRect().right > edge + 1).map((c) => c.textContent),
+            // the quantity has its place without a scroll
+            quantity: left > 0 || shown.includes(td.parentElement!.children[1])
+          })
+        }
+        if (left >= s.scrollWidth - s.clientWidth) break
+      }
+      s.scrollLeft = 0
+      return seen
     })
     expect(rows.length, at).toBeGreaterThan(2)
-    for (const r of rows) expect(r, at).toEqual({ inView: true, onTop: true, delta: true })
+    for (const r of rows) expect(r, at).toEqual({ inView: true, onTop: true, cut: [], quantity: true })
   }
   for (const [w, h] of [[1500, 900], [1024, 700], [720, 480]] as const) {
     await resize(w, h)
-    for (const by of [0, 60, 120, 500, -900]) {
+    for (const by of [0, 60, 120, 60, 500, -30, -40, -900]) {
       if (by) await divider(page, 'positions', 'left', by)
-      await check(`${w}x${h}, ${Math.round(await positions.evaluate((p) => p.getBoundingClientRect().width))} px`)
+      await check(`${w}x${h}, ${Math.round(await group(page, 'positions').evaluate((p) => p.getBoundingClientRect().width))} px`)
     }
   }
 })

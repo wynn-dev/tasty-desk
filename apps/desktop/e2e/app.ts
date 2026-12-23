@@ -18,6 +18,8 @@ export interface Launched {
 }
 
 export interface LaunchOptions {
+  /** Exercise the packaged menu in a fresh, unpaired profile without prompting macOS. */
+  packagedMenu?: boolean
   /** extra environment for the app */
   env?: Record<string, string>
   /** reuse a running server (and the profile dir below) instead of starting one */
@@ -59,7 +61,7 @@ export async function launch(opts: LaunchOptions = {}): Promise<Launched> {
     // without a desktop that waits 25 s for a portal that cannot start, so tests stay off the bus.
     if (process.platform === 'linux') childEnv.DBUS_SESSION_BUS_ADDRESS = 'disabled:'
     const app = await electron.launch({
-      args: [join(ROOT, 'out/main/index.js')],
+      args: [join(ROOT, opts.packagedMenu ? 'e2e/packaged-menu.cjs' : 'out/main/index.js')],
       cwd: ROOT,
       env: { ...childEnv, TASTY_DESK_HOME: dir, TASTY_DESK_TEST_HOOKS: '1', TASTY_DESK_TEST_AUTH: opts.auth ?? 'allow', ...pairEnv, ...(opts.env ?? {}) }
     })

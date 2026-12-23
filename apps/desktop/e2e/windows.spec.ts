@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { EVT } from '../src/shared/ipc'
 import { expectConnected, launch, panel, type Launched } from './app'
 
 // More than one window: each shows true sums by itself, opens where it can be seen, and comes back as it was left.
@@ -90,4 +91,64 @@ test('the Panels menu names Time & Sales with its &', async () => {
   const labels = await a.app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.items.find((i) => i.submenu?.items.some((x) => x.label === 'Order Ticket'))!.submenu!.items.map((x) => x.label))
   // a single & in a menu marks the next letter as its key, and is not shown
   expect(labels).toContain('Time && Sales')
+})
+
+test('native window titles follow the active panel and leave out private tab text', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const title = async (page: Page) => (await a.app.browserWindow(page)).evaluate((w) => w.getTitle())
+  const other = await newWindow()
+  await expectConnected(other)
+  await expect.poll(() => title(other)).toBe('Watchlist — Tasty Desk')
+  await expect.poll(() => title(a.page)).toBe('Positions — Tasty Desk')
+  await a.page.locator('.dv-tab', { hasText: 'Account' }).click()
+  await expect.poll(() => title(a.page)).toBe('Account — Tasty Desk')
+  expect(await title(other)).toBe('Watchlist — Tasty Desk')
+  const ticket = await popout('ticket')
+  await expect.poll(() => title(ticket)).toBe('Order Ticket — Tasty Desk')
+})
+
+test('View keeps zoom and full screen, with reload and developer tools only in development', async () => {
+  const view = () => a.app.evaluate(({ Menu }) => {
+    const menu = Menu.getApplicationMenu()!.items.find((i) => i.label === 'View')!
+    return menu.submenu!.items.map((i) => i.role?.toLowerCase()).filter(Boolean)
+  })
+  const normal = ['resetzoom', 'zoomin', 'zoomout', 'togglefullscreen']
+  a = await launch({ packagedMenu: true, permissions: false })
+  await expect(a.page.locator('.desk')).toBeVisible()
+  expect(await view()).toEqual(normal)
+  await a.close()
+  a = await launch()
+  await expectConnected(a.page)
+  expect(await view()).toEqual(['reload', 'forcereload', 'toggledevtools', ...normal])
+})
+
+test('locked windows ignore menu shortcuts and incoming panel commands until Space unlocks', async () => {
+  a = await launch()
+  await expectConnected(a.page)
+  const shortcut = (key: string) => a.app.evaluate(({ Menu }, key) => {
+    const item = Menu.getApplicationMenu()!.items.flatMap((m) => m.submenu?.items ?? []).find((i) => i.accelerator === 'CmdOrCtrl+' + key)!
+    if (item.enabled) item.click()
+  }, key)
+  const [other] = await Promise.all([a.app.waitForEvent('window'), shortcut('N')])
+  await expectConnected(other)
+  const pages = [a.page, other]
+  const tabs = () => Promise.all(pages.map((page) => page.locator('.dv-tab').count()))
+  const before = await tabs()
+  await shortcut('Shift+L')
+  for (const page of pages) {
+    await expect(page.locator('.lock-screen')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await page.keyboard.press('ControlOrMeta+Enter')
+    await (await a.app.browserWindow(page)).evaluate((w, channel) => w.webContents.send(channel, { component: 'chart' }), EVT.addPanel)
+  }
+  await shortcut('5')
+  await shortcut('N')
+  for (const page of pages) await expect(page.locator('.lock-screen')).toBeVisible()
+  await other.keyboard.press('Space')
+  for (const page of pages) await expect(page.locator('.lock-screen')).toHaveCount(0)
+  expect(await tabs()).toEqual(before)
+  expect(a.app.windows()).toHaveLength(2)
+  await shortcut('5')
+  await expect.poll(async () => (await tabs()).reduce((sum, n) => sum + n)).toBe(before[0] + before[1] + 1)
 })

@@ -17,7 +17,7 @@ import { Icon, PanelLink } from './components/common'
 import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
-import { setLinked, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
+import { lockBox, setLinked, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -282,7 +282,7 @@ export function App({ init }: { init: DesktopInit }) {
     () =>
       tasty.on('addPanel', (seed) => {
         const api = apiRef.current
-        if (!api) return
+        if (!api || lockBox.get()?.locked) return
         addPanel(api, seed, api.activeGroup ? { referenceGroup: api.activeGroup, direction: 'within' } : undefined)
       }),
     []
@@ -305,6 +305,13 @@ export function App({ init }: { init: DesktopInit }) {
         }
       }
       if (!restored) setNewDesk(seedDefault(api, init.seed ?? [{ component: 'watchlist' }]))
+      // Tab titles can include private text such as a custom watchlist name.
+      const nameWindow = () => {
+        const kind = api.activePanel?.api.component as PanelKind | undefined
+        document.title = kind ? `${PANELS[kind].title} — Tasty Desk` : 'Tasty Desk'
+      }
+      nameWindow()
+      api.onDidActivePanelChange(nameWindow)
       keepWidths(api)
       // More groups side by side than the window has room for: the desk scrolls, none is out of reach.
       const fit = () => {

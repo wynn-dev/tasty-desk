@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { tasty } from '../api'
 import { fmtTimeET } from '../format'
 import { useLock, useStatus } from '../store/app'
@@ -33,18 +33,18 @@ export function LockScreen() {
     if (!lock?.authenticating) void tasty.unlock()
   }
 
-  // Enter/Space unlock ONLY while locked. Listening always would swallow
-  // every Enter in the app and break native button activation (C2).
-  useEffect(() => {
+  // Keep keys out of the mounted desk, including its window-level shortcuts.
+  useLayoutEffect(() => {
     if (!locked) return
     const onKey = (e: KeyboardEvent) => {
+      e.stopImmediatePropagation()
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault()
-        if (!e.repeat) unlock()
+        if (!e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) unlock()
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
   }, [locked, lock?.authenticating])
 
   if (!locked) return null

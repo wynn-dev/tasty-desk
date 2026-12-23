@@ -1528,6 +1528,11 @@ select.series-type {
   font-weight: 600;
   color: var(--text-strong);
   font-variant-numeric: tabular-nums;
+  /* a number of any length ends before its neighbour, which it may come close to */
+  margin-right: -8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .qs-cell em {
   font-style: normal;

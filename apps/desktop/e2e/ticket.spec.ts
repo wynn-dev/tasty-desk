@@ -455,6 +455,35 @@ test('a quote in 1/32 shows every decimal that a click on it fills in', async ()
   for (const name of ['Bid', 'Ask', 'Last']) expect(await cell(name).evaluate((b) => b.scrollWidth - b.clientWidth)).toBeLessThanOrEqual(0)
 })
 
+test('the last price has the decimals of its quote, and no number runs into the next', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await stageCalls(page, [{ strike: 0, side: 'buy' }])
+  const cell = (name: string) => t.ticket.locator('.qs-cell', { hasText: name }).locator('b')
+  // the simulator's option trades have eight decimals; its quotes have two
+  await expect(cell('Bid')).toHaveText(/^\d+\.\d\d$/)
+  await expect(cell('Last')).toHaveText(/^\d+\.\d\d$/)
+  for (let n = 0; n < 5; n++) {
+    await page.waitForTimeout(150)
+    expect(await cell('Last').textContent()).toMatch(/^\d+\.\d\d$/)
+  }
+  const last = await cell('Last').textContent()
+  await expect(cell('Last')).toHaveAttribute('title', last!)
+
+  const over = await t.ticket.locator('.quote-strip').evaluate((strip) => {
+    const cells = [...strip.querySelectorAll('.qs-cell')]
+    return cells.flatMap((c, n) => {
+      const b = c.querySelector('b')!
+      b.textContent = '123456789012.12345678'
+      const next = cells[n + 1]
+      const end = getComputedStyle(b).overflowX === 'visible' ? b.getBoundingClientRect().left + b.scrollWidth : b.getBoundingClientRect().right
+      const edge = next && next.getBoundingClientRect().left > c.getBoundingClientRect().left ? next.getBoundingClientRect().left : strip.getBoundingClientRect().right
+      return end > edge ? [`${c.textContent} ends ${end - edge} px too far`] : []
+    })
+  })
+  expect(over).toEqual([])
+})
+
 test('a price the ticket fills in has the decimals of a quote', async () => {
   const page = await open()
   const t = ticketOf(page)

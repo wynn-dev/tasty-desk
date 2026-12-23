@@ -66,6 +66,45 @@ describe('simulator order matching', () => {
   })
 })
 
+// developer.tastytrade.com, "Open/Close correction".
+describe('a closing order and what there is to close', () => {
+  const B = '5WT00002'
+  const body = (action: string, quantity: string, strict: boolean) => ({
+    'order-type': 'Limit',
+    'time-in-force': 'Day',
+    price: '1',
+    'price-effect': action.startsWith('Buy') ? 'Debit' : 'Credit',
+    legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity, action }],
+    ...(strict && { 'advanced-instructions': { 'strict-position-effect-validation': true } })
+  })
+  const post = (path: string, b: unknown) => sim.request('POST', `/accounts/${B}/${path}`, { body: b })
+  const count = () => sim.allOrders().length
+
+  for (const side of ['Buy', 'Sell'])
+    it(`${side} to Close from flat becomes ${side} to Open, with a warning, unless the order asks to be refused`, async () => {
+      const dry = await post('orders/dry-run', body(`${side} to Close`, '1', false))
+      expect(dry.data.warnings).toEqual([{ code: 'closing_with_no_position', message: `You cannot route a closing order without an existing position to close. This order will be updated to a ${side} to Open order when routed.` }])
+      expect((await post('orders', body(`${side} to Close`, '1', false))).data.order.legs[0].action).toBe(`${side} to Open`)
+
+      const before = count()
+      for (const path of ['orders/dry-run', 'orders'])
+        await expect(post(path, body(`${side} to Close`, '1', true))).rejects.toMatchObject({
+          status: 422,
+          errors: [{ code: 'closing_with_no_position_error', message: 'You cannot route a closing order without an existing position to close.' }]
+        })
+      expect(count()).toBe(before)
+    })
+
+  it('closes what is held, and never more, whether it asks or not', async () => {
+    sim.fillNow((await post('orders', body('Buy to Open', '2', false))).data.order.id)
+    for (const strict of [false, true]) {
+      expect((await post('orders/dry-run', body('Sell to Close', '2', strict))).data.warnings).toEqual([])
+      await expect(post('orders', body('Sell to Close', '3', strict))).rejects.toMatchObject({ errors: [{ code: 'cannot_close_more_than_existing_position' }] })
+    }
+    expect((await post('orders', body('Sell to Close', '2', true))).data.order.legs[0].action).toBe('Sell to Close')
+  })
+})
+
 describe('simulator option underlyings', () => {
   it.each([
     ['BRK/A', 'BRKA'],

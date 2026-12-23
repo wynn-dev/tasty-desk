@@ -18,6 +18,31 @@ const STOCK_TICKS = [{ threshold: '1.0', value: '0.0001' }, { value: '0.01' }]
 const OPTION_TICKS = [{ threshold: '3.0', value: '0.01' }, { value: '0.05' }]
 
 /**
+ * What tastytrade does, as it documents, to a "to Close" leg with no position to close
+ * (developer.tastytrade.com, "Open/Close correction"): it warns, and routes it as "to Open".
+ * An order that asks for strict validation is refused instead. More than is held never closes.
+ */
+export function openCloseCorrection(body: any, held: (symbol: string) => number) {
+  const strict = body?.['advanced-instructions']?.['strict-position-effect-validation'] === true
+  const errors: { code: string; message: string }[] = []
+  const warnings: { code: string; message: string }[] = []
+  const legs = ((body?.legs ?? []) as any[]).map((l) => {
+    const [side, effect] = String(l.action).split(' to ')
+    const there = effect === 'Close' ? held(l.symbol) * (side === 'Buy' ? -1 : 1) : Infinity
+    if (there >= Number(l.quantity)) return l
+    const none = 'You cannot route a closing order without an existing position to close.'
+    if (there > 0) errors.push({ code: 'cannot_close_more_than_existing_position', message: `You cannot close more than ${there} for ${l.symbol}.` })
+    else if (strict) errors.push({ code: 'closing_with_no_position_error', message: none })
+    else {
+      warnings.push({ code: 'closing_with_no_position', message: `${none} This order will be updated to a ${side} to Open order when routed.` })
+      return { ...l, action: `${side} to Open` }
+    }
+    return l
+  })
+  return { errors, warnings, legs }
+}
+
+/**
  * Test hooks: make the next matching request misbehave the way a real
  * network or broker can. Each entry is consumed once.
  */
@@ -254,14 +279,16 @@ export class MockTransport implements Transport {
     if (!body?.legs?.length) errs.push({ code: 'missing_legs', message: 'Order must have at least one leg' })
     for (const l of body?.legs ?? []) {
       if (!this.quote(l.symbol, l['instrument-type'])) errs.push({ code: 'invalid_symbol', message: `Unknown symbol ${l.symbol}` })
-      const pos = this.book(acct).get(l.symbol)?.qty ?? 0
-      if (l.action === 'Sell to Close' && pos < Number(l.quantity)) errs.push({ code: 'invalid_position_effect', message: `Not enough long ${l.symbol} to close` })
-      if (l.action === 'Buy to Close' && -pos < Number(l.quantity)) errs.push({ code: 'invalid_position_effect', message: `Not enough short ${l.symbol} to close` })
     }
+    errs.push(...this.corrected(acct, body).errors)
     if ((body['order-type'] === 'Limit' || body['order-type'] === 'Stop Limit') && body.price === undefined)
       errs.push({ code: 'price_required', message: 'Limit orders require a price' })
     if (body['time-in-force'] === 'GTD' && !body['gtc-date']) errs.push({ code: 'gtc_date_required', message: 'GTD orders require a gtc-date' })
     return errs
+  }
+
+  private corrected(acct: string, body: any) {
+    return openCloseCorrection(body, (symbol) => this.book(acct).get(symbol)?.qty ?? 0)
   }
 
   private dryRun(acct: string, body: any) {
@@ -271,7 +298,7 @@ export class MockTransport implements Transport {
     const bp = Number(this.balancesJson(acct)['derivative-buying-power'])
     const contracts = (body.legs ?? []).reduce((a: number, l: any) => a + (l['instrument-type'].includes('Option') ? Number(l.quantity) : 0), 0)
     const fees = contracts * 1.0 + 0.1
-    const warnings = cost > bp ? [{ code: 'insufficient_bp', message: 'This order would exceed your buying power' }] : []
+    const warnings = [...this.corrected(acct, body).warnings, ...(cost > bp ? [{ code: 'insufficient_bp', message: 'This order would exceed your buying power' }] : [])]
     return {
       data: {
         order: { ...body, status: 'Received', 'account-number': acct },
@@ -320,7 +347,7 @@ export class MockTransport implements Transport {
 
   private placeOrder(acct: string, body: any) {
     this.dryRun(acct, body)
-    const o = this.createOrder(acct, body)
+    const o = this.createOrder(acct, { ...body, legs: this.corrected(acct, body).legs })
     if (o['order-type'] === 'Market') setTimeout(() => this.matching && this.matchOrders(), 150)
     return { order: o, warnings: [] }
   }
@@ -746,7 +773,7 @@ export class MockTransport implements Transport {
           this.setStatus(o, 'Cancelled')
           // A replacement takes its original's place in a complex order, as tastytrade documents (PROTOCOL.md, "What an order does to a position").
           const { 'complex-order-id': cid, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco } = o
-          const n = this.createOrder(acct, { ...body, legs: remaining }, { 'replaces-order-id': o.id, ...(cid && { 'complex-order-id': cid, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco }) })
+          const n = this.createOrder(acct, { ...body, legs: this.corrected(acct, { ...body, legs: remaining }).legs }, { 'replaces-order-id': o.id, ...(cid && { 'complex-order-id': cid, 'complex-order-tag': tag, 'trigger-id': trigger, 'oco-group': oco }) })
           for (const x of this.orders.values()) if (x['trigger-id'] === o.id) x['trigger-id'] = n.id
           if (this.orders.get(trigger)?.status === 'Live') this.setStatus(n, 'Contingent')
           if (n['order-type'] === 'Market') setTimeout(() => this.matchOrders(), 150)

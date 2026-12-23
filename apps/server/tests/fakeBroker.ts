@@ -6,6 +6,7 @@ import type { Account, DryRunResult, Instrument, Order, OrderIntent, Position, S
 import { Store, type AuditRow } from '../src/db'
 import { OrderEngine, type BrokerPort, type EnginePrincipal } from '../src/orders/engine'
 import { IntentStore, type IntentRow } from '../src/orders/intents'
+import { openCloseCorrection } from '../src/sim/transport'
 
 // A scriptable broker for order-engine tests: no network, no simulator.
 // Every transmit is recorded; the test decides what the "broker" does.
@@ -121,6 +122,7 @@ export class FakeBroker implements BrokerPort {
   async resolve(input: string): Promise<Instrument> {
     const s = input.trim().toUpperCase()
     if (s === '/ES') return { symbol: '/ESZ6', instrumentType: 'Future', streamerSymbol: '/ESZ26:XCME', multiplier: 50 }
+    if (s.startsWith('./')) return { symbol: input, instrumentType: 'Future Option', streamerSymbol: s, multiplier: 50 }
     if (s.startsWith('/')) return { symbol: s, instrumentType: 'Future', streamerSymbol: s, multiplier: 50 }
     if (s.length > 10) return { symbol: input, instrumentType: 'Equity Option', streamerSymbol: `.${s}`, multiplier: 100 }
     return { symbol: s, instrumentType: 'Equity', streamerSymbol: s, multiplier: 1 }
@@ -132,15 +134,23 @@ export class FakeBroker implements BrokerPort {
   }
   async dryRun(acct: string, kind: 'place' | 'bracket' | 'replace', body: Record<string, unknown>): Promise<DryRunResult> {
     this.dryRuns.push({ acct, kind, body })
-    return this.dryRunResult
+    const { errors, warnings } = this.corrected(acct, body)
+    if (errors.length) throw new ApiError('One or more preflight checks failed', 422, 'preflight_check_failure', errors)
+    return { ...this.dryRunResult, warnings: [...this.dryRunResult.warnings, ...warnings] }
+  }
+  /** What becomes of the "to Close" legs of an order that is placed, by what the account holds. A bracket and a change have no legs of their own. */
+  private corrected(acct: string, body: Record<string, unknown>) {
+    return openCloseCorrection(body, (symbol) => this.store(acct).positions.get(symbol) ?? 0)
   }
 
   /** Default broker behavior: accept and hold the order (with our external id). */
   accept(op: TransmitOp): TransmitResult {
     if (op.kind === 'place' || op.kind === 'replace') {
+      const { errors, legs } = this.corrected(op.account, op.body as Record<string, unknown>)
+      if (errors.length) return { kind: 'rejected', status: 422, errors, message: errors.map((e) => e.message).join('; ') }
       const body = op.body as any
       const raw = rawOrder({ 'account-number': op.account, 'external-identifier': body['external-identifier'], status: 'Received', 'order-type': body['order-type'], price: body.price })
-      if (body.legs) raw.legs = body.legs.map((l: any) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] }))
+      if (body.legs) raw.legs = legs.map((l: any) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity), fills: [] }))
       this.held.get(op.account)!.push(raw)
       if (op.kind === 'replace') {
         const orig = this.held.get(op.account)!.find((o) => String(o.id) === op.orderId)

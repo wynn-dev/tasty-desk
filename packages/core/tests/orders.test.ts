@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPriceEffect, netMid, resolveAction, roundToTick, toApiBracket, toApiOrder, validateBracket, validateOrder } from '../src/orders'
+import { defaultPriceEffect, netMid, resolveAction, roundToTick, toApiBracket, toApiOrder, toApiSingle, validateBracket, validateOrder } from '../src/orders'
 import type { OrderRequest } from '../src/types'
 
 const eq = (over: Partial<OrderRequest> = {}): OrderRequest => ({
@@ -44,6 +44,19 @@ describe('order JSON', () => {
       'external-identifier': 'ext-1',
       legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', action: 'Buy to Open' }]
     })
+  })
+  it('asks tastytrade to refuse a stock or option close with nothing to close, and changes nothing else', () => {
+    const leg = (instrumentType: OrderRequest['legs'][0]['instrumentType'], action: OrderRequest['legs'][0]['action']) => ({ instrumentType, symbol: `${instrumentType} ${action}`, quantity: 1, action })
+    const strict = { 'advanced-instructions': { 'strict-position-effect-validation': true } }
+    for (const legs of [
+      [leg('Equity', 'Sell to Close')],
+      [leg('Equity Option', 'Buy to Close')],
+      [leg('Future Option', 'Sell to Close')],
+      [leg('Equity Option', 'Sell to Open'), leg('Equity Option', 'Buy to Close')]
+    ])
+      expect(toApiSingle(eq({ legs }), 'x')).toEqual({ ...toApiOrder(eq({ legs }), 'x'), ...strict })
+    for (const legs of [[leg('Equity', 'Buy to Open')], [leg('Future', 'Sell')], [leg('Future', 'Sell to Close')]]) expect(toApiSingle(eq({ legs }), 'x')).toEqual(toApiOrder(eq({ legs }), 'x'))
+    expect(JSON.stringify(toApiBracket({ entry: eq(), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' }, 'x'))).not.toContain('strict')
   })
   it('omits price for market and adds stop trigger', () => {
     const m = toApiOrder(eq({ orderType: 'Market', price: undefined, priceEffect: undefined }))

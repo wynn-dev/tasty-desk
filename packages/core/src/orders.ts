@@ -218,6 +218,17 @@ export function toApiOrder(o: OrderRequest, externalIdentifier?: string): Record
 }
 
 /**
+ * The body of an order that is placed by itself. tastytrade turns a "to Close"
+ * leg with no position to close into "to Open", and sends it, unless the order
+ * asks it to refuse instead. What that does to a bracket's exits, a price
+ * change and an outright future is not documented: see PROTOCOL.md.
+ */
+export function toApiSingle(o: OrderRequest, externalIdentifier?: string): Record<string, unknown> {
+  const closes = o.legs.some((l) => l.action.endsWith('to Close') && l.instrumentType !== 'Future')
+  return { ...toApiOrder(o, externalIdentifier), ...(closes && { 'advanced-instructions': { 'strict-position-effect-validation': true } }) }
+}
+
+/**
  * A price exactly as frozen in the request (at least 2 decimals, up to the
  * 8 the request keeps): what a trader authorizes must never be rounded (H14).
  */

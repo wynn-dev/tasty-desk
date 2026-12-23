@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, Brokerage, describeOpenOrder, executedLeg, executedOf, isTerminal, mapOrder, ORDER_STATUS_RANK, orderStatus, orderStatusText, unreadOf, type Transport } from '@tasty-desk/core'
-import type { AccountSnapshot, Order, OrderIntent } from '@tasty-desk/core/types'
+import type { AccountSnapshot, LegAction, Order, OrderIntent } from '@tasty-desk/core/types'
 import { replacements } from '@tasty-desk/core/replaced'
 import { Store } from '../src/db'
 import { checkIntentInstruments } from '../src/mcp/guards'
@@ -4231,6 +4231,12 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
   const GROUP = 88
   const ENDED = ['Filled', 'Cancelled']
   const option = (l: Raw): Raw => ({ ...l, 'instrument-type': 'Equity Option', symbol: 'AAPL  270115C00105000' })
+  /** Brackets for one instrument, whose position is closed besides. */
+  const SINGLE: Record<string, { type: 'Future' | 'Equity' | 'Equity Option'; symbol: string; enter: LegAction; exit: LegAction }> = {
+    'futures bracket': { type: 'Future', symbol: '/ESZ6', enter: 'Buy', exit: 'Sell' },
+    'stock bracket': { type: 'Equity', symbol: 'AAPL', enter: 'Buy to Open', exit: 'Sell to Close' },
+    'option bracket': { type: 'Equity Option', symbol: 'AAPL  270115C00105000', enter: 'Buy to Open', exit: 'Sell to Close' }
+  }
   /** What an order is. It can be missed only where a report said it before: nobody knows it otherwise. */
   const FACTS = ['complex-order-id', 'complex-order-tag', 'replaces-order-id']
   const FIELDS = [...FACTS, 'complex-order-id', 'complex-order-id', 'complex-order-id', 'editable', 'cancellable', 'updated-at', 'status', 'price', 'price-effect', 'time-in-force', 'order-type', 'legs', 'a leg', 'instrument-type', 'fills', 'remaining-quantity']
@@ -4280,7 +4286,6 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
       return change(o, { legs, ...(all ? { status: 'Filled', editable: false, cancellable: false } : {}) })
     }
     const leg = (action: string, quantity = 1 + below(3)): Raw => ({ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: String(quantity), 'remaining-quantity': String(quantity), action, fills: [] })
-    const future = (action: string, quantity: number): Raw => ({ ...leg(action, quantity), 'instrument-type': 'Future', symbol: '/ESZ6' })
     const legs = (action: string) => [chance(0.35) ? option(leg(action)) : leg(action), ...(chance(0.1) ? [option(leg(action))] : [])]
 
     // ---- how it is told
@@ -4367,7 +4372,7 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
         /** The most that a report has of each symbol, over its legs, and has as filled; and whether one that says Filled has it. */
         const most = new Map<string, { size: number; fills: number; ended: boolean }>()
         for (const o of of(id))
-          for (const symbol of new Set(((o.legs ?? []) as Raw[]).map((l) => l.symbol).filter((x) => what !== 'close' || x === '/ESZ6'))) {
+          for (const symbol of new Set(((o.legs ?? []) as Raw[]).map((l) => l.symbol).filter((x) => what !== 'close' || x === closed.symbol))) {
             const [size, fills] = (o.legs as Raw[]).filter((l) => l.symbol === symbol).reduce<[number, number]>(([a, b], l) => {
               const [size, left] = [Number(l.quantity), Number(l['remaining-quantity'] ?? NaN)]
               const fills = (l.fills ?? []).reduce((a: number, f: Raw) => a + Number(f.quantity), 0)
@@ -4385,7 +4390,7 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
         // The exits of the bracket close, too: when the entry fills to its end, or what it filled if it stops here. The position must not end on the other side.
         const works = (id: string) => !of(id).some((o) => ENDED.includes(o.status)) && !links.some(([, before]) => before === id)
         const [entries, exits] = [grouped.filter(isEntry), grouped.filter((id) => !isEntry(id))]
-        if (kind !== 'futures' || !exits.some(works)) return undefined
+        if ((!single && kind !== 'otoco') || !exits.some(works)) return undefined
         const left = Math.max(...exits.filter(works).map((id) => sum([id], (x) => x.size - x.filled)))
         const closed = Math.max(...exits.map((id) => amounts(id).filled))
         const rest = holds - size
@@ -4466,12 +4471,15 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
     const listed = () => latest().filter((o) => !hidden.has(o.id) && !missed('list')(o)).map(report('list'))
 
     // ---- the orders there are
-    const kind = pick(['alone', 'oco', 'oco', 'otoco', 'otoco', 'otoco', ...(timing ? ['futures', 'futures', 'futures'] : [])])
+    const kind = pick(['alone', 'oco', 'oco', 'otoco', 'otoco', 'otoco', ...(timing ? ['futures bracket', 'futures bracket', 'stock bracket', 'stock bracket', 'option bracket'] : [])])
+    const single = SINGLE[kind]
+    /** What a close is of. */
+    const closed = single ?? SINGLE['stock bracket']
     if (kind === 'alone') add({ legs: legs(pick(['Buy to Open', 'Sell to Close'])) })
     if (kind === 'oco') for (let n = 2; n; n--) add({ legs: legs('Sell to Close'), 'complex-order-id': GROUP, 'complex-order-tag': 'OCO::order' })
-    if (kind === 'otoco' || kind === 'futures') {
-      const entry = add({ legs: kind === 'futures' ? [future('Buy', 2 + below(2))] : legs('Buy to Open'), 'complex-order-id': GROUP, 'complex-order-tag': 'OTOCO::trigger-order' })
-      for (let n = 1 + below(2); n; n--) add({ legs: entry.legs.map((l: Raw) => ({ ...l, action: kind === 'futures' ? 'Sell' : 'Sell to Close' })), status: 'Contingent', 'complex-order-id': GROUP, 'complex-order-tag': 'OTOCO::order' })
+    if (kind === 'otoco' || single) {
+      const entry = add({ legs: single ? [{ ...leg(single.enter, 2 + below(2)), 'instrument-type': single.type, symbol: single.symbol }] : legs('Buy to Open'), 'complex-order-id': GROUP, 'complex-order-tag': 'OTOCO::trigger-order' })
+      for (let n = 1 + below(2); n; n--) add({ legs: entry.legs.map((l: Raw) => ({ ...l, action: closed.exit })), status: 'Contingent', 'complex-order-id': GROUP, 'complex-order-tag': 'OTOCO::order' })
     }
     if (chance(0.3)) add({ legs: legs(pick(['Buy to Open', 'Sell to Close'])) })
     if (kind !== 'alone' && chance(0.5)) hidden.add(1 + below(2))
@@ -4525,9 +4533,10 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
       moved = replace(pick(latest().filter((o) => o['complex-order-id'])))
       hidden.add(moved['replaces-order-id'])
     }
-    /** What is held of the future. */
-    const holds = kind === 'futures' ? 1 + below(4) : 0
-    d = await desk(listed(), undefined, holds ? [{ ...long(holds), symbol: '/ESZ6', 'instrument-type': 'Future' }] : pick([[], [long(3)], [long(9)], [long(9), { ...long(9), ...option(long(9)) }]]))
+    const positions: Raw[] = single ? [{ ...long(1 + below(4)), symbol: single.symbol, 'instrument-type': single.type }] : pick([[], [long(3)], [long(9)], [long(9), { ...long(9), ...option(long(9)) }]])
+    /** What is held of what a close is of. */
+    const holds = Number(positions.find((p) => p.symbol === closed.symbol)?.quantity ?? 0)
+    d = await desk(listed(), undefined, positions)
     intercept(answer)
     /** What happens in a timed story, how much of it before the review, and after how much of the rest the server restarts, if it does. */
     const all = timing ? 1 + below(4) : 0
@@ -4583,8 +4592,8 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
     const open = latest().filter(works)
     const target = (asked = String((moved && chance(0.7) ? moved : open.length ? pick(open) : latest()[0]).id))
     const grouped = open.some((o) => o['complex-order-id'])
-    const what = kind === 'futures' && chance(0.5) ? 'close' : pick(['cancel', 'cancel', 'cancel', 'cancel again', 'cancel again', 'change', 'change', ...(grouped ? ['cancel group', 'cancel group'] : []), 'close', 'bracket', 'order'])
-    const who = what !== 'cancel again' && !(kind === 'futures' && what === 'close') && chance(timing ? 0.5 : 0.35) ? stockAgent() : device()
+    const what = single && chance(0.5) ? 'close' : pick(['cancel', 'cancel', 'cancel', 'cancel again', 'cancel again', 'change', 'change', ...(grouped ? ['cancel group', 'cancel group'] : []), 'close', 'bracket', 'order'])
+    const who = what !== 'cancel again' && !(single && single.type !== 'Equity' && what === 'close') && chance(timing ? 0.5 : 0.35) ? stockAgent() : device()
     const [whole, between] = [grouped && chance(0.4), chance(0.4)]
     let first: string | undefined
     const ask = async () => {
@@ -4603,7 +4612,7 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
       if (what === 'cancel') return e.prepareCancel(who, { accountNumber, orderId: target })
       if (what === 'cancel group') return e.prepareCancel(who, { accountNumber, complexOrderId: String(GROUP) })
       if (what === 'change') return e.preview(who, { accountNumber, operation: 'replace', orderId: target, changes: { orderType: 'Limit', timeInForce: 'Day', price: 99 } })
-      return e.preview(who, what === 'close' ? (holds ? { ...close(), closes: true, order: { ...close().order, legs: [{ instrumentType: 'Future', symbol: '/ESZ6', quantity: size, action: 'Sell' }] } } : close(size)) : what === 'bracket' ? bracket : { accountNumber, operation: 'place', order: limitBuy() })
+      return e.preview(who, what === 'close' ? { ...close(), closes: true, order: { ...close().order, legs: [{ instrumentType: closed.type, symbol: closed.symbol, quantity: size, action: closed.exit }] } } : what === 'bracket' ? bracket : { accountNumber, operation: 'place', order: limitBuy() })
     }
     const size = 1 + below(3)
     const [after, during, at] = [timing ? all - early : below(3), chance(0.4), pick(['orders/', 'complex-orders/'])]
@@ -4651,7 +4660,7 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
     d!.close()
     d = undefined
     // A line that only says that nobody knows what an entry filled shows nothing of it that a report could deny.
-    const against = [...contradicts].flatMap(([id, when]) => (when === 'since' && (review?.operation === 'cancel' || what === 'change' ? review!.summary.some((l) => l.includes(`#${id} `) && !l.startsWith(`What the entry #${id} filled`)) || id === review!.targetOrderId : now(id)!.legs.some((l: Raw) => l.symbol === (holds && what === 'close' ? '/ESZ6' : 'AAPL'))) ? [id] : []))
+    const against = [...contradicts].flatMap(([id, when]) => (when === 'since' && (review?.operation === 'cancel' || what === 'change' ? review!.summary.some((l) => l.includes(`#${id} `) && !l.startsWith(`What the entry #${id} filled`)) || id === review!.targetOrderId : now(id)!.legs.some((l: Raw) => l.symbol === (what === 'close' ? closed.symbol : 'AAPL'))) ? [id] : []))
     /** Did no report ever say this entry's legs, and does the review say that what it filled couldn't be read? */
     const unread = (entry?: string) => !told.some((o) => String(o.id) === entry && o.legs) && !!review?.summary.some((l) => l.startsWith(`What the entry #${entry} filled couldn't be read`))
     return { sent, why, log, what, review, fresh, filled: [...filled], against, wrong, unread, unlike }

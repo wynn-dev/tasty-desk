@@ -7,6 +7,7 @@ export function Confirm({
   title,
   children,
   confirmLabel,
+  keepLabel = 'Keep',
   danger,
   busy,
   sending,
@@ -17,6 +18,7 @@ export function Confirm({
   title: string
   children?: ReactNode
   confirmLabel: string
+  keepLabel?: string
   danger?: boolean
   /** not ready to confirm yet (a review is loading or failed); Keep still works */
   busy?: boolean
@@ -35,7 +37,7 @@ export function Confirm({
       <div className="modal-actions">
         <span className="spacer" />
         <button data-safe disabled={sending} onClick={keep}>
-          Keep
+          {keepLabel}
         </button>
         <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending} terms={terms} onAct={onConfirm}>
           {busy || sending ? 'Waiting…' : confirmLabel}

@@ -1,6 +1,6 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
-import type { Env, OrderIntent } from '@shared/types'
+import type { CancelResult, Env, OrderIntent } from '@shared/types'
 
 // Order actions whose answer was lost (finding 13). The outcome is unknown
 // until the server shows it: never "not sent", and never offered again.
@@ -30,7 +30,14 @@ export interface SentAction {
   target?: CancelTarget
   /** when nothing was left to wait for or to see; see `keptSend` */
   settledAt?: number
+  /** the result the owner last dismissed: only something newer is shown again, whichever device this computer is by then */
+  dismissed?: { at: number; outcome: OrderIntent['outcome']; result?: CancelResult; filled: number }
 }
+
+const filledOf = (i: OrderIntent) => (i.broker?.orders ?? []).reduce((sum, o) => sum + (o.filledQuantity ?? 0), 0)
+
+/** Is this what was dismissed: the same outcome, and no more filled? */
+const covers = (d: SentAction['dismissed'], i: OrderIntent) => !!d && d.outcome === i.outcome && d.result === i.broker?.cancelResult && filledOf(i) <= d.filled
 
 /** A one-call cancel of an older version, whose answer was lost: that knew only its own request id, not the server's id. */
 const OLD_CANCEL = 'local-'
@@ -57,6 +64,8 @@ export function standIn(a: SentAction, error = 'Its outcome is not known until t
     review: 'reviewed',
     outcome: 'unknown',
     error,
+    own: true,
+    acknowledgedAt: a.dismissed?.outcome === 'unknown' ? a.dismissed.at : undefined,
     // the oldest possible version: whatever the server says later replaces it
     updatedAt: 0
   }
@@ -87,13 +96,14 @@ export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent,
  * What the server just reported, as this app shows it after `prev`. This
  * device's acknowledgement (`me`) is of what it was shown, so it is held
  * against that: hiding "unknown" hides neither a refusal nor an expiry after it.
- * `sent`: this computer sent it, maybe as the device it was before it was paired again.
+ * `sent`: this computer sent it, maybe as the device it was before it was paired again;
+ * what was dismissed then stays dismissed.
  */
-export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: boolean, now = Date.now()): OrderIntent {
+export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: SentAction | undefined, now = Date.now()): OrderIntent {
   const i = withLostAnswer(prev, raw, now)
   const ack = acknowledgement(i, me)
-  const own = sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
-  return { ...i, acknowledgedAt: ack?.at, acknowledgedBy: ack?.by, own: own || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
+  const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
+  return { ...i, acknowledgedAt: ack?.at ?? (covers(sent?.dismissed, i) ? sent!.dismissed!.at : undefined), acknowledgedBy: ack?.by, own: own || undefined, wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 
 /**
@@ -134,17 +144,19 @@ const FORGET_MS = 30 * 24 * 3600_000
  * server does not know it. Without an answer nothing changes.
  *
  * The server can learn of a fill long after it said "cancelled", however often
- * it said so. So a cancel whose fill nobody dismissed is always stored, and
- * one that ended without a fill goes only when it is dismissed, when the server
- * it went to no longer knows it, or when it still says so after 30 days.
+ * it said so, or more of it after it was dismissed. So a cancel that filled is
+ * always stored, with what was dismissed of it, and one that ended without a
+ * fill until it still says so after 30 days; either goes once it settled and
+ * the server it went to no longer knows it.
  */
 export function keptSend(a: SentAction | undefined, heard: OrderIntent | 'not found', serverId?: string, now = Date.now()): SentAction | undefined {
   if (heard === 'not found') return a?.settledAt && a.serverId ? undefined : a
   if (unseenCancelResult(heard)) a ??= sentAction(heard, serverId, heard.principal.id, heard.createdAt)
+  if (a && heard.acknowledgedAt && !covers(a.dismissed, heard)) a = { ...a, dismissed: { at: now, outcome: heard.outcome, result: heard.broker?.cancelResult, filled: filledOf(heard) } }
   if (!resultSeen(heard)) return a?.settledAt ? { ...a, settledAt: undefined } : a
-  if (heard.operation !== 'cancel' || neverSent(heard) || heard.acknowledgedAt) return undefined
+  if (heard.operation !== 'cancel' || neverSent(heard)) return undefined
   if (a && !a.settledAt) return { ...a, settledAt: now }
-  return a?.settledAt && now - a.settledAt > FORGET_MS ? undefined : a
+  return a?.settledAt && !a.dismissed?.filled && now - a.settledAt > FORGET_MS ? undefined : a
 }
 
 /** The stored sends that can be read; anything else is left out. */

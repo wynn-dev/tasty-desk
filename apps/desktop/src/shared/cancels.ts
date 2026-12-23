@@ -48,6 +48,9 @@ export const cancelWaiting = (i: OrderIntent) => i.outcome === 'pending' || (i.o
 /** An action that never left the server: refused, expired or declined before it went out. */
 export const neverSent = (i: OrderIntent) => ['refused', 'expired', 'denied'].includes(i.outcome)
 
+/** A confirmed cancel that did not go out: its orders changed, or it was refused. */
+export const notCancelled = (r: CancelItem) => !!r.intent && (!!r.error || neverSent(r.intent))
+
 /**
  * A cancel this computer sent whose orders filled, partly filled or ended some
  * other way, and which the owner has not dismissed as shown now.

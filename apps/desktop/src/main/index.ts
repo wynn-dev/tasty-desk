@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, Menu, powerMonitor, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron'
 import type { WatchlistEdit } from '@shared/watchlists'
 import type { BootState, DesktopInit, Freshness, LockSettings, StartupMark, StartupTimes } from '@shared/desktop'
-import { cancelWaiting, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
+import { cancelLabel, cancelWaiting, unseenCancelResult, unseenFailure, type CancelItem } from '@shared/cancels'
 import { EVT, IPC, SEND, type CancelPlan } from '@shared/ipc'
 import type {
   AccountSnapshot,
@@ -24,7 +24,9 @@ import type {
   StagedOrder
 } from '@shared/types'
 import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
+import { resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
+import { orderWords } from '@tasty-desk/core/orderWords'
 import { DesktopAnalytics } from './analytics'
 import { benchEnabled, benchLists, pairBench, runBench } from './bench'
 import { StartupCache } from './cache'
@@ -141,7 +143,7 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const me = link?.client?.deviceId
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
-  const i = shownIntent(prev, raw, me, sentHere().some((a) => a.id === raw.id))
+  const i = shownIntent(prev, raw, me, sentHere().find((a) => a.id === raw.id))
   if (i.own) store.updateSent(i.id, (a) => keptSend(a, i, store.server?.serverId))
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
@@ -164,6 +166,20 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
   }
   return next
 }
+
+/** What came of what this app was asked to send, newest first: every failure until it is dismissed, and the last successes. */
+let results: OrderResult[] = []
+const RESULTS = 50
+function setResults(next: OrderResult[]) {
+  results = next.filter((r, n) => n < RESULTS || resultVerdict(r).kind === 'bad')
+  broadcast(EVT.results, results)
+}
+/** The newest result of an order takes the place of an earlier one, also of a quick send that had no intent yet. */
+function report(...add: Omit<OrderResult, 'at'>[]) {
+  const ids = add.flatMap((r) => [r.id, r.intent?.clientRequestId])
+  setResults([...add.map((r) => ({ ...r, at: Date.now() })), ...results.filter((r) => !ids.includes(r.id))])
+}
+const dismissResults = (ids: string[]) => setResults(results.filter((r) => !ids.includes(r.id) && !ids.includes(r.intent?.clientRequestId ?? '')))
 
 /** Hide a stand-in for good: the server has no such intent. */
 function dropStandIn(id: string): OrderIntent | undefined {
@@ -270,6 +286,8 @@ const reloading = new WeakSet<Electron.WebContents>()
 if (cached.account) noteAccount(cached.account, false)
 
 function resetDesk() {
+  // What failed is still to be seen; the rest belongs to the server it went to.
+  setResults(results.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) })).filter((r) => resultVerdict(r).kind === 'bad'))
   accounts.clear()
   intents.clear()
   cancelPlans.clear()
@@ -537,6 +555,7 @@ function bootState(): BootState {
     watchlists: watchlists.view(),
     freshness,
     lock: lock.state(),
+    results,
     unsaved: store.unsaved,
     testHooks: testHooksEnabled()
   }
@@ -611,20 +630,30 @@ function registerIpc() {
 
   // Orders (protocol v2): preview into a server-stored intent, then submit
   // that intent. Every call names its account; nothing is rebuilt here.
-  handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
+  const review = async (p: Omit<PreviewParams, 'submit'>) => {
     const i = noteIntent(await call('orders.preview', p))
     // An older server would send it whatever is held by then.
     if (p.closes && i.outcome === 'reviewed' && !i.effects) throw new Error('This server cannot check that the order still closes the position. Nothing was sent. Update the server.')
+    return i
+  }
+  handle(IPC.preview, async (_e, { submit, ...p }: PreviewParams, said?: string) => {
+    if (!submit) return review(p)
+    const i = await review(p).catch((e: Error) => {
+      // the account is said beside it
+      report({ id: p.clientRequestId ?? crypto.randomUUID(), accountNumber: p.accountNumber, said: said?.replace(` · ${p.accountNumber}`, ''), error: e.message })
+      throw e
+    })
     // Quick send (simulator and sandbox only): the stored order goes out if it is what the button said. A retry finds it already sent.
-    const send = submit && i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said
-    return send ? submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said) : i
+    if (i.outcome === 'reviewed' && (i.env === 'mock' || i.env === 'sandbox') && intentTerms(i) === said) return submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, said)
+    report({ id: i.id, accountNumber: i.accountNumber, intent: i, error: 'the order differs from what the button said.' })
+    return i
   })
   /** What the button stood for when it was pressed must be what goes out now. (Every button says it; only a script may leave it out.) */
   const assertSaid = (said: string | undefined, now: string) => {
     if (said !== undefined && said !== now) throw new Error(CHANGED)
   }
   /** The review to send, asked from the server if it is not at hand. */
-  const review = async (id: string): Promise<OrderIntent> => {
+  const reviewed = async (id: string): Promise<OrderIntent> => {
     const at = intents.get(id)
     if (at) return at
     const c = client()
@@ -635,15 +664,23 @@ function registerIpc() {
     }
   }
   const submitIntent = async (p: SubmitParams, said?: string) => {
-    const c = client()
     const target = { intentId: String(p.intentId), accountNumber: String(p.accountNumber) }
-    const known = await review(target.intentId)
-    if (c !== link.client) throw new Error('The server connection changed.')
-    assertSaid(said, intentTerms(known))
-    // Same gate as every order action: refused while locked, Touch ID per
-    // policy, and the grant is for THIS intent only.
-    const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
-    return send(c, known, grant)
+    let known: OrderIntent | undefined
+    try {
+      const c = client()
+      known = await reviewed(target.intentId)
+      if (c !== link.client) throw new Error('The server connection changed.')
+      assertSaid(said, intentTerms(known))
+      // Same gate as every order action: refused while locked, Touch ID per
+      // policy, and the grant is for THIS intent only.
+      const grant = await authorize(`intent:${target.intentId}`, orderPrompt('orders.submit', p, new Map([[known.id, known]])))
+      const sent = await send(c, known, grant)
+      report({ id: sent.id, accountNumber: sent.accountNumber, intent: sent })
+      return sent
+    } catch (e) {
+      report({ id: target.intentId, accountNumber: known?.accountNumber ?? target.accountNumber, intent: known, said, error: (e as Error).message })
+      throw e
+    }
   }
   handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => submitIntent(p, said))
   // Every cancel, step 1: the server reviews each target. Its lists are what the dialog and Touch ID show, and all that is cancelled.
@@ -672,7 +709,18 @@ function registerIpc() {
     const c = client()
     const reviewed = plan.items.flatMap((item) => (item.intent ? [{ item, intent: item.intent }] : []))
     if (!reviewed.length) throw new Error('Nothing to cancel.')
-    const grant = await authorize(`cancel-batch:${reviewed.map((r) => r.intent.id).join(',')}`, cancelPrompt(reviewed.map((r) => r.intent)))
+    // An order the server has no review of is named as Orders shows it.
+    const tell = (items: CancelItem[]) =>
+      report(
+        ...items.map(({ target: t, intent, error }) => {
+          const o = accounts.get(t.accountNumber)?.orders.find((x) => (t.orderId ? x.id === t.orderId : x.complexOrderId === t.complexOrderId))
+          return { id: intent?.id ?? crypto.randomUUID(), accountNumber: t.accountNumber, intent, said: `Cancel ${cancelLabel({ target: t })}${o ? ` ${orderWords(o)}` : ''}`, error }
+        })
+      )
+    const grant = await authorize(`cancel-batch:${reviewed.map((r) => r.intent.id).join(',')}`, cancelPrompt(reviewed.map((r) => r.intent))).catch((err: Error) => {
+      tell(reviewed.map(({ item }) => ({ ...item, error: err.message })))
+      throw err
+    })
     await fourAtATime(reviewed, async ({ item, intent }) => {
       try {
         item.intent = await send(c, intent, grant)
@@ -681,7 +729,9 @@ function registerIpc() {
       }
     })
     // as they are now: the first may have changed while the last was sent
-    return plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
+    const now = plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
+    tell(now)
+    return now
   })
   // Another cancel after an unknown one: the server reviews it (nothing is
   // sent), the owner confirms its summary, then it goes through submitIntent.
@@ -696,6 +746,7 @@ function registerIpc() {
   handle(IPC.recheckIntent, (_e, id: string) => ask(client(), String(id), 'intents.recheck'))
   handle(IPC.acknowledgeIntent, async (_e, id: string, seen: number, outcome?: IntentOutcome) => {
     const c = client()
+    dismissResults([String(id)])
     try {
       return noteFrom(c, await c.call('intents.acknowledge', { intentId: String(id), seen: Number(seen), outcome }))
     } catch (e) {
@@ -704,6 +755,7 @@ function registerIpc() {
       return dropStandIn(String(id))!
     }
   })
+  handle(IPC.dismissResults, (_e, ids: string[]) => dismissResults(ids))
   handle(IPC.remoteWatchlists, () => call('watchlists.remote'))
   handle(IPC.editWatchlists, (_e, edit: WatchlistEdit) => watchlists.edit(edit))
 

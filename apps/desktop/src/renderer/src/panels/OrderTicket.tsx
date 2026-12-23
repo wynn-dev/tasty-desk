@@ -20,7 +20,7 @@ import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET } from '../format'
-import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
+import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { BROKER_NAME } from '../orders'
@@ -159,18 +159,6 @@ type Phase =
   | { kind: 'sending'; key: string; intent: OrderIntent }
   | { kind: 'outcome'; intentId: string; error?: string; key?: string; sent?: boolean }
 
-/** What came of an order after the ticket had moved on to another one. `said`: what its button said, account included. */
-interface LateResult {
-  /** one per send */
-  id: string
-  said: string
-  /** its record; none if nothing came back. The newest one is looked up by its id, or by the id it was asked with. */
-  intent?: OrderIntent
-  requestId?: string
-  /** why it was not sent */
-  error?: string
-}
-
 /** Stable key of everything that would go into the order. */
 function draftKey(v: unknown): string {
   return JSON.stringify(v, (_k, x) => (typeof x === 'number' && !Number.isFinite(x) ? String(x) : x))
@@ -236,8 +224,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   /** synchronous locks: a second Enter/click before React re-renders cannot review or send again */
   const sendLock = useRef(false)
   const reviewLock = useRef(false)
-  /** results of orders this ticket no longer shows, newest first */
-  const [late, setLate] = useState<LateResult[]>([])
   /** quick send (simulator/sandbox): one stable operation id per frozen draft until it is answered, so a retry can never send twice */
   const quickOp = useRef<{ key: string; id: string } | null>(null)
 
@@ -454,10 +440,25 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   // without any record it was refused before it was even reviewed; a record that cannot be found says nothing
   const wasSent = latchedIntent ? sentText(latchedIntent) : phase.kind === 'outcome' && phase.intentId ? 'It is not known whether this order was sent.' : 'This order was not sent.'
 
-  /** The answer to a send belongs to the order that was sent. If the ticket shows another one by now, it is kept beside it, in its own words. */
-  const movedOn = (sentKey: string, result: Omit<LateResult, 'id'>) => {
+  // What came of the order on screen is said here, while that can be seen; from then on by the app's results.
+  const root = useRef<HTMLDivElement>(null)
+  const [seen, setSeen] = useState(true)
+  useEffect(() => {
+    const io = new IntersectionObserver((e) => setSeen(e.at(-1)!.isIntersecting))
+    io.observe(root.current!)
+    return () => io.disconnect()
+  }, [])
+  const mine = phase.kind === 'editing' || phase.key !== key ? undefined : phase.kind === 'reviewed' || phase.kind === 'sending' ? phase.intent.id : phase.kind === 'outcome' && phase.intentId ? phase.intentId : quickOp.current?.id
+  useHold(seen && mine ? [mine] : [])
+  /** Back to the draft. Its result was read here, unless it is still unknown. */
+  const startOver = () => {
+    if (mine && latchedIntent?.outcome !== 'unknown') void tasty.dismissResults([mine]).catch(() => {})
+    setPhase({ kind: 'editing' })
+  }
+
+  /** The answer to a send belongs to the order that was sent. If the ticket shows another one by now, it is in the app's results. */
+  const movedOn = (sentKey: string) => {
     if (lastKey.current === sentKey) return false
-    setLate((l) => [{ ...result, id: crypto.randomUUID() }, ...l])
     setPhase({ kind: 'editing' })
     return true
   }
@@ -491,7 +492,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       if (send) quickOp.current = null
       putIntent(intent)
       const differs = send && intent.outcome === 'reviewed' ? DIFFERS : undefined
-      if (send && movedOn(frozenKey, { said, intent, error: differs })) return
+      if (send && movedOn(frozenKey)) return
       // An answer to an out-of-date review is ignored (a quick send still latches).
       if (token !== reviewSeq.current && !(send && intent.dispatch !== undefined)) return send ? setPhase({ kind: 'editing' }) : undefined
       if (send && intent.dispatch !== undefined) setPhase({ kind: 'outcome', intentId: intent.id, key: frozenKey, sent: true })
@@ -501,7 +502,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       }
     } catch (e) {
       if (token !== reviewSeq.current && !send) return
-      if (send && movedOn(frozenKey, { said, requestId: quickOp.current?.id, error: cleanError(e) })) return
+      if (send && movedOn(frozenKey)) return
       // A quick send that failed in transit may have gone out: stay latched, and say so also after an edit.
       setPhase({ kind: 'outcome', intentId: '', error: cleanError(e), key: frozenKey, sent: send })
     } finally {
@@ -523,12 +524,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
       // Exactly the reviewed intent, on its own account. Never rebuilt here.
       const res = await tasty.submitIntent({ intentId: intent.id, accountNumber: intent.accountNumber }, said)
       putIntent(res)
-      if (!movedOn(sentKey, { said, intent: res })) setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
+      if (!movedOn(sentKey)) setPhase({ kind: 'outcome', intentId: res.id, key: sentKey, sent: true })
     } catch (e) {
       // Main throws only when nothing was sent (permissions, lock, Touch ID);
       // a lost answer comes back as an `unknown` intent instead. The review
       // stays valid unless the server already says otherwise.
-      if (movedOn(sentKey, { said, intent, error: cleanError(e) })) return
+      if (movedOn(sentKey)) return
       const latest = intentsBox.get().get(intent.id)
       setPhase((latest?.outcome ?? 'reviewed') === 'reviewed' && Date.now() < intent.expiresAt ? { kind: 'reviewed', key: sentKey, intent } : { kind: 'outcome', intentId: intent.id, error: cleanError(e), key: sentKey, sent: true })
       setSendError(cleanError(e))
@@ -615,7 +616,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const picker = lookup?.picker ?? { initial: single ? (first?.symbol ?? '') : '', selection: [drafts, linked?.symbol, ...legs.map((l) => l.instrument.symbol)].join() }
 
   return (
-    <div className="panel ticket" onKeyDown={onKey}>
+    <div className="panel ticket" ref={root} onKeyDown={onKey}>
       <Toolbar>
         <LinkPicker value={params.link} onChange={(link) => update({ link })} />
         <SymbolInput
@@ -640,24 +641,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
         <span className="muted mono" title="Orders from this ticket go to this account">{acct}</span>
       </Toolbar>
       {notice && <div className="warn-box ticket-notice">{notice}</div>}
-      {late.length > 0 && (
-        <div className="late-results">
-          {late.map((l) => {
-            const i = l.intent ? (intents.get(l.intent.id) ?? l.intent) : [...intents.values()].find((x) => x.clientRequestId === l.requestId)
-            return (
-              <div key={l.id} className="late-result">
-                <div>
-                  <span className="muted">Earlier order</span> {l.said}
-                </div>
-                <OutcomeBox intent={i} error={i && i.outcome !== 'reviewed' ? undefined : l.error} />
-                <button className="icon" aria-label="Dismiss" title="Dismiss" onClick={() => setLate((all) => all.filter((x) => x !== l))}>
-                  <Icon name="close" />
-                </button>
-              </div>
-            )
-          })}
-        </div>
-      )}
       {!legs.length ? (
         <Empty>Enter a symbol, or click a bid or ask in a linked option chain.</Empty>
       ) : (
@@ -887,7 +870,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <div className="ticket-actions">
             {latched ? (
-              <button className="primary" onClick={() => setPhase({ kind: 'editing' })} title={`${wasSent} Start a new one (the fields stay as they are).`}>
+              <button className="primary" onClick={startOver} title={`${wasSent} Start a new one (the fields stay as they are).`}>
                 New order
                 <small>{describe()}</small>
               </button>
@@ -902,7 +885,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   {phase.kind === 'sending' ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
                   <small>{describe()}</small>
                 </ActButton>
-                <button className="ghost" disabled={phase.kind === 'sending'} onClick={() => setPhase({ kind: 'editing' })}>
+                <button className="ghost" disabled={phase.kind === 'sending'} onClick={startOver}>
                   Edit order
                 </button>
               </>

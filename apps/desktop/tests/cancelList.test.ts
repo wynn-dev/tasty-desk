@@ -4,7 +4,8 @@ vi.mock('electron', () => ({ app: { isPackaged: false }, powerMonitor: {}, syste
 
 const { cancelPrompt, cancelTargets } = await import('../src/main/cancels')
 const { cancelFailure, cancelGroups, cancelLines, neverSent, unseenCancelResult, unseenFailure } = await import('../src/shared/cancels')
-const { batchStatus, cancelResultText } = await import('../src/renderer/src/orders')
+const { cancelResultText } = await import('@tasty-desk/core/cancels')
+const { askedWords, orderResults } = await import('../src/shared/results')
 
 const intent = (id: string, extra: object = {}) =>
   ({ id, operation: 'cancel', accountNumber: 'A1', principal: { kind: 'device', id: 'me' }, own: true, outcome: 'accepted', targetOrderId: id, summary: [`Cancel order #${id}`, `#${id}`, 'Account A1'], updatedAt: 1, ...extra }) as any
@@ -53,22 +54,37 @@ describe('what a cancel will hit: only what the server reviewed', () => {
 })
 
 describe('what became of a cancel (finding 12)', () => {
-  const results = (...list: any[]) => list.map((i) => ({ target: { accountNumber: 'A1', orderId: i.id }, intent: i }))
+  const lines = (results: any[], ...now: any[]) => orderResults(results.map((r) => ({ at: 1, accountNumber: 'A1', ...r, id: r.id ?? r.intent.id })), new Map(now.map((i) => [i.id, i]))).map((r) => [r.kind, r.asked, r.text])
+  const seven = (extra: object = {}) => ({ ...one('7', 'A1', '#7 Buy to Open 1 AAPL'), createdAt: 1, ...extra })
 
   it('follows each cancel, not its first answer', () => {
-    const r = results(intent('1', { broker: { cancelResult: 'requested' } }), intent('2', { outcome: 'pending' }))
-    expect(batchStatus(r, new Map())).toEqual(['2 cancel(s) requested, not confirmed yet'])
-    const later = new Map([['1', intent('1', { broker: { cancelResult: 'cancelled' } })], ['2', intent('2', { outcome: 'unknown' })]])
-    expect(batchStatus(r, later)).toEqual(['1 cancel outcome(s) unknown (never resent automatically): #2'])
-    later.set('2', intent('2', { outcome: 'refused', wasUnknown: true })) // has its own notice
-    expect(batchStatus(r, later)).toEqual([])
-    later.set('2', intent('2', { broker: { cancelResult: 'cancelled' } }))
-    expect(batchStatus(r, later)).toEqual([])
+    const first = [{ intent: seven({ outcome: 'pending' }) }]
+    const asked = 'Cancel #7 Buy to Open 1 AAPL'
+    expect(lines(first)).toEqual([['ok', asked, 'Sending…']])
+    expect(lines(first, seven({ broker: { cancelResult: 'requested', orders: [] } }))).toEqual([['ok', asked, 'Cancel requested, not confirmed yet']])
+    expect(lines(first, seven({ broker: { cancelResult: 'cancelled', orders: [] } }))).toEqual([['ok', asked, 'Cancelled']])
+    expect(lines(first, seven({ outcome: 'unknown' }))).toEqual([['warn', asked, expect.stringContaining('Outcome unknown')]])
+    expect(lines(first, seven({ outcome: 'unknown', acknowledgedAt: 5 }))).toEqual([])
+    for (const wasUnknown of [undefined, true]) expect(lines(first, seven({ outcome: 'refused', error: 'Too late', wasUnknown }))).toEqual([['bad', asked, 'Did not go through: refused: Too late']])
+    const fill = { broker: { cancelResult: 'partial', orders: [{ id: '7', status: 'Cancelled', quantity: 10, filledQuantity: 5 }] } }
+    expect(lines(first, seven(fill))).toEqual([['warn', asked, 'partly filled, rest cancelled · #7 filled 5 of 10 (Cancelled)']])
+    expect(lines(first, seven({ ...fill, acknowledgedAt: 5 }))).toEqual([])
   })
 
-  it('reports what was refused or never sent, with the reason', () => {
-    const r = [...results(intent('1', { outcome: 'rejected', error: 'Too late' })), { target: { accountNumber: 'A1', orderId: '2' }, error: 'Tasty Desk is locked' }]
-    expect(batchStatus(r, new Map())).toEqual(['2 of 2 cancel(s) did not go through: #1: rejected: Too late; Order #2: Tasty Desk is locked'])
+  it('says why something was not sent, until the server knows better', () => {
+    const declined = [{ intent: seven({ outcome: 'reviewed' }), error: 'Touch ID was cancelled' }]
+    expect(lines(declined)).toEqual([['bad', 'Cancel #7 Buy to Open 1 AAPL', 'Not sent: Touch ID was cancelled']])
+    expect(lines(declined, seven({ outcome: 'expired' }))).toEqual([['bad', 'Cancel #7 Buy to Open 1 AAPL', 'Not sent: Touch ID was cancelled']])
+    expect(lines(declined, seven({ broker: { cancelResult: 'cancelled', orders: [] } }))).toEqual([['ok', 'Cancel #7 Buy to Open 1 AAPL', 'Cancelled']])
+    expect(lines([{ id: 'r1', said: 'BUY 1 AAPL · LMT 1', error: 'Not connected' }])).toEqual([['bad', 'BUY 1 AAPL · LMT 1', 'Not sent: Not connected']])
+  })
+
+  it('is only of what this computer sent, and names a change by its order and attempted price', () => {
+    expect(lines([], seven({ outcome: 'unknown', own: undefined }), seven({ id: 'x', outcome: 'refused' }))).toEqual([])
+    const change = { operation: 'replace', summary: ['Change order #7 (Live) to:', 'Buy to Open 1 AAPL', 'Limit 1.75 Debit, Day', 'Account A1 · SIMULATOR'] }
+    expect(askedWords(intent('c', change))).toBe('Change order #7 (Live) to: Buy to Open 1 AAPL · Limit 1.75 Debit, Day')
+    expect(askedWords(intent('c', { summary: ['An earlier cancel (intent 1) has an unknown outcome. This sends another one.', ...seven().summary] }))).toBe('Cancel #7 Buy to Open 1 AAPL')
+    expect(askedWords(bracket)).toMatch(/^Cancel complex order 88: 2 open orders, #5001 .* these exits$/)
   })
 
   it('reports a failure that was unknown first, until dismissed', () => {

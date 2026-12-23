@@ -1,7 +1,7 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
 import { afterLostAnswer, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, sentTo, shownIntent, standIn, withLostAnswer } from '../src/main/uncertain'
-import { unseenFailure } from '../src/shared/cancels'
+import { unseenCancelResult, unseenFailure } from '../src/shared/cancels'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
 const intent = (extra: object = {}) => ({ ...action, principal: { kind: 'device', id: 'me' }, createdAt: 0, expiresAt: 1000, warnings: [], review: 'reviewed', outcome: 'reviewed', updatedAt: 5, ...extra }) as any
@@ -54,31 +54,31 @@ describe('an order action whose answer was lost (finding 13)', () => {
   describe('hiding the unknown outcome hides that, and not what it turns out to be', () => {
     const ack = (outcome: string) => ({ acknowledgements: [{ by: 'me', at: 7, seen: 0, outcome }] })
     const hide = () => {
-      const lost = shownIntent(afterLostAnswer(intent(), 'lost'), intent(), 'me', false, 900)
+      const lost = shownIntent(afterLostAnswer(intent(), 'lost'), intent(), 'me', undefined, 900)
       expect(lost).toMatchObject({ outcome: 'unknown', wasUnknown: true, acknowledgedAt: undefined })
       // the server still has only the review
-      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', false, 900)
+      const hidden = shownIntent(lost, intent({ updatedAt: 7, ...ack('unknown') }), 'me', undefined, 900)
       expect(hidden).toMatchObject({ outcome: 'unknown', acknowledgedAt: 7 })
       return hidden
     }
 
     it.each(['refused', 'rejected', 'expired', 'denied'])('%s: shown, until that is hidden too', (outcome) => {
-      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', false, 900)
+      const failed = shownIntent(hide(), intent({ outcome, updatedAt: 8, ...ack('unknown') }), 'me', undefined, 900)
       expect(failed.acknowledgedAt).toBeUndefined()
       expect(unseenFailure(failed)).toBe(true)
       expect(resultSeen(failed)).toBe(false)
-      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', false, 900))).toBe(false)
+      expect(unseenFailure(shownIntent(failed, intent({ outcome, updatedAt: 9, ...ack(outcome) }), 'me', undefined, 900))).toBe(false)
     })
 
     it('a review that can no longer be sent, which only this app calls expired so far', () => {
-      const failed = shownIntent(hide(), intent({ updatedAt: 8, ...ack('unknown') }), 'me', false, 1001)
+      const failed = shownIntent(hide(), intent({ updatedAt: 8, ...ack('unknown') }), 'me', undefined, 1001)
       expect(failed.outcome).toBe('expired')
       expect(unseenFailure(failed)).toBe(true)
-      expect(unseenFailure(shownIntent(failed, intent({ updatedAt: 9, ...ack('expired') }), 'me', false, 1002))).toBe(false)
+      expect(unseenFailure(shownIntent(failed, intent({ updatedAt: 9, ...ack('expired') }), 'me', undefined, 1002))).toBe(false)
     })
 
     it('still unknown: hidden', () => {
-      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', false, 900).acknowledgedAt).toBe(7)
+      expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', undefined, 900).acknowledgedAt).toBe(7)
     })
   })
 
@@ -89,12 +89,12 @@ describe('an order action whose answer was lost (finding 13)', () => {
 
   it('stays this computer\'s own after pairing again, with its fill, until the new device has seen that', () => {
     const cancel = { operation: 'cancel', outcome: 'settled', broker: { cancelResult: 'partial', updatedAt: 8, orders: [] }, updatedAt: 8 }
-    expect(shownIntent(undefined, intent(cancel), 'new device', false).own).toBeUndefined()
-    const mine = shownIntent(undefined, intent(cancel), 'new device', true)
+    expect(shownIntent(undefined, intent(cancel), 'new device', undefined).own).toBeUndefined()
+    const mine = shownIntent(undefined, intent(cancel), 'new device', action)
     expect(mine).toMatchObject({ own: true, acknowledgedAt: undefined })
     expect(resultSeen(mine)).toBe(false)
     // the device it was before had not hidden it, whatever it says; the one it is now has
-    expect(resultSeen(shownIntent(mine, intent({ ...cancel, acknowledgements: [{ by: 'new device', at: 9, seen: 8, outcome: 'settled' }] }), 'new device', true))).toBe(true)
+    expect(resultSeen(shownIntent(mine, intent({ ...cancel, acknowledgements: [{ by: 'new device', at: 9, seen: 8, outcome: 'settled' }] }), 'new device', action))).toBe(true)
   })
 
   it('a cancel that still waits is kept', () => {
@@ -111,7 +111,7 @@ describe('an order action whose answer was lost (finding 13)', () => {
       intent({ operation: 'cancel', targetOrderId: '7', outcome: result === 'cancelled' ? 'accepted' : 'settled', broker: { cancelResult: result, orders: [] }, updatedAt: 8, ...extra })
     const ages = [['1 h', 1], ['25 h', 25], ['31 d', 31 * 24]] as const
     for (const [pairing, me] of [['same pairing', 'me'], ['paired again', 'new device']] as const) {
-      const heard = (i: any, stored = true) => shownIntent(undefined, i, me, stored)
+      const heard = (i: any) => shownIntent(undefined, i, me, cancel)
       const dismissed = (outcome: string) => ({ acknowledgements: [{ by: me, at: 9, seen: 8, outcome }] })
       it.each(ages)(`settled %s ago, ${pairing}`, (_name, hours) => {
         const a = settled(hours)
@@ -122,21 +122,51 @@ describe('an order action whose answer was lost (finding 13)', () => {
         expect(again).toBe(inTime)
         if (again) expect(keptSend(again, heard(said('cancelled')), 's1', now)).toBe(a)
         expect(keptSend(a, 'not found', 's1', now)).toBeUndefined()
-        expect(keptSend(a, heard(said('cancelled', dismissed('accepted'))), 's1', now)).toBeUndefined()
         // a fill nobody dismissed: kept, whatever its age and whatever is heard next
         expect(keptSend(a, heard(said('partial')), 's1', now)).toEqual(open)
         for (const next of ['not found', heard(said('partial'))] as const) expect(keptSend(open, next, 's1', now + 1000 * hour)).toBe(open)
-        expect(keptSend(open, heard(said('partial', dismissed('settled'))), 's1', now)).toBeUndefined()
+        // dismissed: kept with what was, also past the 30 days, until its server does not know it
+        const seen = keptSend(open, heard(said('partial', dismissed('settled'))), 's1', now)!
+        expect(seen).toMatchObject({ settledAt: now, dismissed: { outcome: 'settled', result: 'partial', filled: 0 } })
+        expect(keptSend(seen, 'not found', 's1', now)).toBeUndefined()
       })
     }
+    it.each(['me', 'new device'])('a dismissed fill stays dismissed until more of it filled, as %s', (me) => {
+      const filled = (filledQuantity: number, extra: object = {}) =>
+        said('partial', { broker: { cancelResult: 'partial', updatedAt: 8 + filledQuantity, orders: [{ id: '7', status: 'Cancelled', quantity: 10, filledQuantity }] }, ...extra })
+      const ack = { acknowledgements: [{ by: 'me', at: 14, seen: 13, outcome: 'settled' }] }
+      const a = keptSend(cancel, shownIntent(undefined, filled(5, ack), 'me', cancel), 's1', now)!
+      expect(readSent(JSON.parse(JSON.stringify([a])))).toEqual([a])
+      expect(a).toMatchObject({ id: 'i1', serverId: 's1', deviceId: 'me', dismissed: { outcome: 'settled', result: 'partial', filled: 5 } })
+      const again = (i: any, stored = a, at = now) => {
+        const shown = shownIntent(undefined, i, me, stored)
+        return [unseenCancelResult(shown), keptSend(stored, shown, 's1', at)] as const
+      }
+      // the same quantity, however new its record is
+      expect(again(filled(5, { updatedAt: 99, broker: { ...filled(5).broker, updatedAt: 99 } }))).toEqual([false, a])
+      expect(again(filled(5), a, now + 1000 * hour)).toEqual([false, a])
+      const [shows, newer] = again(filled(6, ack))
+      expect(shows).toBe(true)
+      expect(newer).toEqual({ ...a, settledAt: undefined })
+      // dismissed again: six is what was seen now
+      const six = keptSend(newer, shownIntent(undefined, filled(6, { acknowledgements: [{ by: me, at: 20, seen: 14, outcome: 'settled' }] }), me, newer), 's1', now)!
+      expect(six.dismissed!.filled).toBe(6)
+      expect(again(filled(6), six)[0]).toBe(false)
+    })
+    it('a dismissed unknown outcome stays dismissed as another device, and what it turns out to be shows', () => {
+      const a = keptSend(cancel, shownIntent(undefined, said('requested', { outcome: 'unknown', acknowledgements: [{ by: 'me', at: 9, seen: 0, outcome: 'unknown' }] }), 'me', cancel), 's1', now)!
+      expect(standIn(a).acknowledgedAt).toBe(now)
+      expect(shownIntent(standIn(a), said('requested', { outcome: 'unknown' }), 'new device', a).acknowledgedAt).toBe(now)
+      expect(unseenFailure(shownIntent(standIn(a), said('requested', { outcome: 'refused' }), 'new device', a))).toBe(true)
+    })
     it('a fill of this computer\'s own cancel that is not stored is stored again, until dismissed', () => {
-      const again = keptSend(undefined, shownIntent(undefined, said('partial', { createdAt: 5 }), 'me', false), 's1', now)
+      const again = keptSend(undefined, shownIntent(undefined, said('partial', { createdAt: 5 }), 'me', undefined), 's1', now)
       expect(again).toEqual(cancel)
       expect(readSent([again])).toEqual([again])
       // dismissed, no fill, or not this computer's: nothing to store
-      expect(keptSend(undefined, shownIntent(undefined, said('partial', { acknowledgements: [{ by: 'me', at: 9, seen: 8, outcome: 'settled' }] }), 'me', false), 's1', now)).toBeUndefined()
-      expect(keptSend(undefined, shownIntent(undefined, said('cancelled'), 'me', false), 's1', now)).toBeUndefined()
-      expect(keptSend(undefined, shownIntent(undefined, said('partial'), 'another device', false), 's1', now)).toBeUndefined()
+      expect(keptSend(undefined, shownIntent(undefined, said('partial', { acknowledgements: [{ by: 'me', at: 9, seen: 8, outcome: 'settled' }] }), 'me', undefined), 's1', now)).toBeUndefined()
+      expect(keptSend(undefined, shownIntent(undefined, said('cancelled'), 'me', undefined), 's1', now)).toBeUndefined()
+      expect(keptSend(undefined, shownIntent(undefined, said('partial'), 'another device', undefined), 's1', now)).toBeUndefined()
     })
     it('what is not settled is never dropped by "not found"; nor is one whose server is not known', () => {
       const { settledAt: _, ...open } = settled(1000)

@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from 'react'
+import { useLayoutEffect, useSyncExternalStore } from 'react'
 import type { Freshness, LockState } from '@shared/desktop'
 import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, DevicePermission, Instrument, LinkColor, LinkState, OrderIntent, ServerAlarm, Settings, StagedOrder } from '@shared/types'
+import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
 import { resubscribeAll, seedQuotes } from './quotes'
@@ -36,6 +37,10 @@ export const unsavedBox = new Box(false)
 export const watchlistsBox = new Box<WatchlistsView>({ lists: [] })
 /** order intents by id (this device's, other devices' and agents'), kept fresh by server events */
 export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
+/** what came of everything sent from this app (main keeps it) */
+export const resultsBox = new Box<OrderResult[]>([])
+/** results a ticket or a cancel dialog is showing by itself, by id */
+const heldBox = new Box<readonly string[][]>([])
 /** server alarms the owner has not dismissed */
 export const alarmsBox = new Box<ServerAlarm[]>([])
 
@@ -165,6 +170,7 @@ export async function initAppStores() {
   })
   tasty.on('agentStatus', afterSnapshot(showAgent))
   tasty.on('intent', (i) => putIntent(i))
+  tasty.on('results', afterSnapshot((r) => resultsBox.set(r)))
   tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
   tasty.on('lock', afterSnapshot((l) => lockBox.set(l)))
@@ -186,6 +192,7 @@ export async function initAppStores() {
   linkBox.set({ ...boot.link })
   lockBox.set(boot.lock)
   freshnessBox.set(boot.freshness)
+  resultsBox.set(boot.results)
   unsavedBox.set(boot.unsaved)
   watchlistsBox.set(boot.watchlists)
   if (boot.agent) showAgent(boot.agent)
@@ -212,6 +219,20 @@ export const useFreshness = () => freshnessBox.use()
 export const useUnsaved = () => unsavedBox.use()
 export const useWatchlists = () => watchlistsBox.use()
 export const useIntents = () => intentsBox.use()
+export const useResults = () => resultsBox.use()
+export const useHeld = () => heldBox.use()
+
+/** While mounted, the caller shows what came of these (intent ids, or ids asked with), so the app's results do not. */
+export function useHold(ids: string[]) {
+  const key = ids.join()
+  useLayoutEffect(() => {
+    if (!key) return
+    const mine = key.split(',')
+    heldBox.set([...heldBox.get(), mine])
+    return () => heldBox.set(heldBox.get().filter((x) => x !== mine))
+  }, [key])
+}
+
 export const useAlarms = () => alarmsBox.use()
 
 export function useLinked(color: LinkColor): Instrument | undefined {

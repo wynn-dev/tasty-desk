@@ -1,0 +1,249 @@
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { expect, test, type Page } from '@playwright/test'
+import { expectConnected, launch, pairPhone, panel, pickSymbol, placeOrder, showTab, type Launched, type TestHooks } from './app'
+
+// What came of an order is said in one place of the app, by the account and
+// order it was confirmed for, whatever the window shows by then.
+
+let a: Launched
+test.afterEach(async () => {
+  await a?.close()
+})
+
+const ACCOUNT = '5WT00001'
+const hooks = <T>(fn: (t: TestHooks & { release?: () => void; client?: () => any }) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
+const buy = (o: { price?: number; quantity?: number; symbol?: string } = {}) => ({
+  orderType: 'Limit',
+  timeInForce: 'Day',
+  price: o.price ?? 1,
+  priceEffect: 'Debit',
+  legs: [{ instrumentType: 'Equity', symbol: o.symbol ?? 'AAPL', quantity: o.quantity ?? 1, action: 'Buy to Open' }]
+})
+const place = async (request: object) => (await placeOrder(a.page, request as any)).intent.broker.orderId as string
+/** The lines that stay, in this window. */
+const stays = (page: Page) => page.locator('.order-results .alarm')
+const prompted = () => expect.poll(() => hooks((t) => !!t.settle)).toBe(true)
+const outcomes = (operation: string) => a.page.evaluate(async (op) => (await window.tasty.intents()).filter((i) => i.operation === op).map((i) => i.outcome).sort(), operation)
+
+async function workingOrders(page: Page) {
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  return orders
+}
+
+/** Another device changes an order to 1.50. */
+async function changeElsewhere(phone: Awaited<ReturnType<typeof pairPhone>>, orderId: string) {
+  const i = await phone.preview({ accountNumber: ACCOUNT, operation: 'replace', orderId, changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.5, priceEffect: 'Debit' } })
+  expect((await phone.submitIntent({ intentId: i.id, accountNumber: ACCOUNT })).outcome).toBe('accepted')
+}
+
+/** A price typed on the only working order's row, reviewed and ready to send. */
+async function reviewChange(orders: Awaited<ReturnType<typeof workingOrders>>, price: string) {
+  await orders.getByText('1.00 db').click()
+  await orders.getByLabel('New limit price').fill(price)
+  await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+  await expect(orders.locator('.frozen-change')).toBeVisible()
+}
+
+test('a change refused after its row is gone says which change, on which account', async () => {
+  a = await launch()
+  const { page, server } = a
+  await expectConnected(page)
+  const phone = await pairPhone(server, 'read,preview,trade,modify')
+  const id = await place(buy({ symbol: 'MSFT' }))
+  const orders = await workingOrders(page)
+  await reviewChange(orders, '1.75')
+  await hooks((t) => void (t.auth = 'wait'))
+  await orders.getByRole('button', { name: 'Send change' }).click()
+  await prompted()
+  await changeElsewhere(phone, id)
+  await expect(orders).toContainText('1.50 db')
+  await hooks((t) => t.settle!(true))
+  await expect(stays(page)).toHaveCount(1)
+  await expect(stays(page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Did not go through`))
+  // whatever is looked at next
+  await showTab(page, 'Positions')
+  await page.locator('.acct-select').selectOption('5WT00002')
+  await expect(stays(page)).toContainText(ACCOUNT)
+  await stays(page).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(stays(page)).toHaveCount(0)
+  phone.close()
+})
+
+test('two windows change one order: the refused one is said in both', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const next = a.app.waitForEvent('window')
+  await page.evaluate(() => window.tasty.popout({ component: 'orders', params: { link: 'none' } }, 200, 200))
+  const popout = await next
+  const id = await place(buy({ symbol: 'MSFT' }))
+  const [first, second] = [await workingOrders(page), panel(popout, 'orders')]
+  await reviewChange(first, '1.50')
+  await reviewChange(second, '1.75')
+  await hooks((t) => void (t.auth = 'wait'))
+  await first.getByRole('button', { name: 'Send change' }).click()
+  await prompted()
+  await second.getByRole('button', { name: 'Send change' }).click()
+  await hooks((t) => t.settle!(true))
+  await expect(second).toContainText('1.50 db')
+  await prompted()
+  await hooks((t) => t.settle!(true))
+  await expect.poll(() => outcomes('replace')).toEqual(['accepted', 'refused'])
+  for (const p of [page, popout]) {
+    await expect(stays(p)).toHaveCount(1)
+    await expect(stays(p)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*MSFT.*1\\.75.*Did not go through`))
+  }
+})
+
+test('Cancel all where one order went and a bracket changed: the dialog says both', async () => {
+  a = await launch()
+  const { page, server } = a
+  await expectConnected(page)
+  const phone = await pairPhone(server, 'read,preview,trade,modify')
+  const i = await phone.preview({ accountNumber: ACCOUNT, bracket: { entry: buy({ symbol: 'MSFT' }) as any, takeProfit: 2, stopLoss: 0.5, exitTif: 'GTC' } })
+  await phone.submitIntent({ intentId: i.id, accountNumber: ACCOUNT })
+  const all = async () => (await phone.call('account.snapshot', { accountNumber: ACCOUNT })).orders
+  await expect.poll(async () => (await all()).find((o) => o.price === 1)?.id).toBeTruthy()
+  const entry = (await all()).find((o) => o.price === 1)!.id
+  const single = await place({ orderType: 'Stop', timeInForce: 'GTC', stopTrigger: 5000, legs: [{ symbol: '/ES', instrumentType: 'Future', quantity: 1, action: 'Sell' }] })
+  const orders = await workingOrders(page)
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toContainText('4 orders on')
+  await hooks((t) => void (t.auth = 'wait'))
+  await dialog.getByRole('button', { name: 'Cancel orders' }).click()
+  await prompted()
+  await changeElsewhere(phone, entry)
+  await hooks((t) => t.settle!(true))
+  await expect(dialog).toContainText(`Not cancelled yet: 3 orders on ${ACCOUNT}`)
+  await expect(dialog.locator('.cancel-done')).toContainText(new RegExp(`#${single}.*· Cancelled$`))
+  // "nothing was sent" is of the bracket, by name
+  await expect(dialog.locator('.error-box')).toHaveText(/^Bracket #\d+: .*Nothing was sent/)
+  await expect(dialog.locator('.error-box')).not.toContainText(`#${single}`)
+  await dialog.getByRole('button', { name: 'Keep the rest' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect((await all()).filter((o) => ['Live', 'Received', 'Contingent'].includes(o.status))).toHaveLength(3)
+  phone.close()
+})
+
+/** The next answer to an order this app sends waits for `release`. */
+const holdReply = () =>
+  hooks((t) => {
+    const c = t.client!()
+    const submit = c.submitIntent.bind(c)
+    c.submitIntent = async (...args: any[]) => {
+      const r = await submit(...args)
+      await new Promise<void>((resolve) => (t.release = resolve))
+      return r
+    }
+  })
+
+for (const what of ['change', 'cancel'] as const)
+  test(`a ${what} on the chart whose answer comes after the account was switched names its own`, async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    await page.evaluate(() => window.tasty.updateLock({ orderAuth: 'unlock' }))
+    const chart = panel(page, 'chart')
+    await pickSymbol(chart, 'AAPL')
+    const canvas = chart.locator('.chart-canvas')
+    const inChart = <T, A>(fn: (e: any, arg: A) => T, arg: A) => canvas.evaluate((el, [src, x]) => new Function('e', 'x', `return (${src})(e, x)`)((el as any).__engine, x), [fn.toString(), arg] as const) as Promise<T>
+    await expect.poll(() => inChart((e) => (e.hitTest(0, 0), e.mainPane.height > 50 ? e.series.length : 0), null), { timeout: 20_000 }).toBeGreaterThan(50)
+    const price = await inChart((e) => Math.round(e.series.close[e.series.length - 1] * 98) / 100, null)
+    const id = await place(buy({ price }))
+    const box = (await canvas.boundingBox())!
+    const cross = () =>
+      inChart((e, p) => {
+        const y = e.mainScale.toY(p)
+        for (let at = e.plotWidth - 4; at > e.plotWidth - 60; at--) if (e.hitTest(at, y).kind === 'order-cancel') return [at, y]
+        return null
+      }, price)
+    await expect.poll(cross).toBeTruthy()
+    const [x, y] = (await cross())!
+    if (what === 'cancel') await page.mouse.click(box.x + x!, box.y + y!)
+    else {
+      await page.mouse.move(box.x + 100, box.y + y!)
+      await page.mouse.down()
+      await page.mouse.move(box.x + 100, box.y + y! + 40, { steps: 8 })
+      await page.mouse.up()
+    }
+    const dialog = page.getByRole('alertdialog')
+    await expect(dialog).toContainText(`#${id}`)
+    await holdReply()
+    const send = dialog.getByRole('button', { name: what === 'cancel' ? 'Cancel order' : /^Change to / })
+    const asked = what === 'cancel' ? 'Buy to Open' : /Change to ([\d.]+)/.exec(await send.innerText())![1]!
+    await send.click()
+    await expect.poll(() => hooks((t) => !!t.release)).toBe(true)
+    // another window of the app switches the account
+    const wait = a.app.waitForEvent('window')
+    await page.evaluate(() => window.tasty.newWindow())
+    const other = await wait
+    await expectConnected(other)
+    await other.locator('.acct-select').selectOption('5WT00002')
+    await expect(page.locator('.acct-select')).toHaveValue('5WT00002')
+    await hooks((t) => t.release!())
+    const line = page.locator('.order-done')
+    await expect(line).toContainText(ACCOUNT)
+    await expect(line).toContainText(`#${id}`)
+    await expect(line).toContainText('AAPL')
+    await expect(line).toContainText(asked)
+    await expect(line).toContainText(what === 'cancel' ? /Cancelled/ : /Change sent/)
+    await expect(line).toHaveCount(0)
+    await expect(stays(page)).toHaveCount(0)
+  })
+
+for (const again of [false, true])
+  test(`a dismissed fill shows again only when more filled, after ${again ? 'pairing again' : 'a restart'}`, async () => {
+    const child = spawn('bun', ['../server/tests/lateFill.ts'], { stdio: ['pipe', 'pipe', 'inherit'] })
+    const exited = once(child, 'exit')
+    try {
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+      const read = async () => JSON.parse(String((await lines.next()).value))
+      const links = await read()
+      const server = { pair: () => links } as any
+      a = await launch({ server })
+      const { home } = a
+      await expectConnected(a.page)
+      const id = await place(buy({ quantity: 10 }))
+      const orders = await workingOrders(a.page)
+      await orders.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await a.page.getByRole('button', { name: 'Cancel order', exact: true }).click()
+      const dismiss = async (filled: number) => {
+        await expect(stays(a.page)).toContainText(new RegExp(`${ACCOUNT}.*#${id}.*filled ${filled} of 10`))
+        await stays(a.page).getByRole('button', { name: 'Dismiss' }).click()
+        await expect(stays(a.page)).toHaveCount(0)
+      }
+      const filled = () => a.page.evaluate(async () => (await window.tasty.intents()).find((i) => i.operation === 'cancel')?.broker?.orders?.[0]?.filledQuantity)
+      const reopen = async (env?: Record<string, string>) => {
+        await a.close({ keepHome: true, keepServer: true })
+        a = await launch({ server, home, env })
+        await expectConnected(a.page)
+      }
+      await dismiss(5)
+      if (again) {
+        await a.page.evaluate(() => window.tasty.forgetServer()).catch(() => {})
+        await a.page.waitForLoadState('load')
+        await expect(a.page.locator('.statusbar')).toContainText('NOT PAIRED')
+      }
+      await reopen(again ? { TASTY_DESK_PAIR: links.again } : undefined)
+      await expect.poll(filled).toBe(5)
+      await a.page.waitForTimeout(500)
+      await expect(stays(a.page)).toHaveCount(0)
+
+      child.stdin.write('more\n')
+      expect(await read()).toBe('4')
+      await reopen()
+      await dismiss(6)
+      await reopen()
+      await expect.poll(filled).toBe(6)
+      await a.page.waitForTimeout(500)
+      await expect(stays(a.page)).toHaveCount(0)
+    } finally {
+      child.stdin.end()
+      await exited
+    }
+  })

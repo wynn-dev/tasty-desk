@@ -7,9 +7,8 @@ import {
   type IDockviewHeaderActionsProps,
   type IDockviewPanelProps
 } from 'dockview-react'
-import { cancelResults, shownVersion } from '@shared/cancels'
 import type { DesktopInit } from '@shared/desktop'
-import type { OrderIntent, PanelKind, PanelSeed } from '@shared/types'
+import type { PanelKind, PanelSeed } from '@shared/types'
 import { tasty } from './api'
 import { AccountStrip } from './components/AccountStrip'
 import { AgentApprovalPrompt } from './components/AgentApproval'
@@ -17,10 +16,10 @@ import { AgentDialog } from './components/AgentDialog'
 import { Icon, PanelLink } from './components/common'
 import { ConnectionBanner } from './components/ConnectionBanner'
 import { LockScreen } from './components/LockScreen'
+import { OrderResults } from './components/OrderResults'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
-import { cancelResultText } from './orders'
-import { dismissAlarm, useAlarms, useFreshness, useIntents, useLock, useStatus, useUnsaved } from './store/app'
+import { dismissAlarm, useAlarms, useFreshness, useLock, useStatus, useUnsaved } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
 import { OptionChain } from './panels/OptionChain'
@@ -56,29 +55,6 @@ function UnsavedNotice() {
   return (
     <div className="unsaved-notice" role="alert">
       <b>Not saved</b> An order action could not be saved on this Mac. If you quit now, Tasty Desk loses track of it. Check Orders, and free up disk space.
-    </div>
-  )
-}
-
-/** Cancels whose orders filled, partly filled or ended some other way: shown on every panel layout until dismissed. */
-function CancelResults() {
-  const found = cancelResults([...useIntents().values()])
-  // Every cancel the notice stands for, or an earlier one would bring it back after a restart.
-  const dismiss = (shown: OrderIntent[]) => void Promise.all(shown.map((i) => tasty.acknowledgeIntent(i.id, shownVersion(i), i.outcome))).catch(() => {})
-  if (!found.length) return null
-  return (
-    <div className="alarm-bar cancel-results">
-      {found.map(({ intent: i, covers }) => (
-        <div key={i.id} className="alarm alarm-warning" data-intent={i.id}>
-          <span>
-            <b>Cancel result</b> {i.accountNumber}: {cancelResultText(i)} · {i.summary.slice(1, -1).join(', ') || i.summary[0]}
-            {i.error ? ` · ${i.error}` : ''}
-          </span>
-          <button className="small ghost" onClick={() => dismiss(covers)}>
-            Dismiss
-          </button>
-        </div>
-      ))}
     </div>
   )
 }
@@ -306,7 +282,7 @@ export function App({ init }: { init: DesktopInit }) {
       <div className="desk" aria-hidden={locked || undefined}>
         <AccountStrip />
         <AlarmBar />
-        <CancelResults />
+        <OrderResults />
         <ConnectionBanner />
         <div className="workspace">
           <div className="dock" ref={dockRef}>

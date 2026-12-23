@@ -23,6 +23,7 @@ const events: Record<string, string> = {
   freshness: EVT.freshness,
   unsaved: EVT.unsaved,
   intent: EVT.intent,
+  results: EVT.results,
   alarm: EVT.alarm,
   metrics: EVT.metrics,
   surface: EVT.surface
@@ -66,6 +67,7 @@ const api: TastyApi = {
   intents: () => invoke(IPC.intents),
   recheckIntent: (id) => invoke(IPC.recheckIntent, id),
   acknowledgeIntent: (id, seen, outcome) => invoke(IPC.acknowledgeIntent, id, seen, outcome),
+  dismissResults: (ids) => invoke(IPC.dismissResults, ids),
 
   remoteWatchlists: () => invoke(IPC.remoteWatchlists),
   editWatchlists: (e) => invoke(IPC.editWatchlists, e),

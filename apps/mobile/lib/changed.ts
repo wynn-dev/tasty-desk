@@ -88,7 +88,7 @@ function termsNow(accountNumber: string, id: string, seen: Seen): Terms | undefi
   const own = orders.find((o) => o.id === shown)
   if (shown === id && !own?.replacesOrderId) return undefined
   const change = changes.find((x) => x.broker?.orderId === shown)
-  return own ?? (change && changedTerms(change))
+  return change ? changedTerms(change, own) : own
 }
 
 /** The exits of a bracket the account lists, each once: what took the place of another is that same exit. */

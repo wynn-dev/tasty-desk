@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
-import { orderPrices } from '@tasty-desk/core/orderWords'
+import { orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { nameOf } from '@shared/symbols'
@@ -94,6 +94,8 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
   const [err, setErr] = useState<string | null>(null)
   const [change, setChange] = useState<OrderIntent | null>(null)
   const [busy, setBusy] = useState(false)
+  const shown = withKnownEffect(o, useIntents().values())
+  const prices = orderPrices(shown)
   const working = !isDone(o)
   const noChanges = useNoChanges()
   /** bumps whenever a review becomes outdated: an answer for an older token is dropped */
@@ -219,7 +221,7 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
           )
         ) : (
           <span className={editable ? 'clickable' : ''} onClick={() => editable && startEdit()} title={editable ? `Click to change the ${priceName}` : o.editable && working ? noChanges : undefined}>
-            {orderPrices(o).map((p, i) => (
+            {prices.map((p, i) => (
               <Fragment key={i}>
                 {i > 0 && ' / '}
                 <span className="whole">{p}</span>
@@ -234,10 +236,10 @@ const Row = memo(function Row({ o, link, onCancel }: { o: Order; link: LinkColor
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err && !(editing && !change) ? <span className="down"> · {err}</span> : null}
       </td>
-      <td className="num">{fmtFill(o)}</td>
+      <td className="num">{fmtFill(shown)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${orderPrices(o).join(' / ')}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
+          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${prices.join(' / ')}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
             Cancel
           </button>
         )}

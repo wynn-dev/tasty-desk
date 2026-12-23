@@ -330,12 +330,13 @@ describe('interaction', () => {
   })
   describe('orders at one price', () => {
     /** Orders drawn `at` px from one another, painted in this order (the last on top), and where each × is drawn. */
-    const stacked = (lines: { id: string; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
+    const stacked = (lines: { id: string; order?: string; label?: string; quantity?: number; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
       const onOrderCancel = vi.fn()
       const onOrderDrag = vi.fn()
       const { chart, p } = makeChart({ onOrderCancel, onOrderDrag })
-      const y = chart.mainScale.toY(chart.series.close[499]! - 1)
+      let y = 0
       const set = (list: typeof lines) => {
+        y = chart.mainScale.toY(chart.series.close[499]! - 1)
         chart.setOrders(list.map(({ at = 0, ...o }) => ({ price: chart.mainScale.fromY(y + at), quantity: 1, side: 'buy', label: 'LMT', ...o })))
         chart.render(p)
       }
@@ -377,7 +378,7 @@ describe('interaction', () => {
       const { ops } = p.main
       return ops.flatMap((o, i) => {
         const box = ops[i - 1]
-        return o.op === 'text' && box?.op === 'fillRect' && /^(BUY|SELL) |^×$| orders$/.test(o.text) ? [{ text: o.text, x: box.x, y: box.y, w: box.w, h: box.h }] : []
+        return o.op === 'text' && box?.op === 'fillRect' && /^(BUY|SELL|B) |^×$|^\d+( orders)?$/.test(o.text) ? [{ text: o.text, x: box.x, y: box.y, w: box.w, h: box.h }] : []
       })
     }
     it.each([0, 5, 12, 17, 19, 40])('two orders %d px apart each have their own label, none over another', (at) => {
@@ -412,6 +413,45 @@ describe('interaction', () => {
       expect(count!.x).toBeGreaterThan(0)
       click({ x: cross!.x + 5, y: cross!.y + 5 })
       expect(onOrderCancel.mock.calls).toEqual([[['b', 'a']]])
+    })
+    const narrow = (lines: Parameters<typeof stacked>[0], width: number) => {
+      const it = stacked(lines)
+      it.chart.resize(width, 600)
+      it.chart.render(it.p)
+      // the prices have another scale now: as far apart as asked again
+      it.set(lines)
+      return it
+    }
+    it('counts orders, not lines: a stop-limit with its trigger beside it is one', () => {
+      const stopLimit = [{ id: 'a', label: 'STP LMT', draggable: false }, { id: 'a:stop', order: 'a', label: 'STP', at: 3, draggable: false, cancellable: false }]
+      expect(labels(narrow(stopLimit, 260).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/^BUY 1 STP LMT/)])
+      expect(labels(narrow([...stopLimit, { id: 'b', at: 6 }], 260).p).map((l) => l.text)).toEqual(['×', '2 orders'])
+    })
+    it('at any width the labels are whole, with the quantity or the count, and ten of them end', () => {
+      for (let width = 124; width <= 420; width += 4)
+        for (const lines of [[{ id: 'a' }], [{ id: 'a', quantity: 100 }], Array.from({ length: 10 }, (_, i) => ({ id: `${i}` }))]) {
+          const all = labels(narrow(lines, width).p).filter((l) => l.text !== '×')
+          expect(all.length, `${lines.length} at ${width}`).toBeGreaterThan(0)
+          for (const l of all) expect(l.x, `${l.text} at ${width}`).toBeGreaterThanOrEqual(0)
+        }
+      expect(labels(narrow([{ id: 'a' }], 128).p).map((l) => l.text)).toEqual(['×', 'BUY 1'])
+      expect(labels(narrow([{ id: 'a' }], 260).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/^BUY 1 LMT  \d/)])
+    })
+    it.each([0, 6, 12].flatMap((gap) => (['mouse', 'touch'] as const).map((pointer) => [gap, pointer] as const)))('a drag by “2 orders”, %d px apart, by %s, asks which one', (gap, pointer) => {
+      const dragCount = (fixed: boolean) => {
+        const { chart, p, onOrderDrag } = narrow([{ id: 'day', draggable: !fixed }, { id: 'gtc', at: gap }], 260)
+        const l = labels(p).find((o) => o.text === '2 orders')!
+        for (const y of [l.y + 1, l.y + l.h / 2, l.y + l.h - 1]) {
+          chart.handleGesture(down(l.x + 9, y, pointer))
+          chart.handleGesture(move(l.x + 9, y - 40, pointer))
+          chart.handleGesture(up(l.x + 9, y - 40, pointer))
+          chart.render(p)
+        }
+        return onOrderDrag.mock.calls.map((c) => c[2])
+      }
+      expect(dragCount(false)).toEqual(Array(3).fill(['gtc', 'day']))
+      // only one of them can move: the label doesn't say which, so it moves neither
+      expect(dragCount(true)).toEqual([])
     })
     it('the × acts on release, and only on the order it was pressed on', () => {
       const { chart, set, cross, click, onOrderCancel } = stacked([{ id: 'a' }, { id: 'b', at: 60 }])

@@ -146,7 +146,7 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: 'LMT', draggable: may && o.editable })
     else if (o.orderType === 'Stop Limit' && o.price !== undefined) {
       out.push({ ...base, id: o.id, price: o.price, label: 'STP LMT', draggable: false })
-      if (o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
+      if (o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
     } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: ORDER_LABEL[o.orderType] ?? o.orderType, draggable: false })
   }
   return out

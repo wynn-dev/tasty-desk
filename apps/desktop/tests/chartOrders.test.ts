@@ -1,0 +1,9 @@
+import { expect, it } from 'vitest'
+import type { Order } from '../src/shared/types'
+import { orderLines } from '../src/renderer/src/panels/chart/data'
+
+it('a stop-limit is one order with two lines: its trigger says whose it is', () => {
+  const order = { id: '7', orderType: 'Stop Limit', status: 'Live', price: 101, stopTrigger: 100, cancellable: true, editable: true, legs: [{ symbol: 'SPY', action: 'Buy to Open', quantity: 1 }] } as unknown as Order
+  const lines = orderLines([order], 'SPY', { canModify: true, readOnly: false, locked: false })
+  expect(lines.map((l) => [l.id, l.order, l.price])).toEqual([['7', undefined, 101], ['7:stop', '7', 100]])
+})

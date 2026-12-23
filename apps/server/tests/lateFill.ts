@@ -8,7 +8,7 @@
 // Market` that it was changed to that type there, `refuse` that a change made there
 // was rejected (`refuse gone`: and the order it was for ended too), `nextDay` that more than 24
 // hours went by, `plain` that no cancel fills anything first any more,
-// `lose` that the next order (`lose cancel`: the next cancel) gets no answer and
+// `lose` that the next order (`lose cancel`, `lose replace`: the next cancel or change) gets no answer and
 // only `arrive` has it reach the broker.
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
 import { createPairingCode } from '../src/auth'
@@ -26,7 +26,7 @@ try {
   for await (const chunk of Bun.stdin.stream()) {
     const [command, type] = new TextDecoder().decode(chunk).trim().split(' ')
     if (command === 'lose' || command === 'arrive') {
-      if (command === 'lose') sim.faults.unshift({ on: type === 'cancel' ? 'cancel' : 'submit', kind: 'fail-before' })
+      if (command === 'lose') sim.faults.unshift({ on: type === 'cancel' || type === 'replace' ? type : 'submit', kind: 'fail-before' })
       else {
         const { method, path, body } = sim.mutations.at(-1)!
         await sim.request(method, path, { body })

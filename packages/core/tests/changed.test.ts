@@ -38,6 +38,7 @@ describe('the ticket line of an order that was changed', () => {
   it('says what filled of each order', () => {
     const orders = [order('1', 'Cancelled', 277, { quantity: 3, filled: 1 }), order('2', 'Live', 277.1, { quantity: 2, filled: 1, replacesOrderId: '1' })]
     expect(line(orders)).toBe('Changed to 277.10 · Live, 1 of 2 filled · order #2, was #1 (1 of 3 filled)')
+    expect(tone(orders)).toBe('ok')
   })
 
   it('has the change before the new order is listed, and never calls the order cancelled meanwhile', () => {

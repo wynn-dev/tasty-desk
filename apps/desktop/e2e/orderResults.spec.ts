@@ -394,6 +394,33 @@ test('the ticket names a change that was rejected and the type an order was chan
     await say('elsewhere')
     await expect(ticket.locator('.warn-box')).toHaveText(/^Sent #\d+ · Cancelled$/)
     await expect(ticket.locator('.ok-box')).toHaveCount(0)
+
+    // half of it filled before its cancel
+    await ticket.getByRole('button', { name: 'New order' }).click()
+    await ticket.locator('label', { hasText: 'Quantity' }).locator('input').fill('10')
+    await send()
+    await a.page.evaluate(async (orderId) => window.tasty.cancelOrders((await window.tasty.planCancels([{ accountNumber: '5WT00001', orderId }])).id), await listed(a.page, 'Limit'))
+    await expect(ticket.locator('.warn-box')).toHaveText(/^Sent #\d+ · Cancelled, 5 of 10 filled$/)
+    await expect(ticket.locator('.ok-box')).toHaveCount(0)
+
+    // a second change gets no answer, and then the order itself is cancelled
+    await ticket.getByRole('button', { name: 'New order' }).click()
+    await send()
+    await say('refuse')
+    await expect(ticket.locator('.ok-box')).toHaveText(/^Sent #\d+ · Live · change #\d+ Rejected$/)
+    await say('lose replace')
+    await a.page.evaluate(async (orderId) => {
+      const t = (window as any).tasty
+      const i = await t.preview({ accountNumber: '5WT00001', operation: 'replace', orderId, clientRequestId: crypto.randomUUID(), changes: { orderType: 'Limit', timeInForce: 'Day', price: 1.5, priceEffect: 'Debit' } })
+      await t.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }).catch(() => {})
+    }, await listed(a.page, 'Limit'))
+    const waits = /^Change sent, result not known yet · order #\d+ · change #\d+ Rejected$/
+    await expect(ticket.locator('.warn-box')).toHaveText(waits)
+    await expect(ticket.locator('.ok-box')).toHaveCount(0)
+    await say('elsewhere')
+    await expect.poll(() => a.page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.some((o) => o.status === 'Live'))).toBe(false)
+    await expect(ticket.locator('.warn-box')).toHaveText(waits)
+    await expect(ticket.locator('.ok-box')).toHaveCount(0)
   })
 })
 

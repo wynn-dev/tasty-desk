@@ -189,8 +189,10 @@ export function changedExits(i: OrderIntent, seen: Seen): Result[] {
 
 /** One order's line; `was` is what it was sent with. */
 function lineOf(accountNumber: string, id: string, all: Seen, was: Terms | undefined): Result | undefined {
-  const { path, v, change, shown, stateOf, ended, tone } = standing(accountNumber, id, all)
+  const { path, v, change, shown, stateOf, ended, tone: stands } = standing(accountNumber, id, all)
   if (!path.length && !change && !ended.length) return undefined
+  // one that works is as good on its ticket when some of it filled, as it is unchanged
+  const tone = !change && v && !isDone(v) ? 'ok' : stands
   const stateText = (x: OrderVersion | undefined) => (!x ? 'not known yet' : isDone(x) || !fillWords(x) ? orderStatusText(x) : `${orderStatusText(x)}, ${fillWords(x)}`)
   const others = ended.map((x) => ` · change #${x.id} ${stateText(x.v)}`).join('')
   const order = `order #${shown}${path.length ? `, was ${path.map((x) => `#${named(x, stateOf(x))}`).join(', ')}` : ''}${others}`

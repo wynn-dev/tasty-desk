@@ -737,6 +737,7 @@ export class MockTransport implements Transport {
         if (method === 'PUT') {
           this.mutations.push({ method, path, body, at: Date.now() })
           const fault = this.takeFault('replace')
+          if (fault === 'fail-before') throw new ApiError('Network error: socket hang up', 0, 'network', [], true)
           if (fault === 'fill-first') this.fillNow(o.id, 0.5)
           if (!o.editable) throw new ApiError('Order is not editable', 422, 'order_not_editable')
           if (body?.legs) throw new ApiError('Replace takes no legs', 400, 'invalid_parameter')

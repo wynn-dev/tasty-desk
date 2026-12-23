@@ -1,12 +1,15 @@
 // The one sheet that changes or cancels a working order. What it is about, its
 // review and its answer are the app's: whatever a fold, a turn or another tab
 // does to the screen it was opened from, it is there as it was.
-import { keepAnswer } from './answers'
+import { One } from 'one'
+import { SEEN_MS, keepAnswer } from './answers'
 import { conn, onServer } from './conn'
 import { tradeGate } from './gate'
+import { lock } from './lock'
 import { cancelPhase, changePhase, editCancel, editChange, reviewCancel, reviewChange, type CancelTarget } from './orders'
 import { createStore } from './store'
 import type { Order } from '@tasty-desk/core/types'
+import type { Phase } from './ticketMachine'
 
 export type OrderSheet =
   | { kind: 'cancel'; target: CancelTarget }
@@ -18,12 +21,29 @@ export const orderSheet = createStore<OrderSheet | null>(null)
 /** A confirmed action holds its sheet until it is answered. */
 const sending = () => cancelPhase.get().kind === 'sending' || changePhase.get().kind === 'sending'
 
+/** The screen folded, turned or was laid out anew since the sheet opened: the order it is about can be anywhere now, also out of view. */
+let moved = false
+/** What came of the last one, and when its sheet closed. */
+let closed: { p: Phase; at: number } | undefined
+const tell = (p: Phase | undefined) => p?.kind === 'sent' && keepAnswer(p, p)
+export function screenMoved() {
+  moved = true
+  // while the sheet was closing: nobody has seen the order after it
+  if (closed && Date.now() - closed.at < SEEN_MS) tell(closed.p)
+  closed = undefined
+}
+function open(s: OrderSheet) {
+  // from the sheet of another, the screen under it is still the one that one was opened on
+  if (!orderSheet.get()) moved = false
+  orderSheet.set(s)
+}
+
 /** Show what a cancel of this target ends, as the server lists it. */
 export function openCancel(target: CancelTarget) {
   if (sending()) return
   editChange()
   void reviewCancel(target)
-  orderSheet.set({ kind: 'cancel', target })
+  open({ kind: 'cancel', target })
 }
 
 /** Ask for a new price of a working order; one its line was dragged to is reviewed at once. */
@@ -32,7 +52,7 @@ export function openChange(order: Order, price?: number) {
   editCancel()
   editChange()
   if (price !== undefined && tradeGate(conn.get()).canPreview) void reviewChange(order, price)
-  orderSheet.set({ kind: 'change', order, price })
+  open({ kind: 'change', order, price })
 }
 
 /** The person closed it: a review that was not confirmed is forgotten. */
@@ -43,12 +63,19 @@ export function closeOrderSheet() {
   orderSheet.set(null)
 }
 
-/** It went as asked, so its sheet closes by itself. What came of it is seen where it was opened from, and told anywhere else while that is off the screen. */
+/**
+ * It went as asked, so its sheet closes by itself. On the screen it was opened
+ * on, the order shows the rest. If that has moved, or nobody was looking, what
+ * came of it is told until it is closed.
+ */
 export function closeAnswered() {
-  const s = orderSheet.get()
-  const p = (s?.kind === 'cancel' ? cancelPhase : changePhase).get()
-  if (s && p.kind === 'sent') keepAnswer(p, p, s.kind === 'change' && s.price !== undefined ? 'chart' : 'orders')
+  const p = (orderSheet.get()?.kind === 'cancel' ? cancelPhase : changePhase).get()
+  if (moved || lock.get().locked || One.AppState.current() === 'background') tell(p)
+  else closed = { p, at: Date.now() }
   closeOrderSheet()
 }
 
-onServer('left', () => orderSheet.set(null))
+onServer('left', () => {
+  closed = undefined
+  orderSheet.set(null)
+})

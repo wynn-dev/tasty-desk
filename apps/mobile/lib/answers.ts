@@ -7,24 +7,17 @@ import { signedWords } from './orderFlow'
 import { createStore } from './store'
 import type { Phase } from './ticketMachine'
 
-/** Where the result of a change or a cancel is seen once its sheet has closed by itself: in the order's row, or by its line. */
-export type Place = 'orders' | 'chart'
-
 export interface Answer {
   /** the order in the words that were signed */
   words: string
   intent: OrderIntent
   /** why nothing went out; else what became of it is the intent's to say */
   notSent?: string
-  /** none: the ticket */
-  place?: Place
 }
 
 export const unseen = createStore<readonly Answer[]>([])
 /** The ticket is on the screen. */
 export const ticketShown = createStore(false)
-/** How many of each are on the screen. */
-export const placesShown = createStore<Readonly<Record<Place, number>>>({ orders: 0, chart: 0 })
 /** How many sheets are open: nobody reads what is under one. */
 export const covered = createStore(0)
 export function cover(): () => void {
@@ -38,10 +31,10 @@ export const SEEN_MS = 1000
 const reasons = (p: Extract<Phase, { kind: 'failed' }>) => p.messages.join(' · ')
 
 /** The action `sent` was confirmed, and `p` is what came of it. */
-export function keepAnswer(sent: { label: string; intent: OrderIntent }, p: Phase, place?: Place) {
+export function keepAnswer(sent: { label: string; intent: OrderIntent }, p: Phase) {
   const why = p.kind === 'failed' ? reasons(p) : p.kind === 'reviewed' ? p.note : undefined
   if (p.kind !== 'sent' && !why) return
-  const a: Answer = { words: signedWords(sent), intent: p.kind === 'sent' ? p.intent : sent.intent, ...(why ? { notSent: why } : {}), ...(place ? { place } : {}) }
+  const a: Answer = { words: signedWords(sent), intent: p.kind === 'sent' ? p.intent : sent.intent, ...(why ? { notSent: why } : {}) }
   unseen.set((l) => [...l.filter((x) => x.intent.id !== a.intent.id), a])
 }
 
@@ -62,18 +55,6 @@ export function showInTicket(p: Phase, visible = true): () => void {
   return () => {
     clearTimeout(seen)
     ticketShown.set(false)
-  }
-}
-
-/** `place` is on the screen; `visible`: to somebody. Returns what to do when that changes. */
-export function showInPlace(place: Place, visible = true): () => void {
-  const count = (by: number) => placesShown.set((s) => ({ ...s, [place]: s[place] + by }))
-  count(1)
-  const ids = visible ? unseen.get().flatMap((a) => (a.place === place ? [a.intent.id] : [])) : []
-  const seen = ids.length ? setTimeout(() => ids.forEach(answerSeen), SEEN_MS) : undefined
-  return () => {
-    clearTimeout(seen)
-    count(-1)
   }
 }
 

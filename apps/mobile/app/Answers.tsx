@@ -1,8 +1,8 @@
 // What became of an order, a change or a cancel whose own screen is not up any
 // more: told on whichever screen is, until it was seen (lib/answers.ts).
 import { One } from 'one'
-import { useEffect, useSyncExternalStore } from 'react'
-import { answerSeen, covered, inTicket, placesShown, showInPlace, ticketShown, unseen, type Answer, type Place } from '../lib/answers'
+import { useSyncExternalStore } from 'react'
+import { answerSeen, covered, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
 import { intents } from '../lib/intents'
 import { lock } from '../lib/lock'
 import { ticketPhase } from '../lib/orders'
@@ -19,22 +19,14 @@ export function useVisible(): boolean {
   return active && !locked && !under
 }
 
-/** This screen shows what a change or a cancel made from it came to. */
-export function useTells(place: Place) {
-  const visible = useVisible()
-  const kept = useStore(unseen)
-  useEffect(() => showInPlace(place, visible), [place, visible, kept])
-}
-
 export function Answers() {
   const list = useStore(unseen)
   const phase = useStore(ticketPhase)
   const shown = useStore(ticketShown)
-  const places = useStore(placesShown)
   return (
     <>
       {list
-        .filter((a) => !(a.place ? places[a.place] : shown && inTicket(a, phase)))
+        .filter((a) => !(shown && inTicket(a, phase)))
         .map((a) => (
           <Strip key={a.intent.id} answer={a} />
         ))}

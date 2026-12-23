@@ -85,7 +85,7 @@ test(
     await app.getByTestId('cancel-send').tap()
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
-    // seen in Orders once the sheet has gone: no other screen tells it again
+    // nothing moved under the sheet: Orders says the rest, and no strip does
     await app.clock.advance(2500)
     await app.getByTestId('tab-watch').tap()
     await until(app, async () => (await app.getByTestId(row).count()) === 0 && (await app.getByTestId('tab-orders').count()) === 0, 'the watch list')
@@ -137,8 +137,8 @@ test(
     await until(app, exists(app, `open-${orderId}`), 'working order')
     await app.getByTestId(`open-${orderId}`).tap()
     await until(app, exists(app, `cancel-order-${orderId}`), 'the order opened')
-    // unfolded, the side pane is the ticket: Orders is not on the screen any more
-    await refixture(app, { pose: 'flat', posein: '8000', side: 'ticket' })
+    // unfolded, Orders is up beside the chart, where the order can be anywhere in the list
+    await refixture(app, { pose: 'flat', posein: '8000' })
     await app.getByTestId(`cancel-order-${orderId}`).tap()
     await until(app, exists(app, 'cancel-send'), 'reviewed cancel')
     expect(await layoutMode(app)).toBe('compact')
@@ -149,8 +149,13 @@ test(
     await app.getByTestId('cancel-send').tap()
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId('cancel-review').count()) === 0, 'the sheet closed by itself')
-    await until(app, exists(app, 'answer'), 'its result, without Orders on the screen')
+    await until(app, exists(app, 'answer'), 'its result')
     expect(await shows(app, 'Cancel: cancelled')()).toBe(true)
+    expect(await exists(app, 'orders')()).toBe(true)
+    await app.clock.advance(2500)
+    expect(await exists(app, 'answer')()).toBe(true)
+    await app.getByTestId('answer-close').tap()
+    await until(app, async () => (await app.getByTestId('answer').count()) === 0, 'the result closed')
   },
   { targets: ['ios'] }
 )

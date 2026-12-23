@@ -43,7 +43,6 @@ import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
 import { leftOf, orderPrice } from '../lib/ticket'
 import { snapLines } from '../lib/ticks'
-import { useTells } from './Answers'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
 import { useSize } from './size'
@@ -230,7 +229,6 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     [acct, symbol.symbol]
   )
   const table = useTicks([symbol])
-  useTells('chart')
   // a dragged line stays where it was let go until its sheet closes; then the account's prices are drawn again
   const asked = useStore(orderSheet, (s) => s?.kind === 'change')
   const [redraw, setRedraw] = useState(0)

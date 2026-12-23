@@ -120,7 +120,8 @@ interface Phone {
   openChange(o: Order, price?: number): void
   closeOrderSheet(): void
   closeAnswered(): void
-  unseen: { get(): { words: string; intent: OrderIntent; notSent?: string; place?: string }[] }
+  screenMoved(): void
+  unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
   showInTicket(p: Phase): () => void
   answerSeen(id: string): void
   reviewChange(o: Order, price: number): Promise<void>
@@ -501,28 +502,53 @@ describe('the answer to a confirmed action is told although its screen went away
     expect(app.orderSheet.get()).toBeNull()
   }, 15_000)
 
-  it('a cancel and a price change that went as asked: their sheet closes by itself, and the result is kept for a screen without the order', async () => {
-    const w = await single()
-    const order = await inAccount(w.target.orderId!)
-    app.openChange(order, 1.05)
-    await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
-    await app.sendChange()
-    const change = app.changePhase.get().intent
-    expect(change.outcome).toBe('accepted')
-    app.closeAnswered()
-    expect(app.orderSheet.get()).toBeNull()
-    expect(app.unseen.get()).toMatchObject([{ intent: { id: change.id }, place: 'chart' }])
-    app.answerSeen(change.id)
+  describe('one that went as asked closes its sheet by itself', () => {
+    /** Cancels an order and closes the sheet, as it does. What is told of it then. */
+    async function cancel({ during = () => {}, after = () => {} } = {}) {
+      const w = await single()
+      // a fold from before it opened is nothing to it, but tells the last one, just closed
+      app.screenMoved()
+      for (const a of app.unseen.get()) app.answerSeen(a.intent.id)
+      app.openCancel(w.target)
+      await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
+      await asItLeaves(() => app.sendCancel(), during)
+      app.closeAnswered()
+      expect(app.orderSheet.get()).toBeNull()
+      after()
+      const told = app.unseen.get()
+      for (const a of told) app.answerSeen(a.intent.id)
+      return told.map((a) => a.words)
+    }
+    const words = [expect.stringMatching(/^Cancel .*account …0001$/)]
 
-    app.openCancel({ accountNumber: A1, orderId: change.broker!.orderId })
-    await waitFor(() => phase().kind === 'reviewed', 3000, 'the review')
-    const { id } = phase().intent
-    await app.sendCancel()
-    app.closeAnswered()
-    expect(app.orderSheet.get()).toBeNull()
-    expect(app.unseen.get()).toMatchObject([{ words: expect.stringMatching(/^Cancel .*account …0001$/), intent: { id }, place: 'orders' }])
-    app.answerSeen(id)
-  }, 15_000)
+    it('on a screen that stayed as it was, the order says the rest', async () => {
+      expect(await cancel()).toEqual([])
+    }, 15_000)
+
+    // Orders can be up after the fold as well, with the order far out of view: it is told all the same
+    it('the screen folded or turned: it is told until it is closed, wherever the order is now', async () => {
+      expect(await cancel({ during: app.screenMoved })).toEqual(words)
+      // a fold that ends as the sheet closes
+      expect(await cancel({ after: app.screenMoved })).toEqual(words)
+    }, 15_000)
+
+    it('the app was in the background', async () => {
+      expect(await cancel({ during: () => (ios.state = 'background') })).toEqual(words)
+    }, 15_000)
+
+    it('a price change too', async () => {
+      const w = await single()
+      app.openChange(await inAccount(w.target.orderId!), 1.05)
+      await waitFor(() => app.changePhase.get().kind === 'reviewed', 3000, 'the review')
+      const { id } = app.changePhase.get().intent
+      app.screenMoved()
+      await app.sendChange()
+      expect(app.changePhase.get().intent.outcome).toBe('accepted')
+      app.closeAnswered()
+      expect(app.unseen.get()).toMatchObject([{ intent: { id } }])
+      app.answerSeen(id)
+    }, 15_000)
+  })
 
   it('an order whose Face ID was cancelled first: "Not sent" is over as soon as it is sent again', async () => {
     await waitFor(() => app.accountLive.get(), 3000, 'the account')

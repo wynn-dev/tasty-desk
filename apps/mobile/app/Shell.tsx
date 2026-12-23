@@ -9,7 +9,7 @@
 // line with too little room drops its last items whole (see .drop).
 import { useWindowSize } from 'one'
 import { Gestures, useGesture } from 'one/gestures'
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { nameOf } from '@tasty-desk/core/symbols'
 import { dayChange, dir } from '../lib/format'
 import { useFresh, useQuote } from '../lib/quotes'
@@ -19,6 +19,7 @@ import { haptic } from '../lib/haptics'
 import { BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
 import { TEST_HOOKS } from '../lib/hooks'
 import { quoteSlots, slotWidth } from '../lib/slots'
+import { screenMoved } from '../lib/orderSheet'
 import { ui, type CompactTab, type SideTab } from '../lib/state'
 import { useStore } from '../lib/store'
 import { auditing } from '../lib/testing'
@@ -58,6 +59,7 @@ export function Shell({ force }: { force?: LayoutInput }) {
   else body = <Desk columns={layout.columns} shape={shape} space={space} onSettings={openSettings} />
 
   const mode = fullscreen ? 'fullscreen' : layout.mode === 'split' ? `split-${layout.axis}` : layout.mode === 'desk' ? `desk-${layout.columns}` : 'compact'
+  useEffect(() => screenMoved, [mode, shape.width, shape.height])
   // a split's panes stand where the fold leaves them and pad themselves
   const own = layout.mode === 'split'
   // a forced pose is as tall as the real one, at the bottom of the window, where the keyboard comes up

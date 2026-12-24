@@ -232,6 +232,8 @@ export interface SavedOrder {
   newest?: number
   /** tastytrade confirmed its size */
   sized?: boolean
+  /** of one that tastytrade says it does not have: since when */
+  goneAt?: number
 }
 
 /** What is known of an account's orders for good. A store reads and writes it; on the server it outlives every store. */
@@ -245,7 +247,7 @@ export interface OrderBook {
   /** the copy of the store's record */
   save?(o: SavedOrder): void
   load?(orderId: string): SavedOrder | undefined
-  /** the orders that other sends may depend on, reported again or not: `uncertain`, or in a group and not ended */
+  /** the orders that other sends may depend on, reported again or not: every one that is `uncertain` or had not ended */
   open?(): string[]
 }
 
@@ -279,6 +281,9 @@ interface PositionReport {
   /** when the reads that contradict it began to */
   against?: number
 }
+
+/** In doubt (`uncertain`) because of a list, and no report of it. */
+const LEFT_OUT = 'the last list of live orders leaves it out'
 
 interface Tomb {
   at: number
@@ -359,6 +364,8 @@ export class AccountStore {
   private lastWord = new Map<string, { says: string; at: number; other: number; first: number }>()
   /** when (markSeq) the reports of an order last began to conflict or to disagree: a read asked for before settles nothing. id -> it */
   private unclearAt = new Map<string, number>()
+  /** those a list left out, until `answers` in mergeOrder */
+  private leftOut = new Set<string>()
   /** Orders tastytrade confirmed the size of: it said Filled, or a read asked for after everything else heard of it said for how much it is. */
   private sized = new Set<string>()
   private emitTimer: ReturnType<typeof setTimeout> | null = null
@@ -368,6 +375,8 @@ export class AccountStore {
   private disposed = false
   /** called once when an order's reports start to conflict (equal timestamps, different status) or to disagree (`uncertain`) */
   onUnclear?: (orderId: string) => void
+  /** a list, not a report of it, changed what is known of an order, or that was settled */
+  onList?: (o: Order) => void
   fills: OrderBook = new OrderMemory()
   /** every accepted order change (used by the reconciler) */
   onOrder?: (o: Order, source: OrderSource) => void
@@ -441,17 +450,68 @@ export class AccountStore {
       seen.add(o.id)
       this.mergeOrder(o, 'rest', asOf)
     }
+    // The first list of a session is asked about all that was working in the one before, too.
+    if (!this.listedSeq) for (const id of this.fills.open?.() ?? []) this.relist(id)
     this.listedSeq = ++this.markSeq
     this.listAsked = asOf
-    // Working orders the live list no longer has, not heard of since before the
-    // resync started, are stale; a read that came in meanwhile does not keep
-    // them. Terminal ones age out in prune().
+    this.checkList(orders, asOf)
+  }
+
+  /**
+   * Put back an order as it was saved, its doubt included, unless that says it
+   * ended, that tastytrade does not have it, or only what an older server kept
+   * (`fillRecords`) and no report since.
+   */
+  private relist(id: string) {
+    const o = this.mine(id)
+    if (!o || this.orders.has(id) || isTerminal(o.status) || o.notFound) return
+    if (o.beforeUpgrade && !o.legs.length && !unreadOf(o, ['legs']).length) return
+    this.dropped.delete(id)
+    this.orders.set(id, o)
+  }
+
+  /**
+   * A complete list of the live orders ends none that it leaves out: whether
+   * one ended, or the list is wrong, only tastytrade's answer about that order
+   * says. It is in doubt until then. One heard of since the list was asked for
+   * (`asOf`) is newer than it. Terminal ones age out in prune().
+   */
+  checkList(live: Order[], asOf: number) {
+    if (this.disposed) return
+    const listed = new Set(live.map((o) => o.id))
     for (const [id, o] of this.orders) {
-      if (seen.has(id) || isTerminal(o.status)) continue
-      // One whose reports disagree stays until a read of it asked for now says what it is.
-      if (o.uncertain) this.unclearAt.set(id, this.listedSeq)
-      else if ((this.heard.get(id) ?? 0) < asOf) this.dropOrder(id)
+      if (listed.has(id) || isTerminal(o.status) || (this.heard.get(id) ?? 0) >= asOf) continue
+      this.unclearAt.set(id, ++this.markSeq)
+      this.leftOut.add(id)
+      if (o.uncertain) continue
+      this.mark(id, { ...o, uncertain: LEFT_OUT })
+      this.onUnclear?.(id)
     }
+  }
+
+  /** Tastytrade has no such order, asked for at `asOf`: one that a list left out is gone. */
+  notFound(id: string, asOf: number) {
+    const o = this.disposed ? undefined : this.mine(id)
+    if (o?.uncertain !== LEFT_OUT || asOf < Math.max(this.unclearAt.get(id) ?? 0, this.heard.get(id) ?? 0)) return
+    this.leftOut.delete(id)
+    this.dropOrder(id)
+    const gone = this.dropped.get(id)
+    if (gone) gone.at = Date.now()
+    this.mark(id, { ...o, uncertain: undefined, notFound: true })
+  }
+
+  private save(order: Order) {
+    const { id } = order
+    this.fills.save?.({ order, newest: this.newest.get(id) || undefined, sized: this.sized.has(id) || undefined, goneAt: order.notFound ? this.dropped.get(id)?.at : undefined })
+  }
+
+  private mark(id: string, order: Order) {
+    const gone = this.dropped.get(id)
+    if (gone) gone.order = order
+    else this.orders.set(id, order)
+    this.save(order)
+    this.onList?.(this.known(order))
+    this.emit()
   }
 
   /** Take in a read of the positions, unless they are from one asked for later. */
@@ -739,8 +799,9 @@ export class AccountStore {
    * `asOf`: the readMark when it was asked for (none: it settles nothing).
    * `whole`: false for an order whose read is merged again once complete: it is
    * news like any other, but only the complete read settles a conflict.
+   * `row`: from a list that can't answer for an order that the live list left out (`LEFT_OUT`).
    */
-  private mergeOrder(report: Order, source: OrderSource, asOf = 0, whole = true): boolean {
+  private mergeOrder(report: Order, source: OrderSource, asOf = 0, whole = true, row = false): boolean {
     if (report.accountNumber && report.accountNumber !== this.accountNumber) return false
     if (!report.id || report.id === 'undefined') return false
     const listed = this.orders.get(report.id)
@@ -783,8 +844,12 @@ export class AccountStore {
     const wasShort = prev && lacks(prev, legs)
     const full = !short && rank(o.status) > 0 && !unreadOf(o).length
     if (!short && !unreadOf(o, ['legs', 'quantity']).length && (fresh || o.status === 'Filled')) this.sized.add(o.id)
+    // Says whether an order that a list left out works: its own read, a list that has it, the stream, our own request, or its end from anywhere.
+    const answers = !past && rank(o.status) > 0 && (verdict === 'take' || (verdict === 'keep' && o.status === prev?.status)) && (source !== 'rest' || isTerminal(o.status) || (fresh && whole && !row))
+    const omitted = doubt === LEFT_OUT || this.leftOut.has(o.id)
+    if (answers) this.leftOut.delete(o.id)
     // The answer that ends a doubt.
-    const clears = !!doubt && fresh && full && verdict !== 'conflict'
+    const clears = !!doubt && full && verdict !== 'conflict' && (doubt === LEFT_OUT || fresh) && (omitted ? answers : fresh)
     const tied = !!prev && (o.updatedAt ?? prev.updatedAt) === (prev.updatedAt ?? o.updatedAt) && sameState(o, prev)
     // The same version as in a read asked for since: that one stays.
     const early = tied && source === 'rest' && asOf < (this.readAt.get(o.id) ?? 0)
@@ -796,7 +861,7 @@ export class AccountStore {
     const lacking = wasShort ?? short
     // The last report may lack a status even when the cached one wins a timestamp tie.
     const unreadStatus = !past && !rank(o.status) ? "the status can't be read" : undefined
-    const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? unreadStatus ?? this.unsized(merged, legs))
+    const why = clears && fresh ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? unreadStatus ?? this.unsized(merged, legs))
     if (why) merged = inDoubt(merged, why, legs)
     else if (doubt && !clears && take) merged = { ...merged, uncertain: doubt, missingLegs: prev.missingLegs }
     let settled = false
@@ -836,7 +901,10 @@ export class AccountStore {
     // lists it, unless it is known to be finished.
     const news = source === 'stream' || asOf >= Math.max(this.listedSeq, gone?.left ?? 0)
     const list = !!listed || (source === 'ack' ? !(gone?.left && isTerminal(merged.status)) : news && !(gone?.left && past))
-    if (!this.disposed) this.fills.save?.({ order: merged, newest: newest || undefined, sized: this.sized.has(o.id) || undefined })
+    // That tastytrade has no such order stands until it ended or is news.
+    const notFound = (!list && !isTerminal(merged.status) && prev?.notFound) || undefined
+    if (merged.notFound !== notFound) merged = { ...merged, notFound }
+    if (!this.disposed) this.save(merged)
     if (merged === had && (listed || !list)) {
       if (opened) this.onUnclear?.(o.id)
       return grew && !!listed
@@ -850,6 +918,7 @@ export class AccountStore {
     else this.dropped.set(o.id, { order: merged, at: merged.localAt })
     if (opened) this.onUnclear?.(o.id)
     this.onOrder?.(merged, source)
+    if (omitted && clears) this.onList?.(this.known(merged))
     // Heard again and the same: nobody is sent that a second time.
     return list && (grew || !listed || JSON.stringify(shown(merged)) !== JSON.stringify(shown(listed)))
   }
@@ -860,9 +929,9 @@ export class AccountStore {
     return this.order(o.id)
   }
 
-  /** An order fetched on purpose (reconciliation): same merge rules. `asOf`: readMark when it was requested. */
-  observeOrder(o: Order, asOf?: number) {
-    if (this.mergeOrder(o, 'rest', asOf)) this.emit()
+  /** An order fetched on purpose (reconciliation): same merge rules. `asOf`: readMark when it was requested. `row`: it is from the order history, or from an incomplete list. */
+  observeOrder(o: Order, asOf?: number, row?: boolean) {
+    if (this.mergeOrder(o, 'rest', asOf, true, row)) this.emit()
   }
 
   /** An order in an answer that just arrived, before whoever asked for it has checked the whole read and merges that (observeOrder). */
@@ -976,17 +1045,17 @@ export class AccountStore {
     const here = this.orders.get(id) ?? this.dropped.get(id)?.order
     const saved = here ? undefined : this.fills.load?.(id)
     if (!saved) return here
-    this.dropped.set(id, { order: saved.order, at: Date.now(), left: isTerminal(saved.order.status) ? undefined : this.listedSeq || undefined })
+    this.dropped.set(id, { order: saved.order, at: saved.goneAt ?? Date.now(), left: isTerminal(saved.order.status) ? undefined : this.listedSeq || undefined })
     this.lastWord.set(id, { says: '', at: 0, other: 0, first: 0 })
     if (saved.newest) this.newest.set(id, saved.newest)
     if (saved.sized) this.sized.add(id)
     return saved.order
   }
 
-  /** The orders not listed, those saved ones included that a send may depend on. */
+  /** The orders not listed, those saved ones included that a send may depend on. One that tastytrade says it does not have ages out, also when it is loaded again. */
   private unlisted(): Order[] {
     for (const id of this.fills.open?.() ?? []) this.mine(id)
-    return [...this.dropped.values()].map((x) => x.order)
+    return [...this.dropped].filter(([id, x]) => !x.order.notFound || Date.now() - x.at <= KEEP_TERMINAL_MS || this.unclear(id)).map(([, x]) => x.order)
   }
 
   /** Every order there is a record of, listed or not and whatever became of it. */
@@ -1030,11 +1099,12 @@ export class AccountStore {
    * and those a read showed working that was asked for since the last resync
    * was, or that first told us of them since. That resync's list lacked them,
    * but which of the two is newer is not known.
-   * One that is `uncertain` counts wherever it is, unless it ended.
+   * One that is `uncertain` counts wherever it is, unless it ended. So does one
+   * that tastytrade says it does not have: its reads can lag behind.
    */
   openOrders(): Order[] {
     const heardSince = (id: string) => Math.max(this.readAt.get(id) ?? 0, this.lastWord.get(id)?.first ?? 0) >= this.listAsked
-    return [...this.workingOrders(), ...this.stillOpen(this.unlisted().filter((o) => o.uncertain || heardSince(o.id)))]
+    return [...this.workingOrders(), ...this.stillOpen(this.unlisted().filter((o) => o.uncertain || o.notFound || heardSince(o.id)))]
   }
 
   private stillOpen(orders: Order[]): Order[] {

@@ -273,6 +273,8 @@ export interface Order {
    * ended counts all the same.
    */
   uncertain?: string
+  /** a list left it out, and tastytrade has no such order: it is no longer listed, and goes on counting before a send for a day */
+  notFound?: boolean
   /** the legs it is known to have and the report shown leaves out, or has as another type: `wholeOrder` has them all */
   missingLegs?: LegKnown[]
 }
@@ -837,6 +839,8 @@ export interface IntentBrokerOrder {
   cancellable?: boolean
   /** as on the order: what tastytrade's reports of it disagree in, while they do */
   uncertain?: string
+  /** as on the order */
+  notFound?: boolean
 }
 
 /** Broker lifecycle of what an intent sent. */

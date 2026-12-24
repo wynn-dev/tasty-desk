@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { executedLeg, filledOf, fillsCover, orderStatusText, wholeOrder } from '@tasty-desk/core'
-import { replacedText, replacements, unsureText } from '@tasty-desk/core/replaced'
+import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import type {
   Account,
   AccountSnapshot,
@@ -530,10 +530,10 @@ export const TOOLS: ToolDef[] = [
       const s = ctx.session()
       const today = a.status === 'today' ? await s.todayOrders(a.accountNumber) : undefined
       const { orders } = s.snapshot(a.accountNumber)
-      const { works, replacedBy, maybeReplacedBy } = replacements({ orders: [...orders, ...(today ?? [])], intents: ctx.engine().list(a.accountNumber) })
+      const { works, replacedBy, maybeReplacedText } = replacements({ orders: [...orders, ...(today ?? [])], intents: ctx.engine().list(a.accountNumber) })
       const statusOf = (o: Order) => {
-        const [by, maybeBy] = [replacedBy(o), maybeReplacedBy(o)]
-        return by ? replacedText(o, by) : maybeBy ? unsureText(maybeBy) : orderStatusText(o)
+        const by = replacedBy(o)
+        return by ? replacedText(o, by) : (maybeReplacedText(o) ?? orderStatusText(o))
       }
       return (today ?? orders.filter(works)).map((o) => ({
         id: o.id,

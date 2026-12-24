@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccountStore, compareVersions, withFills, type OrderBook } from '../src/account'
 import { executedOf, orderStatus, orderStatusText, wholeOrder } from '../src/orderStatus'
-import type { Transport } from '../src/api/http'
+import { ApiError, type Transport } from '../src/api/http'
 import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
 import { orderWords } from '../src/orderWords'
+import { workingOrders } from '../src/replaced'
 import type { Order } from '../src/types'
 
 // Order-safety review, round 3: an account is not tradable until the resync
@@ -71,6 +72,11 @@ const until = async (f: () => boolean, what = 'condition', ms = 3000) => {
   }
 }
 
+/** tastytrade has no such order */
+const gone = (): never => {
+  throw new ApiError('Not found', 404)
+}
+
 let open: Brokerage | undefined
 afterEach(() => {
   open?.stop()
@@ -89,7 +95,12 @@ async function synced() {
     single: (): unknown => {
       throw new Error('HTTP 503')
     },
-    singles: 0
+    singles: 0,
+    /** answers GET orders, once set */
+    history: undefined as unknown[] | undefined,
+    /** answers GET orders/<id> of any other order, and which were asked for */
+    others: {} as Record<string, () => unknown>,
+    asked: [] as string[]
   }
   const transport = {
     async request(_m: string, path: string) {
@@ -104,6 +115,13 @@ async function synced() {
         ctl.singles++
         await tick(1)
         return { data: ctl.single() }
+      }
+      if (path.endsWith('/orders') && ctl.history) return { data: { items: ctl.history } }
+      const id = path.split('/orders/')[1]
+      if (id && ctl.others[id]) {
+        ctl.asked.push(id)
+        await tick(1)
+        return { data: ctl.others[id]!() }
       }
       throw new Error(`no route ${path}`)
     },
@@ -513,33 +531,39 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     await tick(10)
     socket().order(raw('Contingent', { at: 100 }))
     const early = store.readMark
+    ctl.single = gone
     await store.resync() // the live list has no orders
-    expect(store.order('7')).toBeUndefined()
+    await until(() => !store.order('7'), 'the removal')
     expect(b.accountUnavailable('A1')).toMatch(/both In Flight and Contingent/)
-    // asked for after the conflict but before the removal: settles it, and does not list the order again
+    // asked for after the conflict but before the removal: settles nothing, and does not list the order again
     store.observeOrder(mapOrder(kept), early)
-    expect(b.accountUnavailable('A1')).toBeUndefined()
+    expect(b.accountUnavailable('A1')).toMatch(/both In Flight and Contingent/)
     expect(store.order('7')).toBeUndefined()
     // asked for since: tastytrade still has it
     store.observeOrder(mapOrder(kept), store.readMark)
     expect(store.order('7')?.status).toBe('In Flight')
+    expect(b.accountUnavailable('A1')).toBeUndefined()
     expect(ctl.singles).toBeGreaterThan(0)
   })
 
   it('M7: an answer asked for before an order left the list, or older than what is known, does not bring it back', async () => {
-    const { b, socket } = await synced()
+    const { b, ctl, socket } = await synced()
     const store = b.store('A1')
     socket().order(raw('Live', { at: 100 }))
     await tick(10)
     const early = store.readMark
+    ctl.single = gone
     await store.resync()
+    await until(() => !store.order('7'), 'the removal')
     store.observeOrder(mapOrder(raw('Live', { at: 100 })), early)
     store.observeOrder(mapOrder(raw('Live', { at: 200 }))) // no mark: nothing says when it was asked for
     expect(store.order('7')).toBeUndefined()
+    expect(store.recordOf('7')!.notFound).toBe(true)
     store.observeOrder(mapOrder(raw('Live', { at: 100 })), store.readMark)
     expect(store.order('7')).toBeUndefined()
     socket().order(raw('Live', { at: 300 }))
     expect(store.order('7')?.status).toBe('Live')
+    expect(store.recordOf('7')!.notFound).toBeUndefined()
   })
 
   it('M13: a read asked for before the latest complete resync never lists an order that resync left out', async () => {
@@ -549,7 +573,9 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     // known before, and gone twice
     socket().order(live)
     await tick(10)
+    ctl.single = gone
     await store.resync()
+    await until(() => !store.order('7'), 'the removal')
     const between = store.readMark
     await store.resync()
     store.observeOrder(mapOrder(live), between)
@@ -563,9 +589,10 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     ctl.hold = true
     const p = store.resync()
     store.observeOrder(mapOrder({ ...live, id: 9 }), before)
+    ctl.others[9] = gone
     ctl.lives.at(-1)!.ok([])
     await p
-    expect(store.order('9')).toBeUndefined()
+    await until(() => !store.order('9'), 'the removal')
     // asked for since, or just created: listed
     store.observeOrder(mapOrder(live), store.readMark)
     store.upsertOrder(mapOrder({ ...live, id: 10 }))
@@ -574,7 +601,7 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
 
   // By what was asked for and heard first, and never by the clock: that may stand still between the two, or be set back.
   for (const [clock, later] of [['in the same millisecond', 0], ['with the clock set back in between', -5000], ['a while later', 5000]] as const)
-    it(`a resync whose list lacks an order drops one the stream told before it was asked for, and keeps one told since: ${clock}`, async () => {
+    it(`a resync whose list lacks an order asks for one the stream told before it was asked for, and not for one told since: ${clock}`, async () => {
       const { b, ctl, socket } = await synced()
       const store = b.store('A1')
       const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
@@ -588,7 +615,7 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
         socket().order({ ...raw('Live', { at: 100 }), id: 8 })
         ctl.lives.at(-1)!.ok([])
         await done
-        expect(store.workingOrders().map((o) => o.id)).toEqual(['8'])
+        expect(store.workingOrders().map((o) => [o.id, orderStatusText(o)])).toEqual([['7', 'Live, unconfirmed'], ['8', 'Live']])
       } finally {
         now.mockRestore()
       }
@@ -608,20 +635,283 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
   })
 
   it('M14: an acknowledgement lists an order that left the list, unless it is known to be finished', async () => {
-    const { b, socket } = await synced()
+    const { b, ctl, socket } = await synced()
     const store = b.store('A1')
     const live = raw('Live', { at: 100 })
     const early = store.readMark
     socket().order(live)
     await tick(10)
+    ctl.single = gone
     await store.resync()
-    expect(store.order('7')).toBeUndefined()
+    await until(() => !store.order('7'), 'the removal')
     store.observeOrder(mapOrder({ ...live, id: 8, status: 'Filled', 'updated-at': 200 }), early)
     store.upsertOrder(mapOrder(live))
     store.upsertOrder(mapOrder({ ...live, id: 8 }))
     expect(store.workingOrders().map((o) => o.id)).toEqual(['7'])
     // 8 never was on the list, so nothing took it off: it is listed, as finished.
     expect(store.order('8')?.status).toBe('Filled')
+  })
+})
+
+describe('a complete list of live orders that leaves one out', () => {
+  const at = (status: string, id: number, from?: number) => ({ ...raw(status, { at: status === 'Live' ? 100 : Date.now(), remaining: status === 'Filled' ? '0' : '1' }), id, 'replaces-order-id': from, 'price-effect': 'Debit' })
+  const fails = (): never => {
+    throw new Error('HTTP 503')
+  }
+  /** what an app shows as working */
+  const working = (b: Brokerage) => workingOrders({ orders: b.snapshot('A1').orders, intents: [] }).map((o) => `${o.id} ${orderStatusText(o)}`)
+  /** the orders that hold back what is sent in their symbol */
+  const held = (b: Brokerage) => b.store('A1').uncertainIn('AAPL').map((o) => o.id)
+  const settled = (b: Brokerage) => until(() => !held(b).length, 'the answers')
+  /** 11 works, as the stream told, and with `to` was changed to 12. Nothing is answered about either yet. */
+  const told = async (to = true) => {
+    const x = await synced()
+    x.socket().order(at('Live', 11))
+    if (to) x.socket().order(at('Live', 12, 11))
+    await tick(10)
+    expect(working(x.b)).toEqual([to ? '12 Live' : '11 Live'])
+    x.ctl.others = { 11: fails, 12: fails }
+    x.ctl.live = to ? [at('Live', 11)] : []
+    return x
+  }
+
+  for (const [what, answer, shown] of [
+    ['works', () => at('Live', 11), ['11 Live']],
+    ['filled', () => at('Filled', 11), []],
+    ['was cancelled', () => at('Cancelled', 11), []],
+    ['is unknown to tastytrade', gone, []]
+  ] as const)
+    it(`has that order asked for: it ${what}`, async () => {
+      const { b, ctl } = await told(false)
+      await b.store('A1').resync()
+      // however often it fails, and whatever the next lists say
+      await until(() => ctl.asked.length > 2, 'more reads')
+      await b.store('A1').resync()
+      expect(working(b)).toEqual(['11 Live, unconfirmed'])
+      expect(held(b)).toEqual(['11'])
+      ctl.others[11] = answer
+      await settled(b)
+      expect(working(b)).toEqual([...shown])
+      const n = ctl.asked.length
+      await tick(40)
+      expect(ctl.asked).toHaveLength(n)
+      // One that ended or is gone is asked for no more.
+      if (!shown.length) await b.store('A1').resync()
+      await tick(20)
+      expect(ctl.asked).toHaveLength(n)
+    })
+
+  for (const [what, answer, shown] of [
+    ['works', () => at('Live', 12, 11), ['12 Live']],
+    ['filled', () => at('Filled', 12, 11), []],
+    ['was rejected while nobody heard it', () => at('Rejected', 12, 11), ['11 Live']],
+    ['is unknown to tastytrade', gone, ['11 Live']]
+  ] as const)
+    it(`although it took the place of one that the list has: it ${what}. Both are shown until then, that one as unconfirmed`, async () => {
+      const { b, ctl } = await told()
+      const seen = new Set<string>()
+      const watch = () => seen.add(working(b).join())
+      const off = vi.spyOn(b.store('A1') as any, 'emit').mockImplementation(watch)
+      await b.store('A1').resync()
+      await until(() => ctl.asked.length > 1, 'more reads')
+      expect(working(b)).toEqual(['12 Live, unconfirmed', '11 Live'])
+      expect(held(b)).toEqual(['12'])
+      ctl.others[12] = answer
+      await settled(b)
+      off.mockRestore()
+      expect(working(b)).toEqual([...shown])
+      expect([...seen]).toEqual([...new Set(['12 Live, unconfirmed,11 Live', shown.join()])])
+      expect(new Set(ctl.asked)).toEqual(new Set(['12']))
+      // The next such list has it asked for again, and changes nothing.
+      await b.store('A1').resync()
+      await settled(b)
+      expect(working(b)).toEqual([...shown])
+    })
+
+  it('is not made certain by a history, and what such a one or a newer list says of it counts', async () => {
+    const { b, ctl } = await told()
+    await b.store('A1').resync()
+    // asked for before the list was there
+    const early = b.store('A1').readMark
+    await b.store('A1').resync()
+    b.store('A1').observeOrder(mapOrder(at('Live', 12, 11)), early)
+    expect(working(b)).toEqual(['12 Live, unconfirmed', '11 Live'])
+    // both are left out
+    ctl.live = []
+    await b.store('A1').resync()
+    expect(working(b)).toEqual(['12 Live, unconfirmed', '11 Live, unconfirmed'])
+    expect(held(b)).toEqual(['11', '12'])
+    // both are there
+    ctl.live = [at('Live', 11), at('Live', 12, 11)]
+    await b.store('A1').resync()
+    expect(working(b)).toEqual(['12 Live'])
+    expect(held(b)).toEqual([])
+  })
+
+  it('may be from a scan, unless its history has the end of that order', async () => {
+    const { b, ctl } = await told()
+    ctl.history = []
+    await b.scanOrders('A1', '2026-12-22')
+    expect(held(b)).toEqual(['12'])
+    expect(working(b)).toEqual(['12 Live, unconfirmed', '11 Live'])
+    ctl.others[12] = () => at('Live', 12, 11)
+    await settled(b)
+    const n = ctl.asked.length
+    ctl.history = [at('Rejected', 12, 11)]
+    await b.scanOrders('A1', '2026-12-22')
+    expect(held(b)).toEqual([])
+    expect(working(b)).toEqual(['11 Live'])
+    expect(ctl.asked).toHaveLength(n)
+  })
+
+  it('after several changes: the last one is asked for', async () => {
+    const { b, ctl, socket } = await told()
+    socket().order(at('Cancelled', 12, 11))
+    socket().order(at('Live', 13, 12))
+    await tick(10)
+    ctl.others[13] = fails
+    await b.store('A1').resync()
+    expect(working(b)).toEqual(['13 Live, unconfirmed'])
+    ctl.others[13] = () => at('Live', 13, 12)
+    await settled(b)
+    expect(working(b)).toEqual(['13 Live'])
+    expect(new Set(ctl.asked)).toEqual(new Set(['13']))
+  })
+
+  it('after a reconnect: an order that ended meanwhile goes after one read', async () => {
+    const { b, ctl, reconnect } = await told(false)
+    ctl.others[11] = () => at('Cancelled', 11)
+    await reconnect()
+    await until(() => ctl.asked.length > 0, 'a read')
+    await settled(b)
+    expect(working(b)).toEqual([])
+    expect(b.store('A1').order('11')?.status).toBe('Cancelled')
+    await tick(20)
+    expect(ctl.asked).toEqual(['11'])
+  })
+
+  it('has a waiting exit of a bracket asked for as well', async () => {
+    const { b, ctl, socket } = await told(false)
+    const exit = { ...at('Live', 21), status: 'Contingent', 'complex-order-id': 5, 'complex-order-tag': 'OTOCO::stop-loss-order' }
+    socket().order(exit)
+    await tick(10)
+    ctl.live = [at('Live', 11)]
+    ctl.others[21] = fails
+    await b.store('A1').resync()
+    expect(working(b)).toEqual(['21 Contingent, unconfirmed', '11 Live'])
+    ctl.others[21] = () => exit
+    await settled(b)
+    expect(working(b)).toEqual(['21 Contingent', '11 Live'])
+  })
+
+  it('of which many ended at once has four asked for at a time', async () => {
+    const { b, ctl, socket } = await told(false)
+    const ids = Array.from({ length: 30 }, (_, i) => 100 + i)
+    for (const id of ids) socket().order(at('Live', id))
+    await tick(20)
+    let most = 0
+    const api = (b as any).api as TastyApi
+    const read = api.order.bind(api)
+    let out = 0
+    api.order = async (...a) => {
+      most = Math.max(most, ++out)
+      return read(...a).finally(() => out--)
+    }
+    ctl.live = [at('Live', 11)]
+    for (const id of ids) ctl.others[id] = () => at('Filled', id)
+    await b.store('A1').resync()
+    expect(held(b)).toHaveLength(ids.length)
+    await settled(b)
+    expect(working(b)).toEqual(['11 Live'])
+    expect(most).toBe(4)
+    expect(ctl.asked.sort()).toEqual(ids.map(String))
+  })
+
+  it('is not settled by any row of the history that says it works, but by the stream, and by its end from anywhere', async () => {
+    for (const settles of ['the stream', 'its end']) {
+      const { b, ctl, socket } = await told()
+      const store = b.store('A1')
+      await store.resync()
+      const held12 = () => (expect(working(b)).toEqual(['12 Live, unconfirmed', '11 Live']), expect(held(b)).toEqual(['12']))
+      const ends = settles === 'its end'
+      // twice: the first may differ from what was known, which only a read settles, and the second agrees with it
+      for (const price of ends ? ['1.50', '1.50'] : [undefined, undefined]) {
+        ctl.history = [at('Live', 11), { ...at('Live', 12, 11), ...(price && { price }) }]
+        await b.todayOrders('A1')
+        held12()
+        await b.scanOrders('A1', '2026-12-22')
+        for (const o of ctl.history) store.observeOrder(mapOrder(o), store.readMark, true)
+        held12()
+      }
+      const n = ctl.asked.length
+      await until(() => ctl.asked.length > n, 'another read')
+      if (ends) ctl.history = [at('Rejected', 12, 11)]
+      if (ends) await b.todayOrders('A1')
+      else socket().order({ ...at('Live', 12, 11), 'updated-at': 200 })
+      await settled(b)
+      expect(working(b)).toEqual([ends ? '11 Live' : '12 Live'])
+    }
+  })
+
+  it('is not settled by a report without a status, nor by the history after it', async () => {
+    const { b, ctl, socket } = await told()
+    const store = b.store('A1')
+    await store.resync()
+    socket().order({ ...at('Live', 12, 11), status: 'Unrecognized', 'updated-at': 200 })
+    await until(() => store.order('12')?.updatedAt === 200, 'the report')
+    for (const updated of [200, 300]) {
+      store.observeOrder(mapOrder({ ...at('Live', 12, 11), 'updated-at': updated }), store.readMark, true)
+      expect(held(b)).toEqual(['12'])
+    }
+    ctl.others[12] = () => ({ ...at('Live', 12, 11), 'updated-at': 300 })
+    await settled(b)
+    expect(working(b)).toEqual(['12 Live'])
+  })
+
+  it('does not outrank what is heard while that order is asked for', async () => {
+    const { b, ctl, socket } = await told(false)
+    let n = 0
+    ctl.others[11] = () => {
+      if (++n === 1) socket().order({ ...at('Live', 11), price: '2', 'updated-at': 200 })
+      return gone()
+    }
+    await b.store('A1').resync()
+    await until(() => n === 1 && b.store('A1').order('11')?.price === 2, 'the change')
+    // that is what settles it, and no answer that was on its way
+    await tick(20)
+    expect(working(b)).toEqual(['11 Live'])
+    expect(held(b)).toEqual([])
+    expect(n).toBe(1)
+  })
+
+  it('counts for nothing when it leaves none out, or is older than the report of that order', async () => {
+    const { b, ctl, socket } = await told()
+    const store = b.store('A1')
+    // the old one's end is late
+    ctl.live = [at('Live', 11), at('Live', 12, 11)]
+    await store.resync()
+    expect(working(b)).toEqual(['12 Live'])
+    // the change is heard while the list is on its way
+    ctl.hold = true
+    const p = store.resync()
+    socket().order(at('Live', 13, 12))
+    ctl.lives.at(-1)!.ok(ctl.live)
+    await p
+    expect(working(b)).toEqual(['13 Live'])
+    expect(held(b)).toEqual([])
+    expect(ctl.asked).toEqual([])
+  })
+
+  it('leaves another doubt about an order as it is, and one that was replaced stays so', async () => {
+    const { b, ctl, socket } = await told()
+    socket().order({ ...at('Live', 11), editable: true })
+    await tick(10)
+    ctl.live = [at('Live', 12, 11)]
+    ctl.others[11] = gone
+    await b.store('A1').resync()
+    await until(() => ctl.asked.length > 1, 'more reads')
+    expect(held(b)).toEqual(['11'])
+    expect(working(b)).toEqual(['12 Live'])
   })
 })
 
@@ -838,7 +1128,7 @@ describe('an order whose reports disagree is uncertain until a full read asked f
   })
 
   it('is still listed, to be cancelled, when a list lacks it', async () => {
-    const { b, socket } = await synced()
+    const { b, ctl, socket } = await synced()
     const store = b.store('A1')
     socket().order(both())
     await tick(10)
@@ -852,7 +1142,9 @@ describe('an order whose reports disagree is uncertain until a full read asked f
     expect(store.order('7')!.uncertain).toBeTruthy()
     store.observeOrder(mapOrder(both({ 'updated-at': 300 })), store.readMark)
     expect(store.order('7')!.uncertain).toBeUndefined()
+    ctl.single = gone
     await store.resync()
+    await until(() => !store.order('7'), 'the removal')
     expect(b.snapshot('A1').orders).toEqual([])
   })
 

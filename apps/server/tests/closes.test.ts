@@ -1252,7 +1252,7 @@ describe('against the simulator', () => {
       expect(review.summary).toEqual([
         `Cancel complex order ${s.group}: 2 open orders`,
         expect.stringMatching(new RegExp(`^#${s.entry.id} entry of `)),
-        expect.stringMatching(new RegExp(`^#${s.stop.id} stop loss of .* Contingent, as last seen; tastytrade doesn't show it now$`)),
+        expect.stringMatching(new RegExp(`^#${s.stop.id} stop loss of .* Contingent, unconfirmed, as last seen; tastytrade doesn't show it now$`)),
         `The entry #${s.entry.id} filled 1 of 2: after this cancel that position is without these exits`,
         'Account 5WT00002'
       ])

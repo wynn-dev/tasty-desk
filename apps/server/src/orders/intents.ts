@@ -497,15 +497,15 @@ export class IntentStore {
     return this.db.query('SELECT action, symbol, instrument_type AS instrumentType, quantity FROM order_legs WHERE env = ? AND account = ? AND order_id = ?').all(env, account, orderId) as LegKnown[]
   }
 
-  /** Keep a copy of the account's record of an order. */
+  /** Keep a copy of the account's record of an order. One without a status is known only by its fills (`fillRecords`). */
   saveOrder(env: Env, account: string, { order: { localAt: _l, settled: _s, ...o }, ...marks }: SavedOrder) {
     this.db
       .query(
         `INSERT INTO order_records (env, account, order_id, complex_order_id, replaces_order_id, open, record) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET complex_order_id = excluded.complex_order_id, replaces_order_id = excluded.replaces_order_id, open = excluded.open, record = excluded.record
-           WHERE record != excluded.record`
+           WHERE record != excluded.record OR open != excluded.open`
       )
-      .run(env, account, o.id, o.complexOrderId ?? null, o.replacesOrderId ?? null, !!o.uncertain || (!isDone(o) && !!(o.complexOrderId || o.replacesOrderId)), JSON.stringify({ ...marks, order: { ...o, unread: o[UNREAD] } }))
+      .run(env, account, o.id, o.complexOrderId ?? null, o.replacesOrderId ?? null, !!o.uncertain || (!!o.status && !isDone(o)), JSON.stringify({ ...marks, order: { ...o, unread: o[UNREAD] } }))
   }
 
   /**
@@ -592,7 +592,7 @@ export class IntentStore {
     return { ...marks, order: { ...o, [UNREAD]: unread } }
   }
 
-  /** The orders whose record is uncertain, or had not ended and is or was in a group (any that took the place of another may have been). */
+  /** The orders whose record is uncertain or had not ended. */
   openOrders(env: Env, account: string): string[] {
     return (this.db.query('SELECT order_id AS id FROM order_records WHERE env = ? AND account = ? AND open').all(env, account) as { id: string }[]).map((r) => r.id)
   }

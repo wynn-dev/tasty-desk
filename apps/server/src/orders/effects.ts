@@ -148,18 +148,27 @@ export function reservedBy(leg: Leg, orders: Order[], gone: string[]): number | 
 export function otherCloses(leg: Leg, store: OrderBook, sends: IntentRow[], reserved: (bracket: string) => number | undefined): OtherClose[] {
   const same = sameSide(leg)
   const working = store.openOrders()
+  // That it replaced one may be known only from our own change.
+  const before = (o: Order) => o.replacesOrderId ?? sends.find((r) => r.operation === 'replace' && r.broker?.orderId === o.id)?.targetOrderId
+  const groupOf = (o: Order) => o.complexOrderId ?? store.groupIdOf(o.id)
+  const placeOf = (o: Order, among = working): string => {
+    const group = groupOf(o)
+    if (group) return `group ${group}`
+    const was = among.find((x) => x.id === before(o))
+    return was ? placeOf(was, among.filter((x) => x !== o)) : o.id
+  }
   const found = new Map<string, OtherClose>()
   for (const o of working) {
     const l = o.legs.find(same)
     if (!l) continue
-    const group = o.complexOrderId ?? store.groupIdOf(o.id)
+    const group = groupOf(o)
     // Only a bracket exit counts through its group below. Without a tag,
     // look for the group's trigger on the opposite side of this position.
     if (o.status === 'Contingent' && group) {
       const tagged = [...store.lineage(o.id).values()].find((x) => x?.complexOrderTag)
       if (tagged ? bracketRole(tagged) === 'exit' : store.records().some((x) => bracketRole(x) === 'entry' && x.legs.some(makesIt(leg)) && store.groupIdOf(x.id) === group)) continue
     }
-    const place = group ? `group ${group}` : working.some((x) => x.id === o.replacesOrderId) ? o.replacesOrderId! : o.id
+    const place = placeOf(o)
     const quantity = l.remainingQuantity ?? l.quantity
     if (quantity > (found.get(place)?.quantity ?? 0)) found.set(place, { what: `order #${o.id}`, quantity })
   }

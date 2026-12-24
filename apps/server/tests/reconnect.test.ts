@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, Brokerage, describeOpenOrder, executedLeg, executedOf, isTerminal, mapOrder, ORDER_STATUS_RANK, orderStatus, orderStatusText, unreadOf, type Transport } from '@tasty-desk/core'
 import type { AccountSnapshot, LegAction, Order, OrderIntent } from '@tasty-desk/core/types'
-import { replacements } from '@tasty-desk/core/replaced'
+import { replacements, workingOrders } from '@tasty-desk/core/replaced'
 import { Store } from '../src/db'
 import { checkIntentInstruments } from '../src/mcp/guards'
 import { OrderEngine, type EnginePrincipal } from '../src/orders/engine'
@@ -49,13 +49,16 @@ function savedAsHeld(d: Awaited<ReturnType<typeof desk>>, fail = (why: string): 
   if (store.disposed) return
   const said = (x?: Record<string, any>) => x && JSON.stringify({ ...x, order: { ...x.order, localAt: undefined, settled: undefined, unread: unreadOf(x.order) } }, (_, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))
   for (const [id, x] of [...store.orders, ...store.dropped]) {
-    const held = said({ order: x.order ?? x, newest: store.newest.get(id) || undefined, sized: store.sized.has(id) || undefined })
+    const held = said({ order: x.order ?? x, newest: store.newest.get(id) || undefined, sized: store.sized.has(id) || undefined, goneAt: (x.order?.notFound && x.at) || undefined })
     const saved = said(d.engine.orderBook('A1').load!(id))
     if (held !== saved) fail(`the store holds ${held}, and saved is ${saved}`)
   }
 }
 
-async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-reconnect-')), positions: any[] = []) {
+/** What tastytrade's answer about a single order waits for, in every session and after a restart. */
+let answersWait: Promise<void> | undefined
+
+async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-reconnect-')), positions: any[] = [], unlisted: any[] = []) {
   const db = new Store(dir)
   const sent: string[] = []
   const calls: string[] = []
@@ -63,7 +66,8 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
   const heard: Order[] = []
   /** what GET .../orders/live waits for before it answers */
   const gate: { live: Promise<void> } = { live: Promise.resolve() }
-  const broker = { orders, positions, liveError: '', accounts: ['A1'] }
+  /** `unlisted`: it knows these when asked for one, and no list has them */
+  const broker = { orders, positions, unlisted, liveError: '', accounts: ['A1'] }
   const legOf = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open', fills: [] }
   const bpe = { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' }
   const transport: Transport = {
@@ -81,8 +85,9 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
           if (broker.liveError) throw new Error(broker.liveError)
           return { data: { items: structuredClone(broker.orders.filter((o) => o['account-number'] === account)) } }
         }
-        const o = broker.orders.find((x) => p === `orders/${x.id}`)
+        const o = [...broker.orders, ...broker.unlisted].find((x) => p === `orders/${x.id}`)
         await new Promise((r) => setTimeout(r, 1))
+        if (p.startsWith('orders/')) await answersWait
         if (o) return { data: structuredClone(o) }
         if (p.startsWith('orders/')) throw new ApiError('Order not found', 404)
       }
@@ -210,6 +215,7 @@ let d: Awaited<ReturnType<typeof desk>> | undefined
 afterEach(() => {
   d?.close()
   d = undefined
+  answersWait = undefined
 })
 
 /** The server stops and starts again on the same database; tastytrade then lists `orders`. */
@@ -218,7 +224,7 @@ async function restart(orders: any[], between?: (dir: string) => void) {
   d!.close(true)
   d = undefined
   between?.(dir)
-  d = await desk(orders, dir, broker.positions)
+  d = await desk(orders, dir, broker.positions, broker.unlisted)
 }
 
 const bracket = {
@@ -344,8 +350,7 @@ describe('S5: a change is never sent over a known fill', () => {
     d.socket().push('Order', half(o))
     d.broker.orders = []
     await d.reconnect()
-    await until(() => !d!.brokerage.accountUnavailable('A1'))
-    expect(d.brokerage.store('A1').order(String(o.id))).toBeUndefined()
+    await until(() => !d!.brokerage.accountUnavailable('A1') && !d!.brokerage.store('A1').order(String(o.id)))
     release()
     // judged on facts from before the resync: held back, and the late answer does not list the order again
     await expect(submit).rejects.toMatchObject({ code: 'not_connected' })
@@ -368,7 +373,7 @@ describe('S5: a change is never sent over a known fill', () => {
     await asked
     d.broker.orders = []
     await d.reconnect()
-    await until(() => !d!.brokerage.accountUnavailable('A1'))
+    await until(() => !d!.brokerage.accountUnavailable('A1') && !d!.brokerage.store('A1').order(String(o.id)))
     release()
     await expect(submit).rejects.toThrow(/A1 .*while this was being checked; nothing was sent/)
     expect(d.brokerage.store('A1').order(String(o.id))).toBeUndefined()
@@ -1260,6 +1265,8 @@ describe('S4 and S5 together: any interleaving', () => {
       }
       if (!single && !isList) return (request as any)(m, path, ...rest)
       const asked = w.clock
+      // What the store asks for because of a list, it asks before it counts that list.
+      if (single && !mine) await Promise.resolve()
       const generation = store.generation
       const askedAt = ++clock
       const askedIn = step
@@ -1270,7 +1277,7 @@ describe('S4 and S5 together: any interleaving', () => {
       // An order in a list counts as soon as that arrives, like a read of it.
       if (v && generation === store.generation) readStep = Math.max(readStep, askedIn)
       if (single) {
-        if (!v) throw new Error('HTTP 503')
+        if (!v) throw !mine && rnd() < 0.5 ? new ApiError('Order not found', 404) : new Error('HTTP 503')
         freshest = Math.max(freshest, generation)
         if (mine === 'getOrder') answer = v.status
         return { data: raw(v) }
@@ -2019,7 +2026,7 @@ describe('the last decision before a send counts everything received by then, wh
 
   for (const [name, send] of Object.entries(SENDS).filter(([name]) => name !== 'a change'))
     for (const known of [false, true])
-      it(`${name}: a slow read shows an order that the list of the whole account, asked for after it, lacks: ${known ? 'known before, so it ended' : 'new, so it may work: refused'}`, async () => {
+      it(`${name}: a slow read shows an order that the list of the whole account, asked for after it, lacks: ${!known ? 'new, so it may work: refused' : name === 'a group cancel' ? 'known before, and not in the group' : 'known before: refused until a report says that it ended'}`, async () => {
         const o = groupMember({ legs: [{ ...tenShares()[0], symbol: 'MSFT' }] })
         const fresh = send.news(o)
         const before = [o, ...(known ? [fresh] : [])]
@@ -2034,6 +2041,17 @@ describe('the last decision before a send counts everything received by then, wh
         const slow = d.brokerage.todayOrders('A1')
         d.broker.orders = [o]
         await d.brokerage.store('A1').resync()
+        await until(() => !d!.brokerage.store('A1').order(String(fresh.id)), 4000, 'tastytrade to say that it has no such order')
+        // Not found ends nothing: what it may close or open goes on counting. A group is read by itself.
+        const counts = known && name !== 'a group cancel'
+        if (counts) {
+          await expect(send.review(o)).rejects.toThrow(send.why)
+          answered.resolve()
+          await slow
+          await expect(send.review(o)).rejects.toThrow(send.why)
+          expect(d.sent).toEqual([])
+          d.socket().push('Order', { ...fresh, status: 'Cancelled', 'updated-at': Date.now() + 1000 })
+        }
         const i = await send.review(o)
         answered.resolve()
         await slow
@@ -2434,23 +2452,32 @@ describe('there is one record of an order, of what tastytrade reported; where it
     expect(d.sent).toEqual([])
   })
 
-  it('the group of an order that a list left out while its cancel was reviewed is part of that review', async () => {
-    const o = groupMember({ 'complex-order-tag': 'OTOCO::trigger-order' })
-    d = await desk([o])
-    let first = true
-    intercept(async (m, p) => {
-      if (m !== 'GET' || p !== `orders/${o.id}` || !first) return
-      first = false
-      d!.broker.orders = []
-      await d!.brokerage.store('A1').resync()
-      d!.broker.orders = [o]
-      return { data: o }
+  for (const known of [true, false])
+    it(`the group of an order that a list left out while its cancel was reviewed is part of that review${known ? '' : '; tastytrade did not know the order either, and has it again: the cancel is reviewed once more'}`, async () => {
+      const o = groupMember({ 'complex-order-tag': 'OTOCO::trigger-order' })
+      d = await desk([o])
+      let first = true
+      intercept(async (m, p) => {
+        if (m !== 'GET' || p !== `orders/${o.id}`) return
+        if (!first) return known ? { data: o } : undefined
+        first = false
+        d!.broker.orders = []
+        await d!.brokerage.store('A1').resync()
+        await until(() => !d!.brokerage.store('A1').unclear(String(o.id)))
+        d!.broker.orders = [o]
+        return { data: o }
+      })
+      const prepare = () => d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
+      let review = await prepare()
+      expect(d.engine.row(review.id)!.context.group).toBe('88')
+      if (!known) {
+        expect((await sendNow(review)).error).toMatch(/^Changed since the review: .* Live\. Nothing was sent; review it again\.$/)
+        expect(d.sent).toEqual([])
+        review = await prepare()
+      }
+      await sendNow(review)
+      expect(d.sent).toEqual([`DELETE orders/${o.id}`])
     })
-    const review = await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) })
-    expect(d.engine.row(review.id)!.context.group).toBe('88')
-    await sendNow(review)
-    expect(d.sent).toEqual([`DELETE orders/${o.id}`])
-  })
 
   it('a stock agent does cancel an order for stock alone', async () => {
     const o = rawOrder({ legs: [stock('1')] })
@@ -5150,5 +5177,419 @@ describe('a value tastytrade sent that cannot be read never decides a send', () 
   it('a finished order for an amount of money, which names no quantity, holds back no bracket', async () => {
     d = await desk([rawOrder({ status: 'Filled', 'order-type': 'Notional Market', price: undefined, legs: [{ ...leg, quantity: undefined, 'remaining-quantity': '0', fills: [{ quantity: '0.4', 'fill-price': '250' }] }] })])
     expect((await sendNow(await d.engine.preview(device(), bracket))).outcome).toBe('accepted')
+  })
+})
+
+describe('a complete list of live orders that leaves one out', () => {
+  const agentOf = (): EnginePrincipal => ({ ...device(), ref: { kind: 'agent', id: 'agent' }, owns: (r) => r.principal.kind === 'agent' })
+  /** tastytrade's answers about that order fail, until `answers` */
+  const failing = (id: unknown) => {
+    let fails = true
+    let reads = 0
+    intercept((m, p) => {
+      if (m !== 'GET' || p !== `orders/${id}`) return
+      reads++
+      if (fails) throw new Error('HTTP 503')
+    })
+    return { answers: () => (fails = false), reads: () => reads }
+  }
+  const settled = (id: unknown) => until(() => !d!.brokerage.store('A1').unclear(String(id)), 4000, 'the answer')
+  /** a sale from outside Tasty Desk */
+  const selling = (over = {}) => rawOrder({ 'price-effect': 'Credit', legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Sell to Close', fills: [] }], ...over })
+
+  for (const [who, sender] of [['a device', device], ['an agent', agentOf]] as const)
+    for (const [how, again] of [['the second list after the start', () => d!.brokerage.store('A1').resync()], ['the list after a reconnect', () => d!.reconnect()]] as const)
+      for (const omitted of [true, false])
+        it(`${omitted ? 'is' : 'control: is not'} ${how}: ${who} can't close what that order may close already`, async () => {
+          const sale = selling()
+          d = await desk([sale], undefined, [long(1)])
+          const { answers, reads } = failing(sale.id)
+          if (omitted) d.broker.orders = []
+          await again()
+          await until(() => !d!.brokerage.accountUnavailable('A1'))
+          const refused = () => expect(d!.engine.preview(sender(), close())).rejects.toThrow(/order #\d+ may already close 1/)
+          await refused()
+          if (!omitted) return expect(reads()).toBe(0)
+          expect(orderStatusText(d.brokerage.snapshot('A1').orders[0]!)).toBe('Live, unconfirmed')
+          // anything else in its symbol is held as well
+          const other = await d.engine.preview(sender(), { accountNumber: 'A1', operation: 'place', order: limitBuy() })
+          expect(await sendNow(other, sender())).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/the last list of live orders leaves it out/) })
+          await until(() => reads() > 2)
+          // it works: as before
+          d.broker.orders = [sale]
+          answers()
+          await settled(sale.id)
+          await refused()
+          expect(d.sent).toEqual([])
+          // tastytrade says it has no such order: it is no longer listed, and still counts, also after the next list
+          d.broker.orders = []
+          for (let n = 0; n < 2; n++) {
+            await d.brokerage.store('A1').resync()
+            await settled(sale.id)
+            expect(d.brokerage.snapshot('A1').orders).toEqual([])
+            await refused()
+          }
+          expect(d.sent).toEqual([])
+          // it ended: once tastytrade says so, and not before
+          d.socket().push('Order', { ...sale, status: 'Cancelled', 'updated-at': Date.now() + 5 })
+          expect((await sendNow(await d.engine.preview(sender(), close()), sender())).outcome).toBe('accepted')
+        })
+
+  it('goes on holding back another close when it was our own, also when tastytrade does not know that order', async () => {
+    d = await desk([], undefined, [long(1)])
+    const sale = await sendNow(await d.engine.preview(device(), close()))
+    expect(sale.outcome).toBe('accepted')
+    const id = sale.broker!.orderId!
+    d.broker.orders = []
+    await d.brokerage.store('A1').resync()
+    await until(() => !!d!.brokerage.store('A1').recordOf(id)?.notFound)
+    expect(d.brokerage.snapshot('A1').orders).toEqual([])
+    for (const who of [device, agentOf]) await expect(d.engine.preview(who(), close())).rejects.toThrow(`order #${id} may already close 1`)
+  })
+
+  it('goes on holding back another close when the stream told of it, also when tastytrade does not know that order', async () => {
+    d = await desk([], undefined, [long(1)])
+    const store = d.brokerage.store('A1')
+    d.socket().push('Order', selling({ id: 11 }))
+    for (let n = 0; n < 2; n++) {
+      await store.resync()
+      await until(() => !!store.recordOf('11')?.notFound)
+      expect(d.brokerage.snapshot('A1').orders).toEqual([])
+      for (const who of [device, agentOf]) await expect(d.engine.preview(who(), close())).rejects.toThrow('order #11 may already close 1')
+    }
+    expect(d.sent).toEqual([])
+  })
+
+  for (const [what, over] of [
+    ['a sale', {}],
+    ['one that replaced another', { 'replaces-order-id': 10 }],
+    ['an order in a group', { 'complex-order-id': 88, 'complex-order-tag': 'OCO::order' }],
+    ['a waiting exit', { status: 'Contingent', 'complex-order-id': 88, 'complex-order-tag': 'OTOCO::profit-order' }]
+  ] as const)
+    for (const [after, again] of [['a new login', () => d!.newSession()], ['a restart', () => restart([])]] as const)
+      it(`goes on holding back another close for a day when tastytrade does not know it, also after ${after}: ${what} from outside`, async () => {
+        const now = Date.now
+        const refused = async () => {
+          for (const who of [device, agentOf]) await expect(d!.engine.preview(who(), close())).rejects.toThrow(/(order|bracket) #(11|88) .*, so this could open a short/)
+        }
+        try {
+          d = await desk([], undefined, [long(1)])
+          d.socket().push('Order', selling({ id: 11, ...over }))
+          await d.brokerage.store('A1').resync()
+          await until(() => !!d!.brokerage.store('A1').recordOf('11')?.notFound)
+          await refused()
+          await again()
+          await refused()
+          // the day counts from the answer, not from the login
+          Date.now = () => now() + 23 * 3600_000
+          await again()
+          await refused()
+          Date.now = () => now() + 25 * 3600_000
+          d.brokerage.snapshot('A1')
+          expect((await sendNow(await d.engine.preview(device(), close()))).outcome).toBe('accepted')
+          expect(d.sent).toEqual(['POST orders'])
+        } finally {
+          Date.now = now
+        }
+      })
+
+  for (const [after, again] of [['a new login', () => d!.newSession()], ['a restart', () => restart([])]] as const) {
+    /** one sale from outside that only the stream told of, and what tastytrade says since when asked for it */
+    const told = async (since?: object) => {
+      d = await desk([], undefined, [long(1)])
+      const sale = selling({ id: 11 })
+      d.socket().push('Order', sale)
+      if (since) d.broker.unlisted = [{ ...sale, ...since }]
+      return sale
+    }
+    const reads = () => d!.calls.filter((c) => c === 'GET orders/11').length
+    const refused = async () => {
+      for (const who of [device, agentOf]) await expect(d!.engine.preview(who(), close())).rejects.toThrow('order #11 may already close 1')
+      expect(d!.sent).toEqual([])
+    }
+    const store = () => d!.brokerage.store('A1')
+
+    it(`asks after ${after} for an order that worked and that no list ever had: it holds back another close, and works`, async () => {
+      await told({})
+      await refused()
+      expect(reads()).toBe(0)
+      await again()
+      await refused()
+      await settled(11)
+      expect(reads()).toBeGreaterThan(0)
+      expect(d!.brokerage.snapshot('A1').orders.map((x) => `${x.id} ${orderStatusText(x)}`)).toEqual(['11 Live'])
+      await refused()
+    })
+
+    it(`goes on holding back another close after ${after} when tastytrade does not know the order, but today's orders had it`, async () => {
+      const sale = await told()
+      await store().resync()
+      await until(() => !!store().recordOf('11')?.notFound)
+      intercept((m, p) => m === 'GET' && p === 'orders' && { data: { items: [sale] } })
+      await d!.brokerage.todayOrders('A1')
+      await refused()
+      await again()
+      await refused()
+      await until(() => !!store().recordOf('11')?.notFound)
+      await refused()
+    })
+
+    for (const status of ['Filled', 'Cancelled'] as const)
+      it(`asks once after ${after} for an order that was ${status} meanwhile, and lets another close go out then`, async () => {
+        await told({ status, 'updated-at': Date.now() + 5 })
+        await again()
+        await settled(11)
+        expect(store().recordOf('11')!.status).toBe(status)
+        // and once only: not for each list, nor after the next login or restart
+        const asked = reads()
+        expect(asked).toBe(1)
+        await store().resync()
+        await again()
+        await store().resync()
+        expect(reads()).toBe(after === 'a restart' ? 0 : asked)
+        expect((await sendNow(await d!.engine.preview(device(), close()))).outcome).toBe('accepted')
+        expect(d!.sent).toEqual(['POST orders'])
+      })
+
+    it(`does not ask after ${after} for an order that tastytrade did not know more than a day ago, nor count it`, async () => {
+      const now = Date.now
+      try {
+        await told()
+        await store().resync()
+        await until(() => !!store().recordOf('11')?.notFound)
+        const before = reads()
+        Date.now = () => now() + 25 * 3600_000
+        await again()
+        await store().resync()
+        expect(reads()).toBe(after === 'a restart' ? 0 : before)
+        expect((await sendNow(await d!.engine.preview(device(), close()))).outcome).toBe('accepted')
+      } finally {
+        Date.now = now
+      }
+    })
+  }
+
+  const row = async (o: any) => {
+    intercept((m, p) => m === 'GET' && p === 'orders' && { data: { items: [o] } })
+    await d!.brokerage.todayOrders('A1')
+  }
+  /** What tastytrade told of `sale` before the login; the answer to the server's own read of it is still out. Returns all there is to it. */
+  const doubts: Record<string, (sale: any) => unknown> = {
+    works: () => {},
+    'is in doubt for a leg': (sale) => {
+      const whole = { ...sale, legs: [...sale.legs, { ...sale.legs[0], symbol: 'MSFT' }] }
+      d!.socket().push('Order', { ...whole, 'updated-at': sale['updated-at'] - 5 })
+      return whole
+    },
+    'is in doubt for its quantity': (sale) => {
+      d!.socket().push('Order', { ...sale, legs: [{ ...sale.legs[0], 'remaining-quantity': '0' }] })
+      return { ...sale, legs: [{ ...sale.legs[0], quantity: '2' }] }
+    },
+    'is in doubt for its status': (sale) => row({ ...sale, status: 'Cancel Requested', 'updated-at': sale['updated-at'] - 5 }),
+    'was left out of a list': () => d!.brokerage.store('A1').resync(),
+    'tastytrade did not know': async () => {
+      let first = true
+      intercept((m, p) => {
+        if (m !== 'GET' || p !== 'orders/11' || !first) return
+        first = false
+        throw new ApiError('Order not found', 404)
+      })
+      await d!.brokerage.store('A1').resync()
+      await until(() => !!d!.brokerage.store('A1').recordOf('11')?.notFound)
+    }
+  }
+  const listed = (o: any) => void (d!.broker.orders = [o])
+  /** What comes with the first list of the new session, and after it. */
+  const news: Record<string, { first?: (o: any) => unknown; then?: (o: any) => unknown }> = {
+    'nothing': {},
+    'today’s orders have it': { then: row },
+    'its first list has it': { first: listed },
+    'the next list has it': { then: (o) => (listed(o), d!.brokerage.store('A1').resync()) },
+    'the next list leaves it out too': { then: () => d!.brokerage.store('A1').resync() },
+    'tastytrade answers for it': {}
+  }
+
+  for (const [kind, over] of Object.entries({ 'a sale': {}, 'one that replaced another': { 'replaces-order-id': 10 }, 'an order in a group': { 'complex-order-id': 88, 'complex-order-tag': 'OCO::order' } }))
+    for (const [doubt, doubted] of Object.entries(doubts))
+      it(`means the same in a new session as in the one before: ${kind} that ${doubt}`, async () => {
+        const listAgain = () => d!.brokerage.store('A1').resync()
+        /** Everything shown, known and sent, with `again` as the start of the session or no more than a list. */
+        const all = async (what: string, again: () => unknown) => {
+          const answer = Promise.withResolvers<void>()
+          answersWait = answer.promise
+          d = await desk([], undefined, [long(1)])
+          const sale = selling({ id: 11, ...over })
+          d.broker.unlisted = [sale]
+          d.socket().push('Order', sale)
+          const whole = ((await doubted(sale)) as any) ?? sale
+          d.broker.unlisted = [whole]
+          const said: unknown[] = []
+          const look = () => {
+            const { status, uncertain, missingLegs, notFound } = d!.brokerage.store('A1').recordOf('11')!
+            said.push({ listed: d!.brokerage.snapshot('A1').orders.map((x) => [x.id, orderStatusText(x), x.uncertain]), status, uncertain, missingLegs, notFound })
+          }
+          news[what]!.first?.(whole)
+          await again()
+          look()
+          await news[what]!.then?.(whole)
+          if (what === 'tastytrade answers for it') {
+            answer.resolve()
+            // a restart lists twice: an answer asked for before the second list settles nothing, and the order is asked for again
+            await settled(11)
+          } else await new Promise((r) => setTimeout(r, 15))
+          look()
+          for (const request of [{ accountNumber: 'A1', operation: 'place' as const, order: limitBuy() }, close()])
+            said.push(await (async () => sendNow(await d!.engine.preview(device(), request)))().then((r) => [r.outcome, r.error], (e) => (e as Error).message))
+          said.push(d.sent)
+          d.close()
+          d = undefined
+          answer.resolve()
+          return said
+        }
+        for (const what of Object.keys(news)) {
+          const same = await all(what, listAgain)
+          expect({ after: 'a new login', what, said: await all(what, () => d!.newSession()) }).toEqual({ after: 'a new login', what, said: same })
+          expect({ after: 'a restart', what, said: await all(what, () => restart(d!.broker.orders)) }).toEqual({ after: 'a restart', what, said: same })
+        }
+      }, 20_000)
+
+  it('an uncertain order holds back another close however long it takes', async () => {
+    const now = Date.now
+    try {
+      d = await desk([], undefined, [long(1)])
+      failing(11)
+      d.socket().push('Order', selling({ id: 11 }))
+      await d.brokerage.store('A1').resync()
+      Date.now = () => now() + 72 * 3600_000
+      await d.newSession()
+      await expect(d.engine.preview(device(), close())).rejects.toThrow(/#11/)
+      expect(d.sent).toEqual([])
+    } finally {
+      Date.now = now
+    }
+  })
+
+  for (const [what, over] of [['an order', {}], ['an exit', { 'complex-order-id': 88, 'complex-order-tag': 'OCO::order' }]] as const)
+    for (const says of ['its report', 'only our own change'])
+      it(`counts once with ${what} that shows again, when tastytrade does not know the one that replaced it: ${says} says that it did`, async () => {
+        const o = selling(over)
+        const next = { ...o, id: 11, price: '1.1', 'complex-order-id': undefined, 'complex-order-tag': undefined, ...(says === 'its report' && { 'replaces-order-id': o.id }) }
+        d = await desk([o], undefined, [long(2)])
+        const store = d.brokerage.store('A1')
+        intercept((m, p, _query, _usual, body) => {
+          if (m === 'GET' || !p.startsWith(`orders/${o.id}`)) return
+          return { data: p.endsWith('/dry-run') ? { order: { ...o, ...body }, 'buying-power-effect': { 'change-in-buying-power': '1', 'change-in-buying-power-effect': 'Debit' } } : { ...next, ...body } }
+        })
+        if (says !== 'its report') expect((await sendNow(await d.engine.preview(device(), { ...change(o.id), changes: { ...change(o.id).changes, priceEffect: 'Credit' } }))).outcome).toBe('accepted')
+        d.socket().push('Order', next)
+        await store.resync()
+        await until(() => !!store.recordOf('11')?.notFound)
+        expect(store.openOrders().map((x) => x.id)).toEqual([String(o.id), '11'])
+        await expect(d.engine.preview(device(), close(2))).rejects.toThrow(/You hold 2 AAPL and order #\d+ may already close 1, so/)
+        expect((await sendNow(await d.engine.preview(device(), close()))).outcome).toBe('accepted')
+      })
+
+  for (const what of ['a check', 'a read of that order'])
+    it(`says nothing any more once its login ended: ${what} that was still out`, async () => {
+      const o = rawOrder()
+      d = await desk([o])
+      const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+      const path = what === 'a check' ? 'orders/live' : `orders/${o.id}`
+      let out = false
+      intercept(async (m, p) => {
+        if (m !== 'GET' || p !== path || out) return
+        out = true
+        asked.resolve()
+        await held.promise
+        if (p !== 'orders/live') throw new ApiError('Order not found', 404)
+        return { data: { items: [] } }
+      })
+      let check: Promise<unknown> | undefined
+      if (what === 'a check') check = d.brokerage.scanOrders('A1', '2026-01-01').catch(() => {})
+      else {
+        d.broker.orders = []
+        await d.brokerage.store('A1').resync()
+      }
+      await asked.promise
+      d.broker.orders = [o]
+      await d.newSession()
+      await settled(o.id)
+      held.resolve()
+      await check
+      await new Promise((r) => setTimeout(r, 20))
+      expect(d.brokerage.snapshot('A1').orders.map((x) => `${x.id} ${orderStatusText(x)}`)).toEqual([`${o.id} Live`])
+      savedAsHeld(d)
+    })
+
+  /** o was changed from here. Only that says which order took its place, as far as tastytrade's reports go. */
+  async function changed() {
+    const o = rawOrder()
+    d = await desk([o])
+    const i = await sendNow(await d.engine.preview(device(), change(o.id)))
+    const to = i.broker!.orderId!
+    const next = rawOrder({ id: Number(to), price: '1.1' })
+    d.socket().push('Order', next)
+    const said = () => orderStatusText(d!.engine.view(i.id)!.broker!.orders.find((x) => x.id === to)!)
+    const working = () => workingOrders({ orders: d!.brokerage.snapshot('A1').orders, intents: [d!.engine.view(i.id)!] }).map((x) => `${x.id} ${orderStatusText(x)}`)
+    await until(() => said() === 'Live')
+    expect(working()).toEqual([`${to} Live`])
+    const { answers, reads } = failing(to)
+    d.broker.orders = [o]
+    return { o, to, next, i, said, working, answers, reads }
+  }
+
+  for (const [what, status] of [['rejected', 'Rejected'], ['not known to tastytrade', undefined]] as const)
+    it(`and has the one that we changed to it: the new one was ${what}, so the old one works, and can be cancelled`, async () => {
+      const { o, to, next, said, working, answers } = await changed()
+      await d!.brokerage.store('A1').resync()
+      expect(said()).toBe('Live, unconfirmed')
+      expect(working()).toEqual([`${to} Live, unconfirmed`])
+      if (status) intercept((m, p) => m === 'GET' && p === `orders/${to}` && { data: { ...next, status, 'updated-at': Date.now() } })
+      answers()
+      await settled(to)
+      expect(working()).toEqual([`${o.id} Live`])
+      expect(said()).toBe(status ?? 'Live, unconfirmed')
+      await sendNow(await d!.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) }))
+      expect(d!.sent.at(-1)).toBe(`DELETE orders/${o.id}`)
+      // and it stays so after a restart
+      if (status) return
+      await restart([o])
+      expect(d!.brokerage.store('A1').recordOf(to)).toMatchObject({ status: 'Live', notFound: true })
+      // unless tastytrade reports it after all
+      d!.socket().push('Order', { ...next, 'updated-at': Date.now() })
+      expect(d!.brokerage.store('A1').recordOf(to)!.notFound).toBeUndefined()
+      expect(orderStatusText(d!.brokerage.store('A1').recordOf(to)!)).toBe('Live')
+    })
+
+  it('and has the one that we changed to it: no order goes out in its symbol because today\'s orders or a check say that the new one works', async () => {
+    const { o, to, next, i, working, answers, reads } = await changed()
+    await d!.brokerage.store('A1').resync()
+    intercept((m, p) => m === 'GET' && p === 'orders' && { data: { items: [o, next] } })
+    const buy = async () => sendNow(await d!.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() }))
+    const sent = d!.sent.length
+    for (const ask of [() => d!.brokerage.todayOrders('A1'), () => d!.engine.recheck(i.id)]) {
+      await ask()
+      expect(working()).toEqual([`${to} Live, unconfirmed`])
+      expect(await buy()).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/the last list of live orders leaves it out/) })
+    }
+    expect(d!.sent).toHaveLength(sent)
+    const n = reads()
+    await until(() => reads() > n)
+    d!.broker.orders = [o, next]
+    answers()
+    await settled(to)
+    expect(working()).toEqual([`${to} Live`])
+    expect((await buy()).outcome).toBe('accepted')
+  })
+
+  it('and has the one that we changed to it: the new one works, and its own request says how sure that is', async () => {
+    const { o, to, next, said, working, answers } = await changed()
+    await d!.reconnect()
+    await until(() => said() === 'Live, unconfirmed')
+    expect(working()).toEqual([`${to} Live, unconfirmed`])
+    d!.broker.orders = [{ ...o, status: 'Cancelled', 'updated-at': Date.now() }, next]
+    answers()
+    await until(() => said() === 'Live')
+    expect(working()).toEqual([`${to} Live`])
   })
 })

@@ -23,7 +23,7 @@ import type {
   Settings,
   StagedOrder
 } from '@shared/types'
-import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
+import { ERR, ORDER_ACTIONS, parsePairingLink, STOPPED, workingOrder, type MethodName, type Params, type PreviewParams, type Result, type RpcError, type SubmitParams, type TastyDeskClient } from '@tasty-desk/protocol'
 import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { bracketExits } from '@tasty-desk/core/brackets'
@@ -496,6 +496,9 @@ const sameServer = (c: TastyDeskClient) => !!link.client && !!c.server && c.serv
 /** Store an intent `c` answered with, unless the app moved to another server meanwhile. */
 const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIntent(i) : i)
 
+/** Sends that wait for the connection while it is certain that nothing was sent: how to give each up, by intent id. */
+const waiting = new Map<string, () => void>()
+
 /**
  * Send a reviewed intent through `c`, the connection it was authorized on. It
  * is written down first, so its result is still looked for after a restart. A
@@ -509,7 +512,12 @@ async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Prom
   try {
     // The SDK retries with the same intent id across reconnects (never sends
     // twice), and only while the grant holds (locking stops it).
-    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry: () => grant.assertValid() }))
+    const onHeld = (stop?: () => void) => {
+      if (stop) waiting.set(i.id, stop)
+      else waiting.delete(i.id)
+      broadcast(EVT.waiting, [...waiting.keys()])
+    }
+    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry: () => grant.assertValid(), onHeld }))
   } catch (e) {
     const message = (e as Error).message
     if (notSent(e)) {
@@ -829,6 +837,9 @@ function registerIpc() {
     }
   }
   handle(IPC.submitIntent, (_e, p: SubmitParams, said?: string) => submitIntent(p, said))
+  handle(IPC.stopSends, (_e, ids: string[]) => {
+    for (const id of ids) waiting.get(id)?.()
+  })
   // Every cancel, step 1: the server reviews each target. Its lists are what the dialog and Touch ID show, and all that is cancelled.
   handle(IPC.planCancels, async (e, raw: unknown): Promise<CancelPlan> => {
     const items: CancelItem[] = cancelTargets(raw).map((target) => ({ target }))
@@ -869,11 +880,15 @@ function registerIpc() {
       tell(reviewed.map(({ item }) => ({ ...item, error: err.message })))
       throw err
     })
+    // Stop is for the whole list: it also ends the ones whose turn had not come.
+    let stopped = false
     await fourAtATime(reviewed, async ({ item, intent }) => {
       try {
+        if (stopped) throw new Error(STOPPED)
         item.intent = await send(c, intent, grant)
       } catch (err) {
         item.error = (err as Error).message
+        stopped ||= item.error === STOPPED
       }
     })
     // as they are now: the first may have changed while the last was sent

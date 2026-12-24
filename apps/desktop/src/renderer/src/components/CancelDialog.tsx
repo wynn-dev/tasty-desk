@@ -4,7 +4,7 @@ import type { CancelPlan } from '@shared/ipc'
 import { resultVerdict } from '@shared/results'
 import { tasty } from '../api'
 import { ENV_NAME } from '../orders'
-import { putIntent, useHold, useIntents } from '../store/app'
+import { putIntent, useHold, useIntents, useOffline, useStop } from '../store/app'
 import { cleanError } from './common'
 import { Confirm } from './Confirm'
 
@@ -77,6 +77,8 @@ export function CancelDialog({ targets, onClose }: { targets: CancelTarget[]; on
 
   const reviewed = plan?.items.flatMap((r) => r.intent ?? []) ?? []
   const groups = cancelGroups(reviewed)
+  const offline = useOffline()
+  const stop = useStop(reviewed.map((i) => i.id))
   const what = asked.length === 1 && asked[0].orderId ? 'order' : 'orders'
   return (
     <Confirm
@@ -86,6 +88,8 @@ export function CancelDialog({ targets, onClose }: { targets: CancelTarget[]; on
       danger
       busy={!reviewed.length}
       sending={busy}
+      offline={offline}
+      onStop={busy ? stop : undefined}
       terms={JSON.stringify(groups)}
       onConfirm={() => void confirm()}
       onCancel={onClose}

@@ -25,7 +25,7 @@ import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals } from '../format'
-import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox, resultsBox } from '../store/app'
+import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useOffline, useSettings, useStatus, useStop, intentsBox, resultsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { BROKER_NAME } from '../orders'
@@ -534,6 +534,12 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     return true
   }
 
+  /** what is on its way from here, while it can still be given up */
+  const goingId = phase.kind === 'sending' ? phase.intent.id : goingOut ? [...intents.values()].find((i) => i.clientRequestId === quickOp.current?.id)?.id : undefined
+  const giveUp = useStop(goingId ? [goingId] : [])
+  const offline = useOffline()
+  /** the connection's part in it, before anything else a button says of its order */
+  const cut = giveUp ? 'No connection yet: nothing was sent' : offline
   /** `said`: quick send, from its button only, with what it said when it was pressed. Anything else reviews. */
   const doReview = async (said?: string) => {
     const send = said !== undefined
@@ -584,7 +590,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   }
 
   const doSend = async (said: string) => {
-    if (sendLock.current || !reviewed || reviewOnly) return
+    if (sendLock.current || !reviewed || reviewOnly || offline) return
     sendLock.current = true
     const intent = reviewed
     const sentKey = key
@@ -976,23 +982,28 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             ) : reviewOnly ? (
               <button className="primary" disabled={notReady} onClick={() => (holdFocus(), void doReview())}>
                 {busy ? 'Checking…' : 'Review'}
-                <small>{waitHint ?? describe()}</small>
+                <small>{cut ?? waitHint ?? describe()}</small>
               </button>
             ) : reviewed || phase.kind === 'sending' ? (
               <>
-                <ActButton className={`primary ${sideClass}`} disabled={phase.kind === 'sending'} terms={describe()} onAct={(said) => void doSend(said)}>
+                <ActButton className={`primary ${sideClass}`} disabled={phase.kind === 'sending' || !!offline} terms={describe()} onAct={(said) => void doSend(said)}>
                   {phase.kind === 'sending' ? 'Sending…' : `Send${live ? ' · LIVE' : ''}`}
-                  <small>{describe()}</small>
+                  <small>{cut ?? describe()}</small>
                 </ActButton>
-                <button className="ghost" disabled={phase.kind === 'sending'} onClick={startOver}>
-                  Edit order
+                <button className="ghost" disabled={phase.kind === 'sending' && !giveUp} onClick={giveUp ?? startOver}>
+                  {giveUp ? 'Stop' : 'Edit order'}
                 </button>
               </>
             ) : (
               <ActButton key={quickSend ? 'send' : 'review'} className="primary" disabled={notReady || !acct} terms={quickSend ? describe() : 'Review'} onAct={(said) => (holdFocus(), void doReview(quickSend ? said : undefined))}>
                 {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
-                <small>{waitHint ?? describe()}</small>
+                <small>{cut ?? waitHint ?? describe()}</small>
               </ActButton>
+            )}
+            {giveUp && phase.kind === 'reviewing' && (
+              <button className="ghost" onClick={giveUp}>
+                Stop
+              </button>
             )}
             {(reviewOnly || noReview) && (
               <div className="note warn">

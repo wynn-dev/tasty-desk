@@ -43,6 +43,8 @@ export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 export const resultsBox = new Box<OrderResult[]>([])
 /** results a ticket or a cancel dialog is showing by itself, by id */
 const heldBox = new Box<readonly string[][]>([])
+/** sends that wait for the connection and can still be given up, by intent id */
+const waitingBox = new Box<string[]>([])
 /** server alarms the owner has not dismissed */
 export const alarmsBox = new Box<ServerAlarm[]>([])
 
@@ -175,6 +177,7 @@ export async function initAppStores() {
   tasty.on('agentStatus', afterSnapshot(showAgent))
   tasty.on('intent', (i) => putIntent(i))
   tasty.on('results', afterSnapshot((r) => resultsBox.set(r)))
+  tasty.on('waiting', (ids) => waitingBox.set(ids))
   tasty.on('linkPick', countPick)
   tasty.on('alarm', (a) => alarmsBox.set([...alarmsBox.get(), a].slice(-20)))
   tasty.on('lock', afterSnapshot((l) => lockBox.set(l)))
@@ -286,6 +289,18 @@ export function linkTo(color: LinkColor, symbol: string) {
     .resolve(symbol)
     .then((inst) => newest() && setLinked(color, inst))
     .catch(() => {})
+}
+
+/** Why nothing can be sent, changed or cancelled now, when this app has no connection to its server. */
+export function useOffline(): string | undefined {
+  const status = useStatus()
+  return status && status.server?.state !== 'connected' ? 'Offline: not connected to the server' : undefined
+}
+
+/** Gives these sends up, while one of them still waits for the connection and it is certain that nothing was sent. */
+export function useStop(ids: string[]): (() => void) | undefined {
+  const waiting = waitingBox.use()
+  return ids.some((id) => waiting.includes(id)) ? () => void tasty.stopSends(ids) : undefined
 }
 
 /** Connected, and the server did not grant this device `p`. Only says so: the server is what refuses. */

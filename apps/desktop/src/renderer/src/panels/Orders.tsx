@@ -17,7 +17,7 @@ import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/commo
 import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
-import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings, useStatus } from '../store/app'
+import { linkTo, putIntent, useAccount, useIntents, useLacks, useOffline, useSettings, useStatus, useStop } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 export interface OrdersParams extends BaseParams {
@@ -74,7 +74,8 @@ function arrange(box: HTMLElement) {
 function useNoChanges(): string | undefined {
   const readOnly = !!useSettings()?.readOnly
   const noModify = useLacks('modify')
-  return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : undefined
+  const offline = useOffline()
+  return readOnly ? 'Read-only mode' : noModify ? 'This device has no modify permission: Server shows how to allow it' : offline
 }
 
 /**
@@ -100,6 +101,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   const [err, setErr] = useState<string | null>(null)
   const [change, setChange] = useState<OrderIntent | null>(null)
   const [busy, setBusy] = useState(false)
+  const offline = useOffline()
+  const stop = useStop(change ? [change.id] : [])
   const shown = withKnownEffect(o, useIntents().values())
   const prices = orderPrices(shown)
   const working = !isDone(o) && !replacedBy
@@ -275,8 +278,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
           <div className="price-change">
             <span className={err ? 'down' : 'muted'}>{err ?? `New ${priceName}. The order stays as it is until a reviewed change is sent.`}</span>
             <span className="change-actions">
-              <button className="small primary" disabled={busy} onClick={() => void reviewChange()}>
-                {busy ? 'Checking…' : 'Review'}
+              <button className="small primary" disabled={busy || !!offline} title={offline} onClick={() => void reviewChange()}>
+                {busy ? 'Checking…' : offline ? 'Offline' : 'Review'}
               </button>
               <button className="small ghost" onClick={discard}>
                 Discard
@@ -310,11 +313,11 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
               ))}
             </div>
             <span className="inline-confirm">
-              <ActButton className="small primary" disabled={busy} terms={intentTerms(change)} onAct={(terms) => void sendChange(terms)}>
-                Send change{change.env === 'production' ? ' · LIVE' : ''}
+              <ActButton className="small primary" disabled={busy || !!offline} title={offline} terms={intentTerms(change)} onAct={(terms) => void sendChange(terms)}>
+                {stop ? 'Nothing sent yet…' : offline && !busy ? 'Offline' : `Send change${change.env === 'production' ? ' · LIVE' : ''}`}
               </ActButton>
-              <button className="small ghost" disabled={busy} onClick={discard}>
-                Discard
+              <button className="small ghost" disabled={busy && !stop} onClick={stop ?? discard}>
+                {stop ? 'Stop' : 'Discard'}
               </button>
             </span>
           </div>
@@ -345,6 +348,8 @@ function InFlight({ account }: { account?: string }) {
   /** the unknown order whose Dismiss was pressed */
   const [asking, setAsking] = useState<string>()
   const sending = useRef(false)
+  const offline = useOffline()
+  const stop = useStop(again ? [again.review.id] : [])
   /** `sending` for the dialog; not `busy`, which another row's Recheck clears when it ends */
   const [submitting, setSubmitting] = useState(false)
   const noChanges = useNoChanges()
@@ -458,7 +463,7 @@ function InFlight({ account }: { account?: string }) {
         </AskDismiss>
       )}
       {again && (
-        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} terms={intentTerms(again.review)} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
+        <Confirm title="Send another cancel?" confirmLabel="Send another cancel" danger sending={submitting} offline={offline} onStop={stop} terms={intentTerms(again.review)} onConfirm={(terms) => void sendAgain(terms)} onCancel={() => setAgain(null)}>
           {again.review.summary.map((l, n) => (
             <p key={n}>{l}</p>
           ))}

@@ -1,6 +1,6 @@
 import type { OrderIntent } from '@tasty-desk/core/types'
-import { afterEach, describe, expect, it } from 'vitest'
-import { ERR, PROTOCOL_VERSION, RpcError, TastyDeskClient, type WebSocketLike } from '../src/index'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ERR, PROTOCOL_VERSION, RpcError, STOPPED, TastyDeskClient, type WebSocketLike } from '../src/index'
 
 // Finding 13: once an order request may have reached the server, nothing that
 // happens later (no reconnect, a locked app, a refused retry) proves it was not sent.
@@ -13,6 +13,7 @@ function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) 
   const reads: string[] = []
   let stored: OrderIntent | undefined
   let sockets = 0
+  let cut = () => {}
   const createSocket = (): WebSocketLike => {
     const n = ++sockets
     const ws: WebSocketLike & { readyState: number } = {
@@ -44,6 +45,7 @@ function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) 
         ws.readyState = 3
         ws.onclose?.({ code: 1006, reason: '' })
       }, 0)
+    cut = drop
     setTimeout(() => {
       if (n > 1 && opts.refuseReconnect) return ws.onclose?.({ code: 1006, reason: '' })
       ws.onopen?.({})
@@ -51,7 +53,7 @@ function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) 
     }, 0)
     return ws
   }
-  return { createSocket, seen, reads, store: (i: OrderIntent) => (stored = i) }
+  return { createSocket, seen, reads, cut: () => cut(), store: (i: OrderIntent) => (stored = i) }
 }
 
 let c: TastyDeskClient | undefined
@@ -216,5 +218,55 @@ describe('order calls after a lost answer', () => {
     expect(e.code).toBe(ERR.notConnected)
     expect(e.message).toContain('not sent')
     expect(s.seen).toHaveLength(0)
+  })
+
+  it('can be given up while no attempt reached the server, and sends nothing when it is back', async () => {
+    const opts = { refuseReconnect: true }
+    const s = fakeServer([], opts)
+    const client = await connect(s)
+    s.cut()
+    await new Promise<void>((r) => client.on('state', ({ state }) => state !== 'ready' && r()))
+    const held: boolean[] = []
+    const e = await failure(client.submitIntent(submit, { onHeld: (stop) => (held.push(!!stop), stop && setTimeout(stop, 20)) }))
+    expect(e).toMatchObject({ code: ERR.notConnected, message: STOPPED })
+    expect(held).toEqual([true, false])
+    opts.refuseReconnect = false
+    await new Promise<void>((r) => client.on('ready', () => r()))
+    await new Promise((r) => setTimeout(r, 400))
+    expect(s.seen).toHaveLength(0)
+  })
+
+  it('ends at once when the connection is closed between two attempts', async () => {
+    const s = fakeServer([{ error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }])
+    const client = await connect(s)
+    const at = Date.now()
+    const e = await failure(client.submitIntent(submit, { onHeld: (stop) => stop && client.close() }))
+    expect(e.code).toBe(ERR.notConnected)
+    expect(Date.now() - at).toBeLessThan(2000)
+  })
+
+  it('cannot be given up once an attempt may have reached the server', async () => {
+    const s = fakeServer(['drop', { result: { id: 'i1', outcome: 'accepted' } }])
+    const onHeld = vi.fn()
+    expect(await (await connect(s)).submitIntent(submit, { onHeld })).toMatchObject({ outcome: 'accepted' })
+    expect(onHeld).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is lost', 'drop' as Reply],
+    ['is accepted', { result: { id: 'i1', outcome: 'accepted' } } as Reply]
+  ])('given up while an attempt is under way that %s, it says what became of that one', async (_, answer) => {
+    const s = fakeServer([{ error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }, answer, { result: { id: 'i1', outcome: 'accepted' } }])
+    const held: boolean[] = []
+    let stop: (() => void) | undefined
+    const client = await connect(s)
+    const i = await client.submitIntent(submit, {
+      onHeld: (now) => (held.push(!!now), (stop = now ?? stop)),
+      // right before the second attempt goes out
+      beforeRetry: () => void queueMicrotask(() => stop!())
+    })
+    expect(i.outcome).toBe('accepted')
+    expect(held).toEqual([true, false])
+    expect(s.seen).toHaveLength(answer === 'drop' ? 3 : 2)
   })
 })

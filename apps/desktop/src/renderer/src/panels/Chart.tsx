@@ -31,7 +31,7 @@ import { Modal } from '../components/Modal'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtPrice } from '../format'
 import { ENV_NAME, frozenPrice } from '../orders'
-import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useSettings, useStatus, useWorkingOrders } from '../store/app'
+import { putIntent, setLinked, testHooks, useAccount, useLinked, useLock, useOffline, useSettings, useStatus, useStop, useWorkingOrders } from '../store/app'
 import { cancelTrailingFlush, scheduleTrailingFlush } from '../store/quotes'
 import { getUserState, onUserState, setUserState } from '../store/userState'
 import { DrawingRail, IndicatorMenu } from './chart/ChartTools'
@@ -132,6 +132,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
   /** server review of a dragged order line: the exact change Confirm will send */
   const [review, setReview] = useState<{ for: Pending; intent?: OrderIntent; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
+  const offline = useOffline()
+  const stop = useStop(review?.intent ? [review.intent.id] : [])
   const [notice, setNotice] = useState<string | null>(null)
   const [editText, setEditText] = useState<{ id: string; text: string } | null>(null)
 
@@ -636,6 +638,8 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
           confirmLabel={`Change to ${reviewedChange ? fmtExact(frozenPrice(reviewedChange)) : engine.formatPrice(pending.price)}`}
           busy={!reviewedChange}
           sending={busy}
+          offline={offline}
+          onStop={stop}
           terms={reviewedChange ? intentTerms(reviewedChange) : ''}
           onConfirm={(terms) => void settle(terms)}
           onCancel={keep}

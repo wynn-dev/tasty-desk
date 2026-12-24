@@ -314,10 +314,10 @@ export class HttpTransport implements Transport {
           text = await res.text()
         }
       } catch (e) {
-        if (idempotent && attempt < 3 && !this.closed) {
-          await sleep(backoff(attempt))
-          continue
-        }
+        // The extra read may have been told to wait while this one got no answer.
+        const limited = idempotent && this.retryAt > Date.now()
+        if (idempotent && attempt < 3 && !this.closed && (await this.pause(limited ? 429 : 0, attempt))) continue
+        if (limited) throw new ApiError(`Too many requests: tastytrade asked for a wait, ${Math.ceil((this.retryAt - Date.now()) / 1000)} more seconds`, 429)
         throw new ApiError(`Network error: ${(e as Error).message}`, 0, 'network', [], !idempotent)
       }
       if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))

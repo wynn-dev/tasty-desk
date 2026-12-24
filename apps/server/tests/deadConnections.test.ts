@@ -97,7 +97,8 @@ for (const fault of ['429 Too Many Requests', '503 Service Unavailable', '401 Un
     expect(requests.at(-1)!.auth).toBe(`Bearer ${token}`)
   })
 
-for (const seconds of [1, 2])
+// The silent read times out after 15 seconds, within the 13 seconds' wait.
+for (const seconds of [1, 2, 13])
   it(`a cancel goes through right after the pause when every open connection is silent and the first new one gets a 429 with Retry-After ${seconds}`, async () => {
     const { t, requests, state } = await broker()
     state.silent = state.sockets
@@ -111,7 +112,16 @@ for (const seconds of [1, 2])
     expect(ms).toBeGreaterThan(-50)
     expect(ms).toBeLessThan(1000)
     expect(requests.map((r) => r.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'DELETE'])
-  })
+  }, 25_000)
+
+it('a read on a silent connection ends in words, without asking early, when tastytrade asks for a long wait', async () => {
+  const { t, requests, state } = await broker()
+  state.silent = state.sockets
+  state.fault = '429 Too Many Requests\r\nRetry-After: 60'
+  // The cancel stops at this first read, so no DELETE goes out.
+  await expect(t.request('GET', '/accounts/A/orders/1')).rejects.toMatchObject({ status: 429, message: expect.stringMatching(/^Too many requests: tastytrade asked for a wait, 4\d more seconds$/) })
+  expect(requests.map((r) => r.method)).toEqual(['GET', 'GET'])
+}, 25_000)
 
 it('the extra read is not repeated while tastytrade asks for a longer wait', async () => {
   const { t, requests, state } = await broker()

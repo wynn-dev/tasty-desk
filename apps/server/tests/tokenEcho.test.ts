@@ -101,15 +101,14 @@ it('no token that tastytrade or the quote feed repeats reaches a device, the log
   const before = broker.accessTokens.length
   await session.restart()
   expect(broker.accessTokens.length).toBeGreaterThan(before)
-  expect(session.status.apiError).toContain(`Bearer ${broker.accessTokens.at(-1)}`)
+  expect(session.status.apiError).toContain('Not allowed with Authorization: Bearer [access token hidden]')
   await waitFor(() => toDevice().includes('Not allowed with Authorization'), 8000, 'the account error on the device')
 
   // 3. The login is replaced while the server runs; tastytrade refuses the new one and repeats the request.
   saveCredentials(store, box, 'sandbox', NEXT_LOGIN)
   await waitFor(() => session.status.apiError?.includes('Grant refused'), 8000, 'the refused login')
-  // Inside the server the error is as tastytrade worded it: nothing that reads it sees another text.
-  expect(session.status.apiError).toContain(NEXT_LOGIN.clientSecret)
-  expect(session.status.apiError).toContain(NEXT_LOGIN.refreshToken)
+  // The error itself holds neither: the transport took them out before anything could save it.
+  expect(session.status.apiError).toMatch(/Grant refused for request .*\[refresh token hidden\].*\[client secret hidden\]/)
   await waitFor(() => toDevice().includes('Grant refused'), 8000, 'the refused login on the device')
 
   // 4. The audit log, as an order's refusal would be written there.

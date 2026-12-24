@@ -139,7 +139,7 @@ export interface ReadyMsg {
   /** true when this connection just registered the device */
   paired: boolean
   status: ConnectionStatus
-  /** server sends `ping` this often; reconnect if nothing arrives for 2.5x */
+  /** server sends `ping` this often, and drops a client silent for 3x */
   heartbeatMs: number
   /** additive capabilities (protocol 2.1+); absent on older servers */
   features?: string[]

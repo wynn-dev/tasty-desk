@@ -1,0 +1,100 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
+
+/** Up to this many rows are simply all drawn. */
+const ALL = 40
+/** Rows drawn above and below what is in view, so that a scroll shows no gap. */
+const SPARE = 10
+
+/** A row to draw, by its place in the list, or the height of the rows left out after row `after`. */
+export type Drawn = { at: number } | { after: string; height: number }
+
+/**
+ * Which rows of a long table to draw: those in view and a few around them.
+ * Also always the first and the last, and the one with the focus with its
+ * neighbours, so that Tab goes from row to row as if all were drawn and the
+ * focus survives a scroll.
+ *
+ * `box` scrolls the table, and draws one `tr` for each of what this returns,
+ * in this order, in its first `tbody`. Give each row its key, and a gap one made
+ * of `after`: then no row that stays is ever moved, which would take its focus.
+ * Rows can differ in height: they are measured, one not drawn yet counts as
+ * high as the first. The browser keeps what is in view in place when that was wrong.
+ */
+export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[]): { rows: Drawn[]; all: boolean } {
+  /** `first` is the key of row `from`: when rows come or go above it, the same ones stay drawn. */
+  const [view, setView] = useState({ from: 0, to: ALL, first: '', focused: '' })
+  const heights = useRef(new Map<string, number>())
+  const width = useRef(0)
+  const all = keys.length <= ALL
+
+  const heightOf = (i: number) => heights.current.get(keys[i]) ?? heights.current.get(keys[0]) ?? 22
+  const moved = view.from && keys[view.from] !== view.first ? keys.indexOf(view.first) : -1
+  const from = moved < 0 ? view.from : moved
+  const to = view.to + from - view.from
+  const focus = view.focused ? keys.indexOf(view.focused) : -1
+  const rows: Drawn[] = []
+  let last = ''
+  let left = 0
+  for (let i = 0; i < keys.length; i++) {
+    const drawn = all || i === 0 || i === keys.length - 1 || (i >= from && i < to) || (focus >= 0 && Math.abs(i - focus) <= 1)
+    if (!drawn) {
+      left += heightOf(i)
+      continue
+    }
+    if (left) rows.push({ after: last, height: left })
+    left = 0
+    last = keys[i]
+    rows.push({ at: i })
+  }
+
+  const look = () => {
+    const el = box.current
+    const body = el?.querySelector('tbody')
+    // not on screen: nothing to see, or to measure
+    if (!el?.clientHeight || !body || all) return
+    if (width.current !== el.clientWidth) {
+      width.current = el.clientWidth
+      heights.current.clear()
+    }
+    let focused = ''
+    rows.forEach((r, n) => {
+      if (!('at' in r)) return
+      const tr = body.rows[n]
+      heights.current.set(keys[r.at], tr.getBoundingClientRect().height)
+      if (tr.contains(document.activeElement)) focused = keys[r.at]
+    })
+    let from = 0
+    let y = 0
+    for (; from < keys.length - 1 && y + heightOf(from) <= el.scrollTop; from++) y += heightOf(from)
+    let to = from
+    for (; to < keys.length && y < el.scrollTop + el.clientHeight; to++) y += heightOf(to)
+    from = Math.max(0, from - SPARE)
+    to += SPARE
+    const first = keys[from]
+    setView((v) => (v.from === from && v.to === to && v.first === first && v.focused === focused ? v : { from, to, first, focused }))
+  }
+  const latest = useRef(look)
+  useLayoutEffect(() => {
+    latest.current = look
+  })
+  useLayoutEffect(look, [keys, from, to])
+  const shown = keys.length > 0
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    const focusin = () => latest.current()
+    // at once: what a scroll brings into view is there in the same frame
+    const now = () => flushSync(focusin)
+    el.addEventListener('scroll', now, { passive: true })
+    el.addEventListener('focusin', focusin)
+    const ro = new ResizeObserver(now)
+    ro.observe(el)
+    return () => {
+      el.removeEventListener('scroll', now)
+      el.removeEventListener('focusin', focusin)
+      ro.disconnect()
+    }
+  }, [shown])
+  return { rows, all }
+}

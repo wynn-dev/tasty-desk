@@ -90,8 +90,8 @@ describe('connections that have not signed in', () => {
     const flood = await Promise.all(Array.from({ length: 300 }, () => connect(h)))
     // Every one was let in, and only a few are left: the newest.
     expect(flood.filter((s) => s.hello)).toHaveLength(300)
-    await waitFor(() => open(flood).length <= 8, 5000, 'the older silent connections to be closed')
-    expect(open(flood)).toHaveLength(8)
+    await waitFor(() => open(flood).length <= 64, 5000, 'the older silent connections to be closed')
+    expect(open(flood)).toHaveLength(64)
     expect(flood.filter((s) => s.closed !== undefined).every((s) => s.closed === CLOSE.timeout)).toBe(true)
 
     await signsIn(h, back)
@@ -100,18 +100,41 @@ describe('connections that have not signed in', () => {
     expect((await stays.client.call('status')).env).toBe('mock')
   })
 
+  it('32 paired devices at one address all sign in when they reconnect in the same moment after a restart', async () => {
+    // the sign-in limit as released: a good sign-in does not count towards it
+    const h = await server({ limits: { authPerMinute: 20, orderActionsPerMinute: 30 } })
+    const devices = await Promise.all(
+      Array.from({ length: 32 }, async (_, n) => {
+        const signer = await makeSigner()
+        return { signer, deviceId: h.store.addDevice({ name: `Device ${n}`, publicKey: signer.publicKey, permissions: ['read'] }).id }
+      })
+    )
+    await h.restart()
+    const closed: number[] = []
+    const clients = devices.map((d) => newClient(h.url, d.signer, d.deviceId))
+    cleanup.push(() => clients.forEach((c) => c.close()))
+    for (const c of clients) {
+      c.on('state', (s) => s.closeCode && closed.push(s.closeCode))
+      c.connect()
+    }
+    await waitFor(() => closed.length > 0 || clients.every((c) => c.state === 'ready'), 5000, 'all of them to sign in')
+    // not one was closed on the way and had to try again
+    expect(closed).toEqual([])
+    expect(await Promise.all(clients.map(async (c) => (await c.call('status')).env))).toEqual(Array(32).fill('mock'))
+  })
+
   it('are limited for each address a trusted proxy reports, and in all', async () => {
     const h = await server(behindProxy)
     const t = await pairClient(h)
     cleanup.push(() => t.client.close())
 
-    const one = await Promise.all(Array.from({ length: 20 }, () => connect(h, '10.1.1.1')))
-    await waitFor(() => open(one).length <= 8, 5000, 'one address to be held to its few')
-    expect(open(one)).toHaveLength(8)
+    const one = await Promise.all(Array.from({ length: 100 }, () => connect(h, '10.1.1.1')))
+    await waitFor(() => open(one).length <= 64, 5000, 'one address to be held to its share')
+    expect(open(one)).toHaveLength(64)
 
     // Eight of another address are not touched by the first address's flood.
     const other = await Promise.all(Array.from({ length: 8 }, () => connect(h, '10.1.1.2')))
-    await Promise.all(Array.from({ length: 20 }, () => connect(h, '10.1.1.1')))
+    await Promise.all(Array.from({ length: 100 }, () => connect(h, '10.1.1.1')))
     expect(open(other)).toHaveLength(8)
 
     const many = await Promise.all(Array.from({ length: 300 }, (_, i) => connect(h, `10.2.${i >> 8}.${i & 255}`)))

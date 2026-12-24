@@ -88,8 +88,12 @@ const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
 const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
-/** Connections that have not signed in yet: for each address, and in all. Counted apart from signed-in ones. */
-const MAX_UNSIGNED_PER_ADDRESS = 8
+/**
+ * Connections that have not signed in yet: for each address, and in all. Counted apart from signed-in ones.
+ * For an address it is far more than one person's devices that connect in the same moment (after a restart,
+ * or all behind one router or proxy address): none of those may be closed before it had time to sign in.
+ */
+const MAX_UNSIGNED_PER_ADDRESS = 64
 const MAX_UNSIGNED = 256
 const MAX_REFUSED_ROWS_PER_MINUTE = 120
 const MAX_QUOTE_SUBS_PER_CONN = 20_000

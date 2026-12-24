@@ -387,14 +387,19 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
   )
 }
 
+/** What was typed last, by contract and box: a refused price is NaN in the draft, and its text is still here after another tab. */
+const typedText = new Map<string, string>()
+
 /** `inst`: whose price steps the price has; a spread's are those of its first leg. */
 function PriceInput({ inst, label, value, disabled, onChange, testID }: { inst: Ticked; label: string; value?: number; disabled: boolean; onChange: (v: number | undefined) => void; testID: string }) {
-  const [text, setText] = useState(value === undefined ? '' : String(value))
+  const box = `${inst.symbol} ${testID}`
+  const textOf = (v: number | undefined) => (v === undefined ? '' : Number.isNaN(v) ? (typedText.get(box) ?? '') : String(v))
+  const [text, setText] = useState(() => textOf(value))
   const table = useStore(ticks) // learnt by `useNetPrices`, beside every price box
   const read = (t: string) => parsePrice(t, (p) => tickAt(inst, p, table))
   const typed = read(text)
   useEffect(() => {
-    if (!Object.is(typed, value)) setText(value === undefined ? '' : String(value))
+    if (!Object.is(typed, value)) setText(textOf(value))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
   // the steps came after the price was typed: what it says now
@@ -413,6 +418,7 @@ function PriceInput({ inst, label, value, disabled, onChange, testID }: { inst: 
         placeholder="0.00"
         onChange={(t) => {
           setText(t)
+          typedText.set(box, t)
           onChange(read(t))
         }}
       />

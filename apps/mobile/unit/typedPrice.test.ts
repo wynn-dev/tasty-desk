@@ -126,6 +126,22 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
   })
 })
 
+it('a refused price and its reason are still there after another tab', async () => {
+  stage('AAPL', 'Equity')
+  await show(createElement(Ticket, {}))
+  for (const id of Object.keys(boxes)) await type(id, '1,234')
+  await act(async () => screen!.unmount())
+  await show(createElement(Ticket, {}))
+  for (const [id, price] of Object.entries(boxes)) {
+    expect(byId('input', id).props.value).toBe('1,234')
+    expect(price()).toBeNaN()
+  }
+  expect(says('Use a point for decimals')).toBe(true)
+  // and it can be corrected
+  await type('ticket-limit', '1234')
+  expect(ticket.get().limit).toBe(1234)
+})
+
 it('a price typed before its steps were known is read again once they are', async () => {
   ticks.set(new Map())
   stage('/6EH7', 'Future')

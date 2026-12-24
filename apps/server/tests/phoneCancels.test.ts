@@ -1348,6 +1348,48 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
     expect(said().map((l) => l.brief)).toEqual([`No take profit working · #${group}`, `No stop loss working · #${group}`])
   }, 30_000)
 
+  /** A bracket for 10 of which the stop is gone and the take profit works, with `part` of it filled; and whether the phone ever stopped following it. */
+  async function oneExit(part: number) {
+    const id = await sent({ quantity: 10, limit: 220, legs: [leg('AMD', 'buy')], bracket: { takeProfit: 5000, stopLoss: 0.5 } })
+    const group = known(id).broker!.complexOrderId
+    const [entry, profit, stop] = sim().allOrders().filter((o) => String(o['complex-order-id']) === group)
+    const now = () => order(String(profit.id))
+    const said = () => app.brackets.get().find((b) => b.id === id)?.lost.map((l) => l.brief)
+    sim().fillNow(entry.id)
+    await waitFor(() => now()?.status === 'Live', 3000, 'the exits to work')
+    sim().setStatus(stop, 'Cancelled')
+    if (part) sim().fillNow(profit.id, part)
+    await waitFor(() => order(String(stop.id))?.status === 'Cancelled' && now()?.legs[0]?.remainingQuantity === 10 - 10 * part, 3000, 'one exit')
+    const dropped: string[] = []
+    const stops = [app.intents, app.account].map((x) => (x as any).subscribe(() => void (said() || dropped.push(`${now()?.status} ${now()?.uncertain}`))))
+    return { id, group, profit, now, said, dropped, done: () => stops.forEach((stop) => stop()) }
+  }
+
+  it.each(['action', 'symbol'])('a stop and partially filled take profit that were cancelled are both reported lost, when the last report leaves out the %s', async (field) => {
+    const { id, group, profit, now, said, dropped, done } = await oneExit(0.6)
+    await reportedWithout((o) => o.id === profit.id, (o) => delete o.legs[0][field], () => sim().setStatus(profit, 'Cancelled'), async () => {
+      await waitFor(() => now()?.uncertain && said()?.length === 2, 3000, 'the report in doubt')
+      expect(said()).toContain(`No stop loss working · #${group}`)
+    })
+    await waitFor(() => now()?.status === 'Cancelled' && !now()?.uncertain, 6000, 'the whole report')
+    await waitFor(() => !known(id).broker!.orders.some((o) => o.uncertain), 3000, 'the record of it')
+    done()
+    expect(known(id).broker!.orders.find((o) => o.id === String(profit.id))).toMatchObject({ status: 'Cancelled', filledQuantity: 6 })
+    expect(said()).toEqual([`No take profit working · #${group}`, `No stop loss working · #${group}`])
+    expect(dropped).toEqual([])
+  }, 15_000)
+
+  it.each([0, 0.6])('a take profit that filled in full, reported without its legs, is not confirmed until the whole report (%s of it before)', async (part) => {
+    const { group, profit, now, said, dropped, done } = await oneExit(part)
+    await reportedWithout((o) => o.id === profit.id, (o) => delete o.legs, () => sim().fillNow(profit.id), async () => {
+      await waitFor(() => now()?.uncertain && said()?.every((l) => l.includes('not confirmed')), 3000, 'the report in doubt')
+      expect(said()).toEqual([`Take profit not confirmed · #${group}`, `Stop loss not confirmed · #${group}`])
+      expect(dropped).toEqual([])
+      done()
+    })
+    await waitFor(() => now()?.status === 'Filled' && !now()?.uncertain && !said(), 6000, 'the bracket to be done')
+  }, 15_000)
+
   const SPREAD = { quantity: 2, limit: 4.99, priceEffect: 'Credit', legs: [leg('SPY   270115C00660000', 'sell'), leg('SPY   270115C00665000', 'buy')] }
   /** What the ticket and its row on the Orders screen say. */
   async function told(id: string, orderId: string) {

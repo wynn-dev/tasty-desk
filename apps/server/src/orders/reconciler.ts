@@ -1,4 +1,4 @@
-import { compareVersions, easternDate, executedLeg, executedLegs, isDone, isTerminal, legName, legsOf, orderStatus, sameLeg, spell, type LegKnown } from '@tasty-desk/core'
+import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, legName, legsOf, orderStatus, sameAction, sameLeg, spell, type LegKnown } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, LegAction, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
 import { cancelResultOf, hasFill, isOther, isUnresolved, isWorking, needsWatching, outcomeOf, primaryOrder, type IntentRow, type IntentStore, type LegFill } from './intents'
@@ -151,7 +151,7 @@ export class Reconciler {
   }
 
   private tick() {
-    this.saveFills()
+    this.publish(this.saveFills())
     const now = Date.now()
     if (now - this.lastRefill > this.slowMs) this.refill()
     const due = new Set<string>()
@@ -221,7 +221,7 @@ export class Reconciler {
   /** The known legs that a report of a filled order leaves out: they filled too. */
   private leftOut(account: string, o: Order): { leg: string; filled: number }[] {
     const known = this.legs(account, o)
-    return known.filter((k, i) => k.symbol && ![...o.legs, ...known.slice(0, i)].some((l) => sameLeg(l, k))).map((k) => ({ leg: legName(k), filled: k.quantity }))
+    return known.filter((k, i) => k.symbol && ![...o.legs, ...known.slice(0, i)].some((l) => sameLeg(l, k) || (l.symbol === k.symbol && !l.action))).map((k) => ({ leg: legName(k), filled: k.quantity }))
   }
 
   /**
@@ -260,18 +260,35 @@ export class Reconciler {
     // First, and in memory: nothing that fails below may leave another cancel allowed. Also from a version that loses
     // to a newer one, or from an earlier session: no recheck so far has seen what came after it.
     const withdrawn = this.cancelling(acct, [...reports, ...orders].filter((o) => !isWorking(o)).map((o) => o.id))
-    this.saveFills()
+    // Published once all of the report is in: never what filled without the status and the doubt that came with it.
+    const held = (this.held = new Set(withdrawn))
     try {
-      for (const id of withdrawn) this.d.publish(id)
+      for (const id of this.saveFills()) held.add(id)
       const shown = orders.filter((o) => o.status)
       for (const r of this.d.intents.touching(this.d.env, acct, shown)) this.apply(r.id, related(r, shown), false).catch((e) => this.d.log?.(`could not update ${r.id}: ${(e as Error).message}`))
     } catch (e) {
       this.d.log?.(`could not take in orders of account ${acct}: ${(e as Error).message}`)
+    } finally {
+      this.held = undefined
+      this.publish(held)
     }
   }
 
-  private saveFills() {
-    if (!this.unsaved.size) return
+  /** While reports are taken in: what to publish once they are. */
+  private held: Set<string> | undefined
+
+  private publish(ids: Iterable<string>) {
+    for (const id of ids)
+      try {
+        this.d.publish(id)
+      } catch (e) {
+        this.d.log?.(`publish ${id}: ${(e as Error).message}`)
+      }
+  }
+
+  /** The actions that changed with it, for the caller to publish. */
+  private saveFills(): Set<string> {
+    if (!this.unsaved.size) return new Set()
     const update = (fills: LegFill[]) => {
       const changed = new Set<string>()
       for (const f of new Map(fills.map((f) => [`${f.account} ${f.orderId}`, f])).values())
@@ -301,20 +318,15 @@ export class Reconciler {
         this.d.log?.(`could not save fills on their intents either: ${(e as Error).message}`)
       }
     }
-    for (const id of changed)
-      try {
-        this.d.publish(id)
-      } catch (e) {
-        this.d.log?.(`publish ${id}: ${(e as Error).message}`)
-      }
+    return changed
   }
 
-  /** The most each leg of an order was ever seen to have executed, recorded or not saved yet. */
+  /** The most each leg of an order was ever seen to have executed, recorded or not saved yet, each fill once (`foldUnnamed`). */
   legFills(account: string, orderId: string): { legs: Map<string, number>; unsaved: LegFill[] } {
     const legs = new Map(this.d.intents.fills(this.d.env, account, orderId).map((f) => [f.leg, f.filled]))
     const unsaved = [...this.unsaved.values()].filter((f) => f.account === account && f.orderId === orderId && f.filled > (legs.get(f.leg) ?? 0))
     for (const f of unsaved) legs.set(f.leg, f.filled)
-    return { legs, unsaved }
+    return { legs: foldUnnamed(legs), unsaved }
   }
 
   /** Everything ever seen to have executed in a symbol of an account, bought and sold, recorded or not saved yet. It only goes up. */
@@ -336,9 +348,17 @@ export class Reconciler {
     return { ...o, filledQuantity: filled || undefined, unsavedFills: unsaved.length ? unsaved.map(({ leg, filled }) => ({ leg, filled })) : undefined }
   }
 
-  /** `fold` with the account's record of the orders, and everything ever seen filled. */
+  /** `fold` with the account's record of the orders, and everything ever seen filled: never without the doubt there is about it. */
   fold(r: IntentRow, orders: Order[]): Folded {
-    return fold(r, orders.map((o) => this.record(r.account, o)), (o) => this.known(r.account, o))
+    const known = (o: IntentBrokerOrder) => ({ ...this.known(r.account, o), uncertain: o.uncertain ?? this.doubt(r.account, o.id) })
+    return fold(r, orders.map((o) => this.record(r.account, o)), known)
+  }
+
+  /** What the account says is in doubt about an order. */
+  private doubt(account: string, id: string): string | undefined {
+    const port = this.d.broker()
+    const o = port?.account(account) ? port.store(account).recordOf(id) : this.d.intents.savedOrder(this.d.env, account, id)?.order
+    return o && doubtOf(o)
   }
 
   /** Read a rejected cancel's targets once: it often means they just finished, and the stream may not have said so yet. */
@@ -487,12 +507,40 @@ export class Reconciler {
       this.d.alarm({ level: 'critical', intentId: r.id, message: `Could not save the broker state of intent ${r.id}: ${(e as Error).message}` })
       return
     }
-    this.d.publish(r.id)
+    if (this.held) this.held.add(r.id)
+    else this.d.publish(r.id)
     const after = this.d.intents.get(r.id)
     if (after && outcomeOf(after) !== 'unknown') this.scanning.get(r.account)?.unknown.delete(r.id)
     // One still being sent is watched from its answer on (engine): what was seen before it is no reason for a check then.
     if (after && after.dispatch !== 'dispatching') this.track(after)
   }
+}
+
+/**
+ * What each leg executed, with every fill once. One reported without a readable
+ * action or symbol is also on record under the leg's full name, from another
+ * report: only what it has more than those it may be is news, and of that leg
+ * when there is just one.
+ */
+function foldUnnamed(fills: Map<string, number>): Map<string, number> {
+  const legs = [...fills].map(([name, filled]) => {
+    // The longer actions come first. A symbol may contain spaces.
+    const action = ACTIONS.find((a) => name.startsWith(`${a} `))
+    const symbol = name.slice((action ?? 'undefined').length + 1)
+    return { name, action, symbol: symbol === 'undefined' ? undefined : symbol, filled }
+  })
+  const named = legs.filter((l) => l.action && l.symbol)
+  const rest = []
+  for (const l of legs) {
+    if (named.includes(l)) continue
+    const may = named.filter((k) => (!l.symbol || l.symbol === k.symbol) && (!l.action || sameAction(l.action, k.action!))).sort((a, b) => b.filled - a.filled)
+    // `Sell` and `Sell to Close` are one leg: the most of it counts.
+    const more = l.filled - may.filter((k, i) => !may.slice(0, i).some((x) => sameLeg(x, k))).reduce((a, k) => a + k.filled, 0)
+    if (more <= 0) continue
+    if (may.length === 1) may[0].filled += more
+    else rest.push({ ...l, filled: more })
+  }
+  return new Map([...named, ...rest].map((l) => [l.name, l.filled]))
 }
 
 export interface Folded {

@@ -147,6 +147,51 @@ describe('scales', () => {
     expect(n).toBeGreaterThan(3)
     expect(out[0]).toBeGreaterThanOrEqual(101.3)
   })
+  describe('log ticks', () => {
+    const out = new Float64Array(64)
+    const labels = (lo: number, hi: number, decimals = 2, height = 300) => {
+      const sc = new PriceScale()
+      sc.mode = 'log'
+      sc.height = height
+      sc.min = Math.log10(lo)
+      sc.max = Math.log10(hi)
+      return [...out.subarray(0, sc.ticks(out, 28))].map((v) => sc.untransform(v).toFixed(decimals))
+    }
+    it.each([
+      ['SPY', 681, 689, 2],
+      ['AAPL', 271, 279, 2],
+      ['/ES', 6810, 6890, 2],
+      ['QQQ', 615, 635, 2],
+      ['SPY, a year', 480, 690, 2],
+      ['below $1', 0.512, 0.526, 4],
+      ['across $1', 0.96, 1.04, 2],
+      ['just narrow', 100.5, 140.6, 2],
+      ['just wide', 100.5, 140.8, 2]
+    ])('%s: at least three different prices, in range and in order', (_, lo, hi, decimals) => {
+      const l = labels(lo, hi, decimals)
+      expect(l.length).toBeGreaterThanOrEqual(3)
+      expect(new Set(l).size).toBe(l.length)
+      const p = l.map(Number)
+      expect(p).toEqual([...p].sort((a, b) => a - b))
+      expect(p[0]).toBeGreaterThanOrEqual(lo)
+      expect(p.at(-1)).toBeLessThanOrEqual(hi)
+    })
+    it('a narrow range has the round steps of a normal scale', () => {
+      expect(labels(681, 689, 0)).toEqual(['681', '682', '683', '684', '685', '686', '687', '688', '689'])
+    })
+    it('an axis with few pixels has one or two, never none', () => {
+      for (const [lo, hi] of [[681, 689], [271, 279], [615, 635], [0.512, 0.547], [100.5, 140.6]] as const) {
+        const l = labels(lo, hi, 4, 40)
+        expect(l.length, `${lo} to ${hi}`).toBeGreaterThanOrEqual(1)
+        expect(l.length, `${lo} to ${hi}`).toBeLessThanOrEqual(2)
+        expect(new Set(l).size).toBe(l.length)
+      }
+    })
+    it('a wide range is as it was', () => {
+      expect(labels(480, 690, 0)).toEqual(['480', '500', '530', '550', '570', '590', '620', '660', '690'])
+      expect(labels(5, 500, 1)).toEqual(['6.3', '10.0', '16.0', '25.0', '40.0', '63.0', '100.0', '160.0', '250.0', '400.0'])
+    })
+  })
   it('time scale zoom keeps the anchor bar under the cursor', () => {
     const ts = new TimeScale()
     ts.width = 1000

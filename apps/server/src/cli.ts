@@ -325,7 +325,8 @@ async function cmdLogin(a: Args) {
       out('ok')
     } catch (e) {
       out('failed')
-      throw new Error(`tastytrade refused these credentials: ${(e as Error).message}. Nothing was saved.`)
+      // The cause is what tastytrade said; the message itself is about a stored login.
+      throw new Error(`tastytrade refused these credentials: ${(((e as Error).cause ?? e) as Error).message}. Nothing was saved.`)
     }
   }
   const store = openStore(a, { ...cfg, env })

@@ -8,6 +8,7 @@ import { mayTrade } from './auth'
 import { ensureDir } from './config'
 import { IntentStore } from './orders/intents'
 import { DB_FILE } from './paths'
+import { DiskReserve } from './reserve'
 
 // All server state lives in one SQLite file (WAL mode, so the CLI and a
 // running server can share it). The server polls `meta.devices_rev` and
@@ -255,11 +256,13 @@ type World = 'live' | 'simulator'
 
 export class Store {
   readonly db: Database
+  readonly reserve: DiskReserve
   private candleCaches = new Map<string, CandleCache>()
 
   /** `world`: who opens it, when it must be allowed to (see `refuseOther`) before anything in it changes. */
   constructor(readonly dataDir: string, world?: World) {
     ensureDir(dataDir)
+    this.reserve = new DiskReserve(dataDir)
     const path = join(dataDir, DB_FILE)
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })
@@ -544,7 +547,8 @@ export class Store {
 
   /** From now on this device trades only with a trade key. There is no way back but pairing again. */
   requireTradeKey(id: string): DeviceRecord {
-    this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id)
+    // Part of signing in, and only a device that is signed in can cancel.
+    this.reserve.forCancel(() => this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id))
     return this.device(id)!
   }
 

@@ -151,3 +151,26 @@ describe('simulator option underlyings', () => {
     expect((await api.positions(A)).find((p) => p.symbol === symbol)?.underlying).toBe(underlying)
   })
 })
+
+it('reports what the closes of a position made today, and the closed position where it is asked for', async () => {
+  const acct = '5WT00002'
+  const api = new TastyApi(sim)
+  const trade = async (action: string, quantity: number) => {
+    const { data } = await sim.request('POST', `/accounts/${acct}/orders`, { body: { 'order-type': 'Market', 'time-in-force': 'Day', legs: [{ 'instrument-type': 'Equity', symbol: 'MSFT', quantity, action }] } })
+    sim.fillNow(data.order.id)
+    return Number(order(data.order.id).legs[0].fills[0]['fill-price'])
+  }
+  // Other tests trade in this account too.
+  const held = async () => (await api.positions(acct)).filter((p) => p.symbol === 'MSFT')
+  let gain = ((await trade('Sell to Close', 10)) - 410) * 10
+  expect(gain).not.toBe(0)
+  expect(await held()).toMatchObject([{ quantity: 30, realizedDayGain: expect.closeTo(gain, 4) }])
+  expect(await api.closedPositions(acct)).toEqual([])
+  gain += ((await trade('Sell to Close', 30)) - 410) * 30
+  expect(await held()).toEqual([])
+  expect(await api.closedPositions(acct)).toMatchObject([{ symbol: 'MSFT', quantity: 0, realizedDayGain: expect.closeTo(gain, 4) }])
+  // Held again, it counts in the position alone.
+  await trade('Buy to Open', 1)
+  expect(await held()).toMatchObject([{ quantity: 1, realizedDayGain: expect.closeTo(gain, 4) }])
+  expect(await api.closedPositions(acct)).toEqual([])
+})

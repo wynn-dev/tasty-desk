@@ -79,6 +79,7 @@ describe('position totals', () => {
     const gains = [{ symbol: 'MSFT', realizedDayGain: 40 }]
     expect(totals([shares], { gains, complete: true })).toMatchObject({ day: 90, open: 100, stale: false })
     expect(totals([], { gains, complete: true })).toMatchObject({ day: 40, stale: false })
+    expect(totals([], { gains: [...gains, { symbol: 'AAPL', realizedDayGain: -40 }], complete: true })).toMatchObject({ day: 0, stale: false })
     expect(totals([shares], { gains: [], complete: false })).toMatchObject({ day: 50, stale: true })
     expect(totals([], { gains: [], complete: false })).toMatchObject({ day: undefined, stale: true })
   })

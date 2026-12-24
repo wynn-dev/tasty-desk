@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { ApiError, instrumentTypeOfSymbol, isTerminal, mapOrder } from '@tasty-desk/core'
-import { closedToday, newYorkDate } from '@tasty-desk/core/pnl'
+import { closedToday } from '@tasty-desk/core/pnl'
 import { intentContent } from '@tasty-desk/protocol'
 import type { LegAction, OrderIntent, OrderRequest, Position } from '@tasty-desk/core/types'
 import { device, fixture, forgetSaved, type Fixture } from './fakeBroker'
@@ -76,28 +76,17 @@ it('a position closed today counts in the day and still makes a second close ref
   await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === accountNumber && r() } as never))
   const { client } = await pairClient(h, ['read', 'preview', 'trade'])
   const sim = session.sim! as any
-  // Reports as tastytrade makes them: the closed position with its gain, in the stream and in the read that asks for closed ones.
-  const { push, request } = sim
-  let closed: any
-  sim.push = (type: string, data: any) => {
-    if (type === 'CurrentPosition' && Number(data.quantity) === 0) closed = data = { ...data, 'quantity-direction': 'Zero', 'realized-day-gain': '40', 'realized-day-gain-effect': 'Credit', 'realized-day-gain-date': newYorkDate(Date.now()) }
-    push.call(sim, type, data)
-  }
-  let closedReads = 0
-  sim.request = async (method: string, path: string, opts: any) => {
-    const r = await request.call(sim, method, path, opts)
-    if (!path.endsWith('/positions') || !opts?.query?.['include-closed-positions']) return r
-    closedReads++
-    return closed ? { ...r, data: { items: [...r.data.items, closed] } } : r
-  }
   const order: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 40, action: 'Sell to Close' }] }
   const [first, second] = [await client.preview({ accountNumber, order, closes: true }), await client.preview({ accountNumber, order, closes: true })]
   expect((await client.submitIntent({ accountNumber, intentId: first.id })).outcome).toBe('accepted')
   const store = session.brokerage!.store(accountNumber)
-  for (let n = 0; n < 200 && !(closedReads && store.snapshot().closedToday!.complete && !store.quantityOf('MSFT')); n++) await new Promise((x) => setTimeout(x, 20))
+  for (let n = 0; n < 200 && !(closedToday(store.snapshot().closedToday).gain && !store.quantityOf('MSFT')); n++) await new Promise((x) => setTimeout(x, 20))
+  const fill = sim.allOrders().find((o: any) => o.legs[0].symbol === 'MSFT').legs[0].fills[0]
+  const gain = expect.closeTo((Number(fill['fill-price']) - 410) * 40, 4)
   for (const reload of [false, true]) {
     if (reload) await store.resync()
-    expect(closedToday(store.snapshot().closedToday)).toEqual({ gain: 40, known: true })
+    for (let n = 0; n < 200 && !store.snapshot().closedToday!.complete; n++) await new Promise((x) => setTimeout(x, 20))
+    expect(closedToday(store.snapshot().closedToday)).toEqual({ gain, known: true })
     expect(store.snapshot().positions).toEqual([])
     expect(await session.brokerage!.positions(accountNumber)).toEqual([])
   }

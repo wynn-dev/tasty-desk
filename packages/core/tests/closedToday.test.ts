@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountStore } from '../src/account'
 import { TastyApi } from '../src/api/tasty'
 import type { Transport } from '../src/api/http'
+import { Brokerage } from '../src/brokerage'
 import { closedToday } from '../src/pnl'
 
 // What a position closed today realized stays in the account's day, and never makes it a position.
@@ -88,6 +89,23 @@ describe('a position closed today', () => {
     flat(s)
   })
 
+  it('keeps it when it was opened and closed between two reads and neither report came', async () => {
+    const s = await started()
+    expect(day(s)).toEqual({ gain: 0, known: true })
+    closed = [pos(0, 1000)]
+    for (const [i, action] of ['Buy to Open', 'Sell to Close'].entries())
+      s.apply({
+        type: 'Order',
+        data: {
+          id: i + 1, 'account-number': 'A1', status: 'Filled', 'order-type': 'Market', 'time-in-force': 'Day',
+          legs: [{ symbol: 'MSFT', 'instrument-type': 'Equity', quantity: 1, action, 'remaining-quantity': 0, fills: [{ quantity: 1, 'fill-price': 100 + i * 40, 'filled-at': new Date(NOW).toISOString() }] }]
+        }
+      } as never)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(day(s)).toEqual({ gain: 40, known: true })
+    flat(s)
+  })
+
   it('a read that is behind the report does not take its place', async () => {
     open = [pos(1, 0)]
     const s = await started()
@@ -143,6 +161,19 @@ describe('a position closed today', () => {
     await vi.advanceTimersByTimeAsync(2000)
     expect(reads).toBe(2)
     expect(day(s)).toEqual({ gain: 40, known: true })
+  })
+
+  it('its read never reaches what the order checks know, whatever it says is open', async () => {
+    const request = async (_: string, _path: string, opts: { query?: Record<string, unknown> } = {}) => ({ data: { items: [pos(opts.query?.['include-closed-positions'] ? 2 : 1, 0)] } })
+    const b = new Brokerage({ env: 'mock', transport: { request, accessToken: async () => 't', close() {} }, onStatus() {}, onAccount() {} } as never)
+    const internal = b as unknown as { newStore(acct: string): AccountStore; stores: Map<string, AccountStore> }
+    const s = internal.newStore('A1')
+    stores.push(s)
+    internal.stores.set('A1', s)
+    await b.api.positions('A1')
+    expect(s.positionClaims('MSFT')).toEqual([0, 1])
+    expect(await b.api.closedPositions('A1')).toEqual([])
+    expect(s.positionClaims('MSFT')).toEqual([0, 1])
   })
 
   it('a closed row that cannot be read leaves the positions as they are', async () => {

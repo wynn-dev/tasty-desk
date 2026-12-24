@@ -21,7 +21,7 @@ export function viewOf(p: Position, q: Quote | undefined, fresh: boolean): Posit
 /** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. `closed`: the account's, for its whole day. */
 export function totals(rows: PositionView[], closed?: AccountSnapshot['closedToday']) {
   const { gain, known } = closedToday(closed)
-  let day = gain || undefined
+  let day = closed && !rows.length ? gain : gain || undefined
   let open: number | undefined
   let delta: number | undefined = 0
   let theta: number | undefined = 0

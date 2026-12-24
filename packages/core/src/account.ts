@@ -600,16 +600,20 @@ export class AccountStore {
       next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : { ...p, updatedAt: p.updatedAt ?? prev?.updatedAt })
       if (p[UNREAD] && !this.doubts.has(p.symbol)) this.doubtPosition(p.symbol, { by: p.updatedAt })
     }
-    const gone = [...this.positions].some(([key, p]) => p.quantity !== 0 && !next.has(key))
+    let gone = [...this.positions].some(([key, p]) => p.quantity !== 0 && !next.has(key))
     this.positions = next
-    if (gone) {
-      this.closedMissed = ++this.markSeq
-      void this.readClosed()
-    }
     for (const [symbol, d] of this.doubts) {
       if (d.mark > asOf || stays.has(symbol) || next.get(`${this.accountNumber}|${symbol}`)?.[UNREAD] || positionIn(positions, symbol) === undefined) continue
       const at = positions.find((p) => p.symbol === symbol)?.updatedAt
-      if (at === undefined || at >= (d.filledAt ?? 0) || Date.now() - d.heard > POSITION_LAG_MS) this.doubts.delete(symbol)
+      if (at === undefined || at >= (d.filledAt ?? 0) || Date.now() - d.heard > POSITION_LAG_MS) {
+        this.doubts.delete(symbol)
+        // Opened and closed again between two reads, it was never here to be gone.
+        gone ||= !this.quantityOf(symbol)
+      }
+    }
+    if (gone) {
+      this.closedMissed = ++this.markSeq
+      void this.readClosed()
     }
   }
 

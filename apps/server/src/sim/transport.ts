@@ -1,5 +1,6 @@
 import { ApiError, buildOcc, occToStreamer, rootUnderlying, underlyingSymbol, type Query, type Transport } from '@tasty-desk/core'
 import { signedNet } from '@tasty-desk/core/pricing'
+import { newYorkDate } from '@tasty-desk/core/pnl'
 import type { LegAction } from '@tasty-desk/core/types'
 import { daysBetween, easternDateOf, yearsToExpiry } from '@tasty-desk/core/options'
 import { FUTURE_PRODUCTS, isAdjustedRoot, MockMarket, nextFridays, simExpirations, strikeStep, thirdFriday, type SimExpiration } from './market'
@@ -70,6 +71,8 @@ interface MockPos {
   mult: number
   close: number
   createdAt: string
+  /** what the closes of one New York day made */
+  realized?: { gain: number; date: string }
 }
 
 const iso = () => new Date().toISOString()
@@ -98,6 +101,8 @@ export class MockTransport implements Transport {
   private cash = new Map<string, number>(SIM_ACCOUNTS.map((a) => [a.number, 100_000]))
   /** account -> symbol -> position */
   private books = new Map<string, Map<string, MockPos>>(SIM_ACCOUNTS.map((a) => [a.number, new Map()]))
+  /** the positions closed since the start, by account and symbol */
+  private closed = new Map<string, Map<string, MockPos>>(SIM_ACCOUNTS.map((a) => [a.number, new Map()]))
   private orders = new Map<number, any>()
   private fillTimer: ReturnType<typeof setInterval> | null = null
   /** pending fault injections (tests) */
@@ -207,12 +212,13 @@ export class MockTransport implements Transport {
       'instrument-type': p.type,
       'underlying-symbol': p.underlying,
       quantity: fx(Math.abs(p.qty)),
-      'quantity-direction': p.qty < 0 ? 'Short' : 'Long',
+      'quantity-direction': p.qty < 0 ? 'Short' : p.qty ? 'Long' : 'Zero',
       'close-price': fx(p.close),
       'average-open-price': fx(p.avg),
       multiplier: p.mult,
-      'realized-day-gain': '0',
-      'realized-day-gain-effect': 'None',
+      'realized-day-gain': fx(Math.abs(p.realized?.gain ?? 0)),
+      'realized-day-gain-effect': !p.realized?.gain ? 'None' : p.realized.gain < 0 ? 'Debit' : 'Credit',
+      'realized-day-gain-date': p.realized?.date,
       'created-at': p.createdAt,
       'updated-at': iso()
     }
@@ -442,13 +448,23 @@ export class MockTransport implements Transport {
       const p = book.get(l.symbol)
       if (l['instrument-type'] !== 'Future') this.cash.set(acct, (this.cash.get(acct) ?? 0) - signed * px * mult)
       if (!p) {
-        book.set(l.symbol, { symbol: l.symbol, type: l['instrument-type'], underlying: this.underlyingOf(l), qty: signed, avg: px, mult, close: px, createdAt: iso() })
+        book.set(l.symbol, { symbol: l.symbol, type: l['instrument-type'], underlying: this.underlyingOf(l), qty: signed, avg: px, mult, close: px, createdAt: iso(), realized: this.closed.get(acct)!.get(l.symbol)?.realized })
+        this.closed.get(acct)!.delete(l.symbol)
       } else {
         const nq = p.qty + signed
+        const date = newYorkDate(Date.now())
+        if (Math.sign(signed) !== Math.sign(p.qty)) {
+          // Measured from where the app measures the day from.
+          const from = newYorkDate(Date.parse(p.createdAt)) === date ? p.avg : p.close
+          const gain = (px - from) * Math.sign(p.qty) * Math.min(Math.abs(signed), Math.abs(p.qty)) * mult
+          p.realized = { gain: gain + (p.realized?.date === date ? p.realized.gain : 0), date }
+        }
         if (nq === 0) {
           if (l['instrument-type'] === 'Future') this.cash.set(acct, (this.cash.get(acct) ?? 0) + (px - p.avg) * p.qty * mult)
           book.delete(l.symbol)
-          this.push('CurrentPosition', { ...this.positionJson(acct, p), quantity: '0' })
+          p.qty = 0
+          this.closed.get(acct)!.set(l.symbol, p)
+          this.push('CurrentPosition', this.positionJson(acct, p))
           return
         }
         if (Math.sign(nq) === Math.sign(p.qty) && Math.abs(nq) > Math.abs(p.qty)) p.avg = (p.avg * p.qty + px * signed) / nq
@@ -683,7 +699,7 @@ export class MockTransport implements Transport {
         } as T
       }
       if (method === 'GET' && tail === 'balances') return r(this.balancesJson(acct))
-      if (method === 'GET' && tail === 'positions') return r({ items: [...this.book(acct).values()].map((p) => this.positionJson(acct, p)) })
+      if (method === 'GET' && tail === 'positions') return r({ items: [...this.book(acct).values(), ...(q['include-closed-positions'] ? this.closed.get(acct)!.values() : [])].map((p) => this.positionJson(acct, p)) })
       if (method === 'GET' && tail === 'orders/live') {
         const today = Date.now() - 86400_000
         return paged(mine().filter((o) => ['Received', 'Routed', 'In Flight', 'Live', 'Contingent', 'Cancel Requested', 'Replace Requested'].includes(o.status) || Number(o['updated-at']) > today).reverse())

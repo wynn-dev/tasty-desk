@@ -105,6 +105,7 @@ export const EVT = {
   stageTaken: 'link:stagedTaken',
   settings: 'settings:update',
   addPanel: 'win:addPanel',
+  dockLayout: 'win:dockLayout',
   windowVisible: 'win:visible',
   fullScreen: 'win:fullScreen',
   agentStatus: 'agent:statusUpdate',
@@ -246,6 +247,8 @@ export interface TastyApi {
   on(evt: 'stageTaken', cb: (id: string) => void): () => void
   on(evt: 'settings', cb: (p: Settings) => void): () => void
   on(evt: 'addPanel', cb: (p: PanelSeed) => void): () => void
+  /** the dock layout saved for the screens that are back */
+  on(evt: 'dockLayout', cb: (layout: unknown) => void): () => void
   on(evt: 'windowVisible', cb: (visible: boolean) => void): () => void
   on(evt: 'agentStatus', cb: (p: AgentStatus) => void): () => void
   on(evt: 'agentApproval', cb: (p: AgentApproval) => void): () => void

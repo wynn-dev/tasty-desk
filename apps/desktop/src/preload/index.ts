@@ -27,6 +27,7 @@ const events: Record<string, string> = {
   stageTaken: EVT.stageTaken,
   settings: EVT.settings,
   addPanel: EVT.addPanel,
+  dockLayout: EVT.dockLayout,
   windowVisible: EVT.windowVisible,
   agentStatus: EVT.agentStatus,
   agentApproval: EVT.agentApproval,

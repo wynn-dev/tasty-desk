@@ -34,6 +34,7 @@ interface Args {
 const BOOLEAN = new Set([
   'simulator',
   'read-only',
+  'no-read-only',
   'insecure',
   'allow-private-http',
   'json',
@@ -92,7 +93,7 @@ Setup
   init                 create config, data dir and master key
                        --env production|sandbox|simulator  --host H  --port P
                        --tls-cert F --tls-key F  --allow-private-http  --public-url URL
-                       --trust-proxy  --name NAME  --read-only  --data DIR  --yes  --force
+                       --trust-proxy  --name NAME  --read-only | --no-read-only  --data DIR  --yes  --force
   login                store tastytrade client secret + refresh token (encrypted)
                        --secret-file F --refresh-file F (or prompt / stdin)  --no-verify
   logout               delete stored tastytrade credentials
@@ -169,7 +170,16 @@ function openStore(a: Args, cfg: ServerConfig) {
   }
 }
 
-function runtimeInfo(cfg: ServerConfig): { url: string; pid: number; port: number; env?: string; readOnly?: boolean; readOnlyLocked?: boolean } | null {
+interface Runtime {
+  url: string
+  listenUrl?: string
+  pid: number
+  port: number
+  env?: string
+  readOnlyLocked?: boolean
+}
+
+function runtimeInfo(cfg: ServerConfig): Runtime | null {
   const p = join(cfg.dataDir, RUNTIME_FILE)
   if (!existsSync(p)) return null
   try {
@@ -179,6 +189,35 @@ function runtimeInfo(cfg: ServerConfig): { url: string; pid: number; port: numbe
   } catch {
     return null
   }
+}
+
+// Probe the listener itself, even if clients connect through a public proxy.
+async function checkHealth(rt: Runtime, timeoutMs: number) {
+  const res = await fetch(new URL('/healthz', rt.listenUrl ?? rt.url), {
+    signal: AbortSignal.timeout(timeoutMs), tls: { rejectUnauthorized: false }
+  } as RequestInit)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const body = await res.json() as { ok?: boolean }
+  if (body.ok !== true) throw new Error('Unexpected health response')
+}
+
+const RESTART_MS = 5000
+const RESTART_TIMEOUT = 'The restarted server did not answer within 5 seconds. Check tdsrv service status and tdsrv service logs.'
+
+async function waitForRestart(cfg: ServerConfig, deadline: number, previousPid?: number) {
+  while (performance.now() < deadline) {
+    const rt = runtimeInfo(cfg)
+    if (rt && rt.pid !== previousPid) {
+      try {
+        await checkHealth(rt, Math.max(1, Math.ceil(deadline - performance.now())))
+        return out(`Server running (pid ${rt.pid})`)
+      } catch {
+        // The listener may still be starting.
+      }
+    }
+    await Bun.sleep(100)
+  }
+  throw new Error(RESTART_TIMEOUT)
 }
 
 function serverUrl(cfg: ServerConfig): string {
@@ -208,7 +247,7 @@ function ago(iso?: string) {
 async function cmdInit(a: Args) {
   const configDir = configDirOf(a)
   if (existsSync(join(configDir, CONFIG_FILE)) && !has(a, 'force'))
-    throw new UsageError(`${join(configDir, CONFIG_FILE)} already exists. Use --force to overwrite the config (keys and data are kept).`)
+    throw new UsageError(`${join(configDir, CONFIG_FILE)} already exists. --force rebuilds the config from defaults and the options given, keeping the server ID, data path and read-only lock.`)
   const interactive = isInteractive() && !has(a, 'yes')
   let env = flag(a, 'env') as ServerEnv | undefined
   if (!env && interactive) env = ((await ask('Environment (production, sandbox, simulator) [simulator]: ')) || 'simulator') as ServerEnv
@@ -222,12 +261,14 @@ async function cmdInit(a: Args) {
   const certPath = flag(a, 'tls-cert')
   const keyPath = flag(a, 'tls-key')
   if (!!certPath !== !!keyPath) throw new UsageError('--tls-cert and --tls-key go together')
-  const prev = existsSync(join(configDir, CONFIG_FILE)) ? (() => { try { return loadConfig(configDir) } catch { return null } })() : null
+  if (has(a, 'no-read-only') && (has(a, 'read-only') || a.flags['no-read-only'] !== true))
+    throw new UsageError('Choose either --read-only or --no-read-only.')
+  const prev = existsSync(join(configDir, CONFIG_FILE)) ? loadConfig(configDir) : null
   const cfg = defaultConfig(configDir, {
     serverId: prev?.serverId ?? crypto.randomUUID(),
     env,
     name: flag(a, 'name') ?? `Tasty Desk on ${hostname()}`,
-    readOnly: has(a, 'read-only'),
+    readOnly: has(a, 'read-only') || (!!prev?.readOnly && !has(a, 'no-read-only')),
     listen: { host, port },
     allowPrivateHttp: has(a, 'allow-private-http'),
     tls: certPath && keyPath ? { cert: resolve(certPath), key: resolve(keyPath) } : undefined,
@@ -247,12 +288,13 @@ async function cmdInit(a: Args) {
   out(`Config     ${join(configDir, CONFIG_FILE)}`)
   out(`Master key ${keyPathOut} (keep it out of backups of the data dir)`)
   out(`Data       ${server.dataDir}`)
-  out(`Env        ${cfg.env}${cfg.readOnly ? ' (read-only)' : ''}`)
+  out(`Env        ${cfg.env}`)
+  out(`readOnly   ${cfg.readOnly ? 'on (locked)' : 'off'} (config)`)
   out(`Listen     ${listen.scheme}://${host}:${port}`)
   if (!listen.ok) out(`\nNote: ${listen.error}`)
   out('')
   if (env !== 'simulator') out(`Next: tdsrv login${a.flags.config ? ` --config ${JSON.stringify(configDir)}` : ''}`)
-  out(`Then: tdsrv start   (or: tdsrv service install)`)
+  out(`Then: tdsrv start --read-only   (or: tdsrv service install -- --read-only)`)
 }
 
 async function readSecret(file: string | undefined, prompt: string): Promise<string> {
@@ -270,7 +312,7 @@ async function cmdLogin(a: Args) {
   const configDir = configDirOf(a)
   const cfg = loadConfig(configDir)
   const env = toCoreEnv(has(a, 'simulator') ? 'simulator' : ((flag(a, 'env') as ServerEnv) ?? cfg.env))
-  if (env === 'mock') throw new UsageError('The simulator needs no login. Set "env" to production or sandbox first (tdsrv init --force --env production).')
+  if (env === 'mock') throw new UsageError('The simulator needs no login. Set "env" to production or sandbox first (tdsrv init --force --env production --read-only).')
   const { box } = loadMasterKey(configDir)
   if (isInteractive() && !flag(a, 'secret-file'))
     out('On my.tastytrade.com: Manage → My Profile → API → OAuth Applications (scopes read, trade), then Manage → Create Grant.')
@@ -487,11 +529,13 @@ async function cmdStatus(a: Args) {
   const configured = loadConfig(configDir).env
   const cfg = serverOf(a)
   const rt = runtimeInfo(cfg)
-  let health: string = 'not running'
+  let health = 'not running'
+  let ready = false
   if (rt) {
     try {
-      const res = await fetch(`${rt.url.replace(/\/$/, '')}/healthz`, { signal: AbortSignal.timeout(3000), tls: { rejectUnauthorized: false } } as RequestInit)
-      health = res.ok ? `running (pid ${rt.pid})` : `unhealthy (HTTP ${res.status})`
+      await checkHealth(rt, 3000)
+      ready = true
+      health = `running (pid ${rt.pid})`
     } catch (e) {
       health = `not answering (${(e as Error).message})`
     }
@@ -512,11 +556,10 @@ async function cmdStatus(a: Args) {
     const runs = svc && serviceServer(configDir, svc)
     // What the config says, and what a running server actually uses (flags
     // like --simulator / --read-only / TASTY_FORCE_READONLY can differ).
-    const eff = rt as (typeof rt & { env?: string; readOnly?: boolean; readOnlyLocked?: boolean }) | null
-    const effEnv = eff?.env === 'mock' ? 'simulator' : eff?.env
+    const effEnv = rt?.env === 'mock' ? 'simulator' : rt?.env
     // Effective read-only of a running server: locked at start, or switched at
     // runtime by a device (kept in the shared store), never the stale start value (M7).
-    const effReadOnly = rt ? !!eff?.readOnlyLocked || store.getKv<boolean>('readOnly') === true : undefined
+    const effReadOnly = rt?.readOnlyLocked || store.getKv<boolean>('readOnly') === true
     const other = otherRunning(a)
     const info = {
       version: VERSION,
@@ -524,9 +567,9 @@ async function cmdStatus(a: Args) {
       ...(other && { also: other }),
       url: rt?.url ?? serverUrl(cfg),
       env: `${(rt && effEnv) ?? cfg.env} (configured: ${configured}${rt ? '' : '; not running'})`,
-      readOnly: rt
-        ? `${effReadOnly ? `on${eff?.readOnlyLocked ? ' (locked)' : ''}` : 'off'} (configured: ${cfg.readOnly ? 'on' : 'off'})`
-        : `${cfg.readOnly ? 'on' : 'off'} (configured; not running)`,
+      readOnly: ready
+        ? `${effReadOnly ? `on${rt?.readOnlyLocked ? ' (locked)' : ''}` : 'off'} (configured: ${cfg.readOnly ? 'on' : 'off'})`
+        : 'unknown (server not answering yet)',
       credentials: creds,
       devices: devices.length,
       pairingCodes: store.activePairingCodes(),
@@ -572,14 +615,14 @@ export function checkServiceInstallArgs(a: Args): string[] {
   if (parsed._.length) throw new UsageError(`Unexpected start argument(s): ${parsed._.join(' ')}`)
   const unknown = Object.keys(parsed.flags).filter((f) => !START_FLAGS.has(f))
   if (unknown.length) throw new UsageError(`Unknown start flag(s): ${unknown.map((f) => `--${f}`).join(', ')}`)
-  return startArgs
+  return has(parsed, 'read-only') ? startArgs : ['--read-only', ...startArgs]
 }
 
 /** The mode the installed service will actually run in. */
 export function effectiveMode(cfg: ServerConfig, startArgs: string[]) {
   const p = parseArgs(startArgs)
   const env = p.flags.simulator ? 'simulator' : cfg.env
-  const readOnly = cfg.readOnly || p.flags['read-only'] === true
+  const readOnly = cfg.readOnly || has(p, 'read-only')
   const host = typeof p.flags.host === 'string' ? p.flags.host : cfg.listen.host
   const port = typeof p.flags.port === 'string' ? Number(p.flags.port) : cfg.listen.port
   return { env, readOnly, readOnlyLocked: readOnly, host, port, insecure: p.flags.insecure === true }
@@ -609,7 +652,7 @@ function serviceSpec(a: Args, cfg: ServerConfig, configDir: string, system: bool
     dataDir: cfg.dataDir,
     home: homedir(),
     runAs: system ? (flag(a, 'user-name') ?? undefined) : undefined,
-    startArgs: a._.slice(2)
+    startArgs: installing ? checkServiceInstallArgs(a) : []
   }
 }
 
@@ -624,10 +667,9 @@ async function cmdService(a: Args) {
   const uid = process.getuid?.() ?? 0
   if (sub === 'install') {
     const cfg = loadConfig(configDir)
-    const startArgs = checkServiceInstallArgs(a)
     const spec = serviceSpec(a, cfg, configDir, has(a, 'system'), true)
     const plan = planService(spec, uid)
-    const mode = effectiveMode(cfg, startArgs)
+    const mode = effectiveMode(cfg, spec.startArgs)
     out(`Mode    ${mode.env === 'production' ? 'LIVE (real money)' : mode.env}${mode.readOnly ? ', read-only (locked)' : ', trading allowed'}, listening on ${mode.host}:${mode.port}${mode.insecure ? ' (--insecure)' : ''}`)
     out(`Data    ${serverFor(cfg, mode.env === 'simulator').dataDir}`)
     out(`Writes  ${plan.unitPath}`)
@@ -658,10 +700,19 @@ async function cmdService(a: Args) {
   if (!cmds) throw new UsageError('Usage: tdsrv service install|uninstall|start|stop|restart|status|logs')
   const runs = serviceServer(configDir, m)
   if (runs) sayWhich(runs)
+  const restarting = sub === 'restart' ? runs ?? serverFor(cfg) : null
+  const previousPid = restarting ? runtimeInfo(restarting)?.pid : undefined
+  const deadline = performance.now() + RESTART_MS
   for (const c of cmds) {
-    const r = spawnSync(c[0], c.slice(1), { stdio: 'inherit' })
-    if (r.status) process.exitCode = r.status
+    const r = spawnSync(c[0], c.slice(1), { stdio: 'inherit', timeout: restarting ? RESTART_MS : undefined })
+    if (r.error && 'code' in r.error && r.error.code === 'ETIMEDOUT') throw new Error(RESTART_TIMEOUT)
+    if (r.error) throw r.error
+    if (r.status !== 0) {
+      process.exitCode = r.status ?? 1
+      return
+    }
   }
+  if (restarting) await waitForRestart(restarting, deadline, previousPid)
 }
 
 function cmdUpdate() {

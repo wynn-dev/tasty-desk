@@ -61,20 +61,22 @@ Every command takes `--config <dir>`. The default is `~/.config/tdsrv` on Linux 
 Run `init` once. For another device to connect, use one of the `init` commands in step 2 **instead** of the loopback example below. For a system-wide Linux service, use the separate setup in step 3.
 
 ```bash
-tdsrv init --env production          # or sandbox, or simulator (no account needed)
+tdsrv init --env production --read-only  # or sandbox, or simulator (no account needed)
 tdsrv login                          # prompts for the client secret and refresh token, never echoes them
 tdsrv doctor                         # checks files, TLS, tastytrade reachability and your clock
 ```
 
 To get the tastytrade credentials: on my.tastytrade.com go to **Manage → My Profile → API → OAuth Applications**, create an app with scopes `read` and `trade`, and save the client secret. Then **Manage → Create Grant** gives you a refresh token. `tdsrv login` checks them by refreshing a token before it saves anything. Non-interactive: `tdsrv login --secret-file F --refresh-file F`.
 
-To try it without an account, use `--env simulator` instead of `--env production` and skip `login`. The simulator is a synthetic market that speaks the real tastytrade protocols. `tdsrv start --simulator` runs the simulator from an existing config; it still needs `init` first.
+To try it without an account, use `--env simulator` instead of `--env production` and skip `login`. The simulator is a synthetic market that speaks the real tastytrade protocols. Simulator orders, fills and positions start over at every server start, while pairings, watchlists and drawings stay. `tdsrv start --simulator` runs the simulator from an existing config; it still needs `init` first.
 
 The simulator never shares anything with your live server. It keeps its own devices, agent settings, token, read-only switch and orders in `simulator/` inside the data folder, so pair with it separately: `tdsrv pair --simulator`. `devices`, `status` and `doctor` take the same flag, and each says which server it used. To run both at once, give the simulator another port: `tdsrv start --simulator --port 7421`.
 
 One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
 
-*Upgrading from a version where the simulator and the live server shared the data folder:* stop the old server before you start the new version. Then pair each device again, once: `tdsrv pair` for the live server, `tdsrv pair --simulator` for the simulator (add `--config <dir>` if you use it). The old data doesn't say which devices and agents were allowed only in the simulator, so the first time the folder is used for live, its devices, pairing codes, agent token and agent settings are removed. Your orders, tastytrade login, watchlists, drawings and the read-only switch stay; check read-only once, as it may have been changed in the simulator. The server's start output and the app say this too. The simulator starts with an empty folder.
+**Devices stay paired when upgrading from 0.2.0.**
+
+*Only for older folders shared by the simulator and live server*, stop the old server before starting the new version, then [pair each device again](#pair-a-device) with its own server. The old data doesn't say which devices and agents were allowed only in the simulator, so the first time the folder is used for live, its devices, pairing codes, agent token and agent settings are removed. Your orders, tastytrade login, watchlists, drawings and the read-only switch stay; check read-only once, as it may have been changed in the simulator. The server's start output and the app say this too. The simulator starts with an empty folder.
 
 ### 2. Choose how clients reach it
 
@@ -83,7 +85,7 @@ Pick one. The server refuses to serve plain HTTP anywhere but loopback unless yo
 **A. Private network: Tailscale or LAN.** Simplest. Bind to the machine's tailnet (100.x) or LAN address and allow HTTP there:
 
 ```bash
-tdsrv init --env production --host 100.101.102.103 --allow-private-http
+tdsrv init --env production --read-only --host 100.101.102.103 --allow-private-http
 ```
 
 Tailscale encrypts traffic between your devices, so HTTP over the tailnet is fine. On a plain LAN anyone on the network can read the traffic; prefer TLS there (option B with a self-signed certificate works on a LAN too).
@@ -95,7 +97,7 @@ Tailscale encrypts traffic between your devices, so HTTP over the tailnet is fin
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 825 \
   -keyout key.pem -out cert.pem -subj /CN=desk.example.com -addext "subjectAltName=DNS:desk.example.com"
 chmod 600 key.pem
-tdsrv init --env production --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem \
+tdsrv init --env production --read-only --host 0.0.0.0 --tls-cert cert.pem --tls-key key.pem \
   --public-url https://desk.example.com:7420
 ```
 
@@ -104,7 +106,7 @@ With a self-signed certificate, `tdsrv pair` puts the certificate's SHA-256 in t
 Or put it behind a **reverse proxy** (Caddy, nginx, Traefik) that terminates TLS, and keep `tdsrv` on loopback:
 
 ```bash
-tdsrv init --env production --host 127.0.0.1 --port 7420 --trust-proxy --public-url https://desk.example.com
+tdsrv init --env production --read-only --host 127.0.0.1 --port 7420 --trust-proxy --public-url https://desk.example.com
 ```
 
 `--trust-proxy` makes `tdsrv` honor `X-Forwarded-For` only from the addresses in `proxy.trustedProxies` (loopback by default); it is used for per-IP rate limits and logs. The proxy must pass WebSocket upgrades on `/v1/ws`. Caddy, for example:
@@ -119,16 +121,30 @@ Anything else (0.0.0.0 or a public address without TLS) needs `--insecure`, and 
 
 ### 3. Run it
 
-Run `tdsrv start` in the foreground (Ctrl-C to stop), or install a background service, not both. On Linux, use systemd 240 or newer. To start a user service at boot and keep it running after logout, run `sudo loginctl enable-linger "$USER"`.
+Run `tdsrv start --read-only` in the foreground (Ctrl-C to stop), or install a background service, not both. On Linux, use systemd 240 or newer. To start a user service at boot and keep it running after logout, run `sudo loginctl enable-linger "$USER"`.
 
 ```bash
-tdsrv service install                # systemd user unit (Linux) or launchd agent (macOS)
+tdsrv service install -- --read-only # systemd user unit (Linux) or launchd agent (macOS)
 tdsrv service status
 tdsrv status                         # effective mode, URL and device count
 tdsrv service logs                   # follow logs; Ctrl-C to exit
 ```
 
-Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. To upgrade, verify the new download, repeat the `sudo install` command above and run `tdsrv service restart`. Don't run `init` again. If the app then asks you to pair again, see *Upgrading* in step 1. Update the desktop app to the same release too: a 0.2.0 app cannot cancel orders through a 0.2.1 server, nor a 0.2.1 app through a 0.2.0 server.
+Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
+
+**Upgrade to 0.2.1.** Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
+
+| Setup | Restart | Checks before and after |
+| --- | --- | --- |
+| User service | `tdsrv service restart` | `tdsrv service status`, `tdsrv status`, `tdsrv doctor` |
+| System-wide Linux | `sudo tdsrv service restart` | `sudo tdsrv service status`, `sudo -u tdsrv tdsrv status --config /etc/tdsrv`, `sudo -u tdsrv tdsrv doctor --config /etc/tdsrv` |
+| Foreground | Stop with Ctrl-C before replacing the binary, then run `tdsrv start --read-only` | `tdsrv status` and `tdsrv doctor` in another terminal |
+
+Look for the expected environment and folder, `server running` with a PID and `readOnly on`. If the state is unknown, check again once the server answers. If it's off, stop the service with `tdsrv service stop` (system-wide, `sudo tdsrv service stop`) or press Ctrl-C in the foreground. Set `"readOnly": true` in the same `config.json`, restart and check again before connecting.
+
+Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock. It leaves service flags alone.
+
+Update the desktop app to the same release. A 0.2.0 app cannot cancel orders through a 0.2.1 server, nor a 0.2.1 app through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
 
@@ -136,27 +152,29 @@ Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service unin
 
 ```bash
 sudo useradd --system --user-group --home-dir /var/lib/tdsrv --shell /usr/sbin/nologin tdsrv
-sudo tdsrv init --env simulator
+sudo tdsrv init --env simulator --read-only
 sudo chgrp tdsrv /etc/tdsrv /etc/tdsrv/config.json
 sudo chmod 710 /etc/tdsrv
 sudo chmod 640 /etc/tdsrv/config.json
 sudo chown -R tdsrv:tdsrv /etc/tdsrv/master.key /var/lib/tdsrv
 sudo -u tdsrv tdsrv doctor --config /etc/tdsrv
-sudo tdsrv service install --system --user-name tdsrv
+sudo tdsrv service install --system --user-name tdsrv -- --read-only
 sudo chgrp tdsrv /etc/tdsrv/service.json
 sudo chmod 640 /etc/tdsrv/service.json
 sudo tdsrv service status
+sudo -u tdsrv tdsrv status --config /etc/tdsrv
 ```
 
-For this setup, use `sudo tdsrv service …` for service commands and run other commands as the service account, e.g. `sudo -u tdsrv tdsrv pair --config /etc/tdsrv`.
+For this setup, use `sudo tdsrv service …` for service commands and run other commands as the service account with `--config /etc/tdsrv`.
 
 ## Pair a device
 
-On the server:
+For a new device, choose the command for your setup. Add `--simulator` for a simulator running alongside the configured server.
 
 ```bash
 tdsrv pair                                  # read + preview (default)
-tdsrv pair --permissions read,preview,trade,modify,admin --name "Desk Mac"
+# Or for the system-wide Linux service
+sudo -u tdsrv tdsrv pair --config /etc/tdsrv
 ```
 
 It prints a QR code, a one-time code like `7KQ2M-9XD4P` (10 minutes, single use) and a `tastydesk://pair?...` link. In the desktop app, open **Server** (the badge at the bottom left), paste the link (or enter the URL and code), and click **Pair**.
@@ -274,7 +292,7 @@ The token is stored encrypted on the server. The app's window only shows its las
 
 ```
 tdsrv init        create config, data dir and master key   --env --host --port --tls-cert --tls-key
-                  --allow-private-http --public-url --trust-proxy --name --read-only --data --yes --force
+                  --allow-private-http --public-url --trust-proxy --name --read-only | --no-read-only --data --yes --force
 tdsrv login       store tastytrade credentials (encrypted)   --secret-file --refresh-file --no-verify
 tdsrv logout      delete them
 tdsrv start       run in the foreground                       --simulator --read-only --insecure

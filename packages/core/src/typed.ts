@@ -8,14 +8,19 @@ export function plainNumber(typed: string): number | undefined {
   return /^(\d+\.?\d*|\.\d+)$/.test(s) ? Number(s) : NaN
 }
 
-/**
- * The text of a price field. In many regions the number pad types a comma as
- * the decimal sign, so a comma is one: 684,95 is 684.95, never 68495. The
- * field shows the point, so what is read is what is shown.
- */
+/** The iPhone's price field shows a comma as the point: in many regions its number pad has only the comma. */
 export const pricePoint = (typed: string): string => typed.replace(/,/g, '.')
 
-export const parsePrice = (typed: string): number | undefined => plainNumber(pricePoint(typed))
+/**
+ * A price. A comma is the decimal sign (684,95 is 684.95) unless exactly three
+ * digits follow it: 1,234 can also mean 1234, so it is refused, like every
+ * price with a second comma or a point beside it.
+ */
+export const parsePrice = (typed: string): number | undefined => plainNumber(/^\s*\d*,(\d{0,2}|\d{4,})\s*$/.test(typed) ? pricePoint(typed) : typed)
+
+/** Refused because of a comma. */
+export const commaRefused = (typed: string): boolean => typed.includes(',') && Number.isNaN(parsePrice(typed))
+export const USE_POINT = 'Use a point for decimals'
 
 /** Whole numbers only; anything else is 0, which every ticket refuses. */
 export const parseWhole = (typed: string): number => (/^\d+$/.test(typed.trim()) ? Number(typed) : 0)

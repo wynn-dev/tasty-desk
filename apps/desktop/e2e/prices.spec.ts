@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
@@ -96,11 +96,56 @@ test.describe('ticket prices', () => {
       await expect(action, bad).toBeDisabled()
       await expect(action, bad).toContainText('Enter a valid limit price')
     }
-    // a comma is the decimal sign, and is shown as the point it is read as, like on the iPhone
-    await price.click()
-    await page.keyboard.type('279,5')
-    await expect(price).toHaveValue('279.5')
-    await expect(action).toContainText('LMT 279.50')
+  })
+
+  test('a comma that can stand for thousands is refused in every price box, typed or pasted, and is a decimal sign otherwise', async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    const ticket = panel(page, 'ticket')
+    await pickSymbol(ticket, 'MSFT')
+    await ticket.getByRole('button', { name: 'Sell', exact: true }).click()
+    const action = ticket.locator('.ticket-actions button')
+    const box = (label: string) => ticket.locator('label', { hasText: label }).locator('input.num')
+    const enter = async (input: Locator, text: string, paste: boolean) => {
+      await input.click()
+      // a paste comes in one piece
+      await (paste ? page.keyboard.insertText(text) : page.keyboard.type(text))
+    }
+    const refuses = async (input: Locator) => {
+      for (const paste of [false, true])
+        for (const text of ['1,234', '1,230', '1,234.50', '1,234,567']) {
+          await enter(input, text, paste)
+          await expect(input).toHaveValue(text)
+          await expect(input).toHaveAttribute('aria-invalid', 'true')
+          await expect(action, text).toBeDisabled()
+          await expect(action, text).toContainText('Use a point for decimals')
+        }
+    }
+    const limit = ticket.locator('.price-row input')
+    await refuses(limit)
+    for (const [text, read] of [['0,65', 'LMT 0.65'], ['12,5', 'LMT 12.50']] as const) {
+      await enter(limit, text, false)
+      await expect(action).toContainText(read)
+      await expect(action).toBeEnabled()
+    }
+    // no price and no quantity: no cost, instead of "NaN debit"
+    await enter(limit, '1,234', false)
+    await ticket.getByLabel('Quantity').fill('')
+    await expect(ticket.locator('.facts dd').first()).toHaveText('—')
+    await ticket.getByLabel('Quantity').fill('1')
+    await limit.fill('600')
+
+    await ticket.getByText('Attach take-profit').click()
+    for (const label of ['Take profit', 'Stop loss']) {
+      await refuses(box(label))
+      await box(label).fill('')
+    }
+    await ticket.getByText('Attach take-profit').click()
+    await ticket.getByLabel('Order type').selectOption('Stop')
+    await refuses(box('Stop trigger'))
+    await enter(box('Stop trigger'), '12,5', false)
+    await expect(action).toContainText('STP 12.50')
   })
 
   test('Bid and Ask on a spread: Bid is the lower price and Ask the higher, for a debit and for a credit', async () => {

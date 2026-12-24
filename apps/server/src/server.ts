@@ -74,6 +74,7 @@ import { IntentStore, type IntentRow } from './orders/intents'
 import { OrderEngine, OrderError, plainId, type CancelParams, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
 import { KeyedRateLimiter } from './ratelimit'
+import { isDiskFull } from './reserve'
 import type { SecretBox } from './secrets'
 import { CREDENTIALS_SECRET, ServerSession } from './session'
 import { loadTls, type TlsInfo } from './tls'
@@ -859,8 +860,11 @@ export class DeskServer {
         const now = this.opts.store.device(out.device.id)
         out = now && !now.revokedAt ? { ...out, device: now } : { ok: false, code: 'revoked', message: 'This device was revoked on the server. Pair it again.' }
       }
+      // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
+      if (out.ok && isPhone(msg) && !out.device.needsTradeKey) out = { ...out, device: this.opts.store.requireTradeKey(out.device.id) }
     } catch (e) {
       this.log(`auth error: ${(e as Error).message}`)
+      if (isDiskFull(e)) return c.kick(CLOSE.internal, `The server's disk is full. Free some space, then try again${msg.t === 'pair' ? ' with a new pairing code' : ''}.`)
       return c.kick(CLOSE.internal, 'Authentication failed')
     }
     if (c.ws.readyState !== 1) return
@@ -878,8 +882,7 @@ export class DeskServer {
       return c.kick(out.code === 'revoked' ? CLOSE.revoked : out.code === 'bad_request' ? CLOSE.badRequest : CLOSE.authFailed, out.message)
     }
     if (c.authTimer) clearTimeout(c.authTimer)
-    // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
-    c.device = isPhone(msg) && !out.device.needsTradeKey ? this.opts.store.requireTradeKey(out.device.id) : out.device
+    c.device = out.device
     c.tlsFingerprint = msg.tlsFingerprint
     const { device } = out
     this.record('when a device was last seen', () => this.opts.store.touchDevice(device.id, c.ip))

@@ -548,16 +548,17 @@ export const TOOLS: ToolDef[] = [
         stopTrigger: o.stopTrigger,
         underlying: o.underlying,
         // with the legs that its last report leaves out
-        legs: wholeOrder(o).legs.map((l) => ({
+        legs: wholeOrder(o).legs.map((l, i) => ({
           symbol: l.symbol,
           instrumentType: l.instrumentType,
           action: l.action,
           quantity: l.quantity,
           remainingQuantity: l.remainingQuantity,
           fills: l.fills,
-          filled: o.legs.includes(l) ? undefined : (l.filled ?? 0),
+          // the legs it lists come first
+          filled: i < o.legs.length ? undefined : (l.filled ?? 0),
           // absent when the list is whole
-          fillsNote: !o.legs.includes(l) ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says." : fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
+          fillsNote: i >= o.legs.length ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says." : fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
         })),
         cancellable: o.cancellable && !replacedBy(o),
         editable: o.editable && !replacedBy(o),

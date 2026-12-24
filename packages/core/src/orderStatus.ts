@@ -45,7 +45,7 @@ const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.
 
 /**
  * THE legs of an order, for everything that says what an order is, does or
- * filled at: those of its report and those the report is known to leave out.
+ * filled at: those of its report, then those the report is known to leave out.
  * Of one that is left out, no fill price is known, nor its size when that was
  * never read (0), nor even its name when only the size of all legs is on record
  * (no symbol). One listed without a readable action has the action it is known

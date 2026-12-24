@@ -137,7 +137,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   // One that was replaced protects nothing, whatever it still reads. Nor is one relied on of which that is unknown.
   const { successor } = replacements({ orders: account, intents: actions })
   const late = new Map<string, Successor>()
-  // One whose last report leaves out what it is for is still that exit, or may be one, but nobody can rely on it.
+  // One whose last report leaves out what it is for, or its type, is still that exit, or may be one, but nobody can rely on it.
   const inDoubt: Order[] = []
   const closers = new Set<string>()
   const closes = (o: Order) => actionsOf(o).some((a) => [...closing].some((c) => sameAction(a, c)))
@@ -154,7 +154,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     if (ended(o.id)) continue
     const by = successor(o)
     if (by) closers.has(o.id) && late.set(o.id, by)
-    else if (closes(o)) working.add(kind)
+    else if (closes(o) && o.orderType) working.add(kind)
     else if (!entries.has(o.id)) inDoubt.push(o)
   }
 
@@ -183,7 +183,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const open = (exit: ExitName) => were.filter((id) => !kinds[id] || (kinds[id] === exit && !accounted(id, exit)))
   const excuses = (exit: ExitName) => !mayHaveFilled || allOff || (were.some((id) => kinds[id] === exit) && !open(exit).length)
   const wanted = new Set(asked.map((o) => kindOf(o['order-type'])))
-  /** may `o`, in doubt, be this exit? One whose type is missing too may be each that no other order is known to be, or to have been. */
+  /** may `o`, in doubt, be this exit? One without a type may be each that no other order is known to be, or to have been. */
   const maybe = (o: Order, exit: ExitName) => {
     const kind = kinds[o.id] ?? kindOf(o.orderType)
     return kind ? kind === exit : !o.orderType && !Object.keys(kinds).some((id) => kinds[id] === exit && !tookPlace(id))
@@ -203,15 +203,15 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const said = (exit: ExitName): LostExit => {
     const ended = open(exit)
     const at = Math.max(0, ...ended.map((id) => all.get(id)?.updatedAt ?? 0)) || i.updatedAt
-    const doubt = inDoubt.filter((o) => maybe(o, exit)).map((o) => o.id)
+    const doubt = inDoubt.filter((o) => maybe(o, exit))
     if (doubt.length)
       return {
         exit,
         unconfirmed: true,
         complexOrderId: group,
         at,
-        ended: ended.map((id) => (doubt.includes(id) ? `${id} unconfirmed` : id)),
-        text: `It is not confirmed that a ${exit} is working for bracket #${group ?? '?'} (${about}): tastytrade's last report of ${doubt.map((id) => `#${id}`).join(' and ')} leaves out what it is for.${list ? ` Ended: ${list}.` : ''}${unsure}`,
+        ended: ended.map((id) => (doubt.some((o) => o.id === id) ? `${id} unconfirmed` : id)),
+        text: `It is not confirmed that a ${exit} is working for bracket #${group ?? '?'} (${about}): ${doubt.map((o) => `tastytrade's last report of #${o.id} leaves out ${closes(o) ? 'its order type' : 'what it is for'}`).join('; ')}.${list ? ` Ended: ${list}.` : ''}${unsure}`,
         brief: `${exit[0].toUpperCase()}${exit.slice(1)} not confirmed · #${group ?? '?'}`
       }
     return {

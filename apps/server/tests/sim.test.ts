@@ -43,6 +43,16 @@ describe('simulator order matching', () => {
     expect(order(s.data.order.id).status).toBe('Filled')
   })
 
+  it('an order changed to Market does not fill while fills are paused', async () => {
+    const legs = [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', action: 'Buy to Open' }]
+    const r = await sim.request('POST', `/accounts/${A}/orders`, { body: { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1.00', 'price-effect': 'Debit', legs } })
+    const changed = await sim.request('PUT', `/accounts/${A}/orders/${r.data.order.id}`, { body: { 'order-type': 'Market', 'time-in-force': 'Day' } })
+    await Bun.sleep(400)
+    expect(order(changed.data.id).status).toBe('Live')
+    match()
+    expect(order(changed.data.id).status).toBe('Filled')
+  })
+
   it('prices a ratio spread per gcd unit', async () => {
     const chain = await sim.request('GET', '/option-chains/SPY/nested')
     const strikes = chain.data.items[0].expirations[2].strikes

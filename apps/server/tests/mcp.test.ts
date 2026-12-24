@@ -264,6 +264,24 @@ describe('tool permissions', () => {
     expect(msft.fillsNote).toBeUndefined()
   })
 
+  for (const ended of ['Live', 'Filled', 'Cancelled'] as const)
+    it(`get_orders: an order whose end is late is not "working" once tastytrade took on its replacement, which is ${ended}`, async () => {
+      const c = toolContext()
+      const order = (id: string, status: string, over: Partial<Order> = {}) =>
+        ({ id, accountNumber: 'A1', status, orderType: 'Limit', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: status === 'Filled' ? 0 : 2, fills: [] }], cancellable: true, editable: true, ...over }) as Order
+      const orders = [order('1', 'Live'), order('2', ended, { replacesOrderId: '1' }), order('3', 'Live')]
+      const s = c.ctx.session()
+      const snapshot = s.snapshot
+      s.snapshot = (a) => ({ ...snapshot(a), orders })
+      s.todayOrders = async () => orders
+      const get = async (status: string) => Object.fromEntries(json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status })).map((o: Order) => [o.id, o.status]))
+      const replaced = 'Replaced by #2 · its end and any last fills not reported yet'
+      // of one that was cancelled nothing says that it ever worked, so the first may still
+      const unsure = 'Not known whether it still works: it was changed to #2, which ended'
+      expect(await get('working')).toEqual(ended === 'Live' ? { 2: 'Live', 3: 'Live' } : ended === 'Filled' ? { 3: 'Live' } : { 1: unsure, 3: 'Live' })
+      expect(await get('today')).toEqual({ 1: ended === 'Cancelled' ? unsure : replaced, 2: ended, 3: 'Live' })
+    })
+
   it('re-checks on call and audits the denial', async () => {
     const c = toolContext()
     const r = await callTool(c.ctx, 'place_order', { intentId: 'x', accountNumber: 'A1' })

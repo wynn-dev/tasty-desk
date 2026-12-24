@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { executedLeg, filledOf, fillsCover, isDone, orderStatusText } from '@tasty-desk/core'
+import { executedLeg, filledOf, fillsCover, orderStatusText } from '@tasty-desk/core'
+import { replacedText, replacements, unsureText } from '@tasty-desk/core/replaced'
 import type {
   Account,
   AccountSnapshot,
@@ -526,10 +527,16 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
       const s = ctx.session()
-      const orders = a.status === 'today' ? await s.todayOrders(a.accountNumber) : s.snapshot(a.accountNumber).orders.filter((o) => !isDone(o))
-      return orders.map((o) => ({
+      const today = a.status === 'today' ? await s.todayOrders(a.accountNumber) : undefined
+      const { orders } = s.snapshot(a.accountNumber)
+      const { works, replacedBy, maybeReplacedBy } = replacements({ orders: [...orders, ...(today ?? [])], intents: ctx.engine().list(a.accountNumber) })
+      const statusOf = (o: Order) => {
+        const [by, maybeBy] = [replacedBy(o), maybeReplacedBy(o)]
+        return by ? replacedText(o, by) : maybeBy ? unsureText(maybeBy) : orderStatusText(o)
+      }
+      return (today ?? orders.filter(works)).map((o) => ({
         id: o.id,
-        status: orderStatusText(o),
+        status: statusOf(o),
         // both absent unless tastytrade's reports of the order disagree
         uncertain: o.uncertain,
         missingLegs: o.missingLegs,

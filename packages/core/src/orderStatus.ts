@@ -30,9 +30,10 @@ export interface OrderVersion {
 export const QTY_EPS = 1e-9
 export const filledOf = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0)
 
-/** Do two names say the same leg? A plain futures Buy or Sell may come back with its open/close intent. */
-export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) =>
-  a.symbol === b.symbol && (a.action === b.action || a.action.startsWith(`${b.action} to `) || b.action.startsWith(`${a.action} to `))
+/** Do two actions say the same? A plain futures Buy or Sell may come back with its open/close intent. */
+export const sameAction = (a: string, b: string) => a === b || a.startsWith(`${b} to `) || b.startsWith(`${a} to `)
+/** Do two names say the same leg? */
+export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) => a.symbol === b.symbol && sameAction(a.action, b.action)
 
 interface Legs {
   legs: OrderLeg[]
@@ -47,13 +48,18 @@ const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.
  * filled at: those of its report and those the report is known to leave out.
  * Of one that is left out, no fill price is known, nor its size when that was
  * never read (0), nor even its name when only the size of all legs is on record
- * (no symbol). An order with all its legs is returned as it is.
+ * (no symbol). One listed without a readable action has the action it is known
+ * to have. An order with all its legs is returned as it is.
  *
  * What decides about a send has its own handling of `missingLegs`.
  */
 export function wholeOrder<T extends Legs>(o: T): T {
   const more = leftOut(o)
-  return more.length ? { ...o, legs: [...o.legs, ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
+  const read = (l: OrderLeg): OrderLeg => {
+    const k = l.action ? undefined : o.missingLegs?.find((x) => x.symbol === l.symbol)
+    return k ? { ...l, action: k.action, filled: Math.max(l.filled ?? 0, k.filled ?? 0) } : l
+  }
+  return more.length || o.legs.some((l) => read(l) !== l) ? { ...o, legs: [...o.legs.map(read), ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
 }
 
 /** Is it known that nothing of an order filled? */

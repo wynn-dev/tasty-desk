@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, sameLeg, workingRank, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, sameAction, sameLeg, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
@@ -129,11 +129,13 @@ export function withFills(o: Order, record: readonly LegFilled[]): Order {
     return { ...l, remainingQuantity: Math.max(0, l.quantity - executed - more), filled: executed + more }
   })
   const left = o.missingLegs?.map((l) => {
-    const more = missing.get(legName(l)) ?? 0
-    if (more <= QTY_EPS) return l
+    // On record under each action it was reported with, which can say more than the one that was sent. All are the same fills: they count once.
+    const names = [...missing.keys()].filter((n) => n.endsWith(` ${l.symbol}`) && sameAction(n.slice(0, -l.symbol.length - 1), l.action))
+    const filled = Math.max(0, ...names.map((n) => missing.get(n)!))
+    if (filled <= QTY_EPS) return l
     changed = true
-    missing.delete(legName(l))
-    return { ...l, filled: more }
+    for (const n of names) missing.delete(n)
+    return { ...l, filled }
   })
   return changed ? { ...o, legs, ...(left && { missingLegs: left }) } : o
 }

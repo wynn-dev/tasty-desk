@@ -4,6 +4,8 @@ import { executedOf, orderStatus, orderStatusText, wholeOrder } from '../src/ord
 import type { Transport } from '../src/api/http'
 import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
+import { orderWords } from '../src/orderWords'
+import type { Order } from '../src/types'
 
 // Order-safety review, round 3: an account is not tradable until the resync
 // of THIS stream connection landed (S4); order versions never lose a known
@@ -722,6 +724,18 @@ describe('an order whose reports disagree is uncertain until a full read asked f
     expect(s.order('7')).toMatchObject({ status: 'Cancelled', legs: [], uncertain: expect.any(String), missingLegs: [{ symbol: 'AAPL', quantity: 10, filled: 4 }] })
     expect(executedOf(wholeOrder(s.order('7')!))).toBe(4)
     s.dispose()
+  })
+
+  it.each([
+    ['under the action tastytrade reported', [['Sell to Close', 2]], 2],
+    ['under both names of the same leg, once', [['Sell', 2], ['Sell to Close', 2]], 2],
+    ['under both names of the same leg, the most of them', [['Sell', 1], ['Sell to Close', 2]], 2],
+    ['of another leg not at all', [['Buy to Close', 2]], 0]
+  ] as const)('what a left-out leg sent as Sell filled is found %s', (_name, record, filled) => {
+    const o = { ...mapOrder(raw('Cancel Requested')), legs: [], uncertain: 'one leaves out Sell /ESH7', missingLegs: [{ action: 'Sell', symbol: '/ESH7', instrumentType: 'Future', quantity: 5 }] } as Order
+    const whole = wholeOrder(withFills(o, record.map(([action, n]) => ({ leg: `${action} /ESH7`, filled: n }))))
+    expect(executedOf(whole)).toBe(filled)
+    expect(orderWords(whole)).toBe(`SELL ${5 - filled} /ESH7`)
   })
 
   it('stays uncertain while reports have less of a leg than one of any date did', () => {

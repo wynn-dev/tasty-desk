@@ -226,6 +226,29 @@ describe('the exits a bracket asked for and no longer has', () => {
       expect(says(at(blind(sl('Live'), [{ symbol: '', action: '' }]), [entry('Filled'), tp('Live'), sl('Live')]))).toEqual([NOT_SURE])
     })
 
+    it('one whose report leaves out its type too, as it was known to be or as it can only be', () => {
+      const all = [entry('Filled'), tp('Live'), sl('Live')]
+      const untyped = { ...blind(all[2]!), orderType: undefined as never }
+      // opened just now, and after a whole report was seen
+      expect(says(at(untyped, all))).toEqual([NOT_SURE])
+      expect(says(at(untyped, all, look(all).facts))).toEqual([NOT_SURE])
+      const ended = [entry('Filled'), tp('Live'), sl('Cancelled')]
+      expect(says(at({ ...untyped, status: 'Cancelled' }, ended, look(all).facts))).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.'])
+    })
+
+    it('a futures stop sent as Sell and reported as Sell to Close is an exit, also when its leg is missing', () => {
+      const fut = (action: string) => ({ symbol: '/ESH7', instrumentType: 'Future', quantity: 1, action })
+      const i = bracket([entry('Live'), sl('Contingent')].map(row), [{ 'order-type': 'Stop', legs: [fut('Sell')] }])
+      const first = inAccount(entry('Live'), { legs: [fut('Buy to Open')] })
+      const stop = inAccount(sl('Contingent'), { legs: [fut('Sell to Close')] })
+      const lacks = { ...stop, legs: [], uncertain: 'one leaves out a leg', missingLegs: stop.legs }
+      const doubt = bracketExits(i, { orders: [first, lacks], intents: [] }, undefined, LATER)
+      expect(doubt.lost.map((l) => l.brief)).toEqual(['Stop loss not confirmed · #50'])
+      expect(doubt.facts.entries).toEqual(['1'])
+      expect(bracketExits(i, { orders: [first, stop], intents: [] }, doubt.facts, LATER).lost).toEqual([])
+      expect(bracketExits(i, { orders: [first, stop], intents: [] }, undefined, LATER).lost).toEqual([])
+    })
+
     it('another stop that is known to work is enough', () => {
       const all = [entry('Filled'), tp('Live'), sl('Live')]
       expect(look(all, [], [...all.slice(0, 2).map((o) => inAccount(o)), blind(all[2]!), inAccount(sl('Live', { id: '5' }))]).lost).toEqual([])

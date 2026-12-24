@@ -74,6 +74,16 @@ describe('an order is all the legs it is known to have', () => {
     expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined as never }] }).legs).toHaveLength(2)
   })
 
+  it('a leg whose action cannot be read has the one it is known to have, and keeps what it filled', () => {
+    const o = order('spread', 'working', 'none')
+    const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
+    const unread = { ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined as never, remainingQuantity: 1 }] }
+    expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 1 SPY 01/15/27 665C')
+    expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 1, legs: 2, status: 'Live, unconfirmed' }])
+    // the most that is on record of it, too
+    expect(orderWords({ ...unread, missingLegs: [{ ...known[0]!, filled: 1.5 }] })).toContain('BUY OPEN 0.5 SPY')
+  })
+
   it('what was never read of a missing leg is not made up: its size, or its name', () => {
     const o = { ...order('spread', 'working', 'one') }
     expect(orderWords({ ...o, missingLegs: [{ ...KINDS.spread.legs[1], quantity: 0 }] })).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN ? SPY 01/15/27 665C')

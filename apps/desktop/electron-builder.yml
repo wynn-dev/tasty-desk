@@ -6,6 +6,7 @@ directories:
   buildResources: build
 files:
   - out/**
+  - '!out/THIRD-PARTY-NOTICES.txt'
   - package.json
   # Bundled into out/main by electron-vite; their TypeScript sources are not needed at runtime.
   - '!node_modules/@tasty-desk/**'
@@ -21,6 +22,10 @@ mac:
       arch: [arm64, x64]
     - target: zip
       arch: [arm64, x64]
+# The licences of the bundled libraries, written by electron.vite.config.ts.
+extraResources:
+  - from: out/THIRD-PARTY-NOTICES.txt
+    to: THIRD-PARTY-NOTICES.txt
 dmg:
   writeUpdateInfo: false
 publish: null

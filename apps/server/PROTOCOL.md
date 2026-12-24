@@ -23,7 +23,9 @@ The simulator and the live server of one installation are two servers: each has 
 
 A machine-readable example of every handshake message, built from the current types, is in `packages/protocol/tests/fixtures/interop-v2.json` (a test keeps it, and the examples here, in step with `PROTOCOL_VERSION`).
 
-The client must answer within 15 s. `protocol` in the client's message must be within `[minProtocol, protocol]` of the hello, else the server closes with 4400.
+The server closes with 4408 if sign-in has not finished within 15 s. The reference client allows 30 s from opening the socket to receiving `ready`, then drops the connection. A paired client reconnects with backoff. A first pairing attempt returns an error so the user can try again.
+
+`protocol` in the client's message must be within `[minProtocol, protocol]` of the hello, else the server closes with 4400.
 
 ### Device keys and the signed challenge
 
@@ -397,7 +399,7 @@ Mask bits (`QF_*` in `packages/core/src/quoteCodec.ts`): 0 bid, 1 ask, 2 bidSize
 
 - The server sends `{"t":"ping","ts":…}` every `heartbeatMs`; clients answer `{"t":"pong","ts":…}` and also ping the server. The server drops a connection silent for 3 intervals (4408); the reference client reconnects when the server is silent for 2.5.
 - Reconnect with exponential backoff and jitter (30 s base after a 4429). After reconnecting, replay every subscription; the first quote batch resets the id table.
-- Do not reconnect after 4400, 4401 or 4403: the device needs the user (re-pair, update, or it was revoked).
+- Do not reconnect after 4400, 4401 or 4403: the device needs the user (re-pair, update, or it was revoked). The reference client treats one legacy close as 4408. During sign-in, a 0.2.1 server sends 4401 with the exact reason `Authentication timed out` if its deadline expires.
 - **Backpressure.** Above 256 KiB of unsent data the server treats a connection as congested: quotes are coalesced per symbol (only the latest value of each changed field is kept), candle updates are merged by bar, T&S keeps the latest 1,000 prints per symbol, and `status`/`agentStatus`/`device` keep only the latest value, `account` the latest per account and `intent` the latest per intent (held events are keyed by what they describe, never by event name alone). What is held is bounded by what the client subscribed to. At 8 MiB the server closes the connection (4009) and the client reconnects.
 
 ## 6. Close codes
@@ -409,7 +411,7 @@ Mask bits (`QF_*` in `packages/core/src/quoteCodec.ts`): 0 bid, 1 ask, 2 bidSize
 | 4400 | bad request / unsupported protocol | stop; update the app |
 | 4401 | auth failed (unknown device, bad signature, wrong code, TLS mismatch) | stop; re-pair |
 | 4403 | device revoked | stop; re-pair |
-| 4408 | heartbeat timeout | reconnect |
+| 4408 | sign-in or heartbeat timeout | reconnect |
 | 4413 | frame too large | fix the client |
 | 4429 | rate limited | back off, reconnect later |
 | 4500 | server error | reconnect |

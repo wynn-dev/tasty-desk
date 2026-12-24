@@ -1,4 +1,4 @@
-import { Brokerage, HOSTS, HttpTransport, MarketDataHub, type OrderBook, type Transport } from '@tasty-desk/core'
+import { ApiError, Brokerage, HOSTS, HttpTransport, MarketDataHub, type OrderBook, type Transport } from '@tasty-desk/core'
 import type { AccountSnapshot, ConnectionStatus, Env, Order } from '@tasty-desk/core/types'
 import { toCoreEnv, type ServerConfig } from './config'
 import type { Store } from './db'
@@ -203,6 +203,7 @@ export class ServerSession {
   }
 
   private async connect(gen: number) {
+    let loginRefused = false
     let transport: Transport
     let streamerUrl: string
     if (this.env === 'mock') {
@@ -223,7 +224,11 @@ export class ServerSession {
         this.setStatus({ hasCredentials: false, api: 'disconnected', apiError: 'No tastytrade credentials. On the server run: tdsrv login' })
         return
       }
-      transport = new HttpTransport(this.env, creds, (e) => this.setStatus({ api: 'error', apiError: e.message }))
+      transport = new HttpTransport(this.env, creds, (e) => {
+        // Only the token endpoint calls this. Account reads can return 400/401 too.
+        if (e instanceof ApiError && (e.status === 400 || e.status === 401)) loginRefused = true
+        this.setStatus({ api: 'error', apiError: e.message })
+      })
       streamerUrl = HOSTS[this.env].streamer
     }
     if (this.superseded(gen)) return
@@ -262,8 +267,7 @@ export class ServerSession {
       // Status already carries the error. Retry later unless credentials are bad
       // (a 400/401 from the token endpoint): repeated bad logins get the IP blocked.
       if (this.brokerage !== b || this.superseded(gen)) return
-      const authBad = /invalid|unauthori|grant|401|400/i.test(this.status.apiError ?? '')
-      if (!authBad) this.retryTimer = setTimeout(() => void this.restart(), 30_000)
+      if (!loginRefused) this.retryTimer = setTimeout(() => void this.restart(), 30_000)
       return
     }
     if (this.brokerage !== b || this.superseded(gen)) return

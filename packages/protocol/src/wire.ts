@@ -68,7 +68,7 @@ export const CLOSE = {
   authFailed: 4401,
   /** device revoked on the server */
   revoked: 4403,
-  /** no heartbeat */
+  /** handshake or heartbeat timed out */
   timeout: 4408,
   /** frame too large */
   tooLarge: 4413,

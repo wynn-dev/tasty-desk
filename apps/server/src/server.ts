@@ -728,7 +728,7 @@ export class DeskServer {
     const c = new Conn(ws, ws.data.ip, (id) => this.opts.store.device(id))
     ws.data.conn = c
     this.conns.set(c.connId, c)
-    c.authTimer = setTimeout(() => !c.device && c.kick(CLOSE.authFailed, 'Authentication timed out'), AUTH_TIMEOUT_MS)
+    c.authTimer = setTimeout(() => !c.device && c.kick(CLOSE.timeout, 'Authentication timed out'), AUTH_TIMEOUT_MS)
     c.send({
       t: 'hello',
       protocol: PROTOCOL_VERSION,

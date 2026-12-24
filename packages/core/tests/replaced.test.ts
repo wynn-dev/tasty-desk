@@ -91,7 +91,7 @@ describe('the orders that work', () => {
     expect(reads(undefined, { status: undefined, uncertain })).toBe(unconfirmed)
     expect(reads({ status: 'Unrecognized' as Order['status'] })).toBe(unconfirmed)
     expect(reads({ status: 'Contingent', uncertain })).toBe(unconfirmed)
-    expect(reads({ status: 'Cancelled', uncertain })).toBe(unsureText('2'))
+    expect(reads({ status: 'Cancelled', uncertain })).toBe(unconfirmed)
     // what a report showed proves it, in doubt or not
     expect(reads({ status: 'Cancelled', uncertain, takenOn: true })).toBe('replaced')
     expect(reads({ status: undefined, uncertain, legs: order('2', 'Live', '1', { filled: 4 }).legs })).toBe('replaced')

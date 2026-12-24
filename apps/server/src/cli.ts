@@ -7,7 +7,7 @@ import { HttpTransport } from '@tasty-desk/core'
 import type { DevicePermission } from '@tasty-desk/core/types'
 import { DEFAULT_DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import { formatFingerprint, formatPairingLink } from '@tasty-desk/protocol'
-import { createPairingCode, parsePermissionList } from './auth'
+import { createPairingCode, lacks, parsePermissionList } from './auth'
 import { DEFAULT_PORT, defaultConfig, ensureDir, ENV_LABEL, loadConfig, saveConfig, serverFor, toCoreEnv, type ServerConfig, type ServerEnv } from './config'
 import { Store } from './db'
 import { runDoctor } from './doctor'
@@ -156,6 +156,7 @@ Run
 Devices
   pair                 make a one-time pairing code (and QR)
                        --permissions read,preview,trade,modify,admin  --ttl MIN  --name LABEL  --url URL  --json  --no-qr
+                       trade brings modify, so that the device can cancel what it sends
   devices list         --json
   devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all);
                                trade brings modify, so that the device can cancel what it sends
@@ -510,6 +511,18 @@ async function cmdStart(a: Args) {
 /** What an owner gives a device: one that may send orders can also cancel them. */
 const ableToCancel = (p: DevicePermission[]): DevicePermission[] => (p.includes('trade') ? parsePermissionList([...p, 'modify']) : p)
 
+/** What a device can do with orders now, and what it still needs `preview` for. */
+function ordersNote(d: { id: string; name: string; permissions: DevicePermission[] }, cfg: ServerConfig, a: Args) {
+  const words = { place: 'place', replace: 'change', cancel: 'cancel' }
+  const say = (is: (missing?: DevicePermission) => boolean) =>
+    (['place', 'replace', 'cancel'] as const).filter((p) => is(lacks(d.permissions, p))).map((p) => words[p]).join(', ').replace(/, (\w+)$/, ' and $1')
+  const needs = say((missing) => missing === 'preview')
+  return (
+    `Note: ${d.name} can now ${say((missing) => !missing)} orders${cfg.env === 'production' ? ' with real money' : ''}.` +
+    (needs ? ` To ${needs} them it also needs preview: tdsrv devices grant ${d.id} preview${has(a, 'simulator') ? ' --simulator' : ''}${configFlag(a)}` : '')
+  )
+}
+
 async function cmdPair(a: Args) {
   const cfg = serverOf(a)
   const perms: DevicePermission[] = flag(a, 'permissions') ? ableToCancel(parsePermissionList(flag(a, 'permissions')!)) : DEFAULT_DEVICE_PERMISSIONS
@@ -628,7 +641,7 @@ async function cmdDevices(a: Args) {
       const out2 = store.setPermissions(d.id, parsePermissionList(next))
       store.audit({ actor: 'cli', action: `devices.${sub}`, args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
       if (sub === 'grant' && perms.some((p) => p === 'trade' || p === 'modify'))
-        out(`Note: ${d.name} can now ${perms.includes('trade') ? 'place, change and cancel' : 'change and cancel'} orders${cfg.env === 'production' ? ' with real money' : ''}.`)
+        out(ordersNote(out2, cfg, a))
       return out(`${out2.id} now has: ${out2.permissions.join(', ') || 'nothing'}`)
     }
     throw new UsageError(`Unknown: tdsrv devices ${sub}`)

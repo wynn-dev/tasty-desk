@@ -484,6 +484,24 @@ describe('whoever may trade can also cancel', () => {
     expect((await client.call('orders.submit', { intentId: cancel.id, accountNumber })).outcome).toBe('accepted')
   }, 60_000)
 
+  it('the command says what the device can do, not what it was given, and what it still needs', async () => {
+    await init()
+    await start(SIM)
+    const { id } = await owner(SIM)
+    const preview = `it also needs preview: tdsrv devices grant ${id} preview --simulator`
+    await ok('devices', 'grant', id, '--replace', 'read', SIM)
+    const trade = (await ok('devices', 'grant', id, 'trade', SIM)).out
+    expect(trade).toContain('can now cancel orders.')
+    expect(trade).toContain(`To place and change them ${preview}`)
+    expect(await permissions(id)).toEqual(['read', 'trade', 'modify'])
+    await ok('devices', 'deny', id, 'trade', SIM)
+    expect((await ok('devices', 'grant', id, 'modify', SIM)).out).toContain(`can now cancel orders. To change them ${preview}`)
+    await ok('devices', 'grant', id, 'preview', SIM)
+    const all = (await ok('devices', 'grant', id, 'trade', SIM)).out
+    expect(all).toContain('can now place, change and cancel orders.')
+    expect(all).not.toContain('also needs')
+  }, 60_000)
+
   it('no other permission brings one, and what was given is taken away one by one', async () => {
     await init()
     await start(SIM)

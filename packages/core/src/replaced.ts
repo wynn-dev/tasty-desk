@@ -2,7 +2,7 @@
 // its place it works no longer, whatever its own last report says. That it was
 // cancelled can be reported long after the new order was, even after that one
 // ended. One place for every list, ticket and check in every app.
-import { QTY_EPS, executedOf, isDone, quantityText, type OrderVersion } from './orderStatus'
+import { QTY_EPS, executedOf, isDone, quantityText, workingRank, type OrderVersion } from './orderStatus'
 import type { Order, OrderIntent } from './types'
 
 /** What an app knows to follow an order with: every account's orders, and every order action. */
@@ -15,7 +15,7 @@ type OrderId = Pick<Order, 'accountNumber' | 'id'>
 
 export interface Successor {
   id: string
-  /** tastytrade took it on. Else it is unknown: it ended, and nothing says that it ever worked, so the order before it may still work. */
+  /** tastytrade took it on. Else it is unknown whether it ever worked, so the order before it may still work. */
   accepted: boolean
 }
 
@@ -63,7 +63,7 @@ export function replacements({ orders, intents }: Seen) {
     if (!path.includes(id) && [...(after.get(key) ?? [])].some((x) => wasTakenOn(accountNumber, x, [...path, id]))) return true
     const v = states.get(key)
     if (!v) return false
-    if (!isDone(v) || executedOf(v) > QTY_EPS) return true
+    if ((!v.uncertain && workingRank(v.status)) || v.status === 'Filled' || executedOf(v) > QTY_EPS) return true
     return v.status === 'Rejected' ? false : takenOn.has(key) || undefined
   }
 
@@ -77,14 +77,19 @@ export function replacements({ orders, intents }: Seen) {
     const next = isDone(o) ? undefined : successor(o)
     return next?.accepted ? next.id : undefined
   }
-  /** The order that may have taken the place of this one: it ended, and nobody saw it work. */
+  /** The order that may have taken the place of this one, but nobody saw it work. */
   const maybeReplacedBy = (o: Order): string | undefined => {
     const next = isDone(o) ? undefined : successor(o)
     return next && !next.accepted ? next.id : undefined
   }
+  const maybeReplacedText = (o: Order): string | undefined => {
+    const by = maybeReplacedBy(o)
+    if (!by) return undefined
+    return isDone(states.get(keyOf(o.accountNumber, by))!) ? unsureText(by) : `${UNSURE} · change #${by} unconfirmed`
+  }
   /** Neither ended nor replaced, as far as is known (`maybeReplacedBy`). */
   const works = (o: Order) => !isDone(o) && !replacedBy(o)
-  return { successor, replacedBy, maybeReplacedBy, works }
+  return { successor, replacedBy, maybeReplacedBy, maybeReplacedText, works }
 }
 
 /** The orders that work: neither ended nor replaced. */
@@ -112,7 +117,7 @@ export function keepTakenOn(seen: Set<string>, orders: Order[]): Order[] {
   return orders.map((o) => {
     if (!o.replacesOrderId) return o
     const key = keyOf(o.accountNumber, o.id)
-    if (o.takenOn || !isDone(o)) seen.add(key)
+    if (o.takenOn || workingRank(o.status)) seen.add(key)
     return isDone(o) && seen.has(key) ? { ...o, takenOn: true } : o
   })
 }

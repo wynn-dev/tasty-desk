@@ -182,6 +182,19 @@ describe('2. one way in for broker evidence', () => {
 })
 
 describe('3. a change is checked against the newest version plus the most ever seen filled', () => {
+  for (const [plain, close] of [[1, 3], [3, 1]])
+    it(`the most filled across Buy (${plain}) and Buy to Close (${close}) counts once, separately from other legs and orders`, () => {
+      const { intents, reconciler } = f.engine
+      const save = (orderId: string, leg: string, filled: number) => intents.raiseFill({ env: 'mock', account: accountNumber, orderId, leg, filled })
+      save('1', 'Buy /ESZ6', plain)
+      save('1', 'Buy to Close /ESZ6', close)
+      save('1', 'Sell /ESZ6', 2)
+      save('1', 'Buy /ESH7', 4)
+      save('2', 'Buy /ESZ6', 1)
+      expect(reconciler.known(accountNumber, { id: '1', status: 'Live' }).filledQuantity).toBe(9)
+      expect(reconciler.executed(accountNumber, '/ESZ6')).toBe(6)
+    })
+
   const changes = { orderType: 'Limit' as const, timeInForce: 'Day' as const, price: 1.1 }
   const held = () => f.broker.hold('A1', { legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '10', action: 'Buy to Open', fills: [] }] })
   const partial = (x: any) => heard({ ...x, 'updated-at': x['updated-at'] - 1, legs: [{ ...x.legs[0], 'remaining-quantity': '6' }] })

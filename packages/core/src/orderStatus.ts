@@ -4,6 +4,17 @@ import type { OrderLeg, PriceEffect } from './types'
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 export const isTerminal = (s: string | undefined) => !!s && TERMINAL_STATUSES.has(s)
 
+const WORKING = new Map([
+  ['Received', 1],
+  ['Routed', 2],
+  ['In Flight', 3],
+  ['Contingent', 3],
+  ['Live', 4],
+  ['Replace Requested', 5],
+  ['Cancel Requested', 5]
+])
+export const workingRank = (s?: string) => WORKING.get(s ?? '') ?? 0
+
 /** What there is to know of an order (`legs`) or of an intent's order row (`filledQuantity`). */
 export interface OrderVersion {
   status: string
@@ -20,12 +31,13 @@ export const QTY_EPS = 1e-9
 export const filledOf = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0)
 
 /** The quantity of a leg known to have executed, from its fills, its remaining quantity or what an earlier version showed. */
-export function executedLeg(status: string, l: OrderLeg): number {
+export function executedLeg(status: string | undefined, l: OrderLeg): number {
   const known = Math.max(filledOf(l), l.filled ?? 0)
   if (status === 'Filled') return Math.max(l.quantity, known)
-  // An order that ended with nothing remaining may have dropped the rest instead of filling it.
-  const useRemaining = l.remainingQuantity !== undefined && (l.remainingQuantity > 0 || !isTerminal(status))
-  return Math.max(known, useRemaining ? l.quantity - l.remainingQuantity! : 0)
+  // Zero can also mean the rest was cancelled or rejected. A positive remainder still proves a partial fill.
+  const left = l.remainingQuantity
+  if (left === undefined || (left === 0 && !workingRank(status))) return known
+  return Math.max(known, l.quantity - left)
 }
 
 /** Do a leg's listed fills add up to what it executed? tastytrade's last report can list fewer than are on record. */
@@ -83,8 +95,8 @@ export const quantityText = (x: number) => x.toFixed(8).replace(/\.?0+$/, '')
 
 /** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree ("Live, unconfirmed"). */
 export function orderStatusText(v: OrderVersion): string {
-  if (v.uncertain) return `${orderStatus(v)}, unconfirmed`
-  const status = orderStatus(v)
+  const status = orderStatus(v) || 'Status unknown'
+  if (v.uncertain) return `${status}, unconfirmed`
   const filled = executedOf(v)
   if (status === 'Filled' || !isTerminal(status) || filled <= QTY_EPS) return status
   const total = v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity

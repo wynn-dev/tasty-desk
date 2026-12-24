@@ -9,7 +9,7 @@ import { Brokerage } from '../src/brokerage'
 // of THIS stream connection landed (S4); order versions never lose a known
 // fill, and conflicts do not refetch forever (S5).
 
-const raw = (status: string, over: { at?: number; remaining?: string; filled?: string; quantity?: string } = {}) => ({
+const raw = (status: string | undefined, over: { at?: number; remaining?: string; filled?: string; quantity?: string } = {}) => ({
   id: 7,
   'account-number': 'A1',
   status,
@@ -196,6 +196,23 @@ describe('S4: tradable only after the resync of the current connection', () => {
 })
 
 describe('S5: execution evidence never goes backwards', () => {
+  // Of ten ordered, six remaining proves four fills. Zero may also mean the rest was cancelled.
+  for (const [status, zero, six] of [
+    [undefined, 0, 4],
+    ['Unrecognized', 0, 4],
+    ['Live', 10, 4],
+    ['Cancel Requested', 10, 4],
+    ['Cancelled', 0, 4],
+    ['Rejected', 0, 4],
+    ['Filled', 10, 10]
+  ] as const)
+    for (const [remaining, inferred] of [['0', zero], ['6', six]] as const)
+      for (const filled of [undefined, '5'])
+        it(`${status ?? 'no status'}, ${remaining} remaining, ${filled ?? 'no'} listed fills`, () => {
+          const order = mapOrder(raw(status, { quantity: '10', remaining, filled }))
+          expect(executedOf(order)).toBe(Math.max(inferred, Number(filled ?? 0)))
+        })
+
   const store = () => {
     const s = new AccountStore('A1', new TastyApi({} as Transport), {} as never, () => [], () => {})
     return { s, put: (o: unknown) => s.apply({ type: 'Order', data: o }), leg: () => s.order('7')!.legs[0], sum: () => executedOf(s.order('7')!) }
@@ -648,6 +665,26 @@ describe('an order whose reports disagree is uncertain until a full read asked f
       why: () => s.order('7')!.uncertain
     }
   }
+
+  it('asks once for a previously read order whose last stream report omitted its status', () => {
+    const { s, asked, tell, read } = store()
+    read(both())
+    const end = both({ status: undefined, 'updated-at': 200, legs: [leg('AAPL', { 'remaining-quantity': '0' }), leg(OPTION, { 'remaining-quantity': '0' })] })
+    tell({ ...end, 'updated-at': 99 })
+    expect(asked).toEqual([])
+    expect(s.unclear('7')).toBe(false)
+    tell(end)
+    tell(end)
+    const [pending] = JSON.parse(JSON.stringify(s.snapshot().orders))
+    expect(pending.status).toBeUndefined()
+    expect(orderStatusText(pending)).toBe('Status unknown, unconfirmed')
+    expect(executedOf(pending)).toBe(0)
+    expect(asked).toEqual(['7'])
+    read({ ...end, status: 'Cancelled' })
+    expect(s.unclear('7')).toBe(false)
+    expect(s.order('7')?.status).toBe('Cancelled')
+    s.dispose()
+  })
 
   it.each([
     ['leaves out a leg', { 'updated-at': 200, legs: [leg('AAPL')] }, `one leaves out Buy to Open ${OPTION}`],

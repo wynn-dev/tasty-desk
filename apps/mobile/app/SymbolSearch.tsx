@@ -30,13 +30,17 @@ export function SymbolSearch({
   const [busy, setBusy] = useState(false)
   const online = useStore(conn, (c) => c.state === 'ready')
   const seq = useRef(0)
+  /** the look-up under way; closing the search drops it */
+  const lookUp = useRef(0)
 
   useEffect(() => {
     if (!open) {
       setQuery('')
       setResults([])
       setError(null)
+      setBusy(false)
     }
+    return () => void lookUp.current++
   }, [open])
 
   useEffect(() => {
@@ -55,19 +59,23 @@ export function SymbolSearch({
   }, [query, online])
 
   async function pick(symbol: string) {
+    const n = ++lookUp.current
     setBusy(true)
     setError(null)
     try {
       const inst: Instrument = await call('symbols.resolve', { input: symbol })
+      if (n !== lookUp.current) return
       haptic.success()
       if (mode === 'add' && list) await addSymbol(list, inst)
+      if (n !== lookUp.current) return
       selectSymbol(inst)
       onClose()
     } catch (e) {
+      if (n !== lookUp.current) return
       haptic.error()
       setError((e as Error).message)
     } finally {
-      setBusy(false)
+      if (n === lookUp.current) setBusy(false)
     }
   }
 

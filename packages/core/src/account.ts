@@ -463,7 +463,8 @@ export class AccountStore {
         if (prev && prev.instrumentType === p.instrumentType) prev.multiplier ??= p.multiplier
         continue
       }
-      if (prev && (prev.updatedAt ?? 0) > (p.updatedAt ?? 0)) {
+      // Only a read with a date can be earlier.
+      if (prev?.updatedAt !== undefined && p.updatedAt !== undefined && prev.updatedAt > p.updatedAt) {
         next.set(p.key, prev)
         continue
       }

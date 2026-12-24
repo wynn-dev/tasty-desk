@@ -1240,6 +1240,20 @@ describe('a position is not current after a fill until a newer report or a read 
     expect(b.shows()).toBe('100 AAPL stale, 100 MSFT')
   })
 
+  it.each([[60, '40 AAPL', '40'], [100, '', undefined]])('of which only the reports have a date, not the reads, is what the reads say after a minute (%s of 100 sold, its report missed)', async (sold, left, read) => {
+    const { broker, order, reports, shows } = await holding()
+    reports(position('AAPL', '100', -5))
+    broker.items = read ? [position('AAPL', read, 0, { 'updated-at': undefined })] : []
+    // The close is later than the report by its fill, so the read without it is the news.
+    order(sale([[sold, 0]]))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(shows()).toBe(read ? '100 AAPL stale' : '')
+    if (read) await vi.advanceTimersByTimeAsync(58_000)
+    expect(shows()).toBe(read ? '100 AAPL stale' : '')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual([left, read ? 6 : 1])
+  })
+
   it('one reported without its contract size while a read is out gets the size from that read', async () => {
     const { store, broker, reports } = await holding()
     const call = (over = {}) => position('SPY   270115C00670000', '2', 0, { 'instrument-type': 'Equity Option', multiplier: undefined, ...over })

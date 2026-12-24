@@ -33,3 +33,11 @@ it('a leg that the last report leaves out counts: a stop keeps its line, and one
   expect(lines({ legs: [stock, option] })).toEqual([])
   expect(lines({ legs: [stock], missingLegs: [option] })).toEqual([])
 })
+
+it('the lines of an order whose reports disagree say that it is unconfirmed', () => {
+  const labels = (order: object) => orderLines([{ id: '7', status: 'Live', price: 101, stopTrigger: 100, legs: [{ symbol: 'SPY', action: 'Sell to Close', quantity: 1 }], ...order } as unknown as Order], 'SPY', { canModify: true, readOnly: false, locked: false }).map((l) => l.label)
+  for (const [orderType, clear] of [['Stop', ['STP']], ['Limit', ['LMT']], ['Stop Limit', ['STP LMT', 'STP']], ['Market', ['MKT']]] as const) {
+    expect(labels({ orderType })).toEqual(clear)
+    expect(labels({ orderType, uncertain: 'the order type is Limit in the last one' })).toEqual(clear.map((x) => `${x}, unconfirmed`))
+  }
+})

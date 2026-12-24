@@ -133,16 +133,24 @@ export const isDone = (o: OrderVersion) => isTerminal(orderStatus(o))
 export const quantityText = (x: number) => x.toFixed(8).replace(/\.?0+$/, '')
 
 /**
- * "4 of 10 filled", or nothing when nothing did. While its reports disagree, how
- * much it is for in all is said only when it is more than what filled: one that
- * says 4 with 4 filled may be for 10.
+ * How much an order is for in all, all legs together, when that is known. Of one
+ * whose reports disagree, what the last one says of a leg is not: it may say 4 of
+ * one for 10. Then only what is on record of it counts (`missingLegs`).
  */
+export function sizeOf(order: OrderVersion & Partial<Legs>): number | undefined {
+  if (!order.legs) return order.quantity
+  const { legs, uncertain, missingLegs } = wholeOrder({ ...order, legs: order.legs })
+  const known = (l: OrderLeg) => l.quantity > 0 && (!uncertain || !!missingLegs?.some((k) => k.symbol === l.symbol && k.quantity === l.quantity))
+  return legs.every(known) ? legs.reduce((a, l) => a + l.quantity, 0) : undefined
+}
+
+/** "4 of 10 filled", or nothing when nothing did. */
 export function filledText(v: OrderVersion & Partial<Legs>): string {
   const o = v.legs ? wholeOrder({ ...v, legs: v.legs }) : v
   const filled = executedOf(o)
   if (filled <= QTY_EPS) return ''
-  const total = !o.legs ? o.quantity : o.legs.every((l) => l.quantity > 0) ? o.legs.reduce((a, l) => a + l.quantity, 0) : undefined
-  return `${quantityText(filled)}${total && !(v.uncertain && total <= filled + QTY_EPS) ? ` of ${quantityText(total)}` : ''} filled`
+  const total = sizeOf(v)
+  return `${quantityText(filled)}${total ? ` of ${quantityText(total)}` : ''} filled`
 }
 
 /** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree says that too ("Live, unconfirmed", "Cancelled, 4 of 10 filled, unconfirmed"). */

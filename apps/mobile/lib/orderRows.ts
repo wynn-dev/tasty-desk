@@ -28,8 +28,8 @@ export const ordersForChart = (working: readonly Order[], symbol: string) =>
 export const linePrice = (o: Order) => orderPrice(o) ?? o.stopTrigger ?? o.price
 
 const LINE: Record<string, string> = { Limit: 'LMT', Stop: 'STP', 'Stop Limit': 'STP LMT', Market: 'MKT' }
-/** "LMT", or "STP LMT, limit unknown" for one whose report lacks a price. */
-export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o)].join(', ')
+/** "LMT", "STP LMT, limit unknown" for one whose report lacks a price, or "STP, unconfirmed" while its reports disagree. */
+export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o), ...(o.uncertain ? ['unconfirmed'] : [])].join(', ')
 
 /** That button's name: enough to tell it from every other one. "Change price, SELL CLOSE 1 JPM, Stop 290.00" */
 export const priceName = (o: Order, price = priceOf(o)) => `Change price, ${orderWords(o)}, ${o.orderType ?? 'Type unknown'} ${price}, ${tifWords(o)}`

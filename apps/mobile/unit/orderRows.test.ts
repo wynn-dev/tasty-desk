@@ -46,6 +46,8 @@ describe('order rows', () => {
   ])('a price that the report of a %s order lacks is said to be unknown, never 0 or MKT: %o', (orderType, x, row, line, label) => {
     const o = order({ orderType: orderType as never, ...x })
     expect([priceOf(o), linePrice(o), lineLabel(o)]).toEqual([row, line, label])
+    // on the chart too, one whose reports disagree is not shown as certain
+    expect(lineLabel({ ...o, uncertain: 'x' })).toBe(`${label}, unconfirmed`)
   })
 
   it('nets what a spread traded at', () => {

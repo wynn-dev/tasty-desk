@@ -123,7 +123,7 @@ export interface OverlayRights {
  * Working single-leg orders in the charted symbol as order lines. Limit and
  * stop orders can be dragged (one price to move); stop-limits show both
  * prices but stay put, and one that lacks a price in its report says which, on
- * the line of the other. Drags and cancels need `modify`, a writable server
+ * the line of the other. One whose reports disagree is "unconfirmed". Drags and cancels need `modify`, a writable server
  * and an unlocked app.
  */
 export function orderLines(orders: Order[], symbol: string | undefined, rights: OverlayRights): OrderLine[] {
@@ -138,15 +138,16 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'
     const quantity = leftOf(o, leg)
     const base = { quantity, side, cancellable: may && o.cancellable } as const
-    if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: 'STP', draggable: may && canChangeOrder(o) })
-    else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: 'LMT', draggable: may && canChangeOrder(o) })
+    const label = (...words: string[]) => [...words, ...(o.uncertain ? ['unconfirmed'] : [])].join(', ')
+    if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: label('STP'), draggable: may && canChangeOrder(o) })
+    else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: label('LMT'), draggable: may && canChangeOrder(o) })
     else if (o.orderType === 'Stop Limit' && (o.price ?? o.stopTrigger) !== undefined) {
-      out.push({ ...base, id: o.id, price: (o.price ?? o.stopTrigger)!, label: ['STP LMT', ...unknownPrices(o)].join(', '), draggable: false })
-      if (o.price !== undefined && o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
-    } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: o.orderType ? ORDER_LABEL[o.orderType] ?? o.orderType : 'Type unknown', draggable: false })
+      out.push({ ...base, id: o.id, price: (o.price ?? o.stopTrigger)!, label: label('STP LMT', ...unknownPrices(o)), draggable: false })
+      if (o.price !== undefined && o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: label('STP'), draggable: false, cancellable: false })
+    } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: label(o.orderType ? ORDER_LABEL[o.orderType] ?? o.orderType : 'Type unknown'), draggable: false })
     if (!o.orderType && o.stopTrigger !== undefined) {
       const trigger = o.price === undefined ? { id: o.id } : { id: `${o.id}:stop`, order: o.id, cancellable: false }
-      out.push({ ...base, ...trigger, price: o.stopTrigger, label: 'Type unknown, stop', draggable: false })
+      out.push({ ...base, ...trigger, price: o.stopTrigger, label: label('Type unknown, stop'), draggable: false })
     }
   }
   return out

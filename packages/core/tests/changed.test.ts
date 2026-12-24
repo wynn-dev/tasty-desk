@@ -219,5 +219,5 @@ it('an order in doubt is no success after a change either, and one that ended is
   expect(both(now('Live', { uncertain }))).toEqual(['Changed to 277.10 · Live, unconfirmed · order #2, was #1', 'wait', 'wait'])
   expect(both(now('Filled'))).toEqual(['Changed to 277.10 · Filled · order #2, was #1', 'ok', 'ok'])
   expect(both(now('Filled', { uncertain }))).toEqual(['Changed to 277.10 · Filled, unconfirmed · order #2, was #1', 'wait', 'wait'])
-  expect(both(now('Cancelled', { uncertain, quantity: 10, filled: 4 }))).toEqual(['Changed to 277.10 · Cancelled, 4 of 10 filled, unconfirmed · order #2, was #1', 'bad', 'bad'])
+  expect(both(now('Cancelled', { uncertain, quantity: 10, filled: 4 }))).toEqual(['Changed to 277.10 · Cancelled, 4 filled, unconfirmed · order #2, was #1', 'bad', 'bad'])
 })

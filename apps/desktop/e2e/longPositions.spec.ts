@@ -1,0 +1,238 @@
+import { expect, test } from '@playwright/test'
+import { EVT } from '../src/shared/ipc'
+import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
+import { expectConnected, launch, pairPhone, panel, showTab, type Launched } from './app'
+
+// 300 positions in 60 groups: QAA to QCH, each a stock and four calls.
+let server: SimServer
+let a: Launched
+test.beforeEach(async () => {
+  server = await startSimServer({ preload: '../server/tests/manyPositions.ts' })
+  a = await launch({ server })
+  await expectConnected(a.page)
+  await showTab(a.page, 'Positions')
+  await expect(panel(a.page, 'positions').getByText('300 positions', { exact: true })).toBeVisible()
+})
+test.afterEach(async () => {
+  await a?.close()
+  await server?.stop()
+})
+
+const list = () => panel(a.page, 'positions')
+const box = () => list().locator('.scroll')
+const focused = () => a.page.evaluate(() => document.activeElement?.closest('tr')?.querySelector('td')?.textContent)
+const row = (symbol: string) => list().locator('tbody tr:not(.group-row)').filter({ has: a.page.locator('td.sym', { hasText: new RegExp(`^${symbol}$`) }) })
+const scrollTo = (top: number) => box().evaluate((el, top) => new Promise<void>((ok) => ((el.scrollTop = top), requestAnimationFrame(() => requestAnimationFrame(() => ok())))), top)
+/** another device trades: the account changes, not this window */
+async function trader() {
+  const phone = await pairPhone(server, 'all')
+  const accountNumber = '5WT00001'
+  const trade = async (symbol: string, action: 'Buy to Open' | 'Sell to Close', quantity: number) => {
+    const i = await phone.preview({ accountNumber, order: { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol, quantity, action }] } })
+    expect((await phone.submitIntent({ accountNumber, intentId: i.id })).outcome).toBe('accepted')
+  }
+  return { trade, phone, accountNumber }
+}
+
+/** Scrolls all the way down: the quantities that came into view, the gaps in view, how many places the columns had, and the rows drawn. */
+function walk() {
+  return box().evaluate(async (el) => {
+    const frame = () => new Promise((ok) => requestAnimationFrame(ok))
+    const seen: number[] = []
+    const lefts = new Set<string>()
+    let gaps = 0
+    for (let top = 0; ; top += 150) {
+      el.scrollTop = top
+      await frame()
+      await frame()
+      const view = el.getBoundingClientRect()
+      for (const tr of el.querySelectorAll<HTMLTableRowElement>('tbody tr')) {
+        const r = tr.getBoundingClientRect()
+        if (r.bottom <= view.top || r.top >= view.top + el.clientHeight) continue
+        if (tr.classList.contains('spacer-row')) gaps++
+        else if (!tr.classList.contains('group-row')) {
+          const n = Number(tr.cells[1].textContent)
+          if (!seen.includes(n)) seen.push(n)
+        }
+      }
+      lefts.add([...el.querySelectorAll('th')].slice(0, 3).map((th) => Math.round(th.getBoundingClientRect().left)).join())
+      if (top >= el.scrollHeight - el.clientHeight) return { seen, gaps, lefts: lefts.size, rows: el.querySelectorAll('tbody tr').length }
+    }
+  })
+}
+
+test('a long list draws only what is in view, and every row is there, in order and right, when scrolled to', async () => {
+  // every price is there and the columns fit them, at most 300 ms later: until then they widen, scrolled or not
+  await expect(list().locator('.totals')).not.toHaveClass(/not-current/)
+  await a.page.waitForTimeout(500)
+  const drawn = () => list().locator('tbody tr').count()
+  expect(await drawn()).toBeLessThan(60)
+  const want = await a.page.evaluate(async () => {
+    const held = (await window.tasty.accountSnapshot()).positions
+    return [...held].sort((x, y) => x.underlying.localeCompare(y.underlying)).map((p) => p.quantity)
+  })
+  // narrow, the names take more lines: rows differ in height
+  for (const width of ['', '230px']) {
+    await list().evaluate((el, width) => (el.style.width = width), width)
+    await scrollTo(0)
+    const got = await walk()
+    expect(got.seen, `panel ${width}`).toEqual(want)
+    expect(got, `panel ${width}`).toMatchObject({ gaps: 0, lefts: 1 })
+    expect(got.rows).toBeLessThan(60)
+  }
+  await list().evaluate((el) => (el.style.width = ''))
+  await scrollTo(100000)
+  // the last one: its Close stages the order for that position
+  const last = list().locator('tbody tr').last()
+  await expect(last.locator('td').nth(1)).toHaveText('299')
+  await expect(last.locator('td').nth(3)).toHaveText(/\d/)
+  await last.getByRole('button', { name: 'Close' }).click()
+  const ticket = panel(a.page, 'ticket')
+  await expect(ticket.locator('.legs')).toContainText('QCH')
+  await expect(ticket.locator('label', { hasText: 'Quantity' }).locator('input')).toHaveValue('299')
+})
+
+test('a press on Close while the account changes acts on the row that was pressed, or on none', async () => {
+  const { trade } = await trader()
+  await scrollTo(2000)
+  const mine = row('QAR')
+  await mine.scrollIntoViewIfNeeded()
+  const close = mine.getByRole('button', { name: 'Close' })
+  const qty = panel(a.page, 'ticket').locator('label', { hasText: 'Quantity' }).locator('input')
+
+  // a position far above comes, and one just above it changes, during the press: every row moves down in the list
+  await close.hover()
+  const at = (await close.boundingBox())!
+  await a.page.mouse.down()
+  await trade('AAA', 'Buy to Open', 7)
+  await trade('QAQ', 'Buy to Open', 5)
+  await expect(row('QAQ').locator('td').nth(1)).toHaveText('1085')
+  await expect(list().getByText('301 positions', { exact: true })).toBeVisible()
+  expect(Math.abs((await close.boundingBox())!.y - at.y)).toBeLessThan(1)
+  await a.page.mouse.up()
+  await expect(qty).toHaveValue('1085')
+  await expect(panel(a.page, 'ticket').locator('.legs')).toContainText('QAR')
+
+  // the position itself changes during the press: nothing is staged for the size that was not pressed
+  await panel(a.page, 'ticket').locator('.symbol-input input').first().focus()
+  await close.hover()
+  await a.page.mouse.down()
+  await trade('QAR', 'Buy to Open', 3)
+  await expect(mine.locator('td').nth(1)).toHaveText('1088')
+  await a.page.mouse.up()
+  await expect(a.page.locator('.press-again')).toBeVisible()
+  // and the close staged before is dropped, as its position is not what it was
+  await expect(qty).toHaveCount(0)
+})
+
+test('a press on Cancel while other orders change asks about the order that was pressed, or about none', async () => {
+  const { page } = a
+  const { trade, phone, accountNumber } = await trader()
+  const order = async (symbol: string) => {
+    const i = await phone.preview({ accountNumber, order: { orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', legs: [{ instrumentType: 'Equity', symbol, quantity: 1, action: 'Buy to Open' }] } })
+    const sent = await phone.submitIntent({ accountNumber, intentId: i.id })
+    return sent.broker!.orderId!
+  }
+  const ids = [await order('QAA'), await order('QAB'), await order('QAC')]
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  const cancel = (id: string) => orders.locator('tbody tr', { hasText: `#${id}` }).getByRole('button', { name: 'Cancel', exact: true })
+  const dialog = page.getByRole('alertdialog')
+
+  // another order comes above it, fills and goes during the press
+  await expect(cancel(ids[2])).toBeVisible()
+  await cancel(ids[1]).hover()
+  await page.mouse.down()
+  await trade('QAA', 'Buy to Open', 1)
+  await expect.poll(() => page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.map((o) => o.status).sort())).toEqual(['Filled', 'Live', 'Live', 'Live'])
+  await expect(orders.locator('tbody tr')).toHaveCount(3)
+  await page.mouse.up()
+  await expect(dialog).toContainText('QAB')
+  await expect(dialog).not.toContainText('QAC')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+
+  // a new one comes above it: another row is under the pointer at the release
+  await cancel(ids[1]).hover()
+  await page.mouse.down()
+  const added = await order('QAD')
+  await expect(cancel(added)).toBeVisible()
+  await page.mouse.up()
+  await page.waitForTimeout(300)
+  await expect(dialog).toHaveCount(0)
+})
+
+test('scroll place and focus survive an update, and a scroll away from the focus; Tab goes on to the next row', async () => {
+  const { trade } = await trader()
+  await scrollTo(3000)
+  const mine = row('QAZ')
+  await mine.scrollIntoViewIfNeeded()
+  await mine.getByRole('button', { name: 'Close' }).focus()
+  const y = async () => (await mine.boundingBox())!.y
+  const before = await y()
+  // one comes at the top and another goes
+  await trade('AAA', 'Buy to Open', 7)
+  await trade('QAA', 'Sell to Close', 1000)
+  await expect(list().getByText('300 positions', { exact: true })).toBeVisible()
+  await expect(row('AAA')).toHaveCount(1)
+  await expect.poll(async () => Math.abs((await y()) - before)).toBeLessThan(1)
+  expect(await focused()).toBe('QAZ')
+
+  await scrollTo(100000)
+  expect(await focused()).toBe('QAZ')
+  await trade('AAB', 'Buy to Open', 7)
+  await expect(list().getByText('301 positions', { exact: true })).toBeVisible()
+  expect(await focused()).toBe('QAZ')
+  await a.page.keyboard.press('Tab')
+  const next = await focused()
+  expect(next).toMatch(/^QAZ .+/)
+  await a.page.keyboard.press('Shift+Tab')
+  expect(await focused()).toBe('QAZ')
+  await expect(mine.getByRole('button', { name: 'Close' })).toBeInViewport()
+  // from the panel's toolbar the first row comes next, wherever the list is
+  await scrollTo(3000)
+  await list().locator('.link-picker > button').focus()
+  await a.page.keyboard.press('Tab')
+  expect(await focused()).toBe('AAA')
+  for (let i = 0; i < 40; i++) await a.page.keyboard.press('Tab')
+  const at = await box().evaluate((el) => {
+    const all = [...el.querySelectorAll('tbody tr:not(.spacer-row, .group-row)')]
+    return all.indexOf(document.activeElement!.closest('tr')!)
+  })
+  expect(at).toBeGreaterThan(0)
+  await expect(list().locator('button:focus')).toBeInViewport()
+})
+
+test('Tab goes to the next position over a heading and over one that cannot be closed, also when scrolled away', async () => {
+  const { page } = a
+  const tab = async (key: 'Tab' | 'Shift+Tab') => {
+    await scrollTo(100000)
+    await page.keyboard.press(key)
+    return focused()
+  }
+  await scrollTo(3000)
+  await list().locator('.link-picker > button').focus()
+  await page.keyboard.press('Tab')
+  expect(await focused()).toBe('QAA')
+
+  // the last of a group, the heading of the next, and its first
+  await scrollTo(3000)
+  const names = await box().evaluate((el) => [...el.querySelectorAll<HTMLTableRowElement>('tbody tr')].map((tr) => [tr.className, tr.cells[0].textContent!]))
+  const heading = names.findIndex(([c], i) => i > 12 && c === 'group-row')
+  const [last, first] = [names[heading - 1][1], names[heading + 1][1]]
+  await row(last).getByRole('button', { name: 'Close' }).focus()
+  expect(await tab('Tab')).toBe(first)
+  expect(await tab('Shift+Tab')).toBe(last)
+
+  // that first one and the one after it get an unconfirmed count: their Close is off
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  const [stock, call, next] = snapshot.positions.filter((p) => p.underlying === first)
+  const positions = snapshot.positions.map((p) => (p === stock || p === call ? { ...p, stale: true } : p))
+  const win = await a.app.browserWindow(page)
+  await win.evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions } })
+  await row(last).scrollIntoViewIfNeeded()
+  await expect(row(first).getByRole('button', { name: 'Close' })).toBeDisabled()
+  await tab('Tab')
+  await expect(list().locator('tr:has(button:focus) td').nth(1)).toHaveText(String(next.quantity))
+  expect(await tab('Shift+Tab')).toBe(last)
+})

@@ -5,6 +5,7 @@ import type { AccountSnapshot, AgentSettings, AgentStatus, ConnectionStatus, Dev
 import type { OrderResult } from '@shared/results'
 import type { WatchlistsView } from '@shared/watchlists'
 import { tasty } from '../api'
+import { keepUnchanged } from './keep'
 import { resubscribeAll, seedQuotes } from './quotes'
 import { applyUserState } from './userState'
 
@@ -52,6 +53,8 @@ export function putIntent(i: OrderIntent) {
   m.set(i.id, i)
   intentsBox.set(m)
 }
+
+const putAccount = (a: AccountSnapshot) => accountBox.set(keepUnchanged(accountBox.get(), a))
 
 /** A list that did not change stays the same object, so its panels do not redraw. */
 function putWatchlists(v: WatchlistsView) {
@@ -150,14 +153,14 @@ export async function initAppStores() {
     serverWasUp = up
     if (lastSession && s.sessionId !== lastSession) {
       resubscribeAll()
-      void tasty.accountSnapshot().then((a) => accountBox.set(a))
+      void tasty.accountSnapshot().then(putAccount)
     }
     lastSession = s.sessionId
     statusBox.set(s)
   }
   tasty.on('status', afterSnapshot(onStatus))
   tasty.on('settings', afterSnapshot((s) => settingsBox.set(s)))
-  tasty.on('account', afterSnapshot((a) => accountBox.set(a)))
+  tasty.on('account', afterSnapshot(putAccount))
   tasty.on('link', afterSnapshot((l) => linkBox.set({ ...l })))
   tasty.on('stage', (o) => {
     const taken = [...stageListeners].map((cb) => cb(o)).includes(true)

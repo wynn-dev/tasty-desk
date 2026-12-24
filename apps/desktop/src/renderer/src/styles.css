@@ -531,6 +531,21 @@ table.grid {
   border: none;
   height: 0;
 }
+/* what makes the columns as wide as the rows not drawn need */
+.grid tr.widths,
+.grid tr.widths:hover {
+  background: transparent;
+  visibility: hidden;
+}
+.grid tr.widths td {
+  height: 0;
+  border: none;
+}
+.grid tr.widths div {
+  height: 0;
+  overflow: hidden;
+  white-space: pre;
+}
 .grid tr.selected {
   background: var(--selected);
   box-shadow: inset 2px 0 0 var(--accent);
@@ -613,6 +628,9 @@ table.grid {
   .grid.positions td.sym {
     white-space: normal;
     min-width: calc(100cqw - 114px);
+  }
+  .grid.positions tr.widths td.sym div {
+    white-space: pre-wrap;
   }
 }
 .grid tr.group-row td {

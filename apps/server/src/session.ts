@@ -107,7 +107,7 @@ export class ServerSession {
         onCandleSnapshot: (key, candles) => {
           // Keep daily history for jobs (volatility, IV rank), in the cache of
           // THIS data source only (simulated bars never reach the real cache).
-          if (/\{=1?d[,}]/.test(key)) opts.store.candles(this.env).save(key, candles)
+          if (/\{=1?d[,}]/.test(key)) opts.store.keepCandles(this.env, key, candles)
         }
       }
     )

@@ -673,6 +673,55 @@ describe('a bracket this phone sent loses an exit', () => {
     expect(said()).toEqual([TEXT])
   })
 
+  describe('a take profit reads as filled, for 4 of 10 only, and the stop is gone', () => {
+    const part = (status: string, x: Partial<Order> = {}) => held('2', status, { legs: [{ ...leg('2'), quantity: 10, filled: 4, remainingQuantity: 6 }] as never, ...x })
+    const live = part('Live')
+    const disputed = part('Filled', { uncertain: 'it is for 4 in one and 10 in another', legs: [{ ...leg('2'), quantity: 4, filled: 4, remainingQuantity: 0 }] as never })
+    const cancelled = part('Cancelled')
+    const others = [held('1', 'Filled'), held('3', 'Cancelled')]
+    /** by what the bracket's own record says of the take profit, and what the account does: either can be the first to hear more */
+    const see = async (record: Order, account: Order, ...more: Order[]) => {
+      const inRecord = { id: '2', status: record.status, quantity: record.uncertain ? undefined : 10, filledQuantity: 4, uncertain: record.uncertain, updatedAt: 5000 }
+      app.putIntents({ ...app.intents.get().find((i) => i.id === 'i1')!, updatedAt: ++version, broker: broker({ orderId: '1', complexOrderId: '50', orders: [inRecord, ...rowsOf([...others, ...more])] as never }) })
+      await arrive([account, ...others, ...more])
+      await wait()
+      expect(app.brackets.get()).toHaveLength(1)
+      return briefs()
+    }
+    const briefs = () => app.brackets.get().flatMap((b) => b.lost.map((l) => l.brief))
+    const dismiss = () => app.brackets.get().forEach((b) => b.lost.forEach((l) => app.dismissLost(b.id, l)))
+    const NO_STOP = ['No stop loss working · #50']
+    const UNSURE = ['Take profit not confirmed · #50', 'Stop loss not confirmed · #50']
+    const LOST = ['No take profit working · #50', ...NO_STOP]
+
+    it('its record hears of it first: it is followed, and both are said to be lost once that is known', async () => {
+      expect(await see(live, live)).toEqual(NO_STOP)
+      expect(await see(disputed, live)).toEqual(UNSURE)
+      expect(await see(disputed, disputed)).toEqual(UNSURE)
+      expect(await see(disputed, cancelled)).toEqual(LOST)
+      expect(await see(cancelled, cancelled)).toEqual(LOST)
+    })
+
+    it('a doubt that was dismissed hides no loss that follows', async () => {
+      expect(await see(disputed, disputed)).toEqual(UNSURE)
+      dismiss()
+      expect(await see(disputed, disputed)).toEqual([])
+      expect(await see(disputed, cancelled)).toEqual(LOST)
+    })
+
+    it('a loss that was dismissed is no news when a doubt comes and goes', async () => {
+      expect(await see(live, live)).toEqual(NO_STOP)
+      dismiss()
+      expect(await see(disputed, disputed)).toEqual(UNSURE.slice(0, 1))
+      dismiss()
+      expect(await see(live, live)).toEqual([])
+      // nor when the doubt was about what took its place, which turns out to be no stop
+      expect(await see(live, live, held('4', 'Live', { orderType: undefined, replacesOrderId: '3' }))).toEqual(UNSURE.slice(1))
+      dismiss()
+      expect(await see(live, live, held('4', 'Live', { replacesOrderId: '3' }))).toEqual([])
+    })
+  })
+
   it('a loss that grew while its notice was being closed stays', async () => {
     await arrive(REJECTED)
     const [b] = app.brackets.get()

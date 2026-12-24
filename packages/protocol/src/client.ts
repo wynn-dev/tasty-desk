@@ -114,6 +114,17 @@ interface Pending {
 const OPEN = 1
 /** most symbols the server takes in one `market.metrics.sub` */
 const METRICS_BATCH = 100
+/**
+ * How a silent connection is noticed: a ping goes out this often, and any
+ * message counts as an answer. When this many in a row brought nothing, and
+ * the first of them has had 12 s, the connection is dead: 12 to 15 s after the
+ * last message. That leaves room for 3 s round trips, a server waiting 5 s for
+ * its database, and 9 s of one long message (nothing else gets through then).
+ */
+const PING_MS = 3000
+const PINGS_UNHEARD = 4
+/** Its answer can be some megabytes: on a slow line that alone takes longer than the pings above allow. */
+const LONG_ANSWER = 'chain.get'
 
 /**
  * Typed client for a Tasty Desk server, shared by the desktop app and (later)
@@ -135,8 +146,10 @@ export class TastyDeskClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
-  private lastRx = 0
-  private heartbeatMs = 15_000
+  /** pings sent since the last message arrived */
+  private unheard = 0
+  /** requests with a lower id went out before the first of those pings */
+  private silentFrom = 0
   private _state: ClientState = 'idle'
   private _error: string | undefined
   private _server: ServerInfo | null = null
@@ -279,13 +292,11 @@ export class TastyDeskClient {
       this.closeSocket(CLOSE.timeout, 'handshake timeout')
       this.onDropped(CLOSE.timeout, 'Timed out connecting to the server')
     }, 30_000)
-    this.lastRx = Date.now()
     ws.onopen = () => {
-      this.lastRx = Date.now()
       this.setState('authenticating')
     }
     ws.onmessage = (ev) => {
-      this.lastRx = Date.now()
+      this.unheard = 0
       if (typeof ev.data === 'string') {
         let msg: ServerMsg
         try {
@@ -364,15 +375,31 @@ export class TastyDeskClient {
 
   private startHeartbeat() {
     this.stopConnectionTimers()
+    this.unheard = 0
+    let last = Date.now()
     this.heartbeatTimer = setInterval(() => {
-      if (Date.now() - this.lastRx > this.heartbeatMs * 2.5) {
+      // Late: the device slept or the app was suspended or busy. That was not the server's silence, so check afresh.
+      if (Date.now() - last > PING_MS * 2) this.unheard = 0
+      last = Date.now()
+      if (this.unheard >= PINGS_UNHEARD && !this.awaitsLongAnswer()) {
         this.opts.log?.('server went quiet; reconnecting')
         this.closeSocket(CLOSE.timeout, 'heartbeat timeout')
         this.onDropped(CLOSE.timeout, 'Server stopped responding')
         return
       }
+      if (this.unheard++ === 0) this.silentFrom = this.nextId
       this.send({ t: 'ping', ts: Date.now() })
-    }, this.heartbeatMs)
+    }, PING_MS)
+  }
+
+  /**
+   * A long answer may be what keeps the line busy (until the call times out).
+   * Only one asked for before the silence: the server answers a ping at once,
+   * so on a working line that answer comes ahead of anything asked for later.
+   */
+  private awaitsLongAnswer() {
+    for (const [id, p] of this.pending) if (id < this.silentFrom && p.method === LONG_ANSWER) return true
+    return false
   }
 
   private stopConnectionTimers() {
@@ -392,7 +419,6 @@ export class TastyDeskClient {
         this._device = msg.device
         this._features = Array.isArray(msg.features) ? msg.features : []
         this._status = msg.status
-        this.heartbeatMs = Math.max(1000, msg.heartbeatMs || 15_000)
         this.attempt = 0
         this.startHeartbeat()
         this.setState('ready')

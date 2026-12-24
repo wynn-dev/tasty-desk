@@ -81,6 +81,22 @@ const failure = (p: Promise<unknown>) =>
   )
 const submit = { intentId: 'i1', accountNumber: 'A' }
 
+it('explains an old server refusal without retrying or hiding other errors', async () => {
+  const unknown = { code: ERR.unknownMethod, message: 'Unknown method orders.prepareCancel' }
+  const denied = { code: ERR.forbidden, message: 'This device cannot cancel orders.' }
+  const s = fakeServer([{ error: unknown }, { error: denied }, { error: unknown }])
+  const client = await connect(s)
+  const cancel = () => client.prepareCancel({ accountNumber: 'A', orderId: '7', clientRequestId: 'r' })
+  expect(await failure(cancel())).toMatchObject({
+    code: ERR.unknownMethod, message: 'Nothing was sent. Update the server to 0.2.1 to cancel from this app.'
+  })
+  expect(await failure(cancel())).toMatchObject(denied)
+  expect(await failure(client.call('orders.submit', submit))).toMatchObject({
+    code: ERR.unknownMethod, message: 'Nothing was sent. Update the server to use this.'
+  })
+  expect(s.seen).toHaveLength(3)
+})
+
 it.each(['iPhone', 'desktop'])('%s reads an accepted order by id on reconnect and emits a late rejection', async (platform) => {
   const intent: OrderIntent = {
     id: 'i1', accountNumber: 'A', operation: 'place', env: 'mock', request: {}, principal: { kind: 'device', id: 'dev' },
@@ -124,11 +140,12 @@ describe('order calls after a lost answer', () => {
     expect(s.seen).toHaveLength(1)
   })
 
-  it('says unknown when the retry is refused: that says nothing about the first attempt', async () => {
-    const s = fakeServer(['drop', { error: { code: ERR.forbidden, message: 'This device may not trade' } }])
+  it.each([ERR.forbidden, ERR.unknownMethod])('still says unknown when a retry is refused with %s', async (code) => {
+    const s = fakeServer(['drop', { error: { code, message: 'Refused' } }])
     const e = await failure((await connect(s)).submitIntent(submit))
     expect(e.code).toBe(ERR.connectionLost)
     expect(e.message).toContain('unknown')
+    expect(e.message).not.toContain('Nothing was sent')
     expect(s.seen.map((x) => x.params)).toEqual([s.seen[0].params, s.seen[0].params])
   })
 

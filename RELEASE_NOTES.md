@@ -19,12 +19,24 @@ Watching the market and your account. **Sending live orders is not approved yet.
 
 Update both parts. A 0.2.0 app cannot cancel orders through a 0.2.1 server, nor a 0.2.1 app through a 0.2.0 server. Your devices stay paired, and your login, watchlists, drawings and settings stay.
 
-1. Get the new server and check it, as under *Install* below.
-2. Restart it: `tdsrv service restart` (`sudo tdsrv service restart` for a system-wide service), or stop it and run `tdsrv start --read-only` again. Don't run `init` again.
-3. Open the new DMG and drag Tasty Desk to Applications, over the old one.
-4. Run `tdsrv status` and check that `readOnly` still says `on`.
+1. Check the running server using the commands below. If you use a custom config, pass `--config <dir>` to each command. Look for the right environment and data folder, `server running` with a PID and `readOnly on`.
+2. Download, verify and replace the binary as under *Install*. Keep the same account, config and data folder. For a foreground server, press Ctrl-C before replacing the binary.
+3. Restart and repeat the same checks. If read-only is unknown, wait for the server to answer and check again.
+4. Open the new DMG and drag Tasty Desk to Applications over the old one.
 
-From 0.1.0 or an edge build, follow *Upgrading* in the [0.2.0 notes](https://github.com/wynn-dev/tasty-desk/releases/tag/v0.2.0) with these files.
+| Setup | Restart | Checks before and after |
+| --- | --- | --- |
+| User service | `tdsrv service restart` | `tdsrv service status`, `tdsrv status`, `tdsrv doctor` |
+| System-wide Linux | `sudo tdsrv service restart` | `sudo tdsrv service status`, `sudo -u tdsrv tdsrv status --config /etc/tdsrv`, `sudo -u tdsrv tdsrv doctor --config /etc/tdsrv` |
+| Foreground | `tdsrv start --read-only` | `tdsrv status` and `tdsrv doctor` in another terminal |
+
+**If read-only is off at either check**, stop the service with `tdsrv service stop` (system-wide, `sudo tdsrv service stop`) or press Ctrl-C in the foreground. Set `"readOnly": true` in the same `config.json`, restart and check again before connecting.
+
+**Skip `init` on upgrades.** `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock. It leaves service flags alone.
+
+Simulator orders, fills and positions start over at every server start, while pairings, watchlists and drawings stay.
+
+Only older folders shared by the simulator and live server lose their pairings once. For those folders, stop the old server before starting the new version, then pair those devices again.
 
 ## Install
 
@@ -59,4 +71,4 @@ This server answers only on its own machine. To reach it from another one, add t
 
 To try it without an account, use `tdsrv init --env simulator` and skip `login`.
 
-**Mac app:** open `Tasty-Desk-0.2.1-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.1-x64.dmg` (Intel) and drag Tasty Desk to Applications. Run `tdsrv pair` on the server and paste its link into the app's **Server** dialog.
+**Mac app:** open `Tasty-Desk-0.2.1-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.1-x64.dmg` (Intel) and drag Tasty Desk to Applications. For a new device, run `tdsrv pair` on the server, or `sudo -u tdsrv tdsrv pair --config /etc/tdsrv` for the system-wide Linux service. Add `--simulator` for a simulator running alongside the configured server. Paste the link into the app's **Server** dialog.

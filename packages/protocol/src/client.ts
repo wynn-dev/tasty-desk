@@ -410,7 +410,12 @@ export class TastyDeskClient {
         this.pending.delete(msg.id)
         clearTimeout(p.timer)
         if (msg.ok) p.resolve(msg.result)
-        else p.reject(new RpcError(msg.error?.code ?? ERR.internal, msg.error?.message ?? 'Request failed'))
+        else if (msg.error?.code === ERR.unknownMethod) {
+          const message = p.method === 'orders.prepareCancel'
+            ? 'Nothing was sent. Update the server to 0.2.1 to cancel from this app.'
+            : 'Nothing was sent. Update the server to use this.'
+          p.reject(new RpcError(ERR.unknownMethod, message))
+        } else p.reject(new RpcError(msg.error?.code ?? ERR.internal, msg.error?.message ?? 'Request failed'))
         return
       }
       case 'evt': {
@@ -600,7 +605,7 @@ export class TastyDeskClient {
           if (maybeSent)
             throw new RpcError(
               ERR.connectionLost,
-              `The server's answer was lost, so the outcome of this order action is unknown. It is never sent twice; check Orders before trying again.${retryable ? '' : ` (${(e as Error).message})`}`
+              `The server's answer was lost, so the outcome of this order action is unknown. It is never sent twice; check Orders before trying again.${retryable || code === ERR.unknownMethod ? '' : ` (${(e as Error).message})`}`
             )
           // The server's own `not_connected` says why nothing was sent: that is shown as it is.
           if (lost || (retryable && this.state !== 'ready')) throw new RpcError(ERR.notConnected, 'Not connected to the Tasty Desk server, so this order action was not sent.')

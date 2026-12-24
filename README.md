@@ -235,7 +235,7 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 ## Using it
 
 - **Panels:** Watchlist, Chart, Option Chain, Order Ticket, Positions, Orders, Account, Time & Sales. Add panels from the **Panels** menu (⌘1–⌘8) or the `+` on any tab strip. Drag tabs to split or stack them.
-- **Multi-monitor:** `⧉` moves a panel into its own window, which you can drag to any display. Window positions and dock layouts are saved **per monitor arrangement**. When you dock the laptop or plug in the same screens again, your layout comes back.
+- **Multi-monitor:** `⧉` moves a panel into its own window, which you can drag to any display. Window positions and dock layouts are saved **per monitor arrangement**. When you dock the laptop or plug in the same screens again, your layout comes back, with the panels and windows closed since. Panels that are still open keep what they show, and an open order ticket and windows opened since always stay open.
 - **Link colors:** panels that share a color follow the same symbol. Click a watchlist row and the red chart, chain, ticket and T&S panels all switch to it.
 - **Watchlists** are kept **on your server**: the desktop and the iPhone show the same ones, and a change on one shows on the others at once. Without the server you see the last lists but cannot change them. The lists a desktop kept before this version are added to the server's the first time it connects (lists of the same name become one). **Import** adds your tastytrade watchlists.
 - **Orders:**

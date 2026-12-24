@@ -59,6 +59,9 @@ function clampToPrimary(b: Rectangle): Rectangle {
 /** How far a new window is moved from the one it would cover: that one's window buttons stay in sight. */
 const STEP = 32
 
+/** Docking, undocking and waking up change the screens in several steps. They have settled once nothing changed for this long. */
+const SCREENS_SETTLE_MS = 1000
+
 interface Managed {
   id: string
   win: BrowserWindow
@@ -78,6 +81,8 @@ export class WindowManager {
   private profileKey = displayKey()
   private counter = 0
   private saveTimer: NodeJS.Timeout | null = null
+  /** runs while the screens are changing: nothing is saved, as the system moves windows then */
+  private screensSettling?: NodeJS.Timeout
 
   constructor() {
     screen.on('display-added', () => this.onDisplaysChanged())
@@ -133,7 +138,8 @@ export class WindowManager {
     return at(a.x, a.y)
   }
 
-  create(record?: WindowRecord, seed?: PanelSeed[], at?: { x: number; y: number }): BrowserWindow {
+  /** `quietly`: without taking the focus from the window, or the app, being typed in. */
+  create(record?: WindowRecord, seed?: PanelSeed[], at?: { x: number; y: number }, quietly = false): BrowserWindow {
     const id = record?.id && !this.windows.has(record.id) ? record.id : this.newId()
     let bounds: Rectangle = record?.bounds ?? this.beside(clampToPrimary({ x: 0, y: 0, width: 1500, height: 920 }))
     if (at) bounds = { x: Math.round(at.x - 40), y: Math.round(at.y - 20), width: 720, height: 520 }
@@ -167,6 +173,8 @@ export class WindowManager {
         clearTimeout(m.settling)
         m.settling = undefined
         if (win.isDestroyed() || win.isMinimized()) return
+        // Moved by the system, not by the person: no place to keep for the screens that were there.
+        if (this.screensSettling || displayKey() !== this.profileKey) return
         m.record.maximized = win.isMaximized()
         m.record.fullscreen = win.isFullScreen()
         if (!m.record.maximized && !m.record.fullscreen) m.record.bounds = win.getBounds()
@@ -182,7 +190,8 @@ export class WindowManager {
     const wcId = win.webContents.id
     const syncVisibility = () => this.syncVisibility(wcId)
     win.once('ready-to-show', () => {
-      win.show()
+      if (quietly) win.showInactive()
+      else win.show()
       syncVisibility()
     })
     win.on('show', syncVisibility)
@@ -301,28 +310,58 @@ export class WindowManager {
   private persist() {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
-    const windows = [...this.windows.values()].map((m) => m.record)
+    if (this.screensSettling) return
+    // Copies: what changes on these screens from now on is not to change what is saved for others.
+    const windows = [...this.windows.values()].map((m) => ({ ...m.record }))
     if (!windows.length) return
     store.setLayoutProfile(this.profileKey, { updatedAt: Date.now(), windows })
     if (this.quitting) store.flush()
   }
 
   private onDisplaysChanged() {
+    if (!this.screensSettling) {
+      if (displayKey() === this.profileKey) return
+      // as it was left on the screens that were there
+      this.persist()
+    }
+    clearTimeout(this.screensSettling)
+    this.screensSettling = setTimeout(() => this.arrange(), SCREENS_SETTLE_MS)
+  }
+
+  /**
+   * The desk as it was last left on these screens, before anything is saved for them: places, dock
+   * layouts and closed windows. Windows opened since stay open. The renderer keeps every open ticket.
+   */
+  private arrange() {
+    this.screensSettling = undefined
     const key = displayKey()
-    if (key === this.profileKey) return
-    this.persist()
+    // The same screens again after a flicker: only what the system moved goes back.
+    const flicker = key === this.profileKey
     this.profileKey = key
-    const saved = store.layouts[key]
-    for (const m of this.windows.values()) {
-      const rec = saved?.windows.find((w) => w.id === m.id)
-      if (rec) {
-        m.record.bounds = atLeast(rec.bounds, minimumFor(m.record.layout, m.seed))
-        m.win.setBounds(m.record.bounds)
-      } else if (!visibleOnSomeDisplay(m.win.getBounds())) {
-        const b = clampToPrimary(m.win.getBounds())
-        m.win.setBounds(b)
-        m.record.bounds = b
+    // With every window closed on purpose none opens by itself: the next one asked for restores them.
+    const saved = this.windows.size ? (store.layouts[key]?.windows ?? []) : []
+    for (const rec of saved) {
+      const m = this.windows.get(rec.id)
+      if (!m) {
+        if (!flicker) this.create(rec, undefined, undefined, true)
+        continue
       }
+      if (!flicker && rec.layout) {
+        m.record.layout = rec.layout
+        m.win.webContents.send(EVT.dockLayout, rec.layout)
+      }
+      const min = minimumFor(m.record.layout, m.seed)
+      m.win.setMinimumSize(min.width, min.height)
+      m.record.bounds = atLeast(visibleOnSomeDisplay(rec.bounds) ? rec.bounds : clampToPrimary(rec.bounds), min)
+      m.win.setBounds(m.record.bounds)
+      m.record.maximized = rec.maximized
+      if (rec.maximized) m.win.maximize()
+    }
+    for (const m of this.windows.values()) {
+      if (saved.some((rec) => rec.id === m.id)) continue
+      if (!visibleOnSomeDisplay(m.win.getBounds())) m.win.setBounds(clampToPrimary(m.win.getBounds()))
+      // here, or where the system put it when its screen went away
+      m.track()
     }
     this.schedulePersist()
   }

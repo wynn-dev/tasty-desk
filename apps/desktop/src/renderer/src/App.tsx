@@ -5,7 +5,8 @@ import {
   type DockviewApi,
   type DockviewReadyEvent,
   type IDockviewHeaderActionsProps,
-  type IDockviewPanelProps
+  type IDockviewPanelProps,
+  type SerializedDockview
 } from 'dockview-react'
 import type { DesktopInit } from '@shared/desktop'
 import type { PanelKind, PanelSeed } from '@shared/types'
@@ -17,6 +18,7 @@ import { Icon, PanelLink } from './components/common'
 import { LockScreen } from './components/LockScreen'
 import { ServerDialog } from './components/ServerDialog'
 import { StatusBar } from './components/StatusBar'
+import { returnTo } from './dockLayout'
 import { lockBox, setLinked, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
@@ -287,6 +289,9 @@ export function App({ init }: { init: DesktopInit }) {
       }),
     []
   )
+
+  // Also while locked: the lock screen covers it, and the desk is right when it opens.
+  useEffect(() => tasty.on('dockLayout', (layout) => apiRef.current && returnTo(apiRef.current, layout as SerializedDockview)), [])
 
   const onReady = useCallback(
     (e: DockviewReadyEvent) => {

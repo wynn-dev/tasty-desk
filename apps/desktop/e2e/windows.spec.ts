@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EVT } from '../src/shared/ipc'
-import { expectConnected, launch, panel, type Launched } from './app'
+import { expectConnected, launch, panel, pickSymbol, type Launched, type TestHooks } from './app'
 
 // More than one window: each shows true sums by itself, opens where it can be seen, and comes back as it was left.
 let a: Launched
@@ -151,4 +151,161 @@ test('locked windows ignore menu shortcuts and incoming panel commands until Spa
   expect(a.app.windows()).toHaveLength(2)
   await shortcut('5')
   await expect.poll(async () => (await tabs()).reduce((sum, n) => sum + n)).toBe(before[0] + before[1] + 1)
+})
+
+/**
+ * Two screens made out of the real one, side by side: the "laptop" is its first 600 px. Every change comes as
+ * several events, as it does when a laptop is docked.
+ */
+async function plugIn(...steps: (1 | 2)[]) {
+  await a.app.evaluate(async ({ screen }, steps) => {
+    const real = screen.getPrimaryDisplay()
+    const part = (id: number, from: number, to: number) => {
+      const at = (r: Electron.Rectangle) => ({ ...r, x: real.workArea.x + from, width: to - from })
+      return { ...real, id, bounds: at(real.bounds), workArea: at(real.workArea) }
+    }
+    const both = [part(1, 0, 600), part(2, 600, real.workArea.width)]
+    for (const n of steps) {
+      screen.getAllDisplays = () => both.slice(0, n)
+      for (const e of ['display-metrics-changed', n === 2 ? 'display-added' : 'display-removed']) (screen as any).emit(e, {}, both[1], [])
+      await new Promise((r) => setTimeout(r, 50))
+    }
+  }, steps)
+}
+
+const layouts = (): { windows: { bounds: Electron.Rectangle; layout?: { panels: object } }[] }[] => {
+  const file = join(a.home, 'state.json')
+  return existsSync(file) ? Object.values(JSON.parse(readFileSync(file, 'utf8')).layouts) : []
+}
+/** What is saved for two screens: the only arrangement with the chain where only the second one shows it. */
+const savedDocked = (chainAt: Electron.Rectangle) => layouts().find((l) => l.windows.some((w) => w.bounds.x === chainAt.x))?.windows.map((w) => Object.keys(w.layout?.panels ?? {}).length)
+const tabs = (page: Page) => page.locator('.dv-tab').allTextContents()
+const place = async (page: Page, b: Electron.Rectangle) => {
+  await (await a.app.browserWindow(page)).evaluate((w, b) => w.setBounds(b), b)
+  await expect.poll(() => bounds(page)).toEqual(b)
+}
+
+/** The desk on the first screen, the chain in a window on the second, saved like that; then the second is unplugged. */
+async function undocked(auth?: 'wait') {
+  a = await launch({ auth })
+  if (auth) {
+    await expect.poll(() => hooks((t) => !!t.settle)).toBe(true)
+    await hooks((t) => t.settle!(true))
+  }
+  await expectConnected(a.page)
+  await plugIn(2)
+  const chain = await popout('chain')
+  const { x, y } = await area()
+  const at = { desk: { x, y, width: 720, height: 500 }, chain: { x: x + 540, y: y + 60, width: 480, height: 400 } }
+  await place(a.page, at.desk)
+  await place(chain, at.chain)
+  const docked = await tabs(a.page)
+  await expect.poll(() => savedDocked(at.chain), { message: 'saved for two screens' }).toEqual([6, 1])
+  await plugIn(1)
+  // the system has no such screen any more: the chain comes to the one left
+  await expect.poll(async () => (await bounds(chain)).x).toBeLessThan(at.chain.x)
+  await expect.poll(() => layouts().length, { message: 'saved for the laptop alone' }).toBe(3)
+  return { chain, at, docked }
+}
+const hooks = <T>(fn: (t: TestHooks) => T) => a.app.evaluate((_e, src) => new Function('t', `return (${src})(t)`)((globalThis as any).__tastyTest), fn.toString()) as Promise<T>
+const closeTab = (title: string) => a.page.locator('.dv-tab', { hasText: title }).locator('.dv-default-tab-action').click()
+/** The app decides once the screens settled (1 s) and saves after that: long enough to see that it did nothing more. */
+const settled = () => a.page.waitForTimeout(2500)
+
+test('docking again puts every window back, and keeps what is saved for the two screens', async () => {
+  const { chain, at, docked } = await undocked()
+  await plugIn(2)
+  await expect.poll(() => bounds(chain)).toEqual(at.chain)
+  expect(await bounds(a.page)).toEqual(at.desk)
+  await settled()
+  expect(await tabs(a.page)).toEqual(docked)
+  expect(savedDocked(at.chain)).toEqual([6, 1])
+  expect(a.app.windows()).toHaveLength(2)
+})
+
+test('docking again brings back a tab closed on the laptop, and an order in the ticket stays as it was', async () => {
+  const { at, docked } = await undocked()
+  const ticket = panel(a.page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  const qty = ticket.locator('label', { hasText: 'Quantity' }).locator('input')
+  await qty.fill('7')
+  await ticket.locator('.price-row input').fill('123.45')
+  // unlinked here, linked in the saved layout: linked again it would follow another symbol
+  await ticket.locator('.link-picker > button').click()
+  await ticket.locator('.link-menu .link-none').click()
+  await a.page.evaluate(async () => window.tasty.setLink('red', await window.tasty.resolve('MSFT')))
+  await ticket.getByRole('button', { name: /^Review/ }).click()
+  const send = ticket.getByRole('button', { name: /^Send/ })
+  await expect(send).toBeEnabled()
+  const said = await send.textContent()
+  await closeTab('Watchlist')
+  await expect(panel(a.page, 'watchlist')).toHaveCount(0)
+  await qty.focus()
+  await plugIn(2)
+  await expect(panel(a.page, 'watchlist')).toBeVisible()
+  await settled()
+  // the chart names its symbol, which is another one by now
+  expect((await tabs(a.page)).map((t) => t.replace('MSFT', 'SPY').replace('AAPL', 'SPY'))).toEqual(docked)
+  expect(savedDocked(at.chain)).toEqual([6, 1])
+  await expect(send).toBeEnabled()
+  expect(await send.textContent()).toBe(said)
+  expect(said).toContain('AAPL')
+  await expect(qty).toHaveValue('7')
+  await expect(ticket.locator('.price-row input')).toHaveValue('123.45')
+  await expect(qty).toBeFocused()
+  expect((await a.page.evaluate(() => window.tasty.intents())).map((i) => i.outcome)).toEqual(['reviewed'])
+})
+
+test('docking again reopens a window closed on the laptop, once, also when the screens flicker', async () => {
+  const { chain, at } = await undocked()
+  await chain.close()
+  await settled()
+  await plugIn(2, 1, 2, 1, 2)
+  await expect.poll(() => a.app.windows().length).toBe(2)
+  const again = a.app.windows().find((w) => w !== a.page)!
+  await expect(panel(again, 'chain')).toBeVisible()
+  expect(await bounds(again)).toEqual(at.chain)
+  // gone and back at once, as in sleep: nothing opens, closes or moves
+  await plugIn(1, 2, 1, 2)
+  await settled()
+  expect(a.app.windows()).toHaveLength(2)
+  expect(await bounds(again)).toEqual(at.chain)
+  expect(await bounds(a.page)).toEqual(at.desk)
+  expect(savedDocked(at.chain)).toEqual([6, 1])
+})
+
+test('a ticket opened on the laptop takes the place of the one closed there, with its order still on its way', async () => {
+  const { docked } = await undocked('wait')
+  await closeTab('Ticket')
+  await (await a.app.browserWindow(a.page)).evaluate((w, channel) => w.webContents.send(channel, { component: 'ticket' }), EVT.addPanel)
+  const ticket = panel(a.page, 'ticket')
+  await pickSymbol(ticket, 'AAPL')
+  await ticket.locator('label', { hasText: 'Quantity' }).locator('input').fill('3')
+  await ticket.getByRole('button', { name: /^Review/ }).click()
+  await ticket.getByRole('button', { name: /^Send/ }).click()
+  await expect.poll(() => hooks((t) => !!t.settle)).toBe(true)
+  await expect(ticket.getByRole('button', { name: 'Sending…' })).toBeVisible()
+  await closeTab('Watchlist')
+  await plugIn(2)
+  await expect(panel(a.page, 'watchlist')).toBeVisible()
+  await expect(ticket.getByRole('button', { name: 'Sending…' })).toBeVisible()
+  expect(await tabs(a.page)).toHaveLength(docked.length)
+  await hooks((t) => t.settle!(true))
+  await expect(ticket.locator('.ok-box')).toContainText('Sent')
+  expect((await a.page.evaluate(() => window.tasty.intents())).map((i) => i.outcome)).toEqual(['accepted'])
+})
+
+test('a window that docking reopens is locked while the app is, and asks for no unlock', async () => {
+  const { chain, at } = await undocked()
+  await chain.close()
+  await settled()
+  await hooks((t) => ((t.auth = 'wait'), t.lockNow()))
+  await expect(a.page.locator('.lock-screen')).toBeVisible()
+  const prompts = await hooks((t) => t.prompts.length)
+  const [again] = await Promise.all([a.app.waitForEvent('window'), plugIn(2)])
+  await expect(again.locator('.lock-screen')).toBeVisible()
+  await settled()
+  for (const page of [a.page, again]) await expect(page.locator('.lock-screen')).toBeVisible()
+  expect(await hooks((t) => t.prompts.length)).toBe(prompts)
+  expect(await bounds(again)).toEqual(at.chain)
 })

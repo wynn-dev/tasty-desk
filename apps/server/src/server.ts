@@ -74,12 +74,15 @@ import { IntentStore, type IntentRow } from './orders/intents'
 import { OrderEngine, OrderError, plainId, type CancelParams, type EnginePrincipal } from './orders/engine'
 import { RUNTIME_FILE } from './paths'
 import { KeyedRateLimiter } from './ratelimit'
+import { isDiskFull } from './reserve'
 import type { SecretBox } from './secrets'
 import { CREDENTIALS_SECRET, ServerSession } from './session'
 import { loadTls, type TlsInfo } from './tls'
 import { VERSION } from './version'
 
 const AUTH_TIMEOUT_MS = 15_000
+/** The disk is almost full below this. */
+const DISK_LOW = 500 * 1024 * 1024
 /** above this many buffered bytes a connection counts as congested (quotes coalesce) */
 const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
@@ -374,6 +377,8 @@ export class DeskServer {
   private orderLimiter: KeyedRateLimiter
   private cancelLimiter: KeyedRateLimiter
   private timers: ReturnType<typeof setInterval>[] = []
+  /** when each device (and the log) was told that the disk is almost full */
+  private toldDisk = new Map<string, number>()
   private devicesRev = 0
   private secretsRev = 0
   private credBlob: string | undefined
@@ -385,8 +390,11 @@ export class DeskServer {
     this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly })
     this.approvals = new ApprovalBroker(
       () => [...this.conns.values()].filter((c) => c.device),
-      (req, outcome, deviceId) =>
-        opts.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
+      (req, outcome, deviceId) => {
+        const write = () => opts.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
+        if (req.operation === 'cancel') opts.store.reserve.forCancel(write)
+        else write()
+      }
     )
     this.agents = new AgentService({
       store: opts.store,
@@ -405,7 +413,7 @@ export class DeskServer {
     // Cancels get their own capacity: a flood of placements never blocks getting out.
     this.cancelLimiter = new KeyedRateLimiter(() => cfg.limits.cancelsPerMinute ?? 120)
     this.engine = new OrderEngine({
-      intents: new IntentStore(opts.store.db),
+      intents: new IntentStore(opts.store.db, opts.store.reserve),
       env: this.session.env,
       broker: () => {
         const b = this.session.brokerage
@@ -444,6 +452,26 @@ export class DeskServer {
       orderBook: (acct) => this.engine.orderBook(acct),
       resynced: (acct) => this.engine.onResynced(acct)
     })
+  }
+
+  /** Keep the space for cancels, and say well before the disk is full that it soon will be: to every device, once a day until there is room. */
+  private checkDisk() {
+    const { reserve } = this.opts.store
+    reserve.fill()
+    const free = reserve.free()
+    if (free > 1.2 * DISK_LOW) this.toldDisk.clear()
+    if (free >= DISK_LOW) return
+    const now = Date.now()
+    const due = (who: string) => now - (this.toldDisk.get(who) ?? 0) >= 86_400_000
+    const alarm: ServerAlarm = {
+      level: 'warning',
+      message: `The server's disk is almost full: ${Math.floor(free / 1024 / 1024)} MB left. Free some space on it: once it is full, new orders and changes are refused and only cancels still work.`,
+      time: now
+    }
+    const to = [...this.conns.values()].filter((c) => c.hears('alarm') && due(c.deviceId))
+    for (const c of to) c.push('alarm', alarm)
+    if (due('log')) this.log(`ALARM (${alarm.level}) ${alarm.message}`)
+    for (const who of ['log', ...to.map((c) => c.deviceId)]) if (due(who)) this.toldDisk.set(who, now)
   }
 
   /** Operator alarm: pushed to every device, logged, audited (best effort). */
@@ -629,6 +657,8 @@ export class DeskServer {
     this.url = this.publicUrl()
     for (const w of this.listen.warnings) this.log(`WARNING: ${w}`)
 
+    this.checkDisk()
+    this.timers.push(setInterval(() => this.checkDisk(), 30_000))
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
@@ -765,12 +795,12 @@ export class DeskServer {
     if (!c.device) {
       if (msg.t !== 'auth' && msg.t !== 'pair') return c.kick(CLOSE.badRequest, 'Authenticate first')
       if (c.authing) return
-      void this.onAuth(c, msg)
+      void this.onAuth(c, msg).catch((e) => this.failed(c, 'sign-in', e))
       return
     }
     switch (msg.t) {
       case 'req':
-        void this.dispatch(c, msg)
+        void this.dispatch(c, msg).catch((e) => this.failed(c, 'request', e))
         return
       case 'ping':
         c.send({ t: 'pong', ts: msg.ts })
@@ -782,12 +812,43 @@ export class DeskServer {
     }
   }
 
+  /**
+   * An error nobody expected while handling one connection's message ends that
+   * connection, never the server: every other device stays connected. An order
+   * call cut off this way is what a dropped connection is to its app: the
+   * outcome is asked for again by intent id, and the engine's own record of
+   * the send decides it.
+   */
+  private failed(c: Conn, what: string, e: unknown) {
+    this.logSometimes(`failed ${what}`, `${what} failed unexpectedly (${c.ip}): ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`)
+    c.kick(CLOSE.internal, 'Internal error')
+  }
+
+  private lastLogged = new Map<string, number>()
+
+  /** For a line a peer or a full disk could repeat without end: once a minute for each kind. */
+  private logSometimes(kind: string, line: string) {
+    const now = Date.now()
+    if (now - (this.lastLogged.get(kind) ?? -Infinity) < 60_000) return
+    this.lastLogged.set(kind, now)
+    this.log(line)
+  }
+
+  /** A write that only keeps a record (last seen, a refused sign-in): when it fails, the sign-in and the server go on. */
+  private record(what: string, write: () => void) {
+    try {
+      write()
+    } catch (e) {
+      this.logSometimes(`record ${what}`, `Could not record ${what}: ${(e as Error).message}`)
+    }
+  }
+
   private async onAuth(c: Conn, msg: AuthMsg | PairMsg) {
     c.authing = true
     if (!Number.isInteger(msg.protocol) || msg.protocol < MIN_PROTOCOL_VERSION || msg.protocol > PROTOCOL_VERSION)
       return c.kick(CLOSE.badRequest, `Unsupported protocol version ${msg.protocol}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
     if (!this.authLimiter.take(c.ip)) {
-      this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` })
+      this.record('a refused sign-in', () => this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` }))
       return c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
     }
     const ctx = { store: this.opts.store, serverId: this.opts.config.serverId, nonce: c.nonce, tlsFingerprint: this.tls?.fingerprint }
@@ -799,28 +860,36 @@ export class DeskServer {
         const now = this.opts.store.device(out.device.id)
         out = now && !now.revokedAt ? { ...out, device: now } : { ok: false, code: 'revoked', message: 'This device was revoked on the server. Pair it again.' }
       }
+      // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
+      if (out.ok && isPhone(msg) && !out.device.needsTradeKey) out = { ...out, device: this.opts.store.requireTradeKey(out.device.id) }
     } catch (e) {
       this.log(`auth error: ${(e as Error).message}`)
+      if (isDiskFull(e)) return c.kick(CLOSE.internal, `The server's disk is full. Free some space, then try again${msg.t === 'pair' ? ' with a new pairing code' : ''}.`)
       return c.kick(CLOSE.internal, 'Authentication failed')
     }
     if (c.ws.readyState !== 1) return
     if (!out.ok) {
-      this.opts.store.audit({
-        actor: 'server',
-        deviceId: msg.t === 'auth' ? String(msg.deviceId).slice(0, 64) : undefined,
-        action: `device.${msg.t}`,
-        outcome: 'denied',
-        detail: `${out.message} (${c.ip})`
-      })
+      const { message } = out
+      this.record('a refused sign-in', () =>
+        this.opts.store.audit({
+          actor: 'server',
+          deviceId: msg.t === 'auth' && typeof msg.deviceId === 'string' ? msg.deviceId.slice(0, 64) : undefined,
+          action: `device.${msg.t}`,
+          outcome: 'denied',
+          detail: `${message} (${c.ip})`
+        })
+      )
       return c.kick(out.code === 'revoked' ? CLOSE.revoked : out.code === 'bad_request' ? CLOSE.badRequest : CLOSE.authFailed, out.message)
     }
     if (c.authTimer) clearTimeout(c.authTimer)
-    // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
-    c.device = isPhone(msg) && !out.device.needsTradeKey ? this.opts.store.requireTradeKey(out.device.id) : out.device
+    c.device = out.device
     c.tlsFingerprint = msg.tlsFingerprint
-    this.opts.store.touchDevice(out.device.id, c.ip)
+    const { device } = out
+    this.record('when a device was last seen', () => this.opts.store.touchDevice(device.id, c.ip))
     if (out.paired) {
-      this.opts.store.audit({ actor: 'device', deviceId: out.device.id, action: 'device.paired', args: out.device.name, outcome: 'ok', detail: `permissions ${out.device.permissions.join(',')} from ${c.ip}` })
+      this.record('a pairing', () =>
+        this.opts.store.audit({ actor: 'device', deviceId: device.id, action: 'device.paired', args: device.name, outcome: 'ok', detail: `permissions ${device.permissions.join(',')} from ${c.ip}` })
+      )
       this.log(`Paired device ${out.device.id} "${out.device.name}" (${out.device.permissions.join(', ')})`)
     }
     c.send({

@@ -425,6 +425,9 @@ export class AccountStore {
     private onChange: (s: AccountSnapshot) => void
   ) {}
 
+  /** A new full refresh can take the place of a pending retry after a stream drop. */
+  onResync?: (run: Promise<void>) => void
+
   /** Fetch balances, positions and orders over REST; coalesces concurrent calls. */
   resync(): Promise<void> {
     if (this.resyncing) {
@@ -439,6 +442,7 @@ export class AccountStore {
     })().finally(() => {
       this.resyncing = null
     })
+    this.onResync?.(this.resyncing)
     return this.resyncing
   }
 

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AccountStore } from '../src/account'
-import type { Transport } from '../src/api/http'
+import { ApiError, type Transport } from '../src/api/http'
 import { TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
 import { DxLinkClient } from '../src/stream/dxlink'
@@ -178,7 +178,7 @@ class AckSocket {
   }
 }
 
-describe('M6: a failed resync after a (re)subscription is surfaced and retried, bounded', () => {
+describe('M6: a failed resync after a (re)subscription is surfaced and retried', () => {
   it('reports the failure, keeps the account unavailable, retries and recovers', async () => {
     ;(globalThis as any).WebSocket ??= AckSocket
     let failing = 0
@@ -211,44 +211,96 @@ describe('M6: a failed resync after a (re)subscription is surfaced and retried, 
     // the first post-subscription resync fails twice, then works
     failing = 2
     await until(() => positionCalls >= 2)
-    await until(() => statuses.some((s) => /resync/i.test(s.accountError ?? '')))
+    await until(() => statuses.some((s) => /retrying/i.test(s.accountError ?? '')))
     await until(() => b.accountUnavailable('A1') === undefined, 3000)
     expect(positionCalls).toBeGreaterThanOrEqual(4)
     b.stop()
   })
 
-  it('gives up after the bounded number of retries and stays unavailable', async () => {
-    ;(globalThis as any).WebSocket ??= AckSocket
-    let calls = 0
+  async function outage(accounts = ['A1'], failure = new ApiError('HTTP 503', 503)) {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    let socket: AckSocket
     let broken = false
-    const t = routes({
-      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' }, 'authority-level': 'owner' }] } }),
-      'GET /accounts/A1/balances': () => ({ data: {} }),
-      'GET /accounts/A1/positions': () => {
-        calls++
-        if (broken) throw new Error('HTTP 503')
-        return { data: { items: [] } }
-      },
-      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    const calls: [string, number][] = []
+    const status: Partial<ConnectionStatus> = {}
+    const transport = routes({
+      'GET /customers/me/accounts': () => ({ data: { items: accounts.map((acct) => ({ account: { 'account-number': acct } })) } }),
+      ...Object.fromEntries(accounts.flatMap((acct) => [
+        [`GET /accounts/${acct}/balances`, () => ({ data: {} })],
+        [`GET /accounts/${acct}/positions`, () => {
+          calls.push([acct, Date.now()])
+          if (broken) throw failure
+          return { data: { items: [] } }
+        }],
+        [`GET /accounts/${acct}/orders/live`, () => ({ data: { items: [] } })]
+      ]))
     })
     const b = new Brokerage({
-      env: 'mock',
-      transport: t,
-      streamerUrl: 'ws://fake',
-      onStatus: () => {},
+      env: 'mock', transport, streamerUrl: 'ws://fake',
+      onStatus: (s) => Object.assign(status, s),
       onAccount: () => {},
-      resyncRetryMs: 5,
-      streamer: { createSocket: () => new AckSocket() as unknown as WebSocket }
+      streamer: { createSocket: () => (socket = new AckSocket()) as unknown as WebSocket }
     })
+    onTestFinished(() => b.stop())
     await b.start()
     broken = true
-    const before = calls
-    await new Promise((r) => setTimeout(r, 400))
-    const tries = calls - before
-    expect(tries).toBeGreaterThanOrEqual(2)
-    expect(tries).toBeLessThanOrEqual(6)
+    calls.length = 0
+    await vi.advanceTimersByTimeAsync(100)
+    return { b, status, calls, drop: () => socket.onclose?.({}), recover: () => { broken = false } }
+  }
+
+  it('keeps trying once a minute after the four quick retries and clears the error on recovery', async () => {
+    const { b, status, calls, recover } = await outage()
+    await vi.advanceTimersByTimeAsync(151_000)
+    expect(calls.map(([, at]) => at - calls[0][1])).toEqual([0, 2000, 6000, 14000, 30000, 90000, 150000])
     expect(b.accountUnavailable('A1')).toMatch(/did not load/)
+    expect(status.accountError).toMatch(/retrying/i)
+    recover()
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(calls).toHaveLength(8)
+    expect(b.accountUnavailable('A1')).toBeUndefined()
+    expect(status.accountError).toBeUndefined()
+  })
+
+  it('replaces the pending retry on every drop and leaves no timer on stop', async () => {
+    const { b, drop, calls } = await outage()
+    for (let i = 0; i < 3; i++) {
+      drop()
+      expect(vi.getTimerCount()).toBe(1) // reconnect only
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(calls).toHaveLength(5)
     b.stop()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('staggers accounts and lets a successful manual refresh finish just its own retry', async () => {
+    const { b, status, calls, recover } = await outage(['A1', 'A2'])
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(calls).toHaveLength(4)
+    expect(calls[2][1]).toBeLessThan(calls[3][1])
+    recover()
+    await b.store('A1').resync()
+    expect(b.accountUnavailable('A1')).toBeUndefined()
+    expect(status.accountError).toContain('A2')
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(calls).toHaveLength(6)
+    expect(status.accountError).toBeUndefined()
+  })
+
+  it('backs off to a minute after HTTP rate limiting and stops when the login itself is refused', async () => {
+    const { b, calls, status } = await outage(['A1'], new ApiError('Too many requests', 429))
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(calls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(calls).toHaveLength(2)
+    Object.assign(b.transport, { loginRefused: true })
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(status.accountError).not.toMatch(/retrying/i)
+    expect(calls).toHaveLength(2)
+    expect(b.accountUnavailable('A1')).toBeDefined()
   })
 })
 
@@ -273,7 +325,7 @@ it.each(['stream', 'balances', 'orders/live'])('the minute read still updates Wo
     }),
     streamerUrl: 'ws://fake',
     streamer: { createSocket: () => (socket = new AckSocket()) as unknown as WebSocket },
-    resyncRetryMs: 1,
+    resyncRetryMs: 10,
     onStatus: (s) => Object.assign(status, s),
     onAccount: () => {}
   })
@@ -284,7 +336,7 @@ it.each(['stream', 'balances', 'orders/live'])('the minute read still updates Wo
       socket!.onclose?.({})
     } else {
       failing = true
-      await until(() => !!status.accountError?.includes('failed to resync:'))
+      await until(() => !!status.accountError && (fault !== 'orders/live' || !!status.staleOrders))
       if (fault === 'orders/live') expect(status.staleOrders?.A1).toBeTypeOf('number')
       failing = false
     }

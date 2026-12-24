@@ -36,6 +36,8 @@ export interface RequestOptions {
 }
 
 export interface Transport {
+  /** The refresh credentials themselves were refused, not just a read or an access token. */
+  readonly loginRefused?: boolean
   request<T = any>(method: string, path: string, opts?: RequestOptions): Promise<T>
   /** Fresh OAuth access token (used by the account streamer). */
   accessToken(): Promise<string>
@@ -94,6 +96,7 @@ type FetchLike = (input: string, init: RequestInit) => Promise<Response>
  */
 export class HttpTransport implements Transport {
   private token: { value: string; expiresAt: number } | null = null
+  loginRefused = false
   private refreshing: Promise<string> | null = null
   private closed = false
   private fetchImpl: FetchLike
@@ -162,6 +165,7 @@ export class HttpTransport implements Transport {
         throw new ApiError(`Token refresh failed: ${(e as Error).message}`, 0)
       }
       if (res.ok && typeof body?.access_token === 'string' && body.access_token) {
+        this.loginRefused = false
         const ttl = Number(body.expires_in ?? 900) * 1000
         this.token = { value: body.access_token, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 900_000) }
         return body.access_token
@@ -173,6 +177,7 @@ export class HttpTransport implements Transport {
       // 400/401 here means the refresh token or secret is bad. Do not loop:
       // repeated failed logins get the IP blocked for hours.
       const err = parseError(res.status, body)
+      this.loginRefused = res.status === 400 || res.status === 401
       this.onAuthError(err)
       throw err
     }

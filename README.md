@@ -74,7 +74,7 @@ The simulator never shares anything with your live server. It keeps its own devi
 
 One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
 
-**Devices stay paired when upgrading from 0.2.0.**
+**Devices stay paired when upgrading from 0.2.0 or 0.2.1.**
 
 *Only for older folders shared by the simulator and live server*, stop the old server before starting the new version, then [pair each device again](#pair-a-device) with its own server. The old data doesn't say which devices and agents were allowed only in the simulator, so the first time the folder is used for live, its devices, pairing codes, agent token and agent settings are removed. Your orders, tastytrade login, watchlists, drawings and the read-only switch stay; check read-only once, as it may have been changed in the simulator. The server's start output and the app say this too. The simulator starts with an empty folder.
 
@@ -132,7 +132,7 @@ tdsrv service logs                   # follow logs; Ctrl-C to exit
 
 Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service uninstall` stops and removes the service but keeps your config, key, paired devices and data. New service installs lock the server in read-only mode. Restarting an existing service keeps its settings.
 
-**Upgrade to 0.2.1.** Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
+**Upgrade to 0.2.2.** Keep the same account, config and data folder. If you use a custom config, pass `--config <dir>` to each command. Check the running server before and after the upgrade. Verify the new download, repeat the `sudo install` command above and restart as shown below.
 
 | Setup | Restart | Checks before and after |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ Look for the expected environment and folder, `server running` with a PID and `r
 
 Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock. It leaves service flags alone.
 
-Update the desktop app to the same release. A 0.2.0 app cannot cancel orders through a 0.2.1 server, nor a 0.2.1 app through a 0.2.0 server.
+From 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.2 server, nor a 0.2.2 app through a 0.2.0 server.
 
 `config.json` holds everything `init` sets plus limits (`limits.authPerMinute`, `limits.orderActionsPerMinute`) and `readOnly`. Edit it and restart.
 

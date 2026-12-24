@@ -70,10 +70,14 @@ interface MockPos {
   avg: number
   mult: number
   close: number
+  /** what a New York day with additions is measured from: `close`, blended with the prices of what was added */
+  blend?: { price: number; date: string }
   createdAt: string
   /** what the closes of one New York day made */
   realized?: { gain: number; date: string }
 }
+
+const dayBasis = (p: MockPos) => (p.blend?.date === newYorkDate(Date.now()) ? p.blend.price : p.close)
 
 const iso = () => new Date().toISOString()
 const gcdInt = (a: number, b: number): number => (b ? gcdInt(b, a % b) : Math.abs(a))
@@ -214,6 +218,7 @@ export class MockTransport implements Transport {
       quantity: fx(Math.abs(p.qty)),
       'quantity-direction': p.qty < 0 ? 'Short' : p.qty ? 'Long' : 'Zero',
       'close-price': fx(p.close),
+      'average-daily-market-close-price': fx(dayBasis(p)),
       'average-open-price': fx(p.avg),
       multiplier: p.mult,
       'realized-day-gain': fx(Math.abs(p.realized?.gain ?? 0)),
@@ -454,9 +459,7 @@ export class MockTransport implements Transport {
         const nq = p.qty + signed
         const date = newYorkDate(Date.now())
         if (Math.sign(signed) !== Math.sign(p.qty)) {
-          // Measured from where the app measures the day from.
-          const from = newYorkDate(Date.parse(p.createdAt)) === date ? p.avg : p.close
-          const gain = (px - from) * Math.sign(p.qty) * Math.min(Math.abs(signed), Math.abs(p.qty)) * mult
+          const gain = (px - dayBasis(p)) * Math.sign(p.qty) * Math.min(Math.abs(signed), Math.abs(p.qty)) * mult
           p.realized = { gain: gain + (p.realized?.date === date ? p.realized.gain : 0), date }
         }
         if (nq === 0) {
@@ -467,8 +470,13 @@ export class MockTransport implements Transport {
           this.push('CurrentPosition', this.positionJson(acct, p))
           return
         }
-        if (Math.sign(nq) === Math.sign(p.qty) && Math.abs(nq) > Math.abs(p.qty)) p.avg = (p.avg * p.qty + px * signed) / nq
-        else if (Math.sign(nq) !== Math.sign(p.qty)) p.avg = px
+        if (Math.sign(nq) === Math.sign(p.qty) && Math.abs(nq) > Math.abs(p.qty)) {
+          p.avg = (p.avg * p.qty + px * signed) / nq
+          p.blend = { price: (dayBasis(p) * p.qty + px * signed) / nq, date }
+        } else if (Math.sign(nq) !== Math.sign(p.qty)) {
+          p.avg = px
+          p.blend = { price: px, date }
+        }
         p.qty = nq
       }
       this.push('CurrentPosition', this.positionJson(acct, book.get(l.symbol)!))

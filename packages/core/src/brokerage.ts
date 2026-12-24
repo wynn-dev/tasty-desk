@@ -90,6 +90,9 @@ function watched(t: Transport, asking: (acct: string, what: string, reads: boole
     },
     accessToken: () => t.accessToken(),
     prepareMutation: t.prepareMutation && (() => t.prepareMutation!()),
+    get retryAt() {
+      return t.retryAt
+    },
     close: () => t.close()
   }
 }

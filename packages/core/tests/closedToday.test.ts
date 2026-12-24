@@ -163,6 +163,34 @@ describe('a position closed today', () => {
     expect(day(s)).toEqual({ gain: 40, known: true })
   })
 
+  it('is not read again before the wait tastytrade asked for is over', async () => {
+    const at: number[] = []
+    const transport = {
+      retryAt: 0,
+      async request(_: string, path: string, opts: { query?: Record<string, unknown> } = {}) {
+        if (!opts.query?.['include-closed-positions']) return { data: path.endsWith('/balances') ? {} : { items: [] } }
+        at.push(Date.now() - NOW)
+        if (at.length > 1) return { data: { items: [pos(0, 1000)] } }
+        transport.retryAt = NOW + 60_000
+        throw new Error('HTTP 429')
+      },
+      accessToken: async () => 't',
+      close() {}
+    }
+    const b = new Brokerage({ env: 'mock', transport, onStatus() {}, onAccount() {} } as never)
+    const s = (b as unknown as { newStore(acct: string): AccountStore }).newStore('A1')
+    stores.push(s)
+    await s.resync()
+    await vi.advanceTimersByTimeAsync(10_000)
+    // Neither its own next try nor a new reason to read it goes out in that wait.
+    await s.resync()
+    await vi.advanceTimersByTimeAsync(49_000)
+    expect(at).toEqual([0])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(at).toEqual([0, 60_000])
+    expect(day(s)).toEqual({ gain: 40, known: true })
+  })
+
   it('its read never reaches what the order checks know, whatever it says is open', async () => {
     const request = async (_: string, _path: string, opts: { query?: Record<string, unknown> } = {}) => ({ data: { items: [pos(opts.query?.['include-closed-positions'] ? 2 : 1, 0)] } })
     const b = new Brokerage({ env: 'mock', transport: { request, accessToken: async () => 't', close() {} }, onStatus() {}, onAccount() {} } as never)

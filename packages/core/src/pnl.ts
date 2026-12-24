@@ -12,12 +12,12 @@ export function newYorkDate(at: number): string {
   return `${part.year}-${part.month}-${part.day}`
 }
 
-/** What a position realized today: a gain dated earlier is over. undefined: not known. */
+/** What a position realized today: tastytrade says to ignore a gain dated another day. undefined: not known. */
 export function realizedToday(p: Pick<Position, 'realizedDayGain' | 'realizedDayGainDate'>, now = Date.now()): number | undefined {
   if (!p.realizedDayGainDate || p.realizedDayGain === 0) return p.realizedDayGain
   const date = /^\d{4}-\d{2}-\d{2}/.exec(p.realizedDayGainDate)?.[0]
   if (!date) return undefined
-  return date < newYorkDate(now) ? 0 : p.realizedDayGain
+  return date === newYorkDate(now) ? p.realizedDayGain : 0
 }
 
 /** What the positions closed today add to the account's day: all that is known of it, and whether that is all. */

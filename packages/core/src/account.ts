@@ -628,6 +628,8 @@ export class AccountStore {
       this.closedDue = false
       const asOf = ++this.markSeq
       try {
+        // Asking before tastytrade's Retry-After is over would only make the account's own reads wait longer.
+        if (Date.now() < (this.api.t.retryAt ?? 0)) throw new Error('Too many requests')
         const closed = await this.api.closedPositions(this.accountNumber)
         if (!this.disposed) this.installClosed(closed, asOf)
       } catch {
@@ -642,7 +644,8 @@ export class AccountStore {
         this.closedMissed = ++this.markSeq
         this.emit()
       }
-      this.closedRetry = setTimeout(() => void this.readClosed(), Math.min(REREAD_MS[0] * 2 ** this.closedFails++, REREAD_MS[1]))
+      const wait = Math.min(REREAD_MS[0] * 2 ** this.closedFails++, REREAD_MS[1])
+      this.closedRetry = setTimeout(() => void this.readClosed(), Math.max(wait, (this.api.t.retryAt ?? 0) - Date.now()))
     }
   }
 

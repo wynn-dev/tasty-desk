@@ -52,6 +52,7 @@ describe('the day of a position that changed today', () => {
     const gain = { 'realized-day-gain': '25', 'realized-day-gain-effect': 'Credit' }
     expect(day({ ...gain, 'realized-day-gain-date': '2026-12-21' })).toBe(20)
     expect(day({ ...gain, 'realized-day-gain-date': '2026-12-22' })).toBe(45)
+    expect(day({ ...gain, 'realized-day-gain-date': '2026-12-23' })).toBe(20)
     expect(day({ ...gain, 'realized-day-gain-effect': 'Debit', 'realized-day-gain-date': '2026-12-22' })).toBe(-5)
     for (const none of [undefined, null, '']) expect(day({ ...gain, 'realized-day-gain-date': none })).toBe(45)
     expect(day({ ...gain, 'realized-day-gain-date': 'bad' })).toBeUndefined()

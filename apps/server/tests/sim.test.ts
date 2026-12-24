@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { afterAll, beforeAll, describe, expect, it, setSystemTime } from 'bun:test'
 import { buildOcc, SymbolResolver, TastyApi } from '@tasty-desk/core'
 import { nextFridays } from '../src/sim/market'
 import { MockTransport } from '../src/sim/transport'
@@ -173,4 +173,36 @@ it('reports what the closes of a position made today, and the closed position wh
   await trade('Buy to Open', 1)
   expect(await held()).toMatchObject([{ quantity: 1, realizedDayGain: expect.closeTo(gain, 4) }])
   expect(await api.closedPositions(acct)).toEqual([])
+})
+
+it.each([
+  ['long', 'Buy to Open', 'Sell to Close', '5WT00002', 'MSFT', 40, 1],
+  ['short', 'Sell to Open', 'Buy to Close', '5WT00001', 'SPY', 50, -1]
+] as const)('measures the day of a %s position added to today from the last close and what was added', async (_, add, reduce, acct, symbol, held, sign) => {
+  const own = new MockTransport()
+  const api = new TastyApi(own)
+  const trade = async (action: string, quantity: number) => {
+    const { data } = await own.request('POST', `/accounts/${acct}/orders`, { body: { 'order-type': 'Market', 'time-in-force': 'Day', legs: [{ 'instrument-type': 'Equity', symbol, quantity, action }] } })
+    own.fillNow(data.order.id)
+    return Number(own.allOrders().find((o) => o.id === data.order.id).legs[0].fills[0]['fill-price'])
+  }
+  const position = async () => (await api.positions(acct)).find((p) => p.symbol === symbol)!
+  try {
+    setSystemTime(new Date('2026-12-22T18:00:00Z'))
+    await own.start()
+    own.matching = false
+    setSystemTime(new Date('2026-12-23T18:00:00Z'))
+    const close = (await position()).closePrice!
+    const from = (held * close + 10 * (await trade(add, 10))) / (held + 10)
+    expect(from).not.toBe(close)
+    expect((await position()).dayOpenPrice).toBeCloseTo(from, 4)
+    // Selling a part leaves what the rest is measured from.
+    let gain = ((await trade(reduce, 20)) - from) * 20 * sign
+    expect(await position()).toMatchObject({ dayOpenPrice: expect.closeTo(from, 4), realizedDayGain: expect.closeTo(gain, 3) })
+    gain += ((await trade(reduce, held - 10)) - from) * (held - 10) * sign
+    expect(await api.closedPositions(acct)).toMatchObject([{ symbol, realizedDayGain: expect.closeTo(gain, 3) }])
+  } finally {
+    setSystemTime()
+    own.close()
+  }
 })

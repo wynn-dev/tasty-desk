@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { applyQuoteMask } from '@tasty-desk/core/quoteCodec'
+import { workingOrders } from '@tasty-desk/core/replaced'
 import type { AgentApproval, CandleUpdate, JobUpdate, OrderRequest, Quote, QuoteBatch } from '@tasty-desk/core/types'
 import { CLOSE, RpcError, challengePayload, toBase64Url, type UserStateEntry } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
@@ -316,6 +317,33 @@ describe('orders, permissions and read-only (protocol v2)', () => {
       await ro.close()
     }
   })
+
+  for (const status of ['Rejected', undefined])
+    it(`read-only history keeps the original working after a rejected change first reported with ${status ?? 'no status'}`, async () => {
+      const ro = await startServer({}, { forceReadOnly: true })
+      try {
+        const { session } = ro.server
+        await new Promise<void>((ready) => session.on({ status() {}, account() {}, resynced: (a) => a === A1 && ready() }))
+        const { client } = await pairClient(ro, ['read'])
+        const sim = session.sim!
+        sim.matching = false
+        const leg = { 'instrument-type': 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: '10' }
+        const body = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '100', 'price-effect': 'Debit', legs: [leg] }
+        const original = sim['createOrder'](A1, body)
+        const next = sim['createOrder'](A1, { ...body, price: '101' }, {
+          'replaces-order-id': original.id, status, editable: false, cancellable: false, legs: [{ ...leg, 'remaining-quantity': '0', fills: [] }]
+        })
+        next.status = 'Rejected'
+        await session.brokerage!.getOrder(A1, String(next.id))
+        const orders = await client.call('account.todayOrders', { accountNumber: A1 })
+        expect(workingOrders({ orders, intents: [] }).map((o) => o.id)).toContain(String(original.id))
+        expect(orders.find((o) => o.id === String(next.id))?.status).toBe('Rejected')
+        expect(sim.mutations).toHaveLength(0)
+        client.close()
+      } finally {
+        await ro.close()
+      }
+    })
 
   it('rate-limits placements per device; cancels have their own budget', async () => {
     const strict = await startServer({ limits: { authPerMinute: 100, orderActionsPerMinute: 2, cancelsPerMinute: 5 } })

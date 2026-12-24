@@ -42,6 +42,26 @@ interface Tracked {
 const MAX_TRACKED = 1000
 const ACTIONS: LegAction[] = ['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close', 'Buy', 'Sell']
 
+/** Sum one order's maxima. A plain Buy or Sell can repeat a more specific report of the same leg. */
+function totalFilled(legs: Map<string, number>): number {
+  const named = []
+  let total = 0
+  for (const [name, filled] of legs) {
+    // Match the longer actions first. The symbol itself may contain spaces.
+    const action = ACTIONS.find((a) => name.startsWith(`${a} `))
+    if (!action) total += filled
+    else named.push({ action, symbol: name.slice(action.length + 1), filled })
+  }
+  for (const leg of named) {
+    // Open and Close are distinct. Count only what the plain report adds to them.
+    const covered = leg.action === 'Buy' || leg.action === 'Sell'
+      ? named.reduce((n, other) => n + (other !== leg && sameLeg(leg, other) ? other.filled : 0), 0)
+      : 0
+    total += Math.max(0, leg.filled - covered)
+  }
+  return total
+}
+
 export class Reconciler {
   private tracked = new Map<string, Tracked>()
   private scans = new Map<string, Promise<void>>()
@@ -300,18 +320,19 @@ export class Reconciler {
   /** Everything ever seen to have executed in a symbol of an account, bought and sold, recorded or not saved yet. It only goes up. */
   executed(account: string, symbol: string): number {
     const legs = ACTIONS.map((a) => `${a} ${symbol}`)
-    const most = new Map<string, number>()
+    const most = new Map<string, Map<string, number>>()
     for (const f of [...this.d.intents.fillsOf(this.d.env, account, legs), ...[...this.unsaved.values()].filter((x) => x.account === account && legs.includes(x.leg))]) {
-      const key = `${f.orderId} ${f.leg}`
-      most.set(key, Math.max(most.get(key) ?? 0, f.filled))
+      const order = most.get(f.orderId) ?? new Map<string, number>()
+      order.set(f.leg, Math.max(order.get(f.leg) ?? 0, f.filled))
+      most.set(f.orderId, order)
     }
-    return [...most.values()].reduce((a, n) => a + n, 0)
+    return [...most.values()].reduce((a, order) => a + totalFilled(order), 0)
   }
 
   /** An order with everything ever seen to have executed of it. */
   known(account: string, o: IntentBrokerOrder): IntentBrokerOrder {
     const { legs, unsaved } = this.legFills(account, o.id)
-    const filled = Math.max(o.filledQuantity ?? 0, [...legs.values()].reduce((a, n) => a + n, 0))
+    const filled = Math.max(o.filledQuantity ?? 0, totalFilled(legs))
     return { ...o, filledQuantity: filled || undefined, unsavedFills: unsaved.length ? unsaved.map(({ leg, filled }) => ({ leg, filled })) : undefined }
   }
 

@@ -1713,6 +1713,109 @@ const stockAgent = (): EnginePrincipal => ({
 })
 const sendNow = (i: { id: string }, who = device()) => d!.engine.submit(who, { accountNumber: 'A1', intentId: i.id })
 
+describe('zero remaining without a status', () => {
+  const accountNumber = 'A1'
+  const requested = (o: ReturnType<typeof rawOrder>) => ({ data: { ...o, status: 'Cancel Requested', cancellable: false, 'updated-at': o['updated-at'] + 10 } })
+
+  for (const omit of [false, true]) {
+    const report = (o: ReturnType<typeof rawOrder>) => d!.socket().push('Order', omit ? { ...o, status: undefined } : o)
+    const how = omit ? 'status omitted' : 'status present'
+
+    it(`cancel report, ${how}: no fills on the stream, after a read or after restart`, async () => {
+      d = await desk()
+      const review = await d.engine.preview(device(), { accountNumber, order: limitBuy('AAPL', 10) })
+      const orderId = (await sendNow(review)).broker!.orderId!
+      const o = rawOrder({ ...review.request, id: Number(orderId) })
+      o.legs = [{ ...o.legs[0], 'remaining-quantity': '10', fills: [] }]
+      d.broker.orders.push(o)
+      intercept((m) => m === 'DELETE' && requested(o))
+      const cancel = await d.engine.cancel(device(), { accountNumber, orderId })
+      expect(cancel.broker?.cancelResult).toBe('requested')
+      Object.assign(o, { status: 'Cancelled', cancellable: false, editable: false, 'updated-at': o['updated-at'] + 20 })
+      o.legs[0]['remaining-quantity'] = '0'
+      report(o)
+      expect(d.engine.knownFills(accountNumber, orderId)).toEqual([])
+      const check = () => {
+        expect(d!.engine.knownFills(accountNumber, orderId)).toEqual([])
+        expect(d!.engine.view(review.id)?.broker?.status).toBe('Cancelled')
+        expect(d!.engine.view(cancel.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
+      }
+      await d.brokerage.getOrder(accountNumber, orderId)
+      check()
+      await restart([o])
+      check()
+    })
+
+    it(`replacement rejected, ${how}: the original still works`, async () => {
+      const o = rawOrder()
+      d = await desk([o])
+      const review = await d.engine.preview(device(), change(o.id))
+      const next = rawOrder({ ...review.request, 'replaces-order-id': o.id, status: 'Contingent' })
+      d.broker.orders.push(next)
+      intercept((m) => m === 'PUT' && { data: structuredClone(next) })
+      expect((await sendNow(review)).outcome).toBe('accepted')
+      Object.assign(next, { status: 'Rejected', 'reject-reason': 'exchange rejected change', cancellable: false, editable: false, 'updated-at': next['updated-at'] + 10 })
+      next.legs[0]['remaining-quantity'] = '0'
+      report(next)
+      await d.brokerage.getOrder(accountNumber, String(next.id))
+      await d.brokerage.getOrder(accountNumber, String(o.id))
+      const { orders } = d.brokerage.snapshot(accountNumber)
+      expect(orders.filter(replacements({ orders, intents: d.engine.list() }).works).map((x) => x.id)).toContain(String(o.id))
+      expect(d.engine.view(review.id)).toMatchObject({ outcome: 'rejected', broker: { status: 'Rejected' } })
+    })
+
+    for (const action of ['bracket', 'close', 'cancel'])
+      it(`${action} after another order is cancelled, ${how}: the review still holds`, async () => {
+        const target = rawOrder()
+        d = await desk(action === 'cancel' ? [target] : [], undefined, action === 'close' ? [long(10)] : [])
+        const review = action === 'cancel'
+          ? await d.engine.prepareCancel(device(), { accountNumber, orderId: String(target.id) })
+          : await d.engine.preview(device(), action === 'bracket' ? bracket : close(10))
+        const other = rawOrder({ status: 'Cancelled', cancellable: false, editable: false, legs: [{ ...target.legs[0], quantity: '10', 'remaining-quantity': '0' }] })
+        d.broker.orders.push(other)
+        report(other)
+        await d.brokerage.getOrder(accountNumber, String(other.id))
+        intercept((m, p) => m === 'DELETE' && d!.sent.push(`${m} ${p}`) && requested(target))
+        expect((await sendNow(review)).outcome).toBe('accepted')
+        expect(d.sent).toHaveLength(1)
+      })
+  }
+
+  for (const listed of [false, true])
+    it(`keeps a partial fill from ${listed ? 'listed fills' : 'six remaining without a status'} until a complete read`, async () => {
+      const o = rawOrder()
+      const leg = { ...o.legs[0], quantity: '10' }
+      const orderId = String(o.id)
+      d = await desk()
+      const filled = () => d!.engine.reconciler.executed(accountNumber, 'AAPL')
+      d.socket().push('Order', { ...o, status: listed ? 'Live' : undefined, legs: [{ ...leg, 'remaining-quantity': '6', fills: listed ? [{ quantity: '4' }] : [] }] })
+      expect(filled()).toBe(4)
+      const end = { ...o, 'updated-at': o['updated-at'] + 10, legs: [{ ...leg, 'remaining-quantity': '0' }] }
+      d.socket().push('Order', { ...end, status: undefined })
+      expect(filled()).toBe(4)
+      d.broker.orders.push({ ...end, status: 'Filled' })
+      await d.brokerage.getOrder(accountNumber, orderId)
+      expect(filled()).toBe(10)
+      const settled = d.brokerage.store(accountNumber).order(orderId)
+      expect(settled?.status).toBe('Filled')
+      expect(settled?.uncertain).toBeUndefined()
+    })
+})
+
+it('one futures fill reported as Sell and Sell to Close counts once on a cancel', async () => {
+  const leg = { 'instrument-type': 'Future', symbol: '/ESZ6', quantity: '2', 'remaining-quantity': '1', fills: [{ quantity: '1' }] }
+  const o = rawOrder({ 'price-effect': 'Credit', legs: [{ ...leg, action: 'Sell to Close' }] })
+  const orderId = String(o.id)
+  d = await desk()
+  d.socket().push('Order', { ...o, legs: [{ ...leg, action: 'Sell' }] })
+  d.broker.orders.push(o)
+  await d.brokerage.getOrder('A1', orderId)
+  intercept((m) => m === 'DELETE' && { data: { ...o, status: 'Cancel Requested', cancellable: false, 'updated-at': o['updated-at'] + 10 } })
+  const cancel = await d.engine.cancel(device(), { accountNumber: 'A1', orderId })
+  expect(cancel.broker).toMatchObject({ cancelResult: 'requested', orders: [{ filledQuantity: 1 }] })
+  expect(d.engine.reconciler.executed('A1', leg.symbol)).toBe(1)
+})
+
 describe('the last decision before a send counts everything received by then, whoever asked for it', () => {
   /** Ways an order arrives. Each resolves once it has, and gives what lets the read it came in end. */
   const SOURCES: Record<string, (raw: any) => Promise<() => Promise<unknown>>> = {

@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, isDone, isTerminal, orderStatus, QTY_EPS, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, isDone, isTerminal, orderStatus, QTY_EPS, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
@@ -13,16 +13,7 @@ const TOMBSTONE_MS = 15 * 60_000
 /** Stream messages held while a REST resync is in flight; overflow forces another resync. */
 const MAX_BUFFER = 5000
 
-const RANK: Record<string, number> = {
-  Received: 1,
-  Routed: 2,
-  'In Flight': 3,
-  Contingent: 3,
-  Live: 4,
-  'Replace Requested': 5,
-  'Cancel Requested': 5
-}
-const rank = (s: string) => (isTerminal(s) ? 10 : (RANK[s] ?? 0))
+const rank = (s?: string) => (isTerminal(s) ? 10 : workingRank(s))
 
 const ts = (v: unknown): number | undefined => {
   if (typeof v === 'number' && Number.isFinite(v)) return v

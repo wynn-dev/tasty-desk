@@ -20,6 +20,19 @@ export function loadCredentials(store: Store, box: SecretBox, env: Env): Credent
   return c.clientSecret && c.refreshToken ? c : null
 }
 
+/**
+ * What `doctor` and `start` say when a login is stored that the loaded master
+ * key does not open; null when it opens or none is stored.
+ */
+export function unreadableLogin(store: Store, box: SecretBox, env: Env, keySource: string): string | null {
+  try {
+    loadCredentials(store, box, env)
+    return null
+  } catch {
+    return `stored, but this master key cannot open them (key from ${keySource}). Start with the key they were saved with, or save them again: tdsrv login`
+  }
+}
+
 export function saveCredentials(store: Store, box: SecretBox, env: Exclude<Env, 'mock'>, c: Credentials) {
   const name = `${CREDENTIALS_SECRET}:${env}`
   store.setSecret(name, box.encrypt(name, JSON.stringify(c)))

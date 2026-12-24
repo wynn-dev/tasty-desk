@@ -3322,13 +3322,21 @@ describe('the first start after an upgrade from before the records of orders', (
         expect(d!.sent).toEqual([])
       })
 
-  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10], ['102', 'Cancel Requested', 'Live', 10]] as const)
+  for (const [id, was, says, by] of [['402', 'Live', 'Live', 0], ['402', 'Live', 'Live', 10], ['402', 'Live', 'Cancelled', 10]] as const)
     it(`an order that it saved as ${was}, and tastytrade says ${says} ${by} ms later: that counts, and a change of it ${says === 'Live' ? 'goes out' : 'is refused'}`, async () => {
       await upgrade([{ ...rawOrder({ id, status: says, ...(says === 'Live' ? {} : { cancellable: false, editable: false }) }), by }])
       expect(d!.brokerage.store('A1').recordOf(id)).toMatchObject({ status: says, orderType: 'Limit', price: 1 })
       expect(await changed(id)).toMatchObject(says === 'Live' ? { outcome: 'accepted' } : { outcome: 'refused', error: expect.stringContaining('is Cancelled') })
       expect(d!.sent).toEqual(says === 'Live' ? [`PUT orders/${id}`] : [])
     })
+
+  it('an order that it saved as Cancel Requested, and tastytrade says Live 10 ms later: that counts, but what came of the cancel is unknown again, and a change waits for that', async () => {
+    await upgrade([{ ...rawOrder({ id: '102' }), by: 10 }])
+    expect(d!.brokerage.store('A1').recordOf('102')).toMatchObject({ status: 'Live', orderType: 'Limit', price: 1 })
+    expect(d!.engine.view('requested')!.outcome).toBe('unknown')
+    expect(await changed('102')).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/^Order 102 has an earlier cancel whose outcome is unknown/) })
+    expect(d!.sent).toEqual([])
+  })
 
   it('orders that tastytrade no longer lists hold back what is sent in their symbol until it says how each ended', async () => {
     await upgrade([], false)
@@ -3414,7 +3422,7 @@ describe('the first start after an upgrade: every place that said something of a
     ...Object.fromEntries(ROLES.map((role) => [`the quantity of an order as ${role}`, (legs: Leg[], updatedAt?: number) => saved(role, { quantity: inAll(legs), updatedAt })])),
     'context.legs of an order we placed': (legs, updatedAt) => saved('order', { status: 'Received', updatedAt }, { legs }),
     'context.legs of a change, for the order in its place': (legs, updatedAt) => saved('replacement', { status: 'Received', updatedAt }, { legs }),
-    'context.original, sent or not': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null),
+    'context.original of a change that nobody sent': (legs, updatedAt) => (intent) => void intent('i', 'replace', { order: '5000' }, {}, { legs: [], original: { status: 'Live', updatedAt, filled: legs.map(() => 0), remaining: legs.map((l) => l.quantity), legs: bare(legs), material: terms } }, null, undefined, null),
     'context.listed.orders': (legs, updatedAt) => saved('target', { updatedAt }, { listed: { orders: [{ id: '5000', meaning: { ...terms, line: '', types: legs.map((l) => l.instrumentType), legs: bare(legs) }, filled: [] }], entries: [] } }),
     'context.listed.orders, as it was at first': (legs, updatedAt) => saved('target', { updatedAt }, { listed: { orders: [{ id: '5000', material: { ...terms, legs: bare(legs) }, filled: [] }], entries: [] } })
   }
@@ -3520,7 +3528,7 @@ describe('the first start after an upgrade: every place that said something of a
     ...Object.fromEntries(ROLES.map((role) => [`an order as ${role}`, saved(role, { quantity: 1 })])),
     ...Object.fromEntries(Object.entries(GROUP).map(([place, save]) => [`${place}, of its group`, save()])),
     ...Object.fromEntries(Object.entries(FILLS)),
-    'the order of a change that nobody sent': LEGS['context.original, sent or not']([STOCK])
+    'the order of a change that nobody sent': LEGS['context.original of a change that nobody sent']([STOCK])
   }
   for (const [place, save] of Object.entries(NAMED))
     it(`${place}: no agent changes or cancels it, nor one in its place, also after another restart`, async () => {

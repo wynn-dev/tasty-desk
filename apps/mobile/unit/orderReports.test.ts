@@ -1,11 +1,12 @@
 import { createElement, type ReactNode } from 'react'
 import { createRequire } from 'node:module'
 import { expect, it, vi } from 'vitest'
-import type { Order } from '@tasty-desk/core/types'
+import type { Order, Position } from '@tasty-desk/core/types'
+import { fitColumns } from '../lib/chain'
 import { ordersForChart } from '../lib/orderRows'
 import { noLegReports, legReports, option, neighbor, partialVertical, reports } from '../../../packages/core/tests/orderReports'
 import { ChangePrice } from '../app/ChangePrice'
-import { ChainGrid } from '../app/chain/Grid'
+import { ChainGrid, useChainMarks } from '../app/chain/Grid'
 import { Orders } from '../app/Account'
 import { account } from '../lib/data'
 
@@ -102,6 +103,8 @@ it('the change sheet and its price button identify the unconfirmed leg counts be
 
 let mode: string
 const painted: [string, string][] = []
+const boxes: [number, number][] = []
+let strikeWidth: number
 vi.mock('one/gestures', () => ({ Gestures: { tap: () => null }, useGesture: () => null }))
 vi.mock('one/values', () => ({ useValue: () => ({}) }))
 vi.mock('../lib/analytics', () => ({ spotOf: () => undefined }))
@@ -109,20 +112,69 @@ vi.mock('../app/theme', () => ({ useGridMode: () => mode, usePalette: () => ({ s
 vi.mock('../app/grid/openAt', () => ({ useOpenAt: () => ({}) }))
 vi.mock('../app/grid/taps', () => ({ useTaps: () => ({}) }))
 vi.mock('../app/grid/CanvasGrid', () => ({
-  CanvasGrid: ({ overlay, rows }: any) => {
-    overlay({}, { first: 0, last: rows, rowHeight: 36, top: 0, xs: [0] })
+  CanvasGrid: ({ overlay, rows, columns }: any) => {
+    strikeWidth = columns.find((c: any) => c.id === 'strike').width
+    overlay({}, { first: 0, last: rows, rowHeight: 36, top: 0, xs: columns.map(() => 0) })
     return null
   }
 }))
-vi.mock('../app/grid/ink', () => ({ textWidth: () => 10, rbox: () => {}, label: (_: unknown, text: string, _x: number, _y: number, color: string) => painted.push([text, color]) }))
+vi.mock('../app/grid/ink', () => ({
+  textWidth: (text: string) => text.length * 5,
+  pageWidth: (text: string) => text.length * 5.75,
+  rbox: (_: unknown, x: number, _y: number, width: number) => boxes.push([x, x + width]),
+  label: (_: unknown, text: string, _x: number, _y: number, color: string) => painted.push([text, color])
+}))
+
+const call = 'SPY   270115C00685000'
+const put = 'SPY   270115P00685000'
+
+function strike(grid: string, orders: Order[], positions: Position[] = [], rows = [{ strike: 685, call, put }]) {
+  mode = grid
+  account.set({ accounts: [], positions, orders })
+  painted.length = boxes.length = 0
+  function Grid() {
+    const { marks, markWidth } = useChainMarks(rows as never)
+    const fit = fitColumns([], 390, 685, 1, markWidth)
+    return createElement(ChainGrid, { marks, rows, tail: 0, draft: { legs: [] }, chain: {}, exp: {}, fit } as never)
+  }
+  return renderToStaticMarkup(createElement(Grid))
+}
+
+it.each([true, false])('both sides of a closing order fit beside the positions on a phone (unconfirmed %s)', (missing) => {
+  const legs = [call, put].map((symbol) => ({ symbol, instrumentType: 'Equity Option', quantity: 22, action: symbol === call ? 'Buy to Close' : 'Sell to Close' }))
+  const order = { ...neighbor, legs, ...(missing && { status: undefined, uncertain: 'status missing' }) } as Order
+  const positions: Position[] = legs.map(({ symbol }) => ({
+    key: symbol, symbol, instrumentType: 'Equity Option', accountNumber: neighbor.accountNumber,
+    underlying: 'SPY', quantity: symbol === call ? -22 : 22
+  }))
+  strike('canvas', [order], positions)
+  expect(painted.map(([text]) => text)).toEqual(['−22', missing ? '+22?' : '+22', '+22', missing ? '−22?' : '−22'])
+  const sorted = boxes.sort(([a], [b]) => a - b)
+  expect(sorted).toHaveLength(4)
+  for (const [i, [left, right]] of sorted.entries()) {
+    expect(left).toBeGreaterThan(i ? sorted[i - 1][1] : 0)
+    expect(right).toBeLessThan(strikeWidth)
+  }
+})
+
+it.each(['canvas', 'text'])('the %s chain keeps opposite orders separate and flags only the side in doubt', (grid) => {
+  const buy = { ...neighbor, legs: [{ ...neighbor.legs[0], symbol: call, instrumentType: 'Equity Option' }] } as Order
+  for (const missing of [true, false]) {
+    const html = strike(grid, [partialVertical(missing), buy])
+    const sell = missing ? '−1?' : '−1'
+    if (grid === 'canvas') expect(painted).toEqual([['+1', 'up'], [sell, missing ? 'stale' : 'down']])
+    else {
+      expect(html).toContain('chainOrder up">+1</span>')
+      expect(html).toContain(`>${sell}</span>`)
+      expect(html.match(/unconfirmed/g) ?? []).toHaveLength(missing ? 1 : 0)
+    }
+  }
+})
 
 it.each(['canvas', 'text'])('the %s chain qualifies both counts until the buy leg is reported', (grid) => {
-  mode = grid
   const rows = [685, 690].map((strike) => ({ strike, call: `SPY   270115C00${strike}000`, put: 'P' + strike }))
   for (const missing of [true, false]) {
-    account.set({ accounts: [], positions: [], orders: [partialVertical(missing)] })
-    painted.length = 0
-    const html = renderToStaticMarkup(createElement(ChainGrid, { rows, tail: 0, draft: { legs: [] }, chain: {}, exp: {}, fit: { side: [], strikeWidth: 70, zoom: 1 } } as never))
+    const html = strike(grid, [partialVertical(missing)], [], rows)
     const expected = missing ? [['−1?', 'stale'], ['+2?', 'stale']] : [['−1', 'down'], ['+1', 'up']]
     if (grid === 'canvas') expect(painted).toEqual(expected)
     else {

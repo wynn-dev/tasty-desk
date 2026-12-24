@@ -234,12 +234,12 @@ export function chosenColumns(saved: unknown): ChainColumnId[] {
 export const toggleColumn = (chosen: readonly ChainColumnId[], id: ChainColumnId): ChainColumnId[] => (chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id])
 
 /** The chosen columns that fit a chain `points` wide at this text size, those chosen last first, stretched to fill it. */
-export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1): ChainColumnsFit {
+export function fitColumns(chosen: readonly ChainColumnId[], points: number, maxPrice = 0, text = 1, markWidth = 0): ChainColumnsFit {
   // bid and ask always show, so they bound how far the chain can grow
   const least = visibleChainColumns([], 0, priceWidth(maxPrice)).reduce((s, c) => s + c.width, 0) * TIGHT
-  const zoom = gridZoom(text, points, 58 + 2 * least, CHAIN_ROW)
+  const zoom = gridZoom(text, points, Math.max(58, markWidth) + 2 * least, CHAIN_ROW)
   const width = points / zoom
-  const strikeWidth = width >= 600 ? 76 : width >= 440 ? 64 : 58
+  const strikeWidth = Math.max(markWidth, width >= 600 ? 76 : width >= 440 ? 64 : 58)
   const room = Math.max(0, (width - strikeWidth) / 2)
   const every = (ids: readonly ChainColumnId[]) => visibleChainColumns(ids, Infinity, priceWidth(maxPrice))
   let cols = every([])

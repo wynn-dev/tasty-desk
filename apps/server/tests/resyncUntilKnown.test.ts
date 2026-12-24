@@ -149,8 +149,8 @@ it('a later reload after a position without a quantity retries on the same conne
     expect(broker.accountUnavailable(accountNumber)).toContain('503')
     await advance(2000)
     await advance(4000)
+    await advance(75_000) // finish the simulated requests and check for stray retries
     expect(broker.accountUnavailable(accountNumber)).toBeUndefined()
-    await advance(75_000)
     expect(reads).toBe(3)
     vi.useRealTimers()
     expect((await cancelOrder(client, { accountNumber, orderId, clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')

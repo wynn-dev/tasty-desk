@@ -117,6 +117,8 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   const [tool, setTool] = useState<DrawingType | null>(null)
   const [selected, setSelected] = useState<Drawing | null>(null)
   const [note, setNote] = useState<Drawing | null>(null)
+  /** the drawings asked about before they all go */
+  const [clearing, setClearing] = useState<string[] | null>(null)
   const [refused, setRefused] = useState<string | null>(null)
   /** orders drawn at one spot, one of which was dragged to `price`: which one is asked */
   const [which, setWhich] = useState<{ ids: string[]; price: number } | null>(null)
@@ -461,16 +463,28 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
         onClose={() => setSheet(null)}
         options={[
           ...DRAWING_TYPES.map((t) => ({ id: t, label: TOOL_LABEL[t], on: false })),
-          { id: '__clear', label: 'Remove all drawings on this symbol', on: false, danger: true }
+          ...(engine.getDrawings().length ? [{ id: '__clear', label: 'Remove all drawings on this symbol', on: false, danger: true }] : [])
         ]}
         onPick={(t) => {
           setSheet(null)
           if (t !== '__clear') return setTool(t as DrawingType)
-          engine.setDrawings([])
-          setSelected(null)
-          drawings.current?.save()
+          setClearing(engine.getDrawings().map((d) => d.id))
         }}
       />
+      {clearing ? (
+        <ClearSheet
+          count={clearing.length}
+          symbol={title}
+          onClose={() => setClearing(null)}
+          onClear={() => {
+            setClearing(null)
+            // one that came from another device meanwhile was not asked about
+            engine.setDrawings(engine.getDrawings().filter((d) => !clearing.includes(d.id)))
+            setSelected(null)
+            drawings.current?.save()
+          }}
+        />
+      ) : null}
       {note ? (
         <NoteSheet
           note={note}
@@ -517,6 +531,44 @@ function Last({ inst, room }: { inst: Instrument; room: number }) {
       )}
       {!fresh ? <span className="lbl stale">stale</span> : null}
     </span>
+  )
+}
+
+/** They go from every device, and nothing brings them back. The tap that opened it, made twice, answers nothing. */
+function ClearSheet({ count, symbol, onClear, onClose }: { count: number; symbol: string; onClear: () => void; onClose: () => void }) {
+  const since = useRef(Date.now()).current
+  return (
+    <UI.Sheet.Root open onOpenChange={(o) => !o && onClose()}>
+      <UI.Sheet.Viewport>
+        <UI.Sheet.Popup>
+          <SheetBody testID="drawings-clear" style={{ padding: 16, gap: 12 }}>
+            <SheetTitle>Remove drawings</SheetTitle>
+            <span className="strong">{count === 1 ? `Remove the drawing on ${symbol}?` : `Remove all ${count} drawings on ${symbol}?`}</span>
+            <span className="muted" style={{ fontSize: pt(12) }}>
+              This also removes them from every other device on this server.
+            </span>
+            <div className="row" style={{ gap: 10 }}>
+              <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} data-testid="drawings-clear-keep" onClick={onClose}>
+                Keep
+              </button>
+              <button
+                type="button"
+                className="btn btnDanger"
+                style={{ flex: 1, minHeight: 48 }}
+                data-testid="drawings-clear-confirm"
+                onClick={() => {
+                  if (Date.now() - since <= 500) return
+                  haptic.tap()
+                  onClear()
+                }}
+              >
+                Remove
+              </button>
+            </div>
+          </SheetBody>
+        </UI.Sheet.Popup>
+      </UI.Sheet.Viewport>
+    </UI.Sheet.Root>
   )
 }
 

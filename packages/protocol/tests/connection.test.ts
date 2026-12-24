@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { candleKey } from '@tasty-desk/core/quoteCodec'
 import { CLOSE, PROTOCOL_VERSION, TastyDeskClient, type WebSocketLike } from '../src/index'
 
 function connection() {
@@ -229,4 +230,106 @@ it('a confirmed order being sent when the connection goes silent has an unknown 
   expect(requests.filter((r) => r.method === 'orders.submit')).toHaveLength(1)
   expect(client.pendingIntents).toEqual(['i1'])
   client.close()
+})
+
+it('loads a chart whose history takes 25 s to arrive without a drop, and still gives up 30 s after it was asked for', async () => {
+  const { client, line, receive, ws } = await signedIn()
+  vi.advanceTimersByTime(10_000)
+  client.subscribeCandles('SPY', '5m', 0, false)
+  line.silent = true
+  vi.advanceTimersByTime(25_000)
+  expect(client.state).toBe('ready')
+  receive(ws, { t: 'evt', name: 'candles', data: { key: candleKey('SPY', '5m', false), snapshot: true, candles: [] } })
+  // It arrived, so the next silence is one like any other.
+  vi.advanceTimersByTime(15_000)
+  expect(client.state).toBe('offline')
+  client.close()
+
+  const lost = await signedIn()
+  lost.client.subscribeCandles('SPY', '5m', 0, false)
+  lost.line.silent = true
+  vi.advanceTimersByTime(33_000)
+  expect(lost.client.state).toBe('offline')
+  lost.client.close()
+})
+
+/** Connect again after a drop; `line` applies to the new connection too. */
+async function reconnected({ sockets, serve, ready }: Awaited<ReturnType<typeof signedIn>>) {
+  await vi.advanceTimersByTimeAsync(750)
+  const ws = sockets.at(-1)!
+  serve(ws)
+  ws.onopen?.({})
+  ready(ws)
+  return ws
+}
+
+/** How long the connection lasts over a line that lets nothing through for `seconds`. */
+function lasts(client: TastyDeskClient, seconds: number) {
+  let s = 0
+  while (s < seconds && client.state === 'ready') {
+    vi.advanceTimersByTime(1000)
+    s++
+  }
+  return s
+}
+
+it.each([
+  ['saved state', 20], ['a chart', 40], ['saved state', 60], ['a chart', 130], ['saved state', 180]
+] as const)('gets %s that takes %i s to arrive, though each new connection asks for it again', async (what, seconds) => {
+  const c = await signedIn()
+  const { client, line, receive } = c
+  if (what === 'a chart') client.subscribeCandles('SPY', '5m', 0, false)
+  let ws = c.ws
+  let drops = 0
+  for (;;) {
+    if (what === 'saved state') void client.call('state.get', {}).catch(() => {})
+    // Nothing else gets through until all of it has arrived.
+    line.silent = true
+    lasts(client, seconds)
+    if (client.state === 'ready') break
+    expect(++drops).toBeLessThan(5)
+    ws = await reconnected(c)
+  }
+  receive(ws, { t: 'evt', name: 'status', data: {} })
+  line.silent = false
+  vi.advanceTimersByTime(60_000)
+  expect(client.state).toBe('ready')
+  client.close()
+})
+
+it('is patient after a drop only until the new connection has answered for 30 s', async () => {
+  const c = await signedIn()
+  const { client, line } = c
+  line.silent = true
+  vi.advanceTimersByTime(15_000)
+  expect(client.state).toBe('offline')
+
+  line.silent = false
+  await reconnected(c)
+  vi.advanceTimersByTime(9000)
+  line.silent = true
+  vi.advanceTimersByTime(23_000)
+  expect(client.state).toBe('ready')
+  vi.advanceTimersByTime(4000)
+  expect(client.state).toBe('offline')
+
+  line.silent = false
+  await reconnected(c)
+  vi.advanceTimersByTime(33_000)
+  line.silent = true
+  vi.advanceTimersByTime(15_000)
+  expect(client.state).toBe('offline')
+  client.close()
+})
+
+it('waits twice as long after each drop, and never more than 195 s', async () => {
+  const c = await signedIn()
+  c.line.silent = true
+  const waited: number[] = []
+  for (let i = 0; i < 7; i++) {
+    waited.push(lasts(c.client, 1000))
+    await reconnected(c)
+  }
+  expect(waited).toEqual([15, 27, 51, 99, 195, 195, 195])
+  c.client.close()
 })

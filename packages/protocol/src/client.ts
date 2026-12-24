@@ -1,5 +1,6 @@
 import { isTerminal } from '@tasty-desk/core/orderStatus'
-import { INTENT_OUTCOMES, type AgentApproval, type ConnectionStatus, type DeviceInfo, type OrderIntent, type QuoteBatch } from '@tasty-desk/core/types'
+import { candleKey } from '@tasty-desk/core/quoteCodec'
+import { INTENT_OUTCOMES, type AgentApproval, type CandleUpdate, type ConnectionStatus, type DeviceInfo, type OrderIntent, type QuoteBatch } from '@tasty-desk/core/types'
 import { decodeFrame } from './binary'
 import { approvalContent, intentContent, tradeConfirmPayload, type ConfirmedContent, type TradeConfirmer } from './confirm'
 import { challengePayload, randomBase64Url, toBase64Url, type DeviceSigner } from './crypto'
@@ -123,7 +124,16 @@ const METRICS_BATCH = 100
  */
 const PING_MS = 3000
 const PINGS_UNHEARD = 4
-/** Its answer can be some megabytes: on a slow line that alone takes longer than the pings above allow. */
+/**
+ * Any message can be too long for that on a slow line, and it is asked for
+ * again after each reconnect. So that this ends, a connection dropped for its
+ * silence lets the next one be silent twice as long, up to this many pings
+ * (192 to 195 s). Back to normal after CALM_PINGS answered in a row (30 s: by
+ * then what was asked for on connecting has arrived or timed out).
+ */
+const MAX_PINGS_UNHEARD = 64
+const CALM_PINGS = 10
+/** Its answer can be some megabytes, like a chart's history: these two may take until they time out without a drop. */
 const LONG_ANSWER = 'chain.get'
 
 /**
@@ -150,6 +160,10 @@ export class TastyDeskClient {
   private unheard = 0
   /** requests with a lower id went out before the first of those pings */
   private silentFrom = 0
+  /** pings that may go unheard before this connection counts as dead */
+  private allowed = PINGS_UNHEARD
+  /** chart histories asked for on this connection that have not arrived, by candle key */
+  private histories = new Map<string, { id: number; until: number }>()
   private _state: ClientState = 'idle'
   private _error: string | undefined
   private _server: ServerInfo | null = null
@@ -376,12 +390,17 @@ export class TastyDeskClient {
   private startHeartbeat() {
     this.stopConnectionTimers()
     this.unheard = 0
+    this.histories.clear()
+    let calm = 0
     let last = Date.now()
     this.heartbeatTimer = setInterval(() => {
       // Late: the device slept or the app was suspended or busy. That was not the server's silence, so check afresh.
       if (Date.now() - last > PING_MS * 2) this.unheard = 0
       last = Date.now()
-      if (this.unheard >= PINGS_UNHEARD && !this.awaitsLongAnswer()) {
+      calm = this.unheard > 1 ? 0 : calm + 1
+      if (calm >= CALM_PINGS) this.allowed = PINGS_UNHEARD
+      if (this.unheard >= this.allowed && !this.awaitsLongAnswer()) {
+        this.allowed = Math.min(this.unheard * 2, MAX_PINGS_UNHEARD)
         this.opts.log?.('server went quiet; reconnecting')
         this.closeSocket(CLOSE.timeout, 'heartbeat timeout')
         this.onDropped(CLOSE.timeout, 'Server stopped responding')
@@ -393,12 +412,13 @@ export class TastyDeskClient {
   }
 
   /**
-   * A long answer may be what keeps the line busy (until the call times out).
+   * An option chain or a chart's history may be what keeps the line busy (until it times out).
    * Only one asked for before the silence: the server answers a ping at once,
    * so on a working line that answer comes ahead of anything asked for later.
    */
   private awaitsLongAnswer() {
     for (const [id, p] of this.pending) if (id < this.silentFrom && p.method === LONG_ANSWER) return true
+    for (const h of this.histories.values()) if (h.id < this.silentFrom && Date.now() < h.until) return true
     return false
   }
 
@@ -454,6 +474,7 @@ export class TastyDeskClient {
         if (msg.name === 'status') this._status = msg.data as ConnectionStatus
         if (msg.name === 'device') this._device = msg.data as DeviceInfo
         if (msg.name === 'intent') this.noteIntent(msg.data as OrderIntent)
+        if (msg.name === 'candles' && (msg.data as CandleUpdate).snapshot) this.histories.delete((msg.data as CandleUpdate).key)
         this.emit(msg.name, msg.data as never)
         return
       }
@@ -758,7 +779,7 @@ export class TastyDeskClient {
       return
     }
     this.candleSubs.set(key, { symbol, period, fromTime, rth, count: 1 })
-    this.notify('candles.sub', { symbol, period, fromTime, rth })
+    this.askCandles({ symbol, period, fromTime, rth })
   }
 
   /**
@@ -770,7 +791,14 @@ export class TastyDeskClient {
     const cur = this.candleSubs.get(`${symbol}|${period}|${rth}`)
     if (!cur || !(fromTime < cur.fromTime - 60_000)) return
     cur.fromTime = fromTime
-    this.notify('candles.sub', { symbol, period, fromTime, rth, extend: true })
+    this.askCandles({ symbol, period, fromTime, rth, extend: true })
+  }
+
+  /** The history arrives as a `candles` event, not as the answer to a call. */
+  private askCandles(p: Params<'candles.sub'>) {
+    if (this._state !== 'ready') return
+    this.histories.set(candleKey(p.symbol, p.period, p.rth), { id: this.nextId++, until: Date.now() + (this.opts.timeoutMs ?? 30_000) })
+    this.notify('candles.sub', p)
   }
 
   unsubscribeCandles(symbol: string, period: string, rth: boolean) {
@@ -877,7 +905,7 @@ export class TastyDeskClient {
   private replaySubscriptions() {
     // Set-based, batched and acknowledged (a 6,000-symbol replay is 6 requests).
     this.sendBatched('quotes.sub', [...this.quoteSubs.keys()])
-    for (const c of this.candleSubs.values()) this.notify('candles.sub', { symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
+    for (const c of this.candleSubs.values()) this.askCandles({ symbol: c.symbol, period: c.period, fromTime: c.fromTime, rth: c.rth })
     for (const s of this.tsSubs.keys()) this.notify('ts.sub', { symbol: s })
     this.subMetrics([...this.metricsSubs.keys()])
     for (const s of this.surfaceSubs.keys()) this.subSurface(s)

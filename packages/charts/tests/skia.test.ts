@@ -5,7 +5,7 @@ import { ChartEngine } from '../src/chart/chart.ts'
 import { randomBars } from './helpers.ts'
 
 /** Mock of One's UI.Drawing that logs what reaches "Skia". */
-function mockDrawing() {
+function mockDrawing(badSvg = false) {
   const log: string[] = []
   let live = 0
   const disposable = (name: string) => {
@@ -51,6 +51,7 @@ function mockDrawing() {
         return b
       }
     },
+    Path: { MakeFromSVGString: (d) => (log.push(`svg ${d}`), badSvg ? null : disposable('path')) },
     ParagraphBuilder: {
       Make: () => {
         let text = ''
@@ -81,7 +82,7 @@ function mockDrawing() {
 }
 
 describe('SkiaPainter', () => {
-  it('replays paths and splits dashed strokes into segments', () => {
+  it('sends each path as one string and splits dashed strokes into segments', () => {
     const { D, log, canvas } = mockDrawing()
     const p = new SkiaPainter(D, { pixelRatio: 2 }).bind(canvas())
     p.beginFrame()
@@ -91,8 +92,7 @@ describe('SkiaPainter', () => {
     p.moveTo(0, 0)
     p.lineTo(20, 0)
     p.stroke()
-    expect(log.filter((l) => l.startsWith('M'))).toEqual(['M0,0', 'M8,0', 'M16,0'])
-    expect(log).toContain('L4,0')
+    expect(log).toContain('svg M0 0L4 0M8 0L12 0M16 0L20 0')
     expect(log).toContain('color 1,0,0,1')
     log.length = 0
     p.setLineDash([])
@@ -100,7 +100,42 @@ describe('SkiaPainter', () => {
     p.beginPath()
     p.rect(1, 2, 3, 4)
     p.fill()
-    expect(log.slice(0, 6)).toEqual(['M1,2', 'L4,2', 'L4,6', 'L1,6', 'Z', 'color 0.5,0,0,1'])
+    expect(log.slice(0, 2)).toEqual(['svg M1 2L4 2L4 6L1 6Z', 'color 0.5,0,0,1'])
+  })
+  it('keeps open and closed subpaths, and never writes an exponent', () => {
+    const { D, log, canvas } = mockDrawing()
+    const p = new SkiaPainter(D).bind(canvas())
+    p.beginPath()
+    p.moveTo(-1e-9, 5e-7)
+    p.lineTo(100 / 3, -12.3456789)
+    p.closePath()
+    p.moveTo(1e7, 0.00001)
+    p.lineTo(5, 6)
+    p.stroke()
+    expect(log).toContain('svg M0 0L33.33333 -12.34568ZM10000000 0.00001L5 6')
+  })
+  it('builds a path point by point when a string cannot carry it', () => {
+    const draw = (shape: (p: SkiaPainter) => void, badSvg = false) => {
+      const { D, log, canvas, live } = mockDrawing(badSvg)
+      const p = new SkiaPainter(D).bind(canvas())
+      const before = live()
+      p.beginPath()
+      shape(p)
+      p.stroke()
+      expect(live()).toBe(before) // every native path and builder is freed
+      expect(log.filter((l) => l === 'drawPath')).toHaveLength(1)
+      return log.filter((l) => /^(svg|M|L|Z|arc)/.test(l))
+    }
+    const line = (x: number, y: number) => (p: SkiaPainter) => (p.moveTo(1, 2), p.lineTo(x, y))
+    expect(draw(line(3, 4))).toEqual(['svg M1 2L3 4'])
+    expect(draw(line(3, 4), true)).toEqual(['svg M1 2L3 4', 'M1,2', 'L3,4']) // not a path to the parser
+    expect(draw(line(NaN, 4))).toEqual(['M1,2', 'LNaN,4'])
+    expect(draw(line(3, -Infinity))).toEqual(['M1,2', 'L3,-Infinity'])
+    expect(draw(line(1e21, 4))).toEqual(['M1,2', 'L1e+21,4'])
+    expect(draw((p) => p.lineTo(3, 4))).toEqual(['L3,4']) // no move first
+    expect(draw((p) => p.closePath())).toEqual(['Z'])
+    expect(draw((p) => (p.moveTo(1, 2), p.arc(5, 5, 3, 0, 1)))).toEqual(['M1,2', 'arc'])
+    expect(draw((p) => (p.setLineDash([4, 4]), p.moveTo(1, 2), p.lineTo(1, 2)))).toEqual([]) // no dash at all
   })
   it('caches paragraphs and measures with intrinsic width', () => {
     const { D, log, canvas } = mockDrawing()
@@ -135,5 +170,21 @@ describe('SkiaChartSurface', () => {
     expect(recordings()).toBe(1) // only the overlay re-recorded
     expect(log.filter((l) => l === 'drawPicture')).toHaveLength(3)
     surface.dispose()
+  })
+  it('makes one native path call per shape, not one per point', () => {
+    const { D, log, canvas, live } = mockDrawing()
+    const engine = new ChartEngine({ interval: '1m', symbol: 'ES', showCountdown: false })
+    engine.setBars(randomBars(500, 5))
+    engine.setState({ timeScale: { barSpacing: 0.6, rightOffset: 0, followLatest: true } }) // all 500 on screen
+    for (const type of ['ema', 'vwap', 'bb', 'rsi', 'macd', 'ichimoku']) engine.addIndicator(type)
+    const surface = new SkiaChartSurface(engine, D, { pixelRatio: 3 })
+    surface.draw(canvas(), 390, 600, 0)
+    const shapes = log.filter((l) => l === 'drawPath').length
+    const svg = log.filter((l) => l.startsWith('svg '))
+    expect(shapes).toBeGreaterThan(10)
+    expect(svg.join('').match(/[ML]/g)!.length).toBeGreaterThan(5000)
+    expect(log.filter((l) => /^(svg|M|L|Z|arc)/.test(l))).toHaveLength(shapes)
+    surface.dispose()
+    expect(live()).toBe(0)
   })
 })

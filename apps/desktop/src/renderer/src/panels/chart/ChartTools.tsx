@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { listIndicators, type ChartEngine, type DrawingType, type IndicatorConfig, type ParamSpec } from '@tasty-desk/charts'
+import { plainNumber, plainText } from '@tasty-desk/core/typed'
 import { Icon } from '../../components/common'
+import { NumberField } from '../../components/NumberField'
 
 interface Tool {
   type: DrawingType
@@ -158,21 +160,31 @@ function ParamInput({ spec, value, onChange }: { spec: ParamSpec; value: unknown
         ))}
       </select>
     )
+  return <ParamNumber spec={spec} value={Number(value)} onChange={onChange} />
+}
+
+function ParamNumber({ spec, value, onChange }: { spec: ParamSpec; value: number; onChange: (v: number) => void }) {
+  /** while it is being typed; else the engine's applied value is shown */
+  const [typed, setTyped] = useState<string>()
+  const read = (text: string) => {
+    const n = plainNumber(text)
+    return n !== undefined && n >= (spec.min ?? 0) && n <= (spec.max ?? Infinity) ? (spec.kind === 'int' ? Math.round(n) : n) : undefined
+  }
   return (
-    <input
-      className="num"
-      type="number"
-      defaultValue={Number(value)}
-      min={spec.min}
-      max={spec.max}
-      step={spec.step ?? (spec.kind === 'int' ? 1 : 0.1)}
-      onBlur={(e) => {
-        // Show the engine's applied value after an incomplete, invalid or rounded edit.
-        e.currentTarget.value = String(value)
+    <NumberField
+      whole={spec.kind === 'int'}
+      text={typed ?? plainText(value)}
+      bad={typed !== undefined && read(typed) === undefined}
+      onBlur={() => setTyped(undefined)}
+      onText={(text) => {
+        setTyped(text)
+        const n = read(text)
+        if (n !== undefined) onChange(n)
       }}
-      onChange={(e) => {
-        const n = Number(e.target.value)
-        if (e.target.value !== '' && Number.isFinite(n) && (spec.min === undefined || n >= spec.min) && (spec.max === undefined || n <= spec.max)) onChange(spec.kind === 'int' ? Math.round(n) : n)
+      onStep={(dir) => {
+        const next = value + dir * (spec.step ?? (spec.kind === 'int' ? 1 : 0.1))
+        setTyped(undefined)
+        onChange(Number(Math.min(spec.max ?? Infinity, Math.max(spec.min ?? 0, next)).toFixed(8)))
       }}
     />
   )

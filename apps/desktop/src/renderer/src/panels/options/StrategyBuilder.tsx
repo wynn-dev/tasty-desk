@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { commonMultiplier, midNet, naturalNet, premiumDollars } from '@tasty-desk/core/pricing'
+import { parseWhole } from '@tasty-desk/core/typed'
 import { easternDateOf, expirationKey, daysBetween, impliedForward, probAbove, probabilityOfProfit, sameExpiration, STRATEGIES, strategyName, strategyRisk, strikeIndex, strikesAround, yearsToExpiry, type Bound, type LegMark, type StrategyKind, type StrategyLeg } from '@shared/options'
 import { quoteMid, roundToTick, tickFor } from '@shared/orders'
 import type { ChainExpiration, ChainStrike, Instrument, LinkColor, OptionChain } from '@shared/types'
 import { tasty } from '../../api'
 import { ActButton } from '../../components/ActButton'
 import { Icon, Seg } from '../../components/common'
+import { NumberField } from '../../components/NumberField'
 import { SideScroll } from '../../components/SideScroll'
 import { fmtExact, fmtMoney, fmtPrice } from '../../format'
 import { getLiveIv, getLiveQuote, getQuote, useQuoteSubscriptions, useThrottledQuotes } from '../../store/quotes'
@@ -58,21 +60,15 @@ function Stepper({ label, value, note, onStep, canStep = true }: { label: string
 }
 
 /** A whole number typed freely. What it is worth is up to `whole`; a wrong one stays on screen, marked. */
-function NumberField({ label, text, min, max, onText }: { label: string; text: string; min: number; max: number; onText: (text: string) => void }) {
+function WholeField({ label, text, min, max, onText }: { label: string; text: string; min: number; max: number; onText: (text: string) => void }) {
   return (
-    <input
-      className="num"
-      inputMode="numeric"
+    <NumberField
       aria-label={label}
-      aria-invalid={whole(text, min, max) === undefined}
-      value={text}
-      onFocus={(e) => e.target.select()}
-      onChange={(e) => onText(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return
-        e.preventDefault()
-        onText(String(Math.min(max, Math.max(min, Math.round(Number(text) || 0) + (e.key === 'ArrowUp' ? 1 : -1)))))
-      }}
+      whole
+      text={text}
+      bad={whole(text, min, max) === undefined}
+      onText={onText}
+      onStep={(dir) => onText(String(Math.min(max, Math.max(min, parseWhole(text) + dir))))}
     />
   )
 }
@@ -239,7 +235,7 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
         {c.by === 'delta' ? (
           <div className="sb-field">
             <span>{PAIR.has(c.kind) ? 'Δ each side' : 'Δ'}</span>
-            <NumberField
+            <WholeField
               label="Delta"
               text={deltaText}
               min={1}
@@ -282,7 +278,7 @@ export function StrategyBuilder({ chain, exp, spotSym, link, anchor, onLegs, las
         )}
         <label className="sb-field">
           <span>Qty</span>
-          <NumberField label="Quantity" text={qtyText} min={1} max={MAX_QTY} onText={setQtyText} />
+          <WholeField label="Quantity" text={qtyText} min={1} max={MAX_QTY} onText={setQtyText} />
         </label>
       </div>
 

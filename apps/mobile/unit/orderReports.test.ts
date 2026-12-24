@@ -105,6 +105,18 @@ it('with orders open, a phone that can send but not cancel says why its buttons 
   }
 })
 
+it('a phone that can change orders but not review them says why Review change is off', () => {
+  const sheet = () => renderToStaticMarkup(createElement(ChangePrice, { order: neighbor }))
+  try {
+    permissions.now = ['read', 'trade', 'modify']
+    expect(sheet()).toContain('This device cannot preview orders. On the server: tdsrv devices grant dev_1 preview')
+    permissions.now = ['read', 'preview', 'trade', 'modify']
+    expect(sheet()).not.toContain('tdsrv devices grant')
+  } finally {
+    permissions.now = ['modify']
+  }
+})
+
 it('the change sheet and its price button identify the unconfirmed leg counts before review', () => {
   for (const missing of [true, false]) {
     const order = partialVertical(missing)

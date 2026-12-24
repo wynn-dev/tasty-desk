@@ -83,6 +83,8 @@ export interface BrokerPort {
   prepareMutation?(): Promise<void>
   /** why this account's state is not synchronized with tastytrade (failed load, stream down), if it is not */
   accountUnavailable?(acct: string): string | undefined
+  /** a cancel is wanted: if the account's last load failed, start another now (not too often) */
+  loadForCancel?(acct: string): void
   transmit(op: TransmitOp): Promise<TransmitResult>
   /** asked for now; it gives the account's record of the order with the answer in it, never the bare answer */
   getOrder(acct: string, id: string): Promise<Order>
@@ -718,6 +720,7 @@ export class OrderEngine {
     if (blocked) throw new OrderError('read_only', blocked)
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
+    port.loadForCancel?.(acct.accountNumber)
     const id = crypto.randomUUID()
     const createdAt = Date.now()
     const what = target.targetOrderId ? `order ${target.targetOrderId}` : `complex order ${target.targetComplexId}`
@@ -857,6 +860,7 @@ export class OrderEngine {
     // Clients repeat this answer by themselves, so it costs no rate limit; any
     // other reason to refuse takes the normal path below.
     if (this.opts.broker()?.port.accountUnavailable?.(row.account)) {
+      if (row.operation === 'cancel') this.opts.broker()?.port.loadForCancel?.(row.account)
       try {
         this.reauthorize(p, row)
       } catch (e) {

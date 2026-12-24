@@ -1,5 +1,5 @@
 import { expect, it, spyOn, vi } from 'bun:test'
-import { AccountStreamer } from '@tasty-desk/core'
+import { AccountStreamer, ApiError } from '@tasty-desk/core'
 import { loadMasterKey } from '../src/secrets'
 import { saveCredentials } from '../src/session'
 import { limitBuy, rawOrder } from './fakeBroker'
@@ -65,6 +65,36 @@ for (const part of ['positions', 'orders/live', 'balances']) {
     }
   })
 }
+
+it('a cancel goes through within seconds once "too many requests" is over', async () => {
+  const h = await startServer()
+  try {
+    const { session } = h.server
+    const broker = await waitFor(() => session.brokerage)
+    await waitFor(() => !broker.accountUnavailable(accountNumber))
+    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const sim = session.sim!
+    sim.matching = false
+    const orderId = String(sim['createOrder'](accountNumber, rawOrder()).id)
+    await waitFor(() => broker.store(accountNumber).order(orderId))
+
+    const request = sim.request.bind(sim)
+    sim.request = async (method, path, opts) => {
+      if (method === 'GET') throw new ApiError('Too many requests', 429)
+      return request(method, path, opts)
+    }
+    broker['acctStream']!['ws']!.close()
+    await waitFor(() => session.status.accountError?.includes('Too many requests'))
+    sim.request = request
+    const t0 = Date.now()
+    expect((await cancelOrder(client, { accountNumber, orderId, clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
+    expect(Date.now() - t0).toBeLessThan(5000)
+    expect(sim.mutations.map((m) => m.method)).toEqual(['DELETE'])
+    client.close()
+  } finally {
+    await h.close()
+  }
+})
 
 it('a token outage during account recovery does not leave the phone seeing a failed login', async () => {
   const h = await startServer({ env: 'sandbox' })

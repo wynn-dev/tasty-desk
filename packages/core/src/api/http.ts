@@ -43,6 +43,8 @@ export interface Transport {
   prepareMutation?(): Promise<void>
   /** A refusal of the shared login invalidates even accounts that already loaded. */
   readonly loginError?: ApiError | null
+  /** Until then tastytrade asked to be left alone (Retry-After of a 429; ms since 1970). */
+  readonly retryAt?: number
   close(): void
 }
 
@@ -58,6 +60,12 @@ export function buildQuery(q?: Query): string {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** What a Retry-After header asks for, in seconds or as a date; 0 for none. */
+function retryAfter(res: Response): number {
+  const value = res.headers.get('retry-after')?.trim()
+  if (!value) return 0
+  return (/^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value)) || 0
+}
 const backoff = (attempt: number) => Math.min(8000, 300 * 2 ** attempt) * (0.5 + Math.random())
 
 function parseError(status: number, body: any): ApiError {
@@ -98,6 +106,7 @@ export class HttpTransport implements Transport {
   private token: { value: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
   private refusal: ApiError | null = null
+  retryAt = 0
   private closed = false
   private fetchImpl: FetchLike
 
@@ -170,6 +179,7 @@ export class HttpTransport implements Transport {
           redirect: 'manual',
           signal: AbortSignal.timeout(15_000)
         })
+        if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))
         body = await res.json().catch(() => ({}))
       } catch (e) {
         if (attempt < 3 && !this.closed) {
@@ -235,6 +245,7 @@ export class HttpTransport implements Transport {
         }
         throw new ApiError(`Network error: ${(e as Error).message}`, 0, 'network', [], !idempotent)
       }
+      if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))
       if (res.status >= 300 && res.status < 400) {
         // Never follow: a 307/308 would re-send a mutation's body.
         throw new ApiError(`Unexpected redirect (HTTP ${res.status}) from ${path}`, res.status, 'redirect', [], !idempotent)

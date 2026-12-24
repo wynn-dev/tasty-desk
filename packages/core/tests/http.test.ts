@@ -94,6 +94,18 @@ describe('HttpTransport reads', () => {
     expect(api()[0].auth).not.toBe(api()[1].auth)
   })
 
+  it.each([
+    ['30', 30_000],
+    [new Date(Date.now() + 40_000).toUTCString(), 40_000],
+    ['soon', undefined]
+  ])('keeps until when a 429 asked to wait (Retry-After: %s)', async (value, ms) => {
+    const limited = () => new Response('{}', { status: 429, headers: { 'retry-after': value } })
+    const { t } = transport([limited, () => json(200, {})])
+    await t.request('GET', '/x')
+    if (ms) expect(Math.abs(t.retryAt - Date.now() - ms)).toBeLessThan(3000)
+    else expect(t.retryAt).toBe(0)
+  })
+
   it('retries a malformed GET body', async () => {
     const { t } = transport([() => new Response('garbage', { status: 200 }), () => json(200, { data: {} })])
     expect(await t.request('GET', '/x')).toEqual({ data: {} })

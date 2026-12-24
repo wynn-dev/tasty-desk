@@ -1,4 +1,4 @@
-import type { ChartState, OrderLine, SymbolChartState } from '@tasty-desk/charts'
+import { monthIndex, type ChartState, type OrderLine, type SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order } from '@shared/types'
 import { isDone, isUnconfirmed, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
@@ -49,51 +49,42 @@ export function normalizeInterval(v: unknown): ChartInterval {
 }
 
 // ---------------------------------------------------------------------------
-// Monthly bars from daily bars (calendar months in New York time).
-
-const monthOf = (() => {
-  const f = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit' })
-  const cache = new Map<number, string>()
-  return (t: number) => {
-    const day = Math.floor(t / 86400)
-    let m = cache.get(day)
-    if (!m) {
-      m = f.format(t * 1000)
-      if (cache.size > 20_000) cache.clear()
-      cache.set(day, m)
-    }
-    return m
-  }
-})()
+// Monthly bars from daily bars. A day's bar is stamped 00:00 UTC of its date, so
+// its month is the UTC one.
 
 export class MonthBuilder {
   private days = new Map<number, Candle>()
+  /** Each month's bar keeps its time when an earlier day arrives late: another time would be another bar. */
+  private times = new Map<number, number>()
 
   /** Replace the daily history; returns the monthly bars. */
   set(daily: Candle[]): Candle[] {
     this.days = new Map(daily.map((c) => [c.time, c]))
+    this.times.clear()
     return this.all()
   }
 
   /** Merge streamed daily bars; returns the monthly bars that changed. */
   update(daily: Candle[]): Candle[] {
-    const months = new Set<string>()
+    const months = new Set<number>()
     for (const c of daily) {
       this.days.set(c.time, c)
-      months.add(monthOf(c.time))
+      months.add(monthIndex(c.time))
     }
-    return this.all().filter((m) => months.has(monthOf(m.time)))
+    return this.all().filter((m) => months.has(monthIndex(m.time)))
   }
 
   private all(): Candle[] {
     const out: Candle[] = []
     let cur: Candle | null = null
-    let key = ''
+    let key = NaN
     for (const c of [...this.days.values()].sort((a, b) => a.time - b.time)) {
-      const k = monthOf(c.time)
+      const k = monthIndex(c.time)
       if (!cur || k !== key) {
         if (cur) out.push(cur)
-        cur = { time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }
+        const time = this.times.get(k) ?? c.time
+        this.times.set(k, time)
+        cur = { time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume }
         key = k
       } else {
         cur.high = Math.max(cur.high, c.high)

@@ -191,6 +191,40 @@ test('draws with tools and shortcuts, and syncs drawings with another device', a
   await expect.poll(() => engine(chart, ({ __engine: e }) => e.series.length), { timeout: 20_000 }).toBeGreaterThan(12)
 })
 
+test('bars missed in an outage and late corrections reach the open chart', async () => {
+  a = await launch()
+  const { page, app } = a
+  await expectConnected(page)
+  const chart = await openChart(page, 'SPY')
+  await chart.getByRole('button', { name: '1H', exact: true }).click()
+  const hourly = () => engine(chart, ({ __engine: e }) => e.series.length > 50 && e.series.time[9]! - e.series.time[8]! === 3600)
+  await expect.poll(hourly, { timeout: 20_000 }).toBe(true)
+  // The last bar moves with the simulator: compare the ones before it.
+  const read = () =>
+    engine(chart, ({ __engine: e }) => {
+      const s = e.series as unknown as Record<'time' | 'open' | 'high' | 'low' | 'close' | 'volume', Float64Array>
+      return Array.from(s.time.subarray(0, e.series.length), (time, i) => ({ time, open: s.open[i]!, high: s.high[i]!, low: s.low[i]!, close: s.close[i]!, volume: s.volume[i]! }))
+    })
+  const send = (candles: unknown[], snapshot = false) =>
+    app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:candles', u), { key: 'SPY{=1h}', snapshot, candles })
+
+  const all = await read()
+  const n = all.length
+  await send([...all.slice(0, n - 12), ...all.slice(n - 5)], true)
+  await expect.poll(async () => (await read()).length).toBe(n - 7)
+  // the history comes back newest first, in two messages
+  await send(all.slice(n - 8, n - 5))
+  await page.waitForTimeout(400)
+  await send(all.slice(n - 12, n - 8))
+  await expect.poll(async () => (await read()).slice(0, n - 1)).toEqual(all.slice(0, n - 1))
+
+  // the final values of a bar that is not the newest
+  const final = { ...all[n - 2]!, high: 999, close: 555, volume: 12_345 }
+  await send([final])
+  await expect.poll(async () => (await read())[n - 2]).toEqual(final)
+  expect((await read()).length).toBeGreaterThanOrEqual(n)
+})
+
 test('drags a working order line to a new price (confirmed, with Touch ID) and cancels it from the chart', async () => {
   a = await launch()
   const { page, app } = a

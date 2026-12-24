@@ -1215,7 +1215,7 @@ export class DeskServer {
     'intents.acknowledge': (c, p) => {
       if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
       if (p.outcome !== undefined && !INTENT_OUTCOMES.includes(p.outcome as IntentOutcome)) throw new RpcError(ERR.badRequest, `outcome must be one of ${INTENT_OUTCOMES.join(', ')}`)
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined)
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined, !lacks(c.permissions(), 'place'))
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },

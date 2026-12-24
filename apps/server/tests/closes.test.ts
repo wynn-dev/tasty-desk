@@ -3,7 +3,7 @@ import { ApiError, instrumentTypeOfSymbol, isTerminal, mapOrder } from '@tasty-d
 import { intentContent } from '@tasty-desk/protocol'
 import type { LegAction, OrderIntent, OrderRequest, Position } from '@tasty-desk/core/types'
 import { device, fixture, forgetSaved, type Fixture } from './fakeBroker'
-import { pairClient, startServer, type Harness } from './helpers'
+import { pairClient, startServer, waitFor, type Harness } from './helpers'
 
 // A review states what the order does to the position. An order that takes from
 // it is sent only while that is still true, so a close never opens the opposite.
@@ -66,6 +66,34 @@ it('a close of a long future another device flattened meanwhile never opens a sh
   expect(r.outcome).toBe('refused')
   expect(r.error).toMatch(/You now hold 0 \/ES\w+, so this would open a short/)
   expect(await held()).toBe(0)
+}, 30_000)
+
+it('only a device that may send the close lifts the block of an unknown one, for everyone and for good (simulator)', async () => {
+  h = await startServer()
+  const { session } = h.server
+  const accountNumber = '5WT00002'
+  await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === accountNumber && r() } as never))
+  const { client: trader } = await pairClient(h, ['read', 'preview', 'trade'])
+  const { client: other, deviceId } = await pairClient(h, ['read', 'preview', 'trade'])
+  const market = (action: LegAction): OrderRequest => ({ orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Future', symbol: '/ES', quantity: 1, action }] })
+  const submit = async (o: OrderRequest, closes?: boolean) => trader.submitIntent({ accountNumber, intentId: (await trader.preview({ accountNumber, order: o, closes })).id })
+  const bought = await submit(market('Buy'))
+  await waitFor(() => session.brokerage!.store(accountNumber).order(bought.broker!.orderId!)?.status === 'Filled')
+
+  session.sim!.faults.push({ on: 'submit', kind: 'fail-before' })
+  const lost = await submit(market('Sell'), true)
+  expect(lost.outcome).toBe('unknown')
+  for (const permissions of [['read'], ['read', 'preview'], ['read', 'trade']] as const) {
+    const { client, deviceId: by } = await pairClient(h, [...permissions])
+    const seen = await client.call('intents.acknowledge', { intentId: lost.id, seen: 0, outcome: 'unknown' })
+    expect(seen.acknowledgements).toContainEqual(expect.objectContaining({ by }))
+    await expect(submit(market('Sell'), true)).rejects.toThrow(/an order whose outcome is unknown .* may already close 1/)
+  }
+  await other.call('intents.acknowledge', { intentId: lost.id, seen: 0, outcome: 'unknown' })
+  // What it may do later changes nothing, nor does it when it says so again without `trade`.
+  h.store.setPermissions(deviceId, ['read'])
+  await other.call('intents.acknowledge', { intentId: lost.id, seen: 0, outcome: 'unknown' })
+  expect((await submit(market('Sell'), true)).outcome).toBe('accepted')
 }, 30_000)
 
 describe('the server holds a close to the position it closes', () => {
@@ -267,7 +295,7 @@ describe('the server holds a close to the position it closes', () => {
     const lost = await send(await close())
     expect(lost.outcome).toBe('unknown')
     await expect(close()).rejects.toThrow(/an order whose outcome is unknown \(.*acknowledge it\) may already close 1/)
-    f.engine.acknowledge(lost.id, 'dev_a', 0)
+    f.engine.acknowledge(lost.id, 'dev_a', 0, 'unknown', true)
     f.broker.script = null
     expect((await send(await close())).outcome).toBe('accepted')
   })
@@ -781,7 +809,7 @@ describe('a close leaves what other orders and the exits of a half-filled bracke
       expect(lost.outcome).toBe('unknown')
       held(1)
       await refused(1, /how much of an entry whose outcome is unknown \(.*acknowledge it\) has filled/)
-      f.engine.acknowledge(lost.id, 'dev_a', 0)
+      f.engine.acknowledge(lost.id, 'dev_a', 0, 'unknown', true)
       f.broker.script = null
       expect((await send(await review(1))).outcome).toBe('accepted')
     })

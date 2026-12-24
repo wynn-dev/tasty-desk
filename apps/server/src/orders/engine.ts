@@ -1727,11 +1727,11 @@ export class OrderEngine {
     return this.view(id)!
   }
 
-  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. */
-  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome): OrderIntent {
+  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. `mayTrade`: the device may send orders itself right now. */
+  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome, mayTrade = false): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
-    this.intents.acknowledge(id, by, seen, outcome)
+    this.intents.acknowledge(id, by, seen, outcome, mayTrade)
     return this.publishById(id)!
   }
 

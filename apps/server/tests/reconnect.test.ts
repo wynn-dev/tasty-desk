@@ -3540,7 +3540,10 @@ describe('whatever happens at tastytrade and however it is told', () => {
       const open = [...truth.keys()].filter((id) => works(now(id)))
       if (!to && (!open.length || chance(0.1))) return void order()
       const raw = now(to ?? near(open))
-      if (raw.status === 'Contingent') return void (chance(0.3) && end(raw, 'Cancelled'))
+      if (raw.status === 'Contingent') {
+        if (raw['replaces-order-id'] && chance(0.5)) return void change(raw, { status: 'Live' })
+        return void (chance(0.3) && end(raw, 'Cancelled'))
+      }
       if (raw.status === 'Received') return void change(raw, { status: 'Live' })
       if (raw.status === 'Replace Requested') return void (chance(0.5) ? replaced(raw, { price: String(Number(raw.price) + 1) }) : change(raw, { status: 'Live', editable: true }))
       const what = below(13)
@@ -3557,7 +3560,9 @@ describe('whatever happens at tastytrade and however it is told', () => {
     const replaced = (raw: Raw, over: Raw) => {
       end(raw, 'Cancelled')
       const legs = raw.legs.flatMap((l: Raw) => (Number(l['remaining-quantity']) ? [{ ...l, quantity: l['remaining-quantity'], fills: [] }] : []))
-      return add({ ...raw, 'external-identifier': undefined, ...over, legs, status: 'Live', editable: true, cancellable: true, 'replaces-order-id': raw.id, 'updated-at': ++clock })
+      const status = !raw['complex-order-id'] && chance(0.5) ? 'Contingent' : 'Live'
+      if (status === 'Contingent' && legs.some((l: Raw) => l.action === 'Sell to Close')) count('a waiting replacement close')
+      return add({ ...raw, 'external-identifier': undefined, ...over, legs, status, editable: true, cancellable: true, 'replaces-order-id': raw.id, 'updated-at': ++clock })
     }
 
     // ---- what the server is told of it
@@ -3775,11 +3780,12 @@ describe('whatever happens at tastytrade and however it is told', () => {
         count('a close')
         // Of an order and the one in its place only one counts, and of a group
         // the largest. An exit that waits for its entry closes nothing yet.
-        const others = there().filter((x) => says(x, 'status') !== 'Contingent' && !there().some((y) => String(says(y, 'replaces-order-id')) === x))
+        const others = there().filter((x) => !(says(x, 'status') === 'Contingent' && says(x, 'complex-order-id') && says(x, 'complex-order-tag') === 'OTOCO::order'))
         const most = new Map<string, number>()
         for (const x of others) {
           const l = told.get(x)!.legs.get(`Sell to Close ${symbol}`)
-          const place = String(says(x, 'complex-order-id') ?? `#${x}`)
+          const original = String(says(x, 'replaces-order-id'))
+          const place = String(says(x, 'complex-order-id') ?? `#${others.includes(original) ? original : x}`)
           if (l) most.set(place, Math.max(most.get(place) ?? 0, l.quantity - l.filled))
         }
         const left = [...most.values()].reduce((a, q) => a + q, 0)
@@ -4118,6 +4124,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
     }
 
     for (let n = 1 + below(3); n; n--) order()
+    if (chance(0.2)) replaced(add({ legs: [leg('stock', 1 + below(HELD), 'Sell to Close')], 'price-effect': 'Credit' }), { price: '2' })
     d = await desk([...truth.keys()].map((id) => tell(now(id), { session, words })), undefined, [long(HELD)])
     wire()
     starting = false
@@ -4232,7 +4239,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
       }
       if (process.env.ORDER_HISTORIES) console.log(JSON.stringify(counts))
       expect(failed).toEqual([])
-      for (const what of ['place', 'a close', 'bracket', 'replace', 'cancel', 'a group cancel', 'another cancel', 'an upgrade']) expect(counts[what] ?? 0).toBeGreaterThan(0)
+      for (const what of ['place', 'a close', 'a waiting replacement close', 'bracket', 'replace', 'cancel', 'a group cancel', 'another cancel', 'an upgrade']) expect(counts[what] ?? 0).toBeGreaterThan(0)
     },
     3_600_000
   )

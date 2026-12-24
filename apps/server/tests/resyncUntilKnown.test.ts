@@ -1,4 +1,7 @@
-import { expect, it, vi } from 'bun:test'
+import { expect, it, spyOn, vi } from 'bun:test'
+import { AccountStreamer } from '@tasty-desk/core'
+import { loadMasterKey } from '../src/secrets'
+import { saveCredentials } from '../src/session'
 import { limitBuy, rawOrder } from './fakeBroker'
 import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
 
@@ -61,3 +64,60 @@ for (const part of ['positions', 'orders/live', 'balances']) {
     }
   })
 }
+
+it('a token outage during account recovery does not leave the phone seeing a failed login', async () => {
+  const h = await startServer({ env: 'sandbox' })
+  const { session } = h.server
+  // Use the real HTTP transport, with all requests and stream acknowledgements supplied here.
+  const stream = spyOn(AccountStreamer.prototype, 'start').mockImplementation(() => {})
+  const hub = spyOn(session.hub, 'start').mockImplementation(() => {})
+  let failures = 0
+  const http = spyOn(globalThis, 'fetch').mockImplementation((async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/oauth/token') {
+      if (failures > 0) {
+        failures--
+        return Response.json({}, { status: 503 })
+      }
+      return Response.json({ access_token: 'fake', expires_in: 900 })
+    }
+    const items = path === '/customers/me/accounts' ? [{ account: { 'account-number': accountNumber } }] : []
+    return Response.json({ data: { items } })
+  }) as typeof fetch)
+  try {
+    saveCredentials(h.store, loadMasterKey(h.configDir).box, 'sandbox', { clientSecret: 'fake', refreshToken: 'fake' })
+    await session.restart()
+    const broker = session.need()
+    const socket = broker['acctStream']!
+    const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+    const acknowledge = async () => {
+      socket['ackedAccounts'] = accountNumber
+      socket['onState']('connected')
+      socket['onSynced']([accountNumber])
+      await flush()
+    }
+    await acknowledge()
+    expect(broker.accountUnavailable(accountNumber)).toBeUndefined()
+    socket['onState']('connecting')
+    vi.useFakeTimers({ now: Date.now() + 900_000 })
+    failures = 4
+    await acknowledge()
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(2000)
+      await flush()
+    }
+    expect(failures).toBe(0)
+    expect(broker.accountUnavailable(accountNumber)).toContain('503')
+    vi.advanceTimersByTime(2000)
+    await flush()
+    expect(broker.accountUnavailable(accountNumber)).toBeUndefined()
+    expect(session.status.api).toBe('connected')
+    expect(session.status.apiError).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+    await h.close()
+    http.mockRestore()
+    stream.mockRestore()
+    hub.mockRestore()
+  }
+})

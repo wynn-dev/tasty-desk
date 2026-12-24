@@ -178,7 +178,8 @@ export class HttpTransport implements Transport {
       // repeated failed logins get the IP blocked for hours.
       const err = parseError(res.status, body)
       this.loginRefused = res.status === 400 || res.status === 401
-      this.onAuthError(err)
+      // A temporary failure belongs to this request. The next refresh can succeed.
+      if (this.loginRefused) this.onAuthError(err)
       throw err
     }
   }

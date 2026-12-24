@@ -11,7 +11,7 @@ afterEach(() => server?.close())
 
 async function broker() {
   const requests: { method: string; path: string; socket: number }[] = []
-  const state = { sockets: 0, silent: 0, answerMs: 20 }
+  const state = { sockets: 0, silent: 0, cutOff: 0, answerMs: 20, limit: Infinity }
   server = createServer((s) => {
     const socket = ++state.sockets
     s.on('error', () => {})
@@ -20,7 +20,10 @@ async function broker() {
       requests.push({ method, path, socket })
       if (socket <= state.silent) return
       const body = path === '/oauth/token' ? '{"access_token":"sim","expires_in":900}' : '{"data":{}}'
-      setTimeout(() => s.write(`HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: ${body.length}\r\n\r\n${body}`), state.answerMs)
+      const answer = (status: string, text = body) => s.write(`HTTP/1.1 ${status}\r\nConnection: keep-alive\r\nContent-Length: ${body.length}\r\n\r\n${text}`)
+      if (requests.length > state.limit) return void answer('429 Too Many Requests')
+      if (socket <= state.cutOff) return void answer('200 OK', body.slice(0, 1))
+      setTimeout(() => answer('200 OK'), state.answerMs)
     })
   })
   await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r))
@@ -45,6 +48,25 @@ it('reads and a cancel work within seconds after every open connection goes sile
   await t.request('DELETE', '/accounts/A/orders/1', { prepared: true })
   expect(Date.now() - t0).toBeLessThan(5000)
   expect(requests.filter((r) => r.method === 'DELETE')).toHaveLength(1)
+})
+
+it('a connection that goes silent in the middle of an answer does not hold up a read', async () => {
+  const { t, state } = await broker()
+  state.cutOff = state.sockets
+  const t0 = Date.now()
+  await t.request('GET', '/accounts/A/orders/1')
+  expect(Date.now() - t0).toBeLessThan(5000)
+})
+
+it('a slow answer still counts when asking again is refused with "too many requests"', async () => {
+  const { t, requests, state } = await broker()
+  state.answerMs = 4000
+  state.limit = 3
+  const t0 = Date.now()
+  // As loading an account does, with the last requests tastytrade allows.
+  await Promise.all(['balances', 'positions', 'orders/live'].map((x) => t.request('GET', `/accounts/A/${x}`)))
+  expect(Date.now() - t0).toBeLessThan(5000)
+  expect(requests).toHaveLength(6)
 })
 
 it('a token refresh does not wait on a silent connection', async () => {

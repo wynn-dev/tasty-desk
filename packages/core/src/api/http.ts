@@ -187,23 +187,34 @@ export class HttpTransport implements Transport {
   /**
    * One read. A connection that says nothing may be dead, or tastytrade is
    * slow: ask once more on a new connection and take whichever answers first,
-   * so a slow answer still counts.
+   * so a slow answer still counts. Answered means with the whole body.
    */
   private async read(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
     const over = new AbortController()
-    const send = (more: RequestInit = {}) => this.fetchImpl(url, { ...init, ...more, signal: AbortSignal.any([over.signal, AbortSignal.timeout(15_000)]) })
-    // Reading the body can fail too (connection reset mid-response).
-    const whole = async (res: Response) => ({ res, text: await res.text() })
+    const ask = async (more: RequestInit = {}) => {
+      const res = await this.fetchImpl(url, { ...init, ...more, signal: AbortSignal.any([over.signal, AbortSignal.timeout(15_000)]) })
+      // Reading the body can fail too (connection reset mid-response), or never end.
+      return { res, text: await res.text() }
+    }
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
-      if (Date.now() < this.newConnectionsUntil) return await whole(await send({ keepalive: false }))
-      const first = send()
-      const quiet = new Promise<true>((r) => (timer = setTimeout(r, QUIET_MS, true)))
-      if ((await Promise.race([first, quiet])) !== true) return await whole(await first)
+      if (Date.now() < this.newConnectionsUntil) return await ask({ keepalive: false })
+      const first = ask()
+      const quick = await Promise.race([first, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), QUIET_MS)))])
+      if (quick) return quick
       this.newConnectionsUntil = Date.now() + NEW_CONNECTIONS_MS
-      return await Promise.any([first.then(whole), send({ keepalive: false }).then(whole)]).catch((e: AggregateError) => {
-        throw e.errors[0]
+      const both = [first, ask({ keepalive: false })]
+      // A "try again" (429, 5xx, 401) never beats the other's answer, which may still come.
+      const settled = both.map(async (x) => {
+        const { status } = (await x).res
+        if (status === 401 || status === 429 || status >= 500) throw new Error(`HTTP ${status}`)
+        return x
       })
+      return await Promise.any(settled)
+        .catch(() => Promise.any(both))
+        .catch((e: AggregateError) => {
+          throw e.errors[0]
+        })
     } finally {
       clearTimeout(timer)
       over.abort()

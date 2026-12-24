@@ -617,11 +617,12 @@ describe('S5: a change is never sent over a known fill', () => {
     d.broker.orders = []
     await d.reconnect()
     await until(() => !d!.brokerage.accountUnavailable('A1'))
-    d.broker.orders = [o]
+    await until(() => !store.order(String(o.id))) // the read that the empty list started has its 404: the one held below is the change's own
+    d.broker.unlisted = [o] // only the GET has it, not the list that the change reads too
     const { asked, release } = d.hold(o.id)
     const submit = d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
     await asked
-    d.broker.orders = []
+    d.broker.unlisted = []
     await d.reconnect()
     await until(() => !d!.brokerage.accountUnavailable('A1'))
     release()
@@ -1155,6 +1156,11 @@ describe('S4 and S5 together: any interleaving', () => {
     word?: { status: Status; at: number; other: number }
     clock = 0
 
+    /** A list leaves the order out: of the reads, only those asked for from now on say how it is. */
+    leftOut() {
+      if (this.open) this.open.since = ++this.clock
+    }
+
     hear(v: Version, kept: Status, askedAt?: number) {
       if (v.at !== undefined && v.at < this.newest) return
       const other = (this.word?.status === v.status ? this.word.other : this.word?.at) ?? 0
@@ -1198,8 +1204,14 @@ describe('S4 and S5 together: any interleaving', () => {
     const pick = <T>(...xs: T[]) => xs[Math.floor(rnd() * xs.length)]
     const o = rawOrder({ status: 'In Flight', 'updated-at': 100 })
     const id = String(o.id)
+    // After a list that leaves the order out, a read asked for earlier may count or not: the last one decides, or two that agree.
     const w = new Witness()
-    w.hear({ status: 'In Flight', at: 100 }, 'In Flight')
+    const strict = new Witness()
+    const hear = (v: Version, kept: Status, askedAt?: { w: number; strict: number }) => {
+      w.hear(v, kept, askedAt?.w)
+      strict.hear(v, kept, askedAt?.strict)
+    }
+    hear({ status: 'In Flight', at: 100 }, 'In Flight')
     d = await desk([o])
     const { brokerage, engine, transport } = d
     const store = brokerage.store('A1')
@@ -1231,10 +1243,10 @@ describe('S4 and S5 together: any interleaving', () => {
     /** the last answer the engine itself got about the order, as it came */
     let answer: Status | undefined
     /** which of the engine's reads asks right now, if one does */
-    let own: 'getOrder' | 'scanOrders' | undefined
-    for (const name of ['getOrder', 'scanOrders'] as const) {
-      const read = brokerage[name].bind(brokerage) as (...of: string[]) => Promise<any>
-      brokerage[name] = (...of: string[]) => {
+    let own: 'getOrder' | 'scanOrders' | 'readLiveOrders' | undefined
+    for (const name of ['getOrder', 'scanOrders', 'readLiveOrders'] as const) {
+      const read = brokerage[name].bind(brokerage) as (...of: any[]) => Promise<any>
+      brokerage[name] = (...of: any[]) => {
         own = name
         const got = read(...of)
         own = undefined
@@ -1257,14 +1269,14 @@ describe('S4 and S5 together: any interleaving', () => {
       if (m === 'PUT' && !path.endsWith('/dry-run')) {
         sends++
         trace.push('PUT')
-        if (w.open) wrong.push('sent while versions disagree')
+        if (w.open && strict.open) wrong.push('sent while versions disagree')
         if (freshest !== store.generation) wrong.push('sent on facts older than the last resync')
         if (!store.order(id)) wrong.push('sent for an order that left the list')
         if (answer === 'Cancel Requested') wrong.push('sent although the final GET said Cancel Requested')
         if (store.order(id)?.uncertain) wrong.push('sent for an order in doubt')
       }
       if (!single && !isList) return (request as any)(m, path, ...rest)
-      const asked = w.clock
+      const asked = { w: w.clock, strict: strict.clock }
       // What the store asks for because of a list, it asks before it counts that list.
       if (single && !mine) await Promise.resolve()
       const generation = store.generation
@@ -1273,7 +1285,7 @@ describe('S4 and S5 together: any interleaving', () => {
       const v = rnd() < (isList ? 0.35 : 0.1) ? undefined : version()
       await new Promise<void>((r) => out.push(r))
       trace.push(`${isList ? 'list' : 'read'} ${v ? `${v.status}@${v.at}` : 'nothing'}`)
-      if (v) w.hear(v, kept(), asked)
+      if (v) hear(v, kept(), asked)
       // An order in a list counts as soon as that arrives, like a read of it.
       if (v && generation === store.generation) readStep = Math.max(readStep, askedIn)
       if (single) {
@@ -1282,8 +1294,9 @@ describe('S4 and S5 together: any interleaving', () => {
         if (mine === 'getOrder') answer = v.status
         return { data: raw(v) }
       }
-      // The list of a check by the engine is a read like any other: it leaves nothing out.
-      if (mine !== 'scanOrders') list = { at: askedAt, has: !!v }
+      // The list of a check by the engine is no resync. One before a send counts for what it leaves out.
+      if (!mine) list = { at: askedAt, has: !!v }
+      else if (mine === 'readLiveOrders' && !v) strict.leftOut()
       return { data: { items: v ? [raw(v)] : [] } }
     }
     let submitting: Promise<unknown> | undefined
@@ -1304,7 +1317,7 @@ describe('S4 and S5 together: any interleaving', () => {
         if (d.socket().readyState !== 1 || !brokerage.isReady) continue
         trace.push(`stream ${v.status}@${v.at}`)
         if (v.at === undefined || v.at >= w.newest) heardAt = ++clock
-        w.hear(v, kept())
+        hear(v, kept())
         d.socket().push('Order', raw(v))
       } else if (what < 0.993) {
         trace.push('resync')
@@ -1435,7 +1448,16 @@ describe('S4 and S5 together: any interleaving', () => {
     const lost = rnd() < 0.4
     let held = false
     let out: (() => void)[] = []
+    /** a bracket's own list is being asked for: that one answers at once, as the loop below waits for it */
+    let own = false
     const script = () => {
+      const read = d!.brokerage.readLiveOrders.bind(d!.brokerage)
+      d!.brokerage.readLiveOrders = (...of) => {
+        own = true
+        const got = read(...of)
+        own = false
+        return got
+      }
       const request = d!.transport.request.bind(d!.transport)
       d!.transport.request = async (m: any, path: string, ...rest: any[]) => {
         if (m === 'DELETE') throw new Error('timeout')
@@ -1453,6 +1475,7 @@ describe('S4 and S5 together: any interleaving', () => {
           if (lost) throw new Error('timeout')
           return { data: { order: live } }
         }
+        if (list && own) return content()
         if (list) {
           // tastytrade reads its orders somewhere between the request and the answer
           const early = rnd() < 0.5 ? content() : undefined
@@ -1758,9 +1781,8 @@ describe('zero remaining without a status', () => {
         const review = await d.engine.preview(device(), change(o.id))
         const next = rawOrder({ ...review.request, 'replaces-order-id': o.id, status: 'Contingent' })
         const id = String(next.id)
-        d.broker.orders.push(next)
         const bare = () => ({ ...structuredClone(next), status: undefined, legs: [{ ...next.legs[0], 'remaining-quantity': '0' }] })
-        intercept((m) => m === 'PUT' && { data: inAnswer ? bare() : structuredClone(next) })
+        intercept((m) => m === 'PUT' && d!.broker.orders.push(next) && { data: inAnswer ? bare() : structuredClone(next) })
         const held = d.hold(id)
         /** the original as every app and agent tool reads it, with this device's own change */
         const read = () => {
@@ -1842,8 +1864,7 @@ describe('zero remaining without a status', () => {
       d = await desk([o])
       const review = await d.engine.preview(device(), change(o.id))
       const next = rawOrder({ ...review.request, 'replaces-order-id': o.id, status: 'Contingent' })
-      d.broker.orders.push(next)
-      intercept((m) => m === 'PUT' && { data: structuredClone(next) })
+      intercept((m) => m === 'PUT' && d!.broker.orders.push(next) && { data: structuredClone(next) })
       expect((await sendNow(review)).outcome).toBe('accepted')
       Object.assign(next, { status: 'Rejected', 'reject-reason': 'exchange rejected change', cancellable: false, editable: false, 'updated-at': next['updated-at'] + 10 })
       next.legs[0]['remaining-quantity'] = '0'
@@ -3261,7 +3282,7 @@ describe('there is one record of an order, of what tastytrade reported; where it
           const review = operation === 'cancel' ? await d.engine.prepareCancel(device(), { accountNumber: 'A1', orderId: String(o.id) }) : await d.engine.preview(device(), change(o.id))
           d.broker.orders = [{ ...o, 'updated-at': o['updated-at'] + by, legs: legs ?? o.legs }]
           const sent = await sendNow(review)
-          if (legs) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(operation === 'cancel' ? /Changed since the review: .*unconfirmed/ : /reports of order #\d+ disagree/) })
+          if (legs) expect(sent).toMatchObject({ outcome: 'refused', error: expect.stringMatching(operation === 'cancel' ? /Changed since the review: .*unconfirmed/ : /reports of order #\d+ disagree|changed since the review/) })
           expect(d.sent).toEqual(legs ? [] : [`${operation === 'cancel' ? 'DELETE' : 'PUT'} orders/${o.id}`])
         })
 })
@@ -5106,8 +5127,13 @@ describe('a value tastytrade sent that cannot be read never decides a send', () 
       positions(position())
       await d.brokerage.store('A1').resync()
       const [i, j] = [await d.engine.preview(device(), bracket), await d.engine.preview(device(), close())]
+      const { live } = d.gate
       d.gate.live = new Promise(() => {}) // the read it starts does not come back
+      const lists = () => d!.calls.filter((c) => c === 'GET orders/live').length
+      const before = lists()
       d.socket().push('CurrentPosition', position(over))
+      await until(() => lists() > before, 4000, 'the read it starts')
+      d.gate.live = live // those of the sends do
       expect(d.brokerage.snapshot('A1').positions.map((p) => p.quantity)).toEqual([2])
       await refuses(sendNow(i), /can't be read|still loading/)
       await refuses(sendNow(j), /can't be read|still loading/)
@@ -5201,7 +5227,8 @@ describe('a value tastytrade sent that cannot be read never decides a send', () 
           const bad = { ...o, ...over, 'updated-at': o['updated-at'] + 10 }
           if (reads.includes(field)) {
             d.socket().push('Order', structuredClone(bad))
-            await refuses(sendNow(i), /can't be read|remains/)
+            // The list that a close reads still has the readable report from before: then they disagree.
+            await refuses(sendNow(i), /can't be read|remains|reports of order #\d+ disagree/)
             d.broker.orders = [bad]
             await d.brokerage.getOrder('A1', String(o.id))
             await refuses(sendNow(j), /can't be read|remains/)
@@ -5368,11 +5395,10 @@ describe('a complete list of live orders that leaves one out', () => {
     it(`asks after ${after} for an order that worked and that no list ever had: it holds back another close, and works`, async () => {
       await told({})
       await refused()
-      expect(reads()).toBe(0)
+      const before = after === 'a restart' ? 0 : reads()
       await again()
-      await refused()
       await settled(11)
-      expect(reads()).toBeGreaterThan(0)
+      expect(reads()).toBeGreaterThan(before)
       expect(d!.brokerage.snapshot('A1').orders.map((x) => `${x.id} ${orderStatusText(x)}`)).toEqual(['11 Live'])
       await refused()
     })
@@ -5473,6 +5499,7 @@ describe('a complete list of live orders that leaves one out', () => {
         const all = async (what: string, again: () => unknown) => {
           const answer = Promise.withResolvers<void>()
           answersWait = answer.promise
+          answersWait.catch(() => {})
           d = await desk([], undefined, [long(1)])
           const sale = selling({ id: 11, ...over })
           d.broker.unlisted = [sale]
@@ -5494,6 +5521,8 @@ describe('a complete list of live orders that leaves one out', () => {
             await settled(11)
           } else await new Promise((r) => setTimeout(r, 15))
           look()
+          // A close asks for the order itself, and waits for that: from here on the reads fail.
+          answer.reject(new Error('HTTP 503'))
           for (const request of [{ accountNumber: 'A1', operation: 'place' as const, order: limitBuy() }, close()])
             said.push(await (async () => sendNow(await d!.engine.preview(device(), request)))().then((r) => [r.outcome, r.error], (e) => (e as Error).message))
           said.push(d.sent)

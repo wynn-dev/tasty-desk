@@ -1,5 +1,5 @@
 import { namedLeg } from '@tasty-desk/core/orderStatus'
-import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, filledOf, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, filledOf, isBuy, isDone, isEntry, isTerminal, LEFT_OUT, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, OrderBook, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -88,6 +88,8 @@ export interface BrokerPort {
   getOrder(acct: string, id: string): Promise<Order>
   /** GET positions: read now, not the store's */
   positions(acct: string): Promise<Position[]>
+  /** GET the complete list of live orders, into the account's record; one in `symbols` that is not clear then is asked for by itself. Throws unless all of it was read */
+  readLiveOrders(acct: string, symbols: string[]): Promise<unknown>
   /** the same for every order of a group */
   getComplexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }>
   scanOrders(acct: string, startDate: string): Promise<{ live: ScanResult; history: ScanResult }>
@@ -553,14 +555,19 @@ export class OrderEngine {
       const answer = await this.ask(port, target).catch((e) => {
         throw new OrderError('bad_request', `Could not load order ${targetOrderId}: ${(e as Error).message}`)
       })
-      const { orders, reviewed } = this.look(port, target, answer)
-      const [original] = orders
-      const cannot = unchangeable([original]) ?? uncertain([original])
-      if (cannot) throw new OrderError('bad_request', `${cannot}; it cannot be changed now`)
-      if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
-        throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
-      if (reviewed.orders[0].filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
-        throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
+      const changeable = (listed?: boolean) => {
+        const { orders, reviewed } = this.look(port, target, answer)
+        const [original] = orders
+        // A doubt that the list raises is a warning of the review.
+        const cannot = unchangeable([original]) ?? (listed ? undefined : uncertain([original]))
+        if (cannot) throw new OrderError('bad_request', `${cannot}; it cannot be changed now`)
+        if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
+          throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
+        if (reviewed.orders[0].filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
+          throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
+        return { original, reviewed }
+      }
+      const { original, reviewed } = changeable()
       if (!original.legs.every(namedLeg)) throw new OrderError('bad_request', 'Cannot change an order with an unknown leg')
       const c = params.changes
       const req: OrderRequest = {
@@ -584,6 +591,8 @@ export class OrderEngine {
         original.status === 'Contingent'
           ? { effects: undefined, lines: [] }
           : await this.reviewEffects(port, acct.accountNumber, f.legs, { entry, keeps: closes, changed: original.id }, warnings)
+      // The list just read may tell of a fill or an end of it.
+      changeable(true)
       const refused = entry && effects && this.notAnEntry(port, acct.accountNumber, effects, original)
       if (refused) throw new OrderError('bad_request', `${refused}. Order #${original.id} is the entry of a bracket; it can be cancelled instead.`)
       summary = [`Change order #${original.id} (${original.status}, ${orderTerms(original)}) to:`, ...describeOrder(f.order), ...lines]
@@ -982,8 +991,15 @@ export class OrderEngine {
     const { port } = this.port()
     const store = port.store(r.account)
     const { generation } = store
-    const held = isEntryIntent(r) || r.context.effects?.some((e) => isPlain(e) || !isOpeningEffect(e.effect)) ? await this.readPositions(port, r.account) : undefined
-    const brackets = await this.readBrackets(port, r.account, r.context.effects?.filter((e) => !isOpeningEffect(e.effect)) ?? [])
+    const { effects = [], legs = [] } = r.context
+    const takes = effects.filter((e) => !isOpeningEffect(e.effect))
+    // What the other orders do matters to every order but one that only opens.
+    const depends = isEntryIntent(r) || r.operation === 'replace' || takes.length > 0
+    // A cancel never waits for the list.
+    if (depends && r.operation !== 'cancel') await this.readOrders(port, r.account, legs)
+    const held = isEntryIntent(r) || takes.length || effects.some(isPlain) ? await this.readPositions(port, r.account) : undefined
+    const brackets = await this.readBrackets(port, r.account, takes)
+    // Last, so that nothing heard while the others were out stands in for this answer.
     if (r.operation === 'cancel' || r.operation === 'replace') {
       const answer = await this.ask(port, r).catch((e) => {
         throw new Error(`Could not check ${r.targetOrderId ? `order ${r.targetOrderId}` : `complex order ${r.targetComplexId}`} right before ${r.operation === 'cancel' ? 'cancelling' : 'changing'} it: ${(e as Error).message}. Nothing was sent; review it again.`)
@@ -1009,6 +1025,20 @@ export class OrderEngine {
     }
   }
 
+  /**
+   * Take in every live order tastytrade has now: also those that no report
+   * told of. The positions are asked for only after it: an order that fills in
+   * between is then in both, and one that this list no longer has is in them.
+   * The other way round it could be in neither.
+   */
+  private async readOrders(port: BrokerPort, account: string, legs: { symbol: string }[]): Promise<void> {
+    try {
+      await port.readLiveOrders(account, [...new Set(legs.map((l) => l.symbol))])
+    } catch (e) {
+      throw new Error(`Could not read the live orders of account ${account}: ${(e as Error).message}. Nothing was sent; review it again.`)
+    }
+  }
+
   /** Why an order with these legs can't go out now: an order that is or may be in one of their symbols is not clear. */
   private uncertainFor(port: BrokerPort, account: string, legs: { symbol: string }[]): string | undefined {
     return uncertain(legs.flatMap((l) => port.store(account).uncertainIn(l.symbol)))
@@ -1017,7 +1047,9 @@ export class OrderEngine {
   /**
    * The brackets over the positions these legs take from, asked for
    * after those positions: a position can show a fill of the entry before the
-   * order does here, but not before tastytrade's own answer about it.
+   * order does here, but not before tastytrade's own answer about it. An exit
+   * that fills in between is filled in that answer, and a fill heard of since
+   * the positions were asked for refuses the order.
    */
   private async readBrackets(port: BrokerPort, account: string, legs: Pick<LegEffect, 'symbol' | 'action' | 'quantity'>[]): Promise<Brackets> {
     const store = port.store(account)
@@ -1059,8 +1091,17 @@ export class OrderEngine {
       if (closing.length) sync()
       const store = port.store(account)
       const before = legs.map((l) => this.reconciler.executed(account, l.symbol))
-      const held = await this.readPositions(port, account)
-      const reducing = legs.filter((l) => this.positionsIn(port, account, l.symbol, held).some((q) => !isOpeningEffect(effectOf(l, q))))
+      const takes = (l: (typeof legs)[number], q: number | undefined) => q === undefined || !isOpeningEffect(effectOf(l, q))
+      // Of an order that only opens, the others don't matter.
+      const depends = entry || !!changed || closing.length > 0 || legs.some((l) => store.positionClaims(l.symbol).some((q) => takes(l, q)))
+      if (depends) await this.readOrders(port, account, legs)
+      let held = await this.readPositions(port, account)
+      const taking = () => legs.filter((l) => this.positionsIn(port, account, l.symbol, held).some((q) => takes(l, q)))
+      if (!depends && taking().length) {
+        await this.readOrders(port, account, legs)
+        held = await this.readPositions(port, account)
+      }
+      const reducing = taking()
       const brackets = await this.readBrackets(port, account, entry ? [] : reducing)
       const unclear = this.uncertainFor(port, account, legs)
       if (unclear && entry) throw new Error(`${unclear}. Review it again in a moment.`)
@@ -1266,7 +1307,10 @@ export class OrderEngine {
     const group = r.targetComplexId ?? store.recordOf(r.targetOrderId!)?.complexOrderId
     const around = r.targetComplexId ?? store.groupIdOf(r.targetOrderId!) ?? r.context.around
     const { orders: was = [], entries: had = [], members = [] } = r.context
-    const all = this.recordsOf(port, r.account, [...read, ...[...was, ...had].map((x) => x.id), ...members, ...this.tiedTo(port, r.account, around, r.targetOrderId)])
+    const all = this.recordsOf(port, r.account, [...read, ...[...was, ...had].map((x) => x.id), ...members, ...this.tiedTo(port, r.account, around, r.targetOrderId)]).map((o) =>
+      // A cancel has just asked for these: a list that another send read meanwhile, and that leaves one out, does not hold it back.
+      r.operation === 'cancel' && o.uncertain === LEFT_OUT && read.includes(o.id) ? { ...o, uncertain: undefined } : o
+    )
     const old = r.principal.kind === 'agent' && all.find((o) => store.recordOf(o.id)?.beforeUpgrade)
     if (old) throw new OrderError('bad_request', `Order #${old.id} was placed or seen before this server was upgraded. An agent can't change or cancel it, or an order tied to it; use the app. Nothing was sent.`)
     const works = (o: Order) => mayWork(o, all, gone)

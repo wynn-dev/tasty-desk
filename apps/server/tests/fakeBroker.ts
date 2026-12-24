@@ -189,6 +189,10 @@ export class FakeBroker implements BrokerPort {
     if (!orders.length) throw new Error('not found')
     return { id, orders }
   }
+  /** the live orders tastytrade lists before a send: none that the store has not heard of, unless a test says otherwise */
+  async readLiveOrders(_acct: string): Promise<{ orders: Order[] }> {
+    return { orders: [] }
+  }
   async scanOrders(acct: string): Promise<{ live: ScanResult; history: ScanResult }> {
     if (this.scanScript) return this.scanScript(acct)
     const orders = (this.held.get(acct) ?? []).map(mapOrder)
@@ -205,7 +209,7 @@ export class FakeBroker implements BrokerPort {
 
 /** Like core `Brokerage`: every order in an answer is in the account's state and handed over (`onOrders`) before the caller gets the answer. */
 function watched(broker: FakeBroker, seen: (acct: string, orders: Order[]) => void): BrokerPort {
-  const answers = new Set<PropertyKey>(['getOrder', 'getComplexOrder', 'scanOrders', 'transmit'])
+  const answers = new Set<PropertyKey>(['getOrder', 'getComplexOrder', 'scanOrders', 'readLiveOrders', 'transmit'])
   return new Proxy(broker, {
     get(b, key) {
       const v = Reflect.get(b, key)

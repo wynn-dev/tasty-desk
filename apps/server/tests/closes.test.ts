@@ -184,6 +184,40 @@ describe('the server holds a close to the position it closes', () => {
     expect(f.broker.transmits).toHaveLength(1)
   })
 
+  for (const [before, after] of [[1, 2], [2, 1]])
+    it(`a close with ${before} left and its waiting replacement with ${after} left count once for the larger`, async () => {
+      hold(3)
+      const original = working({}, 'Sell', 3, before)
+      working({ status: 'Contingent', 'replaces-order-id': original.id }, 'Sell', 3, after)
+      await expect(close(order('Sell', 2))).rejects.toThrow(/may already close 2/)
+      expect((await send(await close())).outcome).toBe('accepted')
+    })
+
+  it('a waiting sale in a plain OCO can close the position without the buy filling', async () => {
+    hold(1)
+    const reviewed = await close()
+    const pair = { 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' }
+    working(pair, 'Buy')
+    const original = working({ ...pair, status: 'Cancelled' })
+    working({ ...pair, 'replaces-order-id': original.id, status: 'Contingent' })
+    const result = await send(reviewed)
+    expect(f.broker.transmits).toHaveLength(0)
+    expect(result.error).toMatch(/may already close 1/)
+    await expect(close()).rejects.toThrow(/may already close 1/)
+  })
+
+  it('a waiting OCO replacement without its group ID counts once with its original', async () => {
+    hold(2)
+    const pair = { 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' }
+    working(pair, 'Buy')
+    const original = working({ ...pair, status: 'Replace Requested' })
+    const reviewed = await close()
+    working({ status: 'Contingent', 'replaces-order-id': original.id })
+    expect((await close()).review).toBe('reviewed')
+    await expect(close(order('Sell', 2))).rejects.toThrow(/may already close 1/)
+    expect((await send(reviewed)).outcome).toBe('accepted')
+  })
+
   it('the exits of one group count once, waiting exits and orders the other way not at all', async () => {
     hold(2)
     working({ 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' })
@@ -443,7 +477,7 @@ describe('an order that reduced at review never ends beyond zero', () => {
 })
 
 // What the entry of a bracket filled is for its exits to close, also while those still wait for the rest of it.
-describe('a close leaves what the exits of a half-filled bracket will close', () => {
+describe('a close leaves what other orders and the exits of a half-filled bracket will close', () => {
   beforeEach(() => (f = fixture()))
 
   for (const [side, sign, enter, exit, symbol] of Object.entries(INSTRUMENTS).flatMap(([name, symbol]) => [
@@ -472,6 +506,53 @@ describe('a close leaves what the exits of a half-filled bracket will close', ()
     const review = (n: number) => close(order(exit, n, symbol))
     const refused = (n: number, why: RegExp) => expect(review(n)).rejects.toThrow(why)
     const exitsHold = /the exits of bracket #88 will close 1, so this could open a (short|long)\. Cancel bracket #88 first\./
+
+    for (const first of [true, false])
+      for (const status of ['Live', 'Rejected', 'Cancelled'])
+        it(`${side}: the original ends ${first ? 'before' : 'after'} its waiting replacement becomes ${status}`, async () => {
+          held(2)
+          const reviewed = await review(2)
+          const original = there({}, exit, 1)
+          const next = there({ 'replaces-order-id': original.id, status: 'Contingent' }, exit, 1)
+          const end = () => now(original, { status: 'Cancelled' }, 1)
+          const oneTaken = async () => {
+            await refused(2, /may already close 1/)
+            expect((await review(1)).review).toBe('reviewed')
+          }
+          if (first) {
+            await oneTaken()
+            end()
+          }
+          await oneTaken()
+          expect((await send(reviewed)).error).toMatch(/may already close 1/)
+          now(next, { status }, 1)
+          if (!first) {
+            await oneTaken()
+            end()
+          }
+          if (status === 'Live') await oneTaken()
+          else expect((await send(await review(2))).outcome).toBe('accepted')
+          expect(f.broker.transmits).toHaveLength(status === 'Live' ? 0 : 1)
+        })
+
+    it(`${side}: a waiting exit without its tag reserves only what the bracket entry filled`, async () => {
+      const entry = there(part('trigger-order'), enter, 2, 1)
+      const sibling = there({ ...part('order'), status: 'Contingent' }, exit, 2)
+      const untagged = there({ 'complex-order-id': 88, status: 'Contingent' }, exit, 2)
+      f.engine.onOrders('A1', [entry, sibling, untagged].map(mapOrder))
+      held(3)
+      await refused(3, exitsHold)
+      expect((await send(await review(2))).outcome).toBe('accepted')
+    })
+
+    it(`${side}: a waiting replacement still belongs to the bracket even when only the original names it`, async () => {
+      const { exits } = bracket(1)
+      for (const o of exits) now(o, { status: 'Cancelled' }, 2)
+      there({ 'replaces-order-id': exits[0].id, status: 'Contingent' }, exit, 2)
+      held(3)
+      await refused(3, exitsHold)
+      expect((await send(await review(2))).outcome).toBe('accepted')
+    })
 
     it(`${side}: 1 of 2 filled is not there to close, once for both exits, and the rest is`, async () => {
       bracket(1)
@@ -835,13 +916,13 @@ describe('against the simulator', () => {
       return res
     }
   }
-  const start = async () => {
+  const start = async (admin = false) => {
     const own = (h = await startServer())
     h.config.limits.orderActionsPerMinute = 1e6
     const { session } = h.server
     const synced = () => new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === flat && r() } as never))
     await synced()
-    const { client } = await pairClient(own, ['read', 'preview', 'trade', 'modify'])
+    const { client } = await pairClient(own, admin ? ['read', 'preview', 'trade', 'modify', 'admin'] : ['read', 'preview', 'trade', 'modify'])
     const sim = session.sim!
     const broker = session.brokerage!
     sim.matching = false
@@ -908,6 +989,72 @@ describe('against the simulator', () => {
 
   const names = { future: '/ES', stock: 'AAPL', option: INSTRUMENTS.option } as const
   const actions = (name: string, enter: 'Buy' | 'Sell', exit: 'Buy' | 'Sell'): [LegAction, LegAction] => (name === '/ES' ? [enter, exit] : [`${enter} to Open`, `${exit} to Close`])
+
+  for (const agent of [false, true])
+    it(`a waiting price change stops a second futures close from ${agent ? 'an approved agent' : 'a paired device'}`, async () => {
+      const { client, sim, broker, submit, held } = await start(agent)
+      const accountNumber = '5WT00001'
+      const request = { accountNumber, closes: true, order: order('Sell', 1, '/ES', 6500) }
+      let approvals = 0
+      let preview = async () => (await client.preview(request)).id
+      let place = async (intentId: string) => client.submitIntent({ accountNumber, intentId })
+      if (agent) {
+        client.on('approval', (a) => {
+          approvals++
+          void client.call('approvals.respond', { id: a.id, approved: true })
+        })
+        const { settings } = await client.call('agent.status')
+        await client.call('agent.update', {
+          patch: {
+            enabled: true,
+            requireApproval: true,
+            accounts: [accountNumber],
+            maxNotional: 500000,
+            allowedInstrumentTypes: ['Future'],
+            permissions: { ...settings.permissions, 'orders:preview': true, 'orders:place': true }
+          }
+        })
+        const { token } = await client.call('agent.token')
+        const tool = async (name: string, args: unknown) => {
+          const res = await fetch(`${h!.url}/mcp`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${token}` },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+          })
+          const { result } = await res.json()
+          if (result.isError) throw new Error(result.content[0].text)
+          return JSON.parse(result.content[0].text)
+        }
+        preview = async () => (await tool('preview_order', request)).intentId
+        place = (intentId) => tool('place_order', { accountNumber, intentId })
+      }
+
+      const earlier = await preview()
+      const orderId = (await submit(await client.preview(request))).broker!.orderId!
+      const change = await client.preview({ accountNumber, orderId, changes: { orderType: 'Limit', timeInForce: 'Day', price: 6499, priceEffect: 'Credit' } })
+      const transport = sim as unknown as { createOrder(a: string, body: unknown, extra: object): unknown; setStatus(o: unknown, status: string): void }
+      const make = transport.createOrder.bind(sim)
+      transport.createOrder = (a, body, extra) => make(a, body, { ...extra, status: 'Contingent' })
+      const changed = await submit(change)
+      transport.createOrder = make
+      await broker.getOrder(accountNumber, orderId)
+      const next = sim.allOrders().find((o) => o.id === Number(changed.broker!.orderId))
+      expect(next.status).toBe('Contingent')
+      expect(broker.store(accountNumber).recordOf(orderId)?.status).toBe('Cancelled')
+
+      const why = /may already close 1, so this could open a short/
+      await expect(preview()).rejects.toThrow(why)
+      if (agent) await expect(place(earlier)).rejects.toThrow(why)
+      else expect((await place(earlier)).error).toMatch(why)
+      expect(approvals).toBe(agent ? 1 : 0)
+      expect(await held(accountNumber, next.legs[0].symbol)).toBe(1)
+      transport.setStatus(next, 'Live')
+      await broker.getOrder(accountNumber, String(next.id))
+      await expect(preview()).rejects.toThrow(why)
+      expect(sim.mutations.map((m) => m.method)).toEqual(['POST', 'PUT'])
+      sim.fillNow(next.id)
+      expect(await held(accountNumber, next.legs[0].symbol)).toBe(0)
+    })
 
   it('another close that finishes during the last position read is not missed', async () => {
     const s = await start()

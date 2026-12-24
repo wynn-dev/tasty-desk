@@ -162,9 +162,9 @@ function standing(accountNumber: string, id: string, seen: Seen) {
   const v = stateOf(shown)
   const listed = (i: OrderIntent) => !!i.broker?.orderId || (!!i.externalIdentifier && orders.some((o) => o.externalIdentifier === i.externalIdentifier))
   // an order that filled did, whatever was asked of it
-  const change = v && orderStatus(v) === 'Filled' ? undefined : changes.find((i) => targetOf(i) === shown && !listed(i))
+  const change = v && orderStatus(v) === 'Filled' && !isUnconfirmed(v) ? undefined : changes.find((i) => targetOf(i) === shown && !listed(i))
   const ended = all.filter((x) => before.get(x) === shown).map((x) => ({ id: x, v: stateOf(x) }))
-  const waiting = change || !v || chain.unsure || ended.some((x) => x.v?.notFound)
+  const waiting = change || !v || chain.unsure || ended.some((x) => x.v && isUnconfirmed(x.v))
   const tone: Result['tone'] = waiting ? 'wait' : isDone(v) && orderStatus(v) !== 'Filled' ? 'bad' : isUnconfirmed(v) ? 'wait' : 'ok'
   return { ...chain, path, v, change, ended, tone }
 }
@@ -189,7 +189,7 @@ export function changedExits(i: OrderIntent, seen: Seen): Result[] {
   // one exit that fills ends the other: that one did not fail
   const oneFilled = exits.some(({ first }) => {
     const v = first && standing(i.accountNumber, first.id, all).v
-    return !!v && orderStatus(v) === 'Filled'
+    return !!v && orderStatus(v) === 'Filled' && !isUnconfirmed(v)
   })
   return exits.flatMap(({ x, name, first }) => {
     // the order it replaced can be gone from the list by now

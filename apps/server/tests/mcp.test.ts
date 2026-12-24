@@ -386,12 +386,13 @@ describe('tool permissions', () => {
     expect(await read()).toMatchObject({ status: 'Filled, unconfirmed', legs: [a, { symbol: 'MSFT', action: 'Buy to Open', quantity: 2, filled: 1, fillsNote: expect.stringMatching(/leaves this leg out: its fill prices are not known/) }] })
   })
 
-  it('get_orders does not call a leg left out that is listed without its action', async () => {
+  it('get_orders does not call a leg left out that its report listed without its action', async () => {
     const c = toolContext()
     const known = { instrumentType: 'Equity' as const, symbol: 'MSFT', action: 'Buy to Open' as const, quantity: 10 }
-    const listed = { ...known, action: undefined as never, remainingQuantity: 6, fills: [{ price: 5, quantity: 4 }] }
+    // the account's record has named it (`identified`)
+    const listed = { ...known, remainingQuantity: 6, fills: [{ price: 5, quantity: 4 }] }
     c.ctx.session().todayOrders = async () => [{ id: '1', accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'Day', legs: [listed], uncertain: "one can't be read (legs)", missingLegs: [known], cancellable: false, editable: false } as unknown as Order]
-    expect(json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))[0].legs).toEqual([{ ...listed, action: 'Buy to Open' }])
+    expect(json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))[0].legs).toEqual([listed])
   })
 
   it('get_orders: beside a replacement that is unconfirmed, the order before it is listed, and not said to be replaced by one that ended', async () => {

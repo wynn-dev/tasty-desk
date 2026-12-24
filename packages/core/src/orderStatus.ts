@@ -43,33 +43,32 @@ interface Legs {
   missingLegs?: LegKnown[]
 }
 
-/** The legs an order is known to have and its report leaves out. One listed with another type or an action that can't be read is there. */
-const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => l.symbol === k.symbol && (!l.action || sameLeg(l, k))))
+/** The legs an order is known to have and its report does not name. One listed with another type is there. */
+const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => sameLeg(l, k)))
 
 /**
  * THE legs of an order, for everything that says what an order is, does or
  * filled at: those of its report, then those the report is known to leave out.
  * Of one that is left out, no fill price is known, nor its size when that was
  * never read (0), nor even its name when only the size of all legs is on record
- * (no symbol). One listed without a readable action has the action it is known
- * to have. An order with all its legs is returned as it is.
+ * (no symbol). A listed leg that nobody could name (`identified` in account.ts)
+ * is one of those. An order with all its legs is returned as it is.
  *
  * What decides about a send has its own handling of `missingLegs`.
  */
 export function wholeOrder<T extends Legs>(o: T): T {
   const more = leftOut(o)
-  const read = (l: OrderLeg): OrderLeg => {
-    const k = l.action ? undefined : o.missingLegs?.find((x) => x.symbol === l.symbol)
-    return k ? { ...l, action: k.action, filled: Math.max(l.filled ?? 0, k.filled ?? 0) } : l
-  }
-  return more.length || o.legs.some((l) => read(l) !== l) ? { ...o, legs: [...o.legs.map(read), ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
+  let unnamed = more.filter((k) => k.symbol).length
+  const legs = o.legs.filter((l) => (l.action && l.symbol) || unnamed-- <= 0)
+  return more.length ? { ...o, legs: [...legs, ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
 }
 
 /** Is it known that nothing of an order filled? */
-export const filledNothing = (o: OrderVersion & Legs) => executedOf(o) <= 0 && !leftOut(o).length
+export const filledNothing = (o: OrderVersion & Legs) => executedOf(o) <= 0 && !leftOut(o).length && o.legs.every((l) => l.action && l.symbol)
 
-/** The quantity of a leg known to have executed, from its fills, its remaining quantity or what an earlier version showed. */
+/** The quantity of a leg known to have executed, from its fills, its remaining quantity or what an earlier version showed. Of one that nobody could name that is not known, whatever the report says. */
 export function executedLeg(status: string | undefined, l: OrderLeg): number {
+  if (!l.action || !l.symbol) return 0
   const known = Math.max(filledOf(l), l.filled ?? 0)
   if (status === 'Filled') return Math.max(l.quantity, known)
   // Zero can also mean the rest was cancelled or rejected. A positive remainder still proves a partial fill.
@@ -93,7 +92,7 @@ export function fillPrice(order: Legs & { status?: string; priceEffect?: PriceEf
   const o = wholeOrder(order)
   const averages = o.legs.map((l) => {
     const quantity = filledOf(l)
-    if (quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
+    if (!l.action || !l.symbol || quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
     let total = 0
     for (const f of l.fills!) {
       if (f.price === undefined) return undefined
@@ -153,11 +152,16 @@ export function filledText(v: OrderVersion & Partial<Legs>): string {
   return `${quantityText(filled)}${total ? ` of ${quantityText(total)}` : ''} filled`
 }
 
-/** A missing order stays unconfirmed when the individual read answers 404. */
+/**
+ * THE test of whether an order proves anything: its reports disagree or its last one is incomplete (`uncertain`), or
+ * tastytrade says it has no such order. Only one that is confirmed says something about another order or makes a result a success.
+ */
 export const isUnconfirmed = (v: OrderVersion) => !!(v.uncertain || v.notFound)
+/** What to add to a status shown without `orderStatusText`. */
+export const unconfirmedText = (v: OrderVersion) => (isUnconfirmed(v) ? ', unconfirmed' : '')
 
 /** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree says that too ("Live, unconfirmed", "Cancelled, 4 of 10 filled, unconfirmed"). */
 export function orderStatusText(v: OrderVersion & Partial<Legs>): string {
   const status = orderStatus(v) || 'Status unknown'
-  return [status, status !== 'Filled' && isTerminal(status) && filledText(v), isUnconfirmed(v) && 'unconfirmed'].filter(Boolean).join(', ')
+  return [status, status !== 'Filled' && isTerminal(status) && filledText(v)].filter(Boolean).join(', ') + unconfirmedText(v)
 }

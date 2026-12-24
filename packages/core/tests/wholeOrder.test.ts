@@ -68,20 +68,19 @@ describe('an order is all the legs it is known to have', () => {
     expect(wholeOrder(whole)).toBe(whole)
   })
 
-  it('a leg that its report lists with another type, or an action that cannot be read, is not counted twice', () => {
+  it('a leg that its report lists with another type, or without its name, is not counted twice', () => {
     const o = order('spread', 'working', 'none')
     const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
     expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known }).legs).toHaveLength(2)
     expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined }] }).legs).toHaveLength(2)
   })
 
-  it('a leg whose action cannot be read has the one it is known to have, and keeps what it filled', () => {
+  it('what a leg that nobody could name says executed counts nowhere: only what is on record', () => {
     const o = order('spread', 'working', 'none')
     const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
     const unread = { ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined, remainingQuantity: 1 }] }
-    expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 1 SPY 01/15/27 665C')
-    expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 1, legs: 2, status: 'Live, unconfirmed' }])
-    // the most that is on record of it, too
+    expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 2 SPY 01/15/27 665C')
+    expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 2, legs: 2, status: 'Live, unconfirmed' }])
     expect(orderWords({ ...unread, missingLegs: [{ ...known[0]!, filled: 1.5 }] })).toContain('BUY OPEN 0.5 SPY')
   })
 

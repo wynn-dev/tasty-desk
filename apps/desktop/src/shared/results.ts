@@ -1,6 +1,6 @@
 import type { LostExit } from '@tasty-desk/core/brackets'
 import { cancelResultText } from '@tasty-desk/core/cancels'
-import { isUnconfirmed, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { isUnconfirmed, orderStatusText, unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
 import type { OrderIntent } from './types'
@@ -72,7 +72,10 @@ export function verdict(i: OrderIntent): Verdict {
   const failure = cancelFailure(i)
   if (failure) return { kind: 'bad', ...parts(failure, ': ') }
   if (i.outcome === 'pending') return { kind: 'ok', text: 'Sending…' }
-  if (i.operation === 'cancel') return { kind: 'ok', ...parts(cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : 'Cancelled', ',') }
+  if (i.operation === 'cancel') {
+    const doubted = i.broker?.orders?.find(isUnconfirmed)
+    return { kind: doubted ? 'warn' : 'ok', ...parts(cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : `Cancelled${doubted ? unconfirmedText(doubted) : ''}`, ',') }
+  }
   const text = i.operation === 'replace' ? 'Change sent' : `Sent${i.broker?.orderId ? ` #${i.broker.orderId}` : ''}`
   const own = i.broker?.orders?.find((o) => o.id === i.broker!.orderId)
   if (!own || !isUnconfirmed(own)) return { kind: 'ok', text }

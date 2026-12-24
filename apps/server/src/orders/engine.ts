@@ -1,5 +1,5 @@
 import { namedLeg } from '@tasty-desk/core/orderStatus'
-import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, filledOf, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, OrderBook, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -315,11 +315,11 @@ function unchangeable(orders: Order[]): string | undefined {
 /**
  * The instrument type of every leg the orders are known to have; 'unknown' for
  * one without a type, and for an order that may have legs nobody named: it lists
- * none, or those listed filled and still nobody says that the order did.
+ * none, or one without its name that filled, or those listed filled and still nobody says that the order did.
  */
 function legTypes(orders: Order[]): string[] {
   return orders.flatMap((o) => {
-    const more = !o.legs.length || (!isDone(o) && isDone({ ...o, uncertain: undefined }))
+    const more = !o.legs.length || o.legs.some((l) => (!l.action || !l.symbol) && (filledOf(l) > 0 || (l.remainingQuantity ?? l.quantity) < l.quantity)) || (!isDone(o) && isDone({ ...o, uncertain: undefined }))
     return [...(more ? ['unknown'] : []), ...[...o.legs, ...(o.missingLegs ?? [])].map((l) => l.instrumentType || 'unknown')]
   })
 }

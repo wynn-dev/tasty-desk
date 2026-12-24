@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, sameAction, sameLeg, workingRank, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, filledOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, sameAction, sameLeg, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
@@ -54,6 +54,32 @@ export function legsOf(o: Order): LegKnown[] {
   return [...legs.values()]
 }
 
+/**
+ * A report with every leg it leaves without an action or symbol under its full
+ * name: an order's legs never change, so it is the one known leg that the report
+ * doesn't name and that fits what it does say. If several fit, or none is known,
+ * it stays unnamed, and nothing it says executed counts (`executedLeg`). The
+ * order stays in doubt either way: what could not be read is still marked.
+ */
+function identified(o: Order, known: readonly LegKnown[]): Order {
+  // `Sell` and `Sell to Close` are one leg: the longer name is the full one.
+  const named = known.filter((k) => k.symbol).sort((a, b) => b.action.length - a.action.length).filter((k, i, all) => !all.slice(0, i).some((x) => sameLeg(x, k)))
+  let legs = o.legs
+  for (;;) {
+    const left = named.filter((k) => !legs.some((l) => sameLeg(l, k)))
+    const fits = legs.map((l) =>
+      l.action && l.symbol ? [] : left.filter((k) => (!l.symbol || l.symbol === k.symbol) && (!l.action || sameAction(l.action, k.action)) && (!l.instrumentType || !k.instrumentType || l.instrumentType === k.instrumentType))
+    )
+    const at = fits.findIndex((f, i) => f.length === 1 && !fits.some((x, n) => n !== i && x.length === 1 && x[0] === f[0]))
+    if (at < 0) break
+    const [{ action, symbol }] = fits[at]
+    legs = legs.map((l, i) => (i === at ? { ...l, action, symbol } : l))
+  }
+  if (legs === o.legs) return o
+  // Which symbol it is in was not said: it holds back sends in every one, as before (`uncertainIn`).
+  return { ...o, legs, [UNREAD]: [...unreadOf(o), ...(o.legs.some((l, i) => !l.symbol && legs[i].symbol) ? ['symbol'] : [])] }
+}
+
 /** The legs that a known one is about. One without a symbol says what all of them together are for. */
 const about = (k: LegKnown, legs: readonly LegKnown[]) => legs.filter((l) => !k.symbol || sameLeg(l, k))
 const inAll = (legs: readonly LegKnown[]) => legs.reduce((a, l) => a + l.quantity, 0)
@@ -104,12 +130,12 @@ function unlike(now: Order, before: Order): string | undefined {
 }
 
 /** All that a decision to send reads in a report, to tell whether two say the same. */
-const sayings = (o: Order) => JSON.stringify([o.status, ...Object.keys(TERMS).map((f) => o[f as keyof typeof TERMS]), unreadOf(o), o.legs.map((l) => [legName(l), l.quantity, l.remainingQuantity, executedLeg(o.status, l)].join(' ')).sort()])
+const sayings = (o: Order) => JSON.stringify([o.status, ...Object.keys(TERMS).map((f) => o[f as keyof typeof TERMS]), unreadOf(o), o.legs.map((l) => [legName(l), l.quantity, l.remainingQuantity, l.action && l.symbol ? executedLeg(o.status, l) : filledOf(l)].join(' ')).sort()])
 
-/** What an order version shows as executed, per leg. */
+/** What an order version shows as executed, per leg it names. */
 export function executedLegs(o: Order): LegFilled[] {
   const legs = new Map<string, number>()
-  for (const l of o.legs) legs.set(legName(l), (legs.get(legName(l)) ?? 0) + executedLeg(o.status, l))
+  for (const l of o.legs) if (l.action && l.symbol) legs.set(legName(l), (legs.get(legName(l)) ?? 0) + executedLeg(o.status, l))
   return [...legs].map(([leg, filled]) => ({ leg, filled }))
 }
 
@@ -815,8 +841,9 @@ export class AccountStore {
     // Made from what an older server kept, which wasn't its legs (`fillRecords`): no report left those out.
     const prev = had && !had.legs.length && !unreadOf(had, ['legs']).length ? { ...had, legs: legsOf(report).map((l) => ({ ...l, fills: [] })) } : had
     const gone = listed ? undefined : this.dropped.get(report.id)
-    const o = withFacts(report, prev)
-    const legs = [...this.fills.legs(o), ...(prev ? legsOf(prev) : []), ...legsOf(o)]
+    const known = [...this.fills.legs(report), ...(prev ? legsOf(prev) : [])]
+    const o = identified(withFacts(report, prev), known)
+    const legs = [...known, ...legsOf(o)]
     const grew = this.fills.raise(o)
     if (grew) this.executedMore(o, legs)
     // One of the two says that the order ended: that is so, whichever is older or lists more.
@@ -977,7 +1004,7 @@ export class AccountStore {
 
   /** Orders, listed or not, that are `uncertain` and that have or should have a leg in a symbol, as one nobody can name may be. */
   uncertainIn(symbol: string): Order[] {
-    return this.records().filter((o) => o.uncertain && [...(o.missingLegs ?? []), ...o.legs].some((l) => !l.symbol || l.symbol === symbol))
+    return this.records().filter((o) => o.uncertain && (unreadOf(o, ['symbol']).length || [...(o.missingLegs ?? []), ...o.legs].some((l) => !l.symbol || l.symbol === symbol)))
   }
 
   /**

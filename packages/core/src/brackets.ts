@@ -4,7 +4,7 @@
 //
 // It says only what is known now: which exits work, and which orders ended.
 // Which of those was the stop, and why it ended, is left to who reads it.
-import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText, sameAction, sizeOf, wholeOrder, type OrderVersion } from './orderStatus'
+import { QTY_EPS, executedOf, isDone, isUnconfirmed, orderStatus, orderStatusText, sameAction, sizeOf, wholeOrder, type OrderVersion } from './orderStatus'
 import { plainWords } from './orderWords'
 import { replacements, type Successor } from './replaced'
 import { nameOf } from './symbols'
@@ -107,7 +107,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   }
   const inAccount = account.filter((o) => ids.has(o.id))
   const listed = new Map(
-    inAccount.map(wholeOrder).map((o): [string, IntentBrokerOrder] => [o.id, { id: o.id, status: o.status, quantity: sizeOf(o), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt, uncertain: o.uncertain }])
+    inAccount.map(wholeOrder).map((o): [string, IntentBrokerOrder] => [o.id, { id: o.id, status: o.status, quantity: sizeOf(o), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt, uncertain: o.uncertain, notFound: o.notFound }])
   )
   /**
    * What is known of an order from two places, of which either can be the first to hear more. A report in doubt
@@ -116,15 +116,16 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
    */
   const add = (o: IntentBrokerOrder) => {
     const row = listed.get(o.id)
-    const settled = !!row && isDone(row) && !row.uncertain
-    const [was, now = was] = [all.get(o.id) ?? o, o].filter((x) => !settled || !x.uncertain)
+    const settled = !!row && isDone(row) && !isUnconfirmed(row)
+    const [was, now = was] = [all.get(o.id) ?? o, o].filter((x) => !settled || !isUnconfirmed(x))
     const last = isDone(was!) || !isDone(now!) ? was! : now!
     all.set(o.id, {
       ...last,
       quantity: was!.quantity ?? now!.quantity,
       filledQuantity: Math.max(executedOf(was!), executedOf(now!)),
       rejectReason: last.rejectReason ?? now!.rejectReason,
-      uncertain: row?.uncertain ?? last.uncertain
+      uncertain: row?.uncertain ?? last.uncertain,
+      notFound: row ? row.notFound : last.notFound
     })
   }
   for (const o of listed.values()) add(o)
@@ -174,18 +175,18 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     if (ended(o.id)) continue
     const by = successor(o)
     if (by) closers.has(o.id) && late.set(o.id, by)
-    else if (closes(o) && o.orderType && !o.uncertain) working.add(kind)
+    else if (closes(o) && o.orderType && !isUnconfirmed(o)) working.add(kind)
     else if (!entries.has(o.id)) inDoubt.push(o)
   }
 
   const rows = [...all.values()]
-  // An exit that reads as filled while its reports disagree may have closed only a part: it proves nothing.
-  const mayBeWhole = rows.filter((o) => orderStatus(o) === 'Filled' && !!o.uncertain && !entries.has(o.id))
-  const whole = rows.filter((o) => orderStatus(o) === 'Filled' && !mayBeWhole.includes(o))
+  // One that reads as filled while it is not confirmed may have filled only in part: it proves nothing, entry or exit.
+  const whole = rows.filter((o) => orderStatus(o) === 'Filled' && !isUnconfirmed(o))
+  const mayBeWhole = rows.filter((o) => orderStatus(o) === 'Filled' && isUnconfirmed(o) && !entries.has(o.id))
   const filled = rows.some((o) => executedOf(o) > QTY_EPS)
   // An order of which it is not known what it is may be a changed entry.
   const exits = new Set([...closers].filter((id) => !entries.has(id)))
-  const mayHaveFilled = filled || rows.some((o) => !exits.has(o.id) && !isDone(o)) || (rows.length > 0 && !rows.some((o) => entries.has(o.id)))
+  const mayHaveFilled = filled || rows.some((o) => !exits.has(o.id) && (!isDone(o) || isUnconfirmed(o))) || (rows.length > 0 && !rows.some((o) => entries.has(o.id)))
   // Only one entry can fill in full: of two that did, one is an exit.
   const exitFilled = whole.length > 1 || whole.some((o) => exits.has(o.id))
 
@@ -210,9 +211,9 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     const kind = kinds[o.id] ?? kindOf(o.orderType)
     return kind ? kind === exit : !o.orderType && !Object.keys(kinds).some((id) => kinds[id] === exit && !tookPlace(id))
   }
-  const disagree = (o: OrderVersion & { id: string }) => `tastytrade's reports of #${o.id} disagree: ${plainWords(o.uncertain!)}`
+  const disagree = (o: OrderVersion & { id: string }) => !o.uncertain ? `tastytrade says it has no order #${o.id}` : `tastytrade's reports of #${o.id} disagree: ${plainWords(o.uncertain)}`
   const doubtOf = (o: Order) =>
-    !closes(o) ? `tastytrade's last report of #${o.id} leaves out what it is for` : o.uncertain ? disagree(o) : `tastytrade's last report of #${o.id} leaves out its order type`
+    !closes(o) ? `tastytrade's last report of #${o.id} leaves out what it is for` : isUnconfirmed(o) ? disagree(o) : `tastytrade's last report of #${o.id} leaves out its order type`
   const missing = exitFilled ? [] : EXITS.filter((x) => wanted.has(x) && !working.has(x))
 
   const leg = (i.request?.['trigger-order'] as Json | undefined)?.legs?.[0]
@@ -222,7 +223,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     .map(([id, by]) =>
       by.accepted
         ? ` #${id} was replaced by #${by.id}; its end is not reported yet.`
-        : ` It is not known whether #${id} still works: it was changed to #${by.id}, which is ${orderStatusText(all.get(by.id)!)}.`
+        : ` It is not known whether #${id} still works: it was changed to #${by.id}, which is ${orderStatusText(all.get(by.id) ?? {})}.`
     )
     .join('')
   const said = (exit: ExitName): LostExit => {
@@ -252,7 +253,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     lost: missing.filter((x) => !excuses(x)).map(said),
     excused: missing.filter(excuses).map(said),
     wait: Math.max(0, ...Object.values(waiting).map((since) => since + WAIT_MS - now)),
-    over: rows.every(isDone) && (exitFilled || !mayBeWhole.length) && (rows.length ? heard || exitFilled || !mayHaveFilled : i.outcome === 'rejected'),
+    over: rows.every(isDone) && (exitFilled || !rows.some(isUnconfirmed)) && (rows.length ? heard || exitFilled || !mayHaveFilled : i.outcome === 'rejected'),
     filled,
     facts: { entries: [...entries], replacedBy, cancelled: [...cancelled], kinds, waiting }
   }

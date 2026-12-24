@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite'
-import { compareVersions, isDone, isTerminal, legsOf, ORDER_STATUS_RANK, orderStatus, orderStatusText, PROGRESS, QTY_EPS, sameLeg, spell, UNREAD, unreadOf, type LegKnown, type OrderVersion, type SavedOrder } from '@tasty-desk/core'
+import { compareVersions, isDone, isTerminal, isUnconfirmed, legsOf, ORDER_STATUS_RANK, orderStatus, orderStatusText, PROGRESS, QTY_EPS, sameLeg, spell, UNREAD, unreadOf, type LegKnown, type OrderVersion, type SavedOrder } from '@tasty-desk/core'
 import type {
   CancelChoice,
   DryRunResult,
@@ -236,7 +236,7 @@ export const isOther = (o: IntentBrokerOrder): boolean => o.role === 'member' ||
  * disagree is not done: what it did is not known yet.
  */
 export function cancelResultOf(targets: IntentBrokerOrder[], others: IntentBrokerOrder[] = []): CancelResult | undefined {
-  const done = (o: IntentBrokerOrder) => isDone(o) && !o.uncertain
+  const done = (o: IntentBrokerOrder) => isDone(o) && !isUnconfirmed(o)
   const whole = (o: IntentBrokerOrder) => orderStatus(o) === 'Filled'
   if (!targets.length || !others.every(done)) return undefined
   if (others.some(hasFill)) return !targets.every(done) ? undefined : [...targets, ...others].every(whole) ? 'filled' : 'mixed'
@@ -308,7 +308,7 @@ export const CANCEL_AGAIN = [...PROGRESS, 'cancellable'] as const
 
 /** Known to be open, not being cancelled, and tastytrade would take a cancel of it. */
 export const isWorking = (o: OrderVersion & { cancellable?: boolean; [UNREAD]?: readonly string[] }): boolean =>
-  !isDone(o) && !o.uncertain && ORDER_STATUS_RANK(o.status) > 0 && o.status !== 'Cancel Requested' && o.cancellable !== false && !unreadOf(o, CANCEL_AGAIN).length
+  !isDone(o) && !isUnconfirmed(o) && ORDER_STATUS_RANK(o.status) > 0 && o.status !== 'Cancel Requested' && o.cancellable !== false && !unreadOf(o, CANCEL_AGAIN).length
 
 /** Can this cancel reach the order? A group's reaches whatever is in the group (`group`: the one the order is in). */
 export const reaches = (c: IntentRow, orderId: string, group: string | undefined): boolean =>

@@ -1,4 +1,4 @@
-import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, legName, legsOf, orderStatus, QTY_EPS, sameAction, sameLeg, spell, type LegKnown } from '@tasty-desk/core'
+import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, isUnconfirmed, legName, legsOf, orderStatus, QTY_EPS, sameLeg, spell, unconfirmedText, type LegKnown } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, LegAction, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
 import { cancelResultOf, hasFill, isOther, isUnresolved, isWorking, needsWatching, outcomeOf, primaryOrder, type IntentRow, type IntentStore, type LegFill } from './intents'
@@ -331,12 +331,13 @@ export class Reconciler {
     return changed
   }
 
-  /** The most each leg of an order was ever seen to have executed, recorded or not saved yet, each fill once (`foldUnnamed`). */
+  /** The most each leg of an order was ever seen to have executed, recorded or not saved yet. What an older version saved without the action or the symbol is a named leg's too, once one is known. */
   legFills(account: string, orderId: string): { legs: Map<string, number>; unsaved: LegFill[] } {
     const legs = new Map(this.d.intents.fills(this.d.env, account, orderId).map((f) => [f.leg, f.filled]))
     const unsaved = [...this.unsaved.values()].filter((f) => f.account === account && f.orderId === orderId && f.filled > (legs.get(f.leg) ?? 0))
     for (const f of unsaved) legs.set(f.leg, f.filled)
-    return { legs: foldUnnamed(legs), unsaved }
+    if (this.d.intents.legs(this.d.env, account, orderId).some((k) => k.symbol)) for (const leg of [...legs.keys()]) if (/^undefined | undefined$/.test(leg)) legs.delete(leg)
+    return { legs, unsaved }
   }
 
   /** Everything ever seen to have executed in a symbol of an account, bought and sold, recorded or not saved yet. It only goes up. */
@@ -526,33 +527,6 @@ export class Reconciler {
   }
 }
 
-/**
- * What each leg executed, with every fill once. One reported without a readable
- * action or symbol is also on record under the leg's full name, from another
- * report: only what it has more than those it may be is news, and of that leg
- * when there is just one.
- */
-function foldUnnamed(fills: Map<string, number>): Map<string, number> {
-  const legs = [...fills].map(([name, filled]) => {
-    // The longer actions come first. A symbol may contain spaces.
-    const action = ACTIONS.find((a) => name.startsWith(`${a} `))
-    const symbol = name.slice((action ?? 'undefined').length + 1)
-    return { name, action, symbol: symbol === 'undefined' ? undefined : symbol, filled }
-  })
-  const named = legs.filter((l) => l.action && l.symbol)
-  const rest = []
-  for (const l of legs) {
-    if (named.includes(l)) continue
-    const may = named.filter((k) => (!l.symbol || l.symbol === k.symbol) && (!l.action || sameAction(l.action, k.action!))).sort((a, b) => b.filled - a.filled)
-    // `Sell` and `Sell to Close` are one leg: the most of it counts.
-    const more = l.filled - may.filter((k, i) => !may.slice(0, i).some((x) => sameLeg(x, k))).reduce((a, k) => a + k.filled, 0)
-    if (more <= 0) continue
-    if (may.length === 1) may[0].filled += more
-    else rest.push({ ...l, filled: more })
-  }
-  return new Map([...named, ...rest].map((l) => [l.name, l.filled]))
-}
-
 export interface Folded {
   broker: IntentBroker
   dispatch: IntentDispatch | undefined
@@ -597,7 +571,7 @@ export function endedDifferently(orders: IntentBrokerOrder[]): string {
   const each = orders.map((o) => {
     const status = orderStatus(o)
     const fill = !hasFill(o) ? '' : `filled ${o.filledQuantity ?? o.quantity ?? ''}${o.quantity ? ` of ${o.quantity}` : ''}`
-    return `#${o.id} ${status === 'Filled' ? fill : [status, fill].filter(Boolean).join(', ')}`
+    return `#${o.id} ${status === 'Filled' ? fill : [status, fill].filter(Boolean).join(', ')}${unconfirmedText(o)}`
   })
   return `The orders ended differently: ${each.join('; ')}.${orders.some(hasFill) ? ' Check the positions.' : ''}`
 }
@@ -709,7 +683,8 @@ export function fold(r: IntentRow, orders: Order[], known: (o: IntentBrokerOrder
       broker.inferred = undefined
     }
     if (unknown && targets.length) {
-      const affirmative = r.targetComplexId ? targets.every((t) => CANCEL_EVIDENCE.has(orderStatus(t) ?? '')) : targets.some((t) => t.id === r.targetOrderId && CANCEL_EVIDENCE.has(orderStatus(t) ?? ''))
+      const shows = (t: IntentBrokerOrder) => !isUnconfirmed(t) && CANCEL_EVIDENCE.has(orderStatus(t) ?? '')
+      const affirmative = r.targetComplexId ? targets.every(shows) : targets.some((t) => t.id === r.targetOrderId && shows(t))
       if (affirmative && !open && !others.some(hasFill)) {
         dispatch = 'acknowledged'
         broker.inferred = true

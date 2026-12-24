@@ -1,8 +1,8 @@
-import { ChartEngine, type Bar } from '@tasty-desk/charts'
+import { ChartEngine, type Bar, type Drawing } from '@tasty-desk/charts'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { ChartPanel } from '../app/ChartPanel'
 import { ui } from '../lib/state'
-import { mount } from './hooks'
+import { mount, type El } from './hooks'
 
 const world = vi.hoisted(() => ({
   engines: [] as unknown[],
@@ -143,4 +143,39 @@ it('full screen, folding and opening the Duo keep the place; the kept bars may n
   again.render()
   world.candles(bars(0, 1000), true)
   expect(edge()).toBe(1004)
+})
+
+const line = (id: string): Drawing => ({ id, type: 'hline', points: [{ time: START, price: 100 }] })
+const tools = (e: El) => e.props.title === 'Drawing tools'
+const text = (x: unknown): string => (Array.isArray(x) ? x.map(text).join('') : typeof x === 'object' && x && 'props' in x ? text((x as El).props.children) : typeof x === 'string' || typeof x === 'number' ? String(x) : '')
+
+it('removing every drawing asks first, names how many, and removes those only', () => {
+  const panel = open()
+  const row = () => panel.find(tools)!.props.options.find((o: { id: string }) => o.id === '__clear')
+  // nothing to remove
+  expect(row()).toBeUndefined()
+  engine().setDrawings([line('a'), line('b')])
+  panel.render()
+  expect(row()).toMatchObject({ danger: true })
+  panel.find(tools)!.props.onPick('__clear')
+  expect(engine().getDrawings()).toHaveLength(2)
+  expect(world.save).not.toHaveBeenCalled()
+  panel.render()
+  const ask = panel.find((e) => (e.type as { name?: string }).name === 'ClearSheet')!
+  const sheet = mount(ask.type as (p: unknown) => unknown, ask.props)
+  sheet.render()
+  expect(sheet.shown.map((e) => text(e))).toContain(`Remove all 2 drawings on ${ui.get().symbol.symbol}?`)
+  const press = (id: string) => sheet.find((e) => e.props['data-testid'] === id)!.props.onClick()
+  // the tap that opened it, made twice
+  press('drawings-clear-confirm')
+  expect(engine().getDrawings()).toHaveLength(2)
+  // one drawn on the Mac meanwhile was not asked about
+  engine().addDrawing(line('c'))
+  vi.useFakeTimers({ now: Date.now() + 1000 })
+  press('drawings-clear-confirm')
+  vi.useRealTimers()
+  expect(engine().getDrawings().map((d) => d.id)).toEqual(['c'])
+  expect(world.save).toHaveBeenCalled()
+  panel.render()
+  expect(panel.find((e) => (e.type as { name?: string }).name === 'ClearSheet')).toBeUndefined()
 })

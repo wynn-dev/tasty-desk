@@ -1,5 +1,6 @@
 import { expect, test } from 'one/test'
 import { exists, fixture, layoutMode, refixture, scrollTicket, shows, type, until } from './support/app'
+import { confirm } from './support/press'
 import { testServer } from './support/server'
 
 // Place, change and cancel on the device: each is its own server intent, signed once and sent once.
@@ -15,7 +16,7 @@ test(
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    await app.getByTestId('ticket-send').tap()
+    await confirm(app, 'ticket-send')
     await until(app, () => shows(app, `Sent · order ${s.intents()[0].orderId}`)(), 'sent')
     expect(await shows(app, 'BUY TO CLOSE 1 SPY · LMT 1.00 · DAY · SIM · account …0001')()).toBe(true)
     const placed = s.intents()[0]
@@ -48,7 +49,7 @@ test(
     console.log('change button:', JSON.stringify(words))
     expect(words.startsWith(`Change order #${placed.orderId} to Limit $1.05 debit, Day · SIM`)).toBe(true)
     await until(app, shows(app, `Change order #${placed.orderId} (Live, Limit $1.00 debit, Day) to:`), 'the old terms, from the review')
-    await app.getByTestId('change-send').tap()
+    await confirm(app, 'change-send')
     await until(app, async () => s.intents()[0].operation === 'replace' && s.intents()[0].dispatch === 'acknowledged', 'change sent')
     const changed = s.intents()[0]
     // accepted: the sheet closes by itself
@@ -88,7 +89,7 @@ test(
     await until(app, shows(app, `#${changed.orderId} Buy to Close 1 SPY · Limit $1.05 debit, Day · Live`), 'the order it ends')
     expect((await app.getByTestId('cancel-send').text()).startsWith(`Cancel order #${changed.orderId} · SIM`)).toBe(true)
     expect(s.audit(50).filter((a) => a.action === 'trade.confirmed').length).toBe(2)
-    await app.getByTestId('cancel-send').tap()
+    await confirm(app, 'cancel-send')
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId(row).count()) === 0, 'order gone from the working list')
     await until(app, shows(app, `Cancelled · order ${changed.orderId} · changed from ${placed.orderId}`), 'the replacement really was cancelled')
@@ -122,7 +123,7 @@ test(
     await type(app, 'ticket-limit', '1')
     await app.getByTestId('ticket-review').tap()
     await until(app, exists(app, 'ticket-send'), 'reviewed order')
-    await app.getByTestId('ticket-send').tap()
+    await confirm(app, 'ticket-send')
     await until(app, exists(app, 'ticket-outcome'), 'the answer')
     // longer than it takes to read it, and then the ticket is gone
     await app.getByTestId('open-settings').tap()
@@ -153,7 +154,7 @@ test(
     await app.clock.advance(1000)
     expect(await exists(app, 'cancel-send')()).toBe(true)
     expect(s.intents()[0].operation).toBe('cancel')
-    await app.getByTestId('cancel-send').tap()
+    await confirm(app, 'cancel-send')
     await until(app, async () => s.intents()[0].operation === 'cancel' && s.intents()[0].dispatch === 'acknowledged', 'cancel sent')
     await until(app, async () => (await app.getByTestId('cancel-review').count()) === 0, 'the sheet closed by itself')
     await until(app, exists(app, 'answer'), 'its result')

@@ -110,7 +110,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
             {'note' in phase && phase.note ? <span className="accent">{plainWords(phase.note)}</span> : null}
             {!working && phase.kind !== 'sent' ? <span className="accent">This order is no longer working.</span> : null}
             {!gate.canModify && gate.reason ? <span className="bannerWarn">{gate.reason}</span> : null}
-            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" text={changeHeadline(phase.intent)} /> : null}
+            {canSend(phase) || phase.kind === 'sending' ? <SendButton phase={phase} canSend={gate.canModify} onSend={() => void sendChange()} testID="change-send" sheets={1} text={changeHeadline(phase.intent)} /> : null}
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn" style={{ flex: 1, minHeight: 48 }} disabled={sending} onClick={closeOrderSheet} data-testid="change-keep">
                 {phase.kind === 'sent' ? 'Close' : shown ? 'Do not change' : `Keep ${exactPx(old)}`}

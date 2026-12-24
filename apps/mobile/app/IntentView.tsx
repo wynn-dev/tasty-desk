@@ -12,6 +12,7 @@ import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import type { Phase } from '../lib/ticketMachine'
 import { pt } from '../lib/textScale'
+import { ActButton } from './ActButton'
 
 const TONE = { ok: 'up', wait: 'accent', bad: 'down' } as const
 
@@ -66,17 +67,19 @@ export function Warnings({ intent }: { intent: OrderIntent }) {
  * Face ID / Touch ID shows, and stands right under the review in the same
  * scroll area: whoever reaches it has the review in view or scrolled past it.
  * `text` replaces those words where the review itself already lists them.
+ * `sheets`: 1 on a sheet of its own.
  */
-export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string; text?: string }) {
+export function SendButton({ phase, canSend, onSend, testID, text, sheets }: { phase: Extract<Phase, { kind: 'reviewed' | 'sending' }>; canSend: boolean; onSend: () => void; testID: string; text?: string; sheets?: number }) {
   const { label, intent } = phase
   const tone = !canSend ? 'sendOff' : label.startsWith('BUY') ? 'sendBuy' : label.startsWith('SELL') ? 'sendSell' : 'sendChange'
   return (
-    <button
-      type="button"
+    <ActButton
+      terms={`${intent.id} ${text ?? label}`}
+      sheets={sheets}
       data-testid={testID}
       className={`sendBtn ${tone}`}
       disabled={!canSend || phase.kind === 'sending'}
-      onClick={() => {
+      onAct={() => {
         haptic.tap('medium')
         One.Keyboard.dismiss()
         onSend()
@@ -84,7 +87,7 @@ export function SendButton({ phase, canSend, onSend, testID, text }: { phase: Ex
     >
       <span>{text ?? label}</span>
       <span className="sendSub">{phase.kind === 'sending' ? 'Sending…' : canSend ? `Confirm with ${biometry().name} · account ${tail(intent.accountNumber)}` : 'Trading disabled'}</span>
-    </button>
+    </ActButton>
   )
 }
 

@@ -4,4 +4,5 @@ export declare const LockWindow: {
   cameBack(): Promise<void>
   onUnlock(listener: () => void): () => void
   onUse(listener: () => void): () => void
+  touchAge(): Promise<number>
 }

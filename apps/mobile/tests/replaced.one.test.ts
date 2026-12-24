@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { expect, test } from 'one/test'
 import { exists, fixture, scrollTicket, shows, type, until } from './support/app'
+import { confirm } from './support/press'
 
 // tastytrade changes an order by ending it and putting another in its place, and
 // that the old one ended can be reported late: after the new one worked, filled or
@@ -52,8 +53,7 @@ async function sent(app: App, bracket = false) {
   }
   await app.getByTestId('ticket-review').tap()
   await until(app, exists(app, 'ticket-send'), 'reviewed order')
-  await app.clock.advance(1000)
-  await app.getByTestId('ticket-send').tap()
+  await confirm(app, 'ticket-send')
   await until(app, shows(app, 'Sent · order 1000000'), 'sent')
 }
 
@@ -156,7 +156,7 @@ test(
       await type(app, 'change-input', '103')
       await app.getByTestId('change-review').tap()
       await until(app, exists(app, 'change-send'), 'reviewed change')
-      await app.getByTestId('change-send').tap()
+      await confirm(app, 'change-send')
       await until(app, async () => (await app.getByTestId('change-send').count()) === 0, 'change sent')
       await app.clock.advance(6000)
       expect(await app.getByTestId('open-1000000').count()).toBe(1)

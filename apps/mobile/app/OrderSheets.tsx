@@ -4,9 +4,9 @@ import { useEffect } from 'react'
 import { showInSheet, unseen } from '../lib/answers'
 import { orderSheet } from '../lib/orderSheet'
 import { useStore } from '../lib/store'
-import { useVisible } from './Answers'
 import { CancelReview } from './CancelReview'
 import { ChangePrice } from './ChangePrice'
+import { useVisible } from './visible'
 
 export function OrderSheets() {
   const s = useStore(orderSheet)

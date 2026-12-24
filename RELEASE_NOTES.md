@@ -1,4 +1,4 @@
-Tasty Desk 0.2.1 makes orders and cancels safer and the Mac app easier to read. Update the server and the Mac app together. The Mac app is signed and notarized by Apple.
+Tasty Desk 0.2.1 makes orders and cancels safer and the Mac app easier to read. Update the server and the Mac app together. The Mac app is signed with a Developer ID and notarized by Apple.
 
 ## What it's for now
 
@@ -6,11 +6,13 @@ Watching the market and your account. **Sending live orders is not approved yet.
 
 ## New since 0.2.0
 
-- **A cancel ends exactly what you saw.** The server first lists every order a cancel ends, and only those are cancelled. If one changed in the meantime, nothing is sent and you see the new list.
-- **A close only closes.** The review says what each leg does to your position. If the position has changed since, the order is refused instead of opening the opposite side.
+- **Orders stay visible.** An incomplete order still shows its number and, when tastytrade allows cancellation, Cancel. The button stays disabled in read-only mode.
+- **Orders in doubt** say “unconfirmed” while the server checks an incomplete report or an order missing from tastytrade's list of live orders.
+- **Positions after a fill.** The old position dims until the server checks it. Missing costs and fill prices show a dash, as do P&L and Greeks when the contract size is unknown.
+- **Clearer reviews.** You see which orders a cancel would end or how each leg affects your position. If the list or position changes before the server checks again, nothing is sent.
 - **Every result stays visible.** The status bar says what came of each order, change and cancel, with its account and order. Anything that didn't work stays until you dismiss it.
 - **Steadier option chain.** A click stages the option you see or nothing, the columns stay in place, and options are named in words.
-- **Close and Cancel stay in view** at any panel width, and prices keep their cents.
+- **Close stays in view** even in a narrow panel, and prices keep their cents.
 - **Clearer charts.** Orders close together keep their own labels, and the price axis drags as on TradingView.
 - **App lock:** locking the app ends every earlier unlock.
 - **Less memory:** the strategy builder and the order ticket no longer use more and more while quotes update.

@@ -988,11 +988,9 @@ export class OrderEngine {
     const takes = effects.filter((e) => !isOpeningEffect(e.effect))
     // What the other orders do matters to every order but one that only opens.
     const depends = isEntryIntent(r) || r.operation === 'replace' || takes.length > 0
-    const [held] = await Promise.all([
-      isEntryIntent(r) || takes.length || effects.some(isPlain) ? this.readPositions(port, r.account) : undefined,
-      // A cancel never waits for the list.
-      depends && r.operation !== 'cancel' ? this.readOrders(port, r.account, legs) : undefined
-    ])
+    // A cancel never waits for the list.
+    if (depends && r.operation !== 'cancel') await this.readOrders(port, r.account, legs)
+    const held = isEntryIntent(r) || takes.length || effects.some(isPlain) ? await this.readPositions(port, r.account) : undefined
     const brackets = await this.readBrackets(port, r.account, takes)
     // Last, so that nothing heard while the others were out stands in for this answer.
     if (r.operation === 'cancel' || r.operation === 'replace') {
@@ -1020,7 +1018,12 @@ export class OrderEngine {
     }
   }
 
-  /** Take in every live order tastytrade has now: also those that no report told of. */
+  /**
+   * Take in every live order tastytrade has now: also those that no report
+   * told of. The positions are asked for only after it: an order that fills in
+   * between is then in both, and one that this list no longer has is in them.
+   * The other way round it could be in neither.
+   */
   private async readOrders(port: BrokerPort, account: string, legs: { symbol: string }[]): Promise<void> {
     try {
       await port.readLiveOrders(account, [...new Set(legs.map((l) => l.symbol))])
@@ -1037,7 +1040,9 @@ export class OrderEngine {
   /**
    * The brackets over the positions these legs take from, asked for
    * after those positions: a position can show a fill of the entry before the
-   * order does here, but not before tastytrade's own answer about it.
+   * order does here, but not before tastytrade's own answer about it. An exit
+   * that fills in between is filled in that answer, and a fill heard of since
+   * the positions were asked for refuses the order.
    */
   private async readBrackets(port: BrokerPort, account: string, legs: Pick<LegEffect, 'symbol' | 'action' | 'quantity'>[]): Promise<Brackets> {
     const store = port.store(account)
@@ -1082,9 +1087,14 @@ export class OrderEngine {
       const takes = (l: (typeof legs)[number], q: number | undefined) => q === undefined || !isOpeningEffect(effectOf(l, q))
       // Of an order that only opens, the others don't matter.
       const depends = entry || !!changed || closing.length > 0 || legs.some((l) => store.positionClaims(l.symbol).some((q) => takes(l, q)))
-      const [held] = await Promise.all([this.readPositions(port, account), depends ? this.readOrders(port, account, legs) : undefined])
-      const reducing = legs.filter((l) => this.positionsIn(port, account, l.symbol, held).some((q) => takes(l, q)))
-      if (!depends && reducing.length) await this.readOrders(port, account, legs)
+      if (depends) await this.readOrders(port, account, legs)
+      let held = await this.readPositions(port, account)
+      const taking = () => legs.filter((l) => this.positionsIn(port, account, l.symbol, held).some((q) => takes(l, q)))
+      if (!depends && taking().length) {
+        await this.readOrders(port, account, legs)
+        held = await this.readPositions(port, account)
+      }
+      const reducing = taking()
       const brackets = await this.readBrackets(port, account, entry ? [] : reducing)
       const unclear = this.uncertainFor(port, account, legs)
       if (unclear && entry) throw new Error(`${unclear}. Review it again in a moment.`)

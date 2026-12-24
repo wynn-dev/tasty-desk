@@ -278,3 +278,94 @@ describe('the list of live orders before a send', () => {
       expect(await d.send(await review().catch(review))).toMatchObject({ outcome: 'accepted' })
     })
 })
+
+describe('an order that fills between the reads before a send, while every report is late', () => {
+  /** `run`, with `first` answered before `second` if both are out together; `fill` comes right after the first answer of the two. */
+  async function between<T>(d: Desk, [first, second]: string[], fill: () => void, run: () => Promise<T>): Promise<{ said: T | string; order: string[] }> {
+    const order: string[] = []
+    const answered = Promise.withResolvers<void>()
+    d.intercept((m, p, go) => {
+      if (m !== 'GET' || (p !== first && p !== second)) return undefined
+      return (async () => {
+        // The first one may only be asked for once this one has answered.
+        if (p === second) await Promise.race([answered.promise, Bun.sleep(100)])
+        let r = await go()
+        // Unlike the simulator's, this list no longer has an order that filled.
+        if (p === 'orders/live') {
+          const items = r.data.items.filter((o: any) => o.status !== 'Filled')
+          r = { ...r, data: { items }, pagination: { ...r.pagination, 'total-items': items.length } }
+        }
+        order.push(p)
+        if (order.length === 1) fill()
+        if (p === first) answered.resolve()
+        return r
+      })()
+    })
+    const said = await run().catch((e: Error) => e.message)
+    d.intercept(undefined)
+    return { said, order }
+  }
+  const msft = (action: string) => ({ price: '100', 'price-effect': action.startsWith('Buy') ? 'Debit' : 'Credit', legs: [{ 'instrument-type': 'Equity', symbol: 'MSFT', action, quantity: '1' }] })
+  const SENDS = {
+    'a close of the position it closes': { params: closeES, sale: {}, symbol: (d: Desk) => d.es, left: 0 },
+    'a bracket whose entry would buy it back': {
+      params: { operation: 'bracket', bracket: { entry: limit('Equity', 'MSFT', 'Buy to Open', 100), exitTif: 'GTC', takeProfit: 500, stopLoss: 50 } as BracketRequest } as Partial<PreviewParams>,
+      sale: msft('Sell to Open'),
+      symbol: () => 'MSFT',
+      left: -1
+    }
+  }
+  for (const [what, { params, sale, symbol, left }] of Object.entries(SENDS))
+    for (const when of ['review', 'send'])
+      for (const reads of [
+        ['positions', 'orders/live'],
+        ['orders/live', 'positions']
+      ])
+        it(`${what}: an outside sale fills at its ${when}, and ${reads[0]} would answer first`, async () => {
+          const d = await boot()
+          const early = when === 'send' ? await d.review(params) : undefined
+          d.sim.push = () => {}
+          const o = d.outside(sale)
+          const { said, order } = await between(
+            d,
+            reads,
+            () => d.sim.fillNow(o.id),
+            async () => (early ? d.send(early) : d.send(await d.review(params)))
+          )
+          if (early) expect(said).toMatchObject({ outcome: 'refused' })
+          else expect(said).toBeString()
+          expect(d.sim.mutations).toHaveLength(0)
+          expect(order).toEqual(['orders/live', 'positions'])
+          expect((await d.brokerage.positions(A1)).find((p) => p.symbol === symbol(d))?.quantity ?? 0).toBe(left)
+        })
+
+  // Exits that work are in the list. Those of an entry that is still filling are only in the bracket's own answer.
+  for (const [entryIs, part, why] of [
+    ['filled', 1, /may already close 1/],
+    ['half filled', 0.5, /filled while its position was being read/]
+  ] as const)
+    it(`a close: the exit of a bracket whose entry is ${entryIs} fills right after the positions were read`, async () => {
+      const d = await boot()
+      const quantity = 1 / part
+      const entry = limit('Equity', 'MSFT', 'Buy to Open', 100)
+      const b = await d.send(await d.review({ operation: 'bracket', bracket: { entry: { ...entry, legs: [{ ...entry.legs[0], quantity }] }, exitTif: 'GTC', takeProfit: 500, stopLoss: 50 } as BracketRequest }))
+      const [trigger, exit] = d.sim.allOrders().filter((o: any) => String(o['complex-order-id']) === b.broker!.complexOrderId)
+      d.sim.fillNow(trigger.id, part)
+      await until(() => d.brokerage.store(A1).positionClaims('MSFT')[0] === 1 && d.brokerage.store(A1).order(String(exit.id))?.status === exit.status)
+      d.sim.mutations.length = 0
+      d.sim.push = () => {}
+      let read = false
+      d.intercept((m, p, go) => {
+        if (m !== 'GET' || p !== 'positions') return undefined
+        return go().then((r) => {
+          if (!read) for (const o of [trigger, exit]) if (o.status !== 'Filled') d.sim.fillNow(o.id)
+          read = true
+          return r
+        })
+      })
+      await expect(d.review({ order: limit('Equity', 'MSFT', 'Sell to Close', 100) })).rejects.toThrow(why)
+      d.intercept(undefined)
+      expect(exit.status).toBe('Filled')
+      expect((await d.brokerage.positions(A1)).find((p) => p.symbol === 'MSFT')?.quantity ?? 0).toBe(0)
+    })
+})

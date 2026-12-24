@@ -195,7 +195,7 @@ function UnusedLink() {
   return (
     <div className="banner bannerWarn" style={{ flex: 'none', padding: '4px 0 4px 12px' }} role="alert" data-testid="link-unused">
       <span style={{ flex: 1, minWidth: 0 }}>
-        A pairing link was opened, but this iPhone is already paired with {server ?? 'a server'}. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.
+        {`A pairing link was opened, but this iPhone is already paired with ${server ?? 'a server'}. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.`}
       </span>
       <button type="button" className="iconBtn" style={{ width: 44, minHeight: 44, flex: 'none' }} onClick={() => opened.set(null)} aria-label="Dismiss" data-testid="link-unused-close">
         ✕

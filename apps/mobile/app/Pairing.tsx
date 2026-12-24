@@ -64,6 +64,12 @@ export function Pairing() {
   }, [shown])
   // Pair uses what the field holds: the server shown is the one of that same link
   const offer = shown && !manual && link === shown ? described(shown) : null
+  // Pair stays in view at the bottom: so must the server it would pair with
+  const card = useRef<HTMLDivElement | null>(null)
+  const offering = !!offer
+  useEffect(() => {
+    if (offering) requestAnimationFrame(() => card.current?.scrollIntoView({ block: 'center' }))
+  }, [shown, offering])
 
   const page = usePage()
   const dark = useDark()
@@ -139,7 +145,7 @@ export function Pairing() {
           </div>
         ) : null}
         {offer ? (
-          <div className="col" style={{ flex: 'none', gap: 6, padding: 12, border: '1px solid var(--accent)', borderRadius: 3, backgroundColor: 'var(--panel-2)' }} role="alert" data-testid="pair-offer">
+          <div className="col" style={{ flex: 'none', gap: 6, padding: 12, border: '1px solid var(--accent)', borderRadius: 3, backgroundColor: 'var(--panel-2)' }} role="alert" data-testid="pair-offer" ref={card}>
             <span className="lbl accent">Opened link</span>
             {offer.refused === undefined ? (
               <>
@@ -149,7 +155,7 @@ export function Pairing() {
                 </span>
                 {offer.name ? (
                   <span className="muted" style={{ fontSize: pt(13), overflowWrap: 'anywhere' }} data-testid="pair-offer-name">
-                    The link calls it “{offer.name}”. Anyone can write a name into a link: go by the address.
+                    {`The link calls it “${offer.name}”. Anyone can write a name into a link: go by the address.`}
                   </span>
                 ) : null}
                 <span className="muted" style={{ fontSize: pt(13) }}>Pair only if that is your own server.</span>

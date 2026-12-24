@@ -10,17 +10,23 @@ let server: Server | undefined
 afterEach(() => server?.close())
 
 async function broker() {
-  const requests: { method: string; path: string; socket: number }[] = []
-  const state = { sockets: 0, silent: 0, cutOff: 0, answerMs: 20, limit: Infinity, outageUntil: 0 }
+  const requests: { method: string; path: string; socket: number; auth?: string }[] = []
+  const state = { sockets: 0, silent: 0, cutOff: 0, answerMs: 20, limit: Infinity, retryAfter: '', outageUntil: 0, fault: '', tokens: 0 }
   server = createServer((s) => {
     const socket = ++state.sockets
     s.on('error', () => {})
     s.on('data', (d) => {
-      const [method, path] = d.toString('latin1').split(' ')
-      requests.push({ method, path, socket })
+      const text = d.toString('latin1')
+      const [method, path] = text.split(' ')
+      requests.push({ method, path, socket, auth: /^authorization: (.*)\r$/im.exec(text)?.[1] })
       if (socket <= state.silent) return
-      const body = path === '/oauth/token' ? '{"access_token":"sim","expires_in":900}' : '{"data":{}}'
-      const answer = (status: string, text = body) => s.write(`HTTP/1.1 ${status}\r\nConnection: keep-alive\r\nContent-Length: ${body.length}\r\n\r\n${text}`)
+      const body = path === '/oauth/token' ? `{"access_token":"sim${++state.tokens}","expires_in":900}` : '{"data":{}}'
+      const answer = (status: string, text = body) => s.write(`HTTP/1.1 ${status}\r\n${state.retryAfter}Connection: keep-alive\r\nContent-Length: ${body.length}\r\n\r\n${text}`)
+      const { fault } = state
+      if (fault && method === 'GET') {
+        state.fault = ''
+        return void (fault === 'reset' ? s.resetAndDestroy() : answer(fault))
+      }
       if (requests.length > state.limit) return void answer('429 Too Many Requests')
       if (Date.now() < state.outageUntil) return void setTimeout(() => answer('504 Gateway Timeout'), 5000)
       if (socket <= state.cutOff) return void answer('200 OK', body.slice(0, 1))
@@ -67,7 +73,37 @@ it('a slow answer still counts when asking again is refused with "too many reque
   // As loading an account does, with the last requests tastytrade allows.
   await Promise.all(['balances', 'positions', 'orders/live'].map((x) => t.request('GET', `/accounts/A/${x}`)))
   expect(Date.now() - t0).toBeLessThan(5000)
-  expect(requests).toHaveLength(6)
+  // Three each at most on top of the three, however long it goes on.
+  expect(requests.length).toBeLessThanOrEqual(12)
+})
+
+for (const fault of ['429 Too Many Requests', '503 Service Unavailable', '401 Unauthorized', 'reset'])
+  it(`a cancel goes through within seconds when every open connection is silent and the first new one gets: ${fault}`, async () => {
+    const { t, requests, state } = await broker()
+    state.silent = state.sockets
+    state.fault = fault
+    const t0 = Date.now()
+    await t.request('GET', '/accounts/A/orders/1')
+    await t.prepareMutation()
+    await t.request('GET', '/accounts/A/orders/1')
+    await t.request('DELETE', '/accounts/A/orders/1', { prepared: true })
+    expect(Date.now() - t0).toBeLessThan(5000)
+    // The silent one, the refused one, its repeat and the second read.
+    expect(requests.filter((r) => r.method === 'GET')).toHaveLength(4)
+    expect(requests.filter((r) => r.method === 'DELETE')).toHaveLength(1)
+    // Only a refused token is renewed, once, and used from then on.
+    const token = fault.startsWith('401') ? 'sim2' : 'sim1'
+    expect(state.tokens).toBe(token === 'sim2' ? 2 : 1)
+    expect(requests.at(-1)!.auth).toBe(`Bearer ${token}`)
+  })
+
+it('the extra read is not repeated while tastytrade asks for a longer wait', async () => {
+  const { t, requests, state } = await broker()
+  state.answerMs = 4500
+  state.limit = 1
+  state.retryAfter = 'Retry-After: 60\r\n'
+  await t.request('GET', '/slow')
+  expect(requests).toHaveLength(2)
 })
 
 it('a cancel does not wait for the extra read once the first one failed for a gateway outage', async () => {

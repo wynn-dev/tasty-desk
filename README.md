@@ -314,7 +314,7 @@ Heavy analysis runs on the server in worker threads and streams progress to the 
 
 ## Develop
 
-Uses [pnpm](https://pnpm.io) (`corepack enable` picks the pinned version) and [Bun](https://bun.sh) 1.4 for the server.
+Uses [pnpm](https://pnpm.io) (`corepack enable` picks the pinned version) and [Bun](https://bun.sh) for the server: the version in `.bun-version`, or newer. The server build refuses an older one.
 
 ```bash
 pnpm install

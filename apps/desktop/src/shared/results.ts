@@ -1,5 +1,6 @@
 import type { LostExit } from '@tasty-desk/core/brackets'
 import { cancelResultText } from '@tasty-desk/core/cancels'
+import { orderStatusText } from '@tasty-desk/core/orderStatus'
 import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
 import type { OrderIntent } from './types'
@@ -72,7 +73,10 @@ export function verdict(i: OrderIntent): Verdict {
   if (failure) return { kind: 'bad', ...parts(failure, ': ') }
   if (i.outcome === 'pending') return { kind: 'ok', text: 'Sending…' }
   if (i.operation === 'cancel') return { kind: 'ok', ...parts(cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : 'Cancelled', ',') }
-  return { kind: 'ok', text: i.operation === 'replace' ? 'Change sent' : `Sent${i.broker?.orderId ? ` #${i.broker.orderId}` : ''}` }
+  const text = i.operation === 'replace' ? 'Change sent' : `Sent${i.broker?.orderId ? ` #${i.broker.orderId}` : ''}`
+  const own = i.broker?.orders?.find((o) => o.id === i.broker!.orderId)
+  // it stays for as long as tastytrade's reports of the order disagree
+  return own?.uncertain ? { kind: 'warn', ...parts(`${text} · ${orderStatusText(own)}`, ' · ') } : { kind: 'ok', text }
 }
 
 /** What came of `r` as its intent is by now. The server's word on it beats why this app thought it was not sent. */
@@ -127,7 +131,7 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
     const v = resultVerdict(r, i)
     // The order may have filled or ended while its confirmation was hidden.
     const status = i?.broker?.status
-    if ((r.unseen || r.unlockedAt) && i?.outcome === 'accepted' && i.operation !== 'cancel' && status && status !== 'Live') v.text += ` · ${status}`
+    if (v.kind === 'ok' && (r.unseen || r.unlockedAt) && i?.outcome === 'accepted' && i.operation !== 'cancel' && status && status !== 'Live') v.text += ` · ${status}`
     lines.push({ ids: idsOf(r, i), at: r.at, fadeAt: resultFadeAt(r, v), accountNumber: r.accountNumber, asked: i ? askedWords(i) : (r.said ?? 'Order'), ...v })
   }
   return lines.sort((a, b) => b.at - a.at)

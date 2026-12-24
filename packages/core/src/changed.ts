@@ -3,7 +3,7 @@
 // changed reads "Cancelled" while it still works. Here the whole chain of
 // changes is followed, through what the account lists and what the server says
 // of each change. One place for every app; pure, unit tested.
-import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, wholeOrder, type OrderVersion } from './orderStatus'
+import { filledText, isDone, isTerminal, orderStatus, orderStatusText, wholeOrder, type OrderVersion } from './orderStatus'
 import { orderRole } from './orders'
 import { changedTerms, partsOf, pricesOf, priceWords, type Changed, type Terms } from './orderWords'
 import { later, replacements, UNSURE, type Seen } from './replaced'
@@ -16,9 +16,7 @@ export interface Result {
   tone: 'ok' | 'wait' | 'bad'
 }
 
-const quantity = (v: OrderVersion) => (v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity)
-/** "1 of 3 filled", or nothing when nothing did. */
-const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${quantityText(executedOf(v))}${quantity(v) ? ` of ${quantityText(quantity(v)!)}` : ''} filled` : '')
+const fillWords = (v: OrderVersion | undefined) => (v ? filledText(v) : '')
 /**
  * "1000002", or "1000002 (1 of 3 filled)": each order says its own fills, which are never added up.
  * One that was replaced and whose own end is not reported yet says so: it may have filled more.
@@ -160,7 +158,7 @@ function standing(accountNumber: string, id: string, seen: Seen) {
   // an order that filled did, whatever was asked of it
   const change = v && orderStatus(v) === 'Filled' ? undefined : changes.find((i) => targetOf(i) === shown && !listed(i))
   const ended = all.filter((x) => before.get(x) === shown).map((x) => ({ id: x, v: stateOf(x) }))
-  const tone: Result['tone'] = change || !v || chain.unsure ? 'wait' : isDone(v) ? (orderStatus(v) === 'Filled' ? 'ok' : 'bad') : fillWords(v) ? 'wait' : 'ok'
+  const tone: Result['tone'] = change || !v || chain.unsure ? 'wait' : isDone(v) && orderStatus(v) !== 'Filled' ? 'bad' : v.uncertain || (!isDone(v) && fillWords(v)) ? 'wait' : 'ok'
   return { ...chain, path, v, change, ended, tone }
 }
 
@@ -199,7 +197,7 @@ function lineOf(accountNumber: string, id: string, all: Seen, was: Terms | undef
   const { path, v, change, shown, unsure, stateOf, ended, tone: stands } = standing(accountNumber, id, all)
   if (!path.length && !change && !ended.length) return undefined
   // one that works is as good on its ticket when some of it filled, as it is unchanged
-  const tone = !change && !unsure && v && !isDone(v) ? 'ok' : stands
+  const tone = !change && !unsure && v && !v.uncertain && !isDone(v) ? 'ok' : stands
   const stateText = (x: OrderVersion | undefined) => (!x ? 'not known yet' : isDone(x) || !fillWords(x) ? orderStatusText(x) : `${orderStatusText(x)}, ${fillWords(x)}`)
   const others = ended.map((x) => ` · change #${x.id} ${stateText(x.v)}`).join('')
   const order = `order #${shown}${path.length ? `, was ${path.map((x) => `#${named(x, stateOf(x), true)}`).join(', ')}` : ''}${others}`

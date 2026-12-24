@@ -1344,7 +1344,7 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
       await waitFor(() => order(now)?.missingLegs?.length === 1, 3000, 'the leg to be missing')
       expect(order(now)).toMatchObject({ status: 'Filled', legs: [{ symbol: 'SPY   270115C00660000' }] })
       const said = await told(id, now)
-      expect(said).toMatchObject({ row, status: 'Filled, unconfirmed', at: '—' })
+      expect(said).toMatchObject({ row, status: "Filled, unconfirmed · Tastytrade's reports of it disagree: one leaves out Buy to Open SPY 01/15/27 665C", at: '—' })
       expect(said.ticket).toMatch(/660.*665/)
     })
     await waitFor(() => !order(now)!.uncertain, 6000, 'the whole report')

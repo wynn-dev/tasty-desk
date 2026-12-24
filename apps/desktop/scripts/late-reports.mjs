@@ -12,6 +12,7 @@
 //   hold                           the report of the next cancelled order is held back
 //   release                        and now arrives, as it was
 //   miss                           the report that the next new order works is lost
+//   blur <type> <status> [new type] [price]   from now on tastytrade lists it so, without its legs
 //   book                           nothing: the answer lists every order as the broker has it
 import { createInterface } from 'node:readline'
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
@@ -60,6 +61,12 @@ try {
     hold: () => next.add('hold'),
     miss: () => next.add('miss'),
     release: () => held.splice(0).forEach((data) => push('Order', data)),
+    blur: (type, status, to = type, price) => {
+      const o = works(type)
+      const said = { ...o, status, 'order-type': to, ...(price && { price, 'price-effect': 'Credit' }), legs: [], 'updated-at': Date.now() + 1 }
+      sim.orders.set(o.id, said)
+      push('Order', said)
+    },
     book: () => {}
   }
   console.log(JSON.stringify([link(), link()]))

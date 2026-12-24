@@ -951,10 +951,10 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
   if (intent.gone) return <div className="warn-box">{plainWords(intent.error ?? '')}</div>
   if (o === 'accepted' || o === 'pending') {
     const exits = changedExits(intent, seen)
-    // an order that ended without filling whole is no success, whoever ended it, nor is a change whose result is not known
+    // an order that ended without filling whole is no success, whoever ended it, nor is one whose reports disagree, nor a change whose result is not known
     // `broker.status` is in words: "Cancelled, 5 of 10 filled"
     const own = intent.broker && (intent.broker.orders.find((x) => x.id === id) ?? { status: intent.broker.status ?? '' })
-    const good = [changed, ...exits].every((x) => !x || x.tone === 'ok') && (!!changed || !own || !isDone(own) || orderStatus(own) === 'Filled')
+    const good = [changed, ...exits].every((x) => !x || x.tone === 'ok') && (!!changed || !own || (!('uncertain' in own && own.uncertain) && (!isDone(own) || orderStatus(own) === 'Filled')))
     return (
       <div className={good ? 'ok-box' : 'warn-box'}>
         {text}

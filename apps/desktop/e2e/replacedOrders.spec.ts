@@ -263,3 +263,49 @@ test('two changes in a row after four of ten filled say the fills that are known
     await expect(says()).toContainText('was #1000001, #1000000 (4 of 10 filled)')
     for (const page of both) await expect((await ordersOf(page, 'All')).filter({ hasText: '400.00 db' })).toContainText('Cancelled, 4 of 10 filled')
   }))
+
+// one report that disagrees with those before it, or lacks a part, leaves the order in doubt
+test('an order cancelled by a report that lacks its legs keeps what filled, is no success, and says what is in doubt', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    await expect(says()).toHaveClass(/ok-box/)
+    const both = await twoWindows()
+    await happens('part', 'blur Limit Cancelled')
+    for (const page of both) {
+      const row = await ordersOf(page, 'All')
+      await expect(row).toContainText('Buy to Open 10 MSFT')
+      await expect(row).toContainText('Cancelled, 4 of 10 filled, unconfirmed')
+      await expect(row).toHaveAttribute('title', "Tastytrade's reports of it disagree: one can't be read (legs)")
+    }
+    await expect(says()).toHaveText('Sent #1000000 · Cancelled, 4 filled, unconfirmed')
+    await expect(says()).toHaveClass(/warn-box/)
+    await picture('cancelled-in-doubt')
+  }))
+
+test('a working order in doubt is not shown as sent and done: its result stays, and says so', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    await happens('blur Limit Live')
+    await expect(says()).toHaveText('Sent #1000000 · Live, unconfirmed')
+    await expect(says()).toHaveClass(/warn-box/)
+    await panel(a.page, 'ticket').getByRole('button', { name: 'New order' }).click()
+    await expect(results(a.page)).toContainText('Sent #1000000 · Live, unconfirmed')
+  }))
+
+test('a stop of which one report says that it is a limit is not relied on, and its row says what is in doubt', () =>
+  withLateReports(async ({ happens }) => {
+    await sent(true)
+    await happens('fill Limit')
+    const both = await twoWindows()
+    await working(both, '900.00', '300.00')
+    await happens('blur Stop Live Limit 850')
+    for (const page of both) {
+      await expect(results(page)).toHaveCount(1)
+      await expect(results(page)).toContainText('Stop loss not confirmed')
+      await expect(page.locator('.order-results')).not.toContainText(LOST)
+      const row = (await ordersOf(page, 'Working')).filter({ hasText: '300.00' })
+      await expect(row).toContainText('Live, unconfirmed')
+      await expect(row).toHaveAttribute('title', /disagree: .*the order type is Limit in the last one, and the price is 850 in the last one/)
+    }
+    await picture('stop-in-doubt')
+  }))

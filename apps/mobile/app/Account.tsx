@@ -391,8 +391,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
           <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
             <span style={{ fontSize: pt(12.5) }}>{orderWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>
-              #{o.id} · {!o.orderType && 'TYPE UNKNOWN · '}{replacement?.text ?? doneStatus(o)}
-              {o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : ''}
+              #{o.id} · {!o.orderType && 'TYPE UNKNOWN · '}{doneStatus(o, replacement?.text)}
             </span>
             <LostState order={o} />
             <CancelState order={o} />

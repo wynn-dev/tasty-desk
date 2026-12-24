@@ -132,12 +132,21 @@ export const isDone = (o: OrderVersion) => isTerminal(orderStatus(o))
 /** A quantity with all the decimals an order can have (8), so that two are shown the same only when they are: "1", "1.0000004". */
 export const quantityText = (x: number) => x.toFixed(8).replace(/\.?0+$/, '')
 
-/** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree ("Live, unconfirmed"). */
-export function orderStatusText(v: OrderVersion): string {
+/**
+ * "4 of 10 filled", or nothing when nothing did. While its reports disagree, how
+ * much it is for in all is said only when it is more than what filled: one that
+ * says 4 with 4 filled may be for 10.
+ */
+export function filledText(v: OrderVersion & Partial<Legs>): string {
+  const o = v.legs ? wholeOrder({ ...v, legs: v.legs }) : v
+  const filled = executedOf(o)
+  if (filled <= QTY_EPS) return ''
+  const total = !o.legs ? o.quantity : o.legs.every((l) => l.quantity > 0) ? o.legs.reduce((a, l) => a + l.quantity, 0) : undefined
+  return `${quantityText(filled)}${total && !(v.uncertain && total <= filled + QTY_EPS) ? ` of ${quantityText(total)}` : ''} filled`
+}
+
+/** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree says that too ("Live, unconfirmed", "Cancelled, 4 of 10 filled, unconfirmed"). */
+export function orderStatusText(v: OrderVersion & Partial<Legs>): string {
   const status = orderStatus(v) || 'Status unknown'
-  if (v.uncertain || v.notFound) return `${status}, unconfirmed`
-  const filled = executedOf(v)
-  if (status === 'Filled' || !isTerminal(status) || filled <= QTY_EPS) return status
-  const total = v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity
-  return `${status}, ${quantityText(filled)}${total ? ` of ${quantityText(total)}` : ''} filled`
+  return [status, status !== 'Filled' && isTerminal(status) && filledText(v), (v.uncertain || v.notFound) && 'unconfirmed'].filter(Boolean).join(', ')
 }

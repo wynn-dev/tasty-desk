@@ -151,9 +151,9 @@ export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Chang
   const next: TicketDraft = {
     ...d,
     ...(order && {
-      quantity: order.legs.length ? unitsOf(order.legs.map((l) => l.quantity)) : d.quantity,
-      orderType: order.orderType as OrderType,
-      tif: order.timeInForce as TimeInForce,
+      quantity: order.legs.length && order.legs.every((l) => l.quantity > 0) ? unitsOf(order.legs.map((l) => l.quantity)) : d.quantity,
+      orderType: (order.orderType ?? d.orderType) as OrderType,
+      tif: (order.timeInForce ?? d.tif) as TimeInForce,
       gtdDate: order.gtcDate,
       limit: order.price,
       stop: order.stopTrigger,

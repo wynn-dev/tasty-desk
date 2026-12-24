@@ -3,6 +3,7 @@ import { isDone, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText, w
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { contractOf, doubtText, orderListNotice, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
+import { commaRefused, parsePrice, plainText, USE_POINT } from '@tasty-desk/core/typed'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
@@ -13,6 +14,7 @@ import { AskDismiss } from '../components/AskDismiss'
 import { CancelDialog } from '../components/CancelDialog'
 import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
+import { NumberField } from '../components/NumberField'
 import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
 import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings, useStatus } from '../store/app'
@@ -131,7 +133,8 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   }, [editable, busy])
 
   const startEdit = () => {
-    setPrice(String((isStop ? o.stopTrigger : o.price) ?? ''))
+    const now = isStop ? o.stopTrigger : o.price
+    setPrice(now === undefined ? '' : plainText(now))
     setErr(null)
     setEditing(true)
   }
@@ -146,9 +149,11 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
 
   // Step 1: review the change on the server (a replace intent with its dry-run).
   const reviewChange = async () => {
-    const p = Number(price)
+    const p = parsePrice(price)
     if (busy) return
-    if (!price.trim() || !Number.isFinite(p) || p < 0) return setErr(`Enter a ${priceName}, for example ${fmtExact((isStop ? o.stopTrigger : o.price) ?? 1)}`)
+    if (commaRefused(price)) return setErr(USE_POINT)
+    // only a spread's net price can be zero
+    if (p === undefined || !Number.isFinite(p) || (p === 0 && (isStop || o.legs.length === 1))) return setErr(`Enter a ${priceName}, for example ${fmtExact((isStop ? o.stopTrigger : o.price) ?? 1)}`)
     setErr(null)
     setBusy(true)
     const token = ++reviewToken.current
@@ -219,14 +224,14 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
           change ? (
             <b className="frozen-price">{fmtExact(frozenPrice(change))}</b>
           ) : (
-            <input
+            <NumberField
               className="inline-num"
               autoFocus
               aria-label={`New ${priceName}`}
-              value={price}
+              text={price}
               readOnly={busy}
               aria-busy={busy}
-              onChange={(e) => (setPrice(e.target.value), setErr(null))}
+              onText={(text) => (setPrice(text), setErr(null))}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.repeat) void reviewChange()
                 if (e.key === 'Escape') discard()

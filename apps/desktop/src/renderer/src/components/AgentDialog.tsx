@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
+import { plainNumber } from '@tasty-desk/core/typed'
 import { AGENT_PERMISSIONS, type AgentSettings, type InstrumentType } from '@shared/types'
 import { tasty } from '../api'
 import { updateAgent, useAccount, useAgent, useSettings, useStatus } from '../store/app'
 import { cleanError } from './common'
 import { Modal } from './Modal'
+import { NumberField } from './NumberField'
 
 const INSTRUMENTS: InstrumentType[] = ['Equity', 'Equity Option', 'Future', 'Future Option', 'Cryptocurrency']
 
-function NumberField({
+function NumberSetting({
   label,
   value,
   onCommit,
@@ -23,8 +25,8 @@ function NumberField({
   const [text, setText] = useState(String(value))
   useEffect(() => setText(String(value)), [value])
   const commit = () => {
-    const v = Number(text)
-    if (text.trim() === '' || !Number.isFinite(v) || v === value) return setText(String(value))
+    const v = plainNumber(text)
+    if (v === undefined || !Number.isFinite(v) || v === value) return setText(String(value))
     void onCommit(v).catch(() => setText(String(value)))
   }
   return (
@@ -32,12 +34,10 @@ function NumberField({
       {label}
       <span>
         {prefix}
-        <input
+        <NumberField
           name={name}
-          className="num"
-          value={text}
-          inputMode="decimal"
-          onChange={(e) => setText(e.target.value)}
+          text={text}
+          onText={setText}
           onBlur={commit}
           onKeyDown={(e) => e.key === 'Enter' && commit()}
         />
@@ -204,8 +204,8 @@ export function AgentDialog({ onClose }: { onClose: () => void }) {
           Ask me to approve every agent order, change and cancel
         </label>
         <div className="agent-limits">
-          <NumberField name="agent-max-notional" label="Net premium cap per order" prefix="$" value={s.maxNotional} onCommit={(maxNotional) => update({ maxNotional })} />
-          <NumberField
+          <NumberSetting name="agent-max-notional" label="Net premium cap per order" prefix="$" value={s.maxNotional} onCommit={(maxNotional) => update({ maxNotional })} />
+          <NumberSetting
             name="agent-rate"
             label="Order actions per minute"
             value={s.maxActionsPerMinute}

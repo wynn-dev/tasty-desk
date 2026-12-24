@@ -14,6 +14,7 @@ import { tradeKeyReason } from '../lib/gate'
 import { haptic } from '../lib/haptics'
 import { intents } from '../lib/intents'
 import { lock, unlock } from '../lib/lock'
+import { LockWindow } from '../lib/lockWindow'
 import { answerApproval, approvalReview, approvalWords } from '../lib/orders'
 import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
@@ -96,8 +97,14 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   const terms = [a.id, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
   // a tap beside it, or a swipe, rejects: that too takes a request that was seen
   const { rule: dismiss } = usePress(terms, useVisible(Infinity) && !busy)
+  const dismissed = async () => {
+    const at = performance.now()
+    // it ends here, but counts from when the finger went down; not known: it does not count
+    const age = await LockWindow?.touchAge()
+    if (age !== undefined && dismiss.counts(at - age)) void respond(false)
+  }
   return (
-    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : dismiss.counts() && void respond(false))}>
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void dismissed())}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>

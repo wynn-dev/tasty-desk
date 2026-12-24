@@ -44,7 +44,8 @@ vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {}
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
 vi.mock('../lib/device', () => ({ biometry: () => ({ name: 'Face ID', state: 'ready' }), authenticate: async () => 'ok' }))
-vi.mock('../lib/lockWindow', () => ({ LockWindow: undefined }))
+const finger = vi.hoisted(() => ({ down: 0 }))
+vi.mock('../lib/lockWindow', () => ({ LockWindow: { update: async () => {}, onUnlock() {}, onUse() {}, touchAge: async () => performance.now() - finger.down } }))
 vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, stats: {}, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs() {}, useNetPrices: () => undefined }))
 vi.mock('../lib/conn', async () => {
@@ -217,12 +218,20 @@ it('Approve counts from when its warnings are read, not from when the request ca
 it('a swipe meant for the screen before does not reject a request; one after it was seen does', async () => {
   await show(createElement(ApprovalSheet))
   await act(async () => approvals.set([ask('a')]))
-  const swipe = () => act(async () => screen!.root.findAll((x) => x.type === 'section')[0].props.onOpenChange(false))
+  const swipe = async (ms: number) => {
+    finger.down = performance.now()
+    await wait(ms)
+    await act(async () => screen!.root.findAll((x) => x.type === 'section')[0].props.onOpenChange(false))
+  }
   await wait(300)
-  await swipe()
+  await swipe(50)
   expect(did.answered).toEqual([])
-  await wait(1000)
-  await swipe()
+  // begins at 850 ms, while it cannot be answered yet, and ends at 1,200
+  await wait(500)
+  await swipe(350)
+  expect(did.answered).toEqual([])
+  expect(under('approval-reject').props.disabled).toBe(false)
+  await swipe(350)
   expect(did.answered).toEqual(['a rejected'])
 })
 

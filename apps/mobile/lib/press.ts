@@ -9,8 +9,8 @@ export interface PressRule {
   shown(): void
   /** out of view, or off */
   hidden(): void
-  /** Does this click count? Asked once per click. */
-  counts(): boolean
+  /** Does this press count? Asked once per press. `began`: when it did, if that was earlier (a swipe) */
+  counts(began?: number): boolean
 }
 
 export function pressRule(now: () => number): PressRule {
@@ -18,8 +18,8 @@ export function pressRule(now: () => number): PressRule {
   return {
     shown: () => void (since = now()),
     hidden: () => void (since = Infinity),
-    counts() {
-      if (now() - since < SEEN_MS) return false
+    counts(began = now()) {
+      if (began - since < SEEN_MS) return false
       // answered: whatever is next is seen first
       since = now()
       return true

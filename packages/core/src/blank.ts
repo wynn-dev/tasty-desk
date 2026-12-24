@@ -1,10 +1,13 @@
 // The secrets this process holds for tastytrade, and the one function that
 // takes them out of text. tastytrade and the quote feed word their own errors,
-// and an error can repeat the request that caused it. So whatever leaves the
-// process as text (a log line, command output, a message to a device, an
-// answer to an AI agent, the audit log) goes through `blankSecrets` on its way
-// out. Errors themselves are left alone: their type, status and text stay as
-// tastytrade gave them for the code that reads them.
+// and an error can repeat the request that caused it. So the HTTP transport
+// takes them out of an error answer before it becomes an error (http.ts,
+// `hide`): an order's error is saved and shown long after anything remembers
+// the token. And whatever leaves the process as text (a log line, command
+// output, a message to a device, an answer to an AI agent, the audit log) goes
+// through `blankSecrets` on its way out, for text from anywhere else. Only
+// the place of a secret changes: an error's type, status, code and the rest
+// of its text stay as tastytrade gave them.
 
 export type SecretKind = 'client secret' | 'refresh token' | 'access token' | 'quote token'
 
@@ -58,4 +61,12 @@ export function blankSecrets(text: string): string {
     from = at + length
   }
   return out + text.slice(from)
+}
+
+/** The same for an answer of any shape: every text in it, the names of its fields included. */
+export function blankSecretsIn<T>(value: T): T {
+  if (typeof value === 'string') return blankSecrets(value) as T
+  if (Array.isArray(value)) return value.map((v) => blankSecretsIn(v)) as T
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [blankSecrets(k), blankSecretsIn(v)])) as T
+  return value
 }

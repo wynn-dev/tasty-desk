@@ -9,6 +9,16 @@ files:
   - package.json
   # Bundled into out/main by electron-vite; their TypeScript sources are not needed at runtime.
   - '!node_modules/@tasty-desk/**'
+# The built app runs only as Tasty Desk, from its own unmodified code: not as plain
+# Node, and without Node's debugger. scripts/check-fuses.mjs checks every release.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  # The window loads from file://.
+  grantFileProtocolExtraPrivileges: true
 mac:
   category: public.app-category.finance
   icon: build/icon.icns

@@ -1,6 +1,8 @@
 import { expect, test } from 'one/test'
-import { exists, fixture, shows, type, until } from './support/app'
-import { testServer } from './support/server'
+import { exists, fixture, openLink, refixture, shows, type, until } from './support/app'
+import { testServer, type TestServer } from './support/server'
+
+const devices = (s: TestServer) => (JSON.parse(s.cli(['devices', 'list', '--json'])) as unknown[]).length
 
 // Pair a new install once with a link, register the biometric trade key, land on live data.
 test(
@@ -31,6 +33,83 @@ test(
     expect(!!me).toBe(true)
     expect(me!.tradeKey).toBe(true)
     expect(me!.permissions).toEqual(['read', 'preview', 'trade', 'modify'])
+  },
+  { targets: ['ios'] }
+)
+
+// A link opened from outside the app (the Camera's scan, a message, a web page) is not the person's own doing yet.
+test(
+  'pairing: an opened link shows the server and waits for Pair',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed' })
+    await until(app, shows(app, 'Pair with your server'), 'pairing screen')
+    const before = devices(s)
+
+    // a code that is no longer good: shown all the same, and refused when Pair is pressed
+    openLink(s.pairLink().replace(/code=[^&]+/, 'code=AAAAA-AAAAA'))
+    await until(app, exists(app, 'pair-offer'), 'the opened link')
+    await app.getByTestId('pair-submit').tap()
+    await until(app, exists(app, 'pair-error'), 'pairing error')
+
+    // a second link takes the place of the first
+    openLink(s.pairLink())
+    await until(app, async () => (await app.getByTestId('pair-error').count()) === 0, 'the second link')
+    // each a whole line of the card: the runner reads text() of controls only
+    await until(app, shows(app, s.url), 'the address of the server')
+    expect(await app.getByTestId('pair-offer-address').count()).toBe(1)
+    expect(await shows(app, 'The link calls it “Test desk”. Anyone can write a name into a link: go by the address.')()).toBe(true)
+    await app.clock.advance(3000)
+    expect(await app.getByText('Pair with your server').count()).toBe(1)
+    expect(devices(s)).toBe(before)
+
+    await app.getByTestId('pair-submit').tap()
+    await until(app, exists(app, 'tab-watch'), 'the desk')
+    expect(devices(s)).toBe(before + 1)
+  },
+  { targets: ['ios'] }
+)
+
+test(
+  'pairing: a link opened while paired changes nothing, and is not used after Unpair',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', pair: s.pairLink() })
+    await until(app, exists(app, 'tab-watch'), 'the desk')
+    const before = devices(s)
+
+    openLink(s.pairLink())
+    const unused = 'A pairing link was opened, but this iPhone is already paired with Test desk. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.'
+    await until(app, shows(app, unused), 'the note of a link that was not used')
+    expect(await app.getByTestId('link-unused').count()).toBe(1)
+    expect(await app.getByTestId('tab-watch').count()).toBe(1)
+
+    // unpairs as Settings › Unpair does (lib/conn.ts unpair)
+    await refixture(app, { reset: '1' })
+    await until(app, shows(app, 'Pair with your server'), 'pairing screen')
+    await app.clock.advance(3000)
+    expect(await app.getByText('Pair with your server').count()).toBe(1)
+    expect(await app.getByTestId('pair-offer').count()).toBe(0)
+    expect(devices(s)).toBe(before)
+  },
+  { targets: ['ios'] }
+)
+
+// Any other tastydesk:// link is no screen of the app: nothing changes.
+test(
+  'links: a link that is no pairing link leaves the app as it was',
+  async () => {
+    const s = await testServer()
+    const app = await fixture({ reset: '1', canvas: '0', biometry: 'pass', lock: '0', later: '1', pose: 'closed', pair: s.pairLink() })
+    await until(app, exists(app, 'tab-watch'), 'the desk')
+    await app.getByTestId('open-settings').tap()
+    await until(app, exists(app, 'settings-conn'), 'Settings')
+    for (const link of ['tastydesk://hello', 'tastydesk://nosuchroute/deeper?x=1', 'tastydesk:///pairing']) {
+      openLink(link)
+      await app.clock.advance(2000)
+      expect(await app.getByTestId('settings-conn').count()).toBe(1)
+      expect(await app.getByTestId('link-unused').count()).toBe(0)
+    }
   },
   { targets: ['ios'] }
 )

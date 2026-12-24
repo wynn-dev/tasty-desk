@@ -455,9 +455,9 @@ for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1
     await orders.getByLabel('New limit price').press('Enter')
     await expect(orders.locator('.frozen-change')).toContainText('to 1.50')
     expect(await reviewFaults(at), 'alone').toEqual([])
-    // answers get lost while it is read
+    // answers get lost while it is read, all about other orders: a change waits for a cancel of its own
     for (let n = 1; n <= 3; n++) {
-      await phoneCancels(phone, ids[n - 1]!)
+      await phoneCancels(phone, ids[n + 2]!)
       await expect(orders.locator('.inflight-row')).toHaveCount(n)
       expect(await reviewFaults(at), `with ${n} unknown`).toEqual([])
     }

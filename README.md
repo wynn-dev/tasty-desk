@@ -74,7 +74,7 @@ The simulator never shares anything with your live server. It keeps its own devi
 
 One server runs per data folder. A second `tdsrv start` stops with a message that names the one already running.
 
-The server keeps 8 MB of the disk for itself in `disk-reserve` in the data folder, so that cancels can still be saved and sent when the disk is full. New orders and changes are refused until there is room again. Both apps warn below 500 MB. Don't delete the file: it is all that keeps cancels working then.
+The server keeps 8 MB of the disk for itself in `disk-reserve` in the data folder, so that cancels can still be saved and sent when the disk is full. New orders and changes are refused until there is room again. Both apps warn below 500 MB. Don't delete the file: it is all that keeps cancels working then. On a disk with snapshots, such as a Mac with local Time Machine snapshots, the space it gives up may not come free: if a cancel is refused because the disk is full, cancel the order in tastytrade's own app.
 
 **Devices stay paired when upgrading from 0.2.0 or 0.2.1.**
 

@@ -19,6 +19,8 @@ export interface SentAction {
   settledAt?: number
   /** why it certainly never went out, while its server still has only the review */
   notSent?: string
+  /** what was known of it when its owner last saw or closed that; see `untold` */
+  told?: string
 }
 
 const KEY = 'td.sent'
@@ -50,6 +52,8 @@ export function noteSent(a: SentAction) {
 }
 /** The server turned it away: nothing went out, whatever else it says of the review. */
 export const noteNotSent = (id: string, notSent: string) => saveSent(sent.get().map((a) => (a.id === id ? { ...a, notSent } : a)))
+/** Its owner has seen, or closed, what is known of it now. */
+export const noteTold = (id: string, told: string) => saveSent(sent.get().map((a) => (a.id === id ? { ...a, told } : a)))
 export const dropSent = (id: string) => saveSent(sent.get().filter((a) => a.id !== id))
 
 const sentAs = (id: string) => sent.get().find((a) => a.id === id)

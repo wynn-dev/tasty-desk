@@ -100,6 +100,13 @@ const saved = () => disk().map((a) => a.id)
 /** What the owner is shown and has to look at: results in words, and sends nobody answered for. */
 const notices = () => app.intents.get().filter((i) => app.isOpen(i, world.device)).map((i) => app.outcomeOf(i).text)
 const waiting = () => app.unanswered(app.sent.get(), app.intents.get(), world.server.id, world.server.env).map((a) => a.id)
+/** The strips on every screen: which send, and what is said of it. */
+const strips = () => app.untold(app.sent.get(), app.intents.get(), app.noRecord.get(), world.server.id, world.server.env, world.device).map((u) => [u.sent.id, u.intent ? app.outcomeOf(u.intent).text : u.state])
+/** The ✕ of each strip. */
+const closeStrips = async () => {
+  for (const u of app.untold(app.sent.get(), app.intents.get(), app.noRecord.get(), world.server.id, world.server.env, world.device)) app.noteTold(u.sent.id, u.state)
+  await settle()
+}
 const settle = () => vi.advanceTimersByTimeAsync(0)
 /** The server reports the intent as this. */
 const now = (x: Partial<OrderIntent>, server = world.server) => server.intents.set('i1', { ...server.intents.get('i1')!, updatedAt: server.intents.get('i1')!.updatedAt + 10, ...x })
@@ -285,6 +292,141 @@ describe('after a force quit', () => {
     await settle()
     expect(notices()).toEqual([])
     expect(saved()).toEqual([])
+  })
+})
+
+describe('the strip on every screen after the app was killed', () => {
+  const REVIEW = { createdAt: 1_800_000_000_000, expiresAt: 1_800_000_120_000, updatedAt: 1_800_000_000_000 }
+  const CHECKED = expect.stringMatching(/^Outcome unknown. The server is checking/)
+  /** The app is killed as the send leaves: nothing of what comes after reaches it. */
+  async function killMidSend(x: Partial<OrderIntent> = {}, id = 'i1') {
+    world.server.intents.set(id, intentOf({ id, ...REVIEW, ...x }))
+    app.noteSent({ id, serverId: world.server.id, env: world.server.env as never, deviceId: world.device, sentAt: Date.now() })
+    // no strip while the screen it was sent from says it
+    expect(strips()).toEqual([])
+  }
+
+  it('says no more than that it was sent, until the server answers', async () => {
+    await killMidSend()
+    world.server.down = true
+    await forceQuit()
+    expect(strips()).toEqual([['i1', 'unknown']])
+    world.server.down = false
+    now({ outcome: 'accepted', broker: broker({ orders: [order('Live')] }) })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(strips()).toEqual([['i1', 'Sent · order 7']])
+    expect(world.sends).toEqual([])
+  })
+
+  it('killed before it left: being checked, and then that it never went out', async () => {
+    await killMidSend()
+    await forceQuit()
+    expect(strips()).toEqual([['i1', CHECKED]])
+    now({ outcome: 'expired' })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(strips()).toEqual([['i1', 'Never went out: the review expired']])
+  })
+
+  it.each<[string, Partial<OrderIntent>, RegExp]>([
+    ['on its way', { outcome: 'pending' }, /^Sending/],
+    ['unknown to the server too', { outcome: 'unknown' }, /^Outcome unknown. The server is checking/],
+    ['filled', { outcome: 'accepted', broker: broker({ orders: [order('Filled', 10)] }) }, /^Filled/],
+    ['rejected', { outcome: 'rejected', error: 'No buying power' }, /^Rejected: No buying power/],
+    ['refused', { outcome: 'refused', error: 'Changed since the review' }, /^Never went out: Changed/]
+  ])('%s while the app was dead: told on every start until it is closed, and then not again', async (_, x, words) => {
+    await killMidSend(x)
+    for (let starts = 0; starts < 2; starts++) {
+      await forceQuit()
+      expect(strips()).toEqual([['i1', expect.stringMatching(words)]])
+    }
+    await closeStrips()
+    expect(strips()).toEqual([])
+    // also before the server has said it again
+    world.server.down = true
+    await forceQuit()
+    expect(strips()).toEqual([])
+    world.server.down = false
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(strips()).toEqual([])
+    // Orders keeps its notice, with what can be done about it
+    expect(notices()).toHaveLength(1)
+  })
+
+  it('closed while nothing was known: what became of it is told', async () => {
+    await killMidSend({ outcome: 'unknown' })
+    world.server.down = true
+    await forceQuit()
+    await closeStrips()
+    world.server.down = false
+    await connect()
+    // the server knows no more than the phone did
+    expect(strips()).toEqual([])
+    await heard({ outcome: 'rejected', error: 'No buying power' })
+    expect(strips()).toEqual([['i1', 'Rejected: No buying power']])
+  })
+
+  it('hidden in Orders, it goes here too', async () => {
+    await killMidSend({ outcome: 'rejected', error: 'No buying power' })
+    await forceQuit()
+    await app.acknowledge(app.intents.get()[0])
+    await settle()
+    expect([strips(), notices()]).toEqual([[], []])
+  })
+
+  it('its server has no record of it: said so, until it is closed or let go', async () => {
+    await killMidSend()
+    world.server.intents.clear()
+    await forceQuit()
+    expect(strips()).toEqual([['i1', 'gone']])
+    await closeStrips()
+    expect([strips(), waiting()]).toEqual([[], ['i1']])
+  })
+
+  it('two sends: one strip each, whichever account is selected', async () => {
+    await killMidSend({ outcome: 'unknown' })
+    await killMidSend({ outcome: 'rejected', error: 'No buying power', accountNumber: 'SIM0002' }, 'i2')
+    await forceQuit()
+    app.applyAccounts([{ accountNumber: 'SIM0002', accounts: [], positions: [], orders: [] } as unknown as AccountSnapshot], 'SIM0002')
+    await settle()
+    expect(strips()).toEqual([['i1', CHECKED], ['i2', 'Rejected: No buying power']])
+  })
+
+  it('nothing on a phone that is not paired, or with another server; again once it is back', async () => {
+    const home = world.server
+    await killMidSend({ outcome: 'unknown' })
+    await forceQuit()
+    expect(app.untold(app.sent.get(), app.intents.get(), [], undefined, undefined, undefined)).toEqual([])
+    app.clearIntents()
+    await connect(serverOf('other'), 'dev_9')
+    expect(strips()).toEqual([])
+    app.clearIntents()
+    await connect(home, 'dev_2')
+    expect(strips()).toEqual([['i1', CHECKED]])
+  })
+
+  it('an answer that was lost, read on the ticket and still unknown: told again, as the ticket is empty now', async () => {
+    await confirm('place', {}, () => (world.onSend = () => { throw world.error(ERR.connectionLost, 'The connection was lost') }))
+    await see('place')
+    expect(strips()).toEqual([])
+    await forceQuit()
+    expect(strips()).toEqual([['i1', CHECKED]])
+  })
+
+  it('a result that was read before is not told again, and a newer one is', async () => {
+    await confirm('place', {}, () => (world.onSend = () => { throw world.error(ERR.connectionLost, 'The connection was lost') }))
+    await heard({ outcome: 'accepted', broker: broker({ orders: [order('Live')] }) })
+    await see('place')
+    await forceQuit()
+    expect(strips()).toEqual([])
+    now({ outcome: 'rejected', error: 'Exchange closed' })
+    await forceQuit()
+    expect(strips()).toEqual([['i1', 'Rejected: Exchange closed']])
+  })
+
+  it('an order that was answered as asked is no news', async () => {
+    await confirm('place', { outcome: 'accepted', broker: broker({ orders: [order('Live')] }) })
+    await forceQuit()
+    expect(strips()).toEqual([])
   })
 })
 

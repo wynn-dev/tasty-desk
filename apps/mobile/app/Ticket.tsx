@@ -439,6 +439,19 @@ function SentOrder({ phase: p }: { phase: Sent }) {
   return <>{signedWords(now ? { ...p, label: describeChanged(p.intent, now) } : p)}</>
 }
 
+/** Longer than a send takes on a good connection. */
+const QUICK_MS = 3000
+
+/** Above an order being sent: it may be out already, so it never says that it is not. */
+function SendingHeading() {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), QUICK_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  return <span className="lbl accent">{slow ? 'Being sent · outcome not known yet' : 'Review passed · being sent'}</span>
+}
+
 function ReviewPanel({ gate }: { gate: Gate }) {
   const p = useStore(ticketPhase)
   const visible = useVisible()
@@ -473,7 +486,7 @@ function ReviewPanel({ gate }: { gate: Gate }) {
     )
   return (
     <div className="section" data-testid="ticket-review-result">
-      <span className="lbl up">Review passed · not sent yet</span>
+      {p.kind === 'sending' ? <SendingHeading /> : <span className="lbl up">Review passed · not sent yet</span>}
       <IntentReview intent={p.intent} />
       <span className="faint" style={{ fontSize: pt(11) }}>
         Any change to the ticket cancels this review.

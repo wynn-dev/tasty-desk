@@ -3,9 +3,11 @@
 // storage, Face ID, the Secure Enclave keys and the native lock window.
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { AccountStore, mapOrder } from '@tasty-desk/core'
 import type { BracketRequest, Order, OrderIntent, OrderRequest, Position } from '@tasty-desk/core/types'
 import { rawToDer, type DeviceSigner } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
+import { device, fixture, limitBuy, rawOrder } from './fakeBroker'
 import { makeSigner, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
 const A1 = '5WT00001'
@@ -1379,6 +1381,23 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
     expect(dropped).toEqual([])
   }, 15_000)
 
+  it('a short Filled report without a symbol cannot end the bracket', async () => {
+    const { id, group, profit, now, said, dropped, done } = await oneExit(0.6)
+    const short = (o: any) => {
+      o.status = 'Filled'
+      Object.assign(o.legs[0], { quantity: '6', 'remaining-quantity': '0', symbol: undefined })
+    }
+    await reportedWithout((o) => o.id === profit.id, short, () => sim().setStatus(profit, 'Cancelled'), async () => {
+      await waitFor(() => now()?.uncertain && said()?.every((l) => l.includes('not confirmed')), 3000, 'the report in doubt')
+      expect(said()).toEqual([`Take profit not confirmed · #${group}`, `Stop loss not confirmed · #${group}`])
+    })
+    await waitFor(() => now()?.status === 'Cancelled' && !now()?.uncertain && !known(id).broker!.orders.some((o) => o.uncertain), 8000, 'the whole report')
+    done()
+    expect(known(id).broker!.orders.find((o) => o.id === String(profit.id))).toMatchObject({ status: 'Cancelled', filledQuantity: 6 })
+    expect(said()).toEqual([`No take profit working · #${group}`, `No stop loss working · #${group}`])
+    expect(dropped).toEqual([])
+  }, 15_000)
+
   it.each([0, 0.6])('a take profit that filled in full, reported without its legs, is not confirmed until the whole report (%s of it before)', async (part) => {
     const { group, profit, now, said, dropped, done } = await oneExit(part)
     await reportedWithout((o) => o.id === profit.id, (o) => delete o.legs, () => sim().fillNow(profit.id), async () => {
@@ -1420,4 +1439,68 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
     expect(whole).toMatchObject({ row, status: 'Filled' })
     expect(Number(whole.at.split(' ')[0])).toBeCloseTo(sold - bought, 4)
   }, 15_000)
+})
+
+// tastytrade's last report of an exit reads as Filled and lacks something: what it only implies is not taken for good.
+describe('one report of an exit that reads as filled, then the full answer', () => {
+  type RawLeg = Record<string, unknown>
+  const leg = (symbol: string, instrument: string) => (quantity: number, remaining: number): RawLeg => ({ 'instrument-type': instrument, symbol, action: 'Sell to Close', quantity: String(quantity), 'remaining-quantity': String(remaining), fills: [] })
+  // Tasty Desk sends brackets for one leg only: two are what tastytrade says the exit has.
+  const EXITS = { 'one leg': [leg('AAPL', 'Equity')], 'two legs': [leg('AAPL', 'Equity'), leg('AAPL  270115P00100000', 'Equity Option')] }
+  const without = (...fields: string[]) => ([first, ...rest]: RawLeg[]) => [Object.fromEntries(Object.entries(first).filter(([k]) => !fields.includes(k))), ...rest]
+  const LACKS = { nothing: without(), 'the action': without('action'), 'the symbol': without('symbol'), 'the action and the symbol': without('action', 'symbol'), 'a whole leg': (legs: RawLeg[]) => legs.slice(1) }
+  /** It says itself that all 10 filled, and the full answer says 6: what a report says filled is never taken back, so this much still counts. */
+  const STAYS: Record<string, number> = { 'one leg, nothing': 10, 'one leg, the action': 10, 'one leg, the symbol': 10, 'one leg, the action and the symbol': 10, 'two legs, nothing': 20, 'two legs, the action': 20, 'two legs, the symbol': 16, 'two legs, the action and the symbol': 16, 'two legs, a whole leg': 20 }
+  const CASES = Object.entries(EXITS).flatMap(([size, exit]) => Object.entries(LACKS).flatMap(([lacks, omit]) => [10, 6].flatMap((said) => ['Cancelled', 'Filled'].map((so) => ({ size, exit, lacks, omit, said, so })))))
+
+  it.each(CASES)('$size, Filled for $said of 10, lacking $lacks: then it is $so', async ({ size, exit, lacks, omit, said, so }) => {
+    const [{ bracketExits }, mac, phone] = [await import('@tasty-desk/core/brackets'), await import(join(import.meta.dir, '../../desktop/src/main/uncertain.ts')), await load('brackets')]
+    const f = fixture()
+    const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+    try {
+      store.fills = f.engine.orderBook('A1')
+      store.onOrder = (o) => f.engine.onOrder('A1', o)
+      f.broker.stores.set('A1', store as never)
+      f.engine.reconciler.stop()
+      const me = device()
+      const { id } = await f.engine.preview(me, { accountNumber: 'A1', operation: 'bracket', bracket: { entry: limitBuy('AAPL', 10, 100), takeProfit: 110, stopLoss: 95, exitTif: 'GTC' } })
+      await f.engine.submit(me, { intentId: id, accountNumber: 'A1' })
+      const intent = () => f.engine.view(id)!
+      const of = (remaining: number, quantity = 10) => exit.map((l) => l(quantity, remaining))
+      const [profit, stop] = ['Limit', 'Stop'].map((type) => rawOrder({ 'complex-order-id': 77, 'complex-order-tag': 'OTOCO::order', 'order-type': type, legs: of(10) }))
+      const report = (raw: object, later: number, over: object) => mapOrder({ ...raw, 'updated-at': profit['updated-at'] + later, ...over })
+      const entry = rawOrder({ id: Number(intent().broker!.orderId), 'complex-order-id': 77, 'complex-order-tag': 'OTOCO::trigger-order' })
+      // Each app looks after every report, and again when no more of it is waited for.
+      let apps: any[] = [{ id }, { id, lost: [], seen: {} }]
+      const look = () => {
+        for (const now of [Date.now(), Date.now() + 6000]) {
+          const x = (facts: any) => bracketExits(intent(), { orders: store.snapshot().orders, intents: [intent()] }, facts, now)
+          apps = [apps[0] && mac.followed(apps[0], x(apps[0].exits), true, now), apps[1] && phone.judged(apps[1], x(apps[1].facts), now)]
+        }
+        return apps.map((a) => a?.lost.map((l: { brief: string }) => l.brief))
+      }
+      store.observeOrder(report(entry, 0, { status: 'Filled', legs: [{ ...leg('AAPL', 'Equity')(10, 0), action: 'Buy to Open' }] }))
+      store.observeOrder(report(profit, 1, { legs: of(4) }))
+      store.observeOrder(report(stop, 1, { status: 'Cancelled' }))
+      const now = () => store.snapshot().orders.find((o) => o.id === String(profit.id))!
+      const both = (said: string[] | undefined) => [said, said]
+      expect(look()).toEqual(both(['No stop loss working · #77']))
+
+      store.observeOrder(report(profit, 2, { status: 'Filled', legs: omit(of(0, said)) }))
+      const clear = said === 10 && lacks === 'nothing'
+      expect(!now().uncertain).toBe(clear)
+      expect(look()).toEqual(both(clear ? undefined : ['Take profit not confirmed · #77', 'Stop loss not confirmed · #77']))
+
+      store.observeOrder(report(profit, 3, { status: so, legs: of(so === 'Filled' ? 0 : 4) }), store.readMark)
+      const all = 10 * exit.length
+      const filled = so === 'Filled' ? all : ((said === 10 && STAYS[`${size}, ${lacks}`]) || 6 * exit.length)
+      expect(now().uncertain).toBeUndefined()
+      expect(now().legs.reduce((a, l) => a + l.quantity - l.remainingQuantity!, 0)).toBe(filled)
+      const row = intent().broker!.orders.find((o) => o.id === String(profit.id))!
+      expect([row.filledQuantity, row.quantity, row.uncertain]).toEqual([filled, all, undefined])
+      expect(look()).toEqual(both(filled === all ? undefined : ['No take profit working · #77', 'No stop loss working · #77']))
+    } finally {
+      store.dispose()
+    }
+  })
 })

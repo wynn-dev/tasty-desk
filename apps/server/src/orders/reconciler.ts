@@ -1,4 +1,4 @@
-import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, legName, legsOf, orderStatus, sameAction, sameLeg, spell, type LegKnown } from '@tasty-desk/core'
+import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, legName, legsOf, orderStatus, QTY_EPS, sameAction, sameLeg, spell, type LegKnown } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, LegAction, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
 import { cancelResultOf, hasFill, isOther, isUnresolved, isWorking, needsWatching, outcomeOf, primaryOrder, type IntentRow, type IntentStore, type LegFill } from './intents'
@@ -218,10 +218,20 @@ export class Reconciler {
     return [...this.d.intents.legs(this.d.env, account, o.id), ...placed.map(({ action, symbol, instrumentType, quantity }) => ({ action, symbol: spell(symbol), instrumentType, quantity: quantity ?? 0, placed: !!quantity }))]
   }
 
-  /** The known legs that a report of a filled order leaves out: they filled too. */
-  private leftOut(account: string, o: Order): { leg: string; filled: number }[] {
-    const known = this.legs(account, o)
-    return known.filter((k, i) => k.symbol && ![...o.legs, ...known.slice(0, i)].some((l) => sameLeg(l, k) || (l.symbol === k.symbol && !l.action))).map((k) => ({ leg: legName(k), filled: k.quantity }))
+  /**
+   * The known legs that a report of a filled order leaves out: they filled too.
+   * That is only implied, so it counts for good only from a report whose own
+   * legs are all fully named and for all that is known of them. Any other is in
+   * doubt until the full answer: of it only what it says itself is taken in.
+   */
+  private implied(account: string, o: Order): { leg: string; filled: number }[] {
+    const known = this.legs(account, o).filter((k) => k.symbol)
+    const legs = legsOf(o)
+    const whole = legs.length > 0 && known.every((k) => {
+      const same = legs.filter((l) => sameLeg(l, k))
+      return !same.length || same.reduce((a, l) => a + l.quantity, 0) >= k.quantity - QTY_EPS
+    })
+    return whole ? known.filter((k, i) => ![...legs, ...known.slice(0, i)].some((l) => sameLeg(l, k))).map((k) => ({ leg: legName(k), filled: k.quantity })) : []
   }
 
   /**
@@ -240,7 +250,7 @@ export class Reconciler {
     } catch (e) {
       this.d.log?.(`could not save the legs of orders of account ${account}: ${(e as Error).message}`)
     }
-    if (o.status === 'Filled') grew.push(...this.leftOut(account, o).filter(keep))
+    if (o.status === 'Filled') grew.push(...this.implied(account, o).filter(keep))
     return grew.length > 0
   }
 

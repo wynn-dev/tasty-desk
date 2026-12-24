@@ -68,6 +68,7 @@ interface OrderBook {
   openOrders(): Order[]
   records(): Order[]
   order(id: string): Order | undefined
+  lineage(id: string): Map<string, Order | undefined>
   groupIdOf(id: string): string | undefined
   findOrderByExternalId(ext: string): Order[]
 }
@@ -150,8 +151,14 @@ export function otherCloses(leg: Leg, store: OrderBook, sends: IntentRow[], rese
   const placeOf = (o: Order) => (o.complexOrderId ? `group ${o.complexOrderId}` : working.some((x) => x.id === o.replacesOrderId) ? o.replacesOrderId! : o.id)
   const found = new Map<string, OtherClose>()
   for (const o of working) {
-    const l = o.status !== 'Contingent' && o.legs.find(same)
+    const l = o.legs.find(same)
     if (!l) continue
+    // A replacement can wait too. Only a bracket exit counts through its
+    // group below, and the original may be the only report that names it.
+    if (o.status === 'Contingent' && store.groupIdOf(o.id)) {
+      const tagged = [...store.lineage(o.id).values()].find((x) => x?.complexOrderTag)
+      if (tagged && bracketRole(tagged) === 'exit') continue
+    }
     const quantity = l.remainingQuantity ?? l.quantity
     if (quantity > (found.get(placeOf(o))?.quantity ?? 0)) found.set(placeOf(o), { what: `order #${o.id}`, quantity })
   }

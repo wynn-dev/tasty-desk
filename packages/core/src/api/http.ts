@@ -186,8 +186,8 @@ export class HttpTransport implements Transport {
 
   /**
    * One read. A connection that says nothing may be dead, or tastytrade is
-   * slow: ask once more on a new connection, and still take the slow answer if
-   * it comes first. Answered means with the whole body.
+   * slow: ask again on a new connection, and still take the slow answer if it
+   * comes first. Answered means with the whole body.
    */
   private async read(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
     const over = new AbortController()
@@ -204,13 +204,32 @@ export class HttpTransport implements Transport {
       if (quick) return quick
       this.newConnectionsUntil = Date.now() + NEW_CONNECTIONS_MS
       // The first request decides, whatever comes of it, as if it were the only
-      // one. The other counts only with an answer, not with a "try again".
-      const usable = ({ res: { status } }: { res: Response }) => status !== 401 && status !== 429 && status < 500
-      const other = ask({ keepalive: false }).then((x) => (usable(x) ? x : first), () => first)
-      return await Promise.race([first, other])
+      // one. The others count only with an answer, not with a "try again".
+      return await Promise.race([first, this.askAgain(ask, init, over.signal).then((x) => x ?? first)])
     } finally {
       clearTimeout(timer)
       over.abort()
+    }
+  }
+
+  /** The extra read of `read`: up to three tries on new connections, until one is answered. Undefined if none was. */
+  private async askAgain(ask: (more: RequestInit) => Promise<{ res: Response; text: string }>, init: RequestInit, over: AbortSignal) {
+    let headers = init.headers
+    let renewed = false
+    for (let attempt = 0; attempt < 3 && !over.aborted && !this.closed; attempt++) {
+      const wait = backoff(attempt)
+      const x = await ask({ keepalive: false, headers }).catch(() => undefined)
+      const status = x?.res.status ?? 0
+      if (x && status !== 401 && status !== 429 && status < 500) return x
+      if (over.aborted) return
+      if (status === 401) {
+        if (renewed) return
+        renewed = true
+        const token = await this.accessToken(true).catch(() => undefined)
+        if (!token) return
+        headers = { ...(headers as Record<string, string>), Authorization: `Bearer ${token}` }
+      } else if (x && status === 429 && retryAfter(x.res) > Date.now() + wait) return
+      else if (attempt < 2) await sleep(wait)
     }
   }
 

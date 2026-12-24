@@ -45,6 +45,8 @@ export interface BrokerageOptions {
 // Multiples of the first retry delay (2 seconds). After the quick tries, wait a minute.
 const RESYNC_WAITS = [1, 2, 4, 8]
 const RESYNC_MAX_WAIT = 30
+/** The least time from the end of one account load that a cancel asked for to the start of the next. */
+const CANCEL_LOAD_WAIT = 5000
 /** The wait between two reads of an order that is not clear doubles up to this many times the first one (2 s to 1 min). */
 const CONFLICT_MAX_WAIT = 30
 /** Orders in doubt that are asked for at the same time. */
@@ -320,6 +322,8 @@ export class Brokerage {
   /** accounts whose resync landed on the current stream connection; cleared on disconnect */
   private synced = new Set<string>()
   private retries = new Map<string, { timer?: ReturnType<typeof setTimeout>; error: string }>()
+  /** when the last load that a cancel asked for ended, by account */
+  private cancelLoads = new Map<string, number>()
   /** the running refetch of each order in conflict; a new conflict starts a new one */
   private refetches = new Map<string, symbol>()
   /** the read of each of those that is out now */
@@ -548,6 +552,22 @@ export class Brokerage {
     const run = store.resync()
     store.onResync = watch
     watch(run)
+  }
+
+  /**
+   * Someone wants to cancel an order: when the account's last load failed, load
+   * it now rather than after a wait of up to a minute. Not again right after
+   * the last such load, nor before tastytrade's Retry-After is over.
+   */
+  loadForCancel(acct: string) {
+    const store = this.stores.get(acct)
+    if (!this.isReady || !store || store.resyncInFlight || !this.retries.get(acct)?.timer || this.transport.loginError) return
+    if (Date.now() < Math.max(this.transport.retryAt ?? 0, (this.cancelLoads.get(acct) ?? 0) + CANCEL_LOAD_WAIT)) return
+    // It takes over the pending retry, which also says what became of it (see resyncAfterSubscribe).
+    void store
+      .resync()
+      .catch(() => {})
+      .then(() => this.cancelLoads.set(acct, Date.now()))
   }
 
   stop() {

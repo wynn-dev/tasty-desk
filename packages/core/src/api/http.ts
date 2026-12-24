@@ -43,6 +43,8 @@ export interface Transport {
   prepareMutation?(): Promise<void>
   /** A refusal of the shared login invalidates even accounts that already loaded. */
   readonly loginError?: ApiError | null
+  /** Until then tastytrade asked to be left alone (Retry-After of a 429; ms since 1970). */
+  readonly retryAt?: number
   close(): void
 }
 
@@ -58,7 +60,14 @@ export function buildQuery(q?: Query): string {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const backoff = (attempt: number) => Math.min(8000, 300 * 2 ** attempt) * (0.5 + Math.random())
+/** What a Retry-After header asks for, in seconds or as a date; 0 for none. */
+function retryAfter(res: Response): number {
+  const value = res.headers.get('retry-after')?.trim()
+  if (!value) return 0
+  return (/^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value)) || 0
+}
+const MAX_BACKOFF_MS = 8000
+const backoff = (attempt: number) => Math.min(MAX_BACKOFF_MS, 300 * 2 ** attempt) * (0.5 + Math.random())
 
 function parseError(status: number, body: any): ApiError {
   const err = body?.error ?? body
@@ -98,6 +107,7 @@ export class HttpTransport implements Transport {
   private token: { value: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
   private refusal: ApiError | null = null
+  retryAt = 0
   private closed = false
   private fetchImpl: FetchLike
 
@@ -115,6 +125,17 @@ export class HttpTransport implements Transport {
 
   get base() {
     return this.baseOverride ?? HOSTS[this.env].api
+  }
+
+  /**
+   * Wait before asking again after a 429 or 5xx. False when tastytrade asked
+   * for a longer wait than that: asking sooner would only make it longer.
+   */
+  private async pause(status: number, attempt: number): Promise<boolean> {
+    const asked = status === 429 ? this.retryAt - Date.now() : 0
+    if (asked > MAX_BACKOFF_MS) return false
+    await sleep(Math.max(asked, backoff(attempt)))
+    return true
   }
 
   close() {
@@ -170,6 +191,7 @@ export class HttpTransport implements Transport {
           redirect: 'manual',
           signal: AbortSignal.timeout(15_000)
         })
+        if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))
         body = await res.json().catch(() => ({}))
       } catch (e) {
         if (attempt < 3 && !this.closed) {
@@ -183,10 +205,7 @@ export class HttpTransport implements Transport {
         this.token = { value: body.access_token, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 900_000) }
         return body.access_token
       }
-      if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed) {
-        await sleep(backoff(attempt))
-        continue
-      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed && (await this.pause(res.status, attempt))) continue
       // 400/401 here means the refresh token or secret is bad. Do not loop:
       // repeated failed logins get the IP blocked for hours.
       const err = parseError(res.status, body)
@@ -235,6 +254,7 @@ export class HttpTransport implements Transport {
         }
         throw new ApiError(`Network error: ${(e as Error).message}`, 0, 'network', [], !idempotent)
       }
+      if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))
       if (res.status >= 300 && res.status < 400) {
         // Never follow: a 307/308 would re-send a mutation's body.
         throw new ApiError(`Unexpected redirect (HTTP ${res.status}) from ${path}`, res.status, 'redirect', [], !idempotent)
@@ -267,10 +287,7 @@ export class HttpTransport implements Transport {
         }
         return body as T
       }
-      if (idempotent && (res.status === 429 || res.status >= 500) && attempt < 4 && !this.closed) {
-        await sleep(backoff(attempt))
-        continue
-      }
+      if (idempotent && (res.status === 429 || res.status >= 500) && attempt < 4 && !this.closed && (await this.pause(res.status, attempt))) continue
       const err = parseError(res.status, body)
       if (!idempotent && (res.status >= 500 || res.status === 408))
         throw new ApiError(err.message, err.status, err.code, err.errors, true, body)

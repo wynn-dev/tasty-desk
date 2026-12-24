@@ -310,6 +310,16 @@ describe('tool permissions', () => {
     expect(msft.fillsNote).toBeUndefined()
   })
 
+  it('get_orders keeps the original when a replacement has no status and does not say the change ended', async () => {
+    const { ctx } = toolContext()
+    const snapshot = ctx.session().snapshot('A1')
+    const original: Order = { ...limit(1), id: '1', accountNumber: 'A1', underlying: 'AAPL', status: 'Live', cancellable: true, editable: true }
+    const change = { ...original, id: '2', replacesOrderId: '1', status: undefined }
+    ctx.session().snapshot = () => ({ ...snapshot, orders: [original, change] })
+    const orders = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
+    expect(orders).toMatchObject([{ id: '1', status: 'Not known whether it still works · change #2 unconfirmed' }, { id: '2', status: 'Status unknown' }])
+  })
+
   for (const ended of ['Live', 'Filled', 'Cancelled'] as const)
     it(`get_orders: an order whose end is late is not "working" once tastytrade took on its replacement, which is ${ended}`, async () => {
       const c = toolContext()

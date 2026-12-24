@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { canChangeOrder, executedLeg, filledOf, fillsCover, orderStatusText, wholeOrder } from '@tasty-desk/core'
-import { replacedText, replacements, unsureText } from '@tasty-desk/core/replaced'
+import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import type {
   Account,
   AccountSnapshot,

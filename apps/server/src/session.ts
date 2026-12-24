@@ -1,4 +1,4 @@
-import { ApiError, Brokerage, HOSTS, HttpTransport, MarketDataHub, type OrderBook, type Transport } from '@tasty-desk/core'
+import { Brokerage, HOSTS, HttpTransport, MarketDataHub, type OrderBook, type Transport } from '@tasty-desk/core'
 import type { AccountSnapshot, ConnectionStatus, Env, Order } from '@tasty-desk/core/types'
 import { toCoreEnv, type ServerConfig } from './config'
 import type { Store } from './db'
@@ -225,8 +225,8 @@ export class ServerSession {
         return
       }
       transport = new HttpTransport(this.env, creds, (e) => {
-        // Only the token endpoint calls this. Account reads can return 400/401 too.
-        if (e instanceof ApiError && (e.status === 400 || e.status === 401)) loginRefused = true
+        if (this.superseded(gen)) return
+        loginRefused = true
         this.setStatus({ api: 'error', apiError: e.message })
       })
       streamerUrl = HOSTS[this.env].streamer

@@ -223,7 +223,10 @@ export class ServerSession {
         this.setStatus({ hasCredentials: false, api: 'disconnected', apiError: 'No tastytrade credentials. On the server run: tdsrv login' })
         return
       }
-      transport = new HttpTransport(this.env, creds, (e) => this.setStatus({ api: 'error', apiError: e.message }))
+      transport = new HttpTransport(this.env, creds, (e) => {
+        if (this.superseded(gen)) return
+        this.setStatus({ api: 'error', apiError: e.message })
+      })
       streamerUrl = HOSTS[this.env].streamer
     }
     if (this.superseded(gen)) return
@@ -262,8 +265,7 @@ export class ServerSession {
       // Status already carries the error. Retry later unless credentials are bad
       // (a 400/401 from the token endpoint): repeated bad logins get the IP blocked.
       if (this.brokerage !== b || this.superseded(gen)) return
-      const authBad = /invalid|unauthori|grant|401|400/i.test(this.status.apiError ?? '')
-      if (!authBad) this.retryTimer = setTimeout(() => void this.restart(), 30_000)
+      if (!transport.loginError) this.retryTimer = setTimeout(() => void this.restart(), 30_000)
       return
     }
     if (this.brokerage !== b || this.superseded(gen)) return

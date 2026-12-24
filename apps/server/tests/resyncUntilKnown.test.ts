@@ -7,6 +7,11 @@ import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
 
 const accountNumber = '5WT00001'
 
+async function advance(ms: number) {
+  vi.advanceTimersByTime(ms)
+  await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
 for (const part of ['positions', 'orders/live', 'balances']) {
   it(`a long ${part} outage after a stream drop holds cancels and sends only until the account recovers`, async () => {
     const h = await startServer()
@@ -36,10 +41,6 @@ for (const part of ['positions', 'orders/live', 'balances']) {
       await reconnected.promise
       // The socket has reconnected. Run only the REST retry delays on the fake clock.
       vi.useFakeTimers()
-      const advance = async (ms: number) => {
-        vi.advanceTimersByTime(ms)
-        await new Promise<void>((resolve) => setImmediate(resolve))
-      }
       await advance(0)
       for (const ms of [2000, 4000, 8000, 16000, 60_000]) await advance(ms)
       expect(session.status.accountError).toContain('503')
@@ -119,5 +120,43 @@ it('a token outage during account recovery does not leave the phone seeing a fai
     http.mockRestore()
     stream.mockRestore()
     hub.mockRestore()
+  }
+})
+
+it('a later reload after a position without a quantity retries on the same connection and restores cancel', async () => {
+  const h = await startServer()
+  try {
+    const { session } = h.server
+    const broker = await waitFor(() => session.brokerage)
+    await waitFor(() => !broker.accountUnavailable(accountNumber))
+    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const sim = session.sim!
+    sim.matching = false
+    const orderId = String(sim['createOrder'](accountNumber, rawOrder()).id)
+    await waitFor(() => broker.store(accountNumber).order(orderId))
+    const request = sim.request.bind(sim)
+    const position = structuredClone((await request('GET', `/accounts/${accountNumber}/positions`)).data.items[0])
+    delete position.quantity
+    position['updated-at'] = new Date().toISOString()
+    let reads = 0
+    sim.request = async (method, path, opts) => {
+      if (path === `/accounts/${accountNumber}/balances` && ++reads <= 2) throw Error('HTTP 503')
+      return request(method, path, opts)
+    }
+    vi.useFakeTimers()
+    broker.store(accountNumber).apply({ type: 'CurrentPosition', data: position })
+    await advance(0)
+    expect(broker.accountUnavailable(accountNumber)).toContain('503')
+    await advance(2000)
+    await advance(4000)
+    expect(broker.accountUnavailable(accountNumber)).toBeUndefined()
+    await advance(75_000)
+    expect(reads).toBe(3)
+    vi.useRealTimers()
+    expect((await cancelOrder(client, { accountNumber, orderId, clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
+    client.close()
+  } finally {
+    vi.useRealTimers()
+    await h.close()
   }
 })

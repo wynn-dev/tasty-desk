@@ -78,12 +78,12 @@ describe('HttpTransport reads', () => {
   it.each([400, 401])('only a %i from the token endpoint means the login was refused', async (status) => {
     const { t } = transport([() => json(status, {}), () => json(status, {})])
     await expect(t.request('GET', '/x')).rejects.toMatchObject({ status })
-    expect(t.loginRefused).toBe(false)
+    expect(t.loginError).toBeNull()
     const refused = new HttpTransport('sandbox', { clientSecret: 's', refreshToken: 'r' }, () => {}, {
       fetch: async () => json(status, {}), base: 'https://api.test'
     })
     await expect(refused.accessToken()).rejects.toMatchObject({ status })
-    expect(refused.loginRefused).toBe(true)
+    expect(refused.loginError).toMatchObject({ status })
   })
 
 

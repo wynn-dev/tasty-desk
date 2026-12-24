@@ -296,7 +296,7 @@ describe('M6: a failed resync after a (re)subscription is surfaced and retried',
     expect(calls).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1000)
     expect(calls).toHaveLength(2)
-    Object.assign(b.transport, { loginRefused: true })
+    Object.assign(b.transport, { loginError: new ApiError('Credentials rejected', 401) })
     await vi.advanceTimersByTimeAsync(180_000)
     expect(status.accountError).not.toMatch(/retrying/i)
     expect(calls).toHaveLength(2)

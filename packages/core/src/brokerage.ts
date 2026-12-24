@@ -410,6 +410,8 @@ export class Brokerage {
       }
       const results = await Promise.allSettled([...this.stores.values()].map((s) => s.resync()))
       if (this.disposed) return
+      // A refused refresh applies to every account, even if some reads already succeeded.
+      if (this.transport.loginError) throw this.transport.loginError
       // In doubt since an earlier session, and nothing told of them now.
       for (const [acct, store] of this.stores) for (const o of store.records()) if (o.uncertain && !this.refetches.has(`${acct}|${o.id}`)) void this.refetchOrder(acct, o.id)
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
@@ -501,7 +503,7 @@ export class Brokerage {
     } while (now >= this.nextList)
   }
 
-  /** Follow one full refresh at a time until this subscription has caught up.
+  /** Follow one full refresh at a time for the life of this subscription.
    * A manual refresh takes over the pending retry. A disconnect detaches watch,
    * so even a late answer cannot arm a timer or clear a newer warning. */
   private resyncAfterSubscribe(acct: string, offset: number) {
@@ -513,7 +515,7 @@ export class Brokerage {
       run.then(
         () => {
           if (store.onResync !== watch) return
-          store.onResync = undefined
+          attempt = 0
           this.synced.add(acct)
           if (this.retries.delete(acct)) this.reportAccount()
           this.opts.onResynced?.(acct)
@@ -526,14 +528,14 @@ export class Brokerage {
             this.retries.set(acct, { error })
             this.reportAccount()
           }
-          if (this.transport.loginRefused) return refused()
+          if (this.transport.loginError) return refused()
           // HTTP has already backed off and retried a rate-limited read.
           if (e instanceof ApiError && e.status === 429) attempt = RESYNC_WAITS.length
           const delay = RESYNC_WAITS[attempt++] ?? RESYNC_MAX_WAIT
           // Stagger the accounts over the next second.
           const timer = setTimeout(() => {
             if (store.onResync !== watch) return
-            if (this.transport.loginRefused) return refused()
+            if (this.transport.loginError) return refused()
             void store.resync()
           }, (this.opts.resyncRetryMs ?? 2000) * (delay + offset / 2))
           this.retries.set(acct, { timer, error: `${error}. Retrying.` })

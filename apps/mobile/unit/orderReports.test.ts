@@ -186,3 +186,9 @@ it.each(['canvas', 'text'])('the %s chain qualifies both counts until the buy le
     }
   }
 })
+
+it('VoiceOver reads a price in the chain with its strike, call or put, and bid or ask', () => {
+  const html = strike('text', [])
+  for (const [id, name] of [['bid-C', '685 call bid'], ['ask-C', '685 call ask'], ['bid-P', '685 put bid'], ['ask-P', '685 put ask']])
+    expect(html).toMatch(new RegExp(`<button[^>]*aria-label="${name} —"[^>]*data-testid="${id}-685"`))
+})

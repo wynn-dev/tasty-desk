@@ -367,7 +367,7 @@ const ChainRow = memo(function ChainRow(p: {
             )
           const act = c.id === 'bid' ? 'sell' : 'buy'
           return (
-            <button key={c.id} type="button" className={staged === act ? 'chainCell staged' : 'chainCell'} style={{ width: c.width * zoom, height: CHAIN_ROW * zoom - 1 }} onClick={() => p.onStage(inst, act)} data-testid={`${c.id}-${call ? 'C' : 'P'}-${row.strike}`}>
+            <button key={c.id} type="button" className={staged === act ? 'chainCell staged' : 'chainCell'} style={{ width: c.width * zoom, height: CHAIN_ROW * zoom - 1 }} onClick={() => p.onStage(inst, act)} aria-label={`${strikeText(row.strike)} ${call ? 'call' : 'put'} ${c.id} ${text}`} data-testid={`${c.id}-${call ? 'C' : 'P'}-${row.strike}`}>
               {text}
             </button>
           )

@@ -2,7 +2,7 @@
 // reported (sent, unknown, settled) and its alarms. The server decides each
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
-import { followed, type Result, type Seen } from '@tasty-desk/core/changed'
+import { followed, unconfirmedReport, type Result, type Seen } from '@tasty-desk/core/changed'
 import { filledText, isDone, isTerminal, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
@@ -210,6 +210,8 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
     const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
     const status = order ? orderStatus(order) : b?.status
     const unconfirmed = order && isUnconfirmed(order)
+    const warning = unconfirmedReport(i, seen.orders)
+    if (warning) return { text: warning + suffix, tone: 'wait' }
     if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status !== 'Filled' ? 'bad' : unconfirmed ? 'wait' : 'ok' }
     const words = [(order && filledText(order)) || 'Sent', unconfirmed && 'unconfirmed'].filter(Boolean).join(', ')
     return { text: `${words}${suffix}`, tone: order?.filledQuantity || unconfirmed ? 'wait' : 'ok' }

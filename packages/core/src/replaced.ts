@@ -95,7 +95,8 @@ export function replacements({ orders, intents }: Seen) {
     const by = maybeReplacedBy(o)
     if (!by) return undefined
     const v = states.get(keyOf(o.accountNumber, by))!
-    return isDone(v) && !isUnconfirmed(v) ? unsureText(by) : `${UNSURE} · change #${by} unconfirmed`
+    const text = isDone(v) && !isUnconfirmed(v) ? unsureText(by) : `${UNSURE} · change #${by} unconfirmed`
+    return isUnconfirmed(o) ? `Order unconfirmed · ${text}` : text
   }
   /** Neither ended nor replaced, as far as is known (`maybeReplacedBy`). */
   const works = (o: Order) => !isDone(o) && !replacedBy(o)
@@ -110,7 +111,7 @@ export function workingOrders(seen: Seen): Order[] {
 /** "Replaced by #1000003, 4 of 10 filled · its end and any last fills not reported yet": it may have filled more than is known. */
 export function replacedText(order: Order, by: string): string {
   const filled = filledText(order)
-  return `Replaced by #${by}${filled && `, ${filled}`} · its end and any last fills not reported yet`
+  return `${isUnconfirmed(order) ? 'Order unconfirmed · ' : ''}Replaced by #${by}${filled && `, ${filled}`} · its end and any last fills not reported yet`
 }
 
 export const UNSURE = 'Not known whether it still works'

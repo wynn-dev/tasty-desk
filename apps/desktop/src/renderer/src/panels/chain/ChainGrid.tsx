@@ -538,10 +538,17 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const mark = live.current.marks.get(right === 'call' ? strikes[r].call : strikes[r].put)
       const leg = legOf(r, right)
       if (leg) out.push({ label: (leg > 0 ? '+' : '−') + Math.abs(leg), style: 'leg', color: leg > 0 ? theme.up : theme.down })
-      if (mark?.quantity) out.push({ label: (mark.quantity > 0 ? '+' : '−') + fmtInt(Math.abs(mark.quantity)), style: 'position', color: mark.stale ? theme.muted : mark.quantity > 0 ? theme.up : theme.down })
+      if (!mark) return out
+      if (mark.quantity) out.push({ label: (mark.quantity > 0 ? '+' : '−') + fmtInt(Math.abs(mark.quantity)), style: 'position', color: mark.stale ? theme.muted : mark.quantity > 0 ? theme.up : theme.down })
       for (const side of ['buy', 'sell'] as const) {
-        const q = mark?.orders.reduce((sum, o) => sum + (o.side === side ? o.quantity : 0), 0)
-        if (q) out.push({ label: (side === 'buy' ? 'B' : 'S') + fmtInt(q), style: 'order', color: side === 'buy' ? theme.up : theme.down })
+        const q = mark.orders.reduce((sum, o) => sum + (o.side === side ? o.quantity : 0), 0)
+        if (!q) continue
+        const unconfirmed = mark.orders.some((o) => o.side === side && o.unconfirmed)
+        out.push({
+          label: (side === 'buy' ? 'B' : 'S') + fmtInt(q) + (unconfirmed ? '?' : ''),
+          style: 'order',
+          color: unconfirmed ? theme.muted : side === 'buy' ? theme.up : theme.down
+        })
       }
       return out
     }
@@ -1010,10 +1017,12 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
     }
   }, [strikes, expKey, spotSym, columns, decimals])
 
+  const inDoubt = (symbol: string) => props.marks.get(symbol)?.orders.some((o) => o.unconfirmed)
+  const unconfirmed = strikes.some((s) => inDoubt(s.call) || inDoubt(s.put))
   return (
     <div className="scroll grid-scroll" ref={scrollRef}>
       <div className="grid-sticky">
-        <canvas className="grid-canvas" ref={canvasRef} aria-label="Option Chain" />
+        <canvas className="grid-canvas" ref={canvasRef} aria-label={unconfirmed ? 'Option Chain, working orders unconfirmed' : 'Option Chain'} />
       </div>
       <div className="grid-spacer" ref={spacerRef} />
     </div>

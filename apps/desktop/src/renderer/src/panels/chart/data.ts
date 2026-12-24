@@ -137,8 +137,8 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     if (leg.symbol !== symbol || !leg.action) continue
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'
     const quantity = leftOf(o, leg)
-    const base = { quantity, side, cancellable: may && o.cancellable } as const
-    const label = (...words: string[]) => [...words, ...(isUnconfirmed(o) ? ['unconfirmed'] : [])].join(', ')
+    const base = { quantity, side, unconfirmed: isUnconfirmed(o), cancellable: may && o.cancellable } as const
+    const label = (...words: string[]) => [...words, ...(base.unconfirmed ? ['unconfirmed'] : [])].join(', ')
     if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: label('STP'), draggable: may && canChangeOrder(o) })
     else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: label('LMT'), draggable: may && canChangeOrder(o) })
     else if (o.orderType === 'Stop Limit' && (o.price ?? o.stopTrigger) !== undefined) {

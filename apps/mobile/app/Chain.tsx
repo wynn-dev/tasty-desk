@@ -22,7 +22,7 @@ import type { TicketDraft } from '../lib/ticket'
 import { barText, pt, useTextScale } from '../lib/textScale'
 import { Empty, Seg } from './bits'
 import { ColumnPicker } from './chain/Columns'
-import { ChainGrid, type PriceAway } from './chain/Grid'
+import { ChainGrid, useChainMarks, type PriceAway } from './chain/Grid'
 import { OptionStats } from './chain/Stats'
 import { ExpirationStrip } from './chain/Strip'
 import { RiskGraph } from './RiskGraph'
@@ -152,7 +152,8 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
 
   const top = rows.length ? rows[rows.length - 1].strike : 0
   const rowText = chainText(height, text)
-  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width, Math.min(top, spot ?? top), rowText), [chosen, width, top, spot === undefined, rowText])
+  const { marks, markWidth } = useChainMarks(rows)
+  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width, Math.min(top, spot ?? top), rowText, markWidth), [chosen, width, top, spot === undefined, rowText, markWidth])
 
   const onStage = useCallback(
     (inst: Instrument, side: 'buy' | 'sell') => {
@@ -277,7 +278,7 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
               </span>
             ))}
           </div>
-          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} tail={draft.legs.some(isOptionLeg) ? 0 : head.staged} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
+          <ChainGrid chain={chain} exp={exp} view={view} rows={rows} fit={fit} marks={marks} openKey={openingOf(expKey, open, !!chainLevels(rows, spot))} openStrike={open?.strike} tail={draft.legs.some(isOptionLeg) ? 0 : head.staged} spotSym={spotSym} draft={draft} onStage={onStage} onAway={setAway} />
           <ColumnPicker open={picker} onOpenChange={setPicker} shown={fit.side.map((c) => c.id)} />
         </>
       )}

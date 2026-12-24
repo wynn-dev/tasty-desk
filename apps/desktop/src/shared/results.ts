@@ -1,9 +1,10 @@
 import type { LostExit } from '@tasty-desk/core/brackets'
 import { cancelResultText } from '@tasty-desk/core/cancels'
+import { unconfirmedReport } from '@tasty-desk/core/changed'
 import { isUnconfirmed, orderStatusText, unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
-import type { OrderIntent } from './types'
+import type { Order, OrderIntent } from './types'
 
 /** One send, change or cancel this app was asked for, and what came of it. Main keeps them: no window, panel or account switch loses one. */
 export interface OrderResult {
@@ -119,7 +120,7 @@ const idsOf = (r: { id: string; intent?: OrderIntent }, i = r.intent) => [r.id, 
  * lost exits and failures of what was sent come from the intents, so they also survive
  * a restart; everything else from what main was asked for.
  */
-export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>): ResultLine[] {
+export function orderResults(results: OrderResult[], intents: ReadonlyMap<string, OrderIntent>, orders: readonly Order[] = []): ResultLine[] {
   const all = [...intents.values()]
   // Checking an unknown one again is not news of it: it keeps its place.
   const at = (i: OrderIntent) => (i.outcome === 'unknown' ? i.createdAt : Math.max(i.createdAt, i.updatedAt))
@@ -133,7 +134,9 @@ export function orderResults(results: OrderResult[], intents: ReadonlyMap<string
     const i = r.intent && (intents.get(r.intent.id) ?? r.intent)
     // listed above, or dismissed
     if (i && (endedOtherwise(i) || i.outcome === 'unknown' || sendFailure(i))) continue
-    const v = resultVerdict(r, i)
+    let v = resultVerdict(r, i)
+    const warning = v.kind === 'ok' && i && unconfirmedReport(i, orders)
+    if (warning) v = { kind: 'warn', text: `${v.text} · ${warning}` }
     // The order may have filled or ended while its confirmation was hidden.
     const status = i?.broker?.status
     if (v.kind === 'ok' && (r.unseen || r.unlockedAt) && i?.outcome === 'accepted' && i.operation !== 'cancel' && status && status !== 'Live') v.text += ` · ${status}`

@@ -22,7 +22,7 @@ const fillWords = (v: OrderVersion | undefined) => (v ? filledText(v) : '')
  * One that was replaced and whose own end is not reported yet says so: it may have filled more.
  */
 const named = (id: string, v: OrderVersion | undefined, was = false) => {
-  const words = [fillWords(v), was && v && !isDone(v) ? 'end not reported yet' : ''].filter(Boolean).join(', ')
+  const words = [fillWords(v), v && isUnconfirmed(v) && 'unconfirmed', was && v && !isDone(v) ? 'end not reported yet' : ''].filter(Boolean).join(', ')
   return words ? `${id} (${words})` : id
 }
 
@@ -35,7 +35,7 @@ function stateWords(v: OrderVersion): string {
 }
 
 /** The same of one that may have been replaced: what filled is known, whether it still works is not. */
-const unsureWords = (v: OrderVersion | undefined) => [UNSURE, fillWords(v)].filter(Boolean).join(', ')
+const unsureWords = (v: OrderVersion | undefined) => [UNSURE, fillWords(v), v && isUnconfirmed(v) && 'unconfirmed'].filter(Boolean).join(', ')
 
 const refused = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied', 'rejected'].includes(i.outcome)
 
@@ -169,16 +169,28 @@ function standing(accountNumber: string, id: string, seen: Seen) {
   return { ...chain, path, v, change, ended, tone }
 }
 
+/** A report without a status can put the order in doubt before its receipt changes. */
+export function unconfirmedReport(i: OrderIntent, orders: readonly Order[]): string | undefined {
+  const id = i.broker?.orderId
+  if (!id || i.operation === 'cancel' || i.outcome !== 'accepted') return undefined
+  if (i.broker?.orders?.some((o) => o.id === id && isUnconfirmed(o))) return undefined // already qualified on the receipt
+  const listed = orders.find((o) => o.accountNumber === i.accountNumber && o.id === id)
+  if (listed && isUnconfirmed(listed)) return orderStatusText(listed)
+}
+
 /**
  * The same of an accepted order in one line for its ticket: "Changed to 277.10
  * · Live · order #1000005, was #1000002", with its type where that is not the
- * one it was sent with: "Changed to STP 270.00". Undefined while nobody changed
- * it or tried to.
+ * one it was sent with: "Changed to STP 270.00". Also flags an unchanged order when the
+ * account report is in doubt and the receipt still looks confirmed.
  */
 export function changedLine(i: OrderIntent, seen: Seen): Result | undefined {
   const id = i.outcome === 'accepted' && i.operation !== 'cancel' ? i.broker?.orderId : undefined
   if (!id) return undefined
-  return lineOf(i.accountNumber, id, { ...seen, intents: [i, ...seen.intents] }, i.request && partsOf(i).order)
+  const changed = lineOf(i.accountNumber, id, { ...seen, intents: [i, ...seen.intents] }, i.request && partsOf(i).order)
+  if (changed) return changed
+  const warning = unconfirmedReport(i, seen.orders)
+  if (warning) return { text: `Sent #${id} · ${warning}`, tone: 'wait' }
 }
 
 /** The same of each exit of a bracket that was changed, whether or not its entry was: "Take profit: Changed to 905.00 · Live · order #1000003, was #1000001". */

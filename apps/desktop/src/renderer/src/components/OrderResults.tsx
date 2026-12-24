@@ -3,7 +3,7 @@ import { shownVersion } from '@shared/cancels'
 import { orderResults, type Verdict } from '@shared/results'
 import { tasty } from '../api'
 import { mayBeOut } from '../orders'
-import { dismissAlarm, useAlarms, useHeld, useIntents, useLock, useResults, windowVisibleBox } from '../store/app'
+import { dismissAlarm, useAccount, useAlarms, useHeld, useIntents, useLock, useResults, windowVisibleBox } from '../store/app'
 import { ActButton } from './ActButton'
 import { AskDismiss } from './AskDismiss'
 import { cleanError } from './common'
@@ -42,7 +42,7 @@ function useShown(): Shown[] {
     const ids = answers.filter((r) => r.unseen).map((r) => r.id)
     if (ids.length) tasty.resultsShown(ids)
   }, [answers, locked, visible])
-  const results = orderResults(answers, useIntents())
+  const results = orderResults(answers, useIntents(), useAccount().orders)
     .filter((r) => !held.some((ids) => ids.some((id) => r.ids.includes(id))))
     .map((r) => ({
       id: r.ids[0],

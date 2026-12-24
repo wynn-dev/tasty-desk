@@ -351,7 +351,7 @@ describe('interaction', () => {
   })
   describe('orders at one price', () => {
     /** Orders drawn `at` px from one another, painted in this order (the last on top), and where each × is drawn. */
-    const stacked = (lines: { id: string; order?: string; label?: string; quantity?: number; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
+    const stacked = (lines: { id: string; order?: string; label?: string; unconfirmed?: boolean; quantity?: number; at?: number; draggable?: boolean; cancellable?: boolean }[]) => {
       const onOrderCancel = vi.fn()
       const onOrderDrag = vi.fn()
       const { chart, p } = makeChart({ onOrderCancel, onOrderDrag })
@@ -447,6 +447,10 @@ describe('interaction', () => {
       const stopLimit = [{ id: 'a', label: 'STP LMT', draggable: false }, { id: 'a:stop', order: 'a', label: 'STP', at: 3, draggable: false, cancellable: false }]
       expect(labels(narrow(stopLimit, 260).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/^BUY 1 STP LMT/)])
       expect(labels(narrow([...stopLimit, { id: 'b', at: 6 }], 260).p).map((l) => l.text)).toEqual(['×', '2 orders'])
+    })
+    it('a short order label keeps the warning when the type no longer fits', () => {
+      const order = { id: 'a', label: 'LMT, unconfirmed', unconfirmed: true }
+      expect(labels(narrow([order], 128).p).map((l) => l.text)).toEqual(['×', expect.stringMatching(/1\?$/)])
     })
     it('at any width the labels are whole, with the quantity or the count, and ten of them end', () => {
       for (let width = 124; width <= 420; width += 4)

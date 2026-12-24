@@ -1,7 +1,7 @@
 // Change a working order's price: from its price button in Orders, or by
 // dragging its line on the chart. Reviewed on the server first; then Face ID /
 // Touch ID signs exactly the reviewed change.
-import { namedLeg } from '@tasty-desk/core/orderStatus'
+import { namedLeg, unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import type { Order } from '@tasty-desk/core/types'
 import { One } from 'one'
@@ -93,7 +93,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
               </>
             ) : (
               <>
-                <span className="strong">{orderWords(o)}</span>
+                <span className="strong">{orderWords(o)}{unconfirmedText(o)}</span>
                 {large ? field : null}
                 <div className="row" style={{ gap: 8 }}>
                   <button type="button" className="btn" style={large ? { flex: 1 } : undefined} disabled={!down} aria-label={`Down one tick${down ? `, ${exactPx(down.by)}` : ''}`} data-testid="change-down" onClick={() => down && edit(String(down.to))}>

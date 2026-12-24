@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
+import { EVT } from '../src/shared/ipc'
+import { partialVertical } from '../../../packages/core/tests/orderReports'
 import { expectConnected, launch, panel, pickSymbol, placeOrder, type Launched } from './app'
 
 let a: Launched
@@ -341,5 +343,36 @@ test('figures, dates and strategies fade only where more of them are hidden, and
     await size(w, h)
     await expect.poll(async () => (await sides(rows.figures)).masked, { message: `figures at ${w}` }).toBe(false)
     if (w === 1000) await expect.poll(() => sides(rows.strategies)).toEqual(fades([0, 0]))
+  }
+})
+
+test('a partial SPY vertical with the buy missing marks both counts unconfirmed', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await page.locator('.dv-actions button[title="Add panel"]').nth(1).click()
+  await page.locator('.add-menu').getByText('Option Chain').click()
+  await pickSymbol(panel(page, 'chain'), 'SPY')
+  const rows = () => grid(page).evaluate((el: any) => {
+    const g = el.__grid
+    return Array.from({ length: g?.rowCount() ?? 0 }, (_, i) => g.getRow(i).strike as number)
+  })
+  await expect.poll(rows).toEqual(expect.arrayContaining([685, 690]))
+  const strikes = await rows()
+  const call = async (strike: number) => (await read<{ call: string }>(page, 'getRow', strikes.indexOf(strike))).call
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  const win = await a.app.browserWindow(page)
+  for (const missing of [true, false]) {
+    const labels = await painted(page)
+    const order = partialVertical(missing)
+    order.accountNumber = snapshot.accountNumber!
+    order.legs[0].symbol = await call(685)
+    const buy = order.missingLegs?.[0] ?? order.legs[1]
+    buy.symbol = await call(690)
+    await win.evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, orders: [order] } })
+    await expect.poll(() => read<string>(page, 'describe', strikes.indexOf(690))).toContain(missing ? 'Live, unconfirmed' : '(Live)')
+    await expect(grid(page)).toHaveAccessibleName(missing ? /unconfirmed/ : 'Option Chain')
+    await expect.poll(labels).toEqual(expect.arrayContaining(missing ? ['S1?', 'B2?'] : ['S1', 'B1']))
+    if (missing && process.env.TD_SHOTS) await page.screenshot({ path: process.env.TD_SHOTS + '/chain-unconfirmed.png' })
   }
 })

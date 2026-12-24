@@ -27,6 +27,7 @@ import { ERR, ORDER_ACTIONS, parsePairingLink, workingOrder, type MethodName, ty
 import { resultFadeAt, resultVerdict, type OrderResult } from '@shared/results'
 import { approvalTerms, CHANGED, intentTerms } from '@shared/terms'
 import { bracketExits } from '@tasty-desk/core/brackets'
+import { unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { orderWords } from '@tasty-desk/core/orderWords'
 import { keepTakenOn } from '@tasty-desk/core/replaced'
 import { DesktopAnalytics } from './analytics'
@@ -861,7 +862,7 @@ function registerIpc() {
         server,
         ...items.map(({ target: t, intent, error }) => {
           const o = accounts.get(t.accountNumber)?.orders.find((x) => (t.orderId ? x.id === t.orderId : x.complexOrderId === t.complexOrderId))
-          return { id: intent?.id ?? crypto.randomUUID(), accountNumber: t.accountNumber, intent, said: `Cancel ${cancelLabel({ target: t })}${o ? ` ${orderWords(o)}` : ''}`, error }
+          return { id: intent?.id ?? crypto.randomUUID(), accountNumber: t.accountNumber, intent, said: `Cancel ${cancelLabel({ target: t })}${o ? ` ${orderWords(o)}${unconfirmedText(o)}` : ''}`, error }
         })
       )
     const grant = await authorize(`cancel-batch:${reviewed.map((r) => r.intent.id).join(',')}`, cancelPrompt(reviewed.map((r) => r.intent))).catch((err: Error) => {

@@ -60,3 +60,19 @@ export const noLegReports = [false, true].flatMap((replacement) =>
     replacement, how, ...firstReport({ ...fields, ...(replacement && { 'replaces-order-id': 80 }) })
   }))
 )
+
+// Both legs filled one contract, but the partial fill report omitted the buy.
+export function partialVertical(omitBuy: boolean) {
+  const store = new AccountStore('A1', {} as never, {} as never, () => [], () => {})
+  const legs = [
+    { ...leg, symbol: 'SPY   270115C00685000', action: 'Sell to Open' },
+    { ...leg, symbol: 'SPY   270115C00690000' }
+  ]
+  const data = { id: 83, 'account-number': 'A1', status: 'Live', 'order-type': 'Limit', 'time-in-force': 'Day', price: 1, 'price-effect': 'Credit', editable: true, cancellable: true }
+  store.apply({ type: 'Order', data: { ...data, 'updated-at': 100, legs } })
+  const filled = legs.map((l) => ({ ...l, 'remaining-quantity': 1, fills: [{ quantity: 1, 'fill-price': '3' }] }))
+  store.apply({ type: 'Order', data: { ...data, 'updated-at': 200, legs: omitBuy ? filled.slice(0, 1) : filled } })
+  const [order] = store.snapshot().orders
+  store.dispose()
+  return order!
+}

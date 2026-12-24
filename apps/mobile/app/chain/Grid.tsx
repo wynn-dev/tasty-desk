@@ -19,7 +19,7 @@ import type { TicketDraft } from '../../lib/ticket'
 import { pt } from '../../lib/textScale'
 import { useOrders } from '../../lib/useOrders'
 import { CanvasGrid, type GridCell, type GridColumn, type GridGeometry, type SkContext } from '../grid/CanvasGrid'
-import { box, dash, rbox, tag, textWidth, label } from '../grid/ink'
+import { box, dash, rbox, tag, textWidth, pageWidth, label } from '../grid/ink'
 import { useOpenAt, type ScrollEvent } from '../grid/openAt'
 import { useTaps } from '../grid/taps'
 import type { GridPalette } from '../grid/textCache'
@@ -31,6 +31,7 @@ export interface ChainGridProps {
   view?: ExpirationView
   rows: ChainStrike[]
   fit: ChainColumnsFit
+  marks: Map<string, MarkTag[]>
   /** changes when the chain should open again, on `openStrike` or else at the money */
   openKey: string
   openStrike?: number
@@ -58,13 +59,56 @@ function openRow(p: ChainGridProps): number {
   return chainLevels(p.rows, spotOf(p.spotSym))?.spot ?? p.rows.length >> 1
 }
 
-function useMarks(): Map<string, ChainMark> {
+interface MarkTag {
+  text: string
+  tone: 'up' | 'down' | 'stale'
+  order?: boolean
+  unconfirmed?: boolean
+}
+
+const signedCount = (n: number) => (n > 0 ? `+${n}` : `−${-n}`)
+
+function tagsFor(m: ChainMark): MarkTag[] {
+  const tags: MarkTag[] = []
+  if (m.quantity) tags.push({ text: signedCount(m.quantity), tone: m.stale ? 'stale' : m.quantity > 0 ? 'up' : 'down' })
+  for (const side of ['buy', 'sell'] as const) {
+    const orders = m.orders.filter((o) => o.side === side)
+    if (!orders.length) continue
+    const quantity = orders.reduce((sum, o) => sum + o.quantity, 0)
+    const unconfirmed = orders.some((o) => o.unconfirmed)
+    tags.push({
+      text: signedCount(side === 'buy' ? quantity : -quantity) + (unconfirmed ? '?' : ''),
+      tone: unconfirmed ? 'stale' : side === 'buy' ? 'up' : 'down',
+      order: true,
+      unconfirmed
+    })
+  }
+  return tags
+}
+
+/** Size the heading and both grids for the widest row of call and put tags. */
+export function useChainMarks(rows: ChainStrike[]) {
   const a = useStore(account)
   const { working } = useOrders()
   return useMemo(() => {
     const mine = a?.accountNumber ?? a?.selected
-    return chainMarks((a?.positions ?? []).filter((x) => !mine || x.accountNumber === mine), working)
-  }, [a, working])
+    const bySymbol = chainMarks((a?.positions ?? []).filter((x) => !mine || x.accountNumber === mine), working)
+    const marks = new Map<string, MarkTag[]>()
+    let markWidth = 0
+    for (const row of rows) {
+      let width = 4 // two points at each edge
+      for (const symbol of [row.call, row.put]) {
+        const m = bySymbol.get(symbol)
+        if (!m) continue
+        const tags = tagsFor(m)
+        marks.set(symbol, tags)
+        // Page type is wider than canvas type. Allow for the border, padding and gap.
+        for (const tag of tags) width += pageWidth(tag.text, 9, 700) + 8
+      }
+      markWidth = Math.max(markWidth, Math.ceil(width))
+    }
+    return { marks, markWidth }
+  }, [a, working, rows])
 }
 
 export function ChainGrid(p: ChainGridProps) {
@@ -104,7 +148,7 @@ type Col = { kind: 'strike' } | { kind: 'cell'; call: boolean; col: SideColumn }
 function CanvasChain(p: ChainGridProps) {
   const onView = useAway(p)
   const pal = usePalette()
-  const marks = useMarks()
+  const { marks } = p
   const cols = useMemo<Col[]>(
     () => [
       ...p.fit.side.map((col) => ({ kind: 'cell' as const, call: true, col })),
@@ -213,22 +257,17 @@ function CanvasChain(p: ChainGridProps) {
 }
 
 /** A position as a filled tag in its direction's colour, a working order as an outlined one. */
-function paintMark(c: SkContext, m: ChainMark | undefined, x: number, y: number, side: 'left' | 'right', pal: GridPalette) {
-  if (!m) return
+function paintMark(c: SkContext, tags: MarkTag[] | undefined, x: number, y: number, side: 'left' | 'right', pal: GridPalette) {
+  if (!tags) return
   let at = x
-  const draw = (text: string, ink: string, bg: string, outline?: string) => {
+  for (const { text, tone, order } of tags) {
     const w = textWidth(text, 9, 700) + 5
     const x0 = side === 'left' ? at : at - w
-    rbox(c, x0, y, w, 12, 2, bg, outline)
-    label(c, text, x0 + w / 2, y + 6, ink, 9, 'center', 700)
+    rbox(c, x0, y, w, 12, 2, order ? pal.panel2 : pal[tone], order ? pal[tone] : undefined)
+    label(c, text, x0 + w / 2, y + 6, order ? pal[tone] : pal.panel, 9, 'center', 700)
     at += side === 'left' ? w + 1 : -(w + 1)
   }
-  if (m.quantity) draw(signedCount(m.quantity), pal.panel, m.stale ? pal.stale : m.quantity > 0 ? pal.up : pal.down)
-  const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
-  if (m.orders.length) draw(signedCount(working), working >= 0 ? pal.up : pal.down, pal.panel2, working >= 0 ? pal.up : pal.down)
 }
-
-const signedCount = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0')
 
 // ------------------------------------------------------------------ text
 
@@ -242,7 +281,7 @@ function TextChain(p: ChainGridProps) {
     onView(offset.get(), height)
     return offset.subscribe(() => onView(offset.get(), height))
   }, [offset, height, onView])
-  const marks = useMarks()
+  const { marks } = p
   useQuote(p.spotSym)
   const live = useFresh(p.spotSym)
   const spot = spotOf(p.spotSym)
@@ -303,8 +342,8 @@ const ChainRow = memo(function ChainRow(p: {
   t?: number
   ticks?: TickSize[]
   draft: TicketDraft
-  call?: ChainMark
-  put?: ChainMark
+  call?: MarkTag[]
+  put?: MarkTag[]
   onStage: (inst: Instrument, side: 'buy' | 'sell') => void
 }) {
   const { row } = p
@@ -353,13 +392,15 @@ const ChainRow = memo(function ChainRow(p: {
   )
 })
 
-function TextMark({ m }: { m?: ChainMark }) {
+function TextMark({ m }: { m?: MarkTag[] }) {
   if (!m) return <span />
-  const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
   return (
     <span className="row" style={{ gap: 2 }}>
-      {m.quantity ? <span className={m.stale ? 'chainMark stale' : m.quantity > 0 ? 'chainMark up' : 'chainMark down'}>{signedCount(m.quantity)}</span> : null}
-      {m.orders.length ? <span className={working >= 0 ? 'chainMark chainOrder up' : 'chainMark chainOrder down'}>{signedCount(working)}</span> : null}
+      {m.map(({ text, tone, order, unconfirmed }, i) => (
+        <span key={i} className={`chainMark ${order ? 'chainOrder ' : ''}${tone}`} aria-label={unconfirmed ? `${text} working, unconfirmed` : undefined}>
+          {text}
+        </span>
+      ))}
     </span>
   )
 }

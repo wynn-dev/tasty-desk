@@ -6,13 +6,14 @@ import { bracketExits } from '@tasty-desk/core/brackets'
 import { cancelledOrderText } from '@tasty-desk/core/cancels'
 import { changedExits, changedLine, followed } from '@tasty-desk/core/changed'
 import { orderStatusText } from '@tasty-desk/core/orderStatus'
-import { replacements, workingOrders } from '@tasty-desk/core/replaced'
+import { bracketWords } from '@tasty-desk/core/orderWords'
+import { replacedText, replacements, workingOrders } from '@tasty-desk/core/replaced'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { orderLines } from '../../desktop/src/renderer/src/panels/chart/data'
-import { verdict } from '../../desktop/src/shared/results'
+import { orderResults, verdict } from '../../desktop/src/shared/results'
 import { outcomeOf } from '../lib/intents'
-import { lineLabel } from '../lib/orderRows'
+import { lineLabel, priceName } from '../lib/orderRows'
 import { intentOf } from './intents'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
@@ -51,8 +52,24 @@ const partly = (d: Doubt) => {
   return [workingOrders(seen).map((o) => o.id), followed('SIM0001', '1', seen)?.text]
 }
 
+// The original receipt still says Live while the account report lacks a status.
+const live = sent('place', [row('1', 'Live')], { request: request('Limit', 'Buy to Open'), broker: { orderId: '1', status: 'Live', orders: [row('1', 'Live')] } })
+const latest = (d: Doubt) => ({ orders: [order('1', 'Live', { ...d, ...(d.uncertain && { status: undefined }) })], intents: [] })
+
 /** The surface, what it says of a confirmed order, and of one in doubt (or of each doubt where they differ). */
 const SURFACES: [string, (d: Doubt) => unknown, confirmed: unknown, uncertain: unknown, notFound?: unknown][] = [
+  ['the original Mac ticket', (d) => changedLine(live, latest(d)), undefined,
+    { text: 'Sent #1 · Status unknown, unconfirmed', tone: 'wait' }, { text: 'Sent #1 · Live, unconfirmed', tone: 'wait' }],
+  ['the original iPhone ticket', (d) => outcomeOf(live, latest(d)),
+    { text: 'Sent · order 1', tone: 'ok' }, { text: 'Status unknown, unconfirmed · order 1', tone: 'wait' }, { text: 'Live, unconfirmed · order 1', tone: 'wait' }],
+  ['the Mac result after unlocking', (d) => orderResults([{ id: live.id, at: 1, accountNumber: live.accountNumber, intent: live, unseen: true }], new Map(), latest(d).orders)[0]?.text,
+    'Sent #1', 'Sent #1 · Status unknown, unconfirmed', 'Sent #1 · Live, unconfirmed'],
+  ['the other order in a bracket', (d) => bracketWords(part('2', 'Live'), [part('1', 'Live', d)]),
+    'Bracket #9 with #1 BUY OPEN 10 AAPL · LMT 300.00 · DAY', 'Bracket #9 with #1 BUY OPEN 10 AAPL · LMT 300.00 · DAY, unconfirmed'],
+  ['the change price button', (d) => priceName(order('1', 'Live', d)),
+    'Change price, BUY OPEN 10 AAPL, Limit 300.00, DAY', 'Change price, BUY OPEN 10 AAPL, Limit 300.00, DAY, unconfirmed'],
+  ['the original order after a change', (d) => replacedText(order('1', 'Live', d), '2').includes('unconfirmed'), false, true],
+  ['the original order in change history', (d) => followed('SIM0001', '1', { orders: [order('1', 'Live', d), order('2', 'Live', { replacesOrderId: '1' })], intents: [] })?.text.includes('unconfirmed'), false, true],
   ['the status, everywhere', (d) => orderStatusText(order('1', 'Filled', d)), 'Filled', 'Filled, unconfirmed'],
   ["a cancel's order", (d) => cancelledOrderText(row('1', 'Filled', { filledQuantity: 6, ...d }) as never), '#1 filled 6 of 10 (Filled)', '#1 filled 6 of 10 (Filled, unconfirmed)'],
   // about another order. One that tastytrade doesn't have took no place: the old order stays, and its line says "change 2 unconfirmed" (`followed`).

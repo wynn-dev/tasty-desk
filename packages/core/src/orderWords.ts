@@ -1,7 +1,7 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
 import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
-import { executedLeg, isDone, namedLeg, wholeOrder } from './orderStatus'
+import { executedLeg, isDone, namedLeg, unconfirmedText, wholeOrder } from './orderStatus'
 import { nameOf, parseOcc } from './symbols'
 import type { BracketRequest, ConnectionStatus, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
@@ -295,7 +295,7 @@ export const orderPrice = (o: Pick<Order, 'orderType' | 'price' | 'stopTrigger'>
 export const intentPrice = (i: OrderIntent) => (i.request ? orderPrice(requestOf(i.request)) : undefined)
 
 /** A working order in words: "#77 BUY OPEN 4 AAPL · STP LMT 95.00/94.50 · GTC" */
-export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, wholeOrder(o).legs.length > 1)} · ${tifWords(o)}`
+export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, wholeOrder(o).legs.length > 1)} · ${tifWords(o)}${unconfirmedText(o)}`
 
 /** What "Cancel bracket" ends: the bracket's number and its other working orders. */
 export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexOrderId}${mates.length ? ` with ${mates.map(workingWords).join(' / ')}` : ''}`

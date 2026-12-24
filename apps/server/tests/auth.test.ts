@@ -23,9 +23,9 @@ async function pairMsg(code: string, signer: Awaited<ReturnType<typeof makeSigne
   return { t: 'pair', protocol: 1, code, publicKey: signer.publicKey, name: 'Laptop', signature: toBase64Url(sig), tlsFingerprint, client }
 }
 
-async function authMsg(deviceId: string, signer: Awaited<ReturnType<typeof makeSigner>>, nonce = 'nonce-2', purpose: 'auth' | 'pair' = 'auth'): Promise<AuthMsg> {
-  const sig = await signer.sign(challengePayload({ purpose, serverId: 'srv-1', nonce, subject: deviceId }))
-  return { t: 'auth', protocol: 1, deviceId, signature: toBase64Url(sig), client }
+async function authMsg(deviceId: string, signer: Awaited<ReturnType<typeof makeSigner>>, nonce = 'nonce-2', purpose: 'auth' | 'pair' = 'auth', tlsFingerprint?: string): Promise<AuthMsg> {
+  const sig = await signer.sign(challengePayload({ purpose, serverId: 'srv-1', nonce, subject: deviceId, tlsFingerprint }))
+  return { t: 'auth', protocol: 1, deviceId, signature: toBase64Url(sig), tlsFingerprint, client }
 }
 
 describe('pairing', () => {
@@ -99,6 +99,15 @@ describe('challenge auth', () => {
     expect(await authenticate(ctx('nonce-2'), await authMsg('dev_nope', s))).toMatchObject({ ok: false, code: 'auth_failed' })
     store.revokeDevice(id)
     expect(await authenticate(ctx('nonce-2'), await authMsg(id, s))).toMatchObject({ ok: false, code: 'revoked' })
+  })
+
+  it('refuses a paired device that saw a different TLS certificate, though its signature is good', async () => {
+    const s = await makeSigner()
+    const p = await pair(ctx(), await pairMsg(createPairingCode(store, { ttlMs: 60_000 }), s))
+    if (!p.ok) throw new Error('pair failed')
+    const signIn = async (seen: string) => authenticate(ctx('nonce-2', 'aa'.repeat(32)), await authMsg(p.device.id, s, 'nonce-2', 'auth', seen))
+    expect(await signIn('bb'.repeat(32))).toEqual({ ok: false, code: 'auth_failed', message: 'TLS certificate mismatch' })
+    expect((await signIn('aa'.repeat(32))).ok).toBe(true)
   })
 })
 

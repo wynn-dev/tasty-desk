@@ -1,5 +1,5 @@
 import { expect, it, spyOn, vi } from 'bun:test'
-import { AccountStreamer } from '@tasty-desk/core'
+import { AccountStreamer, ApiError, HttpTransport } from '@tasty-desk/core'
 import { loadMasterKey } from '../src/secrets'
 import { saveCredentials } from '../src/session'
 import { limitBuy, rawOrder } from './fakeBroker'
@@ -65,6 +65,89 @@ for (const part of ['positions', 'orders/live', 'balances']) {
     }
   })
 }
+
+it('a cancel goes through within seconds once "too many requests" is over', async () => {
+  const h = await startServer()
+  try {
+    const { session } = h.server
+    const broker = await waitFor(() => session.brokerage)
+    await waitFor(() => !broker.accountUnavailable(accountNumber))
+    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const sim = session.sim!
+    sim.matching = false
+    const orderId = String(sim['createOrder'](accountNumber, rawOrder()).id)
+    await waitFor(() => broker.store(accountNumber).order(orderId))
+
+    const request = sim.request.bind(sim)
+    sim.request = async (method, path, opts) => {
+      if (method === 'GET') throw new ApiError('Too many requests', 429)
+      return request(method, path, opts)
+    }
+    broker['acctStream']!['ws']!.close()
+    await waitFor(() => session.status.accountError?.includes('Too many requests'))
+    sim.request = request
+    const t0 = Date.now()
+    expect((await cancelOrder(client, { accountNumber, orderId, clientRequestId: crypto.randomUUID() })).outcome).toBe('accepted')
+    expect(Date.now() - t0).toBeLessThan(5000)
+    expect(sim.mutations.map((m) => m.method)).toEqual(['DELETE'])
+    client.close()
+  } finally {
+    await h.close()
+  }
+})
+
+it('a cancel goes through once the wait tastytrade asked for is over, not a longer one', async () => {
+  const h = await startServer()
+  try {
+    const broker = await waitFor(() => h.server.session.brokerage)
+    await waitFor(() => !broker.accountUnavailable(accountNumber))
+    const { client } = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+    const sim = h.server.session.sim!
+    sim.matching = false
+    const orderId = String(sim['createOrder'](accountNumber, rawOrder()).id)
+    await waitFor(() => broker.store(accountNumber).order(orderId))
+
+    const request = sim.request.bind(sim)
+    const positions = `/accounts/${accountNumber}/positions`
+    sim.request = async (method, path, opts) => {
+      if (path === positions) throw new ApiError('Too many requests', 429)
+      return request(method, path, opts)
+    }
+    vi.useFakeTimers()
+    await broker.store(accountNumber).resync().catch(() => {})
+    // From here positions are read over the real transport: 429 for 60 s from the first one, each asking for another 60 s.
+    const asked: number[] = []
+    const http = new HttpTransport('sandbox', { clientSecret: 'sim', refreshToken: 'sim' }, () => {}, {
+      base: 'https://api.test',
+      fetch: async (url) => {
+        if (url.endsWith('/oauth/token')) return Response.json({ access_token: 'sim', expires_in: 900 })
+        asked.push(Date.now())
+        if (Date.now() < asked[0] + 60_000) return new Response('{}', { status: 429, headers: { 'Retry-After': '60' } })
+        return Response.json(await request('GET', positions))
+      }
+    })
+    Object.defineProperty(broker['transport'], 'retryAt', { get: () => http.retryAt })
+    sim.request = (method, path, opts) => (path === positions ? http.request(method, path, opts) : request(method, path, opts))
+    const pass = async (ms: number) => {
+      for (; ms > 0; ms -= 50) {
+        vi.advanceTimersByTime(50)
+        for (let i = 0; i < 12; i++) await new Promise<void>((r) => setImmediate(r))
+      }
+    }
+    const review = client.prepareCancel({ accountNumber, orderId, clientRequestId: crypto.randomUUID() })
+    await pass(1500)
+    const { id } = await review
+    const sent = client.submitIntent({ accountNumber, intentId: id }).then((i) => i.outcome, (e) => e.code)
+    await pass(63_000)
+    expect(await sent).toBe('accepted')
+    expect(asked).toHaveLength(2)
+    expect(sim.mutations.map((m) => m.method)).toEqual(['DELETE'])
+    client.close()
+  } finally {
+    vi.useRealTimers()
+    await h.close()
+  }
+})
 
 it('a token outage during account recovery does not leave the phone seeing a failed login', async () => {
   const h = await startServer({ env: 'sandbox' })

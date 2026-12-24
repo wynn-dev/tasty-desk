@@ -290,6 +290,46 @@ describe('M6: a failed resync after a (re)subscription is surfaced and retried',
     expect(status.accountError).toBeUndefined()
   })
 
+  it('after HTTP rate limiting a cancel loads the account at once, but not again and again', async () => {
+    const { b, calls, recover } = await outage(['A1'], new ApiError('Too many requests', 429))
+    const at = () => calls.map(([, t]) => t - calls[0][1])
+    await vi.advanceTimersByTimeAsync(9000)
+    // Asked for four times a second, as the Mac app does, while the limit is still on.
+    for (let i = 0; i < 40; i++) {
+      b.loadForCancel('A1')
+      await vi.advanceTimersByTimeAsync(250)
+    }
+    expect(at().map((ms) => Math.round(ms / 1000))).toEqual([0, 9, 14])
+    recover()
+    b.loadForCancel('A1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(b.accountUnavailable('A1')).toBeUndefined()
+    // Nothing to load any more, and no retry is left over.
+    await vi.advanceTimersByTimeAsync(5000)
+    b.loadForCancel('A1')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(calls).toHaveLength(4)
+  })
+
+  it('a cancel loads nothing while Retry-After runs, or once the login is refused', async () => {
+    const { b, calls } = await outage(['A1'], new ApiError('Too many requests', 429))
+    Object.assign(b.transport, { retryAt: Date.now() + 20_000 })
+    await vi.advanceTimersByTimeAsync(19_000)
+    b.loadForCancel('A1')
+    expect(calls).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    b.loadForCancel('A1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toHaveLength(2)
+    // The automatic try still comes a minute after the last one.
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(calls).toHaveLength(2)
+    Object.assign(b.transport, { loginError: new ApiError('Credentials rejected', 401) })
+    b.loadForCancel('A1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(calls).toHaveLength(2)
+  })
+
   it('backs off to a minute after HTTP rate limiting and stops when the login itself is refused', async () => {
     const { b, calls, status } = await outage(['A1'], new ApiError('Too many requests', 429))
     await vi.advanceTimersByTimeAsync(59_000)

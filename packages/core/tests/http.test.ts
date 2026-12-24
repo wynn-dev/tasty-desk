@@ -94,6 +94,26 @@ describe('HttpTransport reads', () => {
     expect(api()[0].auth).not.toBe(api()[1].auth)
   })
 
+  it.each([
+    ['30', 30_000],
+    [new Date(Date.now() + 40_000).toUTCString(), 40_000]
+  ])('asks no more once a 429 asked for a long wait, and keeps until when (Retry-After: %s)', async (value, ms) => {
+    const { t, api } = transport([() => new Response('{}', { status: 429, headers: { 'retry-after': value } })])
+    await expect(t.request('GET', '/x')).rejects.toMatchObject({ status: 429 })
+    expect(api()).toHaveLength(1)
+    expect(Math.abs(t.retryAt - Date.now() - ms)).toBeLessThan(3000)
+  })
+
+  it.each([
+    ['1', 900],
+    ['soon', 0]
+  ])('waits a short Retry-After itself (%s)', async (value, least) => {
+    const { t } = transport([() => new Response('{}', { status: 429, headers: { 'retry-after': value } }), () => json(200, {})])
+    const t0 = Date.now()
+    await t.request('GET', '/x')
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(least)
+  })
+
   it('retries a malformed GET body', async () => {
     const { t } = transport([() => new Response('garbage', { status: 200 }), () => json(200, { data: {} })])
     expect(await t.request('GET', '/x')).toEqual({ data: {} })

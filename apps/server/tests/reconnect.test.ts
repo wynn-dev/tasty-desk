@@ -2909,13 +2909,20 @@ describe('there is one record of an order, of what tastytrade reported; where it
   })
 
   for (const legs of [[], [{ ...stock('2', '2'), symbol: 'MSFT' }]])
-    it(`an order that filled did so with each of its legs, also when that report names ${legs.length ? 'one of the two' : 'none'}`, async () => {
+    it(`an order that filled did so with each of its legs, also when that report names ${legs.length ? 'one of the two' : 'none: that counts once the full answer is in, and holds back sends until then'}`, async () => {
       const o = rawOrder({ legs: [stock('5', '4'), { ...stock('2'), symbol: 'MSFT' }] })
+      const filled = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 10 }
+      const known = () => d!.engine.knownFills('A1', String(o.id)).sort((a, b) => a.filled - b.filled)
+      const held = () => ['AAPL', 'MSFT'].map((x) => d!.brokerage.store('A1').uncertainIn(x).length)
+      const all = [{ leg: 'Buy to Open MSFT', filled: 2 }, { leg: 'Buy to Open AAPL', filled: 5 }]
       d = await desk([o])
-      d.socket().push('Order', { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 10, legs })
+      d.socket().push('Order', { ...filled, legs })
       d.broker.orders = []
       await d.newSession()
-      expect(d.engine.knownFills('A1', String(o.id)).sort((a, b) => a.filled - b.filled)).toEqual([{ leg: 'Buy to Open MSFT', filled: 2 }, { leg: 'Buy to Open AAPL', filled: 5 }])
+      expect({ known: known(), held: held() }).toEqual({ known: legs.length ? all : [{ leg: 'Buy to Open AAPL', filled: 4 }], held: [1, 1] })
+      d.broker.orders = [{ ...filled, legs: [stock('5', '5'), { ...stock('2', '2'), symbol: 'MSFT' }] }]
+      await d.newSession()
+      expect({ known: known(), held: held() }).toEqual({ known: all, held: [0, 0] })
     })
 
   it('an update that leaves out the group of an order does not take it out of that: a cancel of the group is refused', async () => {

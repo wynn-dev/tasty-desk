@@ -30,6 +30,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { cachedBars, rememberBars } from '../lib/cache'
 import { HEAD, STRIP, changeFits, chartFit, legendFits, titleRoom } from '../lib/chartFit'
 import { applyLook, chartPrefs, keepInterval, keepLook } from '../lib/chartPrefs'
+import { chartView } from '../lib/chartView'
 import { conn } from '../lib/conn'
 import { account } from '../lib/data'
 import { bindDrawings } from '../lib/drawings'
@@ -207,18 +208,19 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
 
   // bars: cache first, then the server's snapshot and stream
   const key = candleKey(symbol.streamerSymbol, iv.period, false)
+  // a chart that turns compact, or no longer is, stays where it is
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const view = useMemo(() => chartView(engine, key, compact ? 90 : 140), [engine, key])
   useEffect(() => {
+    view.open()
     const bars = cachedBars(key)
-    if (bars?.length) {
-      engine.setBars(bars)
-      engine.showLast(compact ? 90 : 140)
-    }
-  }, [engine, key, compact])
+    if (bars?.length) view.setBars(bars)
+    return view.close
+  }, [view, key])
   const fromTime = useMemo(() => Date.now() - iv.days * 86400_000, [iv.days, symbol.symbol])
   useCandles(symbol.streamerSymbol, iv.period, fromTime, (bars: Candle[], snapshot) => {
     if (snapshot) {
-      engine.setBars(bars)
-      engine.showLast(compact ? 90 : 140)
+      view.setBars(bars)
       rememberBars(key, bars)
     } else for (const b of bars) engine.updateBar(b)
   })

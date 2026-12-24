@@ -788,6 +788,22 @@ describe('what goes out with something to close', () => {
   }
 })
 
+for (const kind of ['stock', 'option', 'future option'] as const)
+  it(`${kind}: a close that a server from before the update reviewed, without that part, is not sent after it but reviewed again`, async () => {
+    f = fixture()
+    const symbol = INSTRUMENTS[kind]
+    hold(1, symbol)
+    const old = await close(order('Sell to Close', 1, symbol))
+    f.store.db.query("UPDATE intents SET request = json_remove(request, '$.advanced-instructions') WHERE id = ?").run(old.id)
+    f.engine.stop()
+    const updated = f.restart()
+    // The position goes while the order is on its way: without that part tastytrade would open a short.
+    f.broker.script = (op, b) => (hold(0, symbol), b.accept(op))
+    const sent = await updated.submit(me, { intentId: old.id, accountNumber: 'A1' })
+    expect(f.broker.transmits).toEqual([])
+    expect(sent).toMatchObject({ outcome: 'refused', error: 'The server was updated since review; nothing was sent. Review it again.' })
+  })
+
 describe('against the simulator', () => {
   const flat = '5WT00002'
   /** Asked for one of `lost`, tastytrade says it has no such order, and its answers about a bracket leave out one of `omitted`; its lists have them, but for the `unlisted`. */

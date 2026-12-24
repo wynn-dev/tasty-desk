@@ -1,4 +1,4 @@
-import { ApiError, asSent, bracketAsSent, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, OrderBook, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -1455,6 +1455,9 @@ export class OrderEngine {
     if (!b || !b.port.isReady) throw new OrderError('not_connected', 'The server is not connected to tastytrade; nothing was sent')
     if (b.gen !== r.brokerageGen) throw new OrderError('bad_request', 'The tastytrade connection changed since review; nothing was sent. Review it again.')
     if (b.port.env !== r.env) throw new OrderError('bad_request', 'The environment changed since review; nothing was sent')
+    // What was reviewed goes out as it is, and a server from before `toApiSingle` left this out.
+    if (r.operation === 'place' && closesStrictly(r.context.legs ?? []) && !r.request?.['advanced-instructions'])
+      throw new OrderError('bad_request', 'The server was updated since review; nothing was sent. Review it again.')
     const acct = b.port.account(r.account)
     if (!acct) throw new OrderError('forbidden', `Account ${r.account} is no longer on this login; nothing was sent`)
     if (!acct.canTrade) throw new OrderError('forbidden', `This login cannot trade account ${r.account} (authority: ${acct.authorityLevel ?? 'unknown'}); nothing was sent`)

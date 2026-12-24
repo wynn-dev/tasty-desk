@@ -63,7 +63,8 @@ function service() {
   const s = new AgentService({
     store: f.store,
     box,
-    session: () => ({ env: 'mock', need: () => brokerage }) as unknown as ServerSession,
+    // no feed of its own: the quotes are the ones a test sets
+    session: () => ({ env: 'mock', need: () => brokerage, hub: { snapshotQuotes: async () => new Map() } }) as unknown as ServerSession,
     approvals,
     publicUrl: () => 'http://127.0.0.1',
     allowedHosts: () => null,
@@ -318,6 +319,7 @@ describe('A5: the premium cap and the action limit cover everything that is sent
   it('refuses a short bracket whose stop-loss is above the cap', async () => {
     setup()
     const entry: OrderRequest = { ...limitBuy('AAPL', 100, 9), priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 100, action: 'Sell to Open' }] }
+    f.quotes.set('AAPL:bid', { price: 8.9, ageMs: 10 })
     const { r } = await send({ entry, exitTif: 'GTC', stopLoss: 11 })
     expect(r.text).toMatch(/\$1100\.00/)
     expect(f.broker.transmits).toHaveLength(0)
@@ -794,4 +796,61 @@ describe('an agent cancels exactly the orders the owner approved', () => {
       if (moment) expect(r.text).toMatch(/Changed since the review: #\d+ stop loss of [^;]*trigger \$0\.95/)
       expect(broker.transmits).toHaveLength(moment ? 0 : 1)
     })
+})
+
+describe('an order that can fill at the market is valued there, on a fresh quote only', () => {
+  const sellAt = (price: number, quantity = 10): OrderRequest => ({ ...limitBuy('AAPL', quantity, price), priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity, action: 'Sell to Open' }] })
+  const place = (intentId: string) => call('place_order', { intentId, accountNumber: 'A1' })
+
+  it('without one a sell is refused and says what to do; its review stays good; a buy at a limit needs none', async () => {
+    setup()
+    const p = await preview(sellAt(5))
+    expect(p.agentLimits).toMatchObject({ ok: false, reason: expect.stringMatching(/No fresh bid for AAPL \(missing\).*cannot be valued\. Try again while the market quotes it/) })
+    f.quotes.set('AAPL:bid', { reason: 'stale', ageMs: 30_000 })
+    expect((await place(p.intentId)).text).toMatch(/No fresh bid for AAPL \(stale, 30 s old\)/)
+    expect(f.broker.transmits).toHaveLength(0)
+    f.quotes.set('AAPL:bid', { price: 4, ageMs: 10 })
+    expect((await place(p.intentId)).json.outcome).toBe('accepted')
+    expect((await preview(limitBuy('MSFT', 10, 5))).agentLimits).toMatchObject({ ok: true, netPremium: 50 })
+  })
+
+  for (const [what, quote, why] of [
+    ['goes stale', { reason: 'stale', ageMs: 9000 }, /No fresh bid for AAPL/],
+    ['rises above the cap', { price: 200, ageMs: 10 }, /Net premium \$2000\.00 is above the \$1000\.00 cap/]
+  ] as const)
+    it(`a bid that ${what} while the owner approves sends nothing`, async () => {
+      setup({ requireApproval: true })
+      f.quotes.set('AAPL:bid', { price: 4, ageMs: 10 })
+      const p = await preview(sellAt(5))
+      onAsk = (r) => {
+        f.quotes.set('AAPL:bid', quote)
+        approvals.respond(owner, r.id, true, f.store.device(owner.id)?.tradeKeyPublic)
+      }
+      const r = await place(p.intentId)
+      expect(asked).toHaveLength(1)
+      expect(r.isError).toBe(true)
+      expect(r.text).toMatch(why)
+      expect(f.broker.transmits).toHaveLength(0)
+    })
+})
+
+describe('a request for approval that nobody answers', () => {
+  it('frees its place when it times out', async () => {
+    setup({ requireApproval: true })
+    approvals = new ApprovalBroker(() => [owner], undefined, 300)
+    agents = service()
+    const answering = onAsk
+    onAsk = () => {}
+    const ids: string[] = []
+    for (let i = 0; i < 4; i++) ids.push((await preview()).intentId)
+    const place = (intentId: string) => call('place_order', { intentId, accountNumber: 'A1' })
+    const waiting = ids.slice(0, 3).map(place)
+    await until(() => asked.length === 3)
+    expect((await place(ids[3])).text).toMatch(/Too many requests are waiting for the owner's approval/)
+    for (const w of waiting) expect((await w).text).toMatch(/nobody answered in time/)
+    expect(approvals.size).toBe(0)
+    onAsk = answering
+    expect((await place(ids[3])).json.outcome).toBe('accepted')
+    expect(f.broker.transmits).toHaveLength(1)
+  })
 })

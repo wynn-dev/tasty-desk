@@ -181,7 +181,7 @@ It prints a QR code, a one-time code like `7KQ2M-9XD4P` (10 minutes, single use)
 
 The app makes a P-256 key pair, keeps the private key encrypted with the macOS keychain, and registers the public key with the code. After that it authenticates every connection by signing a fresh challenge from the server.
 
-On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…` and pairs at once) or paste the link. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power. If you delete the iPhone app and install it again, pair it again: it is then a new device with new keys, so revoke the old one.
+On the iPhone, scan the QR code with the Camera app (it opens `tastydesk://pair…`: the app shows the server's address and name, and pairs when you tap **Pair**) or paste the link. A link opened while the iPhone is paired changes nothing, and is not kept: unpair in Settings first. The device key lives in the Secure Enclave. A second, biometric trade key is registered with one Face ID / Touch ID prompt. The server accepts an order, change or cancel from an iPhone only when that key signed it, and refuses them all until it is set up. The same goes for giving an agent or a device more trading power. If you delete the iPhone app and install it again, pair it again: it is then a new device with new keys, so revoke the old one.
 
 ```bash
 tdsrv devices list

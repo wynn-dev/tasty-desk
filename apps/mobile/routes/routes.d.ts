@@ -10,10 +10,17 @@ declare module 'one' {
         | `/`
         | `/bench`
         | `/fixture`
-        | `/pair`
-      DynamicRoutes: never
-      DynamicRouteTemplate: never
+      DynamicRoutes: `/${string}`
+      DynamicRouteTemplate: `/[...link]`
       IsTyped: true
+      RouteTypes: {
+        "/[...link]": RouteInfo<{ "link": string[] }, "/[...link]">
+      }
     }
   }
+}
+
+type RouteInfo<Params extends object, Path extends string> = {
+  Params: Params
+  LoaderProps: import('one').LoaderProps<Params, OneRouter.LoaderSearchParams<Path>>
 }

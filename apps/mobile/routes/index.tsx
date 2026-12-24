@@ -1,4 +1,6 @@
+// The app itself is drawn by routes/_layout.tsx, for this route as for any other.
 import '../app/boot'
-import { App } from '../app/App'
 
-export default App
+export default function Index() {
+  return null
+}

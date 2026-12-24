@@ -13,6 +13,8 @@ it('a price the report lacks is said on the line of the other one; no order but 
   expect(line({ orderType: 'Stop Limit', stopTrigger: 100 })).toEqual([[100, 'STP LMT, limit unknown']])
   expect(line({ orderType: 'Stop Limit', price: 101 })).toEqual([[101, 'STP LMT, stop unknown']])
   expect(line({ orderType: 'Limit' })).toEqual([])
+  expect(line({ stopTrigger: 100 })).toEqual([[100, 'Type unknown, stop']])
+  expect(line({ stopTrigger: 100, price: 101 })).toEqual([[101, 'Type unknown'], [100, 'Type unknown, stop']])
 })
 
 it('a line says what is left, also when a report lacks the remaining quantity', () => {

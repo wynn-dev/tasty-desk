@@ -20,7 +20,9 @@ export function priceOf(order: Order, intents: readonly OrderIntent[] = []): str
 
 // A chart line needs one known contract and side, even when only one leg was reported.
 export const ordersForChart = (working: readonly Order[], symbol: string) =>
-  working.map(wholeOrder).filter((o): o is Order & { legs: [LegKnown] } => o.legs.length === 1 && namedLeg(o.legs[0]) && o.legs[0].symbol === symbol && linePrice(o) !== undefined)
+  working
+    .map((o) => ({ ...wholeOrder(o), editable: canChangeOrder(o) }))
+    .filter((o): o is Order & { legs: [LegKnown] } => o.legs.length === 1 && namedLeg(o.legs[0]) && o.legs[0].symbol === symbol && linePrice(o) !== undefined)
 
 /** Where an order's line stands on the chart: at its own price, else at the one that is known of it. */
 export const linePrice = (o: Order) => orderPrice(o) ?? o.stopTrigger ?? o.price

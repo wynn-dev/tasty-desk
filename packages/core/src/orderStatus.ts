@@ -1,5 +1,5 @@
 import { signedNet } from './pricing'
-import type { LegKnown, OrderLeg, PriceEffect } from './types'
+import type { LegKnown, OrderLeg, OrderRequest, PriceEffect } from './types'
 
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 export const isTerminal = (s: string | undefined) => !!s && TERMINAL_STATUSES.has(s)
@@ -34,7 +34,7 @@ export const filledOf = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.
 
 /** Do two actions say the same? A plain futures Buy or Sell may come back with its open/close intent. */
 export const sameAction = (a: string, b: string) => a === b || a.startsWith(`${b} to `) || b.startsWith(`${a} to `)
-export const namedLeg = (l: OrderLeg): l is LegKnown => !!l.action && !!l.symbol
+export const namedLeg = (l: OrderLeg): l is OrderRequest['legs'][number] => !!l.action && !!l.symbol && !!l.instrumentType
 /** Do two names say the same leg? */
 export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) => !!a.symbol && a.symbol === b.symbol && !!a.action && !!b.action && sameAction(a.action, b.action)
 

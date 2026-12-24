@@ -221,7 +221,7 @@ export type TimeInForce = 'Day' | 'GTC' | 'GTD' | 'Ext' | 'GTC Ext' | 'Ext Overn
 export type PriceEffect = 'Debit' | 'Credit'
 
 export interface OrderLeg {
-  instrumentType: InstrumentType
+  instrumentType: InstrumentType | ''
   symbol?: string
   quantity: number
   action?: LegAction

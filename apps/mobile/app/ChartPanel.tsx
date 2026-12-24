@@ -18,7 +18,7 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
-import { canChangeOrder, describeOpenOrder } from '@tasty-desk/core/orders'
+import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { positionLines } from '@tasty-desk/core/pnl'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
 import { nameOf } from '@tasty-desk/core/symbols'
@@ -248,7 +248,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
           quantity: leftOf(o, leg),
           side: leg.action.startsWith('Buy') ? 'buy' : 'sell',
           label: lineLabel(o),
-          draggable: gate.canModify && canChangeOrder(o) && snaps && orderPrice(o) !== undefined,
+          draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,
           cancellable: false
         }
       })

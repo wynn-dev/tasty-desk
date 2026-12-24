@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
 import { orderLines } from '../src/renderer/src/panels/chart/data'
-import { legReports, option, neighbor, reports } from '../../../packages/core/tests/orderReports'
+import { noLegReports, legReports, option, neighbor, reports } from '../../../packages/core/tests/orderReports'
 import { Orders } from '../src/renderer/src/panels/Orders'
 import type { Order } from '../src/shared/types'
 
@@ -46,4 +46,17 @@ it.each(legReports)('first report with $field $how leaves the other row and char
   const lines = (...orders: Order[]) => orderLines(orders, option, { canModify: true, readOnly: false, locked: false })
   expect(lines(order, other)).toEqual(lines(other))
   expect(lines(other)[0]).toMatchObject({ id: '80', side: 'buy', draggable: true })
+})
+
+it.each(noLegReports)('legs $how on first report, replacement $replacement, keeps both cancels', ({ order, other, replacement }) => {
+  const [row, original] = rows(order, other)
+  expect(row).toContain('#81')
+  expect(row).toContain('(legs unknown)</td>')
+  expect(row).toContain('Cancel (legs unknown)')
+  expect(row).toContain('Live, unconfirmed')
+  expect(row).toContain('Cancel</button>')
+  expect(original).toContain('#80')
+  expect(original).toContain('Cancel</button>')
+  if (replacement) expect(original).toContain('change #81 unconfirmed')
+  else expect(original).toBe(rows(other)[0])
 })

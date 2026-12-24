@@ -181,6 +181,7 @@ class OrderMemory implements OrderBook {
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
 function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
   // A first report may be unreadable even before there is an earlier one to disagree with.
+  if (!o.legs.length) o.uncertain ??= 'legs unknown'
   if (!o.uncertain && o.legs.some((l) => !l.action || !l.symbol)) o.uncertain = "a leg's action or symbol is not known"
   const status = orderStatus(o) as Order['status']
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }

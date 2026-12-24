@@ -33,19 +33,30 @@ export const reports = ['Live', 'Filled'].flatMap((status) => {
 
 // A first report, so no earlier leg can supply the missing side or contract.
 export const option = 'SPY   270115C00660000'
+const leg = { symbol: option, action: 'Buy to Open', 'instrument-type': 'Equity Option', quantity: 2, 'remaining-quantity': 2 }
+function firstReport(fields: object) {
+  const report = { 'account-number': 'A1', status: 'Live', 'order-type': 'Limit', 'time-in-force': 'Day', price: 2, 'price-effect': 'Debit', editable: true, cancellable: true }
+  const store = new AccountStore('A1', {} as never, {} as never, () => [], () => {})
+  store.apply({ type: 'Order', data: { id: 80, ...report, legs: [leg] } })
+  store.apply({ type: 'Order', data: { id: 81, ...report, ...fields } })
+  const [order, other] = store.snapshot().orders
+  store.dispose()
+  return { order: order!, other: other! }
+}
+
 export const legReports = ['action', 'symbol', 'action and symbol', 'action, status and type'].flatMap((field) =>
   ['absent', 'unreadable'].map((how) => {
     const bad = how === 'absent' ? undefined : {}
-    const leg = { symbol: option, action: 'Buy to Open', 'instrument-type': 'Equity Option', quantity: 2, 'remaining-quantity': 2 }
-    const report = { 'account-number': 'A1', status: 'Live', 'order-type': 'Limit', 'time-in-force': 'Day', price: 2, 'price-effect': 'Debit', editable: true, cancellable: true }
-    const store = new AccountStore('A1', {} as never, {} as never, () => [], () => {})
-    store.apply({ type: 'Order', data: { id: 80, ...report, legs: [leg] } })
-    store.apply({ type: 'Order', data: {
-      id: 81, ...report, ...(field.includes('status') && { status: bad, 'order-type': bad }),
+    const rows = firstReport({
+      ...(field.includes('status') && { status: bad, 'order-type': bad }),
       legs: [{ ...leg, ...(field.includes('action') && { action: bad }), ...(field.includes('symbol') && { symbol: bad }) }]
-    } })
-    const [order, other] = store.snapshot().orders
-    store.dispose()
-    return { field, how, order: order!, other: other! }
+    })
+    return { field, how, ...rows }
   })
+)
+
+export const noLegReports = [false, true].flatMap((replacement) =>
+  Object.entries({ absent: {}, empty: { legs: [] }, unreadable: { legs: {} } }).map(([how, fields]) => ({
+    replacement, how, ...firstReport({ ...fields, ...(replacement && { 'replaces-order-id': 80 }) })
+  }))
 )

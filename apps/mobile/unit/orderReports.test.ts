@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { expect, it, vi } from 'vitest'
 import type { Order } from '@tasty-desk/core/types'
 import { ordersForChart } from '../lib/orderRows'
-import { legReports, option, neighbor, reports } from '../../../packages/core/tests/orderReports'
+import { noLegReports, legReports, option, neighbor, reports } from '../../../packages/core/tests/orderReports'
 import { Orders } from '../app/Account'
 import { account } from '../lib/data'
 
@@ -58,4 +58,23 @@ it.each(legReports)('first report with $field $how leaves the other row and char
   expect(row).toContain(field.includes('symbol') ? 'another leg' : 'SPY')
   expect(row).not.toMatch(/undefined|NaN|SELL/)
   expect(ordersForChart([order, other], option)).toEqual([other])
+})
+
+it.each(noLegReports)('legs $how on first report, replacement $replacement, keeps both cancels', ({ order, other, replacement }) => {
+  const html = screen(order, other)
+  expect(html).toContain('#81')
+  expect(html).toContain('(legs unknown)')
+  expect(html).toContain('Live, unconfirmed')
+  expect(html).toContain('#80')
+  expect(html.match(/>Cancel</g)).toHaveLength(2)
+  if (replacement) expect(html).toContain('change #81 unconfirmed')
+  else expect(html).toContain(screen(other).match(/<section>.*?<\/section>/)![0])
+})
+
+it('a chart line restored from an earlier report stays read-only', () => {
+  const known = { symbol: 'INTC', action: 'Buy to Open', quantity: 1, instrumentType: 'Equity' } as const
+  for (const legs of [[], [{ ...known, action: undefined }]]) {
+    const order = { ...neighbor, legs, missingLegs: [known] }
+    expect(ordersForChart([order], 'INTC')).toMatchObject([{ editable: false, legs: [known] }])
+  }
 })

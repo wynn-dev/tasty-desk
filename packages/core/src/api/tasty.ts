@@ -97,7 +97,8 @@ function mapLeg(leg: any, notional: boolean, cannot: (field: string) => void): O
   if (!text(l.symbol) || !action) cannot('legs')
   if (l.fills !== undefined && !Array.isArray(l.fills)) cannot('fills')
   return {
-    instrumentType: l['instrument-type'],
+    // The leg record uses an empty string for a type that was never read.
+    instrumentType: text(l['instrument-type']) ? l['instrument-type'] as InstrumentType : '',
     symbol: text(l.symbol) ? spell(l.symbol) : undefined,
     // An order for an amount of money may name no quantity.
     quantity: (notional && l.quantity === undefined ? undefined : size('quantity', l.quantity)) ?? 0,

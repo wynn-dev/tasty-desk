@@ -1,6 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { legReports } from '../../../packages/core/tests/orderReports'
+import { noLegReports, legReports } from '../../../packages/core/tests/orderReports'
 import { mapOrder, mapPosition } from '@tasty-desk/core'
 import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
@@ -274,6 +274,30 @@ describe('tool permissions', () => {
       expect(o.legs[0].remainingQuantity).toBe(5)
     }
     expect(other).toMatchObject({ id: '3', orderType: 'Limit', editable: true, cancellable: true })
+  })
+
+  for (const { how, replacement, order, other } of noLegReports) {
+    it(`get_orders keeps both cancels with legs ${how}, replacement ${replacement}`, async () => {
+      const { ctx } = toolContext()
+      const snapshot = ctx.session().snapshot('A1')
+      ctx.session().snapshot = () => ({ ...snapshot, orders: [order, other] })
+      expect(json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))).toMatchObject([
+        { id: '81', legs: [], uncertain: 'legs unknown', status: 'Live, unconfirmed', editable: false, cancellable: true },
+        { id: '80', status: replacement ? expect.stringContaining('change #81 unconfirmed') : 'Live', cancellable: true }
+      ])
+    })
+  }
+
+  it('saves both legs even when the first instrument type is missing or unreadable', () => {
+    const { f } = toolContext()
+    const leg = { action: 'Buy to Open', quantity: 1 }
+    for (const [id, type] of [[83, undefined], [84, {}]] as const) {
+      const o = mapOrder({ id, 'account-number': 'A1', status: 'Live', legs: [
+        { ...leg, symbol: 'AMD', 'instrument-type': type }, { ...leg, symbol: 'INTC', 'instrument-type': 'Equity' }
+      ] })
+      f.engine.reconciler.learn('A1', o)
+      expect(f.engine.intents.legs('mock', 'A1', o.id)).toMatchObject([{ symbol: 'AMD', instrumentType: '' }, { symbol: 'INTC', instrumentType: 'Equity' }])
+    }
   })
 
   for (const { field, how, order, other } of legReports) {

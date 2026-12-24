@@ -82,7 +82,7 @@ const verb = (a: LegAction) => `${isBuy(a) ? 'BUY' : 'SELL'}${/to Close/.test(a)
 const uniq = (xs: string[]) => [...new Set(xs)]
 
 function legsWords(o: Terms): string {
-  if (!o.legs.length) return ''
+  if (!o.legs.length) return '(legs unknown)'
   if (!o.legs.every(namedLeg)) return o.legs.map((l) => `${l.action ? verb(l.action) : '?'} ${l.quantity || '?'} ${contractOf(l)}`).join(' / ')
   const units = unitsOf(o.legs.map((l) => l.quantity))
   const strategy = strategyOf(o.legs.map((l) => ({ instrument: { symbol: l.symbol }, side: isBuy(l.action) ? 'buy' : 'sell', ratio: l.quantity / units })))
@@ -154,6 +154,7 @@ const px = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? p
 /** Every price of an order: a stop limit has two, and a spread's net price is paid (DB) or received (CR). */
 export function pricesOf(o: Priced, net: boolean): string {
   const limit = `${px(o.price)}${net ? spreadEffect(o.priceEffect) : ''}`
+  if (!o.orderType && o.stopTrigger !== undefined) return `stop ${px(o.stopTrigger)}${o.price === undefined ? '' : `/${limit}`}`
   return o.orderType === 'Market' ? '' : o.orderType === 'Stop' ? px(o.stopTrigger) : o.orderType === 'Stop Limit' ? `${px(o.stopTrigger)}/${limit}` : limit
 }
 
@@ -270,7 +271,7 @@ export const contractOf = (l: Pick<OrderLeg, 'symbol' | 'instrumentType'>) => (l
 export function orderWords(o: Order): string {
   return wholeOrder(o)
     .legs.map((l) => `${l.action?.replace(' to ', ' ').toUpperCase() ?? '?'} ${l.quantity ? leftOf(o, l) : '?'} ${contractOf(l)}`.trim())
-    .join(' / ')
+    .join(' / ') || '(legs unknown)'
 }
 
 /** The price a change moves: the trigger of a stop, else the limit. */

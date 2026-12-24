@@ -25,12 +25,14 @@ export interface OrdersParams extends BaseParams {
 function legText(o: Order) {
   return wholeOrder(o)
     .legs.map((l) => `${l.action ?? '?'} ${fmtLeft(o, l)} ${contractOf(l)}`.trim())
-    .join(' / ')
+    .join(' / ') || '(legs unknown)'
 }
 
 /** The same words, where a narrow panel breaks them: before a quantity, and after it only where it does not fit beside its symbol. */
 function Legs({ o }: { o: Order }) {
-  return wholeOrder(o).legs.map((l, i) => {
+  const { legs } = wholeOrder(o)
+  if (!legs.length) return '(legs unknown)'
+  return legs.map((l, i) => {
     const [symbol, ...rest] = contractOf(l).split(' ')
     return (
       <Fragment key={i}>

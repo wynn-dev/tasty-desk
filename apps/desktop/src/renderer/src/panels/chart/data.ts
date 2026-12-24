@@ -144,6 +144,10 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
       out.push({ ...base, id: o.id, price: (o.price ?? o.stopTrigger)!, label: ['STP LMT', ...unknownPrices(o)].join(', '), draggable: false })
       if (o.price !== undefined && o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
     } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: o.orderType ? ORDER_LABEL[o.orderType] ?? o.orderType : 'Type unknown', draggable: false })
+    if (!o.orderType && o.stopTrigger !== undefined) {
+      const trigger = o.price === undefined ? { id: o.id } : { id: `${o.id}:stop`, order: o.id, cancellable: false }
+      out.push({ ...base, ...trigger, price: o.stopTrigger, label: 'Type unknown, stop', draggable: false })
+    }
   }
   return out
 }

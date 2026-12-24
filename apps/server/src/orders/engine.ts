@@ -1,4 +1,4 @@
-import { ApiError, asSent, bracketAsSent, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
+import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, OrderBook, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
 import type {
@@ -254,7 +254,7 @@ interface Facts {
   answer?: Answer
   /** a bracket's entry, a plain futures order, and one that takes from a position: every position tastytrade just answered */
   held?: Position[]
-  /** an order that takes from a position: the futures brackets over it (`readBrackets`) */
+  /** an order that takes from a position: the brackets over it (`readBrackets`) */
   brackets?: Brackets
   /** the account's REST snapshot when they were asked for: a later one makes them outdated */
   generation?: number
@@ -515,7 +515,7 @@ export class OrderEngine {
       const errs = validateOrder(params.order)
       if (errs.length) throw new OrderError('bad_request', errs.join('; '))
       const f = await this.freezeOrder(port, params.order)
-      request = toApiOrder(f.order, ext)
+      request = toApiSingle(f.order, ext)
       const { effects, lines } = await this.reviewEffects(port, acct.accountNumber, f.legs, { closes: params.closes, others: true }, warnings)
       summary = [...describeOrder(f.order), ...lines]
       context = { legs: f.legs, orderType: f.order.orderType, effects }
@@ -600,7 +600,9 @@ export class OrderEngine {
     try {
       dryRun = stripRaw(await port.dryRun(acct.accountNumber, operation, request, targetOrderId, originalLegs))
     } catch (e) {
-      dryRun = { ok: false, errors: [{ code: (e as { code?: string }).code ?? 'dry_run_failed', message: (e as Error).message }], warnings: [] }
+      // tastytrade's own message says only that checks failed; the reasons are in its list.
+      const reasons = e instanceof ApiError ? e.errors.filter((x) => x.message) : []
+      dryRun = { ok: false, errors: reasons.length ? reasons : [{ code: (e as { code?: string }).code ?? 'dry_run_failed', message: (e as Error).message }], warnings: [] }
     }
     if (!dryRun.ok) {
       review = 'denied'
@@ -1009,7 +1011,7 @@ export class OrderEngine {
   }
 
   /**
-   * The futures brackets over the positions these legs take from, asked for
+   * The brackets over the positions these legs take from, asked for
    * after those positions: a position can show a fill of the entry before the
    * order does here, but not before tastytrade's own answer about it.
    */
@@ -1453,6 +1455,9 @@ export class OrderEngine {
     if (!b || !b.port.isReady) throw new OrderError('not_connected', 'The server is not connected to tastytrade; nothing was sent')
     if (b.gen !== r.brokerageGen) throw new OrderError('bad_request', 'The tastytrade connection changed since review; nothing was sent. Review it again.')
     if (b.port.env !== r.env) throw new OrderError('bad_request', 'The environment changed since review; nothing was sent')
+    // What was reviewed goes out as it is, and a server from before `toApiSingle` left this out.
+    if (r.operation === 'place' && closesStrictly(r.context.legs ?? []) && !r.request?.['advanced-instructions'])
+      throw new OrderError('bad_request', 'The server was updated since review; nothing was sent. Review it again.')
     const acct = b.port.account(r.account)
     if (!acct) throw new OrderError('forbidden', `Account ${r.account} is no longer on this login; nothing was sent`)
     if (!acct.canTrade) throw new OrderError('forbidden', `This login cannot trade account ${r.account} (authority: ${acct.authorityLevel ?? 'unknown'}); nothing was sent`)

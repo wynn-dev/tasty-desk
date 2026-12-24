@@ -217,6 +217,19 @@ export function toApiOrder(o: OrderRequest, externalIdentifier?: string): Record
   return body
 }
 
+/** Does an order placed by itself ask tastytrade to refuse a close of nothing? See `toApiSingle`. */
+export const closesStrictly = (legs: Pick<OrderRequest['legs'][number], 'action' | 'instrumentType'>[]) => legs.some((l) => l.action.endsWith('to Close') && l.instrumentType !== 'Future')
+
+/**
+ * The body of an order that is placed by itself. tastytrade turns a "to Close"
+ * leg with no position to close into "to Open", and sends it, unless the order
+ * asks it to refuse instead. What that does to a bracket's exits, a price
+ * change and an outright future is not documented: see PROTOCOL.md.
+ */
+export function toApiSingle(o: OrderRequest, externalIdentifier?: string): Record<string, unknown> {
+  return { ...toApiOrder(o, externalIdentifier), ...(closesStrictly(o.legs) && { 'advanced-instructions': { 'strict-position-effect-validation': true } }) }
+}
+
 /**
  * A price exactly as frozen in the request (at least 2 decimals, up to the
  * 8 the request keeps): what a trader authorizes must never be rounded (H14).

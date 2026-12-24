@@ -1,4 +1,4 @@
-import { executedLeg, instrumentTypeOfSymbol, isBuy, isDone, isEntry, isTerminal, QTY_EPS } from '@tasty-desk/core'
+import { executedLeg, isBuy, isDone, isEntry, isTerminal, QTY_EPS } from '@tasty-desk/core'
 import type { LegAction, LegEffect, Order } from '@tasty-desk/core/types'
 import type { IntentRow } from './intents'
 
@@ -58,7 +58,7 @@ export interface OtherClose {
   what: string
   /** Infinity: how much is not known */
   quantity: number
-  /** a futures bracket, whose exits will close it: its id, or '' while that is not known */
+  /** a bracket, whose exits will close it: its id, or '' while that is not known */
   bracket?: string
 }
 
@@ -73,13 +73,11 @@ interface OrderBook {
 }
 type Side = { symbol: string; action: LegAction }
 const sameSide = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && isBuy(l.action) === isBuy(leg.action) && !l.action.endsWith('to Open')
-/** By its symbol: a report may leave out what instrument a leg is, or have it wrong. */
-const isFuture = (l: Side) => instrumentTypeOfSymbol(l.symbol) === 'Future'
-/** What a futures bracket's entry does to the position a leg closes. Of other instruments an exit says "to Close", which tastytrade enforces. */
-const makesIt = (leg: Leg) => (l: Side) => isFuture(l) && l.symbol === leg.symbol && isBuy(l.action) !== isBuy(leg.action)
+/** What a bracket's entry does to the position a leg closes. */
+const makesIt = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && isBuy(l.action) !== isBuy(leg.action)
 
 /**
- * The futures brackets in whose position a leg closes, while their entry works or their exits wait for it: once live, an
+ * The brackets in whose position a leg closes, while their entry works or their exits wait for it: once live, an
  * exit counts like any other order. One that a list left out is not over for that: its bracket is read to tell. So is
  * that of an order of which nothing says what it trades.
  */
@@ -88,7 +86,7 @@ export function bracketsOver(leg: Leg, store: Pick<OrderBook, 'openOrders' | 're
   const listed = store.openOrders()
   const over = store
     .records()
-    .filter((o) => !isDone(o) && (!o.legs.length || (bracketRole(o) === 'entry' ? o.legs.some(makesIt(leg)) : (o.status === 'Contingent' || !listed.some((x) => x.id === o.id)) && o.legs.some((l) => isFuture(l) && exit(l)))))
+    .filter((o) => !isDone(o) && (!o.legs.length || (bracketRole(o) === 'entry' ? o.legs.some(makesIt(leg)) : (o.status === 'Contingent' || !listed.some((x) => x.id === o.id)) && o.legs.some(exit))))
   return [...new Set(over.flatMap((o) => store.groupIdOf(o.id) ?? []))]
 }
 

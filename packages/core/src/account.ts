@@ -55,8 +55,8 @@ export function legsOf(o: Order): LegKnown[] {
 }
 
 /**
- * A report with every leg it leaves without an action or symbol under its full
- * name: an order's legs never change, so it is the one known leg that the report
+ * A report with every leg it leaves without an action, symbol or instrument type
+ * under its full name: an order's legs never change, so it is the one known leg that the report
  * doesn't name and that fits what it does say. If several fit, or none is known,
  * it stays unnamed, and nothing it says executed counts (`executedLeg`). The
  * order stays in doubt either way: what could not be read is still marked.
@@ -75,7 +75,11 @@ function identified(o: Order, known: readonly LegKnown[]): Order {
     const [{ action, symbol }] = fits[at]
     legs = legs.map((l, i) => (i === at ? { ...l, action, symbol } : l))
   }
-  if (legs === o.legs) return o
+  legs = legs.map((l) => {
+    const type = l.instrumentType ? undefined : known.find((k) => k.instrumentType && sameLeg(l, k))?.instrumentType
+    return type ? { ...l, instrumentType: type } : l
+  })
+  if (legs.every((l, i) => l === o.legs[i])) return o
   // Which symbol it is in was not said: it holds back sends in every one, as before (`uncertainIn`).
   return { ...o, legs, [UNREAD]: [...unreadOf(o), ...(o.legs.some((l, i) => !l.symbol && legs[i].symbol) ? ['symbol'] : [])] }
 }
@@ -86,7 +90,7 @@ const inAll = (legs: readonly LegKnown[]) => legs.reduce((a, l) => a + l.quantit
 
 /** How a report falls short of the legs an order is known to have, if it does: those never change. */
 function lacks(o: Order, known: readonly LegKnown[]): string | undefined {
-  const cannot = unreadOf(o, ['legs', 'quantity'])
+  const cannot = unreadOf(o, ['legs', 'quantity', 'instrument-type'])
   if (known.length && cannot.length) return `one can't be read (${cannot.join(', ')})`
   const legs = legsOf(o)
   for (const k of known) {

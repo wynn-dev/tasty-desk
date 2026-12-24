@@ -72,10 +72,10 @@ describe('the ticket line of an order that was changed', () => {
       expect(followed('SIM0001', '1', seen)).toEqual({ text: 'Working · order 1 · change 2 unconfirmed', tone: 'wait' })
       expect(changedLine(live, seen)).toEqual({ text: 'Sent #1 · Live · change #2 unconfirmed', tone: 'wait' })
       expect(orderNow(live, seen)).toBeUndefined()
-      // A fill proves that it did replace the original, even if it is now missing.
+      // also when some of it filled: the original is what the list says
       Object.assign(row, { filledQuantity: 4 })
-      expect(followed('SIM0001', '1', seen)).toMatchObject({ text: expect.stringContaining('4 of 10 filled · order 2'), tone: 'wait' })
-      expect(changedLine(live, seen)?.tone).toBe('wait')
+      expect(followed('SIM0001', '1', seen)).toEqual({ text: 'Working · order 1 · change 2 unconfirmed', tone: 'wait' })
+      expect(changedLine(live, seen)).toEqual({ text: 'Sent #1 · Live · change #2 unconfirmed', tone: 'wait' })
     })
     it('says the fills that are known of each', () => {
       const part = order('1', 'Live', 277, { quantity: 10, filled: 4 })

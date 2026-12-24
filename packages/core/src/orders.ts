@@ -1,4 +1,4 @@
-import { executedLeg, namedLeg, orderStatusText, wholeOrder } from './orderStatus'
+import { executedLeg, leftOut, namedLeg, orderStatusText, wholeOrder } from './orderStatus'
 import { midNet, toSigned } from './pricing'
 import { nameOf } from './symbols'
 import type {
@@ -281,7 +281,7 @@ export function describeOpenOrder(o: Order): string {
     const action = l.action || (l.unrecognizedAction ? `(unrecognized action: ${l.unrecognizedAction})` : '(action unknown)')
     return `${action} ${left === l.quantity ? `${left} ${name}` : `${left} of ${l.quantity} ${name} remaining`}`
   })
-  for (const l of o.missingLegs ?? []) legs.push(`${l.symbol ? `${l.action} ${nameOf(l.symbol, l.instrumentType)}` : 'another leg'} (missing from tastytrade's last report)`)
+  for (const l of leftOut(o)) legs.push(`${l.symbol ? `${l.action} ${nameOf(l.symbol, l.instrumentType)}` : 'another leg'} (missing from tastytrade's last report)`)
   return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatusText(o)].join(' · ')}`
 }
 

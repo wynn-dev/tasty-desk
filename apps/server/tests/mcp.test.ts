@@ -318,7 +318,7 @@ describe('tool permissions', () => {
 
   it('get_orders keeps the fill quantity without inventing a price', async () => {
     const { ctx } = toolContext()
-    ctx.session().todayOrders = async () => [mapOrder({ id: 1, status: 'Filled', legs: [{ symbol: 'AMD', quantity: 10, fills: [{ quantity: 10 }] }] })]
+    ctx.session().todayOrders = async () => [mapOrder({ id: 1, status: 'Filled', legs: [{ symbol: 'AMD', action: 'Buy to Open', quantity: 10, fills: [{ quantity: 10 }] }] })]
     const [order] = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))
     expect(order.legs[0].fills).toEqual([{ quantity: 10 }])
   })

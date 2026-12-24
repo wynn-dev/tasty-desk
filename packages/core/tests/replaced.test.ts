@@ -55,10 +55,10 @@ describe('the orders that work', () => {
     for (const x of [order('2', 'Live', '1'), order('2', 'Filled', '1'), order('2', 'Rejected', '1'), { ...order('2', 'Cancelled', '1'), takenOn: true }]) expect(maybe(live, x)).toBeUndefined()
     expect(maybe(order('1', 'Cancelled'), order('2', 'Cancelled', '1'))).toBeUndefined()
   })
-  it('are with one whose new order, known only from our own change, is in doubt or not known to tastytrade, unless that one filled; one in doubt itself is not when its new order works', () => {
+  it('are with one whose new order, known only from our own change, is not known to tastytrade, or in doubt with nothing filled; one in doubt itself is not when its new order works', () => {
     const next = (o: object) => change('accepted', { orderId: '2', orders: [{ id: '2', status: 'Live', ...o }] })
     expect(working([{ ...live, uncertain: 'they differ in the price' }, order('2', 'Live', '1')])).toEqual(['2'])
-    for (const [o, works] of [[{}, false], [{ uncertain: 'left out' }, true], [{ notFound: true }, true], [{ notFound: true, filledQuantity: 1 }, false]] as const)
+    for (const [o, works] of [[{}, false], [{ uncertain: 'left out' }, true], [{ notFound: true }, true], [{ uncertain: 'left out', filledQuantity: 1 }, false], [{ notFound: true, filledQuantity: 1 }, true]] as const)
       expect(workingOrders({ orders: [live], intents: [next(o)] })).toEqual(works ? [live] : [])
   })
   it('follow several changes', () => {

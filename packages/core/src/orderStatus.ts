@@ -44,12 +44,13 @@ interface Legs {
 }
 
 /** The legs an order is known to have and its report does not name. One listed with another type is there. */
-const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => sameLeg(l, k)))
+export const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => sameLeg(l, k)))
 
 /**
  * THE legs of an order, for everything that says what an order is, does or
  * filled at: those of its report, then those the report is known to leave out.
- * Of one that is left out, no fill price is known, nor its size when that was
+ * Of one that is left out, what filled is only what is on record, whatever
+ * status the report has (`executedLeg`), and no fill price is known, nor its size when that was
  * never read (0), nor even its name when only the size of all legs is on record
  * (no symbol). A listed leg that nobody could name (`identified` in account.ts)
  * is one of those. An order with all its legs is returned as it is.
@@ -60,7 +61,7 @@ export function wholeOrder<T extends Legs>(o: T): T {
   const more = leftOut(o)
   let unnamed = more.filter((k) => k.symbol).length
   const legs = o.legs.filter((l) => (l.action && l.symbol) || unnamed-- <= 0)
-  return more.length ? { ...o, legs: [...legs, ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
+  return more.length ? { ...o, legs: [...legs, ...more.map(({ placed: _p, ...l }) => ({ ...l, quantity: l.symbol ? l.quantity : 0, leftOut: true as const }))] } : o
 }
 
 /** Is it known that nothing of an order filled? */
@@ -70,7 +71,8 @@ export const filledNothing = (o: OrderVersion & Legs) => executedOf(o) <= 0 && !
 export function executedLeg(status: string | undefined, l: OrderLeg): number {
   if (!l.action || !l.symbol) return 0
   const known = Math.max(filledOf(l), l.filled ?? 0)
-  if (status === 'Filled') return Math.max(l.quantity, known)
+  // Only of a leg that the report names does its status say something.
+  if (status === 'Filled' && !l.leftOut) return Math.max(l.quantity, known)
   // Zero can also mean the rest was cancelled or rejected. A positive remainder still proves a partial fill.
   const left = l.remainingQuantity
   if (left === undefined || (left === 0 && !workingRank(status))) return known

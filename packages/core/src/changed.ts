@@ -69,7 +69,7 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
   const { successor } = replacements({ orders, intents: mine })
   const replaced = (x: string) => !!successor({ accountNumber, id: x })?.accepted
   const unconfirmed = (x: string) => works(x) && successor({ accountNumber, id: x })?.accepted === false
-  // A missing replacement never took its place unless a fill proves it did.
+  // A replacement that tastytrade doesn't have never took its place, unless it was itself replaced.
   // Keep it in the history below, but leave the original's terms in force.
   const candidates = all.filter((x) => {
     const prior = before.get(x)

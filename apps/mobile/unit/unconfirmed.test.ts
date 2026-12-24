@@ -6,7 +6,7 @@ import { bracketExits } from '@tasty-desk/core/brackets'
 import { cancelledOrderText } from '@tasty-desk/core/cancels'
 import { changedExits, changedLine, followed } from '@tasty-desk/core/changed'
 import { orderStatusText } from '@tasty-desk/core/orderStatus'
-import { replacements } from '@tasty-desk/core/replaced'
+import { replacements, workingOrders } from '@tasty-desk/core/replaced'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { orderLines } from '../../desktop/src/renderer/src/panels/chart/data'
@@ -42,6 +42,15 @@ const ENDED = [part('2', 'Rejected'), part('3', 'Rejected', stop)]
 const cancelled = (status: string, cancelResult: string | undefined, d: Doubt) => sent('cancel', [row('1', status, d)], { targetOrderId: '1', broker: { cancelResult, orders: [row('1', status, d)] } })
 const change = (d: Doubt, status = 'Live') => ({ orders: [order('1', 'Live'), order('2', status, { replacesOrderId: '1', ...d })], intents: [] })
 
+/** the working orders where 4 of the new order filled, and what the old one says. One that tastytrade doesn't have is on no list, only in the change that was sent. */
+const partly = (d: Doubt) => {
+  const filled = { legs: [{ ...leg('Buy to Open'), filled: 4 }], filledQuantity: 4 }
+  const { orders } = change(d)
+  const own = sent('replace', [row('2', 'Live', { filledQuantity: 4, ...d })], { targetOrderId: '1', broker: { orderId: '2', orders: [row('2', 'Live', { filledQuantity: 4, ...d })] } })
+  const seen = { orders: d.notFound ? [orders[0]!] : [orders[0]!, { ...orders[1]!, ...filled } as Order], intents: [own] }
+  return [workingOrders(seen).map((o) => o.id), followed('SIM0001', '1', seen)?.text]
+}
+
 /** The surface, what it says of a confirmed order, and of one in doubt (or of each doubt where they differ). */
 const SURFACES: [string, (d: Doubt) => unknown, confirmed: unknown, uncertain: unknown, notFound?: unknown][] = [
   ['the status, everywhere', (d) => orderStatusText(order('1', 'Filled', d)), 'Filled', 'Filled, unconfirmed'],
@@ -50,6 +59,8 @@ const SURFACES: [string, (d: Doubt) => unknown, confirmed: unknown, uncertain: u
   ['a new order that works ended the old one', (d) => replacements(change(d)).successor(order('1', 'Live')), { id: '2', accepted: true }, { id: '2', accepted: false }, undefined],
   ['a new order that was rejected never took its place', (d) => replacements(change(d, 'Rejected')).successor(order('1', 'Live'))?.accepted, undefined, false, undefined],
   ['a new order that ended did take its place', (d) => replacements(change(d, 'Cancelled')).maybeReplacedText(order('1', 'Live')), 'Not known whether it still works: it was changed to #2, which ended', 'Not known whether it still works · change #2 unconfirmed', undefined],
+  // what filled of it proves that it was taken on also while its reports disagree, but not once tastytrade has no such order
+  ['a new order that filled in part ended the old one', partly, [['2'], 'Working, 4 of 10 filled · order 2 · changed from 1 (end not reported yet)'], [['2'], 'Live, unconfirmed, 4 filled · order 2 · changed from 1 (end not reported yet)'], [['1'], 'Working · order 1 · change 2 unconfirmed']],
   ['a filled exit is why the other one ended', (d) => changedExits(bracket, { orders: [part('1', 'Filled'), part('2', 'Filled', d), part('3', 'Cancelled', stop), part('4', 'Cancelled', { ...stop, stopTrigger: 255, replacesOrderId: '3' })], intents: [] }).map((x) => x.tone), ['ok'], ['bad']],
   ['a filled exit closed the position', (d) => exits(part('1', 'Filled'), part('2', 'Filled', d), part('3', 'Cancelled', stop)), ['over'], ['Take profit not confirmed · #9', 'Stop loss not confirmed · #9']],
   ['of two filled orders one is an exit', (d) => exits(part('1', 'Filled', d), part('5', 'Filled', { replacesOrderId: '1', legs: [leg('Buy to Open')] }), ...ENDED), ['over'], ['No take profit working · #9', 'No stop loss working · #9']],

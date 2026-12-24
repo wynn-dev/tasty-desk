@@ -548,18 +548,26 @@ export const TOOLS: ToolDef[] = [
         stopTrigger: o.stopTrigger,
         underlying: o.underlying,
         // with the legs that its last report leaves out
-        legs: wholeOrder(o).legs.map((l) => ({
-          symbol: l.symbol,
-          instrumentType: l.instrumentType,
-          action: l.action,
-          quantity: l.quantity,
-          remainingQuantity: l.remainingQuantity,
-          fills: l.fills,
-          // the legs it lists come first
-          filled: o.legs.includes(l) ? undefined : (l.filled ?? 0),
-          // absent when the list is whole
-          fillsNote: !o.legs.includes(l) ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says." : fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
-        })),
+        legs: wholeOrder(o).legs.map((l) => {
+          const named = !!l.action && !!l.symbol
+          return {
+            symbol: l.symbol,
+            instrumentType: l.instrumentType,
+            action: l.action,
+            quantity: l.quantity,
+            remainingQuantity: named ? l.remainingQuantity : undefined,
+            fills: named ? l.fills : undefined,
+            filled: l.leftOut && (l.filled ?? 0),
+            // absent when the list is whole
+            fillsNote: l.leftOut
+              ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says."
+              : !named
+                ? "Tastytrade's reports don't say which leg this is: its fills and what remains of it are not known."
+                : fillsCover(o.status, l)
+                  ? undefined
+                  : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
+          }
+        }),
         cancellable: o.cancellable && !replacedBy(o),
         editable: canChangeOrder(o) && !replacedBy(o),
         complexOrderId: o.complexOrderId,

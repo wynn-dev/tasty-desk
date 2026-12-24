@@ -231,6 +231,8 @@ export interface OrderLeg {
   /** the most of it ever seen filled, when this version shows less */
   filled?: number
   fills?: { price?: number; quantity: number; time?: string }[]
+  /** put back by `wholeOrder`, as the last report does not name it: nothing that report says is about this leg */
+  leftOut?: true
 }
 
 /** A leg an order has, and the most it was ever seen to be for (0: never read) and to have filled. `placed`: that is what we placed it for, so all of it. */

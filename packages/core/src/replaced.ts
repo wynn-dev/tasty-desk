@@ -33,6 +33,8 @@ const keyOf = (accountNumber: string, id: string) => `${accountNumber}:${id}`
  * the change that was sent for it, and not one that was rejected. That
  * tastytrade accepted a change from here says that the new order was taken on
  * only once that order has a status we know and its reports are not in doubt.
+ * What executed of it proves that also while they are, but not once tastytrade
+ * says that it has no such order.
  */
 export function replacements({ orders, intents }: Seen) {
   const states = new Map<string, OrderVersion>()
@@ -66,9 +68,11 @@ export function replacements({ orders, intents }: Seen) {
     if (!path.includes(id) && [...(after.get(key) ?? [])].some((x) => wasTakenOn(accountNumber, x, [...path, id]))) return true
     const v = states.get(key)
     if (!v) return false
+    // Tastytrade doesn't have it, whatever it filled before: the order it was to replace is what the list says.
+    if (v.notFound) return false
     const confirmed = !isUnconfirmed(v)
     if ((confirmed && (workingRank(v.status) || v.status === 'Filled')) || executedOf(v) > QTY_EPS) return true
-    if ((confirmed && v.status === 'Rejected') || v.notFound) return false
+    if (confirmed && v.status === 'Rejected') return false
     return takenOn.has(key) || (accepted.has(key) && confirmed && isTerminal(v.status)) || undefined
   }
 

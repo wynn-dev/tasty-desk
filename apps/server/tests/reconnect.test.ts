@@ -617,6 +617,7 @@ describe('S5: a change is never sent over a known fill', () => {
     d.broker.orders = []
     await d.reconnect()
     await until(() => !d!.brokerage.accountUnavailable('A1'))
+    await until(() => !store.order(String(o.id))) // the read that the empty list started has its 404: the one held below is the change's own
     d.broker.unlisted = [o] // only the GET has it, not the list that the change reads too
     const { asked, release } = d.hold(o.id)
     const submit = d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })

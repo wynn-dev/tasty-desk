@@ -471,7 +471,7 @@ export class AccountStore {
       // A deletion heard before it was asked for is in it (REST is authoritative).
       this.tombstones.delete(p.key)
       this.keepContract(p, prev)
-      next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : p)
+      next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : { ...p, updatedAt: p.updatedAt ?? prev?.updatedAt })
       if (p[UNREAD] && !this.doubts.has(p.symbol)) this.doubtPosition(p.symbol, { by: p.updatedAt })
     }
     this.positions = next

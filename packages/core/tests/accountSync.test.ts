@@ -887,7 +887,7 @@ describe('an order whose reports disagree is uncertain until a full read asked f
   })
 })
 
-describe('a position is not current after a fill until a newer report or a read has it', () => {
+describe.each(['with a date', 'without one'])('a position is not current after a fill until a newer report or a read (%s) has it', (reads) => {
   const T0 = Date.parse('2026-12-23T15:00:00Z')
   const iso = (s: number) => new Date(T0 + s * 1000).toISOString()
   const position = (symbol: string, quantity: unknown, at: number, over = {}) => ({ 'account-number': 'A1', symbol, 'instrument-type': 'Equity', quantity, 'quantity-direction': 'Long', multiplier: 1, 'close-price': '10', 'updated-at': iso(at), ...over })
@@ -911,7 +911,8 @@ describe('a position is not current after a fill until a newer report or a read 
         if (path.endsWith('/orders/live')) return { data: { items: broker.orders } }
         if (!path.endsWith('/positions')) return { data: {} }
         broker.reads++
-        return broker.read ? broker.read() : { data: { items: broker.items } }
+        const answer = (await (broker.read ? broker.read() : { data: { items: broker.items } })) as { data: { items?: Record<string, unknown>[] } }
+        return reads === 'with a date' ? answer : { data: { items: answer.data.items?.map((p) => ({ ...p, 'updated-at': undefined })) } }
       }
     } as unknown as Transport
     const published: string[] = []
@@ -1062,7 +1063,7 @@ describe('a position is not current after a fill until a newer report or a read 
    * 100 were held when the last report of them came. What a read then does, by one rule: when it contradicts the last
    * readable report (another quantity, or the position left out with no later fill known) and isn't dated later, what was
    * reported stays, not current, and is read again; what the reads still say a minute after the first that did is believed.
-   * How soon after the report it was asked for makes no difference.
+   * How soon after the report it was asked for makes no difference. A read without a date is as one dated the same.
    * An unreadable report is never the one compared with: the first full read settles it. Chosen, both as before this rule:
    * A. a read dated before a held one never replaces it, as the later date is the better word: after the minute only the mark goes;
    * B. a read dated before an unreadable report does not settle it: that would let a send through on an older position.
@@ -1108,6 +1109,7 @@ describe('a position is not current after a fill until a newer report or a read 
       .split('\n')
       .slice(1)
       .map((row) => row.replace(/\(.\)/, '').split('|').map((c) => c.trim()))
+      .filter(([, , dated]) => reads === 'with a date' || (dated !== 'before' && dated !== 'after'))
   )('last report %s, read asked for %s, dated %s, says %s: shows %s, then %s, then %s', async (report, asked, dated, says, ...expected) => {
     const { store, broker, reports, shows } = await holding()
     const aapl = () => (shows().includes('AAPL') ? shows().split(' AAPL')[0] + (shows().includes('AAPL stale') ? ' stale' : '') : 'none')
@@ -1138,9 +1140,11 @@ describe('a position is not current after a fill until a newer report or a read 
       order(sale([[50, 0.3]], ['AAPL'], 8))
       if (!missed) reports(position('AAPL', '50', 0.32))
       await vi.advanceTimersByTimeAsync(1000)
-      expect(shows()).toContain('50 AAPL')
+      // Without a date the read may be from before it was closed: that takes the minute.
+      const waits = missed && reads === 'without one'
+      expect(shows().includes('50 AAPL')).toBe(!waits)
       await vi.advanceTimersByTimeAsync(600_000)
-      expect([shows().split(', ').sort(), broker.reads]).toEqual([['100 MSFT', '50 AAPL'], 1])
+      expect([shows().split(', ').sort(), broker.reads]).toEqual([['100 MSFT', '50 AAPL'], waits ? 6 : 1])
     }
   })
 
@@ -1254,6 +1258,57 @@ describe('a position is not current after a fill until a newer report or a read 
     expect([shows(), broker.reads]).toEqual([left, read ? 6 : 1])
   })
 
+  it('is not what an older report says that comes after a read', async () => {
+    const { store, broker, order, reports, shows } = await holding()
+    broker.items = [position('AAPL', '40', 0.1)]
+    order(sale([[60, 0]]))
+    reports(position('AAPL', '40', 0.1))
+    await store.resync()
+    reports(position('AAPL', '100', -5))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(shows()).toBe('40 AAPL')
+  })
+
+  it('nor what the first report of two close fills says, that late', async () => {
+    const { broker, order, reports, shows } = await holding()
+    broker.items = [position('AAPL', '40', 0.6)]
+    order(sale([[30, 0], [30, 0.5]]))
+    reports(position('AAPL', '40', 0.6))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(shows()).toBe('40 AAPL')
+    reports(position('AAPL', '70', 0.1))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 1])
+  })
+
+  it('nor what that one says when it is repeated', async () => {
+    const { broker, order, reports, shows } = await holding()
+    reports(position('AAPL', '100', -5))
+    order(sale([[20, -0.3], [40, -0.1]]))
+    reports(position('AAPL', '80', -0.2))
+    reports(position('AAPL', '40', 0))
+    broker.items = [position('AAPL', '40', 0)]
+    await vi.advanceTimersByTimeAsync(2000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 1])
+    reports(position('AAPL', '80', -0.2))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 1])
+  })
+
+  it('is what the reads without a date say after a minute, also when it filled again meanwhile', async () => {
+    const { broker, order, reports, shows } = await holding()
+    reports(position('AAPL', '100', -5))
+    order(sale([[60, 0]]))
+    broker.items = [position('AAPL', '40', 0, { 'updated-at': undefined })]
+    await vi.advanceTimersByTimeAsync(40_000)
+    order(sale([[60, 0], [20, 40]]))
+    broker.items = [position('AAPL', '20', 40, { 'updated-at': undefined })]
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(shows()).toBe('100 AAPL stale')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(shows()).toBe('20 AAPL')
+  })
+
   it('one reported without its contract size while a read is out gets the size from that read', async () => {
     const { store, broker, reports } = await holding()
     const call = (over = {}) => position('SPY   270115C00670000', '2', 0, { 'instrument-type': 'Equity Option', multiplier: undefined, ...over })
@@ -1270,6 +1325,7 @@ describe('a position is not current after a fill until a newer report or a read 
     const { broker, order, shows } = await holding()
     const bad: (() => Promise<unknown>)[] = [async () => Promise.reject(new Error('HTTP 503')), async () => ({ data: {} }), async () => ({ data: { items: [{ ...position('AAPL', '5', 9), 'account-number': 'B2' }] } }), async () => ({ data: { items: [position('AAPL', '100', -60), position('MSFT', '100', -60)] } })]
     order(sale([[60, 0]]))
+    if (reads === 'without one') bad[3] = bad[0]! // it can't say it is from before
     for (const [i, wait] of [1000, 2000, 4000, 8000].entries()) {
       broker.read = bad[i]
       await vi.advanceTimersByTimeAsync(wait)
@@ -1286,7 +1342,7 @@ describe('a position is not current after a fill until a newer report or a read 
     broker.items = [position('AAPL', '40', -60)]
     order(sale([[60, 0]]))
     await vi.advanceTimersByTimeAsync(600_000)
-    expect([shows(), broker.reads]).toEqual(['40 AAPL', 6])
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', reads === 'with a date' ? 6 : 1])
   })
 
   it('takes one read for several fills, also of the legs of a spread and of the orders of a bracket', async () => {

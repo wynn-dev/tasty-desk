@@ -74,3 +74,5 @@ This server answers only on its own machine. To reach it from another one, add t
 To try it without an account, use `tdsrv init --env simulator` and skip `login`.
 
 **Mac app:** open `Tasty-Desk-0.2.2-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.2-x64.dmg` (Intel) and drag Tasty Desk to Applications. For a new device, run `tdsrv pair` on the server, or `sudo -u tdsrv tdsrv pair --config /etc/tdsrv` for the system-wide Linux service. Add `--simulator` for a simulator running alongside the configured server. Paste the link into the app's **Server** dialog.
+
+Not affiliated with tastytrade, Inc. Trading involves risk.

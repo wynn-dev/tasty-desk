@@ -64,7 +64,9 @@ jobs:
           **Desktop:** unsigned by Apple (ad-hoc signature). After downloading, either right-click → Open, or run:
           \`xattr -dr com.apple.quarantine \"/Applications/Tasty Desk.app\"\`
 
-          **Server:** \`tdsrv-linux-x64\`, \`tdsrv-linux-arm64\`, \`tdsrv-darwin-arm64\` (check against SHA256SUMS). See the README for setup."
+          **Server:** \`tdsrv-linux-x64\`, \`tdsrv-linux-arm64\`, \`tdsrv-darwin-arm64\` (check against SHA256SUMS). See the README for setup.
+
+          Not affiliated with tastytrade, Inc. Trading involves risk."
           gh release delete edge --cleanup-tag --yes || true
           gh release create edge apps/desktop/dist/*.dmg apps/desktop/dist/*.zip apps/server/dist/tdsrv-* apps/server/dist/SHA256SUMS \
             --prerelease --target "$GITHUB_SHA" \

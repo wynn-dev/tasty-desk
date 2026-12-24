@@ -277,11 +277,8 @@ describe('order calls after a lost answer', () => {
     expect(s.seen).toHaveLength(2)
   })
 
-  it.each([
-    ['is lost', 'drop' as Reply],
-    ['is accepted', { result: { id: 'i1', outcome: 'accepted' } } as Reply]
-  ])('given up while an attempt is under way that %s, it says what became of that one', async (_, answer) => {
-    const s = fakeServer([{ error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }, answer, { result: { id: 'i1', outcome: 'accepted' } }])
+  it('given up while an attempt is under way that is accepted, it says so', async () => {
+    const s = fakeServer([{ error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }, { result: { id: 'i1', outcome: 'accepted' } }])
     const held: boolean[] = []
     let stop: (() => void) | undefined
     const client = await connect(s)
@@ -292,6 +289,23 @@ describe('order calls after a lost answer', () => {
     })
     expect(i.outcome).toBe('accepted')
     expect(held).toEqual([true, false])
-    expect(s.seen).toHaveLength(answer === 'drop' ? 3 : 2)
+    expect(s.seen).toHaveLength(2)
+  })
+
+  it('given up while an attempt is under way that is lost, it is unknown and never submitted again, also once connected again', async () => {
+    const s = fakeServer([{ error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }, 'silent', { result: { id: 'i1', outcome: 'accepted' } }])
+    let stop: (() => void) | undefined
+    const client = await connect(s)
+    const sent = failure(client.submitIntent(submit, { onHeld: (now) => (stop = now ?? stop) }))
+    await vi.waitFor(() => expect(s.seen).toHaveLength(2), 3000)
+    stop!()
+    const back = new Promise<void>((r) => client.on('ready', () => r()))
+    s.cut()
+    const e = await sent
+    expect(e.code).toBe(ERR.connectionLost)
+    expect(e.message).toMatch(/^Stopped, but .* being checked\.$/)
+    await back
+    await new Promise((r) => setTimeout(r, 400))
+    expect(s.seen).toHaveLength(2)
   })
 })

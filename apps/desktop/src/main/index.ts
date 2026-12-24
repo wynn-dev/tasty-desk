@@ -150,7 +150,9 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const me = link?.client?.deviceId
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
-  const i = shownIntent(prev, raw, me, sentHere().find((a) => a.id === raw.id))
+  const i = { ...shownIntent(prev, raw, me, sentHere().find((a) => a.id === raw.id)), stopped: givenUp.has(raw.id) || undefined }
+  // Not sent so far, but that is certain only once the review has expired.
+  if (i.outcome === 'unknown' && raw.outcome === 'reviewed') askLater(i)
   if (i.own) store.updateSent(i.id, (a) => keptSend(a, i, store.server?.serverId))
   intents.set(i.id, i)
   if (intents.size > MAX_INTENTS) {
@@ -164,6 +166,18 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   noteResult(prev, i)
   if (i.operation !== 'place') lookAtExits()
   return i
+}
+
+const later = new Map<string, NodeJS.Timeout>()
+/** Look a send whose answer was lost up again when its review has expired. Offline, the next connection does. */
+function askLater(i: OrderIntent) {
+  clearTimeout(later.get(i.id))
+  const at = setTimeout(() => {
+    later.delete(i.id)
+    const c = link.client
+    if (c?.state === 'ready' && intents.get(i.id)?.outcome === 'unknown') void ask(c, i.id, 'intents.get').catch(() => {})
+  }, Math.max(1000, i.expiresAt - Date.now() + 500))
+  later.set(i.id, at)
 }
 
 /** Has everything the server knows of the actions so far arrived on this connection? */
@@ -498,7 +512,7 @@ const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIn
 
 /** Sends that are tried again because every attempt so far surely came back unsent: how to give each up, by intent id. */
 const waiting = new Map<string, () => void>()
-/** Sends the owner pressed Stop for: what is under way ends if it comes back unsent, and what has not started does not start. */
+/** Sends the owner pressed Stop for: what is under way is not tried again, and what has not started does not start. */
 const givenUp = new Set<string>()
 
 /**
@@ -521,7 +535,12 @@ async function send(c: TastyDeskClient, i: OrderIntent, grant: OrderGrant): Prom
       else waiting.delete(i.id)
       broadcast(EVT.waiting, [...waiting.keys()])
     }
-    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry: () => grant.assertValid(), onHeld }))
+    const beforeRetry = () => {
+      grant.assertValid()
+      // of a list whose Stop was pressed: this one may have gone out before
+      if (givenUp.has(i.id)) throw new Error('Stopped.')
+    }
+    return noteFrom(c, await c.submitIntent({ intentId: i.id, accountNumber: i.accountNumber }, { beforeRetry, onHeld }))
   } catch (e) {
     const message = (e as Error).message
     if (notSent(e)) {
@@ -899,7 +918,8 @@ function registerIpc() {
         item.error = (err as Error).message
       }
     })
-    for (const { intent } of reviewed) givenUp.delete(intent.id)
+    // one that may have gone out is still looked up
+    for (const { intent } of reviewed) if (intents.get(intent.id)?.outcome !== 'unknown') givenUp.delete(intent.id)
     // as they are now: the first may have changed while the last was sent
     const now = plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
     tell(now)

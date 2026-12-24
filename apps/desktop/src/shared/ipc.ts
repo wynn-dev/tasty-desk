@@ -181,7 +181,7 @@ export interface TastyApi {
    * (shared/terms.ts): if main reads anything else now, nothing is sent.
    */
   submitIntent(p: SubmitParams, said: string): Promise<OrderIntent>
-  /** Give up these sends (intent ids), as far as nothing went out: during an attempt, only if that one comes back unsent. */
+  /** Give up these sends (intent ids), as far as nothing went out: they are never tried again, and an attempt under way is the last. */
   stopSends(ids: string[]): Promise<void>
   /** Every cancel, step 1: the server reviews each target and lists the orders it ends. Sends nothing. */
   planCancels(targets: CancelTarget[]): Promise<CancelPlan>

@@ -95,14 +95,16 @@ export interface OrderCallOptions {
   /**
    * Called with a way to give up once an attempt surely came back unsent, and
    * with nothing when that ends: an attempt was lost and may have been acted
-   * on, or the call is over. It stays while further attempts are under way;
-   * giving up during one counts only if that one comes back unsent too.
+   * on, or the call is over. It stays while further attempts are under way.
+   * Once given up nothing is tried again: the attempt under way is the last,
+   * and if that one is lost the outcome is unknown (`connection_lost`).
    */
   onHeld?: (stop?: () => void) => void
 }
 
 /** Why a send the user gave up while it was held ended. */
 export const STOPPED = 'Stopped. Nothing was sent.'
+const STOPPED_LATE = 'Stopped, but the last try may have gone out before that: its answer was lost. It is never sent again. What became of it is being checked.'
 
 type Events = EventMap & {
   state: { state: ClientState; error?: string; closeCode?: number }
@@ -669,10 +671,8 @@ export class TastyDeskClient {
       let calling = false
       try {
         if (attempt > 0) {
-          const ready = this.whenReady(Math.max(0, deadline - Date.now()))
-          // Once an attempt may have reached the server there is nothing left to give up.
-          await (maybeSent ? ready : Promise.race([ready, stopping]))
-          if (gaveUp && !maybeSent) throw new RpcError(ERR.notConnected, STOPPED)
+          await Promise.race([this.whenReady(Math.max(0, deadline - Date.now())), stopping])
+          if (gaveUp) throw new RpcError(ERR.notConnected, STOPPED)
           // Still allowed to act (e.g. the app was not locked meanwhile)? Throws to stop.
           opts.beforeRetry?.()
         }
@@ -685,10 +685,10 @@ export class TastyDeskClient {
         const lost = code === ERR.connectionLost || code === ERR.timeout
         if (lost && calling) maybeSent = true
         const retryable = lost || code === ERR.notConnected
-        const givenUp = gaveUp && !maybeSent && retryable
+        const givenUp = gaveUp && retryable
         if (givenUp || !retryable || Date.now() >= deadline || this.stopped) {
           hold(false)
-          if (givenUp) throw new RpcError(ERR.notConnected, STOPPED)
+          if (givenUp) throw maybeSent ? new RpcError(ERR.connectionLost, STOPPED_LATE) : new RpcError(ERR.notConnected, STOPPED)
           if (maybeSent)
             throw new RpcError(
               ERR.connectionLost,

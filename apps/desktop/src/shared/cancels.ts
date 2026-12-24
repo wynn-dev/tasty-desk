@@ -42,7 +42,7 @@ export function outcomeWords(what: string, why?: string): string {
 /** What an order action came to that did not happen, if it definitely did not (unknown and still-being-cancelled are not failures, nor is a cancel whose order ended). */
 export function cancelFailure(i: OrderIntent): string | undefined {
   if (['accepted', 'pending', 'unknown', 'settled'].includes(i.outcome) || endedOtherwise(i)) return undefined
-  if (i.outcome === 'expired') return 'Expired before it was sent'
+  if (i.outcome === 'expired') return i.stopped ? 'Not sent: Stopped' : 'Expired before it was sent'
   return outcomeWords(i.outcome === 'reviewed' ? 'Not sent' : i.outcome[0].toUpperCase() + i.outcome.slice(1), i.error || i.broker?.rejectReason)
 }
 

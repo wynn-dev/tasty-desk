@@ -1033,6 +1033,7 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
   const seen = { orders, intents: [...intents.values()] }
   const changed = changedLine(intent, seen)
   const text = changed?.text ?? `${OUTCOME_TEXT[o] ?? o}${id ? ` #${id}` : ''}${intent.broker?.status && o === 'accepted' ? ` · ${intent.broker.status}` : ''}`
+  if (o === 'expired' && intent.stopped) return <div className="error-box" role="alert">Stopped. Nothing was sent.</div>
   if (intent.gone) return <div className="warn-box" role="alert">{plainWords(intent.error ?? '')}</div>
   if (o === 'accepted' || o === 'pending') {
     const exits = changedExits(intent, seen)

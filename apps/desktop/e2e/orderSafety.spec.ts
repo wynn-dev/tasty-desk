@@ -2,7 +2,7 @@ import { expect, test, type Locator } from '@playwright/test'
 import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
-import { confirmCancel, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, results, showTab, type Launched, type TestHooks } from './app'
+import { confirmCancel, doneResult, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, placeOrder, results, showTab, type Launched, type TestHooks } from './app'
 import { dropProxy } from './dropProxy'
 
 // Regression tests for the order-safety re-review (desktop side), against a
@@ -983,8 +983,13 @@ test('a send that never reached the server stays unknown, with no Send, while th
 })
 
 /** The desk behind a proxy that can lose its traffic, with one resting AAPL order. */
-async function behindProxy(faults: object[] = [], quantity = 1) {
+async function behindProxy(faults: object[] = [], quantity = 1, reviewSeconds = 0) {
   const server = await startSimServer({ env: { TDSRV_SIM_FAULTS: JSON.stringify(faults), TDSRV_SIM_RECONCILE: '600000,600000' } })
+  if (reviewSeconds) {
+    const file = join(server.configDir, 'config.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), orders: { intentTtlSeconds: reviewSeconds } }))
+    await server.restart()
+  }
   const proxy = await dropProxy(server)
   a = await launch({ server, permissions: false, env: proxy.env() })
   const { page } = a
@@ -1424,10 +1429,9 @@ test('Stop on a list of cancels keeps every order whose cancel had not started, 
   await stop()
 })
 
-test('while the server is not connected to tastytrade, every click on Stop counts and nothing goes out afterwards', async () => {
-  const { page, id, orders, stop } = await behindProxy()
-  // The server's answer to every send, 150 ms later, until `down` is off.
-  await hooks(a, async (h) => {
+/** From now on the server's answer to every send is that it is not connected to tastytrade, 150 ms later, until `down` is off; `out` counts the sends that go out after that. */
+const serverDown = () =>
+  hooks(a, async (h) => {
     const t = h as any
     const c = t.client()
     const call = c.call.bind(c)
@@ -1444,6 +1448,10 @@ test('while the server is not connected to tastytrade, every click on Stop count
       return call(method, ...rest)
     }
   })
+
+test('while the server is not connected to tastytrade, every click on Stop counts and nothing goes out afterwards', async () => {
+  const { page, id, orders, stop } = await behindProxy()
+  await serverDown()
   /** Press Stop with the mouse, `after` ms from when it shows. It must be there all that time, and say nothing untrue. */
   const pressStop = async (box: Locator, after: number) => {
     const halt = box.getByRole('button', { name: 'Stop', exact: true })
@@ -1503,6 +1511,103 @@ test('while the server is not connected to tastytrade, every click on Stop count
   expect(await cancelsOf(page, id)).toBe(0)
   await expect(row).toContainText('1.00 db')
   await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(0)
+  await stop()
+})
+
+// Stop, pressed during a try that is then lost with the connection: on its way to the server, or only its answer.
+for (const what of ['order', 'price change', 'cancel'] as const)
+  for (const lost of ['requests', 'answers'] as const)
+    test(`Stop during a try whose ${lost === 'requests' ? 'request' : 'answer'} is lost: that ${what} is never tried again, and unknown until the server says what became of it`, async () => {
+      // Once a review has expired it is certain that it was not sent, and never will be.
+      const { page, id, orders, proxy, stop } = await behindProxy([], 1, 20)
+      const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+      const ticket = panel(page, 'ticket')
+      let send = ticket.locator('.ticket-actions .primary')
+      if (what === 'order') await reviewedTicket(page)
+      else if (what === 'price change') {
+        await row.getByText('1.00 db').click()
+        await orders.getByLabel('New limit price').fill('2')
+        await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+        send = orders.getByRole('button', { name: 'Send change' })
+      } else {
+        await row.getByRole('button', { name: 'Cancel', exact: true }).click()
+        send = await confirmCancel(page)
+      }
+      await serverDown()
+      await send.click()
+      const halt = page.getByRole('button', { name: 'Stop', exact: true })
+      await expect(halt).toBeVisible()
+      proxy.lose(lost)
+      const out = () => hooks(a, (t) => (t as any).out as number)
+      await hooks(a, (t) => ((t as any).down = false))
+      await expect.poll(out).toBe(1)
+      await halt.click()
+      await expect(halt).toHaveCount(0)
+      await page.waitForTimeout(700)
+      proxy.cut()
+      await expectOffline(page)
+      const unknown = orders.locator('.inflight-row')
+      await expect(unknown).toContainText('Outcome unknown')
+      await expect(unknown).toContainText('What became of it is being checked.')
+      if (what === 'order') await expect(ticket).toContainText('Outcome unknown: still being checked')
+
+      proxy.restore()
+      await expectConnected(page)
+      if (lost === 'requests') {
+        // the server has a review that it could still be asked to send
+        await page.waitForTimeout(1500)
+        await expect(unknown).toContainText('Outcome unknown')
+        await page.screenshot({ path: test.info().outputPath('checking.png') })
+        // the ticket says what came of its own order
+        if (what === 'order') await expect(ticket.locator('.error-box')).toHaveText('Stopped. Nothing was sent.', { timeout: 40_000 })
+        else await expect(results(page)).toContainText('Not sent: Stopped', { timeout: 40_000 })
+        await page.screenshot({ path: test.info().outputPath('stopped.png') })
+        await expect(row).toContainText('1.00 db')
+      } else if (what === 'order') await expect(ticket.locator('.ok-box')).toContainText(/Sent #\d+/)
+      else await expect(doneResult(page)).toContainText(what === 'cancel' ? 'Cancelled' : 'Change sent')
+      await expect(unknown).toHaveCount(0)
+      const sent = lost === 'answers'
+      expect((await dispatched(page, 'MSFT')).sent).toBe(sent && what === 'order' ? 1 : 0)
+      await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(sent && what === 'order' ? 1 : 0)
+      expect(await cancelsOf(page, id)).toBe(sent && what === 'cancel' ? 1 : 0)
+      await expect(row).toHaveCount(sent && what === 'cancel' ? 0 : 1)
+      if (what === 'price change') await expect(row).toContainText(sent ? '2.00 db' : '1.00 db')
+      expect(await out()).toBe(1)
+      await stop()
+    })
+
+test('Stop on a list of cancels also ends the one whose request was lost: it is not sent again on the next connection', async () => {
+  const { page, orders, proxy, stop } = await behindProxy()
+  await placeOrder(page, order(1, 'AAPL'))
+  const rows = orders.locator('tbody tr', { hasText: 'AAPL' })
+  await expect(rows).toHaveCount(2)
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  const confirm = await confirmCancel(page)
+  // the first cancel goes out and is lost, the other one comes back unsent
+  await serverDown()
+  await hooks(a, (h) => {
+    const t = h as any
+    const c = t.client()
+    const call = c.call.bind(c)
+    let first: string
+    c.call = (method: string, p: any) => {
+      if (method === 'orders.submit') t.down = p.intentId !== (first ??= p.intentId)
+      return call(method, p)
+    }
+  })
+  proxy.lose('requests')
+  await confirm.click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop', exact: true }).click()
+  await page.waitForTimeout(700)
+  proxy.cut()
+  await expectOffline(page)
+  proxy.restore()
+  await expectConnected(page)
+  await expect(page.getByRole('alertdialog')).toContainText('Stopped. Nothing was sent.')
+  await expect(orders.locator('.inflight-row')).toContainText('Outcome unknown')
+  await page.waitForTimeout(1500)
+  expect(await hooks(a, (t) => (t as any).out)).toBe(1)
+  await expect(rows).toHaveCount(2)
   await stop()
 })
 

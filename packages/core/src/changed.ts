@@ -3,7 +3,7 @@
 // changed reads "Cancelled" while it still works. Here the whole chain of
 // changes is followed, through what the account lists and what the server says
 // of each change. One place for every app; pure, unit tested.
-import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, type OrderVersion } from './orderStatus'
+import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, wholeOrder, type OrderVersion } from './orderStatus'
 import { orderRole } from './orders'
 import { changedTerms, partsOf, pricesOf, priceWords, type Changed, type Terms } from './orderWords'
 import { later, replacements, UNSURE, type Seen } from './replaced'
@@ -43,7 +43,7 @@ const refused = (i: OrderIntent) => ['reviewed', 'refused', 'expired', 'denied',
 
 /** Every order that took the place of `id`, or of one that did, and which of them stands now. */
 function chainOf(accountNumber: string, id: string, seen: Seen) {
-  const orders = seen.orders.filter((o) => o.accountNumber === accountNumber)
+  const orders = seen.orders.filter((o) => o.accountNumber === accountNumber).map(wholeOrder)
   const mine = seen.intents.filter((i) => i.accountNumber === accountNumber)
   const changes = mine.filter((i) => i.operation === 'replace' && !refused(i))
   const targetOf = (i: OrderIntent) => i.targetOrderId ?? i.broker?.originalOrderId

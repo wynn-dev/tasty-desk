@@ -2804,6 +2804,24 @@ describe('there is one record of an order, of what tastytrade reported; where it
         expect(d.sent).toEqual(why ? [] : [`DELETE ${whole ? 'complex-orders/88' : `orders/${o.id}`}`])
       })
 
+  for (const legs of [[sells], []])
+    it(`a change of an order whose last report has ${legs.length} of its 2 legs is not sent and not reviewed, nor is another order in the leg it leaves out`, async () => {
+      const o = rawOrder({ legs: [buys, sells], 'price-effect': 'Debit' })
+      d = await desk([o])
+      intercept((_m, p) => p.endsWith('/dry-run') && { data: { order: p.includes(String(o.id)) ? rawOrder({ price: '1.1', legs: o.legs }) : rawOrder({ legs: [buys] }), 'buying-power-effect': { 'change-in-buying-power': '11', 'change-in-buying-power-effect': 'Debit' } } })
+      const review = await d.engine.preview(device(), change(o.id))
+      d.broker.orders = [{ ...o, legs, 'updated-at': o['updated-at'] + 10 }]
+      d.socket().push('Order', { ...o, status: 'Received', legs, 'updated-at': o['updated-at'] + 5 })
+      await until(() => !!d!.brokerage.store('A1').order(String(o.id))?.missingLegs)
+      const left = d.brokerage.store('A1').order(String(o.id))!.missingLegs!.map((l) => l.symbol)
+      expect(left).toEqual([buys, sells].filter((l) => !legs.includes(l)).map((l) => l.symbol))
+      expect(await sendNow(review)).toMatchObject({ outcome: 'refused' })
+      await expect(d.engine.preview(device(), change(o.id)).then(sendNow)).rejects.toThrow(/disagree: |can't be read \(legs of/)
+      const other = await d.engine.preview(device(), { accountNumber: 'A1', order: { ...limitBuy(), legs: [{ instrumentType: 'Equity Option', symbol: buys.symbol, quantity: 1, action: 'Buy to Open' }] } })
+      expect(await sendNow(other)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(DISAGREE) })
+      expect(d.sent).toEqual([])
+    })
+
   /** What is heard of the group of an order after a cancel or a change of only that order was reviewed. */
   const GROUPS: Record<string, { alone?: boolean; news: (o: any, sibling: any) => any[]; why?: RegExp }> = {
     'nothing new': { news: (o, sibling) => [o, sibling] },

@@ -1221,3 +1221,97 @@ describe('Trade belongs to the server and environment it came from', () => {
     expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: i.id } })
   }, 20_000)
 })
+
+// One report of tastytrade leaves out a leg, and the read that would complete it is still on its way.
+describe('an order reported without some of its legs, as the iPhone tells it', () => {
+  const leg = (symbol: string, side: 'buy' | 'sell') => ({ instrument: { symbol, instrumentType: symbol === 'AMD' ? 'Equity' : 'Equity Option', streamerSymbol: symbol }, side, ratio: 1 })
+  const order = (id: string) => app.account.get()!.orders.find((o) => o.id === id)
+  const lost = (id: string) => app.brackets.get().find((b) => b.id === id)?.lost.map((l) => l.text) ?? []
+  const raw = (id: string) => sim().allOrders().find((o) => String(o.id) === id)
+
+  /** The next report that `match` is about lacks what `omit` takes, and no order list is read until `during` is over. */
+  async function reportedWithout(match: (o: any) => boolean, omit: (o: any) => void, act: () => void, during: () => Promise<void>) {
+    const s = sim() as any
+    const { push, request } = s
+    let arrive!: () => void
+    const read = new Promise<void>((r) => (arrive = r))
+    let n = 0
+    s.push = function (kind: string, o: any, ...rest: unknown[]) {
+      if (kind === 'Order' && !n && match(o)) {
+        o = structuredClone(o)
+        omit(o)
+        n++
+      }
+      return push.call(s, kind, o, ...rest)
+    }
+    s.request = async function (method: string, path: string, ...rest: unknown[]) {
+      if (method === 'GET' && path.includes('orders')) await read
+      return request.call(s, method, path, ...rest)
+    }
+    try {
+      act()
+      s.push = push
+      expect(n).toBe(1)
+      await during()
+    } finally {
+      s.push = push
+      s.request = request
+      arrive()
+    }
+  }
+
+  async function sent(draft: object) {
+    await waitFor(() => app.accountLive.get(), 3000, 'the account')
+    app.newTicket({ orderType: 'Limit', tif: 'Day', ...draft })
+    await app.review()
+    expect(app.ticketPhase.get().kind).toBe('reviewed')
+    const { id } = app.ticketPhase.get().intent
+    await app.send()
+    return id
+  }
+  beforeEach(() => void ((sim() as any).matching = false))
+  afterAll(() => void ((sim() as any).matching = true))
+
+  it('a stop that starts to work is not said to be gone', async () => {
+    const id = await sent({ quantity: 10, limit: 220, legs: [leg('AMD', 'buy')], bracket: { takeProfit: 5000, stopLoss: 0.5 } })
+    const group = known(id).broker!.complexOrderId
+    const [entry, , stop] = sim().allOrders().filter((o) => String(o['complex-order-id']) === group)
+    await waitFor(() => order(String(stop.id))?.status === 'Contingent', 3000, 'the stop to wait')
+    await reportedWithout((o) => o.id === stop.id && o.status === 'Live', (o) => delete o.legs, () => sim().fillNow(entry.id), async () => {
+      await waitFor(() => order(String(stop.id))?.missingLegs?.length && lost(id).length, 3000, 'a notice')
+      expect(lost(id)).toEqual([expect.stringMatching(new RegExp(`^It is not confirmed that a stop loss is working for bracket #${group} \\(AMD, .*\\): tastytrade's last report of #${stop.id} leaves out what it is for\\.`))])
+    })
+    await waitFor(() => !order(String(stop.id))?.uncertain && !lost(id).length, 5000, 'the whole report')
+  }, 15_000)
+
+  const SPREAD = { quantity: 2, limit: 4.99, priceEffect: 'Credit', legs: [leg('SPY   270115C00660000', 'sell'), leg('SPY   270115C00665000', 'buy')] }
+  /** What the ticket and its row on the Orders screen say. */
+  async function told(id: string, orderId: string) {
+    const seen = { orders: app.account.get()!.orders, intents: app.intents.get() }
+    const [{ orderNow }, ticket, rows] = [await import('@tasty-desk/core/changed'), await load('ticket'), await load('orderRows')]
+    const o = order(orderId)!
+    return { ticket: ticket.describeChanged(known(id), orderNow(known(id), seen)), row: ticket.orderWords(o), status: rows.doneStatus(o), at: rows.donePrice(o, seen.intents) }
+  }
+
+  it('a changed spread that filled keeps both strikes, and has no fill price until both legs do', async () => {
+    const id = await sent(SPREAD)
+    const first = known(id).broker!.orderId!
+    await waitFor(() => order(first)?.editable, 3000, 'an order that can be changed')
+    const change = await desk.client.preview({ accountNumber: A1, operation: 'replace', orderId: first, changes: { orderType: 'Limit', timeInForce: 'Day', priceEffect: 'Credit', price: 2.95 } })
+    const now = (await desk.client.submitIntent({ intentId: change.id, accountNumber: A1 })).broker!.orderId!
+    await waitFor(() => order(now)?.editable, 3000, 'the changed order')
+    const row = 'SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 2 SPY 01/15/27 665C'
+    await reportedWithout((o) => String(o.id) === now, (o) => o.legs.pop(), () => sim().fillNow(+now), async () => {
+      await waitFor(() => order(now)?.missingLegs?.length === 1, 3000, 'the leg to be missing')
+      expect(order(now)).toMatchObject({ status: 'Filled', legs: [{ symbol: 'SPY   270115C00660000' }] })
+      const said = await told(id, now)
+      expect(said).toMatchObject({ row, status: 'Filled, unconfirmed', at: '—' })
+      expect(said.ticket).toMatch(/660.*665/)
+    })
+    await waitFor(() => !order(now)!.uncertain, 6000, 'the whole report')
+    const [sold, bought] = raw(now).legs.map((l: any) => Number(l.fills[0]['fill-price']))
+    const whole = await told(id, now)
+    expect(whole).toMatchObject({ row, status: 'Filled' })
+    expect(Number(whole.at.split(' ')[0])).toBeCloseTo(sold - bought, 4)
+  }, 15_000)
+})

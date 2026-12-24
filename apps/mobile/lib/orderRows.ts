@@ -1,6 +1,6 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
-import { executedOf, fillPrice, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { orderPrices, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { exactPx } from './format'
@@ -12,7 +12,7 @@ export function priceOf(order: Order, intents: readonly OrderIntent[] = []): str
   if (orderPrices(o)[0] === 'MKT') return 'MKT'
   const stop = o.stopTrigger === undefined ? 'stop unknown' : exactPx(o.stopTrigger)
   const own = linePrice(o)
-  const effect = o.legs.length > 1 ? spreadEffect(o.priceEffect) : o.priceEffect === 'Credit' ? ' CR' : ''
+  const effect = wholeOrder(o).legs.length > 1 ? spreadEffect(o.priceEffect) : o.priceEffect === 'Credit' ? ' CR' : ''
   if (o.orderType === 'Stop Limit') return `${stop}/${o.price === undefined ? 'limit unknown' : `${exactPx(o.price)}${effect}`}`
   return unknownPrices(o)[0] ?? `${exactPx(own)}${effect}`
 }
@@ -42,10 +42,10 @@ export const doneStatus = (o: Order) => orderStatusText(o)
 
 const decimals = (v: number) => (String(Number(v.toFixed(8))).split('.')[1] ?? '').length
 
-/** What a done order traded at, per unit: a dash when its fills do not say. The price it asked for when nothing filled. */
+/** What a done order traded at, per unit: a dash when its fills do not say, or a leg is missing from its report. The price it asked for when nothing filled. */
 export function donePrice(order: Order, intents: readonly OrderIntent[] = []): string {
   const o = withKnownEffect(order, intents)
-  if (executedOf(o) <= 0) return priceOf(o)
+  if (filledNothing(o)) return priceOf(o)
   const at = fillPrice(o)
   if (at === undefined) return '—'
   // the price of one fill is exact (/ZB trades in 0.03125); an average is rounded, to no less than its fills have

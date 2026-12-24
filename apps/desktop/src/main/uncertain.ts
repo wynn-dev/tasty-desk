@@ -1,4 +1,4 @@
-import type { BracketExits, BracketFacts, ExitName, LostExit } from '@tasty-desk/core/brackets'
+import { sameNotice, type BracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
 import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import { lostId, type OrderResult } from '@shared/results'
@@ -154,7 +154,7 @@ export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'
  * long as a cancel is. `sure`: all there is to know was read; without that none is forgotten.
  */
 export function followed(a: SentAction, x: BracketExits, sure: boolean, now = Date.now()): SentAction | undefined {
-  const said = (l: LostExit) => !!a.lost?.some((y) => y.exit === l.exit)
+  const said = (l: LostExit) => !!a.lost?.some((y) => sameNotice(y, l))
   const seen = (l: LostExit) => !!a.lostSeen?.[l.exit] && l.ended.every((id) => a.lostSeen![l.exit]!.includes(id))
   const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
   const over = x.over && !x.wait && !lost.length && !a.failed

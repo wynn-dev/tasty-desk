@@ -395,6 +395,25 @@ describe('a bracket is followed until none of its exits can be lost', () => {
     expect(lost(moved)).toEqual([])
   })
 
+  it('a stop whose last report leaves out its legs is not said to be gone, and dismissing that hides no real loss', () => {
+    const row = (id: string, status: string, orderType: string, legs?: object[]) => ({ id, status, orderType, accountNumber: 'A1', complexOrderId: '50', quantity: 1, legs: legs ?? [leg(id === '1' ? 'Buy to Open' : 'Sell to Close')] })
+    const see = (a: SentAction, stop: object) => {
+      const orders = [row('1', 'Filled', 'Limit'), row('2', 'Live', 'Limit'), stop] as any[]
+      const i = { ...at('Filled', 'Live'), broker: { orderId: '1', complexOrderId: '50', orders } }
+      return followed(a, bracketExits(i, { orders, intents: [] }, bracketExits(i, { orders, intents: [] }, a.exits, 0).facts, 9000), true, 9000)!
+    }
+    const blind = { ...row('3', 'Live', 'Stop', []), uncertain: 'one leaves out Sell to Close MSFT', missingLegs: [{ ...leg('Sell to Close'), instrumentType: 'Equity' }] }
+    const doubt = see(sent, blind)
+    expect(doubt.lost!.map((l) => l.brief)).toEqual(['Stop loss not confirmed · #50'])
+    // the whole report ends it
+    expect(lost(see(doubt, row('3', 'Live', 'Stop')))).toEqual([])
+    const gone = (a: SentAction) => see(a, row('3', 'Cancelled', 'Stop')).lost!.map((l) => l.brief)
+    expect(gone(doubt)).toEqual(['No stop loss working · #50'])
+    const seen = seenLost(doubt, ids(doubt, 'stop loss'))
+    expect(lost(see(seen, blind))).toEqual([])
+    expect(gone(seen)).toEqual(['No stop loss working · #50'])
+  })
+
   it('one that was said stays when no entry fills after all', () => {
     const said = hear(sent, at('Live', 'Contingent', 'Rejected'))!
     expect(lost(said)).toEqual(['stop loss'])

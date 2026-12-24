@@ -4,7 +4,7 @@
 //
 // It says only what is known now: which exits work, and which orders ended.
 // Which of those was the stop, and why it ended, is left to who reads it.
-import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText } from './orderStatus'
+import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText, wholeOrder } from './orderStatus'
 import { plainWords } from './orderWords'
 import { replacements, type Successor } from './replaced'
 import { nameOf } from './symbols'
@@ -27,16 +27,21 @@ export interface BracketFacts {
   waiting: Record<string, number>
 }
 
-/** An exit the bracket asked for, and no order of it is now. */
+/** An exit the bracket asked for, and no order of it is known to work now. */
 export interface LostExit {
   exit: ExitName
+  /** one of its orders may work: its last report leaves out what it is for. Not said as a loss, and no part of one */
+  unconfirmed?: true
   complexOrderId?: string
   at: number
-  /** its orders, or that may have been, of which no cancel from here tells why they are gone: with another one it is a new loss */
+  /** its orders, or that may have been, of which no cancel from here tells why they are gone: with another one it is a new loss, and so is the end of one that was unconfirmed ("1003 unconfirmed") */
   ended: string[]
-  /** "No stop loss is working for bracket #1000 (MSFT, …0001). Ended: #1002 Cancelled, #1003 Rejected: Exchange closed." */
+  /**
+   * "No stop loss is working for bracket #1000 (MSFT, …0001). Ended: #1002 Cancelled, #1003 Rejected: Exchange closed."
+   * "It is not confirmed that a stop loss is working for bracket #1000 (MSFT, …0001): tastytrade's last report of #1003 leaves out what it is for."
+   */
   text: string
-  /** where there is little room: "No stop loss working · #1000" */
+  /** where there is little room: "No stop loss working · #1000", "Stop loss not confirmed · #1000" */
   brief: string
 }
 
@@ -59,7 +64,9 @@ const WAIT_MS = 5000
 type Json = Record<string, any>
 /** What an exit is, by its type now: a stop changed to a limit is a take profit. */
 const kindOf = (type: string): ExitName | undefined => (type === 'Limit' ? 'take profit' : type.startsWith('Stop') ? 'stop loss' : undefined)
-const actionsOf = (o: Json | undefined): string[] => ((o?.legs ?? []) as Json[]).map((l) => l.action)
+const actionsOf = (o: Json | undefined): string[] => ((o?.legs ?? []) as Json[]).flatMap((l) => l.action || [])
+/** Is this the same notice as one that was said? That an exit is lost is news after it was only unconfirmed. */
+export const sameNotice = (a: LostExit, b: LostExit) => a.exit === b.exit && !a.unconfirmed === !b.unconfirmed
 
 /**
  * The exits a bracket asked for that no order of it is now, by the account's
@@ -98,7 +105,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     const last = was && (isDone(was) || !isDone(o)) ? was : o
     all.set(o.id, was ? { ...last, quantity: was.quantity ?? o.quantity, filledQuantity: Math.max(executedOf(was), executedOf(o)), rejectReason: last.rejectReason ?? o.rejectReason } : o)
   }
-  for (const o of inAccount) {
+  for (const o of inAccount.map(wholeOrder)) {
     add({ id: o.id, status: o.status, quantity: o.legs.reduce((sum, l) => sum + l.quantity, 0), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt })
     if (o.replacesOrderId) replace(o.replacesOrderId, o.id)
   }
@@ -130,24 +137,32 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   // One that was replaced protects nothing, whatever it still reads. Nor is one relied on of which that is unknown.
   const { successor } = replacements({ orders: account, intents: actions })
   const late = new Map<string, Successor>()
+  // One whose last report leaves out what it is for is still that exit, or may be one, but nobody can rely on it.
+  const unconfirmed = new Map<string, ExitName>()
+  const closers = new Set<string>()
+  const closes = (o: Order) => actionsOf(o).some((a) => closing.has(a))
   for (const o of inAccount) {
-    if (!actionsOf(o).some((a) => closing.has(a))) {
-      if (o.legs.length) entries.add(o.id)
+    const whole = wholeOrder(o)
+    if (closes(whole)) closers.add(o.id)
+    else if (actionsOf(whole).length) {
+      entries.add(o.id)
       continue
     }
     const kind = kindOf(o.orderType)
-    if (kind) kinds[o.id] ??= kind
+    if (kind && closes(whole)) kinds[o.id] ??= kind
+    if (kinds[o.id]) closers.add(o.id)
     if (ended(o.id)) continue
     const by = successor(o)
-    if (by) late.set(o.id, by)
-    else working.add(kind)
+    if (by) closers.has(o.id) && late.set(o.id, by)
+    else if (closes(o)) working.add(kind)
+    else if (kind && !entries.has(o.id)) unconfirmed.set(o.id, kind)
   }
 
   const rows = [...all.values()]
   const whole = rows.filter((o) => orderStatus(o) === 'Filled')
   const filled = rows.some((o) => executedOf(o) > QTY_EPS)
   // An order of which it is not known what it is may be a changed entry.
-  const exits = new Set(inAccount.filter((o) => !entries.has(o.id) && o.legs.length).map((o) => o.id))
+  const exits = new Set([...closers].filter((id) => !entries.has(id)))
   const mayHaveFilled = filled || rows.some((o) => !exits.has(o.id) && !isDone(o)) || (rows.length > 0 && !rows.some((o) => entries.has(o.id)))
   // Only one entry can fill in full: of two that did, one is an exit.
   const exitFilled = whole.length > 1 || whole.some((o) => exits.has(o.id))
@@ -182,10 +197,22 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     .join('')
   const said = (exit: ExitName): LostExit => {
     const ended = open(exit)
+    const at = Math.max(0, ...ended.map((id) => all.get(id)?.updatedAt ?? 0)) || i.updatedAt
+    const doubt = [...unconfirmed].flatMap(([id, kind]) => (kind === exit ? id : []))
+    if (doubt.length)
+      return {
+        exit,
+        unconfirmed: true,
+        complexOrderId: group,
+        at,
+        ended: ended.map((id) => (doubt.includes(id) ? `${id} unconfirmed` : id)),
+        text: `It is not confirmed that a ${exit} is working for bracket #${group ?? '?'} (${about}): tastytrade's last report of ${doubt.map((id) => `#${id}`).join(' and ')} leaves out what it is for.${list ? ` Ended: ${list}.` : ''}${unsure}`,
+        brief: `${exit[0].toUpperCase()}${exit.slice(1)} not confirmed · #${group ?? '?'}`
+      }
     return {
       exit,
       complexOrderId: group,
-      at: Math.max(0, ...ended.map((id) => all.get(id)?.updatedAt ?? 0)) || i.updatedAt,
+      at,
       ended,
       text: `No ${exit} is working for bracket #${group ?? '?'} (${about})${filled ? '' : ' if its entry filled'}.${list ? ` Ended: ${list}.` : ''}${unsure}`,
       brief: `No ${exit} working · #${group ?? '?'}`

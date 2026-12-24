@@ -1,7 +1,7 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
 import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
-import { executedLeg, isDone } from './orderStatus'
+import { executedLeg, isDone, wholeOrder } from './orderStatus'
 import { nameOf, parseOcc } from './symbols'
 import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
@@ -99,7 +99,7 @@ type Priced = Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger'>
 
 /** For display only. A replacement has its own order number and can have the opposite effect. */
 export function withKnownEffect(o: Order, intents: Iterable<OrderIntent>): Order {
-  if (o.legs.length < 2 || o.priceEffect) return o
+  if (wholeOrder(o).legs.length < 2 || o.priceEffect) return o
   for (const i of intents) {
     if (i.accountNumber !== o.accountNumber || i.broker?.orderId !== o.id || i.outcome !== 'accepted' || i.gone) continue
     if (i.operation !== 'place' && i.operation !== 'replace') continue
@@ -135,12 +135,13 @@ export const unknownPrices = (o: Priced): string[] => pricesFor(o).flatMap((p) =
  * What an order in the account asks for, one text per price: "stop 95.00", "94.50 db".
  * "MKT" is a market order and nothing else: a price its report lacks is said to be unknown.
  */
-export function orderPrices(o: Priced & Partial<Pick<Order, 'legs'>>): string[] {
+export function orderPrices(o: Priced & Partial<Pick<Order, 'legs' | 'missingLegs'>>): string[] {
+  const spread = !!o.legs && wholeOrder({ ...o, legs: o.legs }).legs.length > 1
   const prices = pricesFor(o).map((p) => {
     const v = priceOf(o, p)
     if (v === undefined) return `${p} unknown`
     if (p === 'stop') return `stop ${priceText(v)}`
-    const effect = o.priceEffect || (o.legs?.length ?? 0) > 1 ? spreadEffect(o.priceEffect).toLowerCase() : ''
+    const effect = o.priceEffect || spread ? spreadEffect(o.priceEffect).toLowerCase() : ''
     return `${priceText(v)}${effect}`
   })
   return prices.length ? prices : ['MKT']
@@ -223,7 +224,7 @@ export function describeIntent(i: OrderIntent): string {
 }
 
 /** What a change can move: an order's record has it, and the request of a change (which names no legs). */
-export type Terms = Pick<Order, 'orderType' | 'timeInForce' | 'gtcDate' | 'price' | 'priceEffect' | 'stopTrigger' | 'legs'>
+export type Terms = Pick<Order, 'orderType' | 'timeInForce' | 'gtcDate' | 'price' | 'priceEffect' | 'stopTrigger' | 'legs' | 'missingLegs'>
 
 /**
  * What a sent order was changed to since: itself, only where it was changed,
@@ -248,7 +249,9 @@ export function describeChanged(i: OrderIntent, now: Changed): string {
   const { order, exits } = partsOf(i)
   const terms = (now.order ?? order) as OrderRequest
   const exit = (x: OrderRequest) => exitWords({ ...x, ...(x.orderType === 'Limit' ? now.takeProfit : now.stopLoss), legs: x.legs } as OrderRequest, order)
-  return inWords({ ...terms, legs: terms.legs.length ? terms.legs : order.legs }, i.env, exits?.map(exit))
+  const { legs } = wholeOrder({ ...terms, missingLegs: now.order?.missingLegs })
+  // a leg without its name or size is said as it was sent
+  return inWords({ ...terms, legs: legs.length && legs.every((l) => l.symbol && l.quantity) ? legs : order.legs }, i.env, exits?.map(exit))
 }
 
 /**
@@ -259,9 +262,14 @@ export function describeChanged(i: OrderIntent, now: Changed): string {
 export const leftOf = (o: Pick<Order, 'status' | 'legs'>, l: OrderLeg): number =>
   isDone(o) ? l.quantity : Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
 
+/** What a leg is of. Of one that its order's report leaves out even that can be unknown. */
+export const contractOf = (l: Pick<OrderLeg, 'symbol' | 'instrumentType'>) => (l.symbol ? nameOf(l.symbol, l.instrumentType) : 'another leg')
+
 /** An order's legs in words, each with the size it goes by (`leftOf`). */
 export function orderWords(o: Order): string {
-  return o.legs.map((l) => `${l.action.replace(' to ', ' ').toUpperCase()} ${leftOf(o, l)} ${nameOf(l.symbol, l.instrumentType)}`).join(' / ')
+  return wholeOrder(o)
+    .legs.map((l) => `${l.action.replace(' to ', ' ').toUpperCase()} ${l.quantity ? leftOf(o, l) : '?'} ${contractOf(l)}`.trim())
+    .join(' / ')
 }
 
 /** The price a change moves: the trigger of a stop, else the limit. */
@@ -271,7 +279,7 @@ export const orderPrice = (o: Pick<Order, 'orderType' | 'price' | 'stopTrigger'>
 export const intentPrice = (i: OrderIntent) => (i.request ? orderPrice(requestOf(i.request)) : undefined)
 
 /** A working order in words: "#77 BUY OPEN 4 AAPL · STP LMT 95.00/94.50 · GTC" */
-export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, o.legs.length > 1)} · ${tifWords(o)}`
+export const workingWords = (o: Order) => `#${o.id} ${orderWords(o)} · ${priceWords(o, wholeOrder(o).legs.length > 1)} · ${tifWords(o)}`
 
 /** What "Cancel bracket" ends: the bracket's number and its other working orders. */
 export const bracketWords = (o: Order, mates: Order[]) => `Bracket #${o.complexOrderId}${mates.length ? ` with ${mates.map(workingWords).join(' / ')}` : ''}`

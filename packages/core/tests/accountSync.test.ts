@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccountStore, compareVersions, withFills } from '../src/account'
-import { executedOf, orderStatus, orderStatusText } from '../src/orderStatus'
+import { executedOf, orderStatus, orderStatusText, wholeOrder } from '../src/orderStatus'
 import type { Transport } from '../src/api/http'
 import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
@@ -674,6 +674,16 @@ describe('an order whose reports disagree is uncertain until a full read asked f
     expect(now()).toBeUndefined()
     expect(s.unclear('7')).toBe(false)
     expect(s.uncertainIn(OPTION)).toEqual([])
+    s.dispose()
+  })
+
+  it('a report without a leg takes nothing back of what that leg filled', () => {
+    const { s, tell } = store()
+    const ten = (over: object) => leg('AAPL', { quantity: '10', ...over })
+    tell(both({ legs: [ten({ 'remaining-quantity': '6', fills: [{ 'fill-price': '1', quantity: '4' }] })] }))
+    tell(both({ status: 'Cancelled', 'updated-at': 200, legs: [] }))
+    expect(s.order('7')).toMatchObject({ status: 'Cancelled', legs: [], uncertain: expect.any(String), missingLegs: [{ symbol: 'AAPL', quantity: 10, filled: 4 }] })
+    expect(executedOf(wholeOrder(s.order('7')!))).toBe(4)
     s.dispose()
   })
 

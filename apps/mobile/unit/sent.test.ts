@@ -654,6 +654,20 @@ describe('a bracket this phone sent loses an exit', () => {
     expect(said()).toEqual([expect.stringMatching(/#3 Rejected.*#4 Rejected/)])
   })
 
+  it('a stop whose last report leaves out its legs is not said to be gone, and dismissing that hides no real loss', async () => {
+    const blind = held('3', 'Live', { legs: [], uncertain: 'one leaves out Sell to Close MSFT', missingLegs: [leg('3')] as never })
+    await arrive([held('1', 'Filled'), held('2', 'Live'), blind])
+    await wait()
+    expect(said()).toEqual(["It is not confirmed that a stop loss is working for bracket #50 (MSFT, …0001): tastytrade's last report of #3 leaves out what it is for."])
+    expect(app.lostOf(app.brackets.get(), blind)).toEqual(['Stop loss not confirmed · #50'])
+    const [b] = app.brackets.get()
+    app.dismissLost(b.id, b.lost[0])
+    await wait()
+    expect(said()).toEqual([])
+    await arrive(REJECTED)
+    expect(said()).toEqual([TEXT])
+  })
+
   it('a loss that grew while its notice was being closed stays', async () => {
     await arrive(REJECTED)
     const [b] = app.brackets.get()

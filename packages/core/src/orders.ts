@@ -1,4 +1,4 @@
-import { executedLeg, orderStatusText } from './orderStatus'
+import { executedLeg, orderStatusText, wholeOrder } from './orderStatus'
 import { midNet, toSigned } from './pricing'
 import { nameOf } from './symbols'
 import type {
@@ -257,7 +257,8 @@ export function isEntry(o: { complexOrderTag?: string | null; legs: readonly { a
 /** What an order does in its group, as far as its tag and legs show it. */
 export function orderRole(o: Order): 'entry' | 'take profit' | 'stop loss' | 'exit' | 'part' {
   const [type, part] = o.complexOrderTag?.split('::') ?? []
-  const closing = o.legs.length > 0 && o.legs.every((l) => (l.action?.endsWith(' to Close') ? true : !!l.action && !isOpening(l.action) && !!type?.startsWith('OTO')))
+  const { legs } = wholeOrder(o)
+  const closing = legs.length > 0 && legs.every((l) => (l.action?.endsWith(' to Close') ? true : !!l.action && !isOpening(l.action) && !!type?.startsWith('OTO')))
   return part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType.startsWith('Stop') ? 'stop loss' : 'exit'
 }
 

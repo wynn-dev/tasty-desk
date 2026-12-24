@@ -20,3 +20,14 @@ it('a line says what is left, also when a report lacks the remaining quantity', 
     orderLines([{ id: '7', orderType: 'Limit', status: 'Live', price: 1, legs: [{ symbol: 'AMD', action: 'Buy to Open', quantity: 10, remainingQuantity, fills: [{ price: 1, quantity: 6 }] }] } as unknown as Order], 'AMD', { canModify: true, readOnly: false, locked: false })[0]!.quantity
   expect([at(4), at()]).toEqual([4, 4])
 })
+
+it('a leg that the last report leaves out counts: a stop keeps its line, and one leg of a spread gets none', () => {
+  const stock = { symbol: 'AMD', action: 'Sell to Close', quantity: 10 }
+  const option = { symbol: 'AMD   270115C00200000', action: 'Sell to Open', quantity: 1 }
+  const lines = (order: object) => orderLines([{ id: '7', orderType: 'Stop', status: 'Live', stopTrigger: 90, ...order } as unknown as Order], 'AMD', { canModify: true, readOnly: false, locked: false }).map((l) => [l.price, l.side, l.quantity, l.label])
+  const line = [[90, 'sell', 10, 'STP']]
+  expect(lines({ legs: [stock] })).toEqual(line)
+  expect(lines({ legs: [], missingLegs: [stock] })).toEqual(line)
+  expect(lines({ legs: [stock, option] })).toEqual([])
+  expect(lines({ legs: [stock], missingLegs: [option] })).toEqual([])
+})

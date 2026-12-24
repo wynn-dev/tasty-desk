@@ -55,8 +55,10 @@ test(
     // a second link takes the place of the first
     openLink(s.pairLink())
     await until(app, async () => (await app.getByTestId('pair-error').count()) === 0, 'the second link')
-    expect((await app.getByTestId('pair-offer-address').text()).trim()).toBe(s.url)
-    expect((await app.getByTestId('pair-offer-name').text()).includes('“Test desk”')).toBe(true)
+    // each a whole line of the card: the runner reads text() of controls only
+    await until(app, shows(app, s.url), 'the address of the server')
+    expect(await app.getByTestId('pair-offer-address').count()).toBe(1)
+    expect(await shows(app, 'The link calls it “Test desk”. Anyone can write a name into a link: go by the address.')()).toBe(true)
     await app.clock.advance(3000)
     expect(await app.getByText('Pair with your server').count()).toBe(1)
     expect(devices(s)).toBe(before)
@@ -77,8 +79,9 @@ test(
     const before = devices(s)
 
     openLink(s.pairLink())
-    await until(app, exists(app, 'link-unused'), 'the note of a link that was not used')
-    expect((await app.getByTestId('link-unused').text()).includes('already paired with Test desk')).toBe(true)
+    const unused = 'A pairing link was opened, but this iPhone is already paired with Test desk. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.'
+    await until(app, shows(app, unused), 'the note of a link that was not used')
+    expect(await app.getByTestId('link-unused').count()).toBe(1)
     expect(await app.getByTestId('tab-watch').count()).toBe(1)
 
     // unpairs as Settings › Unpair does (lib/conn.ts unpair)

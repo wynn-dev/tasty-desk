@@ -1,5 +1,5 @@
 // Cached figures stay visible until every mark in them is current.
-import { positionPnl } from '@tasty-desk/core/pnl'
+import { positionGreeks, positionPnl } from '@tasty-desk/core/pnl'
 import { isOption, parseFutureContract } from '@tasty-desk/core/symbols'
 import type { Instrument, Position, Quote } from '@tasty-desk/core/types'
 
@@ -15,14 +15,7 @@ export interface PositionView {
 
 export function viewOf(p: Position, q: Quote | undefined, fresh: boolean): PositionView {
   const { mark, open, day } = positionPnl(p, q)
-  const k = p.quantity * (p.multiplier || 1)
-  const option = isOption(p.instrumentType)
-  return {
-    p, mark, open, day,
-    stale: !fresh,
-    delta: option ? (q?.delta !== undefined ? q.delta * k : undefined) : k,
-    theta: option && q?.theta !== undefined ? q.theta * k : undefined
-  }
+  return { p, mark, open, day, stale: !fresh, ...positionGreeks(p, q) }
 }
 
 /** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. */

@@ -38,7 +38,7 @@ describe('position totals', () => {
   const shares = { ...held('SPY', 'SPY', 'Equity', 'SPY'), open: 100, day: 50, delta: 10 }
   const option = held('SPY   261230C00700000', 'SPY', 'Equity Option', '.SPY261230C700')
 
-  const p = { ...option.p, averageOpenPrice: 3, closePrice: 4, multiplier: 100 }
+  const p = { ...option.p, averageOpenPrice: 3, closePrice: 4, multiplier: 100, realizedDayGain: 0, createdAt: '2020-01-02' }
   const q = { bid: 4, ask: 6, delta: 0.4, theta: -0.1 }
 
   it('keeps quiet subscribed prices current with or without a change timestamp', () => {
@@ -52,6 +52,13 @@ describe('position totals', () => {
     expect(cached).toMatchObject({ mark: 5, open: 200, day: 100, stale: true })
     expect(totals([shares, cached])).toMatchObject({ day: 150, open: 300, stale: true })
     expect(totals([shares, viewOf(p, q, true)])).toMatchObject({ day: 150, open: 300, stale: false })
+  })
+
+  it('keeps the mark but omits unsized exposure from the row, group and account', () => {
+    const missing = viewOf({ ...p, multiplier: undefined }, q, true)
+    expect(missing).toMatchObject({ mark: 5, day: undefined, open: undefined, delta: undefined, theta: undefined })
+    expect(groupPositions([shares, missing])[0]).toMatchObject({ day: 50, open: 100, stale: true, delta: undefined, theta: undefined })
+    expect(totals([missing])).toMatchObject({ day: undefined, open: undefined, stale: true })
   })
 
   it('dims partial totals even when the quote is fresh but the opening cost is missing', () => {

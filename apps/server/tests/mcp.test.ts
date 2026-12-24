@@ -246,6 +246,18 @@ describe('tool permissions', () => {
     expect(complete).toMatchObject({ averageOpenPrice: 100, unrealizedPnl: -5 })
   })
 
+  it('get_positions keeps the mark but omits value and P&L without a contract size', async () => {
+    const { ctx } = toolContext()
+    const call = { 'account-number': 'A1', symbol: 'SPY   270115C00670000', 'instrument-type': 'Equity Option', quantity: '2', 'quantity-direction': 'Long', 'average-open-price': '100' }
+    const positions = [undefined, '100'].map((multiplier) => ({ ...mapPosition({ ...call, multiplier }), streamerSymbol: '.SPY270115C670' }))
+    const snapshot = ctx.session().snapshot('A1')
+    ctx.session().snapshot = () => ({ ...snapshot, positions })
+    const [missing, complete] = json(await callTool(ctx, 'get_positions', { accountNumber: 'A1' }))
+    expect(missing).toMatchObject({ mark: 99.5, averageOpenPrice: 100, quantity: 2 })
+    for (const key of ['multiplier', 'marketValue', 'unrealizedPnl']) expect(missing).not.toHaveProperty(key)
+    expect(complete).toMatchObject({ multiplier: 100, marketValue: 19900, unrealizedPnl: -100 })
+  })
+
   it('get_orders keeps the fill quantity without inventing a price', async () => {
     const { ctx } = toolContext()
     ctx.session().todayOrders = async () => [mapOrder({ id: 1, status: 'Filled', legs: [{ symbol: 'AMD', quantity: 10, fills: [{ quantity: 10 }] }] })]

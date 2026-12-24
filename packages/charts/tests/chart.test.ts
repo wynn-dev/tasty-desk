@@ -68,6 +68,16 @@ describe('ChartEngine rendering', () => {
     chart.render(p)
     expect(p.overlay.texts()).toEqual(expect.arrayContaining(['O ', 'H ', 'L ', 'C ', 'Vol ']))
   })
+  it('keeps the entry line but leaves profit unknown without a contract size', () => {
+    const { chart, p } = makeChart()
+    const price = chart.series.close[499]! - 0.15
+    chart.setPositions([{ id: 'p', price, quantity: 2, label: 'SPY' }])
+    chart.render(p)
+    expect(p.main.texts()).toContain('SPY   —')
+    chart.setPositions([{ id: 'p', price, quantity: 2, label: 'SPY', multiplier: 100 }])
+    chart.render(p)
+    expect(p.main.texts()).toContain('SPY   +30.00')
+  })
   it('no price tag on the axis covers another, whatever is near the last price', () => {
     const { chart, p } = makeChart()
     const last = chart.series.close[499]!

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { unreadOf } from '../src/unread'
 import { mapOrder, mapPosition } from '../src/api/tasty'
 import { executedOf, fillPrice } from '../src/orderStatus'
-import { positionLines, positionPnl } from '../src/pnl'
+import { positionLines, positionPnl, positionGreeks } from '../src/pnl'
 
 const stock = { 'account-number': 'SIM', symbol: 'AMD', 'instrument-type': 'Equity', quantity: '10', 'quantity-direction': 'Long' }
 const today = '2026-12-22T15:00:00Z'
-const holding = (fields = {}) => mapPosition({ ...stock, 'created-at': today, 'close-price': '210', ...fields })
+const holding = (fields = {}) => mapPosition({ ...stock, 'created-at': today, 'close-price': '210', 'realized-day-gain': '0', 'realized-day-gain-effect': 'Credit', ...fields })
 const pnl = (fields = {}) => positionPnl(holding(fields), { bid: 214.86, ask: 214.90 }, Date.parse(today))
 const filled = (fields = {}) => mapOrder({
   id: 3, 'replaces-order-id': 2, 'account-number': 'SIM', status: 'Filled', 'order-type': 'Limit', 'time-in-force': 'Day', price: '222', 'price-effect': 'Debit',
@@ -50,6 +51,66 @@ describe('a price left out of a broker report', () => {
     for (const bad of [null, '', '  ', false, [], {}, 'bad', 'Infinity']) {
       expect(holding({ 'average-open-price': bad }).averageOpenPrice).toBeUndefined()
       expect(filled({ 'fill-price': bad }).legs[0].fills![0].price).toBeUndefined()
+    }
+  })
+})
+
+describe('one field omitted from a position report', () => {
+  const full = {
+    ...stock, quantity: '2', 'underlying-symbol': 'SPY', 'average-open-price': '22.05', 'close-price': '20',
+    'realized-day-gain': '4', 'realized-day-gain-effect': 'Debit', 'created-at': today, 'updated-at': today, multiplier: 1
+  }
+  const quote = { bid: 21.85, ask: 21.95, delta: 0.73135, theta: -0.02 }
+  const rows = [
+    { symbol: 'SPY', 'instrument-type': 'Equity', multiplier: 1 },
+    { symbol: 'SPY   270115C00670000', 'instrument-type': 'Equity Option', multiplier: 100 },
+    { symbol: '/ESH7', 'instrument-type': 'Future', 'underlying-symbol': '/ES', multiplier: 50 }
+  ]
+
+  it('prices two calls at the verified size or shows only the mark', () => {
+    const call = { ...full, ...rows[1] }
+    const p = mapPosition(call)
+    const pnl = positionPnl(p, quote, Date.parse(today))
+    expect(pnl.open).toBeCloseTo(-30)
+    expect(pnl.day).toBeCloseTo(-34)
+    expect(pnl.value).toBeCloseTo(4380)
+    expect(positionGreeks(p, quote).delta).toBeCloseTo(146.27)
+    const missing = mapPosition({ ...call, multiplier: undefined })
+    expect(positionPnl(missing, quote)).toEqual({ mark: pnl.mark, open: undefined, day: undefined, value: undefined })
+    expect(positionGreeks(missing, quote)).toEqual({ delta: undefined, theta: undefined })
+  })
+
+  it('only assumes one for units, never for unreadable option or futures sizes', () => {
+    for (const multiplier of [undefined, null, '', '  ', false, true, [], [1], {}, 'bad', 'Infinity', -1, 0]) {
+      for (const row of rows) {
+        const p = mapPosition({ ...full, ...row, multiplier })
+        expect(p.multiplier).toBe(row.multiplier === 1 ? 1 : undefined)
+      }
+    }
+  })
+
+  it.each(rows)('$symbol keeps correct figures or leaves them unknown', (row) => {
+    const report = { ...full, ...row }
+    const complete = mapPosition(report)
+    for (const key of Object.keys(report)) {
+      const partial: Record<string, unknown> = { ...report }
+      delete partial[key]
+      const p = mapPosition(partial)
+      if (['quantity', 'quantity-direction', 'symbol'].includes(key)) {
+        expect(unreadOf(p)).toContain(key)
+        continue
+      }
+      expect(p.quantity).toBe(complete.quantity)
+      for (const now of [Date.parse(today), Date.parse(today) + 86400000]) {
+        const figures = (pos: typeof p) => ({
+          ...positionPnl(pos, quote, now), ...positionGreeks(pos, quote),
+          cost: pos.averageOpenPrice, realized: pos.realizedDayGain, multiplier: pos.multiplier
+        })
+        const expected = figures(complete)
+        for (const [name, value] of Object.entries(figures(p))) {
+          if (value !== undefined) expect.soft(value, `without ${key}: ${name}`).toBe(expected[name as keyof typeof expected])
+        }
+      }
     }
   })
 })

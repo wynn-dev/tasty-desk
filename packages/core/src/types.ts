@@ -179,9 +179,10 @@ export interface Position {
   /** signed: negative for short */
   quantity: number
   averageOpenPrice?: number
-  closePrice: number
-  multiplier: number
-  realizedDayGain: number
+  closePrice?: number
+  /** Dollars per point, when reported or verified for this contract. */
+  multiplier?: number
+  realizedDayGain?: number
   createdAt?: string
   /** ms epoch from `updated-at`, when tastytrade sends it */
   updatedAt?: number

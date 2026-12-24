@@ -149,6 +149,7 @@ async function desk(orders: any[] = [], dir = mkdtempSync(join(tmpdir(), 'td-rec
     quotes: { executable: () => ({ reason: 'missing' }), snapshotQuotes: async () => new Map() },
     guardTrading: () => {},
     publish: () => {},
+    mayTrade: () => true,
     alarm: () => {},
     audit: () => {}
   })

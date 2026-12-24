@@ -1,9 +1,10 @@
 import { ERR, RpcError } from '@tasty-desk/protocol'
 import { describe, expect, it } from 'vitest'
 import { bracketExits } from '@tasty-desk/core/brackets'
+import type { OrderIntent } from '@tasty-desk/core/types'
 import { afterLostAnswer, followed, keptSend, noRecord, notSent, oldRequest, readSent, resultSeen, seenLost, sentTo, shownIntent, standIn, withLostAnswer, type SentAction } from '../src/main/uncertain'
 import { unseenCancelResult, unseenFailure } from '../src/shared/cancels'
-import { lostId } from '../src/shared/results'
+import { lostId, orderResults } from '../src/shared/results'
 
 const action = { id: 'i1', sentAt: 5, accountNumber: 'A1', operation: 'place' as const, env: 'mock' as const, deviceId: 'me', summary: ['Buy 1 AAPL'] }
 const intent = (extra: object = {}) => ({ ...action, principal: { kind: 'device', id: 'me' }, createdAt: 0, expiresAt: 1000, warnings: [], review: 'reviewed', outcome: 'reviewed', updatedAt: 5, ...extra }) as any
@@ -82,6 +83,22 @@ describe('an order action whose answer was lost (finding 13)', () => {
     it('still unknown: hidden', () => {
       expect(shownIntent(hide(), intent({ outcome: 'unknown', updatedAt: 8, ...ack('unknown') }), 'me', undefined, 900).acknowledgedAt).toBe(7)
     })
+  })
+
+  it('dismissed here while the server still counts it as a close: shown again, in Orders and in the status bar, until the server says that this device dismissed it', () => {
+    const hidden = { ...action, dismissed: { at: 7, outcome: 'unknown' as const, filled: 0 } }
+    const unknown = (extra: object) => intent({ outcome: 'unknown', updatedAt: 8, ...extra })
+    const mark = (by: string) => ({ acknowledgements: [{ by, at: 7, seen: 0, outcome: 'unknown' }] })
+    const lines = (i: OrderIntent) => orderResults([], new Map([[i.id, i]])).length
+    const reader = shownIntent(undefined, unknown({ stillCounts: true, ...mark('me') }), 'me', hidden)
+    expect([reader.acknowledgedAt, lines(reader)]).toEqual([7, 0])
+    // it may trade now: the server leaves its old mark out
+    const trader = shownIntent(reader, unknown({ stillCounts: true, acknowledgements: [] }), 'me', hidden)
+    expect([trader.acknowledgedAt, lines(trader)]).toEqual([undefined, 1])
+    const pairedAgain = shownIntent(undefined, unknown({ stillCounts: true, ...mark('me') }), 'new device', hidden)
+    expect([pairedAgain.acknowledgedAt, lines(pairedAgain)]).toEqual([undefined, 1])
+    // lifted: hidden, also as any later device
+    for (const me of ['me', 'new device']) expect(shownIntent(trader, unknown({ updatedAt: 9, ...mark('me') }), me, hidden).acknowledgedAt).toBe(7)
   })
 
   it('belongs to the server it went to, however often this computer is paired', () => {

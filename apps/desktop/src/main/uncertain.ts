@@ -117,13 +117,14 @@ export function withLostAnswer(prev: OrderIntent | undefined, next: OrderIntent,
  * device's acknowledgement (`me`) is of what it was shown, so it is held
  * against that: hiding "unknown" hides neither a refusal nor an expiry after it.
  * `sent`: this computer sent it, maybe as the device it was before it was paired again;
- * what was dismissed then stays dismissed.
+ * what was dismissed then stays dismissed, unless the server still counts the order as a close:
+ * then only the server knows whether this device has yet to dismiss it.
  */
 export function shownIntent(prev: OrderIntent | undefined, raw: OrderIntent, me: string | undefined, sent: SentAction | undefined, now = Date.now()): OrderIntent {
   const i = withLostAnswer(prev, raw, now)
   const ack = acknowledgement(i, me)
   const own = !!sent || !!prev?.own || (!!me && raw.principal.kind === 'device' && raw.principal.id === me)
-  const dismissed = [sent?.dismissed, prev?.acknowledgedAt ? dismissal(prev, prev.acknowledgedAt) : undefined].find((d) => covers(d, i))
+  const dismissed = i.stillCounts ? undefined : [sent?.dismissed, prev?.acknowledgedAt ? dismissal(prev, prev.acknowledgedAt) : undefined].find((d) => covers(d, i))
   return { ...i, acknowledgedAt: ack?.at ?? dismissed?.at, acknowledgedBy: ack?.by, own: own || undefined, followed: !!sent || undefined, lostExits: shownLost(sent), wasUnknown: (own && (prev?.wasUnknown || prev?.outcome === 'unknown')) || undefined }
 }
 

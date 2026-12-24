@@ -303,6 +303,9 @@ const UNRESOLVED = `(dispatch = 'dispatching'
   OR (dispatch = 'unknown' AND (operation != 'cancel' OR COALESCE(json_extract(broker, '$.cancelResult'), 'requested') = 'requested'))
   OR (dispatch = 'acknowledged' AND operation = 'cancel' AND json_extract(broker, '$.cancelResult') IS NULL))`
 
+/** An order with an unknown outcome that may still close a position, for the server: until a device that may trade acknowledged it. */
+export const stillCounts = (r: Pick<IntentRow, 'operation' | 'dispatch' | 'ackAt'>): boolean => r.operation !== 'cancel' && r.dispatch === 'unknown' && !r.ackAt
+
 /** What another cancel of an order needs to be able to read of it. */
 export const CANCEL_AGAIN = [...PROGRESS, 'cancellable'] as const
 
@@ -774,8 +777,10 @@ export class IntentStore {
    * cancel: the version (`seen`) and the outcome it was shown, so anything
    * newer, and any other outcome, is unseen again. A client that does not say
    * saw no result. Per device: nobody else's view changes, nothing is erased.
+   * Only from a device that may send orders itself right then (`mayTrade`) does
+   * it also set `ackBy` and `ackAt`: an unknown order no longer counts as a close.
    */
-  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome) {
+  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome, mayTrade = false) {
     const now = Date.now()
     this.db.transaction(() => {
       const cur = this.get(id)
@@ -789,7 +794,7 @@ export class IntentStore {
       const newest = before?.seen ?? before?.at ?? 0
       // one that comes late, for an older version, changes nothing
       acks.push(covered < newest ? { ...before!, at: now, seen: newest } : { by, at: now, seen: covered, outcome })
-      this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, acks = ?, updated_at = ? WHERE id = ?').run(by, now, JSON.stringify(acks), now, id)
+      this.db.query('UPDATE intents SET ack_by = ?, ack_at = ?, acks = ?, updated_at = ? WHERE id = ?').run(...(mayTrade ? [by, now] : [cur.ackBy ?? null, cur.ackAt ?? null]), JSON.stringify(acks), now, id)
     }).immediate()
   }
 

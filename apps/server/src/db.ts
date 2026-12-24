@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { AgentAuditEntry, Candle, DeviceInfo, DevicePermission } from '@tasty-desk/core/types'
 import type { UserStateEntry } from '@tasty-desk/protocol'
 import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
+import { mayTrade } from './auth'
 import { ensureDir } from './config'
 import { IntentStore } from './orders/intents'
 import { DB_FILE } from './paths'
@@ -310,6 +311,14 @@ export class Store {
     if (this.getKv('agent_token_seen') === undefined)
       this.db.exec(`INSERT OR IGNORE INTO kv (key, value) SELECT 'agent_token_seen', json_group_array(DISTINCT a.device_id)
         FROM audit a JOIN secrets s ON s.name = 'mcp_token' AND a.time >= s.updated_at WHERE a.action = 'agent.token' AND a.device_id IS NOT NULL`)
+    // Any device's acknowledgement stopped an unknown order from counting as a close. Once: keep that only where one of them may trade now.
+    if (!this.meta('acks_of_traders')) {
+      this.db
+        .query(`UPDATE intents SET ack_by = NULL, ack_at = NULL WHERE ack_at IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM json_each(?) d WHERE d.value = intents.ack_by OR d.value IN (SELECT json_extract(value, '$.by') FROM json_each(intents.acks)))`)
+        .run(JSON.stringify(this.devices().filter(mayTrade).map((d) => d.id)))
+      this.setMeta('acks_of_traders', '1')
+    }
   }
 
   /** Run a check and the change it allows under one write lock: no other process can write in between. */

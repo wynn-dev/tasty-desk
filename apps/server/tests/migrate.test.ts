@@ -100,6 +100,28 @@ describe('upgrading a database', () => {
     })
   })
 
+  it('from before only a device that may trade lifted the block of an unknown order: what any other lifted counts again, once', () => {
+    const at = 1700
+    const ack = (id: string, by: string, ...acks: string[]) =>
+      `INSERT INTO intents (id, env, account, operation, principal_kind, principal_id, view, brokerage_gen, review, dispatch, created_at, expires_at, updated_at, ack_by, ack_at, acks)
+       VALUES ('${id}', 'mock', 'A1', 'place', 'device', 'dev_t', '{}', 1, 'reviewed', 'unknown', 1, 2, 3, '${by}', ${at}, ${acks.length ? `'${JSON.stringify(acks.map((by) => ({ by, at })))}'` : 'NULL'});`
+    const device = (id: string, permissions: string, revoked = 'NULL') => `INSERT INTO devices (id, name, public_key, permissions, created_at, revoked_at) VALUES ('${id}', '${id}', 'pk-${id}', '${permissions}', 'x', ${revoked});`
+    old(DEVICES, INTENTS, A0C39B2,
+      device('dev_t', 'read,preview,trade'), device('dev_r', 'read,preview'), device('dev_gone', 'read,preview,trade', "'x'"), device('dev_p', 'read,preview,trade'), device('dev_k', 'read,preview,trade'),
+      "UPDATE devices SET needs_trade_key = 1 WHERE id IN ('dev_p', 'dev_k'); UPDATE devices SET trade_key = 'k' WHERE id = 'dev_k';",
+      ack('trader', 'dev_t', 'dev_t'), ack('first-version', 'dev_t'), ack('trader-then-reader', 'dev_r', 'dev_t', 'dev_r'),
+      ack('reader', 'dev_r', 'dev_r'), ack('reader-first-version', 'dev_r'), ack('no-preview', 'dev_desk', 'dev_desk'), ack('revoked', 'dev_gone', 'dev_gone'), ack('nobody', 'dev_x', 'dev_x'),
+      ack('phone-without-key', 'dev_p', 'dev_p'), ack('phone', 'dev_k', 'dev_k'))
+    const lifted = (s: Store) => new IntentStore(s.db).list('mock').filter((r) => r.ackAt).map((r) => r.id).sort()
+    const kept = ['first-version', 'phone', 'trader', 'trader-then-reader']
+    open((s) => {
+      expect(lifted(s)).toEqual(kept)
+      expect(new IntentStore(s.db).get('reader')?.acks).toEqual([{ by: 'dev_r', at }])
+      s.setPermissions('dev_t', ['read'])
+    })
+    open((s) => expect(lifted(s)).toEqual(kept))
+  })
+
   // Servers from before the count hand out #1000 and #50 in every run, and leave no count behind.
   for (const [name, setup] of [
     ['from before the simulator kept its order numbers', () => old(DEVICES, INTENTS, A0C39B2)],

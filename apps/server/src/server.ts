@@ -2,7 +2,7 @@ import type { Server, ServerWebSocket } from 'bun'
 import { rmSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
-import type { MarketSink } from '@tasty-desk/core'
+import { blankSecrets, type MarketSink } from '@tasty-desk/core'
 import type {
   BracketRequest,
   CandleUpdate,
@@ -191,7 +191,8 @@ export class Conn implements MarketSink, ApprovalTarget, MetricsSubscriber, Surf
   }
 
   send(msg: ServerMsg) {
-    this.ws.send(JSON.stringify(msg))
+    // Status and error text can be tastytrade's own words: no token it repeats reaches a device.
+    this.ws.send(blankSecrets(JSON.stringify(msg)))
   }
 
   push<E extends EventName>(name: E, data: EventMap[E]) {
@@ -386,7 +387,8 @@ export class DeskServer {
 
   constructor(private opts: DeskServerOptions) {
     const cfg = opts.config
-    this.log = opts.log ?? ((l) => console.log(l))
+    const log = opts.log ?? ((l) => console.log(l))
+    this.log = (l) => log(blankSecrets(l))
     this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly })
     this.approvals = new ApprovalBroker(
       () => [...this.conns.values()].filter((c) => c.device),

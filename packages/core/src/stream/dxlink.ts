@@ -1,3 +1,4 @@
+import { blankSecrets } from '../blank'
 import { EVENT_FIELDS, FieldIndex, walkCompact, walkFull, type RowHandler } from './compact'
 import type { ConnState } from '../types'
 import { messageText, type Timer } from './socket'
@@ -257,7 +258,7 @@ export class DxLinkClient {
         if (msg.eventFields) this.index.set(msg.eventFields)
         return
       case 'ERROR':
-        console.warn('[dxlink] error', msg.error, msg.message)
+        console.warn('[dxlink] error', blankSecrets(`${msg.error} ${msg.message}`))
         this.setState('error', { error: `${msg.error ?? ''} ${msg.message ?? ''}`.trim() })
         return
       case 'CHANNEL_CLOSED':

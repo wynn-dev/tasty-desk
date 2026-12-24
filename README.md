@@ -296,7 +296,7 @@ The token is stored encrypted on the server. The app's window only shows its las
 tdsrv init        create config, data dir and master key   --env --host --port --tls-cert --tls-key
                   --allow-private-http --public-url --trust-proxy --name --read-only | --no-read-only --data --yes --force
 tdsrv login       store tastytrade credentials (encrypted)   --secret-file --refresh-file --no-verify
-tdsrv logout      delete them
+tdsrv logout      delete every stored login, from the database file too (then delete the grant on my.tastytrade.com)
 tdsrv start       run in the foreground                       --simulator --read-only --insecure
                   --allow-private-http --host --port
 tdsrv service     install [--system --user-name U --dry-run] | uninstall | start | stop | restart | status | logs

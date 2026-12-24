@@ -6,7 +6,7 @@ import { Store } from './db'
 import { checkListen } from './listen'
 import { DB_FILE, RUNTIME_FILE } from './paths'
 import { checkOwnerOnly, loadMasterKey, masterKeyPath } from './secrets'
-import { loadCredentials } from './session'
+import { CREDENTIALS_SECRET, loadCredentials, unreadableLogin } from './session'
 import { describeTls, loadTls } from './tls'
 
 export type CheckLevel = 'ok' | 'warn' | 'fail' | 'skip'
@@ -53,9 +53,11 @@ export async function runDoctor(configDir: string, opts: { network?: boolean; si
   }
 
   let box: ReturnType<typeof loadMasterKey>['box'] | null = null
+  let keySource = ''
   try {
     const k = loadMasterKey(configDir)
     box = k.box
+    keySource = k.source
     out.push({ level: 'ok', name: 'master key', detail: `from ${k.source}` })
   } catch (e) {
     out.push({ level: 'fail', name: 'master key', detail: (e as Error).message })
@@ -114,8 +116,16 @@ export async function runDoctor(configDir: string, opts: { network?: boolean; si
   let store: Store | null = null
   try {
     store = new Store(cfg.dataDir)
-    const creds = box ? loadCredentials(store, box, env) : null
-    out.push(creds ? { level: 'ok', name: 'credentials', detail: `stored for ${env} (encrypted)` } : { level: 'fail', name: 'credentials', detail: 'none stored. Run: tdsrv login' })
+    // A login that is stored is never reported as missing: with no key, or the wrong one, `tdsrv login` is not the answer.
+    const isStored = !!store.getSecret(`${CREDENTIALS_SECRET}:${env}`)
+    const unreadable = box && unreadableLogin(store, box, env, keySource)
+    const creds = box && !unreadable ? loadCredentials(store, box, env) : null
+    out.push(
+      creds ? { level: 'ok', name: 'credentials', detail: `stored for ${env} (encrypted)` }
+        : unreadable ? { level: 'fail', name: 'credentials', detail: unreadable }
+          : isStored && !box ? { level: 'warn', name: 'credentials', detail: `stored for ${env}, not checked: no master key` }
+            : { level: 'fail', name: 'credentials', detail: 'none stored. Run: tdsrv login' }
+    )
     if (opts.network !== false) {
       // Reachability and clock skew from the API's Date header.
       try {

@@ -121,10 +121,10 @@ describe('the status of an order in doubt keeps what filled', () => {
     // what it is, the text while its reports disagree, and the text of the same order when they do not
     ['works', { status: 'Live', quantity: 10, filledQuantity: 4 }, 'Live, unconfirmed', 'Live'],
     ['was cancelled in part', { status: 'Cancelled', quantity: 10, filledQuantity: 4 }, 'Cancelled, 4 of 10 filled, unconfirmed', 'Cancelled, 4 of 10 filled'],
-    ['was cancelled in part, by its legs', { status: 'Cancelled', legs: [left] }, 'Cancelled, 4 of 10 filled, unconfirmed', 'Cancelled, 4 of 10 filled'],
+    ['was cancelled in part, by its legs', { status: 'Cancelled', legs: [left] }, 'Cancelled, 4 filled, unconfirmed', 'Cancelled, 4 of 10 filled'],
     ['was cancelled in part, for nobody knows how many', { status: 'Cancelled', filledQuantity: 4 }, 'Cancelled, 4 filled, unconfirmed', 'Cancelled, 4 filled'],
     // it may have been for 10: never "4 of 4"
-    ['was cancelled with nothing left of what it is for now', { status: 'Cancelled', quantity: 4, filledQuantity: 4 }, 'Cancelled, 4 filled, unconfirmed', 'Filled'],
+    ['was cancelled with nothing left of what it is for now', { status: 'Cancelled', legs: [{ ...left, quantity: 4 }] }, 'Cancelled, 4 filled, unconfirmed', 'Filled'],
     ['was cancelled', { status: 'Cancelled', quantity: 10 }, 'Cancelled, unconfirmed', 'Cancelled'],
     ['filled', { status: 'Filled', quantity: 10, filledQuantity: 10 }, 'Filled, unconfirmed', 'Filled']
   ])('one that %s', (_what, v, inDoubt, clear) => {
@@ -133,6 +133,13 @@ describe('the status of an order in doubt keeps what filled', () => {
   })
   it('also of a leg that its last report leaves out', () => {
     expect(orderStatusText({ status: 'Cancelled', legs: [], missingLegs: [left], uncertain })).toBe('Cancelled, 4 of 10 filled, unconfirmed')
+  })
+  it('a size that one report gives and another does not is never added to the others', () => {
+    const [sell, buy] = [{ ...KINDS.spread.legs[0], filled: 1 }, { ...KINDS.spread.legs[1], filled: 1 }]
+    expect(orderStatusText({ status: 'Cancelled', legs: [sell, buy] })).toBe('Cancelled, 2 of 4 filled')
+    expect(orderStatusText({ status: 'Cancelled', legs: [], missingLegs: [sell, buy], uncertain })).toBe('Cancelled, 2 of 4 filled, unconfirmed')
+    // the last one lists one leg, for what filled of it or for a little more
+    for (const quantity of [1, 1.5]) expect(orderStatusText({ status: 'Cancelled', legs: [{ ...sell, quantity }], missingLegs: [buy], uncertain })).toBe('Cancelled, 2 filled, unconfirmed')
   })
   it('and its row says in what they disagree, with contracts by name', () => {
     expect(doubtText({ uncertain: `one says Buy to Open ${LONG}` })).toBe("Tastytrade's reports of it disagree: one says Buy to Open SPY 01/15/27 665C")

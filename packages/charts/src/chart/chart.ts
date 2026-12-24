@@ -1244,8 +1244,11 @@ export class ChartEngine {
     const n = this.series.length
     let text = pos.label ?? `${pos.quantity >= 0 ? 'LONG' : 'SHORT'} ${Math.abs(pos.quantity)} @ ${this.formatPrice(pos.price)}`
     if (n > 0) {
-      const pnl = (this.series.close[n - 1]! - pos.price) * pos.quantity * (pos.multiplier ?? 1)
-      text += `   ${pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}`
+      if (pos.multiplier === undefined) text += '   —'
+      else {
+        const pnl = (this.series.close[n - 1]! - pos.price) * pos.quantity * pos.multiplier
+        text += `   ${pnl >= 0 ? '+' : '−'}${Math.abs(pnl).toFixed(2)}`
+      }
     }
     labelBox(p, text, 8, y, 'left', color, t.background, 10)
   }

@@ -55,6 +55,10 @@ export function mapPosition(d: any): Position {
   ]
   const qty = unread.length ? 0 : size! * (direction === 'Short' ? -1 : 1)
   const symbol = spell(d.symbol)
+  const multiplier = readNumber(d.multiplier)
+  const unit = d['instrument-type'] === 'Equity' || d['instrument-type'] === 'Cryptocurrency'
+  const gain = readNumber(d['realized-day-gain'])
+  const effect = d['realized-day-gain-effect']
   return {
     key: `${d['account-number']}|${symbol}`,
     accountNumber: d['account-number'],
@@ -63,9 +67,9 @@ export function mapPosition(d: any): Position {
     underlying: d['underlying-symbol'] ?? symbol,
     quantity: qty,
     averageOpenPrice: readNumber(d['average-open-price']),
-    closePrice: n(d['close-price']),
-    multiplier: n(d.multiplier) || 1,
-    realizedDayGain: n(d['realized-day-gain']) * (d['realized-day-gain-effect'] === 'Debit' ? -1 : 1),
+    closePrice: readNumber(d['close-price']),
+    multiplier: multiplier !== undefined && multiplier > 0 ? multiplier : unit ? 1 : undefined,
+    realizedDayGain: gain === undefined || gain === 0 ? gain : effect === 'Debit' ? -gain : effect === 'Credit' ? gain : undefined,
     createdAt: d['created-at'],
     updatedAt: time(d['updated-at']),
     ...(unread.length ? { [UNREAD]: unread } : {})
@@ -188,11 +192,14 @@ function mapExpirations(raw: any[], extra?: (e: any) => Partial<ChainExpiration>
  * underlying future's notional multiplier and only fall back to the ratio.
  */
 export function futureOptionMultiplier(opt: any, future?: any): number | undefined {
-  const nm = Number(future?.['notional-multiplier'])
-  if (nm > 0) return nm
-  const nv = Number(opt?.['notional-value'])
-  const df = Number(opt?.['display-factor'])
-  if (nv > 0 && df > 0) return Math.round((nv / df) * 1e6) / 1e6
+  if (future && opt?.['underlying-symbol'] && future.symbol !== opt['underlying-symbol']) return undefined
+  if (future?.['notional-multiplier'] != null) {
+    const nm = readNumber(future['notional-multiplier'])
+    return nm !== undefined && nm > 0 ? nm : undefined
+  }
+  const nv = readNumber(opt?.['notional-value'])
+  const df = readNumber(opt?.['display-factor'])
+  if (nv !== undefined && nv > 0 && df !== undefined && df > 0) return Math.round((nv / df) * 1e6) / 1e6
   return undefined
 }
 

@@ -510,8 +510,8 @@ export const TOOLS: ToolDef[] = [
           averageOpenPrice: p.averageOpenPrice,
           multiplier: p.multiplier,
           mark: m,
-          marketValue: m !== undefined ? m * p.quantity * p.multiplier : undefined,
-          unrealizedPnl: m !== undefined && p.averageOpenPrice !== undefined ? (m - p.averageOpenPrice) * p.quantity * p.multiplier : undefined,
+          marketValue: m !== undefined && p.multiplier !== undefined ? m * p.quantity * p.multiplier : undefined,
+          unrealizedPnl: m !== undefined && p.multiplier !== undefined && p.averageOpenPrice !== undefined ? (m - p.averageOpenPrice) * p.quantity * p.multiplier : undefined,
           realizedDayGain: p.realizedDayGain
         }
       })

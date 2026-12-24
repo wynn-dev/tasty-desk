@@ -1,14 +1,15 @@
 // What a position is worth and has made, by one rule in every app: the same
 // account shows the same totals on each. Pure, unit tested.
+import { isOption } from './symbols'
 import { quoteMid } from './orders'
 import type { Position, Quote } from './types'
 
 const eastern = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' })
 
 /** Opened on the trading day of `now`, which is New York's date wherever the app runs. */
-function openedToday(p: Position, now: number): boolean {
+function openedToday(p: Position, now: number): boolean | undefined {
   const at = Date.parse(p.createdAt ?? '')
-  return !Number.isNaN(at) && eastern.format(at) === eastern.format(now)
+  return Number.isNaN(at) ? undefined : eastern.format(at) === eastern.format(now)
 }
 
 /**
@@ -16,14 +17,16 @@ function openedToday(p: Position, now: number): boolean {
  * the previous close. With none of them the position has no value to count.
  */
 export function positionPnl(p: Position, q: Quote | undefined, now = Date.now()) {
-  const mark = quoteMid(q) ?? (p.closePrice || undefined)
-  if (mark === undefined) return { mark, open: undefined, day: undefined, value: undefined }
-  const k = p.quantity * (p.multiplier || 1)
-  const from = openedToday(p, now) || !p.closePrice ? p.averageOpenPrice : p.closePrice
+  const close = p.closePrice || undefined
+  const mark = quoteMid(q) ?? close
+  if (mark === undefined || p.multiplier === undefined) return { mark, open: undefined, day: undefined, value: undefined }
+  const k = p.quantity * p.multiplier
+  const today = openedToday(p, now)
+  const from = today === undefined ? undefined : today ? p.averageOpenPrice : close
   return {
     mark,
     open: p.averageOpenPrice === undefined ? undefined : (mark - p.averageOpenPrice) * k,
-    day: from === undefined ? undefined : (mark - from) * k + (p.realizedDayGain || 0),
+    day: from === undefined || p.realizedDayGain === undefined ? undefined : (mark - from) * k + p.realizedDayGain,
     value: mark * k
   }
 }
@@ -33,6 +36,17 @@ export function positionLines(positions: Position[], symbol: string | undefined,
   if (!symbol && !streamer) return []
   return positions.flatMap((p) => {
     if (p.averageOpenPrice === undefined || !(p.symbol === symbol || (streamer && p.streamerSymbol === streamer))) return []
-    return [{ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier || 1 }]
+    return [{ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier }]
   })
+}
+
+/** Share-equivalent Greeks shown on both position screens. */
+export function positionGreeks(p: Position, q: Quote | undefined) {
+  if (p.multiplier === undefined || !p.instrumentType) return { delta: undefined, theta: undefined }
+  const k = p.quantity * p.multiplier
+  const option = isOption(p.instrumentType)
+  return {
+    delta: option ? (q?.delta !== undefined ? q.delta * k : undefined) : k,
+    theta: option && q?.theta !== undefined ? q.theta * k : undefined
+  }
 }

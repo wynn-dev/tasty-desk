@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { isOption, nameOf } from '@shared/symbols'
+import { nameOf } from '@shared/symbols'
 import type { Position, Quote } from '@shared/types'
-import { positionPnl } from '@tasty-desk/core/pnl'
+import { positionGreeks, positionPnl } from '@tasty-desk/core/pnl'
 import { ActButton } from '../components/ActButton'
 import { Empty, flashCell, LinkPicker, Toolbar } from '../components/common'
 import { fmtMoney, fmtPrice, fmtQty, fmtSigned, priceDecimals, signClass } from '../format'
@@ -31,18 +31,11 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
     let prevOpenCls = ''
     let prevDltTxt = ''
     let seeded = false
-    const opt = isOption(p.instrumentType)
     const decimals = priceDecimals(p.averageOpenPrice)
 
     const apply = (q: Quote | undefined) => {
       const { mark, open, day } = positionPnl(p, q)
-      const delta = opt
-        ? q?.delta !== undefined
-          ? q.delta * p.quantity * p.multiplier
-          : undefined
-        : p.instrumentType === 'Future'
-          ? p.quantity * p.multiplier
-          : p.quantity
+      const { delta } = positionGreeks(p, q)
 
       const markEl = markRef.current
       if (markEl) {

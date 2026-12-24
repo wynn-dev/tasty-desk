@@ -75,6 +75,7 @@ describe('what staged legs are priced against', () => {
     const stock = { ...spy[0], instrument: { symbol: 'SPY', streamerSymbol: 'SPY', instrumentType: 'Equity' as const } }
     const unsized = buildStrategy('long-put', es, { ...es.expirations[0], multiplier: undefined }, 6325)
     expect(riskMarketOf(unsized, [es])).toMatch(/contract size/)
+    expect(riskMarketOf(spy.map((l) => ({ ...l, instrument: { ...l.instrument, multiplier: undefined } })), [chain])).toMatch(/contract size/)
     for (const l of [odd, stock]) expect(riskMarketOf([l], [es])).toMatch(/options only/)
   })
 })

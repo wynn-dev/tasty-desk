@@ -458,7 +458,8 @@ describe('S5: a change is never sent over a known fill', () => {
   const done = (o: any, status: string, over: object = {}) => ({ ...o, status, editable: false, cancellable: false, legs: [{ ...o.legs[0], 'remaining-quantity': '0' }], ...over })
 
   it('M11: a change needs the final GET itself and the known version to agree the order can be changed, whatever their updated-at', async () => {
-    const o = rawOrder({ 'updated-at': 200 })
+    const T = Date.now() - 1000 // recent: an order that ended over a day ago is no longer kept
+    const o = rawOrder({ 'updated-at': T + 200 })
     d = await desk([o])
     const me = device()
     const refused = async (answer: any) => {
@@ -471,18 +472,18 @@ describe('S5: a change is never sent over a known fill', () => {
       return r.error
     }
     // the older answer is not what is shown, but it still counts
-    await refused({ ...o, editable: false, 'updated-at': 100 })
-    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': 100 })).toMatch(/is now Cancel Requested/)
+    await refused({ ...o, editable: false, 'updated-at': T + 100 })
+    expect(await refused({ ...o, status: 'Cancel Requested', 'updated-at': T + 100 })).toMatch(/is now Cancel Requested/)
     expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Live')
     // and the other way round: the GET says Live, the stream knows better
     const i = await d.engine.preview(me, change(o.id))
-    d.socket().push('Order', { ...o, editable: false, 'updated-at': 300 })
+    d.socket().push('Order', { ...o, editable: false, 'updated-at': T + 300 })
     expect((await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })).outcome).toBe('refused')
     expect(d.sent).toEqual([])
     // one that says the order ended is what is shown from then on, older or not
     d.close()
     d = await desk([o])
-    expect(await refused(done(o, 'Cancelled', { 'updated-at': 100 }))).toMatch(/is now Cancelled/)
+    expect(await refused(done(o, 'Cancelled', { 'updated-at': T + 100 }))).toMatch(/is now Cancelled/)
     expect(d.brokerage.store('A1').order(String(o.id))?.status).toBe('Cancelled')
   })
 
@@ -511,11 +512,12 @@ describe('S5: a change is never sent over a known fill', () => {
   })
 
   it('M11: a cancel is not sent for an order already known to be done', async () => {
-    const o = rawOrder({ 'updated-at': 200 })
+    const T = Date.now() - 1000 // recent: an order that ended over a day ago is no longer kept
+    const o = rawOrder({ 'updated-at': T + 200 })
     d = await desk([o])
     const me = device()
     const i = await d.engine.prepareCancel(me, { accountNumber: 'A1', orderId: String(o.id) })
-    d.socket().push('Order', done(o, 'Filled', { 'updated-at': 300 }))
+    d.socket().push('Order', done(o, 'Filled', { 'updated-at': T + 300 }))
     const r = await d.engine.submit(me, { intentId: i.id, accountNumber: 'A1' })
     expect(r.outcome).toBe('refused')
     expect(r.error).toMatch(/is now Filled.*nothing was sent/)

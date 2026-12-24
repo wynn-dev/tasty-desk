@@ -150,7 +150,8 @@ it('a cancel goes through once the wait tastytrade asked for is over, not a long
 })
 
 it('a token outage during account recovery does not leave the phone seeing a failed login', async () => {
-  const h = await startServer({ env: 'sandbox' })
+  // No poll for changed credentials: finding the ones saved below, it would restart the session a second time, at a random moment.
+  const h = await startServer({ env: 'sandbox' }, { devicePollMs: 3600_000 })
   const { session } = h.server
   // Use the real HTTP transport, with all requests and stream acknowledgements supplied here.
   const stream = spyOn(AccountStreamer.prototype, 'start').mockImplementation(() => {})

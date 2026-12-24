@@ -188,7 +188,7 @@ They run on the iPhone 18 Pro simulator (iOS 27.2). The native drag test runs al
 
 Things to know:
 
-- **`scripts/sim-for-tests.sh` makes the simulator listen to the runner.** Once something has started the simulator's `dtuhidd` service (Xcode's newer device tools do), touches sent by One 3.18 no longer reach the app and every one ends with "did not acknowledge settle". The script stops it, and turns on accessibility, without which `getByText` finds nothing.
+- **`scripts/sim-for-tests.sh` makes the simulator listen to the runner.** Once something has started the simulator's `dtuhidd` service (Xcode's newer device tools do), touches sent by One 3.18 no longer reach the app and every one ends with "did not acknowledge settle". The script stops it, and turns on accessibility, without which `getByText` finds nothing. It also answers iOS's one-time "Open in Tasty Desk?" for links opened from outside the app (the pairing suite opens them with `simctl openurl`): left on screen, that prompt takes every later touch.
 - **`getByText` matches a whole text node, and `text()` reads only controls.** Look for the full line, or for a test ID.
 - **The runner sees nothing inside `role="tablist"`**, and it counts the desk beneath the lock screen: what iOS itself exposes while locked is checked with `agent-device snapshot`.
 - **It counts only what is in view**: wait for something at the top of a page that scrolls. After a touch on the lock screen (a window of its own) it settles on no later touch, so those cases end there.

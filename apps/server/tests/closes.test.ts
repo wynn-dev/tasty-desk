@@ -1405,6 +1405,7 @@ describe('against the simulator', () => {
       it(`${instrument}, ${side}: whatever happens to a bracket, a close never takes the position past flat, and a cancel always goes through`, async () => {
         const [opening, closing] = actions(name, enter, exit)
         const s = await start()
+        quick()
         const orders = (s.sim as unknown as { orders: Map<number, any> }).orders
         const store = s.broker.store(flat)
         let seed = side === 'long' ? 55 : 5777

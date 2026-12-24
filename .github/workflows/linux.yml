@@ -7,18 +7,45 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    name: test
+  unit:
+    name: unit
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: pnpm typecheck
-      # vitest (core, protocol, desktop) + bun test (server: unit and integration)
-      - run: pnpm test
+      # core, protocol, desktop, mobile
+      - run: pnpm exec vitest run
+
+  server:
+    name: server
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Every file of the server's tests, two at a time.
+      - run: pnpm --filter @tasty-desk/server run test --parallel=2
+
+  # One result for the tests above, under the name that branch checks and releases look for.
+  test:
+    name: test
+    needs: [unit, server]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          UNIT: ${{ needs.unit.result }}
+          SERVER: ${{ needs.server.result }}
+        run: |
+          echo "unit: $UNIT, server: $SERVER"
+          [[ $UNIT == success && $SERVER == success ]]
 
   e2e:
     name: e2e

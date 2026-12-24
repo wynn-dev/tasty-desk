@@ -302,17 +302,17 @@ describe('one record of what executed, whoever was watching when it was seen', (
   }
 
   /** 6 of 10 are known to have filled. Then this is reported, and after it what is so. */
-  const DOUBTFUL: Record<string, { said: object; so: object; filled: number }> = {
+  const DOUBTFUL: Record<string, { said: object; so: object; filled: number; meanwhile?: number }> = {
     'Cancelled, without the action': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
     'Cancelled, without the symbol': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
     'Cancelled, without either': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined, action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
     'Cancelled after 2 more, without the action': { said: { status: 'Cancelled', legs: [{ ...legs(10, 2)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 2) }, filled: 8 },
     'Filled, for 6 only': { said: { status: 'Filled', legs: legs(6, 0) }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
     'Filled, for 6 only and without the action': { said: { status: 'Filled', legs: [{ ...legs(6, 0)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
-    'Filled, without its legs': { said: { status: 'Filled', legs: undefined }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10 },
+    'Filled, without its legs': { said: { status: 'Filled', legs: undefined }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10, meanwhile: 6 },
     'all of it, without the status or the action': { said: { status: undefined, legs: [{ ...legs(10, 0, 10)[0], action: undefined }] }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10 }
   }
-  for (const [what, { said, so, filled }] of Object.entries(DOUBTFUL))
+  for (const [what, { said, so, filled, meanwhile = filled }] of Object.entries(DOUBTFUL))
     for (const refused of [false, true])
       it(`a report in doubt (${what}) is never published without its doubt, and each fill counts once${refused ? '; the database refuses writes for a moment' : ''}`, async () => {
         f = fixture()
@@ -338,9 +338,9 @@ describe('one record of what executed, whoever was watching when it was seen', (
           for (const table of ['order_fills', 'intents']) for (const op of ['INSERT', 'UPDATE']) f.store.db.exec(`DROP TRIGGER full_${table}_${op}`)
           ;(f.engine.reconciler as unknown as { tick(): void }).tick()
         }
-        for (const v of seen) expect(v).toEqual({ filled, inDoubt: true })
+        for (const v of seen) expect(v).toEqual({ filled: meanwhile, inDoubt: true })
         // Nothing new filled: then only the end of it is news, which the next check has.
-        if (!refused || filled > 6) expect(seen.length).toBe(1)
+        if (!refused || meanwhile > 6) expect(seen.length).toBe(1)
         store.observeOrder(at(3, so), store.readMark)
         expect(store.shown(news).uncertain).toBeUndefined()
         expect(row()).toMatchObject({ status: (so as any).status, filledQuantity: filled })

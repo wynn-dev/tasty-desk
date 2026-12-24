@@ -115,6 +115,19 @@ describe('the sum of the positions', () => {
     expect(positionTotals([{ ...p, averageOpenPrice: 0 }])).toEqual({ day: 1100, open: 1100, waiting: undefined })
   })
 
+  it('keeps what a position closed today realized, and marks the sum while that is not known', async () => {
+    const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
+    const held = { symbol: 'AAPL', streamerSymbol: 'AAPL', instrumentType: 'Equity', quantity: 10, multiplier: 1, averageOpenPrice: 90, closePrice: 100, realizedDayGain: 0, createdAt: '2020-01-02' } as Position
+    store.retain(['AAPL'])
+    push(batch({ bid: 109, ask: 111 }, true))
+    const gains = [{ symbol: 'MSFT', realizedDayGain: 40 }]
+    const waiting = 'Not current: waiting for the price of positions closed today (day P/L)'
+    expect(positionTotals([held], { gains, complete: true })).toEqual({ day: 140, open: 200, waiting: undefined })
+    expect(positionTotals([], { gains, complete: true })).toEqual({ day: 40, open: 0, waiting: undefined })
+    expect(positionTotals([held], { gains: [], complete: false })).toEqual({ day: 100, open: 200, waiting })
+    expect(positionTotals([], { gains: [], complete: false })).toEqual({ day: undefined, open: 0, waiting })
+  })
+
   it('is not called current until every price in it is live, and again once one is not', async () => {
     const { positionTotals } = await import('../src/renderer/src/store/positionTotals')
     const p = (symbol: string) => ({ key: symbol, accountNumber: 'SIM', symbol, streamerSymbol: symbol, instrumentType: 'Equity', underlying: symbol, quantity: 10, multiplier: 1, averageOpenPrice: 90, closePrice: 100, realizedDayGain: 0, createdAt: '2020-01-02' }) as unknown as Position

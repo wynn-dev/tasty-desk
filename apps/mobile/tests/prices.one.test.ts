@@ -11,8 +11,11 @@ test(
     await until(app, async () => (await text('held-SPY-0')).includes('$'), 'complete position')
     const stock = await text('held-AAPL-0')
     expect(/100 AAPL \d+\.\d+ avg —/.test(stock)).toBe(true)
-    expect(stock.endsWith('— —')).toBe(true)
-    expect((await text('held-AAPL')).endsWith('— —')).toBe(true)
+    // Its day is known from tastytrade's own day basis, without what was paid.
+    expect(/— [+-]?\$[\d,]+$/.test(stock)).toBe(true)
+    expect(/— [+-]?\$[\d,]+$/.test(await text('held-AAPL'))).toBe(true)
+    expect((await text('held-NVDA-0')).endsWith('— —')).toBe(true)
+    expect((await text('held-NVDA')).endsWith('— —')).toBe(true)
     expect((await text('held-SPY-0')).includes('avg 690.00')).toBe(true)
     expect(await exists(app, 'day-pl-stale')()).toBe(true)
 

@@ -2,6 +2,7 @@ import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { noLegReports, legReports } from '../../../packages/core/tests/orderReports'
 import { mapOrder, mapPosition } from '@tasty-desk/core'
+import { newYorkDate } from '@tasty-desk/core/pnl'
 import type { AgentAuditEntry, AgentSettings, Order, OrderIntent, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
@@ -245,6 +246,21 @@ describe('tool permissions', () => {
     expect(missing).not.toHaveProperty('unrealizedPnl')
     expect(zero).toMatchObject({ averageOpenPrice: 0, unrealizedPnl: 995 })
     expect(complete).toMatchObject({ averageOpenPrice: 100, unrealizedPnl: -5 })
+  })
+
+  it('counts only what was realized today, and gives that of closed positions with the balances', async () => {
+    const { ctx } = toolContext()
+    const stock = { 'account-number': 'A1', symbol: 'AMD', 'instrument-type': 'Equity', quantity: '10', 'quantity-direction': 'Long', 'realized-day-gain': '25', 'realized-day-gain-effect': 'Credit' }
+    const today = newYorkDate(Date.now())
+    const positions = ['2020-01-02', today].map((date) => mapPosition({ ...stock, 'realized-day-gain-date': date }))
+    const snapshot = ctx.session().snapshot('A1')
+    const gains = [{ symbol: 'MSFT', realizedDayGain: 40, realizedDayGainDate: today }]
+    const tell = (complete: boolean) => (ctx.session().snapshot = () => ({ ...snapshot, positions, closedToday: { gains, complete } }))
+    tell(true)
+    expect(json(await callTool(ctx, 'get_positions', { accountNumber: 'A1' })).map((p: any) => [p.symbol, p.realizedDayGain])).toEqual([['AMD', 0], ['AMD', 25]])
+    expect(json(await callTool(ctx, 'get_balances', { accountNumber: 'A1' })).closedPositionsRealizedToday).toBe(40)
+    tell(false)
+    expect(json(await callTool(ctx, 'get_balances', { accountNumber: 'A1' })).closedPositionsRealizedToday).toBeNull()
   })
 
   it('get_positions keeps the mark but omits value and P&L without a contract size', async () => {

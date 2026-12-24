@@ -140,7 +140,9 @@ it('a cancel goes through once the wait tastytrade asked for is over, not a long
     const sent = client.submitIntent({ accountNumber, intentId: id }).then((i) => i.outcome, (e) => e.code)
     await pass(63_000)
     expect(await sent).toBe('accepted')
-    expect(asked).toHaveLength(2)
+    // The account's one load, and only after it the read of its closed positions.
+    expect(asked).toHaveLength(3)
+    expect(asked[1]).toBeGreaterThanOrEqual(asked[0] + 60_000)
     expect(sim.mutations.map((m) => m.method)).toEqual(['DELETE'])
     client.close()
   } finally {

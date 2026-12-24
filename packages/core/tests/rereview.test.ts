@@ -228,7 +228,8 @@ describe('M6: a failed resync after a (re)subscription is surfaced and retried',
       'GET /customers/me/accounts': () => ({ data: { items: accounts.map((acct) => ({ account: { 'account-number': acct } })) } }),
       ...Object.fromEntries(accounts.flatMap((acct) => [
         [`GET /accounts/${acct}/balances`, () => ({ data: {} })],
-        [`GET /accounts/${acct}/positions`, () => {
+        [`GET /accounts/${acct}/positions`, (query: any) => {
+          if (query['include-closed-positions']) return { data: { items: [] } }
           calls.push([acct, Date.now()])
           if (broken) throw failure
           return { data: { items: [] } }

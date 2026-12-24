@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { ApiError, instrumentTypeOfSymbol, isTerminal, mapOrder } from '@tasty-desk/core'
+import { closedToday } from '@tasty-desk/core/pnl'
 import { intentContent } from '@tasty-desk/protocol'
 import type { LegAction, OrderIntent, OrderRequest, Position } from '@tasty-desk/core/types'
 import { device, fixture, forgetSaved, type Fixture } from './fakeBroker'
@@ -66,6 +67,35 @@ it('a close of a long future another device flattened meanwhile never opens a sh
   expect(r.outcome).toBe('refused')
   expect(r.error).toMatch(/You now hold 0 \/ES\w+, so this would open a short/)
   expect(await held()).toBe(0)
+}, 30_000)
+
+it('a position closed today counts in the day and still makes a second close refused (simulator)', async () => {
+  h = await startServer()
+  const { session } = h.server
+  const accountNumber = '5WT00002'
+  await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === accountNumber && r() } as never))
+  const { client } = await pairClient(h, ['read', 'preview', 'trade'])
+  const sim = session.sim! as any
+  const order: OrderRequest = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'MSFT', quantity: 40, action: 'Sell to Close' }] }
+  const [first, second] = [await client.preview({ accountNumber, order, closes: true }), await client.preview({ accountNumber, order, closes: true })]
+  expect((await client.submitIntent({ accountNumber, intentId: first.id })).outcome).toBe('accepted')
+  const store = session.brokerage!.store(accountNumber)
+  for (let n = 0; n < 200 && !(closedToday(store.snapshot().closedToday).gain && !store.quantityOf('MSFT')); n++) await new Promise((x) => setTimeout(x, 20))
+  const fill = sim.allOrders().find((o: any) => o.legs[0].symbol === 'MSFT').legs[0].fills[0]
+  const gain = expect.closeTo((Number(fill['fill-price']) - 410) * 40, 4)
+  for (const reload of [false, true]) {
+    if (reload) await store.resync()
+    for (let n = 0; n < 200 && !store.snapshot().closedToday!.complete; n++) await new Promise((x) => setTimeout(x, 20))
+    expect(closedToday(store.snapshot().closedToday)).toEqual({ gain, known: true })
+    expect(store.snapshot().positions).toEqual([])
+    expect(await session.brokerage!.positions(accountNumber)).toEqual([])
+  }
+  const sent = sim.mutations.length
+  const r = await client.submitIntent({ accountNumber, intentId: second.id })
+  expect(r.outcome).toBe('refused')
+  expect(r.error).toMatch(/You now hold 0 MSFT/)
+  await expect(client.preview({ accountNumber, order, closes: true })).rejects.toThrow(/You hold 0 MSFT/)
+  expect(sim.mutations).toHaveLength(sent)
 }, 30_000)
 
 describe('the server holds a close to the position it closes', () => {

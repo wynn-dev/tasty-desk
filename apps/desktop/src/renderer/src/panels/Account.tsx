@@ -5,8 +5,8 @@ import { usePositionTotals } from '../store/positionTotals'
 import type { PanelProps } from './types'
 
 export function Account(_: PanelProps) {
-  const { balances, positions, selected, accounts } = useAccount()
-  const { day, open, waiting } = usePositionTotals(positions, 500)
+  const { balances, positions, closedToday, selected, accounts } = useAccount()
+  const { day, open, waiting } = usePositionTotals(positions, closedToday, 500)
   const acct = accounts.find((a) => a.accountNumber === selected)
   if (!balances) return <Empty>No account data yet</Empty>
   const rows: [string, number | undefined, string?, string?][] = [

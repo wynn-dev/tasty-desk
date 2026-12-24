@@ -120,7 +120,8 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
 /** Also asks for the prices the rows show. */
 function Totals({ positions }: { positions: Position[] }) {
-  const { day, open, waiting } = usePositionTotals(positions, 300)
+  const { closedToday } = useAccount()
+  const { day, open, waiting } = usePositionTotals(positions, closedToday, 300)
   return (
     <span className={`totals${waiting ? ' not-current' : ''}`} title={waiting}>
       Day <b className={signClass(day)}>{fmtMoney(day)}</b> · Open <b className={signClass(open)}>{fmtMoney(open)}</b>

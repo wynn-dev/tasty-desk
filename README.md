@@ -269,7 +269,7 @@ The token is stored encrypted on the server. The app's window only shows its las
 | Permission | Tools | Default |
 | --- | --- | --- |
 | Market data | `search_symbols`, `get_quotes` (up to 50), `get_option_chain` | on |
-| Account | `get_accounts`, `get_balances`, `get_positions` (with marks) | on |
+| Account | `get_accounts`, `get_balances` (with what positions closed today realized), `get_positions` (with marks) | on |
 | Orders | `get_orders` (working / today), `get_intent`, `list_intents` | on |
 | Preview orders | `preview_order` (dry run; returns an `intentId`; nothing is sent) | on |
 | Place orders | `place_order {intentId, accountNumber}` (single, multi-leg, bracket) | **off** |

@@ -39,7 +39,7 @@ export function refuseUnlockedServer(dataDir: string) {
   const old = unlockedServer(dataDir)
   if (!old) return
   throw new Error(
-    `A server of an earlier version is already running on ${dataDir} (pid ${old.pid}, ${old.url}). Stop that one first. (If pid ${old.pid} is another program, delete ${join(dataDir, RUNTIME_FILE)}.)`
+    `A server of an earlier version is already running on ${dataDir} (pid ${old.pid}, ${old.url}). Stop that one first (Ctrl-C where it runs, or: tdsrv service stop). (If pid ${old.pid} is another program, delete ${join(dataDir, RUNTIME_FILE)}.)`
   )
 }
 
@@ -72,7 +72,7 @@ export function lockDataDir(dataDir: string): () => void {
     } catch {
       /* not written yet */
     }
-    throw new Error(`A server is already running on ${dataDir} (${who}). Only one can: stop that one first.`)
+    throw new Error(`A server is already running on ${dataDir} (${who}). Only one can: stop that one first (Ctrl-C where it runs, or: tdsrv service stop).`)
   }
   try {
     refuseUnlockedServer(dataDir)

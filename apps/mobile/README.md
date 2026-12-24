@@ -39,6 +39,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - order types LMT, MKT, STP and STP LMT;
   - time in force DAY, GTC, EXT, GTC EXT and GTD, with the iPhone's own date picker. It starts a week ahead and never goes past the first expiration in the order (`lib/gtd.ts`);
   - OTOCO brackets.
+  - A price takes a comma as the decimal sign (`0,65`). With three digits after it (`1,234`) it can also mean 1234, so that is refused with "Use a point for decimals", except where the price step has three or more decimals, as with some futures.
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
   - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290.00 GTC / SL 270.00 GTC · LIVE`. Exits are GTC, also for a DAY or GTD entry. The same words go to the biometric prompt, but Face ID may scan without showing them: the button is where to read them.
   - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.

@@ -1,0 +1,168 @@
+// A price typed or pasted into the real screens, key by key as the number pad
+// gives it: a comma that can stand for thousands never becomes a price.
+import { createRequire } from 'node:module'
+import { createElement, type ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Order } from '@tasty-desk/core/types'
+import { ChangePrice } from '../app/ChangePrice'
+import { Ticket } from '../app/Ticket'
+import { account } from '../lib/data'
+import { changePhase, ticketPhase } from '../lib/orders'
+import { ticket } from '../lib/state'
+import { emptyDraft } from '../lib/ticket'
+import type { Phase } from '../lib/ticketMachine'
+import { ticks, type Ticked } from '../lib/ticks'
+
+interface Node {
+  type: unknown
+  props: Record<string, any>
+}
+const { act, create } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-test-renderer')
+// the second flag: no word per test about the renderer's age
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true, requestAnimationFrame: () => 0 })
+
+const reviewed = vi.hoisted(() => [] as number[])
+const ready = vi.hoisted(() => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: { id: 'dev_1', permissions: ['read', 'preview', 'trade', 'modify'] }, status: { env: 'mock', api: 'connected', hasCredentials: true } }))
+
+vi.mock('one', () => ({
+  One: { AppState: { current: () => 'active', subscribe: () => () => {} }, Keyboard: { dismiss() {}, onEvent: () => () => {} } },
+  useKeyboardValues: () => ({ height: { get: () => 0 }, visible: { get: () => false } }),
+  useSystemScheme: () => 'dark',
+  getSystemScheme: () => 'dark',
+  onUserSchemeChange: () => () => {}
+}))
+vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input' }))
+vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
+vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
+vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, stats: {}, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/subs', async () => {
+  const { ticks } = await import('../lib/ticks')
+  const { useStore } = await import('../lib/store')
+  return { useTicks: () => useStore(ticks), useQuoteSubs() {}, useNetPrices: () => undefined }
+})
+vi.mock('../lib/conn', async () => ({ APP_VERSION: '0', conn: (await import('../lib/store')).createStore(ready), onServer() {} }))
+vi.mock('../lib/orderSheet', () => ({ closeOrderSheet() {}, closeAnswered() {}, orderSheet: { get: () => null, subscribe: () => () => {} } }))
+vi.mock('../app/reserve', async () => ({ windowShape: (await import('../lib/store')).createStore(null) }))
+vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
+vi.mock('../app/IntentNotice', () => ({ IntentNotice: () => null }))
+vi.mock('../lib/orders', async () => {
+  const { createStore } = await import('../lib/store')
+  const { ticket } = await import('../lib/state')
+  return {
+    ticketPhase: createStore<Phase>({ kind: 'editing' }),
+    changePhase: createStore<Phase>({ kind: 'editing' }),
+    cancelPhase: createStore<Phase>({ kind: 'editing' }),
+    editTicket: (fn: (d: never) => never) => ticket.set(fn as never),
+    reviewChange: (_: Order, price: number) => void reviewed.push(price),
+    editChange() {},
+    newTicket() {},
+    review() {},
+    send() {},
+    sendChange() {}
+  }
+})
+
+let screen: { root: { findAll(is: (n: Node) => boolean): Node[] }; toJSON(): unknown; unmount(): void } | undefined
+const show = (what: ReactNode) => act(async () => void (screen = create(what)))
+const byId = (type: string, id: string) => screen!.root.findAll((x) => x.type === type && x.props['data-testid'] === id)[0]
+const paste = (id: string, value: string) => act(async () => byId('input', id).props.onChange({ target: { value } }))
+/** Each key gives the field's text so far and that key. */
+async function type(id: string, text: string) {
+  await paste(id, '')
+  for (const key of text) await paste(id, byId('input', id).props.value + key)
+}
+const says = (text: string) => JSON.stringify(screen!.toJSON()).includes(text)
+
+const AAPL: Ticked = { symbol: 'AAPL', tickSizes: [{ value: 0.0001, threshold: 1 }, { value: 0.01 }] }
+const EURO: Ticked = { symbol: '/6EH7', tickSize: 0.00005 }
+const stage = (symbol: string, instrumentType: string) =>
+  ticket.set({ ...emptyDraft(), quantity: 1, orderType: 'Stop Limit', bracket: {}, legs: [{ side: 'sell', ratio: 1, instrument: { symbol, streamerSymbol: symbol, instrumentType } }] } as never)
+const orderFor = (symbol: string, instrumentType: string) =>
+  ({ id: '31', accountNumber: 'SIM0001', status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 1.1, priceEffect: 'Credit', editable: true, cancellable: true, legs: [{ symbol, instrumentType, action: 'Sell to Close', quantity: 1 }] }) as unknown as Order
+
+const boxes = {
+  'ticket-limit': () => ticket.get().limit,
+  'ticket-stop': () => ticket.get().stop,
+  'ticket-tp': () => ticket.get().bracket?.takeProfit,
+  'ticket-sl': () => ticket.get().bracket?.stopLoss
+}
+
+beforeEach(() => {
+  reviewed.length = 0
+  for (const p of [ticketPhase, changePhase]) p.set({ kind: 'editing' })
+  ticks.set(new Map([AAPL, EURO].map((t) => [t.symbol, t])))
+})
+afterEach(async () => {
+  await act(async () => screen?.unmount())
+  screen = undefined
+})
+
+describe.each(Object.entries(boxes))('%s', (id, price) => {
+  it.each([['typed', type], ['pasted', paste]] as const)('%s: a comma with three digits is refused, and why is said there', async (_, enter) => {
+    stage('AAPL', 'Equity')
+    await show(createElement(Ticket, {}))
+    for (const text of ['1,234', '1,234.50', '1,234,567']) {
+      await enter(id, text)
+      expect(price(), text).toBeNaN()
+      expect(byId('input', id).props.value).toBe(text)
+      expect(says('Use a point for decimals'), text).toBe(true)
+    }
+    for (const [text, is] of [['0,65', 0.65], ['12,5', 12.5], ['1234', 1234], ['1234.50', 1234.5]] as const) {
+      await enter(id, text)
+      expect(price(), text).toBe(is)
+      expect(says('Use a point for decimals'), text).toBe(false)
+    }
+  })
+
+  it('takes three decimals after a comma where the future has them', async () => {
+    stage('/6EH7', 'Future')
+    await show(createElement(Ticket, {}))
+    await type(id, '1,085')
+    expect(price()).toBe(1.085)
+    expect(says('Use a point for decimals')).toBe(false)
+    await type(id, '1,234.50')
+    expect(price()).toBeNaN()
+  })
+})
+
+it('a price typed before its steps were known is read again once they are', async () => {
+  ticks.set(new Map())
+  stage('/6EH7', 'Future')
+  await show(createElement(Ticket, {}))
+  await type('ticket-limit', '1,085')
+  expect(ticket.get().limit).toBeNaN()
+  await act(async () => ticks.set(new Map([[EURO.symbol, EURO]])))
+  expect(ticket.get().limit).toBe(1.085)
+})
+
+describe('Change price', () => {
+  const open = async (order: Order) => {
+    account.set({ accountNumber: 'SIM0001', accounts: [], positions: [], orders: [order] } as never)
+    await show(createElement(ChangePrice, { order }))
+  }
+  const review = () => byId('button', 'change-review')
+
+  it('refuses a comma with three digits, and says why', async () => {
+    await open(orderFor('AAPL', 'Equity'))
+    for (const enter of [type, paste])
+      for (const text of ['1,234', '1,234.50', '1,234,567']) {
+        await enter('change-input', text)
+        expect(review().props.disabled, text).toBe(true)
+        expect(says('Use a point for decimals'), text).toBe(true)
+      }
+    for (const text of ['0,65', '12,5']) {
+      await type('change-input', text)
+      expect(says('Use a point for decimals'), text).toBe(false)
+      await act(async () => review().props.onClick())
+    }
+    expect(reviewed).toEqual([0.65, 12.5])
+  })
+
+  it('takes three decimals after a comma where the future has them', async () => {
+    await open(orderFor('/6EH7', 'Future'))
+    await type('change-input', '1,085')
+    await act(async () => review().props.onClick())
+    expect(reviewed).toEqual([1.085])
+  })
+})

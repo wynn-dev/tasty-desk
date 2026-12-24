@@ -31,7 +31,7 @@ export function Confirm({
   offline?: string
   /** gives up what is on its way, while that is still possible (see useStop) */
   onStop?: () => void
-  /** what the button says while that is possible */
+  /** what the button says while that is possible and there is no connection to send over */
   unsent?: string
   /** everything confirming sends (see ActButton) */
   terms: string
@@ -49,7 +49,7 @@ export function Confirm({
           {onStop ? 'Stop' : keepLabel}
         </button>
         <ActButton className={danger ? 'primary sell' : 'primary'} disabled={busy || sending || !!offline} title={offline} terms={terms} onAct={onConfirm}>
-          {sending ? (onStop ? unsent : 'Waiting…') : offline ? 'Offline' : busy ? 'Waiting…' : confirmLabel}
+          {sending ? (onStop ? (offline ? unsent : 'Sending…') : 'Waiting…') : offline ? 'Offline' : busy ? 'Waiting…' : confirmLabel}
         </ActButton>
       </div>
     </Modal>

@@ -43,7 +43,7 @@ export const intentsBox = new Box<Map<string, OrderIntent>>(new Map())
 export const resultsBox = new Box<OrderResult[]>([])
 /** results a ticket or a cancel dialog is showing by itself, by id */
 const heldBox = new Box<readonly string[][]>([])
-/** sends that wait for the connection and can still be given up, by intent id */
+/** sends that are being tried again and can still be given up, by intent id */
 const waitingBox = new Box<string[]>([])
 /** server alarms the owner has not dismissed */
 export const alarmsBox = new Box<ServerAlarm[]>([])
@@ -297,7 +297,7 @@ export function useOffline(): string | undefined {
   return status && status.server?.state !== 'connected' ? 'Offline: not connected to the server' : undefined
 }
 
-/** Gives these sends up, while one of them still waits for the connection and it is certain that nothing was sent. */
+/** Gives these sends up, while one of them is tried again after surely coming back unsent. Only while offline is it certain that nothing is out. */
 export function useStop(ids: string[]): (() => void) | undefined {
   const waiting = waitingBox.use()
   return ids.some((id) => waiting.includes(id)) ? () => void tasty.stopSends(ids) : undefined

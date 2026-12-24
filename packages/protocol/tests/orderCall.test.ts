@@ -253,16 +253,28 @@ describe('order calls after a lost answer', () => {
     expect(onHeld).not.toHaveBeenCalled()
   })
 
-  it('is held only between attempts: not while one is at the server, and again when that one was refused as not connected', async () => {
+  it('can be given up all the time while the server answers not connected, until an attempt is lost', async () => {
     const no: Reply = { error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }
     const s = fakeServer([no, no, 'silent'])
     const client = await connect(s)
     const held: boolean[] = []
     const sent = failure(client.submitIntent(submit, { onHeld: (stop) => held.push(!!stop) }))
     await vi.waitFor(() => expect(s.seen).toHaveLength(3), 3000)
-    expect(held).toEqual([true, false, true, false])
+    expect(held).toEqual([true])
     client.close()
     expect((await sent).code).toBe(ERR.connectionLost)
+    expect(held).toEqual([true, false])
+  })
+
+  it('given up while an attempt is under way that comes back as not connected, it ends there', async () => {
+    const no: Reply = { error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }
+    const s = fakeServer([no, no, { result: { id: 'i1', outcome: 'accepted' } }])
+    let stop: (() => void) | undefined
+    const client = await connect(s)
+    const e = await failure(client.submitIntent(submit, { onHeld: (now) => (stop = now ?? stop), beforeRetry: () => void queueMicrotask(() => stop!()) }))
+    expect(e).toMatchObject({ code: ERR.notConnected, message: STOPPED })
+    await new Promise((r) => setTimeout(r, 400))
+    expect(s.seen).toHaveLength(2)
   })
 
   it.each([

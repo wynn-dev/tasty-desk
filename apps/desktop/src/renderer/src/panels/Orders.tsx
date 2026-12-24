@@ -314,7 +314,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
             </div>
             <span className="inline-confirm">
               <ActButton className="small primary" disabled={busy || !!offline} title={offline} terms={intentTerms(change)} onAct={(terms) => void sendChange(terms)}>
-                {stop ? 'Nothing sent yet…' : offline && !busy ? 'Offline' : `Send change${change.env === 'production' ? ' · LIVE' : ''}`}
+                {stop ? (offline ? 'Nothing sent yet…' : 'Sending…') : offline && !busy ? 'Offline' : `Send change${change.env === 'production' ? ' · LIVE' : ''}`}
               </ActButton>
               <button className="small ghost" disabled={busy && !stop} onClick={stop ?? discard}>
                 {stop ? 'Stop' : 'Discard'}

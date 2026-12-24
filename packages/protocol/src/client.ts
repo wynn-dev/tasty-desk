@@ -93,10 +93,10 @@ export interface OrderCallOptions {
    */
   beforeRetry?: () => void
   /**
-   * Called with a way to give up once an attempt came back without reaching
-   * the server, and with nothing when that ends: an attempt may have reached
-   * it, or the call is over. Giving up while an attempt is under way counts
-   * only if that one did not reach the server either.
+   * Called with a way to give up once an attempt surely came back unsent, and
+   * with nothing when that ends: an attempt was lost and may have been acted
+   * on, or the call is over. It stays while further attempts are under way;
+   * giving up during one counts only if that one comes back unsent too.
    */
   onHeld?: (stop?: () => void) => void
 }
@@ -677,9 +677,9 @@ export class TastyDeskClient {
           opts.beforeRetry?.()
         }
         calling = true
-        // From here on it may be at the server: held again only if this attempt surely was not.
+        const answer = await this.call('orders.submit', params)
         hold(false)
-        return await this.call('orders.submit', params)
+        return answer
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
         const lost = code === ERR.connectionLost || code === ERR.timeout

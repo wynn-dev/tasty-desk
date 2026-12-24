@@ -539,7 +539,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
   const giveUp = useStop(goingId ? [goingId] : [])
   const offline = useOffline()
   /** the connection's part in it, before anything else a button says of its order */
-  const cut = giveUp ? 'No connection yet: nothing was sent' : offline
+  const cut = giveUp && offline ? 'No connection yet: nothing was sent' : offline
   /** `said`: quick send, from its button only, with what it said when it was pressed. Anything else reviews. */
   const doReview = async (said?: string) => {
     const send = said !== undefined
@@ -996,7 +996,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </>
             ) : (
               <ActButton key={quickSend ? 'send' : 'review'} className="primary" disabled={notReady || !acct} terms={quickSend ? describe() : 'Review'} onAct={(said) => (holdFocus(), void doReview(quickSend ? said : undefined))}>
-                {busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
+                {giveUp ? 'Sending…' : busy ? 'Checking…' : quickSend ? 'Send' : 'Review'}
                 <small>{cut ?? waitHint ?? describe()}</small>
               </ActButton>
             )}

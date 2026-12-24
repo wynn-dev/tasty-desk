@@ -496,7 +496,7 @@ const sameServer = (c: TastyDeskClient) => !!link.client && !!c.server && c.serv
 /** Store an intent `c` answered with, unless the app moved to another server meanwhile. */
 const noteFrom = (c: TastyDeskClient, i: OrderIntent) => (sameServer(c) ? noteIntent(i) : i)
 
-/** Sends that wait for the connection while it is certain that nothing was sent: how to give each up, by intent id. */
+/** Sends that are tried again because every attempt so far surely came back unsent: how to give each up, by intent id. */
 const waiting = new Map<string, () => void>()
 /** Sends the owner pressed Stop for: what is under way ends if it comes back unsent, and what has not started does not start. */
 const givenUp = new Set<string>()
@@ -845,7 +845,10 @@ function registerIpc() {
     for (const id of ids) {
       givenUp.add(id)
       waiting.get(id)?.()
+      // pressed: an attempt under way decides now
+      waiting.delete(id)
     }
+    broadcast(EVT.waiting, [...waiting.keys()])
   })
   // Every cancel, step 1: the server reviews each target. Its lists are what the dialog and Touch ID show, and all that is cancelled.
   handle(IPC.planCancels, async (e, raw: unknown): Promise<CancelPlan> => {
@@ -887,16 +890,16 @@ function registerIpc() {
       tell(reviewed.map(({ item }) => ({ ...item, error: err.message })))
       throw err
     })
-    // Stop is for the whole list: it also ends the ones whose turn had not come.
-    for (const { intent } of reviewed) givenUp.delete(intent.id)
     await fourAtATime(reviewed, async ({ item, intent }) => {
       try {
+        // Stop is for the whole list: it also ends the ones whose turn had not come.
         if (givenUp.has(intent.id)) throw new Error(STOPPED)
         item.intent = await send(c, intent, grant)
       } catch (err) {
         item.error = (err as Error).message
       }
     })
+    for (const { intent } of reviewed) givenUp.delete(intent.id)
     // as they are now: the first may have changed while the last was sent
     const now = plan.items.map((r) => ({ ...r, intent: r.intent && (intents.get(r.intent.id) ?? r.intent) }))
     tell(now)

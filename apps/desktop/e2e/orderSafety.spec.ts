@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
@@ -1368,7 +1368,7 @@ const holdAnswers = () =>
 const answersHeld = () => hooks(a, (t) => (t as any).answers.length as number)
 const letAnswersThrough = () => hooks(a, (t) => (t as any).answers.splice(0).forEach((r: () => void) => r()))
 
-test('once a held send goes out, the ticket no longer says that nothing was sent and has no Stop', async () => {
+test('once a held send goes out, the ticket no longer says that nothing was sent, and Stop does not hide that it was', async () => {
   const { page, orders, proxy, stop } = await behindProxy()
   const { ticket } = await reviewedTicket(page)
   await holdAnswers()
@@ -1380,7 +1380,10 @@ test('once a held send goes out, the ticket no longer says that nothing was sent
   await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(1)
   await expect(send).toContainText('Sending')
   await expect(send).not.toContainText('nothing was sent')
-  await expect(ticket.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  const halt = ticket.getByRole('button', { name: 'Stop', exact: true })
+  await halt.click()
+  await expect(halt).toHaveCount(0)
+  await expect(send).toContainText('Sending')
   await letAnswersThrough()
   await expect(ticket).toContainText(/Sent #\d+/)
   await stop()
@@ -1407,18 +1410,99 @@ test('Stop on a list of cancels keeps every order whose cancel had not started, 
   await expect(dialog).not.toContainText(/nothing sent/i)
 
   // Stop, pressed just as those four go out: the last two never do
-  const cancels: string[] = await page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.operation === 'cancel').map((i: any) => i.id))
-  expect(cancels).toHaveLength(10)
   proxy.restore()
   await expect.poll(answersHeld, { timeout: 30_000 }).toBe(4)
+  await expect(dialog.locator('.primary')).toHaveText('Sending…')
+  await dialog.getByRole('button', { name: 'Stop', exact: true }).click()
   await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
-  await page.evaluate((ids) => (window as any).tasty.stopSends(ids), cancels)
   await letAnswersThrough()
   await expect(dialog).toContainText('Stopped. Nothing was sent.')
   await expect(rows).toHaveCount(2)
   await page.waitForTimeout(1500)
   expect(await answersHeld()).toBe(0)
   await expect(rows).toHaveCount(2)
+  await stop()
+})
+
+test('while the server is not connected to tastytrade, every click on Stop counts and nothing goes out afterwards', async () => {
+  const { page, id, orders, stop } = await behindProxy()
+  // The server's answer to every send, 150 ms later, until `down` is off.
+  await hooks(a, async (h) => {
+    const t = h as any
+    const c = t.client()
+    const call = c.call.bind(c)
+    const RpcError = await call('no.such.method', {}).catch((e: Error) => e.constructor)
+    t.down = true
+    t.out = 0
+    c.call = async (method: string, ...rest: unknown[]) => {
+      if (method !== 'orders.submit') return call(method, ...rest)
+      if (!t.down) t.out++
+      else {
+        await new Promise((r) => setTimeout(r, 150))
+        throw new RpcError('not_connected', 'Not connected to tastytrade')
+      }
+      return call(method, ...rest)
+    }
+  })
+  /** Press Stop with the mouse, `after` ms from when it shows. It must be there all that time, and say nothing untrue. */
+  const pressStop = async (box: Locator, after: number) => {
+    const halt = box.getByRole('button', { name: 'Stop', exact: true })
+    await expect(halt).toBeEnabled()
+    const at = (await halt.boundingBox())!
+    const seen = box.evaluate(async (el, ms) => {
+      const said = new Set<string>()
+      for (const end = performance.now() + ms; performance.now() < end; await new Promise(requestAnimationFrame)) {
+        const b = [...el.querySelectorAll('button')].find((x) => x.textContent === 'Stop')
+        said.add(!b ? 'no Stop' : b.disabled ? 'Stop is off' : 'Stop')
+        if (/nothing (was )?sent/i.test(el.textContent!)) said.add('nothing sent')
+        if (!/sending…/i.test(el.textContent!)) said.add('not sending')
+      }
+      return [...said]
+    }, after)
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2)
+    if (after) expect(await seen).toEqual(['Stop'])
+    await page.mouse.down()
+    await page.waitForTimeout(80)
+    await page.mouse.up()
+    await expect(halt).toHaveCount(0, { timeout: 2000 })
+  }
+
+  const { ticket } = await reviewedTicket(page)
+  const send = ticket.locator('.ticket-actions .primary')
+  // a retry takes 150 ms and the next starts 250 ms later: these fall all over that
+  for (const after of [0, 60, 120, 180, 240, 300, 360, 1000]) {
+    await send.click()
+    await pressStop(ticket.locator('.ticket-actions'), after)
+    await expect(ticket).toContainText('Stopped. Nothing was sent.')
+    await expect(send).toBeEnabled()
+  }
+
+  const row = orders.locator('tbody tr', { hasText: 'AAPL' }).first()
+  await row.getByText('1.00 db').click()
+  await orders.getByLabel('New limit price').fill('2')
+  for (const after of [100, 200, 300, 400]) {
+    await orders.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+    await orders.getByRole('button', { name: 'Send change' }).click()
+    await pressStop(orders.locator('.frozen-change'), after)
+    await expect(orders.locator('.frozen-change')).toHaveCount(0)
+  }
+  await orders.locator('.price-change').getByRole('button', { name: 'Discard' }).click()
+
+  const dialog = page.getByRole('alertdialog')
+  for (const after of [100, 200, 300, 400]) {
+    await row.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await (await confirmCancel(page)).click()
+    await pressStop(dialog, after)
+    await expect(dialog).toContainText('Stopped. Nothing was sent.')
+    await dialog.getByRole('button', { name: 'Keep' }).click()
+  }
+
+  await hooks(a, (t) => ((t as any).down = false))
+  await page.waitForTimeout(1500)
+  expect(await hooks(a, (t) => (t as any).out)).toBe(0)
+  expect(await cancelsOf(page, id)).toBe(0)
+  await expect(row).toContainText('1.00 db')
+  await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(0)
   await stop()
 })
 

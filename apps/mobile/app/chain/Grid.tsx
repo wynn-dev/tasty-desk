@@ -224,8 +224,20 @@ function paintMark(c: SkContext, m: ChainMark | undefined, x: number, y: number,
     at += side === 'left' ? w + 1 : -(w + 1)
   }
   if (m.quantity) draw(signedCount(m.quantity), pal.panel, m.stale ? pal.stale : m.quantity > 0 ? pal.up : pal.down)
-  const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
-  if (m.orders.length) draw(signedCount(working), working >= 0 ? pal.up : pal.down, pal.panel2, working >= 0 ? pal.up : pal.down)
+  if (m.orders.length) {
+    const { count, tone, unconfirmed } = workingMark(m.orders)
+    draw(count + (unconfirmed ? '?' : ''), pal[tone], pal.panel2, pal[tone])
+  }
+}
+
+function workingMark(orders: ChainMark['orders']) {
+  const working = orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
+  const unconfirmed = orders.some((o) => o.unconfirmed)
+  return {
+    count: signedCount(working),
+    tone: unconfirmed ? 'stale' : working >= 0 ? 'up' : 'down',
+    unconfirmed
+  } as const
 }
 
 const signedCount = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0')
@@ -355,11 +367,15 @@ const ChainRow = memo(function ChainRow(p: {
 
 function TextMark({ m }: { m?: ChainMark }) {
   if (!m) return <span />
-  const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
+  const { count, tone, unconfirmed } = workingMark(m.orders)
   return (
     <span className="row" style={{ gap: 2 }}>
       {m.quantity ? <span className={m.stale ? 'chainMark stale' : m.quantity > 0 ? 'chainMark up' : 'chainMark down'}>{signedCount(m.quantity)}</span> : null}
-      {m.orders.length ? <span className={working >= 0 ? 'chainMark chainOrder up' : 'chainMark chainOrder down'}>{signedCount(working)}</span> : null}
+      {m.orders.length ? (
+        <span className={`chainMark chainOrder ${tone}`} aria-label={unconfirmed ? `${count} working, unconfirmed` : undefined}>
+          {count}{unconfirmed ? '?' : ''}
+        </span>
+      ) : null}
     </span>
   )
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { legReports, option } from './orderReports'
+import { legReports, option, partialVertical } from './orderReports'
 import { chainMarks } from '../src/options/chainView'
 import { describeOpenOrder, orderRole } from '../src/orders'
 import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '../src/orderStatus'
@@ -50,7 +50,7 @@ describe('an order is all the legs it is known to have', () => {
           const o = order(kind, state, missing)
           expect(orderWords(o)).toBe(WORDS[kind])
           expect(orderPrices(o)).toEqual(PRICES[kind])
-          expect(workingWords(o)).toBe(`#3 ${WORDS[kind]} · ${PRICED[kind]} · GTC`)
+          expect(workingWords(o)).toBe(`#3 ${WORDS[kind]} · ${PRICED[kind]} · GTC${missing === 'none' ? '' : ', unconfirmed'}`)
           expect(orderRole(o)).toBe(ROLE[kind])
           expect(orderStatusText(o)).toBe(`${STATUS[state]}${missing === 'none' ? '' : ', unconfirmed'}`)
           // never a price from a part of the legs
@@ -144,4 +144,12 @@ describe('the status of an order in doubt keeps what filled', () => {
     expect(doubtText({ uncertain: `one says Buy to Open ${LONG}` })).toBe("Tastytrade's reports of it disagree: one says Buy to Open SPY 01/15/27 665C")
     expect(doubtText({})).toBeUndefined()
   })
+})
+
+it('marks both sides of a partial vertical unconfirmed when the buy is missing', () => {
+  for (const missing of [true, false]) {
+    const marks = chainMarks([], [partialVertical(missing)])
+    expect(marks.get('SPY   270115C00685000')?.orders).toMatchObject([{ side: 'sell', quantity: 1, unconfirmed: missing }])
+    expect(marks.get('SPY   270115C00690000')?.orders).toMatchObject([{ side: 'buy', quantity: missing ? 2 : 1, unconfirmed: missing }])
+  }
 })

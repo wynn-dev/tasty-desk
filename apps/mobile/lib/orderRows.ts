@@ -1,6 +1,6 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
-import { filledNothing, fillPrice, isUnconfirmed, namedLeg, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { filledNothing, fillPrice, isUnconfirmed, namedLeg, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { doubtText, orderPrices, plainWords, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import type { LegKnown, Order, OrderIntent } from '@tasty-desk/core/types'
@@ -32,7 +32,7 @@ const LINE: Record<string, string> = { Limit: 'LMT', Stop: 'STP', 'Stop Limit': 
 export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o), ...(isUnconfirmed(o) ? ['unconfirmed'] : [])].join(', ')
 
 /** That button's name: enough to tell it from every other one. "Change price, SELL CLOSE 1 JPM, Stop 290.00" */
-export const priceName = (o: Order, price = priceOf(o)) => `Change price, ${orderWords(o)}, ${o.orderType ?? 'Type unknown'} ${price}, ${tifWords(o)}`
+export const priceName = (o: Order, price = priceOf(o)) => `Change price, ${orderWords(o)}, ${o.orderType ?? 'Type unknown'} ${price}, ${tifWords(o)}${unconfirmedText(o)}`
 
 /**
  * What an opened order offers, each of them only a way to its review. `canModify`: this phone may change orders now.

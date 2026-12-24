@@ -18,6 +18,7 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
+import { isUnconfirmed } from '@tasty-desk/core/orderStatus'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { positionLines } from '@tasty-desk/core/pnl'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
@@ -246,6 +247,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
           id: o.id,
           price: linePrice(o)!,
           quantity: leftOf(o, leg),
+          unconfirmed: isUnconfirmed(o),
           side: leg.action.startsWith('Buy') ? 'buy' : 'sell',
           label: lineLabel(o),
           draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,

@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { isDone, isUnconfirmed, orderStatus, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { isDone, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { contractOf, doubtText, orderListNotice, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
@@ -253,7 +253,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
       <td className="num">{fmtFill(shown)}</td>
       <td className="actions">
         {working && o.cancellable && (
-          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${prices.join(' / ')}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
+          <button className="small danger" disabled={!!noChanges} title={noChanges ?? `Cancel ${legText(o)}, ${prices.join(' / ')}${unconfirmedText(o)}`} onClick={() => onCancel([{ accountNumber: o.accountNumber, orderId: o.id }])}>
             Cancel
           </button>
         )}

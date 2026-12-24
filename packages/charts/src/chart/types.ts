@@ -32,6 +32,7 @@ export interface OrderLine {
   id: string
   price: number
   quantity: number
+  unconfirmed?: boolean
   side: 'buy' | 'sell'
   /** e.g. "LMT", "STP", "STP LMT". */
   label?: string

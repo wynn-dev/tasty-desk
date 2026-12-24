@@ -1270,11 +1270,13 @@ export class ChartEngine {
   private paintOrderLabel(p: Painter, o: OrderLine, price: number, x: number, y: number): number {
     const side = o.side === 'buy' ? 'BUY' : 'SELL'
     const q = `${o.quantity}`
-    const texts = [this.orderText(o, price), `${side} ${q} ${o.label ?? 'LMT'}`, `${side} ${q}`, `${side[0]} ${q}`]
+    // When the type and its warning no longer fit, keep the warning on the quantity.
+    const suffix = o.unconfirmed ? '?' : ''
+    const texts = [this.orderText(o, price), `${side} ${q} ${o.label ?? 'LMT'}`, `${side} ${q}${suffix}`, `${side[0]} ${q}${suffix}`]
     // decimals may be cut, and show it; a whole number never is
-    const cut = q.includes('.') ? Array.from({ length: q.length - q.indexOf('.') - 2 }, (_, i) => `${q.slice(0, -1 - i)}…`) : []
-    texts.push(...cut.map((c) => `${side[0]} ${c}`), q, ...cut, `${side[0]} …`)
-    return this.paintFitting(p, texts, x, y, o.side === 'buy' ? this.theme.up : this.theme.down, this.theme.background)
+    const cut = q.includes('.') ? Array.from({ length: q.length - q.indexOf('.') - 2 }, (_, i) => `${q.slice(0, -1 - i)}…${suffix}`) : []
+    texts.push(...cut.map((c) => `${side[0]} ${c}`), q + suffix, ...cut, `${side[0]} …`)
+    return this.paintFitting(p, texts, x, y, o.unconfirmed ? this.theme.text : o.side === 'buy' ? this.theme.up : this.theme.down, this.theme.background)
   }
 
   /** A label ending at `x` with the first of the texts that is whole there; returns its width, 0 when none is. */
@@ -1289,7 +1291,7 @@ export class ChartEngine {
     p.setFont(11, 500)
     const room = this.plotWidth - 9 - (p.measureText('×') + 10)
     p.setFont(10, 500)
-    return orders.some((o) => o.cancellable !== false && p.measureText(`${o.side === 'buy' ? 'B' : 'S'} ${o.quantity}`) + 10 > room)
+    return orders.some((o) => o.cancellable !== false && p.measureText(`${o.side === 'buy' ? 'B' : 'S'} ${o.quantity}${o.unconfirmed ? '?' : ''}`) + 10 > room)
   }
 
   /** The × of these orders, if any can be cancelled, beside their label or, `apart` and with room in the pane, on the row under or above it; returns where the label ends. */

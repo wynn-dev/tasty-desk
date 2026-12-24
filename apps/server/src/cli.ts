@@ -76,6 +76,53 @@ const has = (a: Args, name: string) => a.flags[name] !== undefined
 
 export class UsageError extends Error {}
 
+/** Flags `service install` itself takes; everything for `start` goes after `--`. */
+const SERVICE_INSTALL_FLAGS = new Set(['config', 'system', 'user-name', 'dry-run', 'yes'])
+const START_FLAGS = new Set(['config', 'simulator', 'read-only', 'insecure', 'allow-private-http', 'host', 'port'])
+
+/** Every flag each command takes, besides --config. A unit file of an installed service only ever holds START_FLAGS. */
+const FLAGS: Record<string, string[]> = {
+  init: ['env', 'host', 'port', 'tls-cert', 'tls-key', 'allow-private-http', 'public-url', 'trust-proxy', 'name', 'read-only', 'no-read-only', 'data', 'yes', 'force'],
+  login: ['env', 'simulator', 'secret-file', 'refresh-file', 'no-verify'],
+  logout: ['simulator'],
+  start: [...START_FLAGS],
+  pair: ['simulator', 'permissions', 'ttl', 'name', 'url', 'json', 'no-qr'],
+  devices: ['simulator', 'json', 'yes', 'replace', 'regenerate-agent-token'],
+  status: ['simulator', 'json'],
+  doctor: ['simulator', 'offline'],
+  service: [],
+  update: [],
+  version: []
+}
+const DEVICES_SUBCOMMANDS = ['list', 'grant', 'deny', 'revoke', 'trade-key-reset']
+const SERVICE_SUBCOMMANDS = ['install', 'uninstall', 'start', 'stop', 'restart', 'status', 'logs']
+
+/**
+ * Refuse what a command would otherwise ignore: a flag it does not take, and a
+ * word that is no part of it. `start --readonly`, `start -read-only` and
+ * `start read-only` all started the server with trading on. Runs before the
+ * command does anything.
+ */
+export function checkArgs(a: Args) {
+  const [cmd, sub] = a._
+  if (!Object.hasOwn(FLAGS, cmd)) return // main says "Unknown command"
+  if (cmd === 'devices' && sub !== undefined && !DEVICES_SUBCOMMANDS.includes(sub)) throw new UsageError(`Unknown: tdsrv devices ${sub}. It takes: ${DEVICES_SUBCOMMANDS.join(', ')}`)
+  if (cmd === 'service' && !SERVICE_SUBCOMMANDS.includes(sub ?? '')) throw new UsageError(`Usage: tdsrv service ${SERVICE_SUBCOMMANDS.join('|')}`)
+  // It has a check of its own: start flags go after `--` (checkServiceInstallArgs).
+  if (cmd === 'service' && sub === 'install') return
+  const takes = ['config', ...FLAGS[cmd]]
+  const plain = (w: string) => w.replace(/^-+/, '').replace(/[-_]/g, '').toLowerCase()
+  const refuse = (what: string, w: string) => {
+    const meant = takes.find((t) => plain(t) === plain(w.split('=')[0]))
+    return new UsageError(`${what} "${w}": tdsrv ${cmd}${cmd === 'service' ? ` ${sub}` : ''} does not take it, and nothing was done.${meant ? ` Did you mean --${meant}?` : ''} Run: tdsrv help`)
+  }
+  for (const f of Object.keys(a.flags)) if (!takes.includes(f)) throw refuse('Unknown option', `--${f}`)
+  // The words a command takes: `devices grant ID PERM...` any number, `devices revoke ID` one, the others none.
+  const words = cmd === 'devices' ? (sub === 'grant' || sub === 'deny' ? Infinity : sub && sub !== 'list' ? 3 : 2) : cmd === 'service' ? 2 : 1
+  const stray = a._[words]
+  if (stray !== undefined) throw refuse(stray.startsWith('-') ? 'Unknown option' : 'Unexpected word', stray)
+}
+
 function configDirOf(a: Args) {
   return resolve(flag(a, 'config') ?? defaultConfigDir())
 }
@@ -281,7 +328,16 @@ async function cmdInit(a: Args) {
   const server = serverFor(cfg)
   ensureDir(cfg.dataDir)
   // Before the config names a folder it can't use.
-  openStore(a, server).close()
+  const store = openStore(a, server)
+  let switchedOn: boolean
+  let hasLogin: boolean
+  try {
+    // An app's read-only switch is stored with the data, and outlives every init.
+    switchedOn = !cfg.readOnly && store.getKv<boolean>('readOnly') === true
+    hasLogin = env !== 'simulator' && !!store.getSecret(`${CREDENTIALS_SECRET}:${toCoreEnv(env)}`)
+  } finally {
+    store.close()
+  }
   ensureDir(configDir)
   const keyPathOut = createMasterKey(configDir)
   saveConfig(configDir, cfg)
@@ -289,12 +345,31 @@ async function cmdInit(a: Args) {
   out(`Master key ${keyPathOut} (keep it out of backups of the data dir)`)
   out(`Data       ${server.dataDir}`)
   out(`Env        ${cfg.env}`)
-  out(`readOnly   ${cfg.readOnly ? 'on (locked)' : 'off'} (config)`)
+  out(`readOnly   ${cfg.readOnly ? 'on (locked) (config)' : switchedOn ? 'on: an app switched it on (config: off)' : 'off (config)'}`)
   out(`Listen     ${listen.scheme}://${host}:${port}`)
+  if (hasLogin) out(`Login      stored (kept)`)
   if (!listen.ok) out(`\nNote: ${listen.error}`)
+  if (switchedOn) {
+    out(`\nNote: read-only is still on, so no order can be sent, changed or cancelled. It was switched on in an app, and init only changes the config.`)
+    out(`To turn it off: untick Read-only in the app's server settings (on the Mac: behind the LIVE badge). That needs a device with the admin permission:`)
+    out(`  tdsrv devices grant <device-id> admin${configFlag(a)}     and afterwards: tdsrv devices deny <device-id> admin${configFlag(a)}`)
+  }
+  // What --force put back to its default without being asked: the config is rebuilt from defaults and the options given.
+  const reset = (
+    [
+      ['--host', prev?.listen.host, host, has(a, 'host') || interactive],
+      ['--port', prev?.listen.port, port, has(a, 'port')],
+      ['--name', prev?.name, cfg.name, has(a, 'name')]
+    ] as const
+  ).filter(([, before, now, given]) => prev && !given && before !== now)
+  if (reset.length) out('')
+  for (const [f, before, now] of reset) out(`Note: --force put ${f} back to ${JSON.stringify(now)}; it was ${JSON.stringify(before)}. To keep it, run init again with ${f} ${JSON.stringify(before)}`)
+  if (reset.some(([f]) => f !== '--name')) out('Paired devices look for the server at the old address: they stay offline until it is back, or they are paired again.')
   out('')
-  if (env !== 'simulator') out(`Next: tdsrv login${a.flags.config ? ` --config ${JSON.stringify(configDir)}` : ''}`)
-  out(`Then: tdsrv start --read-only   (or: tdsrv service install -- --read-only)`)
+  if (env !== 'simulator' && !hasLogin) out(`Next: tdsrv login${configFlag(a)}`)
+  const then = env !== 'simulator' && !hasLogin ? 'Then' : 'Next'
+  if (has(a, 'no-read-only')) out(`${then}: tdsrv start${configFlag(a)}   (${switchedOn ? 'read-only stays on until it is switched off in the app' : 'orders can be sent by devices with the trade permission'})`)
+  else out(`${then}: tdsrv start --read-only   (or: tdsrv service install -- --read-only)`)
 }
 
 async function readSecret(file: string | undefined, prompt: string): Promise<string> {
@@ -351,6 +426,22 @@ async function cmdLogout(a: Args) {
   out(`Deleted stored credentials for ${env}.`)
 }
 
+/**
+ * "2 orders still working …: #11, #12", from the server's own record of what
+ * tastytrade last reported: nothing is asked. Empty when there is none, in the
+ * simulator (its orders start over with every server), or when it can't be read.
+ */
+function stillWorking(server: DeskServer, when: string): string {
+  if (server.session.env === 'mock') return ''
+  try {
+    const ids = server.engine.intents.notEnded(server.session.env)
+    const more = ids.length - 10
+    return ids.length ? `${ids.length} order${ids.length > 1 ? 's' : ''} still working ${when}: ${ids.slice(0, 10).map((id) => `#${id}`).join(', ')}${more > 0 ? ` and ${more} more` : ''}.` : ''
+  } catch {
+    return ''
+  }
+}
+
 async function cmdStart(a: Args) {
   const configDir = configDirOf(a)
   const cfg = serverOf(a)
@@ -382,6 +473,8 @@ async function cmdStart(a: Args) {
   out(`  data         ${cfg.dataDir}`)
   out(`  devices      ${store.devices(false).length} paired`)
   out(`  pid          ${process.pid}`)
+  const left = server.session.readOnly ? stillWorking(server, 'when this server last heard from tastytrade') : ''
+  if (left) out(`\nNote: ${left} Read-only: the apps cannot cancel or change an order, and each can still fill. To cancel one, use tastytrade's own app.\n`)
   if (store.removedDevices() && !store.devices(false).length) out(`\n${pairAgain(a)}\n`)
   out(`Pair a device: tdsrv pair${has(a, 'simulator') ? ' --simulator' : ''}${configFlag(a)}`)
   let stopping = false
@@ -389,6 +482,8 @@ async function cmdStart(a: Args) {
     if (stopping) return
     stopping = true
     out(`${sig}: shutting down`)
+    const left = stillWorking(server, 'at tastytrade, as far as this server knows')
+    if (left) out(`Note: ${left} Stopping this server cancels no order: each can still fill. To cancel one, use tastytrade's own app.`)
     await server.stop()
     store.close()
     process.exit(0)
@@ -595,10 +690,6 @@ async function cmdDoctor(a: Args) {
   if (fails) process.exitCode = 1
 }
 
-/** Flags `service install` itself takes; everything for `start` goes after `--`. */
-const SERVICE_INSTALL_FLAGS = new Set(['config', 'system', 'user-name', 'dry-run', 'yes'])
-const START_FLAGS = new Set(['config', 'simulator', 'read-only', 'insecure', 'allow-private-http', 'host', 'port'])
-
 /**
  * Check `service install` arguments: refuse start flags given before `--`
  * (they would be silently dropped from the unit) and unknown start flags.
@@ -729,6 +820,7 @@ export async function main(argv: string[]) {
   const cmd = a._[0]
   if (!cmd || cmd === 'help' || (has(a, 'help') && !cmd)) return out(HELP)
   if (has(a, 'help')) return out(HELP)
+  checkArgs(a)
   switch (cmd) {
     case 'init':
       return cmdInit(a)

@@ -597,6 +597,12 @@ export class IntentStore {
     return (this.db.query('SELECT order_id AS id FROM order_records WHERE env = ? AND account = ? AND open').all(env, account) as { id: string }[]).map((r) => r.id)
   }
 
+  /** The orders of every account that tastytrade last reported with a status that is no end, for a note to the owner: nothing decides by it. */
+  notEnded(env: Env): string[] {
+    const rows = this.db.query('SELECT record FROM order_records WHERE env = ? AND open ORDER BY account, order_id').all(env) as { record: string }[]
+    return rows.map((r) => JSON.parse(r.record).order as Order).filter((o) => !!o.status && !isDone(o)).map((o) => o.id)
+  }
+
   /** The account's orders that were ever reported in this group, and every one that took the place of another. */
   ties(env: Env, account: string, group?: string): { id: string; complexOrderId?: string | null; replacesOrderId?: string | null }[] {
     return this.db

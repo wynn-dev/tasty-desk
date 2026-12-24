@@ -142,7 +142,7 @@ Use `tdsrv service stop`, `start` or `restart` to manage it. `tdsrv service unin
 
 Look for the expected environment and folder, `server running` with a PID and `readOnly on`. If the state is unknown, check again once the server answers. If it's off, stop the service with `tdsrv service stop` (system-wide, `sudo tdsrv service stop`) or press Ctrl-C in the foreground. Set `"readOnly": true` in the same `config.json`, restart and check again before connecting.
 
-Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock. It leaves service flags alone.
+Skip `init` on upgrades. `init --force` rebuilds the config from defaults plus the options you give it. It keeps the server ID and reuses the data path unless you specify another one. Only `--no-read-only` clears an existing config lock; a read-only switch set in an app stays on, and `init` says so. It leaves service flags alone, and says when it put the address, port or name back to the default.
 
 From 0.2.1, you can update the desktop app or server first. From 0.2.0, update both. A 0.2.0 app cannot cancel orders through a 0.2.2 server, nor a 0.2.2 app through a 0.2.0 server.
 
@@ -306,7 +306,7 @@ tdsrv update      prints where to download a new build (self-update is a stub fo
 tdsrv version
 ```
 
-`pair`, `devices`, `status` and `doctor` act on the server in your config; with `--simulator`, on the simulator that `start --simulator` runs.
+`pair`, `devices`, `status` and `doctor` act on the server in your config; with `--simulator`, on the simulator that `start --simulator` runs. A flag or word that a command doesn't take (`--readonly`, `read-only`) is refused before anything happens.
 
 ### Jobs
 

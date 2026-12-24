@@ -30,3 +30,11 @@ export async function updateAgentSettings(lock: Lock, c: Server, patch: Partial<
   // The server refuses to loosen settings that are no longer the ones checked here.
   return c.call('agent.update', { patch, settingsVersion })
 }
+
+/** Pairing with a server and forgetting one replace or remove this device's key: refused while the app is locked. */
+export function whileUnlocked<A extends unknown[], R>(lock: Pick<AppLock, 'assertUnlocked'>, change: (...args: A) => R): (...args: A) => R {
+  return (...args) => {
+    lock.assertUnlocked()
+    return change(...args)
+  }
+}

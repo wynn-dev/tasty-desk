@@ -158,6 +158,7 @@ test('protection cannot change while locked, and loosening it asks for Touch ID 
     })
   const prompts = () => hooks(a, (t) => t.prompts.length)
   const n = await prompts()
+  const device = (await page.evaluate(() => window.tasty.server())).deviceId
 
   // Tightening, and agent changes that still need approval per order: no prompt.
   expect(await api('updateSettings', { readOnly: true })).toBeNull()
@@ -186,11 +187,15 @@ test('protection cannot change while locked, and loosening it asks for Touch ID 
     ['regenerateAgentToken', undefined],
     ['copyAgent', 'token'],
     ['updateLock', { enabled: false }],
-    ['updateLock', { orderAuth: 'unlock' }]
+    ['updateLock', { orderAuth: 'unlock' }],
+    // The server and this device's key stay too.
+    ['pairServer', { link: a.server.pair('all').link }],
+    ['forgetServer', undefined]
   ] as const)
     expect(await api(m, p), m).toMatch(/locked/i)
   expect(await prompts()).toBe(n + 2)
   expect(await state()).toEqual(before)
+  expect(await page.evaluate(() => window.tasty.server())).toMatchObject({ state: 'connected', deviceId: device })
 
   // Unlocked and confirmed: applied.
   await page.getByRole('button', { name: /^Unlock with/ }).click()

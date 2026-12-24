@@ -19,6 +19,7 @@ import { ensureSparks, sparkShown, sparkTick, sparkline } from '../lib/sparks'
 import { clientRef, conn } from '../lib/conn'
 import { FixedList } from './FixedList'
 import { CanvasGrid, type GridColumn, type SkContext } from './grid/CanvasGrid'
+import type { ScrollHandle } from './grid/openAt'
 import type { GridPalette } from './grid/textCache'
 import { useDark, usePalette, useGridMode } from './theme'
 import { ListSheet, ManageLists, type ListSheetOf } from './ManageLists'
@@ -114,23 +115,14 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
   return (
     <div ref={box} className="panel grow" data-testid={testID}>
       <div className="paneHead">
-        <UI.Scroll axis="x" style={{ flex: 1 }}>
-          <div className="row" style={{ gap: 6 }}>
-            {lists.lists.map((l) => (
-              <button
-                key={l.name}
-                type="button"
-                className={l.name === list?.name ? 'chip chipOn' : 'chip'}
-                onClick={() => {
-                  if (l.name !== list?.name) act('list')
-                  ui.set((s) => ({ ...s, watchlist: l.name }))
-                }}
-              >
-                {l.name.toUpperCase()}
-              </button>
-            ))}
-          </div>
-        </UI.Scroll>
+        <ListNames
+          names={lists.lists.map((l) => l.name)}
+          open={list?.name}
+          onOpen={(name) => {
+            if (name !== list?.name) act('list')
+            ui.set((s) => ({ ...s, watchlist: name }))
+          }}
+        />
         <button type="button" className="iconBtn" disabled={!!locked} aria-label={view.head === 'done' ? 'Done' : 'Edit watchlist'} data-testid="watch-edit" onClick={() => act(view.head)}>
           {view.head === 'done' ? 'DONE' : 'EDIT'}
         </button>
@@ -194,6 +186,41 @@ export function Watchlist({ dense, openTab, testID = 'watchlist' }: { dense?: bo
       </TallSheet>
       <ListSheet sheet={sheet} lists={lists.lists} onClose={() => setSheet(null)} />
       <SymbolSearch open={search} onClose={() => setSearch(false)} list={list?.name ?? 'Main'} />
+    </div>
+  )
+}
+
+/** The lists' names. The open one is scrolled into view, also when it was only just made. */
+export function ListNames({ names, open, onOpen }: { names: string[]; open?: string; onOpen: (name: string) => void }) {
+  const host = useRef<HTMLDivElement | null>(null)
+  const scroller = useRef<ScrollHandle | null>(null)
+  const row = useRef<HTMLDivElement | null>(null)
+  const on = useRef<HTMLButtonElement | null>(null)
+  const { w } = useSize(host)
+  const at = open === undefined ? -1 : names.indexOf(open)
+  useEffect(() => {
+    if (at < 0 || !w) return
+    // after the names are laid out: a scroll view clamps to the content it has
+    const r = requestAnimationFrame(() => {
+      if (!row.current || !on.current) return
+      const all = row.current.getBoundingClientRect()
+      const name = on.current.getBoundingClientRect()
+      const x = name.left - all.left - (w - name.width) / 2
+      scroller.current?.scrollTo({ x: Math.max(0, Math.min(x, all.width - w)), y: 0, animated: false })
+    })
+    return () => cancelAnimationFrame(r)
+  }, [open, at, w])
+  return (
+    <div ref={host} style={{ flex: 1, minWidth: 0 }}>
+      <UI.Scroll axis="x" ref={scroller as never}>
+        <div ref={row} className="row" style={{ gap: 6, width: 'max-content' }}>
+          {names.map((name) => (
+            <button key={name} ref={name === open ? on : undefined} type="button" className={name === open ? 'chip chipOn' : 'chip'} onClick={() => onOpen(name)}>
+              {name.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      </UI.Scroll>
     </div>
   )
 }

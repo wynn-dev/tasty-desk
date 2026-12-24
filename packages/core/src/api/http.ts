@@ -87,6 +87,10 @@ export const isIdempotent = (method: string) => method === 'GET' || method === '
 /** Refresh the access token before a mutation when it has less than this left. */
 const MUTATION_TOKEN_MARGIN_MS = 5 * 60_000
 
+/** A read without an answer for this long is asked again on a new connection, and for a while so is every other. */
+const QUIET_MS = 3000
+const NEW_CONNECTIONS_MS = 60_000
+
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>
 
 /**
@@ -102,6 +106,9 @@ type FetchLike = (input: string, init: RequestInit) => Promise<Response>
  *   silently repeats a PUT or DELETE when one closes before an answer;
  * - a network error, a timeout, a 5xx, a 3xx or an unreadable/malformed 2xx
  *   body is flagged `uncertain` so callers reconcile instead of resending.
+ *
+ * Pooled connections can be dead without being closed (a Wi-Fi or VPN switch):
+ * see `read`.
  */
 export class HttpTransport implements Transport {
   private token: { value: string; expiresAt: number } | null = null
@@ -109,6 +116,8 @@ export class HttpTransport implements Transport {
   private refusal: ApiError | null = null
   retryAt = 0
   private closed = false
+  /** Until then reads don't trust pooled connections. */
+  private newConnectionsUntil = 0
   private fetchImpl: FetchLike
 
   constructor(
@@ -175,6 +184,32 @@ export class HttpTransport implements Transport {
     this.onLoginRefused(err)
   }
 
+  /**
+   * One read. A connection that says nothing may be dead, or tastytrade is
+   * slow: ask once more on a new connection and take whichever answers first,
+   * so a slow answer still counts.
+   */
+  private async read(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
+    const over = new AbortController()
+    const send = (more: RequestInit = {}) => this.fetchImpl(url, { ...init, ...more, signal: AbortSignal.any([over.signal, AbortSignal.timeout(15_000)]) })
+    // Reading the body can fail too (connection reset mid-response).
+    const whole = async (res: Response) => ({ res, text: await res.text() })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      if (Date.now() < this.newConnectionsUntil) return await whole(await send({ keepalive: false }))
+      const first = send()
+      const quiet = new Promise<true>((r) => (timer = setTimeout(r, QUIET_MS, true)))
+      if ((await Promise.race([first, quiet])) !== true) return await whole(await first)
+      this.newConnectionsUntil = Date.now() + NEW_CONNECTIONS_MS
+      return await Promise.any([first.then(whole), send({ keepalive: false }).then(whole)]).catch((e: AggregateError) => {
+        throw e.errors[0]
+      })
+    } finally {
+      clearTimeout(timer)
+      over.abort()
+    }
+  }
+
   private async refresh(): Promise<string> {
     for (let attempt = 0; ; attempt++) {
       let res: Response
@@ -189,6 +224,8 @@ export class HttpTransport implements Transport {
             client_secret: this.creds.clientSecret
           }),
           redirect: 'manual',
+          // Rare, and every request waits for it: never on a connection that may be dead.
+          keepalive: false,
           signal: AbortSignal.timeout(15_000)
         })
         if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))
@@ -208,7 +245,12 @@ export class HttpTransport implements Transport {
       if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed && (await this.pause(res.status, attempt))) continue
       // 400/401 here means the refresh token or secret is bad. Do not loop:
       // repeated failed logins get the IP blocked for hours.
-      const err = parseError(res.status, body)
+      let err = parseError(res.status, body)
+      if (res.status === 400 || res.status === 401) {
+        const said = err
+        err = new ApiError(`tastytrade refused the stored login (${said.message}). Run \`tdsrv login\` on the server.`, said.status, said.code, said.errors, false, said.body)
+        err.cause = said
+      }
       this.onAuthError(err)
       throw err
     }
@@ -230,7 +272,8 @@ export class HttpTransport implements Transport {
       let res: Response
       let text: string
       try {
-        res = await this.fetchImpl(`${this.base}${path}${buildQuery(opts.query)}`, {
+        const url = `${this.base}${path}${buildQuery(opts.query)}`
+        const init: RequestInit = {
           method,
           headers: {
             Authorization: `Bearer ${token}`,
@@ -239,14 +282,15 @@ export class HttpTransport implements Transport {
             ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {})
           },
           body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-          redirect: 'manual',
+          redirect: 'manual'
+        }
+        if (idempotent) ({ res, text } = await this.read(url, init))
+        else {
           // Bun repeats a PUT or DELETE by itself when the pooled socket it used
           // closes before an answer. A mutation gets a connection of its own.
-          ...(idempotent ? {} : { keepalive: false }),
-          signal: AbortSignal.timeout(idempotent ? 15_000 : 20_000)
-        })
-        // Reading the body can fail too (connection reset mid-response).
-        text = await res.text()
+          res = await this.fetchImpl(url, { ...init, keepalive: false, signal: AbortSignal.timeout(20_000) })
+          text = await res.text()
+        }
       } catch (e) {
         if (idempotent && attempt < 3 && !this.closed) {
           await sleep(backoff(attempt))

@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom'
 import { isBuy, resolveAction, roundToTick, tickFor, tooSmall } from '@shared/orders'
 import { nameOf, nameOfSymbol } from '@shared/symbols'
 import { changedExits, changedLine } from '@tasty-desk/core/changed'
-import { isDone, orderStatus } from '@tasty-desk/core/orderStatus'
+import { isDone, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
 import { describeRequest, plainWords, priceText } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
 import { resultVerdict } from '@shared/results'
@@ -954,7 +954,7 @@ export function OutcomeBox({ intent, error }: { intent?: OrderIntent; error?: st
     // an order that ended without filling whole is no success, whoever ended it, nor is one whose reports disagree, nor a change whose result is not known
     // `broker.status` is in words: "Cancelled, 5 of 10 filled"
     const own = intent.broker && (intent.broker.orders.find((x) => x.id === id) ?? { status: intent.broker.status ?? '' })
-    const good = [changed, ...exits].every((x) => !x || x.tone === 'ok') && (!!changed || !own || (!('uncertain' in own && own.uncertain) && (!isDone(own) || orderStatus(own) === 'Filled')))
+    const good = [changed, ...exits].every((x) => !x || x.tone === 'ok') && (!!changed || !own || (!isUnconfirmed(own) && (!isDone(own) || orderStatus(own) === 'Filled')))
     return (
       <div className={good ? 'ok-box' : 'warn-box'}>
         {text}

@@ -125,3 +125,14 @@ it('a sent order whose reports disagree is no success: it stays until they agree
   expect(line(at({ uncertain, status: 'Cancelled', filledQuantity: 4 }))).toEqual([['warn', 'Sent #7 · Cancelled, 4 filled, unconfirmed', undefined]])
   expect(line(at({ uncertain }, 'replace'))).toEqual([['warn', 'Change sent · Live, unconfirmed', undefined]])
 })
+
+it.each(['place', 'replace'])('an accepted %s keeps its warning after the individual read answers 404', (operation) => {
+  const sent = order({ operation, broker: { orderId: '7', orders: [{ id: '7', status: 'Live' }] } })
+  const result = { id: sent.id, accountNumber: sent.accountNumber, at: 20, intent: sent }
+  for (const flags of [{ uncertain: 'the last list of live orders leaves it out' }, { notFound: true }]) {
+    const latest = order({ operation, broker: { orderId: '7', orders: [{ ...sent.broker!.orders[0], ...flags }] } })
+    expect(orderResults([result], new Map([[sent.id, latest]]))).toMatchObject([
+      { kind: 'warn', text: `${operation === 'place' ? 'Sent #7' : 'Change sent'} · Live, unconfirmed`, fadeAt: undefined }
+    ])
+  }
+})

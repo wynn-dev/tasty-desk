@@ -1,6 +1,6 @@
 import type { LostExit } from '@tasty-desk/core/brackets'
 import { cancelResultText } from '@tasty-desk/core/cancels'
-import { orderStatusText } from '@tasty-desk/core/orderStatus'
+import { isUnconfirmed, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { describeIntent, plainWords } from '@tasty-desk/core/orderWords'
 import { cancelFailure, cancelResults, cancelWaiting, endedOtherwise, outcomeWords, sendFailure } from './cancels'
 import type { OrderIntent } from './types'
@@ -75,8 +75,10 @@ export function verdict(i: OrderIntent): Verdict {
   if (i.operation === 'cancel') return { kind: 'ok', ...parts(cancelWaiting(i) ? 'Cancel requested, not confirmed yet' : 'Cancelled', ',') }
   const text = i.operation === 'replace' ? 'Change sent' : `Sent${i.broker?.orderId ? ` #${i.broker.orderId}` : ''}`
   const own = i.broker?.orders?.find((o) => o.id === i.broker!.orderId)
-  // it stays for as long as tastytrade's reports of the order disagree
-  return own?.uncertain ? { kind: 'warn', ...parts(`${text} · ${orderStatusText(own)}`, ' · ') } : { kind: 'ok', text }
+  if (!own || !isUnconfirmed(own)) return { kind: 'ok', text }
+  // Keep the warning in the part of the status bar that cannot be cut short.
+  const warning = `${text} · ${orderStatusText(own)}`
+  return { kind: 'warn', ...(own.notFound ? { text: warning } : parts(warning, ' · ')) }
 }
 
 /** What came of `r` as its intent is by now. The server's word on it beats why this app thought it was not sent. */

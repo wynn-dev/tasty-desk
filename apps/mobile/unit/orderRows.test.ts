@@ -47,6 +47,7 @@ describe('order rows', () => {
     const o = order({ orderType: orderType as never, ...x })
     expect([priceOf(o), linePrice(o), lineLabel(o)]).toEqual([row, line, label])
     // on the chart too, one whose reports disagree is not shown as certain
+    expect(lineLabel({ ...o, notFound: true })).toBe(`${label}, unconfirmed`)
     expect(lineLabel({ ...o, uncertain: 'x' })).toBe(`${label}, unconfirmed`)
   })
 

@@ -1,6 +1,6 @@
 import type { ChartState, OrderLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order } from '@shared/types'
-import { isDone, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { isDone, isUnconfirmed, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { leftOf, unknownPrices } from '@tasty-desk/core/orderWords'
 
@@ -138,7 +138,7 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'
     const quantity = leftOf(o, leg)
     const base = { quantity, side, cancellable: may && o.cancellable } as const
-    const label = (...words: string[]) => [...words, ...(o.uncertain ? ['unconfirmed'] : [])].join(', ')
+    const label = (...words: string[]) => [...words, ...(isUnconfirmed(o) ? ['unconfirmed'] : [])].join(', ')
     if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: label('STP'), draggable: may && canChangeOrder(o) })
     else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: label('LMT'), draggable: may && canChangeOrder(o) })
     else if (o.orderType === 'Stop Limit' && (o.price ?? o.stopTrigger) !== undefined) {

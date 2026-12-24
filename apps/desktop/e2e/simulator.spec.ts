@@ -127,7 +127,7 @@ test('an edit after review invalidates it: nothing unreviewed can be sent', asyn
   await expect(ticket.getByRole('button', { name: /^Send/ })).toBeVisible()
   await expect(ticket.locator('.review-frozen')).toContainText('Account 5WT00001')
   // change the quantity: the review is gone, Send with it
-  await ticket.locator('input[type="number"]').first().fill('3')
+  await ticket.getByRole('textbox', { name: 'Quantity' }).fill('3')
   await expect(ticket.getByRole('button', { name: /^Send/ })).toHaveCount(0)
   await expect(ticket.getByRole('button', { name: 'Review' })).toBeVisible()
 })

@@ -138,6 +138,68 @@ test('C2: plain Enter in a field reviews but never sends; ⌘↵ or the Send but
   expect((await dispatched(page, 'MSFT')).sent).toBe(1)
 })
 
+test('after a click on Review the focus is on the review: no plain or held key sends, and ⌘↵ does', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const { ticket, priceInput } = await reviewedTicket(page, 'MSFT')
+  const [review, send] = [ticket.getByRole('button', { name: /^Review/ }), ticket.getByRole('button', { name: /^Send/ })]
+  const frozen = ticket.locator('.review-frozen')
+  await expect(frozen).toBeFocused()
+  // announced, without the seconds that count down beside it
+  await expect(ticket.getByRole('status').first()).toContainText('Buy to Open 1 MSFT')
+  await expect(ticket.getByRole('status', { name: 'No warnings' }).or(ticket.getByRole('status').filter({ hasText: 'No warnings' }))).toBeVisible()
+  await expect(ticket.getByRole('status').filter({ hasText: 'Review valid' })).toHaveCount(0)
+  for (const key of ['Enter', ' ']) {
+    await page.keyboard.press(key)
+    await page.keyboard.press(key)
+    await ticket.getByRole('button', { name: 'Edit order' }).click()
+    // held from Review on, until well after Send is there
+    await review.focus()
+    await page.keyboard.down(key)
+    if (key === ' ') await page.keyboard.up(key)
+    await expect(send).toBeVisible()
+    for (let n = 0; n < 8; n++) {
+      await page.keyboard.down(key)
+      await page.waitForTimeout(40)
+    }
+    await page.keyboard.up(key)
+    await expect(frozen).toBeFocused()
+  }
+  await page.waitForTimeout(500)
+  expect((await dispatched(page, 'MSFT')).sent).toBe(0)
+  await page.keyboard.press('Meta+Enter')
+  await expect(ticket.locator('.ok-box')).toContainText('Sent')
+  expect((await dispatched(page, 'MSFT')).sent).toBe(1)
+  await expect(ticket.getByRole('status').filter({ hasText: 'Sent' })).toBeVisible()
+  // whoever went on to another panel keeps the focus there
+  await ticket.getByRole('button', { name: 'New order' }).click()
+  await a.app.evaluate(({ ipcMain }) => {
+    const real = (ipcMain as any)._invokeHandlers.get('order:preview')
+    ipcMain.removeHandler('order:preview')
+    ipcMain.handle('order:preview', async (...args) => (await new Promise((r) => setTimeout(r, 700)), real(...args)))
+  })
+  await priceInput.fill('2')
+  await review.click()
+  const other = panel(page, 'watchlist').locator('.symbol-input input').first()
+  await other.click()
+  await expect(send).toBeVisible()
+  await expect(other).toBeFocused()
+})
+
+test('a refused review is announced', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const ticket = panel(page, 'ticket')
+  await pickSymbol(ticket, 'MSFT')
+  await expect(ticket.locator('.legs')).toContainText('MSFT')
+  await ticket.locator('.price-row input').fill('1')
+  await ticket.locator('label', { hasText: 'Action' }).locator('select').selectOption('Sell to Close')
+  await ticket.getByRole('button', { name: 'Review' }).click()
+  await expect(ticket.getByRole('alert')).toContainText('MSFT')
+})
+
 test('H1: separate Enter presses after a successful send create no new review and no new order', async () => {
   a = await launch()
   const { page } = a
@@ -375,7 +437,7 @@ test('H3: a staged Close is dropped when its position changes, and cached positi
   const aapl = positions.locator('tbody tr', { hasText: /^AAPL/ }).first()
   await aapl.getByRole('button', { name: 'Close' }).click()
   await expect(ticket.locator('.legs')).toContainText('AAPL')
-  await expect(ticket.locator('input[type="number"]').first()).toHaveValue('100')
+  await expect(ticket.getByRole('textbox', { name: 'Quantity' })).toHaveValue('100')
   // the position changes (a fill): the staged close is no longer right
   const mkt = { orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 10, action: 'Buy to Open' }] }
   expect((await placeOrder(page, mkt)).ok).toBe(true)
@@ -414,6 +476,33 @@ test('H13/H14: Orders shows the exact frozen change (price, account, environment
   await page.waitForTimeout(300)
   const replaces = await page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.operation === 'replace' && i.dispatch !== undefined).length)
   expect(replaces).toBe(0)
+})
+
+test('Orders: a click on the price and typing replace it, and only a plain price above zero is reviewed', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await placeOrder(page, order(6, 'AAPL'))
+  await showTab(page, 'Orders')
+  const orders = panel(page, 'orders')
+  await orders.getByRole('button', { name: /^Working/ }).click()
+  await orders.locator('tbody tr', { hasText: 'AAPL' }).first().locator('.clickable').click()
+  const input = orders.getByLabel('New limit price')
+  await page.keyboard.type('5')
+  await expect(input).toHaveValue('5')
+  await input.press('Escape')
+  await orders.locator('tbody tr', { hasText: 'AAPL' }).first().locator('.clickable').click()
+  await input.click()
+  await page.keyboard.type('7')
+  await expect(input).toHaveValue('7')
+  for (const bad of ['0', ' ', '1e3', '0x10', '-5']) {
+    await input.fill(bad)
+    await input.press('Enter')
+    await expect(orders.locator('.price-change')).toContainText('Enter a limit price')
+  }
+  await input.fill('5.5')
+  await input.press('Enter')
+  await expect(orders.locator('.frozen-change')).toContainText('to 5.50')
 })
 
 test('H14: the ticket shows and sends the exact limit price, not a rounded one', async () => {

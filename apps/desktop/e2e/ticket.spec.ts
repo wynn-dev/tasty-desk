@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { clickOption, expectConnected, launch, pairPhone, panel, phoneCancels, pickSymbol, showTab, type Launched } from './app'
 
 // The ticket never keeps a price, size or side from something else
@@ -597,4 +597,210 @@ test('a bracket exit changed on another device after the entry filled is on the 
   } finally {
     phone.close()
   }
+})
+
+/** Click the middle of a box, as a hand does, and type. */
+async function typeInto(page: Page, box: Locator, text: string) {
+  await box.click()
+  await page.keyboard.type(text)
+}
+
+/** Roll the wheel over a box that has the focus. */
+async function wheelOver(page: Page, box: Locator) {
+  await box.click()
+  for (let n = 0; n < 6; n++) await page.mouse.wheel(0, 40)
+  for (let n = 0; n < 30; n++) await page.mouse.wheel(0, 4)
+  await page.waitForTimeout(300)
+}
+
+test('Quantity: a click and typing replace the number, the wheel scrolls the ticket, and what is no quantity is refused', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(900, 600))
+  await page.waitForFunction(() => window.innerHeight <= 600)
+  await pickSymbol(t.ticket, 'AAPL')
+  await expect(t.review).toContainText('AAPL')
+  await t.price.fill('1')
+  for (const n of ['1', '5', '12']) {
+    await typeInto(page, t.qty, n)
+    await expect(t.qty).toHaveValue(n)
+    await expect(t.review).toContainText(new RegExp(`BUY TO CLOSE ${n} AAPL|BUY ${n} AAPL`))
+    await t.price.click()
+  }
+  // clicked twice, or again while still in the box: the number is replaced too
+  await t.qty.click()
+  await t.qty.click()
+  await page.keyboard.type('3')
+  await expect(t.qty).toHaveValue('3')
+  await typeInto(page, t.qty, '30')
+  await expect(t.qty).toHaveValue('30')
+  // the arrows still put a cursor in it
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.type('5')
+  await expect(t.qty).toHaveValue('350')
+  await typeInto(page, t.qty, '30')
+
+  // the wheel, on a reviewed order: the number, the review and the button stay, and the ticket scrolls
+  await t.review.click()
+  await expect(t.send).toContainText(/30 AAPL/)
+  const body = t.ticket.locator('.ticket-body')
+  await body.evaluate((el) => el.scrollTo(0, 0))
+  await wheelOver(page, t.qty)
+  await expect(t.qty).toHaveValue('30')
+  await expect(t.send).toContainText(/30 AAPL/)
+  expect(await body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+
+  // up and down step it, and the next key replaces
+  await t.qty.press('ArrowUp')
+  await expect(t.qty).toHaveValue('31')
+  await page.keyboard.type('4')
+  await expect(t.qty).toHaveValue('4')
+  await t.qty.press('ArrowDown')
+  await expect(t.qty).toHaveValue('3')
+
+  // empty stays empty, and nothing is guessed
+  for (const [bad, why] of [['', 'Enter a quantity'], ['1e3', 'Enter a valid quantity'], ['-5', 'Enter a valid quantity'], ['0x10', 'Enter a valid quantity'], ['1,000', 'Enter a valid quantity'], ['0', 'Enter a valid quantity']] as const) {
+    await t.qty.click()
+    if (bad) await page.keyboard.type(bad)
+    else await page.keyboard.press('Backspace')
+    await expect(t.qty).toHaveValue(bad)
+    await expect(t.review).toBeDisabled()
+    await expect(t.review).toContainText(why)
+    await page.keyboard.press('Enter')
+    await t.price.click()
+  }
+  // a part of a share is a quantity, a part of a contract is not
+  await typeInto(page, t.qty, '1.5')
+  await expect(t.review).toContainText('1.5 AAPL')
+  await expect(t.review).toBeEnabled()
+  await stageCalls(page, [{ strike: 0, side: 'buy' }])
+  await expect(t.review).toContainText('BUY 1 SPY')
+  await typeInto(page, t.qty, '1.5')
+  await expect(t.review).toBeDisabled()
+  await expect(t.review).toContainText('Enter a whole quantity')
+})
+
+test('Leg ratio: a click and typing replace it, the wheel leaves it alone, and it can be empty', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await stageCalls(page, [{ strike: 0, side: 'buy' }, { strike: 1, side: 'sell' }])
+  const ratio = t.ticket.locator('table.legs tbody tr').nth(1).locator('input')
+  await typeInto(page, ratio, '2')
+  await expect(ratio).toHaveValue('2')
+  await ratio.press('Backspace')
+  await expect(ratio).toHaveValue('')
+  await expect(t.review).toBeDisabled()
+  await expect(t.review).toContainText('Enter a whole ratio for each leg')
+  await page.keyboard.type('2')
+  await expect(ratio).toHaveValue('2')
+  await wheelOver(page, ratio)
+  await expect(ratio).toHaveValue('2')
+  await t.price.fill('0.5')
+  await t.review.click()
+  await expect(t.ticket.locator('.review-frozen')).toContainText('Sell to Open 2 ')
+  for (const bad of ['1e1', '-3', '1.5']) {
+    await typeInto(page, ratio, bad)
+    await expect(ratio).toHaveValue(bad)
+    await expect(t.review).toBeDisabled()
+    await t.price.click()
+  }
+})
+
+test('a click on the words or the space around Price effect and Limit price changes neither', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await stageCalls(page, [{ strike: 0, side: 'sell' }, { strike: 1, side: 'buy' }])
+  await t.ticket.getByRole('button', { name: 'Mid', exact: true }).click()
+  await t.review.click()
+  await expect(t.send).toContainText(' CR · ')
+  const said = await t.send.textContent()
+  const price = await t.price.inputValue()
+  for (const name of ['Price effect', 'Limit price']) {
+    const words = t.ticket.locator('.form-grid').getByText(name)
+    await words.click()
+    await words.click()
+    // the space right of the words
+    const row = (await words.locator('xpath=ancestor-or-self::*[parent::*[contains(@class,"form-grid")]]').boundingBox())!
+    await page.mouse.click(row.x + row.width - 2, row.y + 4)
+    await expect(t.price).toHaveValue(price)
+    expect(await t.send.textContent()).toBe(said)
+  }
+  // a screen reader names both
+  await expect(t.ticket.getByRole('textbox', { name: 'Limit price' })).toHaveValue(price)
+  await expect(t.ticket.getByRole('group', { name: 'Price effect' }).getByRole('button')).toHaveText(['Debit', 'Credit'])
+})
+
+test('stop trigger, take profit and stop loss: a click and typing replace the price, and only a plain price is one', async () => {
+  const page = await open()
+  const t = ticketOf(page)
+  await pickSymbol(t.ticket, 'MSFT')
+  await expect(t.review).toContainText('MSFT')
+  await t.type.selectOption('Stop Limit')
+  await t.price.fill('900')
+  await expect(t.review).toContainText('Enter a stop trigger')
+  await t.stop.fill('890')
+  await typeInto(page, t.stop, '895')
+  await expect(t.stop).toHaveValue('895')
+  await expect(t.review).toContainText('895')
+  for (const bad of ['0', '8e2', '-1']) {
+    await t.stop.fill(bad)
+    await expect(t.review).toBeDisabled()
+    await expect(t.review).toContainText('Enter a valid stop trigger')
+  }
+  await t.type.selectOption('Limit')
+  await t.ticket.getByRole('checkbox', { name: /Attach take-profit/ }).check()
+  for (const [name, bad] of [['Take profit', '1e3'], ['Stop loss', '0x10']] as const) {
+    const box = t.ticket.getByLabel(name)
+    await box.fill('950')
+    await typeInto(page, box, '960')
+    await expect(box).toHaveValue('960')
+    await box.fill(bad)
+    await expect(t.review).toBeDisabled()
+    await expect(t.review).toContainText(`Enter a valid ${name.toLowerCase()}`)
+    // a space is none
+    await box.fill(' ')
+    await expect(t.review).toBeEnabled()
+  }
+  // the date of a GTD order is no number box, and the wheel leaves it alone too
+  await t.tif.selectOption('GTD')
+  const date = t.ticket.locator('input[type="date"]')
+  await date.fill('2027-03-15')
+  await wheelOver(page, date)
+  await expect(date).toHaveValue('2027-03-15')
+})
+
+test('settings and chart: a number is replaced by typing, left alone by the wheel, and only a plain number counts', async () => {
+  const page = await open()
+  const chart = panel(page, 'chart')
+  await pickSymbol(chart, 'SPY')
+  await chart.locator('.ind-btn').click()
+  await chart.locator('.ind-filter').fill('SMA')
+  await chart.locator('.ind-list button').first().click()
+  const params = chart.locator('.ind-params')
+  if (!(await params.count())) await chart.getByRole('button', { name: /^Edit / }).first().click()
+  const length = params.locator('input.num').first()
+  const was = await length.inputValue()
+  await wheelOver(page, length)
+  await expect(length).toHaveValue(was)
+  await typeInto(page, length, '34')
+  await expect(length).toHaveValue('34')
+  await expect(chart.locator('.ind-head').first()).toContainText('34')
+  await length.press('ArrowUp')
+  await expect(chart.locator('.ind-head').first()).toContainText('35')
+  await length.fill('1e2')
+  await expect(chart.locator('.ind-head').first()).toContainText('35')
+  await length.blur()
+  await expect(length).toHaveValue('35')
+  await chart.locator('.ind-btn').click()
+
+  await page.locator('.agents-btn').click()
+  const cap = page.locator('input[name="agent-max-notional"]')
+  const before = await cap.inputValue()
+  await typeInto(page, cap, '1e9')
+  await cap.press('Enter')
+  await expect(cap).toHaveValue(before)
+  await typeInto(page, cap, '750')
+  await cap.press('Enter')
+  await expect(cap).toHaveValue('750')
+  await expect.poll(() => page.evaluate(async () => (await (window as any).tasty.agentStatus()).settings.maxNotional)).toBe(750)
 })

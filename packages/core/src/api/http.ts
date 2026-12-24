@@ -1,3 +1,4 @@
+import { holdSecret } from '../blank'
 import type { Env } from '../types'
 
 export const USER_AGENT = 'tasty-desk/0.1.0'
@@ -127,6 +128,9 @@ export class HttpTransport implements Transport {
     opts: { fetch?: FetchLike; base?: string } = {}
   ) {
     this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init))
+    // An error can repeat the request it answers: see blank.ts.
+    holdSecret('client secret', creds.clientSecret)
+    holdSecret('refresh token', creds.refreshToken)
     if (opts.base) this.baseOverride = opts.base
   }
 
@@ -260,6 +264,7 @@ export class HttpTransport implements Transport {
         throw new ApiError(`Token refresh failed: ${(e as Error).message}`, 0)
       }
       if (res.ok && typeof body?.access_token === 'string' && body.access_token) {
+        holdSecret('access token', body.access_token)
         const ttl = Number(body.expires_in ?? 900) * 1000
         this.token = { value: body.access_token, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 900_000) }
         return body.access_token

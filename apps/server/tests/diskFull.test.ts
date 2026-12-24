@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import type { ServerAlarm } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
 import { DB_FILE, RESERVE_FILE } from '../src/paths'
-import { RESERVE_BYTES } from '../src/reserve'
+import { DiskReserve, RESERVE_BYTES } from '../src/reserve'
 import { device, fixture, limitBuy, rawOrder } from './fakeBroker'
-import { cancelOrder, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+import { cancelOrder, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
 // On a really full disk: this file runs itself again with its temporary folder
 // on a small one, ext4 where it may mount that (as on CI), else in memory.
@@ -58,8 +58,11 @@ else
     let h: Harness | undefined
     let t: TestClient
     let alarms: ServerAlarm[]
+    let poll: Timer | undefined
     const start = async () => {
-      h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 1000, cancelsPerMinute: 1000 } as never }, { diskPollMs: 100 })
+      h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 1000, cancelsPerMinute: 1000 } as never })
+      const { server } = h
+      poll = setInterval(() => (server as any).checkDisk(), 100)
       await waitFor(() => h!.server.session.brokerage?.isReady && !h!.server.session.brokerage.accountUnavailable(A1))
       h.server.session.sim!.matching = false
       t = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
@@ -75,6 +78,7 @@ else
 
     beforeEach(() => rmSync(junk, { force: true }))
     afterEach(async () => {
+      clearInterval(poll)
       rmSync(junk, { force: true })
       t?.client.close()
       await h?.close()
@@ -101,6 +105,87 @@ else
       rmSync(junk)
       await waitFor(() => held(h!.config.dataDir) === RESERVE_BYTES)
       expect((await t.client.submitIntent({ accountNumber: A1, intentId: reviewed.id })).outcome).toBe('accepted')
+    })
+
+    it('orders are refused on a full disk also when the database file still has room inside', async () => {
+      await start()
+      const reviewed = await t.client.preview({ accountNumber: A1, order: limitBuy() })
+      // Past SQLite's checkpoint, so that it writes over its side file from the start again.
+      for (let i = 0; i < 1100; i++) h!.store.setKv('x', i)
+      fill()
+      await expect(t.client.submitIntent({ accountNumber: A1, intentId: reviewed.id })).rejects.toThrow("The server's disk is full")
+      await expect(t.client.preview({ accountNumber: A1, order: limitBuy() })).rejects.toThrow("The server's disk is full")
+      expect(sent()).toEqual([])
+    })
+
+    it('a device can sign in on a full disk and cancel, also a phone that is first marked as needing a trade key', async () => {
+      await start()
+      const orderId = await place()
+      const phone = await pairClient(h!, ['read'], 'ios')
+      h!.store.db.exec('UPDATE devices SET needs_trade_key = 0')
+      for (const x of [t, phone]) x.client.close()
+      fill()
+      for (const [x, platform] of [[t, undefined], [phone, 'ios']] as const) {
+        const again = newClient(h!.url, x.signer, x.deviceId, platform)
+        try {
+          again.connect()
+          await waitFor(() => again.state === 'ready')
+          if (x === t) expect((await cancelOrder(again, { accountNumber: A1, orderId, clientRequestId: id() })).outcome).toBe('accepted')
+        } finally {
+          again.close()
+        }
+      }
+      expect(h!.store.device(phone.deviceId)!.needsTradeKey).toBe(true)
+      expect(sent()).toEqual(['POST', 'DELETE'])
+    })
+
+    it("an agent's cancel that the owner approves goes out on a full disk", async () => {
+      await start()
+      const orderId = await place()
+      h!.server.agents.update({ enabled: true, requireApproval: true, accounts: [A1], allowedInstrumentTypes: ['Equity'], permissions: { 'orders:modify': true } } as never, (write) => write())
+      const { token, url } = h!.server.agents.revealToken()
+      t.client.on('approval', (a) => {
+        fill()
+        void t.client.call('approvals.respond', { id: a.id, approved: true })
+      })
+      fill()
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cancel_order', arguments: { accountNumber: A1, orderId, requestId: id() } } })
+      })
+      expect(await res.text()).toContain('accepted')
+      expect(sent()).toEqual(['POST', 'DELETE'])
+      expect(h!.store.recentAudit('device', 10).find((e) => e.tool === 'agent.approval')?.outcome).toBe('ok')
+    })
+
+    it('other commands leave the space for cancels alone, and the server can start with it', async () => {
+      await start()
+      const { configDir } = h!
+      const { dataDir } = h!.config
+      h!.store.claim('simulator', () => {})
+      const tdsrv = (...args: string[]) => Bun.spawn([process.execPath, join(import.meta.dir, '../src/cli.ts'), ...args, '--config', configDir], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' })
+      fill()
+      expect(await tdsrv('status', '--json').exited).toBe(0)
+      const second = tdsrv('start')
+      expect(await new Response(second.stderr).text()).toContain('A server is already running')
+      expect(held(dataDir)).toBe(RESERVE_BYTES)
+
+      t.client.close()
+      await h!.server.stop()
+      h!.store.close()
+      fill()
+      const server = tdsrv('start')
+      try {
+        let log = ''
+        for await (const chunk of server.stdout) if ((log += new TextDecoder().decode(chunk)).includes('listening')) break
+        expect(log).toContain('listening')
+        expect(held(dataDir)).toBeLessThan(RESERVE_BYTES)
+      } finally {
+        server.kill('SIGKILL')
+        await server.exited
+      }
+      h = undefined
     })
 
     it('every device hears once that the disk is almost full, also one that connects later', async () => {
@@ -146,6 +231,24 @@ else
       }
     })
 
+    it('a recheck of two unknown cancels on a full disk counts for both', async () => {
+      const f = fixture()
+      const engine = f.restart(f.store)
+      try {
+        engine.reconciler.stop()
+        f.store.reserve.fill()
+        const orders = [0, 1].map(() => String(f.broker.hold('A1', rawOrder()).id))
+        f.broker.script = () => ({ kind: 'unknown', reason: 'HTTP 503' })
+        const unknown: string[] = []
+        for (const orderId of orders) unknown.push((await engine.cancel(device(), { accountNumber: 'A1', orderId, clientRequestId: id() })).id)
+        fill()
+        for (const x of unknown) expect((await engine.recheck(x)).cancelAgain).toBeDefined()
+      } finally {
+        rmSync(junk, { force: true })
+        f.close()
+      }
+    })
+
     // The simulator forgets its orders in a restart, so these use the fake broker.
     for (const crash of [false, true])
       it(`50 cancels and five restarts on a full disk, where something else takes every byte that comes free, after ${crash ? 'a crash, on SQLite\'s side files' : 'a clean stop, when SQLite has to make its side files again'}`, async () => {
@@ -170,6 +273,7 @@ else
         let store: Store | undefined
         try {
           for (let from = 0; from < orders.length; from += 10) {
+            new DiskReserve(dir).makeRoomToOpen(() => {})
             store = new Store(dir)
             const engine = f.restart(store)
             for (const orderId of orders.slice(from, from + 10)) {

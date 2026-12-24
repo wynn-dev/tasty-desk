@@ -44,12 +44,12 @@ export class DiskReserve {
     }
   }
 
-  /** Take back what is missing, once there is room for it. Is all of it kept? */
+  /** Take back what is missing, once there is room for it. Is all of it kept, with room beside it? */
   fill(): boolean {
     try {
       const missing = RESERVE_BYTES - this.held
-      if (missing <= 0) return true
       if (this.free() < missing + MARGIN) return false
+      if (missing <= 0) return true
       const fd = openSync(this.path, 'a', 0o600)
       try {
         // Random, so that no file system stores less than all of it.
@@ -83,8 +83,10 @@ export class DiskReserve {
     }
   }
 
-  /** Before the database is opened. */
-  makeRoomToOpen() {
+  /** Before the server opens the database on a full disk. `first` throws when this process is not to be the server: any other would use up what is kept for cancels. */
+  makeRoomToOpen(first: () => void) {
+    if (!this.held || this.free() >= OPEN_BYTES) return
+    first()
     for (let n = 0; n < OPEN_BYTES && this.free() < OPEN_BYTES; n += STEP) if (!this.release()) return
   }
 

@@ -1,6 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { mapOrder, mapPosition } from '@tasty-desk/core'
+import { AccountStore, mapOrder, mapPosition } from '@tasty-desk/core'
 import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
@@ -192,7 +192,8 @@ function toolContext(over: Partial<AgentSettings> = {}): Ctx {
     chain: async () => ({ underlying: 'X', instrumentType: 'Equity Option', sharesPerContract: 100, expirations: [] }),
     accounts: () => f.broker.accounts,
     snapshot: (a) => ({ accountNumber: a, accounts: f.broker.accounts, positions: [], orders: [] }),
-    todayOrders: async () => []
+    todayOrders: async () => [],
+    orderRecords: () => []
   }
   const ctx: ToolContext = {
     session: () => session,
@@ -274,13 +275,38 @@ describe('tool permissions', () => {
       const snapshot = s.snapshot
       s.snapshot = (a) => ({ ...snapshot(a), orders })
       s.todayOrders = async () => orders
-      const get = async (status: string) => Object.fromEntries(json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status })).map((o: Order) => [o.id, o.status]))
+      const list = async (status: string) => json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status }))
+      const get = async (status: string) => Object.fromEntries((await list(status)).map((o: Order) => [o.id, o.status]))
       const replaced = 'Replaced by #2 · its end and any last fills not reported yet'
       // of one that was cancelled nothing says that it ever worked, so the first may still
       const unsure = 'Not known whether it still works: it was changed to #2, which ended'
       expect(await get('working')).toEqual(ended === 'Live' ? { 2: 'Live', 3: 'Live' } : ended === 'Filled' ? { 3: 'Live' } : { 1: unsure, 3: 'Live' })
       expect(await get('today')).toEqual({ 1: ended === 'Cancelled' ? unsure : replaced, 2: ended, 3: 'Live' })
+      // one that was replaced can't be cancelled or changed; one that may still work can
+      const [first] = await list('today')
+      const may = ended === 'Cancelled'
+      expect({ cancellable: first.cancellable, editable: first.editable }).toEqual({ cancellable: may, editable: may })
     })
+
+  it('get_orders: an older list of the live orders does not bring back one that was replaced', async () => {
+    const c = toolContext()
+    const order = (id: string, over: Partial<Order> = {}) =>
+      ({ id, accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'GTC', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: 2, fills: [] }], cancellable: true, editable: true, ...over }) as Order
+    const lists = [[order('2', { replacesOrderId: '1' })], [order('1')]]
+    const store = new AccountStore('A1', { balances: async () => ({}), positions: async () => [], liveOrders: async () => ({ orders: lists.shift()! }) } as never, {} as never, c.ctx.session().accounts, () => {})
+    const s = c.ctx.session()
+    s.snapshot = () => store.snapshot()
+    s.orderRecords = () => store.records()
+    s.todayOrders = async () => [order('1')]
+    const get = async (status: string) => json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status })).map((o: Order) => [o.id, o.status])
+    await store.resync()
+    expect(await get('working')).toEqual([['2', 'Live']])
+    await store.resync()
+    expect(store.snapshot().orders.map((o) => o.id)).toEqual(['1'])
+    expect(await get('working')).toEqual([])
+    expect(await get('today')).toEqual([['1', 'Replaced by #2 · its end and any last fills not reported yet']])
+    store.dispose()
+  })
 
   it('re-checks on call and audits the denial', async () => {
     const c = toolContext()

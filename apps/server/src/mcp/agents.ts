@@ -188,7 +188,8 @@ export class AgentService {
       chain: (u) => b.chain(u),
       accounts: () => b.accounts,
       snapshot: (acct) => b.snapshot(acct),
-      todayOrders: (acct) => b.todayOrders(acct)
+      todayOrders: (acct) => b.todayOrders(acct),
+      orderRecords: (acct) => b.store(acct).records()
     }
   }
 

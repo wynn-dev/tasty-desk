@@ -44,6 +44,8 @@ export interface TradingSession {
   accounts(): Account[]
   snapshot(accountNumber: string): AccountSnapshot
   todayOrders(accountNumber: string): Promise<Order[]>
+  /** every order there is a record of, also those tastytrade's last list left out */
+  orderRecords(accountNumber: string): Order[]
 }
 
 /** The order engine as seen by the agent principal. */
@@ -529,7 +531,8 @@ export const TOOLS: ToolDef[] = [
       const s = ctx.session()
       const today = a.status === 'today' ? await s.todayOrders(a.accountNumber) : undefined
       const { orders } = s.snapshot(a.accountNumber)
-      const { works, replacedBy, maybeReplacedBy } = replacements({ orders: [...orders, ...(today ?? [])], intents: ctx.engine().list(a.accountNumber) })
+      // A list of the live orders can be older than what is known: the new order may be missing from it, and the old one back.
+      const { works, replacedBy, maybeReplacedBy } = replacements({ orders: [...orders, ...s.orderRecords(a.accountNumber), ...(today ?? [])], intents: ctx.engine().list(a.accountNumber) })
       const statusOf = (o: Order) => {
         const [by, maybeBy] = [replacedBy(o), maybeReplacedBy(o)]
         return by ? replacedText(o, by) : maybeBy ? unsureText(maybeBy) : orderStatusText(o)
@@ -556,8 +559,8 @@ export const TOOLS: ToolDef[] = [
           // absent when the list is whole
           fillsNote: fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
         })),
-        cancellable: o.cancellable,
-        editable: o.editable,
+        cancellable: o.cancellable && !replacedBy(o),
+        editable: o.editable && !replacedBy(o),
         complexOrderId: o.complexOrderId,
         receivedAt: o.receivedAt,
         rejectReason: o.rejectReason

@@ -5,7 +5,7 @@ import { ERR, PROTOCOL_VERSION, RpcError, STOPPED, TastyDeskClient, type WebSock
 // Finding 13: once an order request may have reached the server, nothing that
 // happens later (no reconnect, a locked app, a refused retry) proves it was not sent.
 
-type Reply = 'drop' | { error: { code: string; message: string } } | { result: unknown }
+type Reply = 'drop' | 'silent' | { error: { code: string; message: string } } | { result: unknown }
 
 /** A server that answers each order request with the next scripted reply. */
 function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) {
@@ -35,6 +35,7 @@ function fakeServer(replies: Reply[], opts: { refuseReconnect?: boolean } = {}) 
         if (!String(m.method).startsWith('orders.')) return
         seen.push({ method: m.method, params: m.params })
         const r = replies.shift() ?? 'drop'
+        if (r === 'silent') return
         if (r === 'drop') return drop()
         emit('result' in r ? { t: 'res', id: m.id, ok: true, result: r.result } : { t: 'res', id: m.id, ok: false, error: r.error })
       }
@@ -250,6 +251,18 @@ describe('order calls after a lost answer', () => {
     const onHeld = vi.fn()
     expect(await (await connect(s)).submitIntent(submit, { onHeld })).toMatchObject({ outcome: 'accepted' })
     expect(onHeld).not.toHaveBeenCalled()
+  })
+
+  it('is held only between attempts: not while one is at the server, and again when that one was refused as not connected', async () => {
+    const no: Reply = { error: { code: ERR.notConnected, message: 'Not connected to tastytrade' } }
+    const s = fakeServer([no, no, 'silent'])
+    const client = await connect(s)
+    const held: boolean[] = []
+    const sent = failure(client.submitIntent(submit, { onHeld: (stop) => held.push(!!stop) }))
+    await vi.waitFor(() => expect(s.seen).toHaveLength(3), 3000)
+    expect(held).toEqual([true, false, true, false])
+    client.close()
+    expect((await sent).code).toBe(ERR.connectionLost)
   })
 
   it.each([

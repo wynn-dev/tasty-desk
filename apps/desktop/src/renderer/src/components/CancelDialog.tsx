@@ -90,6 +90,8 @@ export function CancelDialog({ targets, onClose }: { targets: CancelTarget[]; on
       sending={busy}
       offline={offline}
       onStop={busy ? stop : undefined}
+      // of a list, some may be out already
+      unsent={reviewed.length > 1 ? 'Not all sent yet…' : undefined}
       terms={JSON.stringify(groups)}
       onConfirm={() => void confirm()}
       onCancel={onClose}

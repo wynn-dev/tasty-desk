@@ -1352,6 +1352,76 @@ test('a quick send and a price change the connection dropped under can be stoppe
   await stop()
 })
 
+/** From now on the app gets the server's answer to a send only when it is let through, oldest first. */
+const holdAnswers = () =>
+  hooks(a, (h) => {
+    const t = h as any
+    const c = t.client()
+    const call = c.call.bind(c)
+    t.answers = []
+    c.call = async (method: string, ...rest: unknown[]) => {
+      const answer = await call(method, ...rest)
+      if (method === 'orders.submit') await new Promise<void>((r) => t.answers.push(r))
+      return answer
+    }
+  })
+const answersHeld = () => hooks(a, (t) => (t as any).answers.length as number)
+const letAnswersThrough = () => hooks(a, (t) => (t as any).answers.splice(0).forEach((r: () => void) => r()))
+
+test('once a held send goes out, the ticket no longer says that nothing was sent and has no Stop', async () => {
+  const { page, orders, proxy, stop } = await behindProxy()
+  const { ticket } = await reviewedTicket(page)
+  await holdAnswers()
+  const send = ticket.locator('.ticket-actions .primary')
+  await dropBeforeSending(proxy, () => send.click())
+  await expect(send).toContainText('nothing was sent')
+  proxy.restore()
+  await expect.poll(answersHeld, { timeout: 30_000 }).toBe(1)
+  await expect(orders.locator('tbody tr', { hasText: 'MSFT' })).toHaveCount(1)
+  await expect(send).toContainText('Sending')
+  await expect(send).not.toContainText('nothing was sent')
+  await expect(ticket.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  await letAnswersThrough()
+  await expect(ticket).toContainText(/Sent #\d+/)
+  await stop()
+})
+
+test('Stop on a list of cancels keeps every order whose cancel had not started, and the list never says nothing was sent once some were', async () => {
+  const { page, orders, proxy, stop } = await behindProxy()
+  for (let n = 0; n < 9; n++) await placeOrder(page, order(1, 'AAPL'))
+  const rows = orders.locator('tbody tr', { hasText: 'AAPL' })
+  await expect(rows).toHaveCount(10)
+  await orders.getByRole('button', { name: 'Cancel all' }).click()
+  const confirm = await confirmCancel(page)
+  const dialog = page.getByRole('alertdialog')
+  await holdAnswers()
+  await confirm.click()
+  await expect.poll(answersHeld).toBe(4)
+
+  // four are answered, and the next four have no connection to go out on
+  proxy.cut()
+  await expectOffline(page)
+  await letAnswersThrough()
+  await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toBeVisible()
+  await expect(dialog).toContainText('Not all sent yet…')
+  await expect(dialog).not.toContainText(/nothing sent/i)
+
+  // Stop, pressed just as those four go out: the last two never do
+  const cancels: string[] = await page.evaluate(async () => (await (window as any).tasty.intents()).filter((i: any) => i.operation === 'cancel').map((i: any) => i.id))
+  expect(cancels).toHaveLength(10)
+  proxy.restore()
+  await expect.poll(answersHeld, { timeout: 30_000 }).toBe(4)
+  await expect(dialog.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  await page.evaluate((ids) => (window as any).tasty.stopSends(ids), cancels)
+  await letAnswersThrough()
+  await expect(dialog).toContainText('Stopped. Nothing was sent.')
+  await expect(rows).toHaveCount(2)
+  await page.waitForTimeout(1500)
+  expect(await answersHeld()).toBe(0)
+  await expect(rows).toHaveCount(2)
+  await stop()
+})
+
 test('a send that may have reached the server cannot be stopped', async () => {
   const { page, orders, proxy, back, stop } = await behindProxy()
   const { ticket } = await reviewedTicket(page)

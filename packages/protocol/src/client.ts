@@ -677,9 +677,9 @@ export class TastyDeskClient {
           opts.beforeRetry?.()
         }
         calling = true
-        const answer = await this.call('orders.submit', params)
+        // From here on it may be at the server: held again only if this attempt surely was not.
         hold(false)
-        return answer
+        return await this.call('orders.submit', params)
       } catch (e) {
         const code = e instanceof RpcError ? e.code : ''
         const lost = code === ERR.connectionLost || code === ERR.timeout

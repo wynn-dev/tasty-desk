@@ -124,8 +124,6 @@ export interface DeskServerOptions {
   log?: (line: string) => void
   heartbeatMs?: number
   devicePollMs?: number
-  /** how often the disk is looked at (tests shorten it) */
-  diskPollMs?: number
   /** volatility-surface sampler tuning (tests) */
   surface?: SurfaceOptions
 }
@@ -391,8 +389,11 @@ export class DeskServer {
     this.session = new ServerSession({ config: cfg, store: opts.store, box: opts.box, forceReadOnly: opts.forceReadOnly })
     this.approvals = new ApprovalBroker(
       () => [...this.conns.values()].filter((c) => c.device),
-      (req, outcome, deviceId) =>
-        opts.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
+      (req, outcome, deviceId) => {
+        const write = () => opts.store.audit({ actor: 'device', deviceId, action: 'agent.approval', args: req.title, outcome: outcome === 'approved' ? 'ok' : 'rejected', detail: outcome })
+        if (req.operation === 'cancel') opts.store.reserve.forCancel(write)
+        else write()
+      }
     )
     this.agents = new AgentService({
       store: opts.store,
@@ -655,6 +656,8 @@ export class DeskServer {
     this.url = this.publicUrl()
     for (const w of this.listen.warnings) this.log(`WARNING: ${w}`)
 
+    this.checkDisk()
+    this.timers.push(setInterval(() => this.checkDisk(), 30_000))
     const hb = this.opts.heartbeatMs ?? 15_000
     this.timers.push(setInterval(() => this.heartbeat(hb), hb))
     this.timers.push(setInterval(() => this.syncFromStore(), this.opts.devicePollMs ?? 500))
@@ -673,8 +676,6 @@ export class DeskServer {
         }
       }, 3600_000)
     )
-    this.checkDisk()
-    this.timers.push(setInterval(() => this.checkDisk(), this.opts.diskPollMs ?? 30_000))
     void this.session.start().catch(() => {})
   }
 

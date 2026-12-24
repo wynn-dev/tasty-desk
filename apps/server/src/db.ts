@@ -262,7 +262,6 @@ export class Store {
   constructor(readonly dataDir: string, world?: World) {
     ensureDir(dataDir)
     this.reserve = new DiskReserve(dataDir)
-    this.reserve.makeRoomToOpen()
     const path = join(dataDir, DB_FILE)
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })
@@ -539,12 +538,17 @@ export class Store {
 
   /** From now on this device trades only with a trade key. There is no way back but pairing again. */
   requireTradeKey(id: string): DeviceRecord {
-    this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id)
+    // Part of signing in, and only a device that is signed in can cancel.
+    this.reserve.forCancel(() => this.db.query('UPDATE devices SET needs_trade_key = 1 WHERE id = ?').run(id))
     return this.device(id)!
   }
 
   touchDevice(id: string, ip: string) {
-    this.db.query('UPDATE devices SET last_seen_at = ?, last_ip = ? WHERE id = ?').run(new Date().toISOString(), ip, id)
+    try {
+      this.db.query('UPDATE devices SET last_seen_at = ?, last_ip = ? WHERE id = ?').run(new Date().toISOString(), ip, id)
+    } catch {
+      // Only for show: a full disk must not keep a device out.
+    }
   }
 
   // ------------------------------------------------------------ audit

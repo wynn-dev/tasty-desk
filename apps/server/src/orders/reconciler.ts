@@ -452,7 +452,12 @@ export class Reconciler {
       if (after && isUnresolved(after)) {
         // A failed or partial check proves nothing: what an earlier one showed still counts.
         if (complete) this.d.intents.setWorking(r, after.operation === 'cancel' && unknownAtStart.has(r.id) ? this.shownWorking(after, hits.filter((o) => isWorking(byId.get(o.id)!))) : [])
-        this.d.intents.markChecked(r.id, complete)
+        try {
+          this.d.intents.markChecked(r.id, complete)
+        } catch (e) {
+          // Only a note: on a full disk the check still counts, and so do those of the others.
+          this.d.log?.(`could not note the check of ${r.id}: ${(e as Error).message}`)
+        }
         checked.push(r.id)
       }
       if (after) t.unknown = isUnresolved(after)

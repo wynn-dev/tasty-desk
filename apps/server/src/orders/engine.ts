@@ -25,7 +25,7 @@ import type {
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
 import { bracketRole, bracketsOver, closingLegs, effectOf, effectWords, isOpeningEffect, isPlain, mayHaveFilled, mayOpen, mayWork, opensInstead, otherCloses, reservedBy, taken, type OtherClose } from './effects'
-import { CANCEL_AGAIN, IntentStore, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
+import { CANCEL_AGAIN, IntentStore, isUnresolved, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
@@ -344,6 +344,12 @@ function alreadyCancelling(sent: IntentRow): string {
   const way =
     outcomeOf(sent) === 'unknown' ? ' Recheck it: if the order is still working, another cancel can be reviewed where the app offers it. You can always cancel the order at tastytrade.' : ''
   return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} is already being cancelled: ${state} (intent ${sent.id}). This request was not sent.${way}`
+}
+
+/** Why a change is not sent: an earlier change or cancel of the same order is not settled. */
+function alreadyActedOn(sent: IntentRow): string {
+  const state = sent.dispatch === 'dispatching' ? 'that is still being sent' : 'whose outcome is unknown and is still being checked'
+  return `${sent.targetComplexId ? 'Complex order' : 'Order'} ${sent.targetOrderId ?? sent.targetComplexId} has an earlier ${sent.operation === 'cancel' ? 'cancel' : 'change'} ${state} (intent ${sent.id}). This change was not sent. Review it again once that is settled. If it stays that way, cancel the order instead, here or at tastytrade.`
 }
 
 /** The intent is exactly the operation, account and target the caller asked for, or nothing is sent. */
@@ -915,6 +921,11 @@ export class OrderEngine {
           refusal = e as Error
           return false
         }
+        if (fresh.operation === 'replace') {
+          const before = this.unsettledBefore(port, fresh)
+          held = before && alreadyActedOn(before)
+          return !held
+        }
         if (fresh.operation !== 'cancel') return true
         // One DELETE per target (M1): whoever claims first sends it.
         const ids = fresh.context.components ?? []
@@ -1261,6 +1272,14 @@ export class OrderEngine {
         }
     }
     return [...ids]
+  }
+
+  /** A change or cancel, sent and not settled, of the order this change is for, of one that took its place or whose place it took, or of the whole group of any of them. */
+  private unsettledBefore(port: BrokerPort, r: IntentRow): IntentRow | undefined {
+    const ids = this.tiedTo(port, r.account, undefined, r.targetOrderId)
+    return this.intents
+      .touching(r.env, r.account, this.recordsOf(port, r.account, ids))
+      .find((x) => (x.operation === 'cancel' || x.operation === 'replace') && (x.targetComplexId || ids.includes(x.targetOrderId!)) && isUnresolved(x))
   }
 
   /**

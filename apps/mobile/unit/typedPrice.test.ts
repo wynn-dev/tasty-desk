@@ -7,10 +7,11 @@ import type { Order } from '@tasty-desk/core/types'
 import { ChangePrice } from '../app/ChangePrice'
 import { Ticket } from '../app/Ticket'
 import { account } from '../lib/data'
-import { changePhase, ticketPhase } from '../lib/orders'
+import { changePhase, editTicket, ticketPhase } from '../lib/orders'
+import { atPrice } from '../lib/pricing'
 import { ticket } from '../lib/state'
 import { tapStrike, undoNewOrder } from '../lib/staging'
-import { emptyDraft, validateDraft } from '../lib/ticket'
+import { emptyDraft, validateDraft, withOrderType } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
 import { ticks, type Ticked } from '../lib/ticks'
 
@@ -128,56 +129,69 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
   })
 })
 
-it('a refused price is an empty box after another tab, and still no price', async () => {
-  stage('AAPL', 'Equity')
-  await show(createElement(Ticket, {}))
-  for (const id of Object.keys(boxes)) await type(id, '1,234')
-  await act(async () => screen!.unmount())
-  const before = ticket.get()
-  await show(createElement(Ticket, {}))
-  expect(ticket.get()).toBe(before)
-  for (const [id, price] of Object.entries(boxes)) {
-    expect(byId('input', id).props.value).toBe('')
-    expect(price()).toBeNaN()
-    // not one of them is taken as left out
-    const others = { limit: 10, stop: 11, bracket: { takeProfit: 9, stopLoss: 12 } }
-    const only = { ...before, ...others, ...(id === 'ticket-limit' ? { limit: NaN } : id === 'ticket-stop' ? { stop: NaN } : { bracket: { ...others.bracket, [id === 'ticket-tp' ? 'takeProfit' : 'stopLoss']: NaN } }) }
-    expect(validateDraft(only as never, () => 0), id).not.toEqual([])
+const CALL = { symbol: 'AAPL  270115C00280000', streamerSymbol: '.AAPL270115C280', instrumentType: 'Equity Option', tickSize: 0.01, multiplier: 100 } as const
+const does = (what: () => unknown) => act(async () => void what())
+/** Another order takes this one's place; `typed` is the same box's price in it. */
+const replaced = async (id: string, typed: string) => {
+  await does(() => (tapStrike(CALL, 'buy', false), full()))
+  expect(byId('input', id).props.value).toBe('')
+  await type(id, typed)
+}
+const full = () => ticket.set((d) => ({ ...d, orderType: 'Stop Limit', bracket: {} }))
+const after = {
+  'another tab': async () => {
+    await does(() => screen!.unmount())
+    await show(createElement(Ticket, {}))
+  },
+  'Undo of an order with a good price': async (id: string) => {
+    await replaced(id, '2.50')
+    await does(undoNewOrder)
+  },
+  'Undo of an order with a refused price': async (id: string) => {
+    await replaced(id, '3,456')
+    await does(undoNewOrder)
+  },
+  'Undo, with the ticket off the screen in between': async (id: string) => {
+    await replaced(id, '2.50')
+    await does(() => screen!.unmount())
+    await does(undoNewOrder)
+    await show(createElement(Ticket, {}))
+  },
+  'another order type and back': async () => {
+    await does(() => editTicket((d) => withOrderType(d, 'Limit')))
+    await does(() => editTicket((d) => withOrderType(d, 'Stop Limit')))
   }
-  await type('ticket-limit', '1234')
-  expect(ticket.get().limit).toBe(1234)
+}
+
+describe.each(Object.entries(after))('a refused price after %s', (_, go) => {
+  it.each(Object.entries(boxes))('%s: the box, its warning and the draft still agree', async (id, price) => {
+    await does(() => (tapStrike(CALL, 'sell', false), full()))
+    await show(createElement(Ticket, {}))
+    // the others are fine: only this one can be what Review refuses
+    for (const [other, good] of Object.entries({ 'ticket-limit': '10', 'ticket-stop': '11', 'ticket-tp': '9', 'ticket-sl': '12' })) if (other !== id) await type(other, good)
+    await type(id, '1,234')
+    await go(id)
+    expect(ticket.get().legs[0].side).toBe('sell')
+    expect(byId('input', id).props.value).toBe('1,234')
+    expect(price()).toBeNaN()
+    expect(says('Use a point for decimals')).toBe(true)
+    expect(validateDraft(ticket.get(), () => 0)).not.toEqual([])
+    // Backspace to the end leaves it out, as ever: an entry's own price is asked for, an exit is not in the order
+    for (const left of ['1,23', '1,2', '1,', '1', '']) await paste(id, left)
+    expect(price()).toBeUndefined()
+    expect(says('Use a point for decimals')).toBe(false)
+    expect(validateDraft(ticket.get(), () => 0)).toEqual(id === 'ticket-limit' ? ['Enter a limit price'] : id === 'ticket-stop' ? ['Enter a stop price'] : [])
+  })
 })
 
-const CALL = { symbol: 'AAPL  270115C00280000', streamerSymbol: '.AAPL270115C280', instrumentType: 'Equity Option', tickSize: 0.01, multiplier: 100 } as const
-
-describe.each([true, false])('Undo and another order, ticket on the screen all the time: %s', (beside) => {
-  const tapped = (what: () => void) =>
-    act(async () => {
-      what()
-    })
-  const away = async () => void (beside || (await act(async () => screen!.unmount())))
-  const back = async () => void (beside || (await show(createElement(Ticket, {}))))
-
-  it.each(Object.entries(boxes))('%s: a price typed for one order never gets into the other', async (id, price) => {
-    const full = () => ticket.set((d) => ({ ...d, orderType: 'Stop Limit', bracket: {} }))
-    await tapped(() => (tapStrike(CALL, 'sell', false), full()))
-    await show(createElement(Ticket, {}))
-    await type(id, '1,234')
-    for (const typed of ['2.50', '3,456']) {
-      await away()
-      await tapped(() => (tapStrike(CALL, 'buy', false), full()))
-      await back()
-      expect(byId('input', id).props.value).toBe('')
-      await type(id, typed)
-      await away()
-      await tapped(undoNewOrder)
-      await back()
-      expect(ticket.get().legs[0].side).toBe('sell')
-      expect(price()).toBeNaN()
-      expect(byId('input', id).props.value).toBe('')
-      expect(says('Use a point for decimals')).toBe(false)
-    }
-  })
+it('a price set by a button takes the place of a refused one, text and all', async () => {
+  stage('AAPL', 'Equity')
+  await show(createElement(Ticket, {}))
+  await type('ticket-limit', '1,234')
+  await does(() => editTicket((d) => atPrice(d, { price: 278.5, effect: 'Credit' })))
+  expect(byId('input', 'ticket-limit').props.value).toBe('278.5')
+  expect(ticket.get().refused).toBeUndefined()
+  expect(says('Use a point for decimals')).toBe(false)
 })
 
 it('only typing writes a price: steps that come later change nothing by themselves', async () => {

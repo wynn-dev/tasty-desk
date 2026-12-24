@@ -59,7 +59,7 @@ import {
 import { METRICS_SYMBOL_RE, MetricsService, type MetricsSubscriber } from './analytics/metrics'
 import { SurfaceService, type SurfaceOptions, type SurfaceSubscriber } from './analytics/surface'
 import { ApprovalBroker, type ApprovalTarget } from './approvals'
-import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
+import { authenticate, checkConfirmation, checkTradeKey, gainsPower, hasPermission, isPhone, lacks, mayTrade, pair, parsePermissionList, powerToSend, publicDevice, type AuthOutcome, type Confirmed } from './auth'
 import { ENV_LABEL, writeSecretFile, type ServerConfig } from './config'
 import type { DeviceRecord, Store } from './db'
 import { INTENT_OUTCOMES, type IntentOutcome, type OptionChain } from '@tasty-desk/core/types'
@@ -414,6 +414,7 @@ export class DeskServer {
       quotes: { executable: (s, side, age) => this.session.hub.executable(s, side, age), snapshotQuotes: (s, ms) => this.session.hub.snapshotQuotes(s, ms) },
       guardTrading: () => this.session.guardTrading(),
       publish: (v) => this.broadcast('intent', v),
+      mayTrade: (id) => mayTrade(opts.store.device(id)),
       alarm: (a) => this.raiseAlarm(a),
       audit: (row) => opts.store.audit(row),
       intentTtlMs: cfg.orders?.intentTtlSeconds ? cfg.orders.intentTtlSeconds * 1000 : undefined,
@@ -888,6 +889,8 @@ export class DeskServer {
         c.device = fresh
         c.push('device', publicDevice(fresh, true))
         this.approvals.update(c)
+        // It may be able to lift the block of these now, or no longer.
+        if (c.hears('intent')) for (const v of this.engine.list({ unresolved: true })) if (v.stillCounts) c.push('intent', v)
       }
     }
     this.devicesRev = rev
@@ -1215,7 +1218,7 @@ export class DeskServer {
     'intents.acknowledge': (c, p) => {
       if (p.seen !== undefined && !Number.isFinite(p.seen)) throw new RpcError(ERR.badRequest, 'seen must be a number')
       if (p.outcome !== undefined && !INTENT_OUTCOMES.includes(p.outcome as IntentOutcome)) throw new RpcError(ERR.badRequest, `outcome must be one of ${INTENT_OUTCOMES.join(', ')}`)
-      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined, !lacks(c.permissions(), 'place'))
+      const v = this.engine.acknowledge(str(p.intentId, 'intentId', 64), c.deviceId, p.seen as number | undefined, p.outcome as IntentOutcome | undefined)
       this.safeAudit({ actor: 'device', deviceId: c.deviceId, action: 'intents.acknowledge', args: v.id, outcome: 'ok', detail: `outcome ${v.outcome}` })
       return v
     },

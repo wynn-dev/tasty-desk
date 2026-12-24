@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { executedLeg, filledOf, fillsCover, isTerminal, orderStatusText } from '@tasty-desk/core'
+import { executedLeg, filledOf, fillsCover, isDone, orderStatusText } from '@tasty-desk/core'
 import type {
   Account,
   AccountSnapshot,
@@ -526,10 +526,13 @@ export const TOOLS: ToolDef[] = [
     async run(ctx, a) {
       agentAccount(ctx, a.accountNumber)
       const s = ctx.session()
-      const orders = a.status === 'today' ? await s.todayOrders(a.accountNumber) : s.snapshot(a.accountNumber).orders.filter((o) => !isTerminal(o.status))
+      const orders = a.status === 'today' ? await s.todayOrders(a.accountNumber) : s.snapshot(a.accountNumber).orders.filter((o) => !isDone(o))
       return orders.map((o) => ({
         id: o.id,
         status: orderStatusText(o),
+        // both absent unless tastytrade's reports of the order disagree
+        uncertain: o.uncertain,
+        missingLegs: o.missingLegs,
         orderType: o.orderType,
         timeInForce: o.timeInForce,
         price: o.price,

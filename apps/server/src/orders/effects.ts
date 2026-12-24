@@ -1,4 +1,4 @@
-import { executedLeg, isBuy, isDone, isTerminal, QTY_EPS } from '@tasty-desk/core'
+import { executedLeg, instrumentTypeOfSymbol, isBuy, isDone, isEntry, isTerminal, QTY_EPS } from '@tasty-desk/core'
 import type { LegAction, LegEffect, Order } from '@tasty-desk/core/types'
 import type { IntentRow } from './intents'
 
@@ -65,27 +65,45 @@ export interface OtherClose {
 export const taken = (others: OtherClose[]) => others.reduce((a, o) => a + o.quantity, 0)
 
 interface OrderBook {
-  workingOrders(): Order[]
+  openOrders(): Order[]
+  records(): Order[]
   order(id: string): Order | undefined
+  groupIdOf(id: string): string | undefined
   findOrderByExternalId(ext: string): Order[]
 }
-type Side = { symbol: string; action: LegAction; instrumentType?: string }
+type Side = { symbol: string; action: LegAction }
 const sameSide = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && isBuy(l.action) === isBuy(leg.action) && !l.action.endsWith('to Open')
+/** By its symbol: a report may leave out what instrument a leg is, or have it wrong. */
+const isFuture = (l: Side) => instrumentTypeOfSymbol(l.symbol) === 'Future'
 /** What a futures bracket's entry does to the position a leg closes. Of other instruments an exit says "to Close", which tastytrade enforces. */
-const makesIt = (leg: Leg) => (l: Side) => l.instrumentType === 'Future' && l.symbol === leg.symbol && isBuy(l.action) !== isBuy(leg.action)
+const makesIt = (leg: Leg) => (l: Side) => isFuture(l) && l.symbol === leg.symbol && isBuy(l.action) !== isBuy(leg.action)
 
-/** The group of an order; of one that lost it when it was changed, the group of the orders before it. */
-export function groupIdOf(o: Order, store: Pick<OrderBook, 'order'>): string | undefined {
-  const before = o.complexOrderId || !o.replacesOrderId ? undefined : store.order(o.replacesOrderId)
-  return before ? groupIdOf(before, store) : o.complexOrderId
-}
-
-/** The futures brackets in whose position a leg closes, while their entry works or their exits wait for it: once live, an exit counts like any other order. */
-export function bracketsOver(leg: Leg, store: Pick<OrderBook, 'workingOrders' | 'order'>): string[] {
+/**
+ * The futures brackets in whose position a leg closes, while their entry works or their exits wait for it: once live, an
+ * exit counts like any other order. One that a list left out is not over for that: its bracket is read to tell. So is
+ * that of an order of which nothing says what it trades.
+ */
+export function bracketsOver(leg: Leg, store: Pick<OrderBook, 'openOrders' | 'records' | 'groupIdOf'>): string[] {
   const exit = sameSide(leg)
-  const over = store.workingOrders().filter((o) => (bracketRole(o) === 'entry' ? o.legs.some(makesIt(leg)) : o.status === 'Contingent' && o.legs.some((l) => l.instrumentType === 'Future' && exit(l))))
-  return [...new Set(over.flatMap((o) => groupIdOf(o, store) ?? []))]
+  const listed = store.openOrders()
+  const over = store
+    .records()
+    .filter((o) => !isDone(o) && (!o.legs.length || (bracketRole(o) === 'entry' ? o.legs.some(makesIt(leg)) : (o.status === 'Contingent' || !listed.some((x) => x.id === o.id)) && o.legs.some((l) => isFuture(l) && exit(l)))))
+  return [...new Set(over.flatMap((o) => store.groupIdOf(o.id) ?? []))]
 }
+
+/**
+ * May an order still work? That tastytrade says it does not have it (`gone`) is no more than one report: its reads can
+ * lag behind each other, so by itself that ends nothing. Together with another order that took its place (a rejected one did not) it does.
+ */
+export const mayWork = (o: Order, all: Order[], gone: string[]) => !isDone(o) && !(gone.includes(o.id) && all.some((x) => x.replacesOrderId === o.id && x.status !== 'Rejected'))
+
+/** Is an order the entry of its group, or does nothing say which part of it it is? */
+export const mayOpen = (o: Order) => isEntry(o) || (!o.complexOrderTag && !o.legs.length)
+
+/** May an order have filled more than our record says: is it all there is to say, or does no report say its legs or what is left of them? */
+export const mayHaveFilled = (o: Order, gone: string[]) =>
+  (gone.includes(o.id) && (!isDone(o) || !!o.uncertain)) || !o.legs.length || (o.status !== 'Filled' && o.legs.some((l) => l.remainingQuantity === undefined))
 
 /**
  * How much of the position a leg closes is for the exits of a bracket to close,
@@ -94,17 +112,20 @@ export function bracketsOver(leg: Leg, store: Pick<OrderBook, 'workingOrders' | 
  * less than that one can close beyond what the entry can still fill: a fill of
  * one exit need not make its sibling smaller. Nothing once every exit is done.
  * The entry is also the orders it replaced, which may have filled in part
- * before. Undefined when what it filled is not known.
+ * before. Undefined when what it filled is not known. `gone`: tastytrade says
+ * it does not have these.
  */
-export function reservedBy(leg: Leg, orders: Order[]): number | undefined {
+export function reservedBy(leg: Leg, orders: Order[], gone: string[]): number | undefined {
   const makes = makesIt(leg)
   const closes = sameSide(leg)
   const isEntry = (o: Order) => (bracketRole(o) ? bracketRole(o) === 'entry' : o.legs.some(makes))
   const entries = orders.filter(isEntry)
   const exits = orders.filter((o) => !isEntry(o) && o.legs.some(closes))
-  const open = exits.filter((o) => !isDone(o))
+  const open = exits.filter((o) => mayWork(o, orders, gone))
+  // One of which nothing says what it trades may be an exit, too.
+  if (orders.some((o) => !o.legs.length && bracketRole(o) !== 'entry' && mayWork(o, orders, gone))) return undefined
   if (exits.length && !open.length) return 0
-  const known = (o: Order) => o.legs.length > 0 && (o.status === 'Filled' || o.legs.every((l) => l.remainingQuantity !== undefined)) && (!o.replacesOrderId || orders.some((x) => x.id === o.replacesOrderId))
+  const known = (o: Order) => !mayHaveFilled(o, gone) && (!o.replacesOrderId || entries.some((x) => x.id === o.replacesOrderId))
   if (!entries.length || !entries.every(known)) return undefined
   const filled = entries.flatMap((o) => o.legs.filter(makes).map((l) => executedLeg(o.status, l))).reduce((a, n) => a + n, 0)
   // The largest, not all: a fill of one exit can also show as less remaining of its sibling.
@@ -127,7 +148,7 @@ export function reservedBy(leg: Leg, orders: Order[]): number | undefined {
  */
 export function otherCloses(leg: Leg, store: OrderBook, sends: IntentRow[], reserved: (bracket: string) => number | undefined): OtherClose[] {
   const same = sameSide(leg)
-  const working = store.workingOrders()
+  const working = store.openOrders()
   const placeOf = (o: Order) => (o.complexOrderId ? `group ${o.complexOrderId}` : working.some((x) => x.id === o.replacesOrderId) ? o.replacesOrderId! : o.id)
   const found = new Map<string, OtherClose>()
   for (const o of working) {
@@ -143,7 +164,7 @@ export function otherCloses(leg: Leg, store: OrderBook, sends: IntentRow[], rese
   for (const r of sends) {
     const entry = r.operation === 'bracket' && r.context.legs?.some(makesIt(leg))
     const l = r.context.legs?.find(same)
-    const listed = (r.externalId && store.findOrderByExternalId(r.externalId).length) || r.broker?.orders.some((o) => store.order(o.id)) || (r.operation === 'replace' && working.some((o) => o.id === r.targetOrderId))
+    const listed = (r.externalId && store.findOrderByExternalId(r.externalId).length) || r.broker?.orders.some((o) => store.order(o.id) || working.some((x) => x.id === o.id)) || (r.operation === 'replace' && working.some((o) => o.id === r.targetOrderId))
     if ((!l && !entry) || listed) continue
     const open = r.broker?.orders.find((o) => !isTerminal(o.status))
     const what = (kind: string) => (open ? `order #${open.id}` : r.dispatch === 'unknown' ? `an ${kind} whose outcome is unknown (check it at tastytrade, then acknowledge it)` : `an ${kind} that is being sent`)

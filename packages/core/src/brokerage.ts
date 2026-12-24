@@ -11,12 +11,13 @@ import type {
   Position,
   Watchlist
 } from './types'
-import { AccountStore, type LegFilled, type OrderSource } from './account'
+import { AccountStore, type OrderBook, type OrderSource } from './account'
 import { ApiError, type Transport } from './api/http'
-import { TastyApi, mapOrder, type ScanResult } from './api/tasty'
+import { TastyApi, mapOrder, mapPositions, type ScanResult } from './api/tasty'
 import { easternDate } from './orders'
 import { AccountStreamer, type AccountStreamerOptions } from './stream/accountStreamer'
 import { SymbolResolver } from './symbolResolver'
+import { spell } from './symbols'
 
 export interface BrokerageOptions {
   env: Env
@@ -26,15 +27,14 @@ export interface BrokerageOptions {
   onStatus(p: Partial<ConnectionStatus>): void
   /** one account's state changed */
   onAccount(s: AccountSnapshot): void
-  /** every order of an account in any answer or stream message, as it arrives: before any check, comparison or filter */
+  /** every order of an account in any answer or stream message, as it was reported and once the account's state has it */
   onOrders?(account: string, orders: Order[]): void
+  /** the orders in an answer that came after stop(): give them to the session that runs now (`hearLate`), or this one if none does */
+  onLate?(account: string, orders: Order[]): void
   /** every accepted order version, per account (the reconciler listens) */
   onOrder?(account: string, o: Order, source: OrderSource): void
-  /**
-   * The record of what each leg of an order executed, kept from `onOrders`: every
-   * order is read with it. When it grows, tell the store (fillsGrew).
-   */
-  knownFills?(account: string, orderId: string): LegFilled[]
+  /** what is known of an account's orders in any session */
+  orderBook?(account: string): OrderBook
   /** an account finished a REST resync after a (re)subscription */
   onResynced?(account: string): void
   streamer?: AccountStreamerOptions
@@ -44,20 +44,20 @@ export interface BrokerageOptions {
 
 /** Retries of a failed post-subscription resync before the account stays unavailable (M6). */
 const RESYNC_RETRIES = 4
-/** The wait between two reads of an order in conflict doubles up to this many times the first one (2 s to 1 min). */
+/** The wait between two reads of an order that is not clear doubles up to this many times the first one (2 s to 1 min). */
 const CONFLICT_MAX_WAIT = 30
 
 /**
- * The orders of account `acct` in a broker payload: a list, one order, or a
- * complex order with its members. Whatever is not one is skipped.
+ * The orders of account `acct` in a broker payload: a list, one order, or, for
+ * `groups`, a complex order with its members. Whatever is not one is skipped.
  */
-function ordersIn(d: any, acct: string): Order[] {
+function ordersIn(d: any, acct: string, groups = false): Order[] {
   // An order nested in a complex order belongs to it, also when it does not say so itself.
   const group = (x: any) =>
     isObj(x) ? [x['trigger-order'], ...(Array.isArray(x.orders) ? x.orders : [])].map((o) => (isObj(o) && hasId(x) ? { ...o, 'complex-order-id': o['complex-order-id'] ?? x.id } : o)) : []
-  const found = isObj(d) ? [d, d.order, ...(Array.isArray(d.items) ? d.items : []), ...group(d), ...group(d['complex-order'])] : []
+  const found = !isObj(d) ? [] : groups ? [...group(d), ...group(d['complex-order'])] : [d, d.order, ...(Array.isArray(d.items) ? d.items : [])]
   return found.flatMap((o) => {
-    if (!isObj(o) || !hasId(o) || o['account-number'] !== acct || (!Array.isArray(o.legs) && typeof o.status !== 'string')) return []
+    if (!isObj(o) || !hasId(o) || o['account-number'] !== acct) return []
     try {
       return [mapOrder(o)]
     } catch {
@@ -66,13 +66,18 @@ function ordersIn(d: any, acct: string): Order[] {
   })
 }
 
-/** The transport, telling `seen` about every order in an answer before the caller gets it. Dry-runs create no order. */
-function watched(t: Transport, seen: (acct: string, d: unknown) => void): Transport {
+/**
+ * The transport, handing over the orders or positions in every answer before
+ * the caller gets it. `asking` is called as a request goes out, with whether it
+ * only reads; what it returns gets the answer. Dry-runs create no order.
+ */
+function watched(t: Transport, asking: (acct: string, what: string, reads: boolean) => (d: unknown) => void): Transport {
   return {
     request: async (method, path, opts) => {
+      const [, acct, what] = /^\/accounts\/([^/]+)\/((?:complex-)?orders|positions)(?!.*\/dry-run$)/.exec(path) ?? []
+      const seen = acct && asking(decodeURIComponent(acct), what, method === 'GET')
       const r: any = await t.request(method, path, opts)
-      const acct = /^\/accounts\/([^/]+)\/(?:complex-)?orders(?!.*\/dry-run$)/.exec(path)?.[1]
-      if (acct) seen(decodeURIComponent(acct), r?.data)
+      if (seen) seen(r?.data)
       return r
     },
     accessToken: () => t.accessToken(),
@@ -129,13 +134,12 @@ export interface DryRunExpect {
 
 /** The echoed legs are exactly the legs sent, in any order, each standing for one. `intent`: what a bracket's legs do. */
 function sameLegs(got: unknown, sent: unknown, intent?: 'Open' | 'Close'): boolean {
-  const sym = (s: unknown) => String(s).replace(/\s+/g, ' ')
   // A plain futures Buy/Sell may come back with its open/close intent.
   const action = (g: unknown, s: unknown) => g === s || ((s === 'Buy' || s === 'Sell') && (intent ? [intent] : ['Open', 'Close']).some((i) => g === `${s} to ${i}`))
   if (!Array.isArray(got) || !Array.isArray(sent) || got.length !== sent.length) return false
   const left = [...got]
   return sent.every((s) => {
-    const i = left.findIndex((g) => isObj(g) && sym(g.symbol) === sym(s.symbol) && g['instrument-type'] === s['instrument-type'] && same(g.quantity, s.quantity) && action(g.action, s.action))
+    const i = left.findIndex((g) => isObj(g) && spell(g.symbol) === spell(s.symbol) && g['instrument-type'] === s['instrument-type'] && same(g.quantity, s.quantity) && action(g.action, s.action))
     return i >= 0 && left.splice(i, 1).length === 1
   })
 }
@@ -316,13 +320,51 @@ export class Brokerage {
 
   constructor(private opts: BrokerageOptions) {
     this.env = opts.env
-    this.api = new TastyApi(watched(opts.transport, this.seen))
+    this.api = new TastyApi(watched(opts.transport, this.asking))
     this.resolver = new SymbolResolver(this.api)
   }
 
-  private seen = (acct: string, d: unknown) => {
-    const orders = ordersIn(d, acct)
-    if (orders.length) this.opts.onOrders?.(acct, orders)
+  /**
+   * Every order in any answer reaches the account's state the moment it
+   * arrives: each page of a list, a group, one order. So do the positions.
+   * Nothing decides on less while a longer read goes on. The whole read still
+   * settles by itself what only a complete one can (absence, a conflict). The
+   * answer to a request that changes something is no read: it settles nothing.
+   */
+  private asking = (acct: string, what: string, reads: boolean) => {
+    const store = this.stores.get(acct)
+    if (what === 'positions') {
+      const heard = store?.askPositions()
+      return (d: any) => Array.isArray(d?.items) && d.items.every((p: any) => p?.['account-number'] === acct) && heard?.(mapPositions(d.items))
+    }
+    const asOf = store?.readMark
+    return (d: unknown) => {
+      const orders = ordersIn(d, acct, what === 'complex-orders')
+      if (!orders.length) return
+      if (this.disposed) return this.opts.onLate?.(acct, orders)
+      for (const o of orders) reads ? this.stores.get(acct)?.hearOrder(o, asOf) : this.stores.get(acct)?.upsertOrder(o)
+      this.opts.onOrders?.(acct, orders)
+    }
+  }
+
+  /**
+   * Orders in an answer that an earlier session asked for: what they say counts
+   * as from before everything known here, and settles nothing. An account that
+   * no session has now takes them into what is saved, by the same rules.
+   */
+  hearLate(acct: string, orders: Order[]) {
+    const here = this.disposed ? undefined : this.stores.get(acct)
+    const store = here ?? this.newStore(acct)
+    for (const o of orders) store.hearOrder(o)
+    if (!here) store.dispose()
+    this.opts.onOrders?.(acct, orders)
+  }
+
+  private newStore(acct: string): AccountStore {
+    const store = new AccountStore(acct, this.api, this.resolver, () => this.accounts, (s) => !this.disposed && this.opts.onAccount(s))
+    store.epoch = this.epoch
+    store.fills = this.opts.orderBook?.(acct) ?? store.fills
+    return store
   }
 
   get transport() {
@@ -345,16 +387,15 @@ export class Brokerage {
       this.accounts = await this.api.accounts()
       if (this.disposed) return
       for (const a of this.accounts) {
-        const store = new AccountStore(a.accountNumber, this.api, this.resolver, () => this.accounts, (s) => !this.disposed && this.opts.onAccount(s))
-        store.epoch = this.epoch
+        const store = this.newStore(a.accountNumber)
         store.onOrder = (o, source) => !this.disposed && this.opts.onOrder?.(a.accountNumber, o, source)
-        const { knownFills } = this.opts
-        if (knownFills) store.fills = { of: (id) => knownFills(a.accountNumber, id) }
-        store.onConflict = (id) => void this.refetchOrder(a.accountNumber, id)
+        store.onUnclear = (id) => void this.refetchOrder(a.accountNumber, id)
         this.stores.set(a.accountNumber, store)
       }
       const results = await Promise.allSettled([...this.stores.values()].map((s) => s.resync()))
       if (this.disposed) return
+      // In doubt since an earlier session, and nothing told of them now.
+      for (const [acct, store] of this.stores) for (const o of store.records()) if (o.uncertain && !this.refetches.has(`${acct}|${o.id}`)) void this.refetchOrder(acct, o.id)
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
       if (failed.length && failed.length === results.length) throw failed[0].reason
       this.ready = true
@@ -370,8 +411,9 @@ export class Brokerage {
       (m) => {
         const acct = m.data?.['account-number']
         if (typeof acct !== 'string') return
-        if (m.type === 'Order') this.seen(acct, m.data)
         this.stores.get(acct)?.apply(m)
+        const orders = m.type === 'Order' ? ordersIn(m.data, acct) : []
+        if (orders.length) this.opts.onOrders?.(acct, orders)
       },
       (s, err) => {
         if (s !== 'connected') this.synced = new Set()
@@ -476,15 +518,16 @@ export class Brokerage {
   }
 
   /**
-   * Ask tastytrade which version of an order in conflict is right, ever more
-   * slowly, until it is settled. The account is unavailable meanwhile.
+   * Ask tastytrade what an order is whose reports conflict or disagree, ever
+   * more slowly, until that is clear. A conflict makes the account unavailable
+   * meanwhile, any other disagreement holds what depends on the order.
    */
   private async refetchOrder(acct: string, id: string) {
     const store = this.store(acct)
     const key = `${acct}|${id}`
     const mine = Symbol()
     this.refetches.set(key, mine)
-    const wanted = () => !this.disposed && this.refetches.get(key) === mine && store.inConflict(id)
+    const wanted = () => !this.disposed && this.refetches.get(key) === mine && store.unclear(id)
     for (let i = 0; wanted(); i++) {
       const asOf = store.readMark
       try {
@@ -561,11 +604,10 @@ export class Brokerage {
 
   /**
    * Send one state-changing request exactly once and classify the answer.
-   * Never retries and never rebuilds the body. Orders in the answer are
-   * merged into the account store (older than the stream's copy: ignored).
+   * Never retries and never rebuilds the body.
    */
   async transmit(op: TransmitOp): Promise<TransmitResult> {
-    const store = this.store(op.account)
+    this.store(op.account)
     const api = this.need(this.api)
     let res: any
     try {
@@ -598,14 +640,20 @@ export class Brokerage {
         }
       return { kind: 'unknown', reason: (e as Error).message || 'unknown transport error' }
     }
-    const out = classifyAck(op, res)
-    if (out.kind === 'acknowledged') for (const o of out.orders) store.upsertOrder(o)
-    return out
+    return classifyAck(op, res)
   }
 
-  getOrder(acct: string, id: string): Promise<Order> {
-    this.store(acct)
-    return this.need(this.api).order(acct, id)
+  /**
+   * One order, asked for now. The answer goes into the account's record of the
+   * order, and that is what the caller gets: an answer may leave out what
+   * tastytrade said before.
+   */
+  async getOrder(acct: string, id: string): Promise<Order> {
+    const store = this.store(acct)
+    const asOf = store.readMark
+    const o = await this.need(this.api).order(acct, id)
+    store.observeOrder(o, asOf)
+    return store.shown(o)
   }
 
   /** The account's positions as tastytrade has them now. */
@@ -616,9 +664,13 @@ export class Brokerage {
     return positions
   }
 
-  getComplexOrder(acct: string, id: string) {
-    this.store(acct)
-    return this.need(this.api).complexOrder(acct, id)
+  /** The orders of a group, asked for now: the account's record of each, like `getOrder`. */
+  async getComplexOrder(acct: string, id: string): Promise<{ id: string; type?: string; orders: Order[] }> {
+    const store = this.store(acct)
+    const asOf = store.readMark
+    const group = await this.need(this.api).complexOrder(acct, id)
+    for (const o of group.orders) store.observeOrder(o, asOf)
+    return { ...group, orders: group.orders.map((o) => store.shown(o)) }
   }
 
   /** Live orders and history since `startDate`, each list independently, all pages. */

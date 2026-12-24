@@ -29,6 +29,17 @@ export function buildOcc(p: OccParts): string {
   return `${p.root.padEnd(6, ' ')}${ymd}${p.type}${strike}`
 }
 
+/**
+ * THE spelling of a symbol here. Anything that enters goes through it, a report
+ * as well as a request, so that symbols can be compared: an equity option has
+ * its root padded, as tastytrade writes it, however it was sent. Any other
+ * symbol is always tastytrade's own spelling and stays as it is.
+ */
+export function spell(symbol: string): string {
+  const occ = typeof symbol === 'string' && parseOcc(symbol)
+  return occ ? buildOcc(occ) : symbol
+}
+
 /** Strike rendered the way dxFeed does: no trailing zeros. 150 -> "150", 1050.55 -> "1050.55" */
 export function formatStrike(strike: number): string {
   return String(Number(strike.toFixed(3)))
@@ -70,7 +81,7 @@ export function classifyInput(raw: string): InputKind {
     if (parseFutureContract(input)) return { kind: 'future', symbol: input }
     return { kind: 'future-product', product: input.slice(1) }
   }
-  if (parseOcc(input)) return { kind: 'equity-option', symbol: raw.toUpperCase() }
+  if (parseOcc(input)) return { kind: 'equity-option', symbol: spell(input) }
   if (/^[A-Z]{2,6}\/USD$/.test(input)) return { kind: 'crypto', symbol: input }
   return { kind: 'equity', symbol: slashShareClass(input) }
 }

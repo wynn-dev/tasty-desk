@@ -3,10 +3,13 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { UNREAD } from '@tasty-desk/core'
+import type { Order } from '@tasty-desk/core/types'
 import { Store } from '../src/db'
 import { IntentStore } from '../src/orders/intents'
 import { DB_FILE, SIMULATOR_DIR } from '../src/paths'
 import { cancelOrder, pairClient, startServer, waitFor } from './helpers'
+import { oldDatabase } from './oldDatabase'
 
 // Databases as earlier versions left them. The tables are written out here on
 // purpose: they must not follow the current schema.
@@ -123,6 +126,81 @@ describe('upgrading a database', () => {
     // and it goes on from there after a restart
     open((s) => expect(Math.min(s.next('sim_order'), s.next('sim_complex'))).toBeGreaterThan(1_000_000))
   }, 20_000)
+
+  it('from before the legs and the records of orders were kept, keeping its fills', () => {
+    old(DEVICES, INTENTS, A0C39B2, `
+CREATE TABLE order_fills (env TEXT NOT NULL, account TEXT NOT NULL, order_id TEXT NOT NULL, leg TEXT NOT NULL, filled REAL NOT NULL, PRIMARY KEY (env, account, order_id, leg)) WITHOUT ROWID;
+INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
+    const leg = { action: 'Buy to Open' as const, symbol: 'AAPL', instrumentType: 'Equity' as const }
+    const order = { id: '7', accountNumber: 'A1', status: 'Contingent', complexOrderId: '88', complexOrderTag: 'OCO', orderType: 'Limit', legs: [{ ...leg, quantity: 5 }], cancellable: true, editable: true, localAt: 1, [UNREAD]: ['price'] } as unknown as Order
+    open((s) => {
+      const intents = new IntentStore(s.db)
+      expect(intents.get('i-unknown')).toMatchObject({ dispatch: 'unknown' })
+      expect(intents.fills('mock', 'A1', '7')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
+      expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, instrumentType: '' as never, quantity: 2 }])
+      for (const quantity of [3, 5, 4]) intents.raiseLeg({ env: 'mock', account: 'A1', orderId: '7', leg: { ...leg, quantity } })
+      expect(intents.savedOrder('mock', 'A1', '7')).toMatchObject({ order: { status: '', beforeUpgrade: true } })
+      expect(intents.openOrders('mock', 'A1')).toEqual([])
+      for (const o of [{ ...order, status: 'Live' as const }, order]) intents.saveOrder('mock', 'A1', { order: o, newest: 5, sized: true })
+    })
+    // and it stays, for that order only
+    open((s) => {
+      const intents = new IntentStore(s.db)
+      expect(intents.legs('mock', 'A1', '7')).toEqual([{ ...leg, instrumentType: '' as never, quantity: 5 }])
+      const { localAt: _, ...last } = order
+      expect(intents.savedOrder('mock', 'A1', '7')).toEqual({ order: last, newest: 5, sized: true })
+      expect(intents.openOrders('mock', 'A1')).toEqual(['7'])
+      for (const [env, account, id] of [['production', 'A1', '7'], ['mock', 'B2', '7'], ['mock', 'A1', '8']] as const) expect([intents.legs(env, account, id), intents.savedOrder(env, account, id)]).toEqual([[], undefined])
+      for (const [env, account] of [['production', 'A1'], ['mock', 'B2']] as const) expect(intents.openOrders(env, account)).toEqual([])
+      // Open: each in a group that had not ended.
+      for (const o of [{ ...order, status: 'Cancelled' as const }, { ...order, complexOrderId: undefined }]) {
+        intents.saveOrder('mock', 'A1', { order: o })
+        expect([intents.savedOrder('mock', 'A1', '7')?.order.status, intents.openOrders('mock', 'A1')]).toEqual([o.status, []])
+      }
+      intents.forgetSimulator()
+      expect([intents.legs('mock', 'A1', '7'), intents.savedOrder('mock', 'A1', '7')]).toEqual([[], undefined])
+    })
+  })
+
+  it('from before the records of orders were kept: an order ended if tastytrade said so there, any other is in doubt, and that is done once', () => {
+    dir = join(mkdtempSync(join(tmpdir(), 'td-migrate-')), SIMULATOR_DIR)
+    mkdirSync(dir)
+    const at = Date.now() - 60_000
+    oldDatabase(dir, at)
+    const buy = { action: 'Buy to Open', symbol: 'AAPL', instrumentType: 'Equity', quantity: 1 }
+    const nameless = { action: '', symbol: '', instrumentType: '', quantity: 1 }
+    const doubt = (...missingLegs: object[]) => ({ uncertain: 'none since this server was upgraded says all of it', missingLegs })
+    const records: Record<string, { status: string; updatedAt?: number; [field: string]: unknown }> = {
+      '101': { status: 'Cancelled' },
+      '102': { status: 'Cancel Requested', ...doubt(nameless) },
+      '201': { status: 'Cancelled', complexOrderId: '88' },
+      '202': { status: 'Cancelled', complexOrderId: '88' },
+      '301': { status: 'Filled', externalIdentifier: 'td-filled' },
+      '401': { status: 'Live', externalIdentifier: 'td-placed', ...doubt(buy) },
+      '402': { status: 'Live', externalIdentifier: 'td-changed', replacesOrderId: '401', ...doubt(buy) },
+      '501': { status: 'Live', externalIdentifier: 'td-bracket', complexOrderId: '77', complexOrderTag: 'OTOCO::trigger-order', ...doubt(buy) },
+      '502': { status: 'Contingent', complexOrderId: '77', ...doubt(nameless) },
+      '503': { status: 'Cancelled', updatedAt: at + 5, complexOrderId: '77' }
+    }
+    const ids = (s: Store) => (s.db.query('SELECT order_id AS id FROM order_records').all() as { id: string }[]).map((x) => x.id)
+    open((s) => {
+      const intents = new IntentStore(s.db)
+      expect(ids(s)).toEqual(Object.keys(records))
+      for (const [id, has] of Object.entries(records)) {
+        const order = { id, accountNumber: 'A1', updatedAt: at, orderType: '', timeInForce: '', underlying: '', legs: [], beforeUpgrade: true, ...has }
+        expect(intents.savedOrder('mock', 'A1', id)).toEqual({ order, newest: order.updatedAt } as never)
+      }
+      expect(intents.openOrders('mock', 'A1')).toEqual(['102', '401', '402', '501', '502'])
+      expect(intents.fills('mock', 'A1', '301')).toEqual([{ leg: 'Buy to Open AAPL', filled: 2 }])
+      // What is heard from here on is what counts.
+      intents.saveOrder('mock', 'A1', { order: { ...intents.savedOrder('mock', 'A1', '402')!.order, status: 'Cancelled' } })
+      s.db.exec("DELETE FROM order_records WHERE order_id = '101'")
+    })
+    open((s) => {
+      expect(new IntentStore(s.db).savedOrder('mock', 'A1', '402')?.order.status).toBe('Cancelled')
+      expect(ids(s)).not.toContain('101')
+    })
+  })
 
   it('from the iPhone test server, keeping its trade keys', () => {
     old(DEVICES, "ALTER TABLE devices ADD COLUMN trade_key TEXT; UPDATE devices SET trade_key = 'tk-phone' WHERE id = 'dev_desk';")

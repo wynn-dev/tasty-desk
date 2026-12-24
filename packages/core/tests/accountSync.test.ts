@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccountStore, compareVersions, withFills } from '../src/account'
 import { executedOf, orderStatus, orderStatusText } from '../src/orderStatus'
 import type { Transport } from '../src/api/http'
@@ -435,6 +435,25 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     s.dispose()
   })
 
+  it('a read asked for once another one has arrived, before all of that one is in, counts after it: two that agree around it settle nothing', () => {
+    const { s, put, read } = store()
+    const [kept, other] = [raw('In Flight', { at: 100 }), raw('Contingent', { at: 100 })]
+    put(kept)
+    put(other)
+    const first = s.readMark
+    s.hearOrder(mapOrder(other), first)
+    const second = s.readMark
+    s.observeOrder(mapOrder(other), first)
+    s.hearOrder(mapOrder(kept), second)
+    s.observeOrder(mapOrder(kept), second)
+    read(other)
+    expect(s.unavailable).toMatch(/both In Flight and Contingent/)
+    read(other)
+    expect(s.unavailable).toBeUndefined()
+    expect(s.order('7')?.status).toBe('Contingent')
+    s.dispose()
+  })
+
   it('M9: the newest updated-at counts also when a later version came without one', () => {
     const { s, put, read } = store()
     put(raw('Routed', { at: 300 }))
@@ -534,6 +553,28 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     expect(b.snapshot('A1').orders.map((o) => o.id).sort()).toEqual(['10', '7'])
   })
 
+  // By what was asked for and heard first, and never by the clock: that may stand still between the two, or be set back.
+  for (const [clock, later] of [['in the same millisecond', 0], ['with the clock set back in between', -5000], ['a while later', 5000]] as const)
+    it(`a resync whose list lacks an order drops one the stream told before it was asked for, and keeps one told since: ${clock}`, async () => {
+      const { b, ctl, socket } = await synced()
+      const store = b.store('A1')
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+      const passes = () => now.mockReturnValue(Date.now() + later)
+      try {
+        socket().order(raw('Live', { at: 100 }))
+        passes()
+        ctl.hold = true
+        const done = store.resync()
+        passes()
+        socket().order({ ...raw('Live', { at: 100 }), id: 8 })
+        ctl.lives.at(-1)!.ok([])
+        await done
+        expect(store.workingOrders().map((o) => o.id)).toEqual(['8'])
+      } finally {
+        now.mockRestore()
+      }
+    })
+
   it('M14: a late read of an order that never was listed does not keep its acknowledgement or the stream from listing it', async () => {
     const { b, socket } = await synced()
     const store = b.store('A1')
@@ -560,6 +601,8 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     store.upsertOrder(mapOrder(live))
     store.upsertOrder(mapOrder({ ...live, id: 8 }))
     expect(store.workingOrders().map((o) => o.id)).toEqual(['7'])
+    // 8 never was on the list, so nothing took it off: it is listed, as finished.
+    expect(store.order('8')?.status).toBe('Filled')
   })
 })
 
@@ -586,5 +629,223 @@ describe('M16: the status everyone sees comes from the reported one and what fil
     s.apply({ type: 'Order', data: raw('Rejected', { at: Date.now() + 1, quantity: '2' }) })
     expect(s.order('7')!.status).toBe('Rejected')
     expect(s.snapshot().orders[0].status).toBe('Filled')
+  })
+})
+
+describe('an order whose reports disagree is uncertain until a full read asked for since', () => {
+  const OPTION = 'AAPL  300118C00100000'
+  const leg = (symbol: string, over = {}) => ({ 'instrument-type': symbol === 'AAPL' ? 'Equity' : 'Equity Option', symbol, action: 'Buy to Open', quantity: '1', 'remaining-quantity': '1', fills: [], ...over })
+  const both = (over = {}) => ({ ...raw('Live', { at: 100 }), 'price-effect': 'Debit', legs: [leg('AAPL'), leg(OPTION)], ...over })
+  const store = () => {
+    const asked: string[] = []
+    const s = new AccountStore('A1', new TastyApi({} as Transport), {} as never, () => [], () => {})
+    s.onUnclear = (id) => asked.push(id)
+    return {
+      s,
+      asked,
+      tell: (o: unknown) => s.apply({ type: 'Order', data: o }),
+      read: (o: unknown, asOf = s.readMark) => s.observeOrder(mapOrder(o), asOf),
+      why: () => s.order('7')!.uncertain
+    }
+  }
+
+  it.each([
+    ['leaves out a leg', { 'updated-at': 200, legs: [leg('AAPL')] }, `one leaves out Buy to Open ${OPTION}`],
+    ['is for less of a leg', { 'updated-at': 200, legs: [leg('AAPL', { quantity: '0.5', 'remaining-quantity': '0.5' }), leg(OPTION)] }, 'Buy to Open AAPL is for 0.5 in one and 1 in another'],
+    ['has another type of a leg', { 'updated-at': 200, legs: [leg('AAPL', { 'instrument-type': 'Future' }), leg(OPTION)] }, 'Buy to Open AAPL is Equity in one and Future in another'],
+    ['is dated before and leaves out a leg', { 'updated-at': 50, legs: [leg('AAPL')] }, `one leaves out Buy to Open ${OPTION}`],
+    ['is dated before and is for less of a leg', { 'updated-at': 50, legs: [leg('AAPL', { quantity: '0.5', 'remaining-quantity': '0.5' }), leg(OPTION)] }, 'Buy to Open AAPL is for 0.5 in one and 1 in another'],
+    ['has another price at the same moment', { price: '2' }, 'they differ in the price'],
+    ['can no longer be changed, at the same moment', { editable: true }, 'they differ in whether it can be changed']
+  ])('a report that %s', (_name, over, why) => {
+    const { s, asked, tell, read, why: now } = store()
+    tell(both())
+    const early = s.readMark
+    tell(both(over))
+    expect(now()).toBe(why)
+    expect(s.unclear('7')).toBe(true)
+    expect(asked).toEqual(['7'])
+    expect(s.uncertainIn(OPTION).map((o) => o.id)).toEqual(['7'])
+    // Neither the stream nor an answer to an earlier request ends it.
+    tell(both({ 'updated-at': 300 }))
+    read(both({ 'updated-at': 300 }), early)
+    expect(now()).toBeTruthy()
+    read(both({ 'updated-at': 300 }))
+    expect(now()).toBeUndefined()
+    expect(s.unclear('7')).toBe(false)
+    expect(s.uncertainIn(OPTION)).toEqual([])
+    s.dispose()
+  })
+
+  it('stays uncertain while reports have less of a leg than one of any date did', () => {
+    const { s, tell, read, why } = store()
+    const of3 = (at: number) => both({ 'updated-at': at, legs: [leg('AAPL', { quantity: '3', 'remaining-quantity': '3' }), leg(OPTION)] })
+    tell(both())
+    tell(of3(50))
+    read(both({ 'updated-at': 200 }))
+    expect(why()).toBe('Buy to Open AAPL is for 1 in one and 3 in another')
+    read(of3(300))
+    expect(why()).toBeUndefined()
+    s.dispose()
+  })
+
+  it('may be of each type its leg was reported with', () => {
+    const { s, tell, read } = store()
+    const types = () => [...s.order('7')!.legs, ...(s.order('7')!.missingLegs ?? [])].map((l) => l.instrumentType).sort()
+    tell(both())
+    tell(both({ 'updated-at': 200, legs: [leg('AAPL', { 'instrument-type': 'Future' }), leg(OPTION)] }))
+    expect(types()).toEqual(['Equity', 'Equity Option', 'Future'])
+    tell(both({ 'updated-at': 300 }))
+    expect(types()).toEqual(['Equity', 'Equity Option', 'Future'])
+    read(both({ 'updated-at': 400 }))
+    expect(types()).toEqual(['Equity', 'Equity Option'])
+    s.dispose()
+  })
+
+  it('does not go back to a status of the same moment as a later report that left out a leg', () => {
+    const { s, tell } = store()
+    const at = (when: number, status: string, over = {}) => both({ 'updated-at': when, status, ...over })
+    tell(at(100, 'Replace Requested'))
+    tell(at(200, 'Replace Requested', { legs: [leg('AAPL')] }))
+    tell(at(200, 'Live'))
+    expect(s.order('7')!.status).toBe('Replace Requested')
+    tell(at(300, 'Live'))
+    expect(s.order('7')!.status).toBe('Live')
+    s.dispose()
+  })
+
+  it('stays in the group it was ever in, and in that of the order it replaced', () => {
+    const { s, tell } = store()
+    const child = (over = {}) => both({ id: 8, 'updated-at': 200, ...over })
+    tell(both({ 'complex-order-id': 5 }))
+    tell(child({ 'replaces-order-id': 7 }))
+    tell(child({ 'updated-at': 300 }))
+    expect([s.groupIdOf('8'), [...s.lineage('8').keys()], s.recordOf('8')?.complexOrderId]).toEqual(['5', ['8', '7'], undefined])
+    s.dispose()
+  })
+
+  it('keeps the latest report that names every leg, and never fills one in', () => {
+    const { s, tell } = store()
+    tell({ ...both(), legs: [leg('AAPL')] })
+    tell(both({ 'updated-at': 200 }))
+    expect(s.order('7')!.legs.map((l) => l.symbol)).toEqual(['AAPL', OPTION])
+    tell({ ...both({ status: 'Filled', 'updated-at': 300 }), legs: [leg('AAPL', { 'remaining-quantity': '0', fills: [{ 'fill-price': '1', quantity: '1' }] })] })
+    // It says the order ended, so that is what is kept: with what it leaves out, and holding what the leg is in.
+    expect(s.order('7')).toMatchObject({ status: 'Filled', uncertain: `one leaves out Buy to Open ${OPTION}`, legs: [{ symbol: 'AAPL' }], missingLegs: [{ symbol: OPTION, quantity: 1 }] })
+    expect(s.order('7')!.legs).toHaveLength(1)
+    expect([s.openOrders(), s.uncertainIn(OPTION).map((o) => o.id)]).toEqual([[], ['7']])
+    s.dispose()
+  })
+
+  it.each([
+    ['says the same', {}, undefined],
+    ['is from before it was cancelled', { status: 'Live' }, undefined, { status: 'Cancel Requested' }],
+    ['has another price', { price: '2' }, 'they differ in the price'],
+    ['is further along', { status: 'Cancel Requested' }, 'the last answer, dated before another report, says it is now Cancel Requested'],
+    ["can't be read", { status: undefined }, "the last answer can't be read (status)"]
+  ])('an answer asked for now, but dated before the last report, that %s', (_name, over, why, record: { status?: string } = {}) => {
+    const { s, asked, tell, read, why: now } = store()
+    tell(both({ ...record, 'updated-at': 200 }))
+    const before = s.order('7')!
+    read(both(over))
+    expect([now(), asked]).toEqual([why, why ? ['7'] : []])
+    // Its own version replaces nothing.
+    expect({ ...s.order('7')!, localAt: 0 }).toEqual({ ...before, uncertain: why, missingLegs: undefined, localAt: 0 })
+    // A dated answer that says it all ends the doubt; the stream says nothing about that.
+    tell(both({ ...record, 'updated-at': 200 }))
+    expect(now()).toBe(why)
+    read(both({ ...record, 'updated-at': 200 }))
+    expect(now()).toBeUndefined()
+    s.dispose()
+  })
+
+  it('has ended once one said so, and is not clear until a full read asked for since', () => {
+    const { s, tell, read, why } = store()
+    const ended = { status: 'Filled', 'updated-at': 200, legs: [leg('AAPL', { 'remaining-quantity': '0' }), leg(OPTION, { 'remaining-quantity': '0' })] }
+    tell(both())
+    tell(both({ ...ended, legs: ended.legs.slice(0, 1) }))
+    // A slow part of tastytrade can still say Live, without saying as of when, or as of later.
+    for (const at of [undefined, 200, 300]) read(both({ 'updated-at': at }))
+    expect([s.order('7')!.status, s.openOrders()]).toEqual(['Filled', []])
+    expect(why()).toBe(`one leaves out Buy to Open ${OPTION}`)
+    read(both(ended))
+    expect([why(), s.order('7')!.status, s.openOrders()]).toEqual([undefined, 'Filled', []])
+    tell(both({ ...ended, price: '2' }))
+    expect(why()).toBe('they differ in the price')
+    expect([s.openOrders(), s.uncertainIn('AAPL').map((o) => o.id)]).toEqual([[], ['7']])
+    s.dispose()
+  })
+
+  it('is still listed, to be cancelled, when a list lacks it', async () => {
+    const { b, socket } = await synced()
+    const store = b.store('A1')
+    socket().order(both())
+    await tick(10)
+    socket().order(both({ 'updated-at': 200, legs: [leg('AAPL')] }))
+    await tick(10)
+    const before = store.readMark
+    await store.resync() // the live list has no orders
+    expect(b.snapshot('A1').orders.map((o) => o.id)).toEqual(['7'])
+    // Only a read asked for since that list says what it is.
+    store.observeOrder(mapOrder(both({ 'updated-at': 300 })), before)
+    expect(store.order('7')!.uncertain).toBeTruthy()
+    store.observeOrder(mapOrder(both({ 'updated-at': 300 })), store.readMark)
+    expect(store.order('7')!.uncertain).toBeUndefined()
+    await store.resync()
+    expect(b.snapshot('A1').orders).toEqual([])
+  })
+
+  it('an answer asked for before a later status does not undo it, also when only the answer names every leg', () => {
+    const { s, tell, read, why } = store()
+    tell(both())
+    const early = s.readMark
+    tell(both({ status: 'Cancel Requested', legs: [leg('AAPL')] }))
+    read(both(), early)
+    expect([s.order('7')!.status, why()]).toEqual(['Cancel Requested', `one leaves out Buy to Open ${OPTION}`])
+    // Asked for since, and Live again: a conflict, which takes two more that agree.
+    for (let i = 0; i < 2; i++) {
+      read(both())
+      expect([s.order('7')!.status, s.unclear('7')]).toEqual(['Cancel Requested', true])
+    }
+    read(both())
+    expect([s.order('7')!.status, s.unclear('7')]).toEqual(['Live', false])
+    s.dispose()
+  })
+
+  it('a read asked for earlier does not replace one asked for since with the same version of it', () => {
+    const { s, read } = store()
+    const [first, second] = [s.readMark, s.readMark]
+    const { 'time-in-force': _, ...without } = both()
+    read(without, first)
+    expect(s.order('7')!.timeInForce).toBeUndefined()
+    read(both(), second)
+    read(without, first) // a scan merges the answers it had once more when it is complete
+    expect(s.order('7')!.timeInForce).toBe('Day')
+    // Asked for since, it is what tastytrade says now.
+    read(without)
+    expect(s.order('7')!.timeInForce).toBeUndefined()
+    s.dispose()
+  })
+
+  it('Live with nothing left to fill is Filled once a read asked for since says so, or tastytrade itself does', () => {
+    const all = { legs: [leg('AAPL', { 'remaining-quantity': '0' })] }
+    for (const [how, over] of [['read', {}], ['tell', { status: 'Filled' }]] as const) {
+      const { s, asked, tell, read, ...is } = store()
+      const early = s.readMark
+      tell(both(all))
+      read(both(all), early)
+      expect([orderStatus(s.order('7')!), is.why(), asked, s.openOrders().length]).toEqual(['Live', 'one says Live with nothing left to fill', ['7'], 1])
+      how === 'read' ? read(both({ ...all, ...over })) : tell(both({ ...all, ...over }))
+      expect([orderStatus(s.order('7')!), s.openOrders()]).toEqual(['Filled', []])
+      s.dispose()
+    }
+  })
+
+  it('a later report with another price is news, and one that leaves out the group is not', () => {
+    const { s, asked, tell, why } = store()
+    tell(both({ 'complex-order-id': 5 }))
+    tell(both({ 'updated-at': 200, price: '2' }))
+    expect([why(), asked, s.order('7')!.price, s.order('7')!.complexOrderId]).toEqual([undefined, [], 2, '5'])
+    s.dispose()
   })
 })

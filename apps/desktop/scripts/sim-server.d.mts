@@ -22,6 +22,7 @@ export interface SimServer {
 
 export function startSimServer(opts?: {
   readOnly?: boolean
+  preload?: string
   env?: Record<string, string>
   startArgs?: string[]
   initArgs?: string[]

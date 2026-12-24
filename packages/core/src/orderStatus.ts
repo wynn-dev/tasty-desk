@@ -43,7 +43,12 @@ export function fillPrice(o: { status: string; legs: OrderLeg[]; priceEffect?: P
   const averages = o.legs.map((l) => {
     const quantity = filledOf(l)
     if (quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
-    return l.fills!.reduce((a, f) => a + f.price * f.quantity, 0) / quantity
+    let total = 0
+    for (const f of l.fills!) {
+      if (f.price === undefined) return undefined
+      total += f.price * f.quantity
+    }
+    return total / quantity
   })
   if (o.legs.length <= 1) return averages[0]
   const part = (l: OrderLeg) => filledOf(l) / l.quantity

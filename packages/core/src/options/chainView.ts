@@ -230,8 +230,12 @@ export function chainMarks(positions: readonly Position[], orders: readonly Orde
     const m = at(p.symbol)
     const q = m.quantity + p.quantity
     // The same contract held twice (two lots): average what is on the same side.
-    if (m.averageOpenPrice === undefined) m.averageOpenPrice = p.averageOpenPrice
-    else if (m.quantity * p.quantity > 0) m.averageOpenPrice = (m.averageOpenPrice * m.quantity + p.averageOpenPrice * p.quantity) / q
+    if (!m.quantity) m.averageOpenPrice = p.averageOpenPrice
+    else if (m.quantity * p.quantity > 0) {
+      m.averageOpenPrice = m.averageOpenPrice === undefined || p.averageOpenPrice === undefined
+        ? undefined
+        : (m.averageOpenPrice * m.quantity + p.averageOpenPrice * p.quantity) / q
+    }
     m.quantity = q
   }
   for (const o of orders) {

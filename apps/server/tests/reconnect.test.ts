@@ -4535,8 +4535,14 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
     const stops = timing && turn() < 0.5 ? Math.floor(turn() * (all - early + 1)) : -1
     const stopped = timing && turn() < 0.4 ? Math.floor(turn() * (early + 1)) : -1
     if (timing && turn() < 0.4) silent = { id: 1 + Math.floor(turn() * truth.length), from: Math.floor(turn() * (all + 1)) }
+    // A new session or restart can leave a filled member out of the account list.
+    const filled = new Set<string>()
+    const rememberFills = () => {
+      for (const o of d!.brokerage.store('A1').snapshot().orders) if (o.status === 'Filled') filled.add(o.id)
+    }
     const restarts = async () => {
       log.push('restart')
+      rememberFills()
       await restart(listed())
       intercept(answer)
       check()
@@ -4558,6 +4564,7 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
       if (kind !== 'alone' && turn() < 0.4) b.getComplexOrder('A1', String(GROUP)).catch(() => {})
       if (!owed.length || turn() < 0.4) b.store('A1').resync().catch(() => {})
       holding = undefined
+      rememberFills()
       await d!.newSession(arrive === 0 ? arrives : undefined)
       if (arrive === 1) await arrives()
       check()
@@ -4640,14 +4647,14 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
     check()
     const sent = [...d!.sent]
     log.push(sent.length ? `SENT ${sent}` : why && `refused: ${why}`)
-    const filled = d!.brokerage.store('A1').snapshot().orders.filter((o) => o.status === 'Filled').map((o) => o.id)
+    rememberFills()
     d!.close()
     d = undefined
     // A line that only says that nobody knows what an entry filled shows nothing of it that a report could deny.
     const against = [...contradicts].flatMap(([id, when]) => (when === 'since' && (review?.operation === 'cancel' || what === 'change' ? review!.summary.some((l) => l.includes(`#${id} `) && !l.startsWith(`What the entry #${id} filled`)) || id === review!.targetOrderId : now(id)!.legs.some((l: Raw) => l.symbol === (holds && what === 'close' ? '/ESZ6' : 'AAPL'))) ? [id] : []))
     /** Did no report ever say this entry's legs, and does the review say that what it filled couldn't be read? */
     const unread = (entry?: string) => !told.some((o) => String(o.id) === entry && o.legs) && !!review?.summary.some((l) => l.startsWith(`What the entry #${entry} filled couldn't be read`))
-    return { sent, why, log, what, review, fresh, filled, against, wrong, unread, unlike }
+    return { sent, why, log, what, review, fresh, filled: [...filled], against, wrong, unread, unlike }
   }
 
   const [first, many] = process.env.ORDER_HISTORIES ? HISTORIES : [60001450, 150]
@@ -4691,6 +4698,12 @@ describe('a field that tastytrade leaves out lets nothing go out that the full a
     for (const [name, line] of before) if (!after.has(name) && !(name.startsWith('#') && filled.includes(name.slice(1)))) return `no "${line}"`
     return undefined
   }
+
+  it('the judge remembers which member of a group filled before a new login', async () => {
+    const { review, fresh, filled } = await tell(40678, undefined, { turns: 406782, fresh: true })
+    expect(filled).toEqual(['2'])
+    expect(shownOtherwise(review!, fresh!, filled)).toBeUndefined()
+  })
 
   it(
     'whenever it is told and however it is dated: what goes out is what a review made at that moment shows',

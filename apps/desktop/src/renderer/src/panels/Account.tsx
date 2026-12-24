@@ -9,7 +9,7 @@ export function Account(_: PanelProps) {
   const { day, open, waiting } = usePositionTotals(positions, 500)
   const acct = accounts.find((a) => a.accountNumber === selected)
   if (!balances) return <Empty>No account data yet</Empty>
-  const rows: [string, number, string?, string?][] = [
+  const rows: [string, number | undefined, string?, string?][] = [
     ['Net liquidating value', balances.netLiq],
     ['Day P/L (marks)', day, signClass(day), waiting],
     ['Open P/L', open, signClass(open), waiting],

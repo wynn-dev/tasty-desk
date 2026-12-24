@@ -1,7 +1,7 @@
 // A throwaway simulator tdsrv for the app tests (no tastytrade account).
 // Started once per `one test` run on a random loopback port; the iOS Simulator
 // shares the host's network, so the app reaches it at 127.0.0.1.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -21,14 +21,13 @@ export interface TestServer {
 }
 
 let current: Promise<TestServer> | null = null
-let child: ChildProcess | null = null
 
 export function testServer(): Promise<TestServer> {
   current ??= start()
   return current
 }
 
-async function start(): Promise<TestServer> {
+export async function start(preload?: string): Promise<TestServer> {
   const root = mkdtempSync(join(tmpdir(), 'td-mobile-test-'))
   const config = join(root, 'cfg')
   const port = 7600 + Math.floor(Math.random() * 300)
@@ -38,11 +37,11 @@ async function start(): Promise<TestServer> {
     return r.stdout
   }
   run(['init', '--env', 'simulator', '--port', String(port), '--name', 'Test desk', '--data', join(config, 'data'), '--yes'])
-  child = spawn('bun', [CLI, 'start', '--simulator', '--config', config], { stdio: 'ignore' })
+  const child = spawn('bun', [...(preload ? ['--preload', preload] : []), CLI, 'start', '--simulator', '--config', config], { stdio: 'ignore' })
   // don't keep the test runner alive; stop the server when it exits
   child.unref()
   process.on('exit', () => {
-    child?.kill()
+    child.kill()
     rmSync(root, { recursive: true, force: true })
   })
   const query = (sql: string) => {

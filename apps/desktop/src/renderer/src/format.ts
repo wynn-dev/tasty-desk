@@ -56,7 +56,8 @@ export function fmtLeft(o: Order, l: OrderLeg): string {
 }
 
 /** Decimals to show `v` with: at least 2, and at most `max` when it has more (sub-cent prices, 1/32 ticks, averages). */
-export function priceDecimals(v: number, max = 4): number {
+export function priceDecimals(v: number | undefined, max = 4): number {
+  if (v === undefined) return 2
   const s = String(Number(v.toFixed(max)))
   return Math.max(2, s.includes('.') ? s.length - s.indexOf('.') - 1 : 0)
 }

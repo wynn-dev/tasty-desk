@@ -20,5 +20,19 @@ export function positionPnl(p: Position, q: Quote | undefined, now = Date.now())
   if (mark === undefined) return { mark, open: undefined, day: undefined, value: undefined }
   const k = p.quantity * (p.multiplier || 1)
   const from = openedToday(p, now) || !p.closePrice ? p.averageOpenPrice : p.closePrice
-  return { mark, open: (mark - p.averageOpenPrice) * k, day: (mark - from) * k + (p.realizedDayGain || 0), value: mark * k }
+  return {
+    mark,
+    open: p.averageOpenPrice === undefined ? undefined : (mark - p.averageOpenPrice) * k,
+    day: from === undefined ? undefined : (mark - from) * k + (p.realizedDayGain || 0),
+    value: mark * k
+  }
+}
+
+/** Only a known entry price can put a position line on either app's chart. */
+export function positionLines(positions: Position[], symbol: string | undefined, streamer?: string) {
+  if (!symbol && !streamer) return []
+  return positions.flatMap((p) => {
+    if (p.averageOpenPrice === undefined || !(p.symbol === symbol || (streamer && p.streamerSymbol === streamer))) return []
+    return [{ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier || 1 }]
+  })
 }

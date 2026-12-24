@@ -178,7 +178,7 @@ export interface Position {
   underlying: string
   /** signed: negative for short */
   quantity: number
-  averageOpenPrice: number
+  averageOpenPrice?: number
   closePrice: number
   multiplier: number
   realizedDayGain: number
@@ -225,7 +225,7 @@ export interface OrderLeg {
   remainingQuantity?: number
   /** the most of it ever seen filled, when this version shows less */
   filled?: number
-  fills?: { price: number; quantity: number; time?: string }[]
+  fills?: { price?: number; quantity: number; time?: string }[]
 }
 
 /** A leg an order has, and the most it was ever seen to be for (0: never read). `placed`: that is what we placed it for, so all of it. */

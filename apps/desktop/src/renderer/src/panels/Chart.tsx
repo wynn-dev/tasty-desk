@@ -18,6 +18,7 @@ import {
 } from '@tasty-desk/charts'
 import { chartStateKey } from '@tasty-desk/core/symbols'
 import { createDomChart, type DomChart } from '@tasty-desk/charts/dom'
+import { positionLines } from '@tasty-desk/core/pnl'
 import type { CancelTarget } from '@shared/cancels'
 import { candleKey } from '@shared/ipc'
 import { intentTerms } from '@shared/terms'
@@ -43,7 +44,6 @@ import {
   normalizeInterval,
   orderLines,
   pickSymbolState,
-  positionLines,
   serverPeriod,
   toEngineState,
   type ChartInterval

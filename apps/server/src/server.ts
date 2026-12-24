@@ -794,12 +794,12 @@ export class DeskServer {
     if (!c.device) {
       if (msg.t !== 'auth' && msg.t !== 'pair') return c.kick(CLOSE.badRequest, 'Authenticate first')
       if (c.authing) return
-      void this.onAuth(c, msg)
+      void this.onAuth(c, msg).catch((e) => this.failed(c, 'sign-in', e))
       return
     }
     switch (msg.t) {
       case 'req':
-        void this.dispatch(c, msg)
+        void this.dispatch(c, msg).catch((e) => this.failed(c, 'request', e))
         return
       case 'ping':
         c.send({ t: 'pong', ts: msg.ts })
@@ -811,12 +811,43 @@ export class DeskServer {
     }
   }
 
+  /**
+   * An error nobody expected while handling one connection's message ends that
+   * connection, never the server: every other device stays connected. An order
+   * call cut off this way is what a dropped connection is to its app: the
+   * outcome is asked for again by intent id, and the engine's own record of
+   * the send decides it.
+   */
+  private failed(c: Conn, what: string, e: unknown) {
+    this.logSometimes(`failed ${what}`, `${what} failed unexpectedly (${c.ip}): ${e instanceof Error ? (e.stack ?? e.message) : String(e)}`)
+    c.kick(CLOSE.internal, 'Internal error')
+  }
+
+  private lastLogged = new Map<string, number>()
+
+  /** For a line a peer or a full disk could repeat without end: once a minute for each kind. */
+  private logSometimes(kind: string, line: string) {
+    const now = Date.now()
+    if (now - (this.lastLogged.get(kind) ?? -Infinity) < 60_000) return
+    this.lastLogged.set(kind, now)
+    this.log(line)
+  }
+
+  /** A write that only keeps a record (last seen, a refused sign-in): when it fails, the sign-in and the server go on. */
+  private record(what: string, write: () => void) {
+    try {
+      write()
+    } catch (e) {
+      this.logSometimes(`record ${what}`, `Could not record ${what}: ${(e as Error).message}`)
+    }
+  }
+
   private async onAuth(c: Conn, msg: AuthMsg | PairMsg) {
     c.authing = true
     if (!Number.isInteger(msg.protocol) || msg.protocol < MIN_PROTOCOL_VERSION || msg.protocol > PROTOCOL_VERSION)
       return c.kick(CLOSE.badRequest, `Unsupported protocol version ${msg.protocol}; this server speaks ${MIN_PROTOCOL_VERSION}-${PROTOCOL_VERSION}`)
     if (!this.authLimiter.take(c.ip)) {
-      this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` })
+      this.record('a refused sign-in', () => this.opts.store.audit({ actor: 'server', action: `device.${msg.t}`, outcome: 'denied', detail: `rate limited ${c.ip}` }))
       return c.kick(CLOSE.rateLimited, 'Too many attempts. Wait a minute and try again.')
     }
     const ctx = { store: this.opts.store, serverId: this.opts.config.serverId, nonce: c.nonce, tlsFingerprint: this.tls?.fingerprint }
@@ -834,22 +865,28 @@ export class DeskServer {
     }
     if (c.ws.readyState !== 1) return
     if (!out.ok) {
-      this.opts.store.audit({
-        actor: 'server',
-        deviceId: msg.t === 'auth' ? String(msg.deviceId).slice(0, 64) : undefined,
-        action: `device.${msg.t}`,
-        outcome: 'denied',
-        detail: `${out.message} (${c.ip})`
-      })
+      const { message } = out
+      this.record('a refused sign-in', () =>
+        this.opts.store.audit({
+          actor: 'server',
+          deviceId: msg.t === 'auth' && typeof msg.deviceId === 'string' ? msg.deviceId.slice(0, 64) : undefined,
+          action: `device.${msg.t}`,
+          outcome: 'denied',
+          detail: `${message} (${c.ip})`
+        })
+      )
       return c.kick(out.code === 'revoked' ? CLOSE.revoked : out.code === 'bad_request' ? CLOSE.badRequest : CLOSE.authFailed, out.message)
     }
     if (c.authTimer) clearTimeout(c.authTimer)
     // Now, or at its first sign-in if it paired before the server kept this: a phone never trades without a trade key.
     c.device = isPhone(msg) && !out.device.needsTradeKey ? this.opts.store.requireTradeKey(out.device.id) : out.device
     c.tlsFingerprint = msg.tlsFingerprint
-    this.opts.store.touchDevice(out.device.id, c.ip)
+    const { device } = out
+    this.record('when a device was last seen', () => this.opts.store.touchDevice(device.id, c.ip))
     if (out.paired) {
-      this.opts.store.audit({ actor: 'device', deviceId: out.device.id, action: 'device.paired', args: out.device.name, outcome: 'ok', detail: `permissions ${out.device.permissions.join(',')} from ${c.ip}` })
+      this.record('a pairing', () =>
+        this.opts.store.audit({ actor: 'device', deviceId: device.id, action: 'device.paired', args: device.name, outcome: 'ok', detail: `permissions ${device.permissions.join(',')} from ${c.ip}` })
+      )
       this.log(`Paired device ${out.device.id} "${out.device.name}" (${out.device.permissions.join(', ')})`)
     }
     c.send({

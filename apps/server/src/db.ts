@@ -544,11 +544,7 @@ export class Store {
   }
 
   touchDevice(id: string, ip: string) {
-    try {
-      this.db.query('UPDATE devices SET last_seen_at = ?, last_ip = ? WHERE id = ?').run(new Date().toISOString(), ip, id)
-    } catch {
-      // Only for show: a full disk must not keep a device out.
-    }
+    this.db.query('UPDATE devices SET last_seen_at = ?, last_ip = ? WHERE id = ?').run(new Date().toISOString(), ip, id)
   }
 
   // ------------------------------------------------------------ audit

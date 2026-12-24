@@ -3,11 +3,13 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerAlarm } from '@tasty-desk/core/types'
+import { CLOSE } from '@tasty-desk/protocol'
+import { createPairingCode } from '../src/auth'
 import { Store } from '../src/db'
 import { DB_FILE, RESERVE_FILE } from '../src/paths'
 import { DiskReserve, RESERVE_BYTES } from '../src/reserve'
 import { device, fixture, limitBuy, rawOrder } from './fakeBroker'
-import { cancelOrder, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+import { cancelOrder, makeSigner, newClient, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
 
 // On a really full disk: this file runs itself again with its temporary folder
 // on a small one, ext4 where it may mount that (as on CI), else in memory.
@@ -137,6 +139,76 @@ else
       }
       expect(h!.store.device(phone.deviceId)!.needsTradeKey).toBe(true)
       expect(sent()).toEqual(['POST', 'DELETE'])
+    })
+
+    /** Try to sign in or pair; the code the server closed that connection with. */
+    const refused = async (client: TestClient['client'], code?: string) => {
+      let closed: number | undefined
+      client.on('state', (s) => (closed ??= s.closeCode))
+      try {
+        if (code) await client.pair(code, 'New device').catch(() => {})
+        else client.connect()
+        return await waitFor(() => closed)
+      } finally {
+        client.close()
+      }
+    }
+
+    it('a sign-in or pairing refused on a full disk ends only its own connection: a device that is signed in still cancels', async () => {
+      await start()
+      const orderId = await place()
+      const revoked = await pairClient(h!, ['read'])
+      revoked.client.close()
+      h!.store.revokeDevice(revoked.deviceId)
+      const code = createPairingCode(h!.store, { ttlMs: 60_000, permissions: ['read'] })
+      const devices = h!.store.devices().length
+      fill()
+      expect(await refused(newClient(h!.url, revoked.signer, revoked.deviceId))).toBe(CLOSE.revoked)
+      expect(await refused(newClient(h!.url, revoked.signer, t.deviceId))).toBe(CLOSE.authFailed)
+      expect(await refused(newClient(h!.url, await makeSigner()), code)).toBe(CLOSE.internal)
+      expect(h!.store.devices()).toHaveLength(devices)
+      h!.config.limits.authPerMinute = 1
+      expect(await refused(newClient(h!.url, t.signer, t.deviceId))).toBe(CLOSE.rateLimited)
+      expect(held(h!.config.dataDir)).toBe(RESERVE_BYTES)
+      expect(t.client.state).toBe('ready')
+      expect((await cancel(orderId)).outcome).toBe('accepted')
+    })
+
+    it('a new device is paired also when the disk fills up right after it was saved', async () => {
+      await start()
+      const orderId = await place()
+      const add = h!.store.addDevice.bind(h!.store)
+      h!.store.addDevice = (d) => {
+        const device = add(d)
+        fill()
+        return device
+      }
+      const other = await pairClient(h!, ['read'])
+      expect(other.client.state).toBe('ready')
+      other.client.close()
+      expect((await cancel(orderId)).outcome).toBe('accepted')
+    })
+
+    it('a phone whose need of a trade key cannot be saved, with no space left for cancels either, is not let in, and the others stay', async () => {
+      await start()
+      const orderId = await place()
+      const phone = await pairClient(h!, ['read', 'modify'], 'ios')
+      phone.client.close()
+      h!.store.db.exec('UPDATE devices SET needs_trade_key = 0')
+      clearInterval(poll)
+      rmSync(join(h!.config.dataDir, RESERVE_FILE))
+      fill()
+      const again = () => newClient(h!.url, phone.signer, phone.deviceId, 'ios')
+      expect(await refused(again())).toBe(CLOSE.internal)
+      expect([...(h!.server as any).conns.values()].map((c) => c.device?.id)).toEqual([t.deviceId])
+      expect(t.client.state).toBe('ready')
+      rmSync(junk)
+      expect((await cancel(orderId)).outcome).toBe('accepted')
+      const later = again()
+      later.connect()
+      await waitFor(() => later.state === 'ready')
+      later.close()
+      expect(h!.store.device(phone.deviceId)!.needsTradeKey).toBe(true)
     })
 
     it("an agent's cancel that the owner approves goes out on a full disk", async () => {

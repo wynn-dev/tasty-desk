@@ -538,7 +538,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const mark = live.current.marks.get(right === 'call' ? strikes[r].call : strikes[r].put)
       const leg = legOf(r, right)
       if (leg) out.push({ label: (leg > 0 ? '+' : '−') + Math.abs(leg), style: 'leg', color: leg > 0 ? theme.up : theme.down })
-      if (mark?.quantity) out.push({ label: (mark.quantity > 0 ? '+' : '−') + fmtInt(Math.abs(mark.quantity)), style: 'position', color: mark.quantity > 0 ? theme.up : theme.down })
+      if (mark?.quantity) out.push({ label: (mark.quantity > 0 ? '+' : '−') + fmtInt(Math.abs(mark.quantity)), style: 'position', color: mark.stale ? theme.muted : mark.quantity > 0 ? theme.up : theme.down })
       for (const side of ['buy', 'sell'] as const) {
         const q = mark?.orders.reduce((sum, o) => sum + (o.side === side ? o.quantity : 0), 0)
         if (q) out.push({ label: (side === 'buy' ? 'B' : 'S') + fmtInt(q), style: 'order', color: side === 'buy' ? theme.up : theme.down })
@@ -858,7 +858,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       const out: string[] = []
       for (const right of ['call', 'put'] as const) {
         const m = live.current.marks.get(right === 'call' ? strikes[r].call : strikes[r].put)
-        if (m?.quantity) out.push(`${m.quantity > 0 ? 'Long' : 'Short'} ${Math.abs(m.quantity)} ${right}, opened at ${fmtExact(m.averageOpenPrice)}`)
+        if (m?.quantity) out.push(`${m.quantity > 0 ? 'Long' : 'Short'} ${Math.abs(m.quantity)} ${right}, opened at ${fmtExact(m.averageOpenPrice)}${m.stale ? ' (not current: being read again)' : ''}`)
         for (const o of m?.orders ?? [])
           out.push(`${o.side === 'buy' ? 'Buy' : 'Sell'} ${o.quantity} ${right}, ${o.type}${o.price ? ` ${fmtExact(o.price)}` : ''} ${o.tif}${o.legs > 1 ? `, ${o.legs}-leg order` : ''} (${o.status})`)
       }

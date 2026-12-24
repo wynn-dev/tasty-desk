@@ -23,7 +23,7 @@ import { tasty } from '../api'
 import { ActButton } from '../components/ActButton'
 import { cleanError, Empty, Icon, LinkPicker, Seg, SymbolInput, Toolbar } from '../components/common'
 import { fmtExact, fmtMoney, fmtPct, fmtPrice, fmtSigned, fmtTimeET, priceDecimals } from '../format'
-import { onStage, positionQty, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox, resultsBox } from '../store/app'
+import { onStage, positionQty, positionStale, putIntent, setLinked, useAccount, useFreshness, useHold, useIntents, useLacks, useLinked, useSettings, useStatus, intentsBox, resultsBox } from '../store/app'
 import { ticketLegs } from '../stagedLegs'
 import { getLiveQuote, useQuote, useThrottledQuotes } from '../store/quotes'
 import { BROKER_NAME } from '../orders'
@@ -104,7 +104,7 @@ function LegRow({ leg, onChange, onRemove }: { leg: TicketLeg; single: boolean; 
 }
 
 /** Level-1 quote header for a single-instrument ticket. */
-function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
+function QuoteStrip({ leg, position, stale }: { leg: TicketLeg; position: number; stale: boolean }) {
   const q = useQuote(leg.instrument.streamerSymbol)
   const inst = leg.instrument
   const name = nameOf(inst.symbol, inst.instrumentType)
@@ -137,7 +137,7 @@ function QuoteStrip({ leg, position }: { leg: TicketLeg; position: number }) {
       </div>
       <div className="qs-cell">
         <span>Position</span>
-        <b className={position > 0 ? 'up' : position < 0 ? 'down' : 'muted'} title={held}>{held}</b>
+        <b className={`${position > 0 ? 'up' : position < 0 ? 'down' : 'muted'}${stale ? ' not-current' : ''}`} title={stale ? `${held}, not current: being read again` : held}>{held}</b>
         <em>{q?.delta !== undefined ? `Δ ${q.delta.toFixed(2)}` : ''}</em>
       </div>
     </div>
@@ -678,7 +678,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               </div>
             </div>
           ) : single ? (
-            <QuoteStrip leg={legs[0]} position={posQty} />
+            <QuoteStrip leg={legs[0]} position={posQty} stale={positionStale(legs[0].instrument.symbol)} />
           ) : null}
           {lookup?.error && (
             <div className="error-box">

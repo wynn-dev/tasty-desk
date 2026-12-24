@@ -213,6 +213,8 @@ export interface ChainMark {
   /** signed contracts held */
   quantity: number
   averageOpenPrice?: number
+  /** not current: an order filled in it, and it is being read again */
+  stale?: boolean
   orders: ChainOrderMark[]
 }
 
@@ -237,6 +239,7 @@ export function chainMarks(positions: readonly Position[], orders: readonly Orde
         : (m.averageOpenPrice * m.quantity + p.averageOpenPrice * p.quantity) / q
     }
     m.quantity = q
+    m.stale ||= p.stale
   }
   for (const o of orders) {
     if (isDone(o)) continue

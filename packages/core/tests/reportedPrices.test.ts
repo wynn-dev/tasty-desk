@@ -45,6 +45,7 @@ describe('a price left out of a broker report', () => {
     expect(positionLines([holding(), known], 'AMD')).toEqual([{ id: known.key, price: 0, quantity: 10, multiplier: 1 }])
     expect(positionLines([known], undefined, 'AMD')).toHaveLength(1)
     expect(positionLines([known], 'SPY')).toEqual([])
+    expect(positionLines([{ ...known, stale: true }], 'AMD')[0].stale).toBe(true)
   })
 
   it('does not coerce unreadable prices to numbers', () => {

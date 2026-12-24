@@ -93,7 +93,7 @@ const Row = memo(function Row({ p, onClose, onSelect, live }: { p: Position; onC
 
   return (
     // A press crossing from Close into another cell clicks their common ancestor (the row).
-    <tr onClick={(e) => (e.target as Element).closest('td:not(.actions)') && onSelect(p)}>
+    <tr className={p.stale ? 'not-current' : undefined} onClick={(e) => (e.target as Element).closest('td:not(.actions)') && onSelect(p)}>
       <td className="sym" title={p.symbol}>
         {nameOf(p.symbol, p.instrumentType)}
       </td>
@@ -205,7 +205,7 @@ export function Positions({ params, update }: PanelProps) {
                   </tr>
                 )}
                 {ps.map((p) => (
-                  <Row key={`${params.link}:${p.accountNumber}:${p.key}`} p={p} onClose={close} onSelect={select} live={live} />
+                  <Row key={`${params.link}:${p.accountNumber}:${p.key}`} p={p} onClose={close} onSelect={select} live={live && !p.stale} />
                 ))}
               </tbody>
             ))}

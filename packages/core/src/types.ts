@@ -187,6 +187,8 @@ export interface Position {
   /** ms epoch from `updated-at`, when tastytrade sends it */
   updatedAt?: number
   streamerSymbol?: string
+  /** set by the account store: an order filled in it, or its last report can't be read, and what it is now is not confirmed yet */
+  stale?: boolean
   /** server-local: what of it could not be read */
   [UNREAD]?: readonly string[]
 }

@@ -15,7 +15,7 @@ export interface PositionView {
 
 export function viewOf(p: Position, q: Quote | undefined, fresh: boolean): PositionView {
   const { mark, open, day } = positionPnl(p, q)
-  return { p, mark, open, day, stale: !fresh, ...positionGreeks(p, q) }
+  return { p, mark, open, day, stale: !fresh || !!p.stale, ...positionGreeks(p, q) }
 }
 
 /** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. */

@@ -117,6 +117,7 @@ export function Positions({ testID = 'positions' }: { testID?: string }) {
                       testID={`held-${g.underlying}-${n}`}
                       text={text}
                       name={`${v.p.quantity > 0 ? '+' : ''}${signedQty(v.p.quantity)} ${nameOf(v.p.symbol, v.p.instrumentType)}`}
+                      old={v.p.stale}
                       short={v.p.quantity < 0}
                       average={v.p.averageOpenPrice}
                       stale={v.stale}
@@ -153,6 +154,8 @@ interface RowProps {
   /** the underlying's own line, with its totals */
   group?: boolean
   stale: boolean
+  /** the position itself is not current, whatever its price is */
+  old?: boolean
   short?: boolean
   average?: number
   mark?: number
@@ -181,12 +184,12 @@ function RowBox({ group, testID, onPress, gap, children }: Pick<RowProps, 'group
   )
 }
 
-function TableRow({ name, group, short, average, mark, stale, day, open, delta, theta, text, testID, onPress }: RowProps) {
+function TableRow({ name, group, old, short, average, mark, stale, day, open, delta, theta, text, testID, onPress }: RowProps) {
   const weight = group ? 700 : 500
   return (
     <RowBox group={group} testID={testID} onPress={onPress}>
       <span className="col" style={{ flex: 1, gap: 1 }}>
-        <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
+        <span className={group ? 'sym' : old ? 'posName stale' : short ? 'posName down' : 'posName'}>{name}</span>
         {!group ? (
           <span className={stale ? 'posLine stale' : 'posLine faint'}>
             avg {px(average)}
@@ -203,11 +206,11 @@ function TableRow({ name, group, short, average, mark, stale, day, open, delta, 
 }
 
 /** For a narrow pane or large text: the name over the marks, open P/L over the day's. θ goes first, then Δ, then the average. */
-function TwoLines({ name, group, short, average, mark, stale, day, open, delta, theta, testID, onPress }: RowProps) {
+function TwoLines({ name, group, old, short, average, mark, stale, day, open, delta, theta, testID, onPress }: RowProps) {
   return (
     <RowBox group={group} testID={testID} onPress={onPress} gap={10}>
       <span className="col" style={{ flex: 1, gap: 2 }}>
-        <span className={group ? 'sym' : short ? 'posName down' : 'posName'}>{name}</span>
+        <span className={group ? 'sym' : old ? 'posName stale' : short ? 'posName down' : 'posName'}>{name}</span>
         <span className={stale ? 'drop posLine stale' : 'drop posLine muted'} style={{ columnGap: 8 }}>
           {!group ? <span>{px(mark)}</span> : null}
           {!group ? <span className="faint">avg {px(average)}</span> : null}

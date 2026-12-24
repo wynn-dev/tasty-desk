@@ -492,7 +492,7 @@ export const TOOLS: ToolDef[] = [
     name: 'get_positions',
     permission: 'account:read',
     title: 'Get positions',
-    description: 'Open positions in an account, with the current mark and unrealized P&L when a quote is available.',
+    description: 'Open positions in an account, with the current mark and unrealized P&L when a quote is available. "stale": true = it just changed and is being read again: what is shown may be wrong or already closed.',
     input: z.object({ accountNumber }),
     readOnly: true,
     async run(ctx, a) {
@@ -512,7 +512,8 @@ export const TOOLS: ToolDef[] = [
           mark: m,
           marketValue: m !== undefined && p.multiplier !== undefined ? m * p.quantity * p.multiplier : undefined,
           unrealizedPnl: m !== undefined && p.multiplier !== undefined && p.averageOpenPrice !== undefined ? (m - p.averageOpenPrice) * p.quantity * p.multiplier : undefined,
-          realizedDayGain: p.realizedDayGain
+          realizedDayGain: p.realizedDayGain,
+          stale: p.stale
         }
       })
     }

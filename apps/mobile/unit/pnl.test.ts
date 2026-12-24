@@ -61,6 +61,12 @@ describe('position totals', () => {
     expect(totals([missing])).toMatchObject({ day: undefined, open: undefined, stale: true })
   })
 
+  it('dims a position the server says is not current, and every sum containing it, at a fresh price', () => {
+    const v = viewOf({ ...p, stale: true }, q, true)
+    expect(v).toMatchObject({ mark: 5, open: 200, day: 100, stale: true })
+    expect(totals([shares, v]).stale).toBe(true)
+  })
+
   it('dims partial totals even when the quote is fresh but the opening cost is missing', () => {
     const missing = viewOf({ ...p, averageOpenPrice: undefined, createdAt: new Date().toISOString() }, q, true)
     expect(missing).toMatchObject({ mark: 5, day: undefined, open: undefined })

@@ -3,7 +3,7 @@
 // storage, Face ID, the Secure Enclave keys and the native lock window.
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
-import type { BracketRequest, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
+import type { BracketRequest, Order, OrderIntent, OrderRequest, Position } from '@tasty-desk/core/types'
 import { rawToDer, type DeviceSigner } from '@tasty-desk/protocol'
 import { createPairingCode } from '../src/auth'
 import { makeSigner, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
@@ -1219,5 +1219,44 @@ describe('Trade belongs to the server and environment it came from', () => {
     await waitFor(() => app.conn.get().state !== 'ready', 5000, 'disconnect')
     await waitFor(() => app.conn.get().state === 'ready', 5000, 'reconnect')
     expect(app.ticketPhase.get()).toMatchObject({ kind: 'reviewed', intent: { id: i.id } })
+  }, 20_000)
+})
+
+describe('a position on the phone after its order filled', () => {
+  const AAPL = 'AAPL'
+  const held = () => (app.account.get() as unknown as { positions: Position[] }).positions.find((p) => p.symbol === AAPL)
+  /** Sells `quantity` AAPL and fills it. `missed`: the report of the position does not arrive. What the phone showed until it knew, and the reads it took. */
+  async function sold(quantity: number, missed: boolean) {
+    const s = sim() as any
+    const { viewOf } = await load('pnl')
+    const w = await placed({ order: { orderType: 'Limit', timeInForce: 'Day', price: 9999, priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: AAPL, quantity, action: 'Sell to Close' }] } })
+    await waitFor(() => app.account.get()!.orders.some((o) => o.id === w.target.orderId && o.status === 'Live'), 3000, 'the order')
+    const { push, request } = s
+    let reads = 0
+    s.request = function (m: string, path: string, ...rest: unknown[]) {
+      if (path.endsWith('/positions')) reads++
+      return request.call(this, m, path, ...rest)
+    }
+    try {
+      s.push = function (type: string, data: unknown) {
+        if (!missed || type !== 'CurrentPosition') push.call(s, type, data)
+      }
+      s.fillNow(Number(w.target.orderId))
+      s.push = push
+      await waitFor(() => app.account.get()!.orders.some((o) => o.id === w.target.orderId && o.status === 'Filled'), 3000, 'the fill')
+      const p = held()
+      const first = p && { quantity: p.quantity, stale: viewOf(p, { bid: 1, ask: 2 }, true).stale }
+      await Bun.sleep(1500)
+      return { first, reads, after: held() && { quantity: held()!.quantity, stale: !!held()!.stale } }
+    } finally {
+      delete s.push
+      delete s.request
+    }
+  }
+
+  it('is not current until it is read again when the report of it is missed, and then is gone', async () => {
+    await waitFor(() => app.accountLive.get() && held()?.quantity === 100, 3000, 'the position')
+    expect(await sold(40, false)).toEqual({ first: { quantity: 60, stale: false }, reads: 0, after: { quantity: 60, stale: false } })
+    expect(await sold(60, true)).toEqual({ first: { quantity: 60, stale: true }, reads: 1, after: undefined })
   }, 20_000)
 })

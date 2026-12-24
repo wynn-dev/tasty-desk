@@ -93,6 +93,11 @@ export function positionQty(symbol: string): number {
   return account.get()?.positions.reduce((n, p) => (p.symbol === symbol ? n + p.quantity : n), 0) ?? 0
 }
 
+/** Whether that quantity may be old: an order filled in it, and the server is reading it again. */
+export function positionStale(symbol: string): boolean {
+  return !!account.get()?.positions.some((p) => p.symbol === symbol && p.stale)
+}
+
 // ------------------------------------------------------------------ approvals, watchlists
 
 export const approvals = createStore<AgentApproval[]>([])

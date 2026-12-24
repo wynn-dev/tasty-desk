@@ -126,6 +126,8 @@ describe('the sum of the positions', () => {
     push(batch({ bid: 109, ask: 111 }, true))
     expect(positionTotals([both[0]!])).toEqual({ day: 100, open: 200, waiting: undefined })
     expect(positionTotals(both).waiting).toBe('Not current: waiting for the price of MSFT')
+    // the server says that the position itself is not current
+    expect(positionTotals([{ ...both[0]!, stale: true }])).toEqual({ day: 100, open: 200, waiting: 'Not current: waiting for the price of AAPL (position)' })
     // the stream was lost: main takes back both sides
     push(batch({ bid: undefined, ask: undefined }))
     expect(positionTotals([both[0]!]).waiting).toBe('Not current: waiting for the price of AAPL')

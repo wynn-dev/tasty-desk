@@ -1239,7 +1239,7 @@ export class ChartEngine {
   private paintPosition(p: Painter, pos: PositionLine): void {
     const t = this.theme
     const y = this.mainScale.toY(pos.price)
-    const color = pos.quantity >= 0 ? t.up : t.down
+    const color = pos.stale ? t.text : pos.quantity >= 0 ? t.up : t.down
     this.hLine(p, y, color, DASHED)
     const n = this.series.length
     let text = pos.label ?? `${pos.quantity >= 0 ? 'LONG' : 'SHORT'} ${Math.abs(pos.quantity)} @ ${this.formatPrice(pos.price)}`
@@ -1379,7 +1379,7 @@ export class ChartEngine {
     }
     const at = (l: { id: string; price: number }) =>
       this.drag?.kind === 'order' && this.isDragging(l.id) ? this.drag.price : (this.pending.get(l.id) ?? l.price)
-    for (const pos of this.positions) add(pos.price, this.formatPrice(pos.price), pos.quantity >= 0 ? t.up : t.down)
+    for (const pos of this.positions) add(pos.price, this.formatPrice(pos.price), pos.stale ? t.text : pos.quantity >= 0 ? t.up : t.down)
     for (const o of this.orders) add(at(o), this.linePrice(at(o)), o.side === 'buy' ? t.up : t.down)
     for (const a of this.alerts) add(at(a), this.linePrice(at(a)), t.alert)
 

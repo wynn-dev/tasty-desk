@@ -19,6 +19,7 @@
     "./orderStatus": "./src/orderStatus.ts",
     "./quoteCodec": "./src/quoteCodec.ts",
     "./pricing": "./src/pricing.ts",
+    "./typed": "./src/typed.ts",
     "./options": "./src/options/index.ts"
   },
   "scripts": {

@@ -433,6 +433,9 @@ select:focus {
 input.error {
   border-color: var(--down);
 }
+input[aria-invalid='true'] {
+  border-color: var(--warn);
+}
 input.num,
 .inline-num {
   text-align: right;
@@ -1498,6 +1501,7 @@ select.series-type {
   flex-direction: column;
   gap: 10px;
   contain: none;
+  outline: none; /* it takes the focus from a button that goes */
 }
 .quote-strip {
   display: grid;
@@ -1614,19 +1618,22 @@ select.sell,
   grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   gap: 8px 10px;
 }
-.form-grid label {
+.form-grid label,
+.form-grid .field {
   display: flex;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
 }
-.form-grid label > span {
+.form-grid label > span,
+.form-grid .field > span {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
 }
-.form-grid label > span em {
+.form-grid label > span em,
+.form-grid .field > span em {
   font-style: normal;
   text-transform: none;
   letter-spacing: 0;
@@ -2535,6 +2542,10 @@ body:has(.app.locked) .modal-backdrop {
   border: 1px solid #3a3a3a;
   border-radius: 3px;
   font: 11px/1.45 var(--mono, ui-monospace, monospace);
+}
+.review-frozen:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 1px;
 }
 /* What a panel says above its rows never takes their place: under half of what the toolbar leaves, the rest scrolls. */
 .notices {

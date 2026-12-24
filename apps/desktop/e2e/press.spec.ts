@@ -593,7 +593,7 @@ test('watchlist: up and down pick the next row for the linked panels, only while
   await page.keyboard.press('ArrowDown')
   await shows(names.at(-1)!)
   // typing elsewhere, also in the watchlist's own symbol box, picks no row
-  for (const input of [watchlist.locator('.symbol-input input'), panel(page, 'ticket').getByRole('spinbutton', { name: 'Quantity' })]) {
+  for (const input of [watchlist.locator('.symbol-input input'), panel(page, 'ticket').getByRole('textbox', { name: 'Quantity' })]) {
     await input.press('ArrowUp')
     await shows(names.at(-1)!)
   }

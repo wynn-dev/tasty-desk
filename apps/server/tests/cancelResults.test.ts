@@ -301,6 +301,65 @@ describe('one record of what executed, whoever was watching when it was seen', (
     return [a, await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: a.id, clientRequestId: 'two' })]
   }
 
+  /** 6 of 10 are known to have filled. Then this is reported, and after it what is so. */
+  const DOUBTFUL: Record<string, { said: object; so: object; filled: number }> = {
+    'Cancelled, without the action': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Cancelled, without the symbol': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Cancelled, without either': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined, action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Cancelled after 2 more, without the action': { said: { status: 'Cancelled', legs: [{ ...legs(10, 2)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 2) }, filled: 8 },
+    'Filled, for 6 only': { said: { status: 'Filled', legs: legs(6, 0) }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Filled, for 6 only and without the action': { said: { status: 'Filled', legs: [{ ...legs(6, 0)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Filled, without its legs': { said: { status: 'Filled', legs: undefined }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10 },
+    'all of it, without the status or the action': { said: { status: undefined, legs: [{ ...legs(10, 0, 10)[0], action: undefined }] }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10 }
+  }
+  for (const [what, { said, so, filled }] of Object.entries(DOUBTFUL))
+    for (const refused of [false, true])
+      it(`a report in doubt (${what}) is never published without its doubt, and each fill counts once${refused ? '; the database refuses writes for a moment' : ''}`, async () => {
+        f = fixture()
+        const store = realStore()
+        const held = f.broker.hold('A1', { legs: legs(10, 10) })
+        f.broker.script = lost
+        const { id } = await cancel(held)
+        const at = (later: number, over: object) => mapOrder({ ...held, 'updated-at': held['updated-at'] + later, ...over })
+        store.observeOrder(at(1, { legs: legs(10, 4) }))
+        const row = () => view(id).broker!.orders[0]
+        expect(row()).toMatchObject({ filledQuantity: 6, quantity: 10 })
+        const seen: object[] = []
+        const push = f.published.push.bind(f.published)
+        f.published.push = (...vs) => {
+          for (const v of vs) if (store.shown(at(0, {})).uncertain) seen.push({ filled: v.broker!.orders[0].filledQuantity, inDoubt: !!v.broker!.orders[0].uncertain })
+          return push(...vs)
+        }
+        if (refused) for (const table of ['order_fills', 'intents']) for (const op of ['INSERT', 'UPDATE']) f.store.db.exec(`CREATE TRIGGER full_${table}_${op} BEFORE ${op} ON ${table} BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+        const news = at(2, said)
+        store.observeOrder(news)
+        expect(store.shown(news).uncertain).toBeString()
+        if (refused) {
+          for (const table of ['order_fills', 'intents']) for (const op of ['INSERT', 'UPDATE']) f.store.db.exec(`DROP TRIGGER full_${table}_${op}`)
+          ;(f.engine.reconciler as unknown as { tick(): void }).tick()
+        }
+        for (const v of seen) expect(v).toEqual({ filled, inDoubt: true })
+        // Nothing new filled: then only the end of it is news, which the next check has.
+        if (!refused || filled > 6) expect(seen.length).toBe(1)
+        store.observeOrder(at(3, so), store.readMark)
+        expect(store.shown(news).uncertain).toBeUndefined()
+        expect(row()).toMatchObject({ status: (so as any).status, filledQuantity: filled })
+        expect(row().uncertain).toBeUndefined()
+        store.dispose()
+      })
+
+  it("an exit whose first report is Filled without the action is as much in doubt in the bracket's record as in the account", async () => {
+    f = fixture()
+    const store = realStore()
+    const { id } = await submit(await bracket())
+    const exit = rawOrder({ 'complex-order-id': 77, 'complex-order-tag': 'OTOCO::order', status: 'Filled', legs: [{ ...legs(10, 0)[0], action: undefined }] })
+    store.observeOrder(mapOrder(exit))
+    const doubt = store.shown(mapOrder(exit)).uncertain
+    expect(doubt).toBeString()
+    expect(f.published.filter((v) => v.id === id).at(-1)!.broker!.orders.find((o) => o.id === String(exit.id))).toMatchObject({ status: 'Filled', uncertain: doubt })
+    store.dispose()
+  })
+
   it('a scan that returns after the cancel settled still tells both cancels of the fill', async () => {
     f = fixture()
     const store = realStore()

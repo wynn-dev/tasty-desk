@@ -178,11 +178,13 @@ class OrderMemory implements OrderBook {
   }
 }
 
+/** What there is to doubt about an order. A first report may be unreadable even before there is an earlier one to disagree with. */
+export const doubtOf = (o: Order): string | undefined => o.uncertain || (!o.legs.length ? 'legs unknown' : o.legs.some((l) => !l.action || !l.symbol) ? "a leg's action or symbol is not known" : undefined)
+
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
 function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
-  // A first report may be unreadable even before there is an earlier one to disagree with.
-  if (!o.legs.length) o.uncertain ??= 'legs unknown'
-  if (!o.uncertain && o.legs.some((l) => !l.action || !l.symbol)) o.uncertain = "a leg's action or symbol is not known"
+  const uncertain = doubtOf(o)
+  if (uncertain) o.uncertain = uncertain
   const status = orderStatus(o) as Order['status']
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
 }

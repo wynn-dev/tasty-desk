@@ -657,6 +657,12 @@ test('Quantity: a click and typing replace the number, the wheel scrolls the tic
   await expect(t.qty).toHaveValue('4')
   await t.qty.press('ArrowDown')
   await expect(t.qty).toHaveValue('3')
+  // also after a step that could not go lower
+  await typeInto(page, t.qty, '1')
+  await t.qty.press('ArrowDown')
+  await expect(t.qty).toHaveValue('1')
+  await page.keyboard.type('5')
+  await expect(t.qty).toHaveValue('5')
 
   // empty stays empty, and nothing is guessed
   for (const [bad, why] of [['', 'Enter a quantity'], ['1e3', 'Enter a valid quantity'], ['-5', 'Enter a valid quantity'], ['0x10', 'Enter a valid quantity'], ['1,000', 'Enter a valid quantity'], ['0', 'Enter a valid quantity']] as const) {

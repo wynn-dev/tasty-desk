@@ -6,7 +6,7 @@ import { changedExits, changedLine } from '@tasty-desk/core/changed'
 import { isDone, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
 import { describeRequest, plainWords, priceText } from '@tasty-desk/core/orderWords'
 import { commonMultiplier, midNet, naturalNet, spreadUnits, strictMid } from '@tasty-desk/core/pricing'
-import { parsePrice, parseWhole, plainNumber, plainText } from '@tasty-desk/core/typed'
+import { commaRefused, parsePrice, parseWhole, plainNumber, plainText, USE_POINT } from '@tasty-desk/core/typed'
 import { resultVerdict } from '@shared/results'
 import { intentTerms } from '@shared/terms'
 import type {
@@ -57,6 +57,7 @@ function legActions(leg: TicketLeg, single: boolean): LegAction[] {
     : ['Buy to Open', 'Buy to Close', 'Sell to Open', 'Sell to Close']
 }
 
+const enterValid = (text: string, what: string) => (commaRefused(text) ? USE_POINT : `Enter a valid ${what}`)
 /** A quote as field text, without binary noise (504.15000000000003 is 504.15). */
 const quoteText = (v: number) => priceText(Number(v.toPrecision(12)))
 /** The same where a quote is shown, with every decimal it has: a click on Bid fills in the price it says. */
@@ -481,18 +482,18 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
     : (badQty ??
       (badLimit
         ? typedPrice !== undefined
-          ? 'Enter a valid limit price'
+          ? enterValid(price, 'limit price')
           : limitPrice === undefined
             ? 'Waiting for a live bid and ask… or enter a limit price'
             : 'Enter a limit price'
         : badStop
           ? stopPrice === undefined
             ? 'Enter a stop trigger'
-            : 'Enter a valid stop trigger'
+            : enterValid(stop, 'stop trigger')
           : badTp
-            ? 'Enter a valid take profit'
+            ? enterValid(tp, 'take profit')
             : badSl
-              ? 'Enter a valid stop loss'
+              ? enterValid(sl, 'stop loss')
               : undefined))
   const waitHint = lookup ? (lookup.error ? 'No symbol to order' : `Looking up ${nameOfSymbol(lookup.standIn.symbol)}…`) : !dataLive ? 'Waiting for live account data…' : badNumber ? badNumber : tooSmall(useBracket ? bracketReq() : request()).map(plainWords)[0]
   const notReady = noReview || busy || !!waitHint
@@ -820,7 +821,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
             {(orderType === 'Stop' || orderType === 'Stop Limit') && (
               <label>
                 <span>Stop trigger</span>
-                <NumberField price text={stop} bad={badStop && stopPrice !== undefined} onKeyDown={onFieldKey} onText={setStop} placeholder="0.00" />
+                <NumberField text={stop} bad={badStop && stopPrice !== undefined} onKeyDown={onFieldKey} onText={setStop} placeholder="0.00" />
               </label>
             )}
             {!single && (
@@ -847,7 +848,6 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                   </button>
                   <NumberField
                     aria-label="Limit price"
-                    price
                     text={price}
                     bad={badLimit && typedPrice !== undefined}
                     placeholder={autoPrice !== undefined ? priceText(autoPrice) : '0.00'}
@@ -887,11 +887,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
                 <div className="form-grid">
                   <label>
                     <span>Take profit</span>
-                    <NumberField price text={tp} bad={badTp} onKeyDown={onFieldKey} onText={setTp} placeholder="limit" />
+                    <NumberField text={tp} bad={badTp} onKeyDown={onFieldKey} onText={setTp} placeholder="limit" />
                   </label>
                   <label>
                     <span>Stop loss</span>
-                    <NumberField price text={sl} bad={badSl} onKeyDown={onFieldKey} onText={setSl} placeholder="stop" />
+                    <NumberField text={sl} bad={badSl} onKeyDown={onFieldKey} onText={setSl} placeholder="stop" />
                   </label>
                 </div>
               )}
@@ -900,7 +900,7 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
 
           <dl className="facts">
             <dt>{priceEffect === 'Credit' ? 'Est. credit' : 'Est. cost'}</dt>
-            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined ? `${priceText(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
+            <dd>{orderType === 'Stop' ? 'Market price once triggered' : orderType !== 'Market' && est !== undefined ? fmtMoney(est) : orderType !== 'Market' && limitPrice !== undefined && Number.isFinite(limitPrice) ? `${priceText(limitPrice)} ${priceEffect.toLowerCase()}` : '—'}</dd>
             {review?.ok && (
               <>
                 <dt>Buying power effect</dt>

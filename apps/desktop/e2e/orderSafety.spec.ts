@@ -500,7 +500,14 @@ test('Orders: a click on the price and typing replace it, and only a plain price
     await input.press('Enter')
     await expect(orders.locator('.price-change')).toContainText('Enter a limit price')
   }
-  await input.fill('5.5')
+  for (const unclear of ['1,234', '1,234.50', '1,234,567']) {
+    await input.click()
+    await page.keyboard.type(unclear)
+    await input.press('Enter')
+    await expect(orders.locator('.price-change')).toContainText('Use a point for decimals')
+    await expect(input).toHaveValue(unclear)
+  }
+  await input.fill('5,5')
   await input.press('Enter')
   await expect(orders.locator('.frozen-change')).toContainText('to 5.50')
 })

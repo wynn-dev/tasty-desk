@@ -3,7 +3,7 @@ import { isDone, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText, w
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { contractOf, doubtText, orderListNotice, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
-import { parsePrice, plainText } from '@tasty-desk/core/typed'
+import { commaRefused, parsePrice, plainText, USE_POINT } from '@tasty-desk/core/typed'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
@@ -151,6 +151,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   const reviewChange = async () => {
     const p = parsePrice(price)
     if (busy) return
+    if (commaRefused(price)) return setErr(USE_POINT)
     // only a spread's net price can be zero
     if (p === undefined || !Number.isFinite(p) || (p === 0 && (isStop || o.legs.length === 1))) return setErr(`Enter a ${priceName}, for example ${fmtExact((isStop ? o.stopTrigger : o.price) ?? 1)}`)
     setErr(null)
@@ -227,7 +228,6 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
               className="inline-num"
               autoFocus
               aria-label={`New ${priceName}`}
-              price
               text={price}
               readOnly={busy}
               aria-busy={busy}

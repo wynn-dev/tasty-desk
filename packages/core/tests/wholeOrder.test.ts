@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest'
+import { chainMarks } from '../src/options/chainView'
+import { describeOpenOrder, orderRole } from '../src/orders'
+import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '../src/orderStatus'
+import { orderPrices, orderWords, workingWords } from '../src/orderWords'
+import type { LegKnown, Order, OrderLeg } from '../src/types'
+
+// What an order is, says and filled at when its last report leaves out some of its legs.
+const SHORT = 'SPY   270115C00660000'
+const LONG = 'SPY   270115C00665000'
+const leg = (symbol: string, action: OrderLeg['action'], quantity: number): OrderLeg => ({ symbol, action, quantity, instrumentType: symbol === 'AMD' ? 'Equity' : 'Equity Option' })
+
+const KINDS = {
+  single: { order: { orderType: 'Limit', price: 100, priceEffect: 'Debit' }, legs: [leg('AMD', 'Buy to Open', 10)], at: [99] },
+  spread: { order: { orderType: 'Limit', price: 2.95, priceEffect: 'Credit' }, legs: [leg(SHORT, 'Sell to Open', 2), leg(LONG, 'Buy to Open', 2)], at: [8, 5] },
+  'bracket exit': { order: { orderType: 'Stop Limit', stopTrigger: 4, price: 4.5, priceEffect: 'Debit', complexOrderId: '50', complexOrderTag: 'OTOCO::loss-order' }, legs: [leg(SHORT, 'Buy to Close', 2), leg(LONG, 'Sell to Close', 2)], at: [9, 5] }
+} as const
+type Kind = keyof typeof KINDS
+const STATUS = { working: 'Live', filled: 'Filled', cancelled: 'Cancelled' } as const
+type State = keyof typeof STATUS
+type Missing = 'none' | 'one' | 'all'
+
+/** An order as an app has it: whole, or as a report left it that lacks its last leg or all of them. */
+function order(kind: Kind, state: State, missing: Missing): Order {
+  const { order: terms, legs, at } = KINDS[kind]
+  const whole = legs.map((l, i): OrderLeg => ({ ...l, remainingQuantity: state === 'working' ? l.quantity : 0, fills: state === 'filled' ? [{ price: at[i]!, quantity: l.quantity }] : [] }))
+  const stay = missing === 'none' ? whole : missing === 'one' ? whole.slice(0, -1) : []
+  const out: LegKnown[] = legs.slice(stay.length).map((l) => ({ ...l, placed: true }))
+  return { id: '3', accountNumber: 'A1', status: STATUS[state], timeInForce: 'GTC', cancellable: state === 'working', editable: state === 'working', ...terms, legs: stay, ...(out.length && { uncertain: 'one leaves out a leg', missingLegs: out }) } as Order
+}
+
+const WORDS: Record<Kind, string> = {
+  single: 'BUY OPEN 10 AMD',
+  spread: 'SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 2 SPY 01/15/27 665C',
+  'bracket exit': 'BUY CLOSE 2 SPY 01/15/27 660C / SELL CLOSE 2 SPY 01/15/27 665C'
+}
+const PRICES: Record<Kind, string[]> = { single: ['100.00 db'], spread: ['2.95 cr'], 'bracket exit': ['stop 4.00', '4.50 db'] }
+const PRICED: Record<Kind, string> = { single: 'LMT 100.00', spread: 'LMT 2.95 CR', 'bracket exit': 'STP LMT 4.00/4.50 DB' }
+const AT: Record<Kind, number> = { single: 99, spread: 3, 'bracket exit': 4 }
+const ROLE: Record<Kind, string> = { single: 'part', spread: 'part', 'bracket exit': 'stop loss' }
+
+describe('an order is all the legs it is known to have', () => {
+  for (const kind of Object.keys(KINDS) as Kind[])
+    for (const state of Object.keys(STATUS) as State[])
+      for (const missing of ['none', 'one', 'all'] as Missing[]) {
+        // one leg is all that a single order has
+        if (kind === 'single' && missing === 'one') continue
+        it(`${kind}, ${state}, missing from its report: ${missing}`, () => {
+          const o = order(kind, state, missing)
+          expect(orderWords(o)).toBe(WORDS[kind])
+          expect(orderPrices(o)).toEqual(PRICES[kind])
+          expect(workingWords(o)).toBe(`#3 ${WORDS[kind]} · ${PRICED[kind]} · GTC`)
+          expect(orderRole(o)).toBe(ROLE[kind])
+          expect(orderStatusText(o)).toBe(`${STATUS[state]}${missing === 'none' ? '' : ', unconfirmed'}`)
+          // never a price from a part of the legs
+          expect(fillPrice(o)).toBe(state === 'filled' && missing === 'none' ? AT[kind] : undefined)
+          const marks = [...chainMarks([], [o])].map(([symbol, m]) => [symbol, m.orders[0]!.legs, m.orders[0]!.status])
+          expect(marks).toEqual(state !== 'working' || kind === 'single' ? [] : [SHORT, LONG].map((s) => [s, 2, missing === 'none' ? 'Live' : 'Live, unconfirmed']))
+        })
+      }
+
+  it('a complete one is returned as it is, and one that was made whole stays so', () => {
+    const o = order('spread', 'working', 'none')
+    expect(wholeOrder(o)).toBe(o)
+    const whole = wholeOrder(order('spread', 'working', 'one'))
+    expect(whole.legs.map((l) => l.symbol)).toEqual([SHORT, LONG])
+    expect(wholeOrder(whole)).toBe(whole)
+  })
+
+  it('a leg that its report lists with another type, or an action that cannot be read, is not counted twice', () => {
+    const o = order('spread', 'working', 'none')
+    const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
+    expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known }).legs).toHaveLength(2)
+    expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined as never }] }).legs).toHaveLength(2)
+  })
+
+  it('a leg whose action cannot be read has the one it is known to have, and keeps what it filled', () => {
+    const o = order('spread', 'working', 'none')
+    const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
+    const unread = { ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined as never, remainingQuantity: 1 }] }
+    expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 1 SPY 01/15/27 665C')
+    expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 1, legs: 2, status: 'Live, unconfirmed' }])
+    // the most that is on record of it, too
+    expect(orderWords({ ...unread, missingLegs: [{ ...known[0]!, filled: 1.5 }] })).toContain('BUY OPEN 0.5 SPY')
+  })
+
+  it('what was never read of a missing leg is not made up: its size, or its name', () => {
+    const o = { ...order('spread', 'working', 'one') }
+    expect(orderWords({ ...o, missingLegs: [{ ...KINDS.spread.legs[1], quantity: 0 }] })).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN ? SPY 01/15/27 665C')
+    // of an order kept by an earlier version only the size of all legs together is on record
+    expect(orderWords({ ...o, missingLegs: [{ symbol: '', action: '' as never, instrumentType: 'Equity Option', quantity: 4 }] })).toBe('SELL OPEN 2 SPY 01/15/27 660C / ? another leg')
+  })
+
+  it('whether anything filled is known only with all legs', () => {
+    expect((['none', 'one', 'all'] as const).map((m) => filledNothing(order('spread', 'cancelled', m)))).toEqual([true, false, false])
+    expect(filledNothing(order('spread', 'filled', 'none'))).toBe(false)
+  })
+
+  it('what is signed for a change or a cancel says itself what the report leaves out, once', () => {
+    expect(describeOpenOrder(order('bracket exit', 'working', 'none'))).toBe('#3 stop loss of OTOCO 50: Buy to Close 2 SPY 01/15/27 660C / Sell to Close 2 SPY 01/15/27 665C · Stop Limit $4.50 debit, trigger $4.00, GTC · Live')
+    expect(describeOpenOrder(order('bracket exit', 'working', 'all'))).toBe(
+      "#3 stop loss of OTOCO 50: Buy to Close SPY 01/15/27 660C (missing from tastytrade's last report) / Sell to Close SPY 01/15/27 665C (missing from tastytrade's last report) · Stop Limit $4.50 debit, trigger $4.00, GTC · Live, unconfirmed"
+    )
+  })
+})

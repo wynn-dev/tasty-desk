@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, workingRank, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, sameAction, sameLeg, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
@@ -41,10 +41,6 @@ export interface LegFilled {
 }
 
 export const legName = (l: Pick<OrderLeg, 'action' | 'symbol'>) => `${l.action} ${l.symbol}`
-
-/** Do two names say the same leg? A plain futures Buy or Sell may come back with its open/close intent. */
-export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) =>
-  a.symbol === b.symbol && (a.action === b.action || a.action.startsWith(`${b.action} to `) || b.action.startsWith(`${a.action} to `))
 
 /** What a report says an order's legs are for, if that can be read. Legs of the same name count together. */
 export function legsOf(o: Order): LegKnown[] {
@@ -116,7 +112,7 @@ export function executedLegs(o: Order): LegFilled[] {
   return [...legs].map(([leg, filled]) => ({ leg, filled }))
 }
 
-/** An order version with the executions on record, where the version itself shows less. */
+/** An order version with the executions on record, where the version itself shows less: also those of a leg it leaves out. */
 export function withFills(o: Order, record: readonly LegFilled[]): Order {
   const shows = executedLegs(o)
   const missing = new Map(record.map((r) => [r.leg, r.filled - (shows.find((x) => x.leg === r.leg)?.filled ?? 0)]))
@@ -132,7 +128,16 @@ export function withFills(o: Order, record: readonly LegFilled[]): Order {
     missing.set(name, missing.get(name)! - more)
     return { ...l, remainingQuantity: Math.max(0, l.quantity - executed - more), filled: executed + more }
   })
-  return changed ? { ...o, legs } : o
+  const left = o.missingLegs?.map((l) => {
+    // On record under each action it was reported with, which can say more than the one that was sent. All are the same fills: they count once.
+    const names = [...missing.keys()].filter((n) => n.endsWith(` ${l.symbol}`) && sameAction(n.slice(0, -l.symbol.length - 1), l.action))
+    const filled = Math.max(0, ...names.map((n) => missing.get(n)!))
+    if (filled <= QTY_EPS) return l
+    changed = true
+    for (const n of names) missing.delete(n)
+    return { ...l, filled }
+  })
+  return changed ? { ...o, legs, ...(left && { missingLegs: left }) } : o
 }
 
 /** Does a version show at least the executions of the other? */

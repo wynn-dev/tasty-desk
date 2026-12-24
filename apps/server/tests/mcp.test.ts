@@ -299,6 +299,28 @@ describe('tool permissions', () => {
       expect({ cancellable: first.cancellable, editable: first.editable }).toEqual({ cancellable: may, editable: may })
     })
 
+  it('get_orders lists the leg that a report leaves out, with what is known of it', async () => {
+    const c = toolContext()
+    const leg = (symbol: string, price: number) => ({ instrumentType: 'Equity' as const, symbol, action: 'Buy to Open' as const, quantity: 2, remainingQuantity: 0, fills: [{ price, quantity: 2 }] })
+    const [a, b] = [leg('AAPL', 100), leg('MSFT', 1)]
+    const order = { id: '1', accountNumber: 'A1', status: 'Filled', orderType: 'Limit', timeInForce: 'Day', legs: [a, b], cancellable: false, editable: false } as Order
+    const { fills: _f, remainingQuantity: _r, ...known } = b
+    let now = order
+    c.ctx.session().todayOrders = async () => [now]
+    const read = async () => json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))[0]
+    expect((await read()).legs).toEqual([a, b])
+    now = { ...order, legs: [a], uncertain: 'one leaves out Buy to Open MSFT', missingLegs: [{ ...known, filled: 1 }] }
+    expect(await read()).toMatchObject({ status: 'Filled, unconfirmed', legs: [a, { symbol: 'MSFT', action: 'Buy to Open', quantity: 2, filled: 1, fillsNote: expect.stringMatching(/leaves this leg out: its fill prices are not known/) }] })
+  })
+
+  it('get_orders does not call a leg left out that is listed without its action', async () => {
+    const c = toolContext()
+    const known = { instrumentType: 'Equity' as const, symbol: 'MSFT', action: 'Buy to Open' as const, quantity: 10 }
+    const listed = { ...known, action: undefined as never, remainingQuantity: 6, fills: [{ price: 5, quantity: 4 }] }
+    c.ctx.session().todayOrders = async () => [{ id: '1', accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'Day', legs: [listed], uncertain: "one can't be read (legs)", missingLegs: [known], cancellable: false, editable: false } as unknown as Order]
+    expect(json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))[0].legs).toEqual([{ ...listed, action: 'Buy to Open' }])
+  })
+
   it('re-checks on call and audits the denial', async () => {
     const c = toolContext()
     const r = await callTool(c.ctx, 'place_order', { intentId: 'x', accountNumber: 'A1' })

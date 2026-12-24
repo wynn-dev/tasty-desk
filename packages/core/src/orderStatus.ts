@@ -1,5 +1,5 @@
 import { signedNet } from './pricing'
-import type { OrderLeg, PriceEffect } from './types'
+import type { LegKnown, OrderLeg, PriceEffect } from './types'
 
 export const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['Filled', 'Cancelled', 'Expired', 'Rejected', 'Removed', 'Partially Removed'])
 export const isTerminal = (s: string | undefined) => !!s && TERMINAL_STATUSES.has(s)
@@ -30,6 +30,41 @@ export interface OrderVersion {
 export const QTY_EPS = 1e-9
 export const filledOf = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.quantity, 0)
 
+/** Do two actions say the same? A plain futures Buy or Sell may come back with its open/close intent. */
+export const sameAction = (a: string, b: string) => a === b || a.startsWith(`${b} to `) || b.startsWith(`${a} to `)
+/** Do two names say the same leg? */
+export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) => a.symbol === b.symbol && sameAction(a.action, b.action)
+
+interface Legs {
+  legs: OrderLeg[]
+  missingLegs?: LegKnown[]
+}
+
+/** The legs an order is known to have and its report leaves out. One listed with another type or an action that can't be read is there. */
+const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => l.symbol === k.symbol && (!l.action || sameLeg(l, k))))
+
+/**
+ * THE legs of an order, for everything that says what an order is, does or
+ * filled at: those of its report, then those the report is known to leave out.
+ * Of one that is left out, no fill price is known, nor its size when that was
+ * never read (0), nor even its name when only the size of all legs is on record
+ * (no symbol). One listed without a readable action has the action it is known
+ * to have. An order with all its legs is returned as it is.
+ *
+ * What decides about a send has its own handling of `missingLegs`.
+ */
+export function wholeOrder<T extends Legs>(o: T): T {
+  const more = leftOut(o)
+  const read = (l: OrderLeg): OrderLeg => {
+    const k = l.action ? undefined : o.missingLegs?.find((x) => x.symbol === l.symbol)
+    return k ? { ...l, action: k.action, filled: Math.max(l.filled ?? 0, k.filled ?? 0) } : l
+  }
+  return more.length || o.legs.some((l) => read(l) !== l) ? { ...o, legs: [...o.legs.map(read), ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
+}
+
+/** Is it known that nothing of an order filled? */
+export const filledNothing = (o: OrderVersion & Legs) => executedOf(o) <= 0 && !leftOut(o).length
+
 /** The quantity of a leg known to have executed, from its fills, its remaining quantity or what an earlier version showed. */
 export function executedLeg(status: string | undefined, l: OrderLeg): number {
   const known = Math.max(filledOf(l), l.filled ?? 0)
@@ -44,14 +79,15 @@ export function executedLeg(status: string | undefined, l: OrderLeg): number {
 export const fillsCover = (status: string, l: OrderLeg) => filledOf(l) >= executedLeg(status, l) - QTY_EPS
 
 /**
- * The price an order filled at, undefined when it is not known. One leg: the
+ * The price an order filled at, undefined when it is not known: never from a part of its legs (`wholeOrder`). One leg: the
  * average of its fills, which must cover all it executed. Several legs: the net
  * of one spread, as in the order's own limit price, and only when whole spreads
  * executed (every leg the same part of its quantity), in one unit (no stock with
  * options), on the side the order names. The clients show the number without
  * debit or credit, so a net on the other side, or of a market order, is not shown.
  */
-export function fillPrice(o: { status: string; legs: OrderLeg[]; priceEffect?: PriceEffect }): number | undefined {
+export function fillPrice(order: Legs & { status: string; priceEffect?: PriceEffect }): number | undefined {
+  const o = wholeOrder(order)
   const averages = o.legs.map((l) => {
     const quantity = filledOf(l)
     if (quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined

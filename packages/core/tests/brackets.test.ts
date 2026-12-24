@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bracketExits, type BracketFacts } from '../src/brackets'
+import { bracketExits, sameNotice, type BracketFacts } from '../src/brackets'
 import { isDone } from '../src/orderStatus'
 import { keepTakenOn } from '../src/replaced'
 import type { IntentBrokerOrder, Order, OrderIntent } from '../src/types'
@@ -193,6 +193,99 @@ describe('the exits a bracket asked for and no longer has', () => {
     it('a stop that became a limit, all of it cancelled from here, is no news', () => {
       const all = [entry('Filled'), tp('Cancelled'), sl('Live'), five('Limit', 'Cancelled')]
       expect(look(all, [change('3', '5'), cancel(['2', '5'])])).toMatchObject({ lost: [], excused: [{ exit: TP }, { exit: SL }] })
+    })
+  })
+  describe('an exit whose last report leaves out what it is for is still that exit, and nobody can rely on it', () => {
+    /** as the account has it when that report lacks its legs */
+    const blind = (o: Is, left: object[] = [leg(o)]) => inAccount(o, { legs: [], uncertain: 'one leaves out a leg', missingLegs: left.map((l: any) => ({ symbol: l.symbol, action: l.action, instrumentType: 'Equity', quantity: 10, filled: o.filled })) })
+    const at = (stop: Order, all: Is[], before?: BracketFacts) => look(all, [], [...all.slice(0, 2).map((o) => inAccount(o)), stop], before)
+    const says = (x: ReturnType<typeof look>) => x.lost.map((l) => l.text)
+    const NOT_SURE = "It is not confirmed that a stop loss is working for bracket #50 (MSFT, …0001): tastytrade's last report of #3 leaves out what it is for."
+
+    it.each<[string, Is, Is, string[]]>([
+      ['works', tp('Live'), sl('Live'), [NOT_SURE]],
+      ['waits for the entry', tp('Contingent'), sl('Contingent'), [NOT_SURE]],
+      ['filled', tp('Cancelled'), sl('Filled'), []],
+      ['was cancelled', tp('Live'), sl('Cancelled'), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.']],
+      ['was cancelled in part', tp('Live'), sl('Cancelled', { filled: 4 }), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled, 4 of 10 filled.']],
+      ['was rejected', tp('Live'), sl('Rejected', rejected), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected: Exchange closed.']]
+    ])('a stop that %s', (_what, two, three, text) => {
+      const all = [entry('Filled'), two, three]
+      expect(says(at(blind(three), all))).toEqual(text)
+      // no line of it when the report is whole, unless it ended
+      expect(says(at(inAccount(three), all))).toEqual(text[0] === NOT_SURE ? [] : text)
+    })
+
+    it('says so where there is little room, and never beside a word of loss', () => {
+      const [l] = at(blind(sl('Live')), [entry('Filled'), tp('Live'), sl('Live')]).lost
+      expect(l).toMatchObject({ exit: SL, unconfirmed: true, brief: 'Stop loss not confirmed · #50' })
+      expect(l!.text).not.toMatch(/No stop loss/)
+    })
+
+    it('is known by its type when not even its missing leg has a name', () => {
+      expect(says(at(blind(sl('Live'), [{ symbol: '', action: '' }]), [entry('Filled'), tp('Live'), sl('Live')]))).toEqual([NOT_SURE])
+    })
+
+    it('one whose report leaves out its type too, as it was known to be or as it can only be', () => {
+      const all = [entry('Filled'), tp('Live'), sl('Live')]
+      const untyped = { ...blind(all[2]!), orderType: undefined as never }
+      // opened just now, and after a whole report was seen
+      expect(says(at(untyped, all))).toEqual([NOT_SURE])
+      expect(says(at(untyped, all, look(all).facts))).toEqual([NOT_SURE])
+      const ended = [entry('Filled'), tp('Live'), sl('Cancelled')]
+      expect(says(at({ ...untyped, status: 'Cancelled' }, ended, look(all).facts))).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.'])
+    })
+
+    it('one whose report leaves out only its type', () => {
+      const [first, two] = [entry('Filled'), tp('Live')].map((o) => inAccount(o))
+      const untyped = (o: Is) => inAccount(o, { orderType: undefined })
+      const NO_TYPE = NOT_SURE.replace('what it is for', 'its order type')
+      const all = [entry('Filled'), tp('Live'), sl('Live')]
+      expect(says(at(untyped(all[2]!), all))).toEqual([NO_TYPE])
+      expect(says(at(untyped(all[2]!), all, look(all).facts))).toEqual([NO_TYPE])
+      expect(says(look(all, [], [first!, untyped(all[1]!), inAccount(all[2]!)]))).toEqual([NO_TYPE.replace('stop loss', 'take profit').replace('#3', '#2')])
+      // in the place of one that was the stop
+      const next = [...all.slice(0, 2), sl('Cancelled'), sl('Live', { id: '5', from: '3' })]
+      expect(says(look(next, [], [first!, two!, inAccount(next[2]!), untyped(next[3]!)]))).toEqual([`${NO_TYPE.replace('#3', '#5')} Ended: #3 Cancelled.`])
+      // it is the take profit, and the stop is known to have ended
+      const gone = [...all.slice(0, 2), sl('Rejected')]
+      expect(says(look(gone, [], [first!, untyped(gone[1]!), inAccount(gone[2]!)]))).toContain('No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected.')
+    })
+
+    it('a futures stop sent as Sell and reported as Sell to Close is an exit, also when its leg is missing', () => {
+      const fut = (action: string) => ({ symbol: '/ESH7', instrumentType: 'Future', quantity: 1, action })
+      const i = bracket([entry('Live'), sl('Contingent')].map(row), [{ 'order-type': 'Stop', legs: [fut('Sell')] }])
+      const first = inAccount(entry('Live'), { legs: [fut('Buy to Open')] })
+      const stop = inAccount(sl('Contingent'), { legs: [fut('Sell to Close')] })
+      const lacks = { ...stop, legs: [], uncertain: 'one leaves out a leg', missingLegs: stop.legs }
+      const doubt = bracketExits(i, { orders: [first, lacks], intents: [] }, undefined, LATER)
+      expect(doubt.lost.map((l) => l.brief)).toEqual(['Stop loss not confirmed · #50'])
+      expect(doubt.facts.entries).toEqual(['1'])
+      expect(bracketExits(i, { orders: [first, stop], intents: [] }, doubt.facts, LATER).lost).toEqual([])
+      expect(bracketExits(i, { orders: [first, stop], intents: [] }, undefined, LATER).lost).toEqual([])
+    })
+
+    it('another stop that is known to work is enough', () => {
+      const all = [entry('Filled'), tp('Live'), sl('Live')]
+      expect(look(all, [], [...all.slice(0, 2).map((o) => inAccount(o)), blind(all[2]!), inAccount(sl('Live', { id: '5' }))]).lost).toEqual([])
+    })
+
+    it('one that ended stays named beside one in doubt', () => {
+      const all = [entry('Filled'), tp('Live'), sl('Rejected'), sl('Live', { id: '5' })]
+      expect(says(look(all, [], [...all.slice(0, 3).map((o) => inAccount(o)), blind(all[3]!)]))).toEqual([`${NOT_SURE.replace('#3', '#5')} Ended: #3 Rejected.`])
+    })
+
+    it('an entry whose legs are missing is no exit', () => {
+      const all = [entry('Live'), tp('Contingent'), sl('Contingent')]
+      expect(look(all, [], [blind(all[0]!), ...all.slice(1).map((o) => inAccount(o))]).lost).toEqual([])
+    })
+
+    it('its end is another notice than the doubt, and what one says does not dismiss the other', () => {
+      const works = [entry('Filled'), tp('Live'), sl('Live')]
+      const doubt = at(blind(works[2]!), works)
+      const gone = at(inAccount(sl('Cancelled')), [entry('Filled'), tp('Live'), sl('Cancelled')], doubt.facts)
+      expect(sameNotice(doubt.lost[0]!, gone.lost[0]!)).toBe(false)
+      expect(gone.lost[0]!.ended.every((id) => doubt.lost[0]!.ended.includes(id))).toBe(false)
     })
   })
   it('a plain order and a bracket that never went out have none', () => {

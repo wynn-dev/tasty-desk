@@ -1,4 +1,4 @@
-import { executedOf, fillPrice } from '@tasty-desk/core/orderStatus'
+import { filledNothing, fillPrice } from '@tasty-desk/core/orderStatus'
 import { leftOf } from '@tasty-desk/core/orderWords'
 import type { Order, OrderLeg } from '@shared/types'
 
@@ -39,11 +39,11 @@ export function fmtExact(v: number | undefined): string {
 }
 
 /**
- * An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did.
+ * An order's fill price: empty while nothing filled, a dash when its listed fills do not cover all that did or a leg is missing from its report.
  * A price every fill had is shown exactly; an average of several is rounded to 4 decimals.
  */
 export function fmtFill(o: Order): string {
-  if (executedOf(o) <= 0) return ''
+  if (filledNothing(o)) return ''
   const p = fillPrice(o)
   const averaged = o.legs.some((l) => l.fills?.some((f) => f.price !== l.fills![0].price))
   return p === undefined ? '—' : fmtExact(Number(p.toFixed(averaged ? 4 : 8)))
@@ -51,6 +51,7 @@ export function fmtFill(o: Order): string {
 
 /** A leg's size: "10", and "4 of 10" while the order works with some of it filled. */
 export function fmtLeft(o: Order, l: OrderLeg): string {
+  if (!l.quantity) return '?'
   const left = leftOf(o, l)
   return left === l.quantity ? fmtQty(left) : `${fmtQty(left)} of ${fmtQty(l.quantity)}`
 }

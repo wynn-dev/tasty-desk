@@ -4,7 +4,7 @@
 // dismissed, also offline and after a restart: what is said is saved here.
 // When an exit is gone, and the words for it, are packages/core/src/brackets.ts;
 // lib/orders.ts looks at it after every report that may say so.
-import type { BracketExits, BracketFacts, ExitName, LostExit } from '@tasty-desk/core/brackets'
+import { sameNotice, type BracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
 import type { Env, Order, OrderIntent } from '@tasty-desk/core/types'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
@@ -58,7 +58,7 @@ export const dropBracket = (id: string) => saveBrackets(brackets.get().filter((b
  * for 30 days, because a fill can be reported late.
  */
 export function judged(b: SentBracket, x: BracketExits, now = Date.now()): SentBracket | undefined {
-  const said = (l: LostExit) => b.lost.some((y) => y.exit === l.exit)
+  const said = (l: LostExit) => b.lost.some((y) => sameNotice(y, l))
   const seen = (l: LostExit) => !!b.seen[l.exit] && l.ended.every((id) => b.seen[l.exit]!.includes(id))
   const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
   const over = x.over && !x.wait && !lost.length

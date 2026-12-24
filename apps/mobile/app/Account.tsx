@@ -309,7 +309,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
     <div className="col scroll grow" data-testid={testID}>
       {warning ? <div className="banner bannerWarn">{warning}</div> : null}
       <Unresolved />
-      {!gate.canModify && gate.reason && working.length ? <div className="banner bannerWarn">{gate.reason}</div> : null}
+      {gate.modifyReason && working.length ? <div className="banner bannerWarn">{gate.modifyReason}</div> : null}
       <span className="lbl" style={{ padding: '10px 12px 4px' }}>
         Working · {working.length}
       </span>

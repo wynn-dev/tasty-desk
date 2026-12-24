@@ -157,7 +157,8 @@ Devices
   pair                 make a one-time pairing code (and QR)
                        --permissions read,preview,trade,modify,admin  --ttl MIN  --name LABEL  --url URL  --json  --no-qr
   devices list         --json
-  devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all)
+  devices grant ID PERM...     add permissions (read, preview, trade, modify, admin, all);
+                               trade brings modify, so that the device can cancel what it sends
   devices deny ID PERM...      remove permissions
   devices revoke ID            revoke now (live connections drop at once)
                                --regenerate-agent-token  also replace the agent (MCP) token it may know
@@ -506,9 +507,12 @@ async function cmdStart(a: Args) {
   await new Promise(() => {})
 }
 
+/** What an owner gives a device: one that may send orders can also cancel them. */
+const ableToCancel = (p: DevicePermission[]): DevicePermission[] => (p.includes('trade') ? parsePermissionList([...p, 'modify']) : p)
+
 async function cmdPair(a: Args) {
   const cfg = serverOf(a)
-  const perms: DevicePermission[] = flag(a, 'permissions') ? parsePermissionList(flag(a, 'permissions')!) : DEFAULT_DEVICE_PERMISSIONS
+  const perms: DevicePermission[] = flag(a, 'permissions') ? ableToCancel(parsePermissionList(flag(a, 'permissions')!)) : DEFAULT_DEVICE_PERMISSIONS
   const ttlMin = Number(flag(a, 'ttl') ?? cfg.pairingTtlMinutes)
   if (!(ttlMin > 0 && ttlMin <= 60)) throw new UsageError('--ttl must be 1-60 minutes')
   const store = openStore(a, cfg)
@@ -613,7 +617,8 @@ async function cmdDevices(a: Args) {
     }
     if (sub === 'grant' || sub === 'deny') {
       if (d.revokedAt) throw new Error(`${d.id} is revoked; pair it again instead.`)
-      const perms = parsePermissionList(a._.slice(3))
+      const named = parsePermissionList(a._.slice(3))
+      const perms = sub === 'grant' ? ableToCancel(named) : named
       if (!perms.length) throw new UsageError('Name at least one permission: read, preview, trade, modify, admin (or all)')
       const next = has(a, 'replace')
         ? perms
@@ -623,7 +628,7 @@ async function cmdDevices(a: Args) {
       const out2 = store.setPermissions(d.id, parsePermissionList(next))
       store.audit({ actor: 'cli', action: `devices.${sub}`, args: `${d.id} ${perms.join(',')}`, outcome: 'ok' })
       if (sub === 'grant' && perms.some((p) => p === 'trade' || p === 'modify'))
-        out(`Note: ${d.name} can now ${perms.includes('trade') ? 'place' : 'change and cancel'} orders${cfg.env === 'production' ? ' with real money' : ''}.`)
+        out(`Note: ${d.name} can now ${perms.includes('trade') ? 'place, change and cancel' : 'change and cancel'} orders${cfg.env === 'production' ? ' with real money' : ''}.`)
       return out(`${out2.id} now has: ${out2.permissions.join(', ') || 'nothing'}`)
     }
     throw new UsageError(`Unknown: tdsrv devices ${sub}`)

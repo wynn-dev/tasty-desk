@@ -8,6 +8,8 @@ export interface Gate {
   canModify: boolean
   /** why trading is off (shown on the ticket and the order lines) */
   reason?: string
+  /** why a working order cannot be changed or cancelled here */
+  modifyReason?: string
   /** why preview is off */
   previewReason?: string
 }
@@ -33,7 +35,7 @@ export function tradeKeyReason(c: Conn): string | undefined {
 export function tradeGate(c: Conn): Gate {
   const perms = c.device?.permissions ?? []
   const id = c.device?.id ?? c.pairing?.deviceId ?? '<device-id>'
-  const no = (reason: string, previewReason?: string): Gate => ({ canPreview: !previewReason, canTrade: false, canModify: false, reason, previewReason })
+  const no = (reason: string, previewReason?: string): Gate => ({ canPreview: !previewReason, canTrade: false, canModify: false, reason, modifyReason: reason, previewReason })
   if (!c.pairing) return no('Pair with your Tasty Desk server first', 'Not paired')
   if (c.state !== 'ready') return no('Offline. Orders need a live connection to the server.', 'Offline')
   const st = c.status
@@ -49,6 +51,9 @@ export function tradeGate(c: Conn): Gate {
   const keyReason = tradeKeyReason(c)
   const canTrade = perms.includes('trade') && !keyReason
   const canModify = perms.includes('modify') && !keyReason
-  const reason = keyReason ?? (perms.includes('trade') ? undefined : `This device cannot trade. On the server: tdsrv devices grant ${id} trade`)
-  return { canPreview: !previewReason, canTrade, canModify, reason, previewReason }
+  const grant = `On the server: tdsrv devices grant ${id}`
+  // both named: an older server's `grant trade` does not bring `modify`
+  const reason = keyReason ?? (perms.includes('trade') ? undefined : `This device cannot trade. ${grant} trade${perms.includes('modify') ? '' : ' modify'}`)
+  const modifyReason = keyReason ?? (perms.includes('modify') ? undefined : `This device cannot change or cancel orders: it does not have the "modify" permission. ${grant} modify`)
+  return { canPreview: !previewReason, canTrade, canModify, reason, modifyReason, previewReason }
 }

@@ -67,6 +67,7 @@ export function Settings() {
   const s = useStore(settings)
   const p = useStore(perf)
   const gate = tradeGate(c)
+  const why = gate.reason ?? gate.modifyReason
   const bio = biometry()
   const [ask, setAsk] = useState<'readOnly' | 'unpair' | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
@@ -171,10 +172,10 @@ export function Settings() {
             </button>
           ) : null}
         </Row>
-        {gate.reason ? (
+        {why ? (
           <Row k="Trading">
             <span className="accent" style={{ fontSize: pt(12) }}>
-              {gate.reason}
+              {why}
             </span>
           </Row>
         ) : (

@@ -159,7 +159,9 @@ const MIDDLE: string[] = ['chart', 'chain', 'surface'] satisfies PanelKind[]
 /**
  * When a panel leaves the desk, comes back or moves, dockview gives every
  * column the same width. Here the widest of the middle takes what is over, and
- * what stands beside it keeps its width; a panel that comes back has its old one.
+ * what stands beside it keeps its width. A panel put above or below others gets
+ * the width of their column; one in a column of its own has its old width, or a
+ * third of the middle's room, and leaves the middle at least half.
  */
 function keepWidths(api: DockviewApi) {
   type Group = DockviewApi['groups'][number]
@@ -167,28 +169,70 @@ function keepWidths(api: DockviewApi) {
   const kindsOf = (g: Group) => g.panels.map((p) => p.api.component)
   const isMiddle = (g: Group) => kindsOf(g).some((k) => MIDDLE.includes(k))
   const middle = () => docked().filter(isMiddle).sort((a, b) => b.width - a.width)
-  /** by group, and by what was in it */
-  let widths = new Map<string, number>()
+  const rect = (g: Group) => g.element.getBoundingClientRect()
+  const apart = (a: DOMRect, b: DOMRect) => a.right <= b.left + 1 || a.left >= b.right - 1
+  /** b is above or below a, and no wider */
+  const spans = (a: DOMRect, b: DOMRect) => a.left <= b.left + 1 && a.right >= b.right - 1
+  const extent = (rs: DOMRect[]) => Math.max(...rs.map((r) => r.right)) - Math.min(...rs.map((r) => r.left))
+  /** each group before the change */
+  let before = new Map<string, { r: DOMRect; panels: number }>()
+  /** the width a kind of panel last had beside the middle */
   const last = new Map<string, number>()
   let widest: string[] = []
   api.onWillMutateLayout(() => {
-    widths = new Map(docked().map((g) => [g.id, g.width]))
-    widest = middle().map((g) => g.id)
-    for (const g of docked()) if (!isMiddle(g)) for (const k of kindsOf(g)) last.set(k, g.width)
+    before = new Map(docked().map((g) => [g.id, { r: rect(g), panels: g.panels.length }]))
+    const mid = middle()
+    widest = mid.map((g) => g.id)
+    if (!mid[0]) return
+    const m = rect(mid[0])
+    for (const g of docked()) if (!isMiddle(g) && apart(rect(g), m)) for (const k of kindsOf(g)) last.set(k, g.width)
   })
   api.onDidMutateLayout(({ kind }) => {
     if (!['add', 'remove', 'move', 'float'].includes(kind)) return
     const left = middle()
     const takes = widest.map((id) => left.find((g) => g.id === id)).find(Boolean) ?? left[0]
     if (!takes) return
-    const m = takes.element.getBoundingClientRect()
-    // above or below it is as wide as it
-    const beside = docked().filter((g) => {
-      const r = g.element.getBoundingClientRect()
-      return r.right <= m.left + 1 || r.left >= m.right - 1
+    const all = docked().map((g) => {
+      const r = rect(g)
+      const was = before.get(g.id)
+      // a group with one panel moves as it is; the one it was dropped into has one more
+      const moved = !!was && kind === 'move' && g === api.activeGroup && was.panels === g.panels.length && (was.r.left !== r.left || was.r.top !== r.top || was.r.width !== r.width || was.r.height !== r.height)
+      return { g, r, was: moved ? undefined : was?.r }
     })
-    const want = beside.map((g) => widths.get(g.id) ?? last.get(kindsOf(g)[0] ?? '') ?? g.width)
-    beside.forEach((g, n) => g.api.setSize({ width: want[n] }))
+    type Cell = (typeof all)[number]
+    const m = rect(takes)
+    const beside = all.filter((c) => apart(c.r, m))
+    /** one group for each column beside the middle, as wide as the column */
+    const columns: Cell[] = []
+    for (const c of [...beside].sort((a, b) => b.r.width - a.r.width)) if (columns.every((o) => apart(o.r, c.r))) columns.push(c)
+    const want = new Map<Cell, number>()
+    const fresh: Cell[] = []
+    for (const c of columns) {
+      const was = beside.flatMap((o) => (o.was && spans(c.r, o.r) ? [o.was] : []))
+      if (was.length) want.set(c, extent(was))
+      else fresh.push(c)
+    }
+    const total = extent(all.map((c) => c.r))
+    const outside = (r: DOMRect) => columns.reduce((n, c) => n + (spans(r, c.r) ? 0 : (want.get(c) ?? 0)), 0)
+    const room = total - outside(m)
+    for (const c of fresh) {
+      const old = kindsOf(c.g).map((k) => last.get(k)).find((w) => w !== undefined)
+      want.set(c, Math.min(isMiddle(c.g) ? room / 2 : (old ?? room / 3), room / 2))
+    }
+    // the middle itself moved to a column of its own: the widest there makes room for it
+    const rest = total - outside(m)
+    const big = [...columns].sort((a, b) => want.get(b)! - want.get(a)!)[0]
+    if (big && rest < want.get(big)! && !all.some((c) => c.was && !apart(c.r, m))) want.set(big, (want.get(big)! + rest) / 3)
+    // the middle, and what is as wide as it or wider above and below it
+    for (const c of all) if (spans(c.r, m)) want.set(c, total - outside(c.r))
+    // side by side within a column: as they were, unless one has just come between them
+    for (const c of beside) {
+      const column = columns.find((k) => !apart(k.r, c.r))!
+      const joined = beside.some((o) => !o.was && !apart(column.r, o.r))
+      if (c.was && !joined && c.r.width < column.r.width - 1) want.set(c, c.was.width)
+    }
+    // From left to right, as dockview takes the difference from the last column; a column before what is inside it.
+    for (const [c, width] of [...want].sort(([a], [b]) => a.r.left - b.r.left || b.r.width - a.r.width)) c.g.api.setSize({ width })
   })
 }
 

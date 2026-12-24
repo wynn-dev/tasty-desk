@@ -38,10 +38,11 @@ async function withLateReports(run: (t: Late) => Promise<void>) {
         return book
       },
       async reopen() {
+        const windows = a.app.windows().length
         await a.close({ keepHome: true, keepServer: true })
         a = await launch({ server, home })
         await expectConnected(a.page)
-        await expect.poll(() => a.app.windows().length).toBe(2)
+        await expect.poll(() => a.app.windows().length).toBe(windows)
       }
     })
   } finally {
@@ -309,3 +310,33 @@ test('a stop of which one report says that it is a limit is not relied on, and i
     }
     await picture('stop-in-doubt')
   }))
+
+for (const change of [false, true])
+  test(`when tastytrade has no such ${change ? 'replacement' : 'order'}, the ticket and result stay unconfirmed`, () =>
+    withLateReports(async ({ happens, reopen }) => {
+      await sent()
+      if (change) {
+        const rows = await ordersOf(a.page, 'Working')
+        await rows.getByText('400.00 db').click()
+        const box = panel(a.page, 'orders')
+        await box.getByLabel('New limit price').fill('410')
+        await box.locator('.price-change').getByRole('button', { name: 'Review' }).click()
+        await happens('hold')
+        await box.getByRole('button', { name: /^Send change/ }).click()
+        await expect(says()).toContainText('Changed to 410.00')
+      }
+      await happens('forget')
+      const id = change ? '1000001' : '1000000'
+      await expect.poll(() => a.page.evaluate(async (id) => (await window.tasty.intents()).some((i) => i.broker?.orders.some((o) => o.id === id && o.notFound)), id)).toBe(true)
+      await expect(says()).toHaveClass(/warn-box/)
+      await expect(says()).toHaveText(change ? 'Sent #1000000 · Live · change #1000001 unconfirmed' : 'Sent #1000000 · Live, unconfirmed')
+      await working([a.page], ...(change ? ['400.00 db'] : []))
+      await picture(change ? 'missing-change' : 'missing-order')
+      if (!change) await panel(a.page, 'ticket').getByRole('button', { name: 'New order' }).click()
+      const warning = change ? 'Change sent · Live, unconfirmed' : 'Sent #1000000 · Live, unconfirmed'
+      await expect(results(a.page)).toContainText(warning)
+      await reopen()
+      await expect(results(a.page)).toContainText(warning)
+      await results(a.page).getByRole('button', { name: 'Dismiss' }).click()
+      await expect(results(a.page)).toHaveCount(0)
+    }))

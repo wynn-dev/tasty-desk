@@ -3,7 +3,7 @@
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
 import { followed, type Result, type Seen } from '@tasty-desk/core/changed'
-import { filledText, isDone, isTerminal, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
+import { filledText, isDone, isTerminal, isUnconfirmed, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
@@ -208,9 +208,10 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
     const order = b?.orders.find((o) => o.id === b.orderId)
     const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
     const status = order ? orderStatus(order) : b?.status
-    if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status !== 'Filled' ? 'bad' : order?.uncertain ? 'wait' : 'ok' }
-    const words = [(order && filledText(order)) || 'Sent', order?.uncertain && 'unconfirmed'].filter(Boolean).join(', ')
-    return { text: `${words}${suffix}`, tone: order?.filledQuantity || order?.uncertain ? 'wait' : 'ok' }
+    const unconfirmed = order && isUnconfirmed(order)
+    if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status !== 'Filled' ? 'bad' : unconfirmed ? 'wait' : 'ok' }
+    const words = [(order && filledText(order)) || 'Sent', unconfirmed && 'unconfirmed'].filter(Boolean).join(', ')
+    return { text: `${words}${suffix}`, tone: order?.filledQuantity || unconfirmed ? 'wait' : 'ok' }
   }
   if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${plainWords(i.broker.rejectReason)}` : '')}${fills}`, tone: 'bad' }
   // shown as unknown until now: that it never left the server is the news

@@ -153,8 +153,11 @@ export function filledText(v: OrderVersion & Partial<Legs>): string {
   return `${quantityText(filled)}${total ? ` of ${quantityText(total)}` : ''} filled`
 }
 
+/** A missing order stays unconfirmed when the individual read answers 404. */
+export const isUnconfirmed = (v: OrderVersion) => !!(v.uncertain || v.notFound)
+
 /** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree says that too ("Live, unconfirmed", "Cancelled, 4 of 10 filled, unconfirmed"). */
 export function orderStatusText(v: OrderVersion & Partial<Legs>): string {
   const status = orderStatus(v) || 'Status unknown'
-  return [status, status !== 'Filled' && isTerminal(status) && filledText(v), (v.uncertain || v.notFound) && 'unconfirmed'].filter(Boolean).join(', ')
+  return [status, status !== 'Filled' && isTerminal(status) && filledText(v), isUnconfirmed(v) && 'unconfirmed'].filter(Boolean).join(', ')
 }

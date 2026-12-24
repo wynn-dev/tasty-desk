@@ -108,3 +108,10 @@ it('a sent order whose reports disagree is no success, and says so', () => {
   expect(said({ status: 'Filled', uncertain })).toEqual({ text: 'Filled, unconfirmed · order 7', tone: 'wait' })
   expect(said({ status: 'Cancelled', filledQuantity: 4, uncertain })).toEqual({ text: 'Cancelled, 4 of 10 filled, unconfirmed · order 7', tone: 'bad' })
 })
+
+it.each(['place', 'replace'] as const)('an accepted %s stays unconfirmed when the individual read answers 404', (operation) => {
+  for (const flags of [{ uncertain: 'the last list of live orders leaves it out' }, { notFound: true }]) {
+    const broker = { orderId: '7', orders: [{ id: '7', status: 'Live', ...flags }] }
+    expect(outcomeOf(report('accepted', { operation, broker }))).toEqual({ text: 'Sent, unconfirmed · order 7', tone: 'wait' })
+  }
+})

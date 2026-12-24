@@ -1,6 +1,6 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
-import { filledNothing, fillPrice, namedLeg, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { filledNothing, fillPrice, isUnconfirmed, namedLeg, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
 import { doubtText, orderPrices, plainWords, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import type { LegKnown, Order, OrderIntent } from '@tasty-desk/core/types'
@@ -29,7 +29,7 @@ export const linePrice = (o: Order) => orderPrice(o) ?? o.stopTrigger ?? o.price
 
 const LINE: Record<string, string> = { Limit: 'LMT', Stop: 'STP', 'Stop Limit': 'STP LMT', Market: 'MKT' }
 /** "LMT", "STP LMT, limit unknown" for one whose report lacks a price, or "STP, unconfirmed" while its reports disagree. */
-export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o), ...(o.uncertain ? ['unconfirmed'] : [])].join(', ')
+export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o), ...(isUnconfirmed(o) ? ['unconfirmed'] : [])].join(', ')
 
 /** That button's name: enough to tell it from every other one. "Change price, SELL CLOSE 1 JPM, Stop 290.00" */
 export const priceName = (o: Order, price = priceOf(o)) => `Change price, ${orderWords(o)}, ${o.orderType ?? 'Type unknown'} ${price}, ${tifWords(o)}`

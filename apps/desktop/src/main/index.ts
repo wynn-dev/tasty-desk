@@ -222,15 +222,20 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
 let results: OrderResult[] = store.failed
 const RESULTS = 50
 function setResults(next: OrderResult[]) {
-  const failed = (r: OrderResult) => resultVerdict(r).kind === 'bad'
+  // Unknown outcomes and cancel warnings come from intents. This receipt is
+  // the only warning for an accepted order that is still unconfirmed.
+  const keep = (r: OrderResult) => {
+    const { kind } = resultVerdict(r)
+    return kind === 'bad' || (kind === 'warn' && r.intent?.outcome === 'accepted' && r.intent.operation !== 'cancel')
+  }
   results = next
     .map((r) => {
       const now = r.intent && intents.get(r.intent.id)
       if (!now || now === r.intent) return r
       return { ...r, intent: now, unseen: r.unseen && resultVerdict(r, now).kind !== 'bad' }
     })
-    .filter((r, n) => n < RESULTS || r.unseen || failed(r) || (resultFadeAt(r) ?? 0) > (lockedAt ?? Date.now()))
-  store.setFailed(results.filter((r) => r.unseen || (failed(r) && !(r.intent && sendFailure(r.intent)))))
+    .filter((r, n) => n < RESULTS || r.unseen || keep(r) || (resultFadeAt(r) ?? 0) > (lockedAt ?? Date.now()))
+  store.setFailed(results.filter((r) => r.unseen || (keep(r) && !(r.intent && sendFailure(r.intent)))))
   broadcast(EVT.results, resultsHere())
 }
 /** On restart give the server a chance to replace a saved success with a later fill or rejection before showing it. */

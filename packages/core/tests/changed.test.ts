@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedExits, changedLine, followed } from '../src/changed'
+import { changedExits, changedLine, followed, orderNow } from '../src/changed'
 import type { Order, OrderIntent } from '../src/types'
 
 // What the desktop ticket says of an order it sent, once that was changed. How
@@ -64,6 +64,18 @@ describe('the ticket line of an order that was changed', () => {
       // what the app was told itself: tastytrade accepted the change
       const change = intent({ id: 'c1', operation: 'replace', targetOrderId: '1', request: request('277.10'), broker: { orderId: '2', originalOrderId: '1', orders: [{ id: '2', status: 'Cancelled', quantity: 1 }] } })
       expect(says([works], [change])).toBe('Changed to 277.10 · Cancelled · order #2, was #1 (end not reported yet)')
+    })
+    it('keeps the original and its terms when tastytrade has no such replacement', () => {
+      const row = { id: '2', status: 'Live', quantity: 10, notFound: true }
+      const change = intent({ id: 'c1', operation: 'replace', targetOrderId: '1', request: request('277.10'), broker: { orderId: '2', orders: [row] } })
+      const seen = { orders: [works], intents: [change] }
+      expect(followed('SIM0001', '1', seen)).toEqual({ text: 'Working · order 1 · change 2 unconfirmed', tone: 'wait' })
+      expect(changedLine(live, seen)).toEqual({ text: 'Sent #1 · Live · change #2 unconfirmed', tone: 'wait' })
+      expect(orderNow(live, seen)).toBeUndefined()
+      // A fill proves that it did replace the original, even if it is now missing.
+      Object.assign(row, { filledQuantity: 4 })
+      expect(followed('SIM0001', '1', seen)).toMatchObject({ text: expect.stringContaining('4 of 10 filled · order 2'), tone: 'wait' })
+      expect(changedLine(live, seen)?.tone).toBe('wait')
     })
     it('says the fills that are known of each', () => {
       const part = order('1', 'Live', 277, { quantity: 10, filled: 4 })

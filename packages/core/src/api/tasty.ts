@@ -95,6 +95,7 @@ function mapLeg(leg: any, notional: boolean, cannot: (field: string) => void): O
   }
   const action = ACTIONS.has(l.action) ? l.action : undefined
   if (!text(l.symbol) || !action) cannot('legs')
+  if (!text(l['instrument-type'])) cannot('instrument-type')
   if (l.fills !== undefined && !Array.isArray(l.fills)) cannot('fills')
   return {
     // The leg record uses an empty string for a type that was never read.

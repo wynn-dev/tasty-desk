@@ -12,6 +12,8 @@
 //   hold                           the report of the next cancelled order is held back
 //   release                        and now arrives, as it was
 //   miss                           the report that the next new order works is lost
+//   blur <type> <status> [new type] [price]   from now on tastytrade lists it so, without its legs
+//   forget                         the live list omits the latest order, its own read answers 404, and the original still works
 //   book                           nothing: the answer lists every order as the broker has it
 import { createInterface } from 'node:readline'
 import { formatPairingLink } from '../../../packages/protocol/src/pairing'
@@ -60,6 +62,19 @@ try {
     hold: () => next.add('hold'),
     miss: () => next.add('miss'),
     release: () => held.splice(0).forEach((data) => push('Order', data)),
+    blur: (type, status, to = type, price) => {
+      const o = works(type)
+      const said = { ...o, status, 'order-type': to, ...(price && { price, 'price-effect': 'Credit' }), legs: [], 'updated-at': Date.now() + 1 }
+      sim.orders.set(o.id, said)
+      push('Order', said)
+    },
+    forget: async () => {
+      const o = works()
+      sim.orders.delete(o.id)
+      const original = sim.orders.get(o['replaces-order-id'])
+      if (original) sim.setStatus(original, 'Live')
+      await session.brokerage.store(ACCOUNT).resync()
+    },
     book: () => {}
   }
   console.log(JSON.stringify([link(), link()]))

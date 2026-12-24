@@ -205,15 +205,15 @@ describe('the exits a bracket asked for and no longer has', () => {
     it.each<[string, Is, Is, string[]]>([
       ['works', tp('Live'), sl('Live'), [NOT_SURE]],
       ['waits for the entry', tp('Contingent'), sl('Contingent'), [NOT_SURE]],
-      ['filled', tp('Cancelled'), sl('Filled'), []],
-      ['was cancelled', tp('Live'), sl('Cancelled'), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.']],
-      ['was cancelled in part', tp('Live'), sl('Cancelled', { filled: 4 }), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled, 4 of 10 filled.']],
-      ['was rejected', tp('Live'), sl('Rejected', rejected), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected: Exchange closed.']]
+      ['filled', tp('Cancelled'), sl('Filled'), [TP, SL].map(() => `It is not confirmed that an exit filled in full for bracket #50 (MSFT, …0001): tastytrade's reports of #3 disagree: one leaves out a leg. Ended: #2 Cancelled.`)],
+      ['was cancelled', tp('Live'), sl('Cancelled'), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled, unconfirmed.']],
+      ['was cancelled in part', tp('Live'), sl('Cancelled', { filled: 4 }), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled, 4 of 10 filled, unconfirmed.']],
+      ['was rejected', tp('Live'), sl('Rejected', rejected), ['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected, unconfirmed: Exchange closed.']]
     ])('a stop that %s', (_what, two, three, text) => {
       const all = [entry('Filled'), two, three]
       expect(says(at(blind(three), all))).toEqual(text)
       // no line of it when the report is whole, unless it ended
-      expect(says(at(inAccount(three), all))).toEqual(text[0] === NOT_SURE ? [] : text)
+      expect(says(at(inAccount(three), all))).toEqual(text[0]?.startsWith('It is not confirmed') ? [] : text.map((t) => t.replace(', unconfirmed', '')))
     })
 
     it('says so where there is little room, and never beside a word of loss', () => {
@@ -233,7 +233,7 @@ describe('the exits a bracket asked for and no longer has', () => {
       expect(says(at(untyped, all))).toEqual([NOT_SURE])
       expect(says(at(untyped, all, look(all).facts))).toEqual([NOT_SURE])
       const ended = [entry('Filled'), tp('Live'), sl('Cancelled')]
-      expect(says(at({ ...untyped, status: 'Cancelled' }, ended, look(all).facts))).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.'])
+      expect(says(at({ ...untyped, status: 'Cancelled' }, ended, look(all).facts))).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled, unconfirmed.'])
     })
 
     it('one whose report leaves out only its type', () => {
@@ -286,6 +286,50 @@ describe('the exits a bracket asked for and no longer has', () => {
       const gone = at(inAccount(sl('Cancelled')), [entry('Filled'), tp('Live'), sl('Cancelled')], doubt.facts)
       expect(sameNotice(doubt.lost[0]!, gone.lost[0]!)).toBe(false)
       expect(gone.lost[0]!.ended.every((id) => doubt.lost[0]!.ended.includes(id))).toBe(false)
+    })
+  })
+  describe('an exit in doubt counts neither as filled nor as working', () => {
+    const says = (all: Is[], ...change: [string, object][]) => {
+      const orders = all.map((o) => inAccount(o, Object.fromEntries(change)[o.id]))
+      return look(all, [], orders).lost.map((l) => l.text)
+    }
+    const works = [entry('Filled'), tp('Live'), sl('Live')]
+    const about = (exit: string) => `It is not confirmed that a ${exit} is working for bracket #50 (MSFT, …0001): `
+    const NO_STOP = 'No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected.'
+    const LIMIT = 'the order type is Limit in the last one'
+    const SPENT = { uncertain: 'one says Live with nothing left to fill', legs: [{ ...leg({}), remainingQuantity: 0 }] }
+
+    it.each<[string, Is[], [string, object][], string[]]>([
+      ['none', works, [], []],
+      ['a stop that one report calls a limit', works, [['3', { uncertain: LIMIT }]], [`${about(SL)}tastytrade's reports of #3 disagree: ${LIMIT}.`]],
+      ['a stop without a type', works, [['3', { orderType: undefined }]], [`${about(SL)}tastytrade's last report of #3 leaves out its order type.`]],
+      ['a take profit without a type', works, [['2', { orderType: undefined }]], [`${about(TP)}tastytrade's last report of #2 leaves out its order type.`]],
+      ['both, without a type', works, [['2', { orderType: undefined }], ['3', { orderType: undefined }]], [TP, SL].map((x) => `${about(x)}tastytrade's last report of #2 leaves out its order type; tastytrade's last report of #3 leaves out its order type.`)],
+      ['a stop without a type in the place of another', [entry('Filled'), tp('Live'), sl('Cancelled'), sl('Live', { id: '5', from: '3' })], [['5', { orderType: undefined }]], [`${about(SL)}tastytrade's last report of #5 leaves out its order type. Ended: #3 Cancelled.`]],
+      ['a take profit that works with nothing left to fill, and a rejected stop', [entry('Filled'), tp('Live'), sl('Rejected')], [['2', SPENT]], [`${about(TP)}tastytrade's reports of #2 disagree: ${SPENT.uncertain}. Ended: #3 Rejected.`, NO_STOP]],
+      ['a take profit without a type, and a rejected stop', [entry('Filled'), tp('Live'), sl('Rejected')], [['2', { orderType: undefined }]], [`${about(TP)}tastytrade's last report of #2 leaves out its order type. Ended: #3 Rejected.`, NO_STOP]],
+      ['a market order, which is known to be no stop', [entry('Filled'), tp('Live'), sl('Rejected'), tp('Live', { id: '5' })], [['5', { orderType: 'Market', uncertain: 'x' }]], [NO_STOP]]
+    ])('in doubt: %s', (_what, all, change, text) => expect(says(all, ...change)).toEqual(text))
+
+    it('one that reads as filled for less than the whole is no proof that the position is closed, and is followed until it is', () => {
+      const all = [entry('Filled'), tp('Filled'), sl('Cancelled')]
+      const four = { uncertain: 'it is for 4 in one and 10 in another', legs: [{ ...leg({}), quantity: 4, remainingQuantity: 0 }] }
+      const [first, two, three] = all.map((o) => inAccount(o))
+      const doubt = look(all, [], [first!, inAccount(all[1]!, four), three!])
+      const text = `It is not confirmed that an exit filled in full for bracket #50 (MSFT, …0001): tastytrade's reports of #2 disagree: ${four.uncertain}. Ended: #3 Cancelled.`
+      expect(doubt).toMatchObject({ over: false, lost: [{ exit: TP, text, unconfirmed: true }, { exit: SL, text, unconfirmed: true }] })
+      // a stop that still works is not said to be in doubt
+      const beside = [entry('Filled'), tp('Filled'), sl('Live')]
+      expect(look(beside, [], [first!, inAccount(all[1]!, four), inAccount(beside[2]!)]).lost.map((l) => l.exit)).toEqual([TP])
+      // it had filled 4 of 10, or it is whole after all
+      const part = [all[0]!, tp('Cancelled', { filled: 4 }), all[2]!]
+      expect(look(part, [], undefined, doubt.facts).lost.map((l) => l.brief)).toEqual(['No take profit working · #50', 'No stop loss working · #50'])
+      expect(look(all, [], [first!, two!, three!], doubt.facts)).toMatchObject({ over: true, lost: [] })
+    })
+
+    it('and it is not over while the only one that could have filled is in doubt', () => {
+      const all = [entry('Filled'), tp('Live'), sl('Rejected')]
+      expect(look(all, [], [inAccount(all[0]!), inAccount(all[1]!, SPENT), inAccount(all[2]!)]).over).toBe(false)
     })
   })
   it('a plain order and a bracket that never went out have none', () => {

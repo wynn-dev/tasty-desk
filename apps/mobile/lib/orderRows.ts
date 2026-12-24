@@ -1,8 +1,8 @@
 // What a row of the Orders screen says about an order. Words only: what is
 // sent and signed is worded in lib/ticket.ts.
-import { filledNothing, fillPrice, namedLeg, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { filledNothing, fillPrice, isUnconfirmed, namedLeg, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
-import { orderPrices, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import { doubtText, orderPrices, plainWords, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import type { LegKnown, Order, OrderIntent } from '@tasty-desk/core/types'
 import { exactPx } from './format'
 import { orderPrice, orderWords, tifWords } from './ticket'
@@ -28,8 +28,8 @@ export const ordersForChart = (working: readonly Order[], symbol: string) =>
 export const linePrice = (o: Order) => orderPrice(o) ?? o.stopTrigger ?? o.price
 
 const LINE: Record<string, string> = { Limit: 'LMT', Stop: 'STP', 'Stop Limit': 'STP LMT', Market: 'MKT' }
-/** "LMT", or "STP LMT, limit unknown" for one whose report lacks a price. */
-export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o)].join(', ')
+/** "LMT", "STP LMT, limit unknown" for one whose report lacks a price, or "STP, unconfirmed" while its reports disagree. */
+export const lineLabel = (o: Order) => [o.orderType ? LINE[o.orderType] ?? o.orderType : 'Type unknown', ...unknownPrices(o), ...(isUnconfirmed(o) ? ['unconfirmed'] : [])].join(', ')
 
 /** That button's name: enough to tell it from every other one. "Change price, SELL CLOSE 1 JPM, Stop 290.00" */
 export const priceName = (o: Order, price = priceOf(o)) => `Change price, ${orderWords(o)}, ${o.orderType ?? 'Type unknown'} ${price}, ${tifWords(o)}`
@@ -44,8 +44,8 @@ export const orderActions = (o: Order, canModify: boolean) => ({
   bracket: o.complexOrderId ? (canModify ? ('on' as const) : ('off' as const)) : undefined
 })
 
-/** "Filled", "Cancelled, 1 of 2 filled" */
-export const doneStatus = (o: Order) => orderStatusText(o)
+/** Under a done order's legs: "Filled", "Cancelled, 1 of 2 filled", or what took its place (`now`); then why it was rejected, and what its reports disagree in. */
+export const doneStatus = (o: Order, now = orderStatusText(o)) => [now, o.rejectReason && plainWords(o.rejectReason), doubtText(o)].filter(Boolean).join(' · ')
 
 const decimals = (v: number) => (String(Number(v.toFixed(8))).split('.')[1] ?? '').length
 

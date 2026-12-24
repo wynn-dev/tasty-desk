@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
 import { AccountStore, mapOrder } from '@tasty-desk/core'
 import { cancelResultText } from '@tasty-desk/core/cancels'
-import { TERMINAL_STATUSES } from '@tasty-desk/core/orderStatus'
-import type { Order } from '@tasty-desk/core/types'
+import { bracketExits } from '@tasty-desk/core/brackets'
+import { executedOf, filledText, orderStatusText, sizeOf, TERMINAL_STATUSES, wholeOrder } from '@tasty-desk/core/orderStatus'
+import type { Order, OrderLeg } from '@tasty-desk/core/types'
+import { TOOLS } from '../src/mcp/tools'
 import { device, fixture, limitBuy, rawOrder, until, type Fixture } from './fakeBroker'
 
 // What an intent reports about a cancel or a fill is what the broker showed,
@@ -300,6 +302,226 @@ describe('one record of what executed, whoever was watching when it was seen', (
     await f.engine.recheck(a.id)
     return [a, await f.engine.prepareCancelAgain(me, { accountNumber: 'A1', intentId: a.id, clientRequestId: 'two' })]
   }
+
+  /** 6 of 10 are known to have filled. Then this is reported, and after it what is so. */
+  const DOUBTFUL: Record<string, { said: object; so: object; filled: number; meanwhile?: number }> = {
+    'Cancelled, without the action': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Cancelled, without the symbol': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Cancelled, without either': { said: { status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined, action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Cancelled after 2 more, without the action': { said: { status: 'Cancelled', legs: [{ ...legs(10, 2)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 2) }, filled: 8 },
+    'Filled, for 6 only': { said: { status: 'Filled', legs: legs(6, 0) }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Filled, for 6 only and without the action': { said: { status: 'Filled', legs: [{ ...legs(6, 0)[0], action: undefined }] }, so: { status: 'Cancelled', legs: legs(10, 4) }, filled: 6 },
+    'Filled, without its legs': { said: { status: 'Filled', legs: undefined }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10, meanwhile: 6 },
+    'all of it, without the status or the action': { said: { status: undefined, legs: [{ ...legs(10, 0, 10)[0], action: undefined }] }, so: { status: 'Filled', legs: legs(10, 0) }, filled: 10 }
+  }
+  for (const [what, { said, so, filled, meanwhile = filled }] of Object.entries(DOUBTFUL))
+    for (const refused of [false, true])
+      it(`a report in doubt (${what}) is never published without its doubt, and each fill counts once${refused ? '; the database refuses writes for a moment' : ''}`, async () => {
+        f = fixture()
+        const store = realStore()
+        const held = f.broker.hold('A1', { legs: legs(10, 10) })
+        f.broker.script = lost
+        const { id } = await cancel(held)
+        const at = (later: number, over: object) => mapOrder({ ...held, 'updated-at': held['updated-at'] + later, ...over })
+        store.observeOrder(at(1, { legs: legs(10, 4) }))
+        const row = () => view(id).broker!.orders[0]
+        expect(row()).toMatchObject({ filledQuantity: 6, quantity: 10 })
+        const seen: object[] = []
+        const push = f.published.push.bind(f.published)
+        f.published.push = (...vs) => {
+          for (const v of vs) if (store.shown(at(0, {})).uncertain) seen.push({ filled: v.broker!.orders[0].filledQuantity, inDoubt: !!v.broker!.orders[0].uncertain })
+          return push(...vs)
+        }
+        if (refused) for (const table of ['order_fills', 'intents']) for (const op of ['INSERT', 'UPDATE']) f.store.db.exec(`CREATE TRIGGER full_${table}_${op} BEFORE ${op} ON ${table} BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+        const news = at(2, said)
+        store.observeOrder(news)
+        expect(store.shown(news).uncertain).toBeString()
+        if (refused) {
+          for (const table of ['order_fills', 'intents']) for (const op of ['INSERT', 'UPDATE']) f.store.db.exec(`DROP TRIGGER full_${table}_${op}`)
+          ;(f.engine.reconciler as unknown as { tick(): void }).tick()
+        }
+        for (const v of seen) expect(v).toEqual({ filled: meanwhile, inDoubt: true })
+        // Nothing new filled: then only the end of it is news, which the next check has.
+        if (!refused || meanwhile > 6) expect(seen.length).toBe(1)
+        store.observeOrder(at(3, so), store.readMark)
+        expect(store.shown(news).uncertain).toBeUndefined()
+        expect(row()).toMatchObject({ status: (so as any).status, filledQuantity: filled })
+        expect(row().uncertain).toBeUndefined()
+        store.dispose()
+      })
+
+  /** the legs of an order as get_orders tells an agent of them, and what executed of each by that */
+  const told = async (o: Order) => {
+    const session = { accounts: () => [{ accountNumber: 'A1' }], todayOrders: async () => [o], snapshot: () => ({ orders: [o] }) }
+    const ctx = { settings: () => ({ accounts: ['A1'] }), engine: () => ({ list: () => [] }), session: () => session }
+    const [{ legs }] = (await TOOLS.find((t) => t.name === 'get_orders')!.run(ctx as never, { accountNumber: 'A1', status: 'today' } as never)) as { legs: (OrderLeg & { fillsNote?: string })[] }[]
+    return { legs, executed: legs.map((l) => l.filled ?? l.quantity - l.remainingQuantity!) }
+  }
+  // An order's legs never change: a leg that a report leaves without a name is the one known leg of the order that it can be.
+  const CALL = 'AAPL  270115C00150000'
+  const PUT = 'AAPL  270115P00150000'
+  /** the known legs, of which the reports name all but the last */
+  const KNOWN = {
+    'one leg': [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: 10, action: 'Sell to Close' }],
+    'two legs': [{ 'instrument-type': 'Equity Option', symbol: CALL, quantity: 10, action: 'Sell to Close' }, { 'instrument-type': 'Equity Option', symbol: PUT, quantity: 20, action: 'Sell to Close' }]
+  }
+  const UNNAMED = { 'its instrument type': { 'instrument-type': undefined }, 'its symbol': { symbol: undefined }, 'its action': { action: undefined }, both: { symbol: undefined, action: undefined } }
+  /** the part of each leg that executed, and how the order reads */
+  const ENDS = { 'a partial fill': ['Cancel Requested', 0.6], Filled: ['Filled', 1], Cancelled: ['Cancelled', 0.6] } as const
+  for (const [size, known] of Object.entries(KNOWN))
+    for (const [lacking, without] of Object.entries(UNNAMED))
+      for (const [end, [status, part]] of Object.entries(ENDS))
+        it(`${size}, ${end}, a report that leaves out ${lacking}: every execution counts once, under its leg's name`, async () => {
+          f = fixture()
+          const store = realStore()
+          const raw = (legs: object[], later = 0, over: object = {}) => ({ ...held, 'updated-at': held['updated-at'] + later, legs, ...over })
+          const at = (done: number) => known.map((l) => ({ ...l, quantity: String(l.quantity), 'remaining-quantity': String(l.quantity * (1 - done)), fills: [] }))
+          const held = f.broker.hold('A1', { 'order-type': 'Stop', 'stop-trigger': '90', legs: at(0) })
+          store.observeOrder(mapOrder(raw(at(0)) as never))
+          f.broker.script = lost
+          const { id } = await cancel(held)
+          const total = known.reduce((a, l) => a + l.quantity, 0)
+          const filled = total * part
+          /** every place that records or shows what executed */
+          const check = async (doubt: string) => {
+            // A leg that the report names isn't missing: for how much it is in all is then in doubt, too, and not said.
+            const size = doubt && 'instrument-type' in without ? undefined : total
+            const count = `${filled}${size ? ` of ${size}` : ''} filled`
+            const o = store.shown(mapOrder(raw(at(0)) as never))
+            expect(o.legs.map((l) => `${l.action} ${l.symbol}`)).toEqual(known.map((l) => `${l.action} ${l.symbol}`))
+            if (!('symbol' in without) && !('action' in without)) expect(o.legs.map((l) => String(l.instrumentType))).toEqual(known.map((l) => l['instrument-type']))
+            expect(store.uncertainIn(known.at(-1)!.symbol).length).toBe(doubt ? 1 : 0)
+            expect((await told(o)).executed).toEqual(known.map((l) => l.quantity * part))
+            expect(f.engine.knownFills('A1', o.id)).toEqual(known.map((l) => ({ leg: `${l.action} ${l.symbol}`, filled: l.quantity * part })))
+            for (const l of known) expect(f.engine.reconciler.executed('A1', l.symbol)).toBe(l.quantity * part)
+            expect(view(id).broker!.orders[0].filledQuantity).toBe(filled)
+            expect([executedOf(wholeOrder(o)), sizeOf(wholeOrder(o)), filledText(o)]).toEqual([filled, size, count])
+            const words = `${status}${status === 'Cancelled' ? `, ${count}` : ''}${doubt}`
+            expect(orderStatusText(o)).toBe(words)
+            const bracket = { id: 'b', operation: 'bracket', outcome: 'accepted', accountNumber: 'A1', request: { 'trigger-order': { legs: [{ ...known[0], action: 'Buy to Open' }] }, orders: [{ 'order-type': 'Stop', legs: known }] }, broker: { orderId: '1', complexOrderId: '77', orders: [{ id: '1', status: 'Filled', quantity: 10 }] } }
+            const { lost: gone } = bracketExits(bracket as never, { orders: [{ ...o, complexOrderId: '77', complexOrderTag: 'OTOCO::loss-order' }], intents: [] }, undefined, 1e15)
+            if (status === 'Cancelled') expect(gone[0].text).toEndWith(`Ended: #${o.id} ${words}.`)
+            else expect(gone.length).toBe(doubt ? 1 : 0)
+          }
+          store.observeOrder(mapOrder(raw([...at(part).slice(0, -1), { ...at(part).at(-1)!, ...without }], 1, { status }) as never))
+          await check(', unconfirmed')
+          store.observeOrder(mapOrder(raw(at(part), 2, { status }) as never), store.readMark)
+          await check('')
+          store.dispose()
+        })
+
+  it('an unnamed leg of an order nobody knows: an agent is not told that it filled, but that this is not known', async () => {
+    f = fixture()
+    const store = realStore()
+    const held = f.broker.hold('A1', { legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '10', 'remaining-quantity': '4', fills: [{ quantity: '6', 'fill-price': '1' }] }] })
+    store.observeOrder(mapOrder(held))
+    expect(filledText(store.shown(mapOrder(held)))).toBe('')
+    const [leg] = (await told(store.shown(mapOrder(held)))).legs
+    expect(leg).toMatchObject({ symbol: 'AAPL', quantity: 10, fillsNote: expect.stringContaining('are not known') })
+    expect([leg!.fills, leg!.remainingQuantity]).toEqual([undefined, undefined])
+    store.dispose()
+  })
+
+  /** how the order reads with 2 of the call on record: a report that is the record now says the size, too */
+  it.each([['Live', '2 filled'], ['Filled', '2 of 20 filled'], ['Cancelled', '2 of 20 filled']])('two legs without a symbol that may each be the other, %s: they count nowhere until the full answer, and what was known before stays', async (status, count) => {
+    f = fixture()
+    const store = realStore()
+    const names = [CALL, PUT].map((symbol) => ({ 'instrument-type': 'Equity Option', symbol, action: 'Buy to Open', quantity: '10' }))
+    const held = f.broker.hold('A1', { legs: names.map((l) => ({ ...l, 'remaining-quantity': '10' })) })
+    const see = (later: number, legs: object[], mark?: never, status = 'Live') => store.observeOrder(mapOrder({ ...held, status, 'updated-at': held['updated-at'] + later, legs } as never), mark)
+    see(1, names.map((l, i) => ({ ...l, 'remaining-quantity': i ? '10' : '8' })))
+    see(2, names.map((l) => ({ ...l, symbol: undefined, 'remaining-quantity': status === 'Filled' ? '0' : '4' })), undefined, status)
+    const o = () => store.shown(mapOrder(held))
+    expect(o().uncertain).toBeString()
+    expect(f.engine.knownFills('A1', o().id).filter((x) => x.filled)).toEqual([{ leg: `Buy to Open ${CALL}`, filled: 2 }])
+    expect(filledText(o())).toBe(count)
+    expect((await told(o())).executed).toEqual([2, 0])
+    see(3, names.map((l) => ({ ...l, 'remaining-quantity': '4' })), store.readMark as never, status === 'Filled' ? 'Cancelled' : status)
+    expect(o().uncertain).toBeUndefined()
+    expect(filledText(o())).toBe('12 of 20 filled')
+    store.dispose()
+  })
+
+  it('a first report without the instrument type still says which leg it is: what filled counts and is shown, unconfirmed, and holds back sends', async () => {
+    f = fixture()
+    const store = realStore()
+    const [held, sent] = [f.broker.hold('A1', { legs: [{ ...legs(10, 4, 6)[0], 'instrument-type': undefined }] }), await place()]
+    store.observeOrder(mapOrder(held))
+    const o = store.shown(mapOrder(held))
+    expect([filledText(o), orderStatusText(o)]).toEqual(['6 filled', 'Live, unconfirmed'])
+    expect(f.engine.knownFills('A1', o.id)).toEqual([{ leg: 'Buy to Open AAPL', filled: 6 }])
+    expect((await told(o)).legs[0]).toMatchObject({ remainingQuantity: 4, fills: [{ price: 1, quantity: 6 }] })
+    expect(await submit(sent)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(`reports of order #${o.id} disagree: one can't be read (instrument-type)`) })
+    expect(f.broker.transmits).toEqual([])
+    store.dispose()
+  })
+
+  /** What a report can lack or say wrongly, in the order or in the leg it names. */
+  const UNREADABLE: Record<string, { order?: object; leg?: object }> = {
+    'instrument type': { leg: { 'instrument-type': undefined } },
+    action: { leg: { action: undefined } },
+    symbol: { leg: { symbol: undefined } },
+    'remaining quantity': { leg: { 'remaining-quantity': 'x' } },
+    fills: { leg: { fills: 'x' } },
+    price: { order: { price: undefined } },
+    'order type': { order: { 'order-type': undefined } },
+    'time in force': { order: { 'time-in-force': undefined } },
+    'cancellable flag': { order: { cancellable: 'x' } }
+  }
+  it.each(['nothing', ...Object.keys(UNREADABLE)])('4 of 10 filled on each of two legs, then Filled with one leg only, whose %s cannot be read: the other leg filled too only if all of the report could be read', (field) => {
+    f = fixture()
+    const store = realStore()
+    const both = (left: string) => [CALL, PUT].map((symbol) => ({ 'instrument-type': 'Equity Option', symbol, action: 'Buy to Open', quantity: '10', 'remaining-quantity': left }))
+    const held = f.broker.hold('A1', { legs: both('6') })
+    const see = (later: number, over: object, mark?: number) => store.observeOrder(mapOrder({ ...held, 'updated-at': held['updated-at'] + later, ...over }), mark)
+    const o = () => store.shown(mapOrder(held))
+    /** what is on record of the call and the put, and what is shown of both */
+    const filled = () => [...[CALL, PUT].map((s) => f.engine.reconciler.executed('A1', s)), executedOf(wholeOrder(o()))]
+    see(0, {})
+    expect(filled()).toEqual([4, 4, 8])
+    const { order, leg } = UNREADABLE[field] ?? {}
+    // Without its symbol the leg can be either of the two, so not even what it says itself counts.
+    see(1, { status: 'Filled', legs: [{ ...both('0')[0], ...leg }], ...order })
+    expect(filled()).toEqual(field === 'nothing' ? [10, 10, 20] : field === 'symbol' ? [4, 4, 8] : [10, 4, 14])
+    expect(orderStatusText(o())).toBe('Filled, unconfirmed')
+    see(2, { status: 'Filled', legs: both('0') }, store.readMark)
+    expect(filled()).toEqual([10, 10, 20])
+    expect(orderStatusText(o())).toBe('Filled')
+    store.dispose()
+  })
+
+  it('a leg that was identified still holds back sends in every symbol, as its report does not say which one it is in', () => {
+    f = fixture()
+    const store = realStore()
+    const held = f.broker.hold('A1', { legs: legs(10, 10) })
+    store.observeOrder(mapOrder(held))
+    store.observeOrder(mapOrder({ ...held, 'updated-at': held['updated-at'] + 1, status: 'Cancelled', legs: [{ ...legs(10, 4)[0], symbol: undefined }] }))
+    expect(orderStatusText(store.shown(mapOrder(held)))).toBe('Cancelled, 6 of 10 filled, unconfirmed')
+    expect(store.uncertainIn('MSFT').length).toBe(1)
+    store.dispose()
+  })
+
+  it('fills an earlier version saved without a leg\'s full name are not counted beside those of that leg', () => {
+    f = fixture()
+    const store = realStore()
+    const held = f.broker.hold('A1', { legs: legs(10, 4) })
+    store.observeOrder(mapOrder(held))
+    for (const leg of ['Buy to Open undefined', 'undefined AAPL']) f.store.db.run('INSERT INTO order_fills SELECT env, account, order_id, ?, filled FROM order_fills LIMIT 1', [leg])
+    expect(f.engine.knownFills('A1', String(held.id))).toEqual([{ leg: 'Buy to Open AAPL', filled: 6 }])
+    store.dispose()
+  })
+
+  it("an exit whose first report is Filled without the action is as much in doubt in the bracket's record as in the account", async () => {
+    f = fixture()
+    const store = realStore()
+    const { id } = await submit(await bracket())
+    const exit = rawOrder({ 'complex-order-id': 77, 'complex-order-tag': 'OTOCO::order', status: 'Filled', legs: [{ ...legs(10, 0)[0], action: undefined }] })
+    store.observeOrder(mapOrder(exit))
+    const doubt = store.shown(mapOrder(exit)).uncertain
+    expect(doubt).toBeString()
+    expect(f.published.filter((v) => v.id === id).at(-1)!.broker!.orders.find((o) => o.id === String(exit.id))).toMatchObject({ status: 'Filled', uncertain: doubt })
+    store.dispose()
+  })
 
   it('a scan that returns after the cancel settled still tells both cancels of the fill', async () => {
     f = fixture()

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ApiError, Brokerage, describeOpenOrder, executedLeg, executedOf, isTerminal, mapOrder, ORDER_STATUS_RANK, orderStatus, orderStatusText, unreadOf, type Transport } from '@tasty-desk/core'
 import type { AccountSnapshot, LegAction, Order, OrderIntent } from '@tasty-desk/core/types'
-import { replacements, workingOrders } from '@tasty-desk/core/replaced'
+import { replacements } from '@tasty-desk/core/replaced'
 import { Store } from '../src/db'
 import { checkIntentInstruments } from '../src/mcp/guards'
 import { OrderEngine, type EnginePrincipal } from '../src/orders/engine'
@@ -1749,6 +1749,55 @@ describe('zero remaining without a status', () => {
     expect(settled.filter(replacements({ orders: settled, intents: [] }).works).map((x) => x.id)).toEqual([original.id])
   })
 
+  for (const inAnswer of [true, false])
+    for (const end of ['Rejected', 'Live'] as const)
+      it(`a change made here, whose ${inAnswer ? 'answer' : 'next report'} has no status, leaves the original visible until the automatic read says ${end}`, async () => {
+        const o = rawOrder()
+        d = await desk([o])
+        const store = d.brokerage.store(accountNumber)
+        const review = await d.engine.preview(device(), change(o.id))
+        const next = rawOrder({ ...review.request, 'replaces-order-id': o.id, status: 'Contingent' })
+        const id = String(next.id)
+        d.broker.orders.push(next)
+        const bare = () => ({ ...structuredClone(next), status: undefined, legs: [{ ...next.legs[0], 'remaining-quantity': '0' }] })
+        intercept((m) => m === 'PUT' && { data: inAnswer ? bare() : structuredClone(next) })
+        const held = d.hold(id)
+        /** the original as every app and agent tool reads it, with this device's own change */
+        const read = () => {
+          const { orders } = d!.brokerage.snapshot(accountNumber)
+          const { works, replacedBy, maybeReplacedText } = replacements({ orders, intents: d!.engine.list() })
+          const original = orders.find((x) => x.id === String(o.id))!
+          return { works: works(original), by: replacedBy(original), text: maybeReplacedText(original) }
+        }
+        expect((await sendNow(review)).outcome).toBe('accepted')
+        if (!inAnswer) {
+          expect(read()).toEqual({ works: false, by: id, text: undefined })
+          next['updated-at'] += 10
+          d.socket().push('Order', bare())
+        }
+        expect(store.order(id)?.uncertain).toBeTruthy()
+        expect(read()).toEqual({ works: true, by: undefined, text: `Not known whether it still works · change #${id} unconfirmed` })
+        Object.assign(next, { status: end, 'updated-at': next['updated-at'] + 10 })
+        if (end === 'Rejected') next.legs[0]['remaining-quantity'] = '0'
+        held.release()
+        await until(() => store.order(id)?.status === end && !store.unclear(id))
+        expect(read()).toEqual(end === 'Rejected' ? { works: true, by: undefined, text: undefined } : { works: false, by: id, text: undefined })
+      })
+
+  it('another change of the original that was reviewed before is not sent while the new order is in doubt', async () => {
+    const o = rawOrder()
+    d = await desk([o])
+    const [early, review] = [await d.engine.preview(device(), change(o.id)), await d.engine.preview(device(), change(o.id))]
+    const next = rawOrder({ ...review.request, 'replaces-order-id': o.id, status: undefined })
+    next.legs = [{ ...next.legs[0], 'remaining-quantity': '0' }]
+    d.hold(next.id)
+    let puts = 0
+    intercept((m) => m === 'PUT' && ++puts && { data: next })
+    expect((await sendNow(review)).outcome).toBe('accepted')
+    expect(await sendNow(early)).toMatchObject({ outcome: 'refused', error: expect.stringMatching(new RegExp(`reports of order #${next.id} disagree: .*; the change was not sent`)) })
+    expect(puts).toBe(1)
+  })
+
   it('a cancellation elsewhere is read automatically so a close can be reviewed', async () => {
     d = await desk([], undefined, [long(10)])
     const o = rawOrder({ status: 'Cancelled', cancellable: false, editable: false })
@@ -2909,13 +2958,20 @@ describe('there is one record of an order, of what tastytrade reported; where it
   })
 
   for (const legs of [[], [{ ...stock('2', '2'), symbol: 'MSFT' }]])
-    it(`an order that filled did so with each of its legs, also when that report names ${legs.length ? 'one of the two' : 'none'}`, async () => {
+    it(`an order that filled did so with each of its legs, also when that report names ${legs.length ? 'one of the two' : 'none: that counts once the full answer is in, and holds back sends until then'}`, async () => {
       const o = rawOrder({ legs: [stock('5', '4'), { ...stock('2'), symbol: 'MSFT' }] })
+      const filled = { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 10 }
+      const known = () => d!.engine.knownFills('A1', String(o.id)).sort((a, b) => a.filled - b.filled)
+      const held = () => ['AAPL', 'MSFT'].map((x) => d!.brokerage.store('A1').uncertainIn(x).length)
+      const all = [{ leg: 'Buy to Open MSFT', filled: 2 }, { leg: 'Buy to Open AAPL', filled: 5 }]
       d = await desk([o])
-      d.socket().push('Order', { ...o, status: 'Filled', 'updated-at': o['updated-at'] + 10, legs })
+      d.socket().push('Order', { ...filled, legs })
       d.broker.orders = []
       await d.newSession()
-      expect(d.engine.knownFills('A1', String(o.id)).sort((a, b) => a.filled - b.filled)).toEqual([{ leg: 'Buy to Open MSFT', filled: 2 }, { leg: 'Buy to Open AAPL', filled: 5 }])
+      expect({ known: known(), held: held() }).toEqual({ known: legs.length ? all : [{ leg: 'Buy to Open AAPL', filled: 4 }], held: [1, 1] })
+      d.broker.orders = [{ ...filled, legs: [stock('5', '5'), { ...stock('2', '2'), symbol: 'MSFT' }] }]
+      await d.newSession()
+      expect({ known: known(), held: held() }).toEqual({ known: all, held: [0, 0] })
     })
 
   it('an update that leaves out the group of an order does not take it out of that: a cancel of the group is refused', async () => {
@@ -5530,20 +5586,27 @@ describe('a complete list of live orders that leaves one out', () => {
     const next = rawOrder({ id: Number(to), price: '1.1' })
     d.socket().push('Order', next)
     const said = () => orderStatusText(d!.engine.view(i.id)!.broker!.orders.find((x) => x.id === to)!)
-    const working = () => workingOrders({ orders: d!.brokerage.snapshot('A1').orders, intents: [d!.engine.view(i.id)!] }).map((x) => `${x.id} ${orderStatusText(x)}`)
+    /** The orders shown as working, in the apps' words. */
+    const working = () => {
+      const { orders } = d!.brokerage.snapshot('A1')
+      const { works, maybeReplacedText } = replacements({ orders, intents: [d!.engine.view(i.id)!] })
+      return orders.filter(works).map((x) => `${x.id} ${maybeReplacedText(x) ?? orderStatusText(x)}`)
+    }
+    /** While the new order is in doubt, the old one may still work. */
+    const both = [`${to} Live, unconfirmed`, `${o.id} Not known whether it still works · change #${to} unconfirmed`]
     await until(() => said() === 'Live')
     expect(working()).toEqual([`${to} Live`])
     const { answers, reads } = failing(to)
     d.broker.orders = [o]
-    return { o, to, next, i, said, working, answers, reads }
+    return { o, to, next, i, said, working, both, answers, reads }
   }
 
   for (const [what, status] of [['rejected', 'Rejected'], ['not known to tastytrade', undefined]] as const)
     it(`and has the one that we changed to it: the new one was ${what}, so the old one works, and can be cancelled`, async () => {
-      const { o, to, next, said, working, answers } = await changed()
+      const { o, to, next, said, working, both, answers } = await changed()
       await d!.brokerage.store('A1').resync()
       expect(said()).toBe('Live, unconfirmed')
-      expect(working()).toEqual([`${to} Live, unconfirmed`])
+      expect(working()).toEqual(both)
       if (status) intercept((m, p) => m === 'GET' && p === `orders/${to}` && { data: { ...next, status, 'updated-at': Date.now() } })
       answers()
       await settled(to)
@@ -5562,14 +5625,14 @@ describe('a complete list of live orders that leaves one out', () => {
     })
 
   it('and has the one that we changed to it: no order goes out in its symbol because today\'s orders or a check say that the new one works', async () => {
-    const { o, to, next, i, working, answers, reads } = await changed()
+    const { o, to, next, i, working, both, answers, reads } = await changed()
     await d!.brokerage.store('A1').resync()
     intercept((m, p) => m === 'GET' && p === 'orders' && { data: { items: [o, next] } })
     const buy = async () => sendNow(await d!.engine.preview(device(), { accountNumber: 'A1', operation: 'place', order: limitBuy() }))
     const sent = d!.sent.length
     for (const ask of [() => d!.brokerage.todayOrders('A1'), () => d!.engine.recheck(i.id)]) {
       await ask()
-      expect(working()).toEqual([`${to} Live, unconfirmed`])
+      expect(working()).toEqual(both)
       expect(await buy()).toMatchObject({ outcome: 'refused', error: expect.stringMatching(/the last list of live orders leaves it out/) })
     }
     expect(d!.sent).toHaveLength(sent)
@@ -5583,10 +5646,10 @@ describe('a complete list of live orders that leaves one out', () => {
   })
 
   it('and has the one that we changed to it: the new one works, and its own request says how sure that is', async () => {
-    const { o, to, next, said, working, answers } = await changed()
+    const { o, to, next, said, working, both, answers } = await changed()
     await d!.reconnect()
     await until(() => said() === 'Live, unconfirmed')
-    expect(working()).toEqual([`${to} Live, unconfirmed`])
+    expect(working()).toEqual(both)
     d!.broker.orders = [{ ...o, status: 'Cancelled', 'updated-at': Date.now() }, next]
     answers()
     await until(() => said() === 'Live')

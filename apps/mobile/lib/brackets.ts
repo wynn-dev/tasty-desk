@@ -4,7 +4,7 @@
 // dismissed, also offline and after a restart: what is said is saved here.
 // When an exit is gone, and the words for it, are packages/core/src/brackets.ts;
 // lib/orders.ts looks at it after every report that may say so.
-import { sameNotice, type BracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
+import { sameNotice, wasSeen, withSeen, type BracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
 import type { Env, Order, OrderIntent } from '@tasty-desk/core/types'
 import { readJson, writeJson } from './persist'
 import { createStore } from './store'
@@ -59,8 +59,7 @@ export const dropBracket = (id: string) => saveBrackets(brackets.get().filter((b
  */
 export function judged(b: SentBracket, x: BracketExits, now = Date.now()): SentBracket | undefined {
   const said = (l: LostExit) => b.lost.some((y) => sameNotice(y, l))
-  const seen = (l: LostExit) => !!b.seen[l.exit] && l.ended.every((id) => b.seen[l.exit]!.includes(id))
-  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
+  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !wasSeen(b.seen, l))), ...x.excused.filter(said)]
   const over = x.over && !x.wait && !lost.length
   const endedAt = over && !x.filled ? (b.endedAt ?? now) : undefined
   if (over && (x.filled || now - endedAt! > FORGET_MS)) return undefined
@@ -81,7 +80,7 @@ export const listedOf = (b: SentBracket, orders: readonly Order[]) => {
 }
 
 /** This loss was seen, as it was said then. */
-export const dismissLost = (id: string, l: LostExit) => saveBrackets(brackets.get().map((b) => (b.id === id ? { ...b, lost: b.lost.filter((x) => x.exit !== l.exit || x.ended.some((id) => !l.ended.includes(id))), seen: { ...b.seen, [l.exit]: l.ended } } : b)))
+export const dismissLost = (id: string, l: LostExit) => saveBrackets(brackets.get().map((b) => (b.id === id ? { ...b, lost: b.lost.filter((x) => x.exit !== l.exit || x.ended.some((id) => !l.ended.includes(id))), seen: withSeen(b.seen, l) } : b)))
 
 /** What the row of an order says of the exits its bracket lost: "No stop loss working · #1000000". */
 export const lostOf = (list: SentBracket[], o: Order) =>

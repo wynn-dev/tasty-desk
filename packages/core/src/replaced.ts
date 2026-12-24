@@ -2,7 +2,7 @@
 // its place it works no longer, whatever its own last report says. That it was
 // cancelled can be reported long after the new order was, even after that one
 // ended. One place for every list, ticket and check in every app.
-import { QTY_EPS, executedOf, isDone, quantityText, wholeOrder, workingRank, type OrderVersion } from './orderStatus'
+import { QTY_EPS, executedOf, filledText, isDone, isTerminal, isUnconfirmed, wholeOrder, workingRank, type OrderVersion } from './orderStatus'
 import type { Order, OrderIntent } from './types'
 
 /** What an app knows to follow an order with: every account's orders, and every order action. */
@@ -30,11 +30,16 @@ const keyOf = (accountNumber: string, id: string) => `${accountNumber}:${id}`
 
 /**
  * What took the place of each order. Only a report of the new order counts, not
- * the change that was sent for it, and not one that was rejected.
+ * the change that was sent for it, and not one that was rejected. That
+ * tastytrade accepted a change from here says that the new order was taken on
+ * only once that order has a status we know and its reports are not in doubt.
+ * What executed of it proves that also while they are, but not once tastytrade
+ * says that it has no such order.
  */
 export function replacements({ orders, intents }: Seen) {
   const states = new Map<string, OrderVersion>()
   const takenOn = new Set<string>()
+  const accepted = new Set<string>()
   const after = new Map<string, Set<string>>()
   const see = (key: string, v: OrderVersion) => states.set(key, later(states.get(key), v)!)
   const link = (accountNumber: string, from: string, to: string) => {
@@ -53,7 +58,7 @@ export function replacements({ orders, intents }: Seen) {
     const to = i.broker?.orderId
     if (i.operation !== 'replace' || i.outcome !== 'accepted' || !from || !to) continue
     link(i.accountNumber, from, to)
-    takenOn.add(keyOf(i.accountNumber, to))
+    accepted.add(keyOf(i.accountNumber, to))
   }
 
   /** Was this order taken on? Undefined when that is unknown. */
@@ -63,8 +68,12 @@ export function replacements({ orders, intents }: Seen) {
     if (!path.includes(id) && [...(after.get(key) ?? [])].some((x) => wasTakenOn(accountNumber, x, [...path, id]))) return true
     const v = states.get(key)
     if (!v) return false
-    if ((!v.uncertain && !v.notFound && workingRank(v.status)) || v.status === 'Filled' || executedOf(v) > QTY_EPS) return true
-    return v.status === 'Rejected' || v.notFound ? false : takenOn.has(key) || undefined
+    // Tastytrade doesn't have it, whatever it filled before: the order it was to replace is what the list says.
+    if (v.notFound) return false
+    const confirmed = !isUnconfirmed(v)
+    if ((confirmed && (workingRank(v.status) || v.status === 'Filled')) || executedOf(v) > QTY_EPS) return true
+    if (confirmed && v.status === 'Rejected') return false
+    return takenOn.has(key) || (accepted.has(key) && confirmed && isTerminal(v.status)) || undefined
   }
 
   const successor = ({ accountNumber, id }: OrderId): Successor | undefined => {
@@ -85,7 +94,8 @@ export function replacements({ orders, intents }: Seen) {
   const maybeReplacedText = (o: Order): string | undefined => {
     const by = maybeReplacedBy(o)
     if (!by) return undefined
-    return isDone(states.get(keyOf(o.accountNumber, by))!) ? unsureText(by) : `${UNSURE} · change #${by} unconfirmed`
+    const v = states.get(keyOf(o.accountNumber, by))!
+    return isDone(v) && !isUnconfirmed(v) ? unsureText(by) : `${UNSURE} · change #${by} unconfirmed`
   }
   /** Neither ended nor replaced, as far as is known (`maybeReplacedBy`). */
   const works = (o: Order) => !isDone(o) && !replacedBy(o)
@@ -99,10 +109,8 @@ export function workingOrders(seen: Seen): Order[] {
 
 /** "Replaced by #1000003, 4 of 10 filled · its end and any last fills not reported yet": it may have filled more than is known. */
 export function replacedText(order: Order, by: string): string {
-  const o = wholeOrder(order)
-  const filled = executedOf(o)
-  const part = filled > QTY_EPS ? `, ${quantityText(filled)} of ${quantityText(o.legs.reduce((a, l) => a + l.quantity, 0))} filled` : ''
-  return `Replaced by #${by}${part} · its end and any last fills not reported yet`
+  const filled = filledText(order)
+  return `Replaced by #${by}${filled && `, ${filled}`} · its end and any last fills not reported yet`
 }
 
 export const UNSURE = 'Not known whether it still works'

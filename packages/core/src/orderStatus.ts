@@ -43,35 +43,36 @@ interface Legs {
   missingLegs?: LegKnown[]
 }
 
-/** The legs an order is known to have and its report leaves out. One listed with another type or an action that can't be read is there. */
-const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => l.symbol === k.symbol && (!l.action || sameLeg(l, k))))
+/** The legs an order is known to have and its report does not name. One listed with another type is there. */
+export const leftOut = (o: Legs): LegKnown[] => (o.missingLegs ?? []).filter((k) => !o.legs.some((l) => sameLeg(l, k)))
 
 /**
  * THE legs of an order, for everything that says what an order is, does or
  * filled at: those of its report, then those the report is known to leave out.
- * Of one that is left out, no fill price is known, nor its size when that was
+ * Of one that is left out, what filled is only what is on record, whatever
+ * status the report has (`executedLeg`), and no fill price is known, nor its size when that was
  * never read (0), nor even its name when only the size of all legs is on record
- * (no symbol). One listed without a readable action has the action it is known
- * to have. An order with all its legs is returned as it is.
+ * (no symbol). A listed leg that nobody could name (`identified` in account.ts)
+ * is one of those. An order with all its legs is returned as it is.
  *
  * What decides about a send has its own handling of `missingLegs`.
  */
 export function wholeOrder<T extends Legs>(o: T): T {
   const more = leftOut(o)
-  const read = (l: OrderLeg): OrderLeg => {
-    const k = l.action ? undefined : o.missingLegs?.find((x) => x.symbol === l.symbol)
-    return k ? { ...l, action: k.action, filled: Math.max(l.filled ?? 0, k.filled ?? 0) } : l
-  }
-  return more.length || o.legs.some((l) => read(l) !== l) ? { ...o, legs: [...o.legs.map(read), ...more.map(({ placed: _p, ...l }) => (l.symbol ? l : { ...l, quantity: 0 }))] } : o
+  let unnamed = more.filter((k) => k.symbol).length
+  const legs = o.legs.filter((l) => (l.action && l.symbol) || unnamed-- <= 0)
+  return more.length ? { ...o, legs: [...legs, ...more.map(({ placed: _p, ...l }) => ({ ...l, quantity: l.symbol ? l.quantity : 0, leftOut: true as const }))] } : o
 }
 
 /** Is it known that nothing of an order filled? */
-export const filledNothing = (o: OrderVersion & Legs) => executedOf(o) <= 0 && !leftOut(o).length
+export const filledNothing = (o: OrderVersion & Legs) => executedOf(o) <= 0 && !leftOut(o).length && o.legs.every((l) => l.action && l.symbol)
 
-/** The quantity of a leg known to have executed, from its fills, its remaining quantity or what an earlier version showed. */
+/** The quantity of a leg known to have executed, from its fills, its remaining quantity or what an earlier version showed. Of one that nobody could name that is not known, whatever the report says. */
 export function executedLeg(status: string | undefined, l: OrderLeg): number {
+  if (!l.action || !l.symbol) return 0
   const known = Math.max(filledOf(l), l.filled ?? 0)
-  if (status === 'Filled') return Math.max(l.quantity, known)
+  // Only of a leg that the report names does its status say something.
+  if (status === 'Filled' && !l.leftOut) return Math.max(l.quantity, known)
   // Zero can also mean the rest was cancelled or rejected. A positive remainder still proves a partial fill.
   const left = l.remainingQuantity
   if (left === undefined || (left === 0 && !workingRank(status))) return known
@@ -93,7 +94,7 @@ export function fillPrice(order: Legs & { status?: string; priceEffect?: PriceEf
   const o = wholeOrder(order)
   const averages = o.legs.map((l) => {
     const quantity = filledOf(l)
-    if (quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
+    if (!l.action || !l.symbol || quantity <= QTY_EPS || !fillsCover(o.status, l)) return undefined
     let total = 0
     for (const f of l.fills!) {
       if (f.price === undefined) return undefined
@@ -132,12 +133,37 @@ export const isDone = (o: OrderVersion) => isTerminal(orderStatus(o))
 /** A quantity with all the decimals an order can have (8), so that two are shown the same only when they are: "1", "1.0000004". */
 export const quantityText = (x: number) => x.toFixed(8).replace(/\.?0+$/, '')
 
-/** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree ("Live, unconfirmed"). */
-export function orderStatusText(v: OrderVersion): string {
+/**
+ * How much an order is for in all, all legs together, when that is known. Of one
+ * whose reports disagree, what the last one says of a leg is not: it may say 4 of
+ * one for 10. Then only what is on record of it counts (`missingLegs`).
+ */
+export function sizeOf(order: OrderVersion & Partial<Legs>): number | undefined {
+  if (!order.legs) return order.quantity
+  const { legs, uncertain, missingLegs } = wholeOrder({ ...order, legs: order.legs })
+  const known = (l: OrderLeg) => l.quantity > 0 && (!uncertain || !!missingLegs?.some((k) => k.symbol === l.symbol && k.quantity === l.quantity))
+  return legs.every(known) ? legs.reduce((a, l) => a + l.quantity, 0) : undefined
+}
+
+/** "4 of 10 filled", or nothing when nothing did. */
+export function filledText(v: OrderVersion & Partial<Legs>): string {
+  const o = v.legs ? wholeOrder({ ...v, legs: v.legs }) : v
+  const filled = executedOf(o)
+  if (filled <= QTY_EPS) return ''
+  const total = sizeOf(v)
+  return `${quantityText(filled)}${total ? ` of ${quantityText(total)}` : ''} filled`
+}
+
+/**
+ * THE test of whether an order proves anything: its reports disagree or its last one is incomplete (`uncertain`), or
+ * tastytrade says it has no such order. Only one that is confirmed says something about another order or makes a result a success.
+ */
+export const isUnconfirmed = (v: OrderVersion) => !!(v.uncertain || v.notFound)
+/** What to add to a status shown without `orderStatusText`. */
+export const unconfirmedText = (v: OrderVersion) => (isUnconfirmed(v) ? ', unconfirmed' : '')
+
+/** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree says that too ("Live, unconfirmed", "Cancelled, 4 of 10 filled, unconfirmed"). */
+export function orderStatusText(v: OrderVersion & Partial<Legs>): string {
   const status = orderStatus(v) || 'Status unknown'
-  if (v.uncertain || v.notFound) return `${status}, unconfirmed`
-  const filled = executedOf(v)
-  if (status === 'Filled' || !isTerminal(status) || filled <= QTY_EPS) return status
-  const total = v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity
-  return `${status}, ${quantityText(filled)}${total ? ` of ${quantityText(total)}` : ''} filled`
+  return [status, status !== 'Filled' && isTerminal(status) && filledText(v)].filter(Boolean).join(', ') + unconfirmedText(v)
 }

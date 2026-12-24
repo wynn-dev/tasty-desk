@@ -1,4 +1,4 @@
-import { executedLeg, isBuy, isDone, isEntry, isTerminal, QTY_EPS } from '@tasty-desk/core'
+import { executedLeg, isBuy, isDone, isEntry, isTerminal, isUnconfirmed, QTY_EPS } from '@tasty-desk/core'
 import type { LegAction, LegEffect, Order } from '@tasty-desk/core/types'
 import type { IntentRow } from './intents'
 
@@ -95,7 +95,7 @@ export function bracketsOver(leg: Leg, store: Pick<OrderBook, 'openOrders' | 're
  * May an order still work? That tastytrade says it does not have it (`gone`) is no more than one report: its reads can
  * lag behind each other, so by itself that ends nothing. Together with another order that took its place (a rejected one did not) it does.
  */
-export const mayWork = (o: Order, all: Order[], gone: string[]) => !isDone(o) && !(gone.includes(o.id) && all.some((x) => x.replacesOrderId === o.id && x.status !== 'Rejected'))
+export const mayWork = (o: Order, all: Order[], gone: string[]) => !isDone(o) && !(gone.includes(o.id) && all.some((x) => x.replacesOrderId === o.id && x.status !== 'Rejected' && !isUnconfirmed(x)))
 
 /** Is an order the entry of its group, or does nothing say which part of it it is? */
 export const mayOpen = (o: Order) => isEntry(o) || (!o.complexOrderTag && !o.legs.length)

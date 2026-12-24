@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { canChangeOrder, executedLeg, filledOf, fillsCover, orderStatusText, wholeOrder } from '@tasty-desk/core'
+import { canChangeOrder, executedLeg, filledOf, fillsCover, orderStatusText, unconfirmedText, wholeOrder } from '@tasty-desk/core'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import type {
   Account,
@@ -269,7 +269,7 @@ const FAILED = new Set(['refused', 'rejected', 'expired', 'denied'])
 function rejectedCancel(i: OrderIntent): string {
   if (i.operation !== 'cancel' || i.outcome !== 'rejected') return ''
   const result = i.broker?.cancelResult
-  const fills = (i.broker?.orders ?? []).filter((o) => o.filledQuantity).map((o) => `Order ${o.id} is ${o.status ?? 'of unknown status'} with ${o.filledQuantity} of ${o.quantity ?? '?'} filled`)
+  const fills = (i.broker?.orders ?? []).filter((o) => o.filledQuantity).map((o) => `Order ${o.id} is ${o.status ?? 'of unknown status'}${unconfirmedText(o)} with ${o.filledQuantity} of ${o.quantity ?? '?'} filled`)
   const known = [...(result ? [`The order's result is "${result}"`] : []), ...fills]
   return known.length ? `. ${known.join('. ')}. Check positions; get_intent shows the latest.` : '. The order may just have filled: call get_intent and check positions.'
 }
@@ -548,18 +548,26 @@ export const TOOLS: ToolDef[] = [
         stopTrigger: o.stopTrigger,
         underlying: o.underlying,
         // with the legs that its last report leaves out
-        legs: wholeOrder(o).legs.map((l, i) => ({
-          symbol: l.symbol,
-          instrumentType: l.instrumentType,
-          action: l.action,
-          quantity: l.quantity,
-          remainingQuantity: l.remainingQuantity,
-          fills: l.fills,
-          // the legs it lists come first
-          filled: i < o.legs.length ? undefined : (l.filled ?? 0),
-          // absent when the list is whole
-          fillsNote: i >= o.legs.length ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says." : fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
-        })),
+        legs: wholeOrder(o).legs.map((l) => {
+          const named = !!l.action && !!l.symbol
+          return {
+            symbol: l.symbol,
+            instrumentType: l.instrumentType,
+            action: l.action,
+            quantity: l.quantity,
+            remainingQuantity: named ? l.remainingQuantity : undefined,
+            fills: named ? l.fills : undefined,
+            filled: l.leftOut && (l.filled ?? 0),
+            // absent when the list is whole
+            fillsNote: l.leftOut
+              ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says."
+              : !named
+                ? "Tastytrade's reports don't say which leg this is: its fills and what remains of it are not known."
+                : fillsCover(o.status, l)
+                  ? undefined
+                  : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
+          }
+        }),
         cancellable: o.cancellable && !replacedBy(o),
         editable: canChangeOrder(o) && !replacedBy(o),
         complexOrderId: o.complexOrderId,

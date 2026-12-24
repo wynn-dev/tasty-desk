@@ -2,7 +2,7 @@ import type { Order, OrderIntent } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 import { cancelOf } from '../lib/intents'
 import { donePrice, doneStatus, lineLabel, linePrice, orderActions, priceName, priceOf } from '../lib/orderRows'
-import { orderWords } from '../lib/ticket'
+import { orderWords, rowWords } from '../lib/ticket'
 import { intentOf } from './intents'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, stored: (k: string) => k }))
@@ -46,6 +46,9 @@ describe('order rows', () => {
   ])('a price that the report of a %s order lacks is said to be unknown, never 0 or MKT: %o', (orderType, x, row, line, label) => {
     const o = order({ orderType: orderType as never, ...x })
     expect([priceOf(o), linePrice(o), lineLabel(o)]).toEqual([row, line, label])
+    // on the chart too, one whose reports disagree is not shown as certain
+    expect(lineLabel({ ...o, notFound: true })).toBe(`${label}, unconfirmed`)
+    expect(lineLabel({ ...o, uncertain: 'x' })).toBe(`${label}, unconfirmed`)
   })
 
   it('nets what a spread traded at', () => {
@@ -64,11 +67,25 @@ describe('order rows', () => {
     }
     const words = 'SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 2 SPY 01/15/27 665C'
     const uncertain = 'one leaves out a leg'
+    const doubt = "Tastytrade's reports of it disagree: one leaves out a leg"
     expect(row({ legs: [{ ...sell, ...at(8) }, { ...buy, ...at(5) }] })).toEqual([words, 'Filled', '3.00 CR'])
-    expect(row({ legs: [{ ...sell, ...at(8) }], missingLegs: [buy], uncertain })).toEqual([words, 'Filled, unconfirmed', '—'])
-    expect(row({ legs: [], missingLegs: [sell, buy], uncertain })).toEqual([words, 'Filled, unconfirmed', '—'])
+    expect(row({ legs: [{ ...sell, ...at(8) }], missingLegs: [buy], uncertain })).toEqual([words, `Filled, unconfirmed · ${doubt}`, '—'])
+    expect(row({ legs: [], missingLegs: [sell, buy], uncertain })).toEqual([words, `Filled, unconfirmed · ${doubt}`, '—'])
     // while it works, its price is still that of a spread
     expect(priceOf(order({ price: 2.95, priceEffect: undefined, legs: [sell], missingLegs: [buy], uncertain }))).toBe(priceOf(order({ price: 2.95, priceEffect: undefined, legs: [sell, buy] })))
+  })
+
+  it('a row says in what the reports of its order disagree, and only then', () => {
+    const uncertain = 'the order type is Limit in the last one'
+    const doubt = "Tastytrade's reports of it disagree: the order type is Limit in the last one"
+    const stop = { id: '77', orderType: 'Stop', stopTrigger: 95, price: undefined } as const
+    expect(rowWords(order(stop))).toBe('#77 · STOP · DAY · Live')
+    expect(rowWords(order({ ...stop, uncertain }))).toBe(`#77 · STOP · DAY · Live, unconfirmed · ${doubt}`)
+    expect(rowWords(order({ ...stop, uncertain }), 'May be replaced')).toBe(`#77 · STOP · DAY · May be replaced · ${doubt}`)
+    const over = { status: 'Rejected', rejectReason: 'Exchange closed' } as const
+    expect(doneStatus(order(over))).toBe('Rejected · Exchange closed')
+    expect(doneStatus(order({ ...over, uncertain }))).toBe(`Rejected, unconfirmed · Exchange closed · ${doubt}`)
+    expect(doneStatus(order({ status: 'Cancelled', uncertain }), 'Filled · order 8')).toBe(`Filled · order 8 · ${doubt}`)
   })
 
   it('gives both exits of a bracket names that differ, with side, size, symbol, type and price', () => {

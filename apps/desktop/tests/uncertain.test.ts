@@ -414,6 +414,57 @@ describe('a bracket is followed until none of its exits can be lost', () => {
     expect(gone(seen)).toEqual(['No stop loss working · #50'])
   })
 
+  describe('a take profit reads as filled, for 4 of 10 only, and the stop is gone', () => {
+    const DOUBT = 'it is for 4 in one and 10 in another'
+    const row = (id: string, status: string, filled = 0, extra: object = {}) =>
+      ({ id, status, orderType: id === '3' ? 'Stop' : 'Limit', accountNumber: 'A1', complexOrderId: '50', legs: [{ ...leg(id === '1' ? 'Buy to Open' : 'Sell to Close'), quantity: 10, filled }], ...extra }) as any
+    const live = row('2', 'Live', 4)
+    const disputed = row('2', 'Filled', 4, { uncertain: DOUBT, legs: [{ ...leg('Sell to Close'), quantity: 4, filled: 4 }] })
+    const cancelled = row('2', 'Cancelled', 4)
+    const inRecord = (o: any) => ({ id: o.id, status: o.status, quantity: o.uncertain ? undefined : 10, filledQuantity: o.legs[0].filled, uncertain: o.uncertain })
+    /** by what the bracket's own record says of the take profit, and what the account does: either can be the first to hear more */
+    const see = (a: SentAction | undefined, record: any, account: any, ...more: any[]) => {
+      const others = [row('1', 'Filled', 10), row('3', 'Cancelled'), ...more]
+      const i = { ...at('Filled', 'Live'), broker: { orderId: '1', complexOrderId: '50', orders: [record, ...others].map(inRecord) } }
+      const known = { orders: [account, ...others], intents: [] }
+      return a && followed(a, bracketExits(i, known, bracketExits(i, known, a.exits, 0).facts, 9000), true, 9000)
+    }
+    const says = (a?: SentAction) => a?.lost?.map((l) => l.brief)
+    const dismissed = (a: SentAction) => seenLost(a, a.lost!.map((l) => lostId(a.id, l)))
+    const NO_STOP = ['No stop loss working · #50']
+    const UNSURE = ['Take profit not confirmed · #50', 'Stop loss not confirmed · #50']
+    const LOST = ['No take profit working · #50', ...NO_STOP]
+
+    it('whichever hears of it first, it is followed, and both are said to be lost once that is known', () => {
+      let a = see(sent, live, live)
+      expect(says(a)).toEqual(NO_STOP)
+      for (const [record, account, said] of [[disputed, live, UNSURE], [disputed, disputed, UNSURE], [disputed, cancelled, LOST], [cancelled, cancelled, LOST]] as const) expect(says((a = see(a, record, account)))).toEqual(said)
+      a = see(sent, live, live)
+      for (const [record, account, said] of [[live, disputed, UNSURE], [live, cancelled, LOST], [cancelled, cancelled, LOST]] as const) expect(says((a = see(a, record, account)))).toEqual(said)
+      // one that did fill ends it
+      const whole = row('2', 'Filled', 10)
+      expect(see(see(sent, disputed, disputed), disputed, whole)).toBeUndefined()
+    })
+
+    it('a doubt that was dismissed hides no loss that follows', () => {
+      const seen = dismissed(see(sent, disputed, disputed)!)
+      expect(says(see(seen, disputed, disputed))).toEqual([])
+      expect(says(see(seen, disputed, cancelled))).toEqual(LOST)
+      expect(says(see(seen, cancelled, cancelled))).toEqual(LOST)
+    })
+
+    it('a loss that was dismissed is no news when a doubt comes and goes', () => {
+      const seen = dismissed(see(sent, live, live)!)
+      const doubt = see(seen, disputed, disputed)!
+      expect(says(doubt)).toEqual(UNSURE.slice(0, 1))
+      expect(says(see(dismissed(doubt), live, live))).toEqual([])
+      // nor when the doubt was about what took its place, which turns out to be no stop
+      const other = see(seen, live, live, row('4', 'Live', 0, { orderType: undefined, replacesOrderId: '3' }))!
+      expect(says(other)).toEqual(UNSURE.slice(1))
+      expect(says(see(dismissed(other), live, live, row('4', 'Live', 0, { replacesOrderId: '3' })))).toEqual([])
+    })
+  })
+
   it('one that was said stays when no entry fills after all', () => {
     const said = hear(sent, at('Live', 'Contingent', 'Rejected'))!
     expect(lost(said)).toEqual(['stop loss'])

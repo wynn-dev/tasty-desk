@@ -3,7 +3,7 @@ import { legReports, option } from './orderReports'
 import { chainMarks } from '../src/options/chainView'
 import { describeOpenOrder, orderRole } from '../src/orders'
 import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '../src/orderStatus'
-import { orderPrices, orderWords, workingWords } from '../src/orderWords'
+import { doubtText, orderPrices, orderWords, workingWords } from '../src/orderWords'
 import type { LegKnown, Order, OrderLeg } from '../src/types'
 
 // What an order is, says and filled at when its last report leaves out some of its legs.
@@ -68,20 +68,19 @@ describe('an order is all the legs it is known to have', () => {
     expect(wholeOrder(whole)).toBe(whole)
   })
 
-  it('a leg that its report lists with another type, or an action that cannot be read, is not counted twice', () => {
+  it('a leg that its report lists with another type, or without its name, is not counted twice', () => {
     const o = order('spread', 'working', 'none')
     const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
     expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known }).legs).toHaveLength(2)
     expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined }] }).legs).toHaveLength(2)
   })
 
-  it('a leg whose action cannot be read has the one it is known to have, and keeps what it filled', () => {
+  it('what a leg that nobody could name says executed counts nowhere: only what is on record', () => {
     const o = order('spread', 'working', 'none')
     const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
     const unread = { ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined, remainingQuantity: 1 }] }
-    expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 1 SPY 01/15/27 665C')
-    expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 1, legs: 2, status: 'Live, unconfirmed' }])
-    // the most that is on record of it, too
+    expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 2 SPY 01/15/27 665C')
+    expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 2, legs: 2, status: 'Live, unconfirmed' }])
     expect(orderWords({ ...unread, missingLegs: [{ ...known[0]!, filled: 1.5 }] })).toContain('BUY OPEN 0.5 SPY')
   })
 
@@ -112,4 +111,37 @@ it.each(legReports)('first report with $field $how leaves the other option mark 
   expect(chainMarks([], [other]).get(option)?.orders).toMatchObject([{ id: '80', side: 'buy' }])
   const spread = { ...order, status: 'Filled', legs: [...order.legs, ...other.legs].map((l) => ({ ...l, fills: [{ quantity: 2, price: 1 }] })) }
   expect(fillPrice(spread)).toBeUndefined()
+})
+
+describe('the status of an order in doubt keeps what filled', () => {
+  const uncertain = 'the quantity is 4 in the last one'
+  const left = { ...leg('AMD', 'Buy to Open', 10), filled: 4 }
+  it.each<[string, Parameters<typeof orderStatusText>[0], string, string]>([
+    // what it is, the text while its reports disagree, and the text of the same order when they do not
+    ['works', { status: 'Live', quantity: 10, filledQuantity: 4 }, 'Live, unconfirmed', 'Live'],
+    ['was cancelled in part', { status: 'Cancelled', quantity: 10, filledQuantity: 4 }, 'Cancelled, 4 of 10 filled, unconfirmed', 'Cancelled, 4 of 10 filled'],
+    ['was cancelled in part, by its legs', { status: 'Cancelled', legs: [left] }, 'Cancelled, 4 filled, unconfirmed', 'Cancelled, 4 of 10 filled'],
+    ['was cancelled in part, for nobody knows how many', { status: 'Cancelled', filledQuantity: 4 }, 'Cancelled, 4 filled, unconfirmed', 'Cancelled, 4 filled'],
+    // it may have been for 10: never "4 of 4"
+    ['was cancelled with nothing left of what it is for now', { status: 'Cancelled', legs: [{ ...left, quantity: 4 }] }, 'Cancelled, 4 filled, unconfirmed', 'Filled'],
+    ['was cancelled', { status: 'Cancelled', quantity: 10 }, 'Cancelled, unconfirmed', 'Cancelled'],
+    ['filled', { status: 'Filled', quantity: 10, filledQuantity: 10 }, 'Filled, unconfirmed', 'Filled']
+  ])('one that %s', (_what, v, inDoubt, clear) => {
+    expect(orderStatusText({ ...v, uncertain })).toBe(inDoubt)
+    expect(orderStatusText(v)).toBe(clear)
+  })
+  it('also of a leg that its last report leaves out', () => {
+    expect(orderStatusText({ status: 'Cancelled', legs: [], missingLegs: [left], uncertain })).toBe('Cancelled, 4 of 10 filled, unconfirmed')
+  })
+  it('a size that one report gives and another does not is never added to the others', () => {
+    const [sell, buy] = [{ ...KINDS.spread.legs[0], filled: 1 }, { ...KINDS.spread.legs[1], filled: 1 }]
+    expect(orderStatusText({ status: 'Cancelled', legs: [sell, buy] })).toBe('Cancelled, 2 of 4 filled')
+    expect(orderStatusText({ status: 'Cancelled', legs: [], missingLegs: [sell, buy], uncertain })).toBe('Cancelled, 2 of 4 filled, unconfirmed')
+    // the last one lists one leg, for what filled of it or for a little more
+    for (const quantity of [1, 1.5]) expect(orderStatusText({ status: 'Cancelled', legs: [{ ...sell, quantity }], missingLegs: [buy], uncertain })).toBe('Cancelled, 2 filled, unconfirmed')
+  })
+  it('and its row says in what they disagree, with contracts by name', () => {
+    expect(doubtText({ uncertain: `one says Buy to Open ${LONG}` })).toBe("Tastytrade's reports of it disagree: one says Buy to Open SPY 01/15/27 665C")
+    expect(doubtText({})).toBeUndefined()
+  })
 })

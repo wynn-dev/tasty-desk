@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { isDone, orderStatus, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { isDone, isUnconfirmed, orderStatus, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
-import { contractOf, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import { contractOf, doubtText, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
@@ -201,7 +201,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   const changeAllowed = editable && !noChanges
   return (
     <>
-    <tr className={working ? '' : 'dim'} title={o.rejectReason ?? err ?? (time ? `Received ${time} ET` : undefined)}>
+    <tr className={working ? '' : 'dim'} title={[o.rejectReason ?? err, doubtText(o)].filter(Boolean).join(' · ') || (time ? `Received ${time} ET` : undefined)}>
       <td className="muted">{time}</td>
       <td className="sym wrap">
         <span className="muted">#{o.id}</span>{' '}
@@ -245,7 +245,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
         )}
       </td>
       <td className="wrap">{o.timeInForce ?? 'Unknown'} {o.timeInForce === 'GTD' && <span className="whole">{o.gtcDate?.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$2/$3/$1') ?? '?'}</span>}</td>
-      <td className={replacedBy || unsure || typeof o.status !== 'string' || !o.status ? 'status' : `status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
+      <td className={replacedBy || unsure || isUnconfirmed(o) || typeof o.status !== 'string' || !o.status ? 'status' : `status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
         {replacedBy ? replacedText(o, replacedBy) : (unsure ?? orderStatusText(o))}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err && !(editing && !change) ? <span className="down"> · {err}</span> : null}

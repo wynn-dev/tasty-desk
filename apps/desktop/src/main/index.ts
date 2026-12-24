@@ -222,15 +222,20 @@ function noteStandIn(i: OrderIntent, patch: Partial<OrderIntent>): OrderIntent {
 let results: OrderResult[] = store.failed
 const RESULTS = 50
 function setResults(next: OrderResult[]) {
-  const failed = (r: OrderResult) => resultVerdict(r).kind === 'bad'
+  // Unknown outcomes and cancel warnings come from intents. This receipt is
+  // the only warning for an accepted order that is still unconfirmed.
+  const keep = (r: OrderResult) => {
+    const { kind } = resultVerdict(r)
+    return kind === 'bad' || (kind === 'warn' && r.intent?.outcome === 'accepted' && r.intent.operation !== 'cancel')
+  }
   results = next
     .map((r) => {
       const now = r.intent && intents.get(r.intent.id)
       if (!now || now === r.intent) return r
-      return { ...r, intent: now, unseen: r.unseen && resultVerdict(r, now).kind === 'ok' }
+      return { ...r, intent: now, unseen: r.unseen && resultVerdict(r, now).kind !== 'bad' }
     })
-    .filter((r, n) => n < RESULTS || r.unseen || failed(r) || (resultFadeAt(r) ?? 0) > (lockedAt ?? Date.now()))
-  store.setFailed(results.filter((r) => r.unseen || (failed(r) && !(r.intent && sendFailure(r.intent)))))
+    .filter((r, n) => n < RESULTS || r.unseen || keep(r) || (resultFadeAt(r) ?? 0) > (lockedAt ?? Date.now()))
+  store.setFailed(results.filter((r) => r.unseen || (keep(r) && !(r.intent && sendFailure(r.intent)))))
   broadcast(EVT.results, resultsHere())
 }
 /** On restart give the server a chance to replace a saved success with a later fill or rejection before showing it. */
@@ -248,7 +253,7 @@ function showSavedResults() {
 const known = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'].includes(i.outcome) && !(i.operation === 'cancel' && cancelWaiting(i))
 /** Only a new answer can be unseen. Locking during an existing success never saves it again. */
 function received(r: OrderResult): OrderResult {
-  return lock.isLocked && r.intent && known(r.intent) && resultVerdict(r).kind === 'ok' ? { ...r, unseen: true } : r
+  return lock.isLocked && r.intent && known(r.intent) && resultVerdict(r).kind !== 'bad' ? { ...r, unseen: true } : r
 }
 /** `server`: the one paired when it was asked. The newest result of an order takes the place of an earlier one, also of a quick send that had no intent yet. */
 function report(server: typeof store.server, ...add: Omit<OrderResult, 'at' | 'serverId'>[]) {

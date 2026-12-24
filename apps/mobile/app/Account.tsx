@@ -2,7 +2,7 @@
 // orders (alarms and unresolved actions first, working with swipe-to-cancel and
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
-import { filledNothing, orderStatus } from '@tasty-desk/core/orderStatus'
+import { filledNothing, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
@@ -391,13 +391,12 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
           <div className="col" style={{ flex: 1, gap: 1, paddingTop: 5, paddingBottom: 5 }}>
             <span style={{ fontSize: pt(12.5) }}>{orderWords(o)}</span>
             <span className="faint" style={{ fontSize: pt(10.5) }}>
-              #{o.id} · {!o.orderType && 'TYPE UNKNOWN · '}{replacement?.text ?? doneStatus(o)}
-              {o.rejectReason ? ` · ${plainWords(o.rejectReason)}` : ''}
+              #{o.id} · {!o.orderType && 'TYPE UNKNOWN · '}{doneStatus(o, replacement?.text)}
             </span>
             <LostState order={o} />
             <CancelState order={o} />
           </div>
-          <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', maxWidth: '50%', fontSize: pt(12) }}>
+          <span className={orderStatus(o) === 'Filled' && !isUnconfirmed(o) ? 'strong' : 'muted'} style={{ flex: 'none', maxWidth: '50%', fontSize: pt(12) }}>
             {replacement ? `${filledNothing(o) ? 'Was' : 'Fill'} ${donePrice(o, known)}` : donePrice(o, known)}
           </span>
         </div>

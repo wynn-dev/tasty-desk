@@ -144,7 +144,7 @@ describe('the cancel an order shows', () => {
 
   it("a bracket's is not that of an order that filled completely, whatever status it still has", () => {
     const sent = cancel({ id: 'group', targetOrderId: undefined, targetComplexOrderId: '9' })
-    const member = (filled: number) => ({ id: '7', accountNumber: 'SIM0001', status: 'Live', complexOrderId: '9', legs: [{ quantity: 10, remainingQuantity: 10 - filled }] }) as never
+    const member = (filled: number) => ({ id: '7', accountNumber: 'SIM0001', status: 'Live', complexOrderId: '9', legs: [{ symbol: 'AAPL', action: 'Buy to Open', quantity: 10, remainingQuantity: 10 - filled }] }) as never
     expect(cancelOf([sent], member(4))?.id).toBe('group')
     expect(cancelOf([sent], member(10))).toBeUndefined()
   })

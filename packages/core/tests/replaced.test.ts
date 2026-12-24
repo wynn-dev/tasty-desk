@@ -55,10 +55,10 @@ describe('the orders that work', () => {
     for (const x of [order('2', 'Live', '1'), order('2', 'Filled', '1'), order('2', 'Rejected', '1'), { ...order('2', 'Cancelled', '1'), takenOn: true }]) expect(maybe(live, x)).toBeUndefined()
     expect(maybe(order('1', 'Cancelled'), order('2', 'Cancelled', '1'))).toBeUndefined()
   })
-  it('are with one whose new order tastytrade does not know, unless that one filled, and not with one in any other doubt', () => {
+  it('are with one whose new order, known only from our own change, is not known to tastytrade, or in doubt with nothing filled; one in doubt itself is not when its new order works', () => {
     const next = (o: object) => change('accepted', { orderId: '2', orders: [{ id: '2', status: 'Live', ...o }] })
     expect(working([{ ...live, uncertain: 'they differ in the price' }, order('2', 'Live', '1')])).toEqual(['2'])
-    for (const [o, works] of [[{}, false], [{ uncertain: 'left out' }, false], [{ notFound: true }, true], [{ notFound: true, filledQuantity: 1 }, false]] as const)
+    for (const [o, works] of [[{}, false], [{ uncertain: 'left out' }, true], [{ notFound: true }, true], [{ uncertain: 'left out', filledQuantity: 1 }, false], [{ notFound: true, filledQuantity: 1 }, true]] as const)
       expect(workingOrders({ orders: [live], intents: [next(o)] })).toEqual(works ? [live] : [])
   })
   it('follow several changes', () => {
@@ -74,6 +74,30 @@ describe('the orders that work', () => {
     const report = (status: string) => change('accepted', { orderId: '2', orders: [{ id: '2', status, quantity: 10 }] })
     for (const status of ['Live', 'Cancelled', 'Filled']) expect(workingOrders({ orders: [live], intents: [report(status)] })).toEqual([])
     expect(workingOrders({ orders: [live], intents: [report('Rejected')] })).toEqual([live])
+  })
+  it('keep the original while an accepted change has a new order of which the reports are in doubt', () => {
+    const accepted = (row?: object) => change('accepted', { orderId: '2', orders: row ? [{ id: '2', quantity: 10, ...row }] : [] })
+    /** what the original reads while the new order is `x` in the account, and `row` in the record of the change */
+    const reads = (x?: Partial<Order>, row?: object) => {
+      const seen = { orders: x ? [live, { ...order('2', 'Live', '1'), ...x } as Order] : [live], intents: [accepted(row)] }
+      const { works, replacedBy, maybeReplacedText } = replacements(seen)
+      expect(works(live)).toBe(!replacedBy(live))
+      expect(workingOrders(seen).includes(live)).toBe(works(live))
+      return replacedBy(live) ? 'replaced' : maybeReplacedText(live)
+    }
+    const uncertain = 'one has no status'
+    const unconfirmed = 'Not known whether it still works · change #2 unconfirmed'
+    for (const row of [undefined, { status: undefined, uncertain }, { status: 'Contingent' }]) expect(reads({ status: undefined, uncertain }, row)).toBe(unconfirmed)
+    expect(reads(undefined, { status: undefined, uncertain })).toBe(unconfirmed)
+    expect(reads({ status: 'Unrecognized' as Order['status'] })).toBe(unconfirmed)
+    expect(reads({ status: 'Contingent', uncertain })).toBe(unconfirmed)
+    expect(reads({ status: 'Cancelled', uncertain })).toBe(unconfirmed)
+    // what a report showed proves it, in doubt or not
+    expect(reads({ status: 'Cancelled', uncertain, takenOn: true })).toBe('replaced')
+    expect(reads({ status: undefined, uncertain, legs: order('2', 'Live', '1', { filled: 4 }).legs })).toBe('replaced')
+    // and so does our change once the new order's state is clear, also when it is not listed
+    for (const status of ['Live', 'Cancelled', 'Expired', 'Filled'] as const) for (const seen of [reads({ status }), reads(undefined, { status })]) expect(seen).toBe('replaced')
+    for (const seen of [reads({ status: 'Rejected' }), reads(undefined, { status: 'Rejected' }), reads()]) expect(seen).toBeUndefined()
   })
   it('are never judged by another account, nor by orders that name each other', () => {
     expect(working([live, order('2', 'Live', '1', { accountNumber: 'SIM0002' })])).toEqual(['1', '2'])

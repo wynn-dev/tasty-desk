@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedExits, changedLine, followed } from '../src/changed'
+import { changedExits, changedLine, followed, orderNow } from '../src/changed'
 import type { Order, OrderIntent } from '../src/types'
 
 // What the desktop ticket says of an order it sent, once that was changed. How
@@ -64,6 +64,18 @@ describe('the ticket line of an order that was changed', () => {
       // what the app was told itself: tastytrade accepted the change
       const change = intent({ id: 'c1', operation: 'replace', targetOrderId: '1', request: request('277.10'), broker: { orderId: '2', originalOrderId: '1', orders: [{ id: '2', status: 'Cancelled', quantity: 1 }] } })
       expect(says([works], [change])).toBe('Changed to 277.10 · Cancelled · order #2, was #1 (end not reported yet)')
+    })
+    it('keeps the original and its terms when tastytrade has no such replacement', () => {
+      const row = { id: '2', status: 'Live', quantity: 10, notFound: true }
+      const change = intent({ id: 'c1', operation: 'replace', targetOrderId: '1', request: request('277.10'), broker: { orderId: '2', orders: [row] } })
+      const seen = { orders: [works], intents: [change] }
+      expect(followed('SIM0001', '1', seen)).toEqual({ text: 'Working · order 1 · change 2 unconfirmed', tone: 'wait' })
+      expect(changedLine(live, seen)).toEqual({ text: 'Sent #1 · Live · change #2 unconfirmed', tone: 'wait' })
+      expect(orderNow(live, seen)).toBeUndefined()
+      // also when some of it filled: the original is what the list says
+      Object.assign(row, { filledQuantity: 4 })
+      expect(followed('SIM0001', '1', seen)).toEqual({ text: 'Working · order 1 · change 2 unconfirmed', tone: 'wait' })
+      expect(changedLine(live, seen)).toEqual({ text: 'Sent #1 · Live · change #2 unconfirmed', tone: 'wait' })
     })
     it('says the fills that are known of each', () => {
       const part = order('1', 'Live', 277, { quantity: 10, filled: 4 })
@@ -209,4 +221,15 @@ describe('the ticket lines of the exits of a bracket', () => {
     // the take profit filled, which ends the stop
     expect(of(exit('2', 'Filled', 300), { ...loss, status: 'Cancelled' }, refused)).toEqual([{ text: 'Stop loss: Sent #3 · Cancelled · change #4 Rejected', tone: 'ok' }])
   })
+})
+
+it('an order in doubt is no success after a change either, and one that ended is still none', () => {
+  const uncertain = 'the price is 850 in the last one'
+  const now = (status: string, x = {}) => [old, order('2', status, 277.1, { replacesOrderId: '1', ...x })]
+  const both = (orders: Order[]) => [line(orders), tone(orders), followed('SIM0001', '1', { orders, intents: [] })?.tone]
+  expect(both(now('Live'))).toEqual(['Changed to 277.10 · Live · order #2, was #1', 'ok', 'ok'])
+  expect(both(now('Live', { uncertain }))).toEqual(['Changed to 277.10 · Live, unconfirmed · order #2, was #1', 'wait', 'wait'])
+  expect(both(now('Filled'))).toEqual(['Changed to 277.10 · Filled · order #2, was #1', 'ok', 'ok'])
+  expect(both(now('Filled', { uncertain }))).toEqual(['Changed to 277.10 · Filled, unconfirmed · order #2, was #1', 'wait', 'wait'])
+  expect(both(now('Cancelled', { uncertain, quantity: 10, filled: 4 }))).toEqual(['Changed to 277.10 · Cancelled, 4 filled, unconfirmed · order #2, was #1', 'bad', 'bad'])
 })

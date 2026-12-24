@@ -3,7 +3,7 @@
 // outcome; nothing here guesses or resends.
 import { acknowledgement, cancelledOrderText, cancelResultText, endedOtherwise, hasFill } from '@tasty-desk/core/cancels'
 import { followed, type Result, type Seen } from '@tasty-desk/core/changed'
-import { isDone, isTerminal, orderStatus, orderStatusText, quantityText } from '@tasty-desk/core/orderStatus'
+import { filledText, isDone, isTerminal, isUnconfirmed, orderStatus, orderStatusText, unconfirmedText } from '@tasty-desk/core/orderStatus'
 import { plainWords } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
 import { INTENT_OUTCOMES, type Order, type OrderIntent, type ServerAlarm } from '@tasty-desk/core/types'
@@ -196,11 +196,12 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
   if (i.gone) return { text: `${NO_RECORD}${fills}`, tone: 'wait' }
   if (i.outcome === 'pending') return { text: 'Sending…', tone: 'wait' }
   if (i.outcome === 'unknown' || i.outcome === 'reviewed') return { text: `${UNKNOWN}${fills}`, tone: 'wait' }
-  if (result === 'cancelled') return { text: 'Cancel: cancelled', tone: 'ok' }
+  const doubted = cancel && i.broker?.orders.find(isUnconfirmed)
+  if (result === 'cancelled') return doubted ? { text: `Cancel: ${cancelResultText(i)}`, tone: 'wait' } : { text: 'Cancel: cancelled', tone: 'ok' }
   if (result && result !== 'requested') return { text: `Cancel: ${cancelResultText(i)}`, tone: 'bad' }
   if (i.outcome === 'settled') return { text: `Cancel outcome unknown, but the order is done${fills}`, tone: 'bad' }
   if (i.outcome === 'accepted') {
-    if (cancel) return { text: `Cancel requested${fills}`, tone: 'ok' }
+    if (cancel) return { text: `Cancel requested${doubted ? unconfirmedText(doubted) : ''}${fills}`, tone: doubted ? 'wait' : 'ok' }
     const b = i.broker
     // its own report counts too, also when it is newer than the list's
     const changed = b?.orderId && followed(i.accountNumber, b.orderId, { ...seen, intents: [i, ...seen.intents] })
@@ -208,9 +209,10 @@ export function outcomeOf(i: OrderIntent, seen: Seen = { orders: [], intents: []
     const order = b?.orders.find((o) => o.id === b.orderId)
     const suffix = b?.orderId ? ` · order ${b.orderId}` : ''
     const status = order ? orderStatus(order) : b?.status
-    if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status === 'Filled' ? 'ok' : 'bad' }
-    if (order?.filledQuantity) return { text: `${quantityText(order.filledQuantity)}${order.quantity ? ` of ${quantityText(order.quantity)}` : ''} filled${suffix}`, tone: 'wait' }
-    return { text: `Sent${suffix}`, tone: 'ok' }
+    const unconfirmed = order && isUnconfirmed(order)
+    if (isTerminal(status)) return { text: `${order ? orderStatusText(order) : status}${suffix}`, tone: status !== 'Filled' ? 'bad' : unconfirmed ? 'wait' : 'ok' }
+    const words = [(order && filledText(order)) || 'Sent', unconfirmed && 'unconfirmed'].filter(Boolean).join(', ')
+    return { text: `${words}${suffix}`, tone: order?.filledQuantity || unconfirmed ? 'wait' : 'ok' }
   }
   if (i.outcome === 'rejected') return { text: `Rejected${why || (i.broker?.rejectReason ? `: ${plainWords(i.broker.rejectReason)}` : '')}${fills}`, tone: 'bad' }
   // shown as unknown until now: that it never left the server is the news

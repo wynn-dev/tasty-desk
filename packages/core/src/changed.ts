@@ -3,7 +3,7 @@
 // changed reads "Cancelled" while it still works. Here the whole chain of
 // changes is followed, through what the account lists and what the server says
 // of each change. One place for every app; pure, unit tested.
-import { executedOf, isDone, isTerminal, orderStatus, orderStatusText, quantityText, wholeOrder, type OrderVersion } from './orderStatus'
+import { filledText, isDone, isTerminal, isUnconfirmed, orderStatus, orderStatusText, wholeOrder, type OrderVersion } from './orderStatus'
 import { orderRole } from './orders'
 import { changedTerms, partsOf, pricesOf, priceWords, type Changed, type Terms } from './orderWords'
 import { later, replacements, UNSURE, type Seen } from './replaced'
@@ -16,9 +16,7 @@ export interface Result {
   tone: 'ok' | 'wait' | 'bad'
 }
 
-const quantity = (v: OrderVersion) => (v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity)
-/** "1 of 3 filled", or nothing when nothing did. */
-const fillWords = (v: OrderVersion | undefined) => (v && executedOf(v) > 0 ? `${quantityText(executedOf(v))}${quantity(v) ? ` of ${quantityText(quantity(v)!)}` : ''} filled` : '')
+const fillWords = (v: OrderVersion | undefined) => (v ? filledText(v) : '')
 /**
  * "1000002", or "1000002 (1 of 3 filled)": each order says its own fills, which are never added up.
  * One that was replaced and whose own end is not reported yet says so: it may have filled more.
@@ -64,7 +62,6 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
     for (const y of next) if (!before.has(y)) before.set(y, x)
   }
   const all = [...before.keys()]
-  const newest = all[all.length - 1]
   const works = (x: string) => {
     const v = stateOf(x)
     return !!v && !isDone(v)
@@ -72,8 +69,15 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
   const { successor } = replacements({ orders, intents: mine })
   const replaced = (x: string) => !!successor({ accountNumber, id: x })?.accepted
   const unconfirmed = (x: string) => works(x) && successor({ accountNumber, id: x })?.accepted === false
+  // A replacement that tastytrade doesn't have never took its place, unless it was itself replaced.
+  // Keep it in the history below, but leave the original's terms in force.
+  const candidates = all.filter((x) => {
+    const prior = before.get(x)
+    return !prior || !stateOf(x)?.notFound || successor({ accountNumber, id: prior })?.id === x
+  })
+  const newest = candidates[candidates.length - 1]
   const last = (is: (status?: string) => boolean) =>
-    all.filter((x) => {
+    candidates.filter((x) => {
       const v = stateOf(x)
       return !!v && is(orderStatus(v)) && (isDone(v) || !replaced(x))
     }).pop()
@@ -158,9 +162,10 @@ function standing(accountNumber: string, id: string, seen: Seen) {
   const v = stateOf(shown)
   const listed = (i: OrderIntent) => !!i.broker?.orderId || (!!i.externalIdentifier && orders.some((o) => o.externalIdentifier === i.externalIdentifier))
   // an order that filled did, whatever was asked of it
-  const change = v && orderStatus(v) === 'Filled' ? undefined : changes.find((i) => targetOf(i) === shown && !listed(i))
+  const change = v && orderStatus(v) === 'Filled' && !isUnconfirmed(v) ? undefined : changes.find((i) => targetOf(i) === shown && !listed(i))
   const ended = all.filter((x) => before.get(x) === shown).map((x) => ({ id: x, v: stateOf(x) }))
-  const tone: Result['tone'] = change || !v || chain.unsure ? 'wait' : isDone(v) ? (orderStatus(v) === 'Filled' ? 'ok' : 'bad') : fillWords(v) ? 'wait' : 'ok'
+  const waiting = change || !v || chain.unsure || ended.some((x) => x.v && isUnconfirmed(x.v))
+  const tone: Result['tone'] = waiting ? 'wait' : isDone(v) && orderStatus(v) !== 'Filled' ? 'bad' : isUnconfirmed(v) ? 'wait' : 'ok'
   return { ...chain, path, v, change, ended, tone }
 }
 
@@ -184,7 +189,7 @@ export function changedExits(i: OrderIntent, seen: Seen): Result[] {
   // one exit that fills ends the other: that one did not fail
   const oneFilled = exits.some(({ first }) => {
     const v = first && standing(i.accountNumber, first.id, all).v
-    return !!v && orderStatus(v) === 'Filled'
+    return !!v && orderStatus(v) === 'Filled' && !isUnconfirmed(v)
   })
   return exits.flatMap(({ x, name, first }) => {
     // the order it replaced can be gone from the list by now
@@ -196,12 +201,10 @@ export function changedExits(i: OrderIntent, seen: Seen): Result[] {
 
 /** One order's line; `was` is what it was sent with. */
 function lineOf(accountNumber: string, id: string, all: Seen, was: Terms | undefined): Result | undefined {
-  const { path, v, change, shown, unsure, stateOf, ended, tone: stands } = standing(accountNumber, id, all)
+  const { path, v, change, shown, unsure, stateOf, ended, tone } = standing(accountNumber, id, all)
   if (!path.length && !change && !ended.length) return undefined
-  // one that works is as good on its ticket when some of it filled, as it is unchanged
-  const tone = !change && !unsure && v && !isDone(v) ? 'ok' : stands
   const stateText = (x: OrderVersion | undefined) => (!x ? 'not known yet' : isDone(x) || !fillWords(x) ? orderStatusText(x) : `${orderStatusText(x)}, ${fillWords(x)}`)
-  const others = ended.map((x) => ` · change #${x.id} ${stateText(x.v)}`).join('')
+  const others = ended.map((x) => ` · change #${x.id} ${x.v?.notFound ? 'unconfirmed' : stateText(x.v)}`).join('')
   const order = `order #${shown}${path.length ? `, was ${path.map((x) => `#${named(x, stateOf(x), true)}`).join(', ')}` : ''}${others}`
   if (change) return { text: `${change.outcome === 'accepted' || change.outcome === 'settled' ? 'Changed, the new order is not known yet' : 'Change sent, result not known yet'} · ${order}`, tone }
   const state = unsure ? unsureWords(v) : stateText(v)
@@ -217,17 +220,19 @@ function lineOf(accountNumber: string, id: string, all: Seen, was: Terms | undef
  * change is known: the order then speaks for itself.
  */
 export function followed(accountNumber: string, id: string, seen: Seen): Result | undefined {
-  const { path, v, change, stateOf, all, shown, unsure, ended, tone } = standing(accountNumber, id, seen)
+  const { path, v, change, stateOf, all, shown, unsure, ended, tone: stands } = standing(accountNumber, id, seen)
+  // The phone also calls out a partial fill of an order still working.
+  const tone = v && !isDone(v) && fillWords(v) ? 'wait' : stands
   const from = path.length ? ` · changed from ${path.map((x) => named(x, stateOf(x), true)).join(', ')}` : ''
   // "change 1000005 Rejected"
-  const others = ended.map((x) => ` · change ${x.id} ${x.v ? stateWords(x.v) : 'not known yet'}`).join('')
+  const others = ended.map((x) => ` · change ${x.id} ${x.v?.notFound ? 'unconfirmed' : x.v ? stateWords(x.v) : 'not known yet'}`).join('')
   if (change) {
     const order = `order ${named(shown, v)}${from}`
     if (change.outcome === 'accepted' || change.outcome === 'settled') return { text: `Changed · ${order} · the new order is not known yet${others}`, tone }
     return { text: `Change sent, result not known yet · ${order}${others}`, tone }
   }
   if (all.length === 1) return undefined
-  if (!v) return { text: `Changed · order ${shown}${from}`, tone }
+  if (!v) return { text: `${path.length ? 'Changed' : 'Status unknown'} · order ${shown}${from}${others}`, tone }
   const state = unsure ? unsureWords(v) : stateWords(v)
   return { text: `${state} · order ${shown}${from}${others}`, tone }
 }

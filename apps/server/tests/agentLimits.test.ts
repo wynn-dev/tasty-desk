@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
-import { mapOrder } from '@tasty-desk/core'
+import { AccountStore, mapOrder } from '@tasty-desk/core'
 import type { AgentApproval, AgentSettings, BracketRequest, DevicePermission, OrderRequest, Position } from '@tasty-desk/core/types'
 import { ApprovalBroker, type ApprovalTarget } from '../src/approvals'
 import { AgentService } from '../src/mcp/agents'
@@ -719,6 +719,24 @@ describe('what an approval shows', () => {
 })
 
 describe('an agent reaches no type it may not trade through the group of an order', () => {
+  for (const [after, first] of [['a complete one', 2], ['one without its other leg', 1]] as const)
+    it(`a cancel of an order whose last report, after ${after}, leaves out its instrument type, also when that is known`, async () => {
+      setup()
+      const leg = { 'instrument-type': 'Equity', symbol: 'AAPL', quantity: '1', 'remaining-quantity': '1', action: 'Buy to Open' }
+      const target = f.broker.hold('A1', { legs: [leg, { ...leg, symbol: 'MSFT' }] })
+      const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
+      store.fills = f.engine.orderBook('A1')
+      f.broker.stores.set('A1', store as never)
+      store.fills.raise(mapOrder(target)) // its legs are known, as of an order this server sent
+      const [a, b] = target.legs
+      for (const legs of [[a, b].slice(0, first), [{ ...a, 'instrument-type': undefined }, b]]) store.observeOrder(mapOrder(Object.assign(target, { 'updated-at': target['updated-at'] + 10, legs })))
+      expect(store.snapshot().orders[0]!.legs[0]!.instrumentType).toBe('Equity')
+      const r = await call('cancel_order', cancelArgs(String(target.id)))
+      expect(r.text).toMatch(/unknown instrument/i)
+      expect(f.broker.transmits).toHaveLength(0)
+      store.dispose()
+    })
+
   for (const operation of ['cancel', 'change'] as const)
     for (const [what, type, why] of [['no group', undefined, undefined], ['a group with a Future', FUTURE, /one of type Future/], ['a group with a stock', {}, /changed since the review.* part of complex order 9/i]] as const)
       it(`a ${operation}; just before it goes out the order turns out to be in ${what}: ${why ? 'refused' : 'sent'}`, async () => {

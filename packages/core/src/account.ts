@@ -319,7 +319,7 @@ interface PositionReport {
 }
 
 /** In doubt (`uncertain`) because of a list, and no report of it. */
-const LEFT_OUT = 'the last list of live orders leaves it out'
+export const LEFT_OUT = 'the last list of live orders leaves it out'
 
 interface Tomb {
   at: number

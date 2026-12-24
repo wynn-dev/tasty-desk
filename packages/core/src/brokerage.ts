@@ -319,6 +319,8 @@ export class Brokerage {
   private synced = new Set<string>()
   /** the running refetch of each order in conflict; a new conflict starts a new one */
   private refetches = new Map<string, symbol>()
+  /** the read of each of those that is out now */
+  private refetching = new Map<string, Promise<void>>()
   /** those out now, and those waiting for one to end */
   private reads = { running: 0, waiting: [] as (() => void)[] }
   private disposed = false
@@ -595,6 +597,17 @@ export class Brokerage {
     this.refetches.set(key, mine)
     const wanted = () => !this.disposed && this.refetches.get(key) === mine && store.unclear(id)
     for (let i = 0; wanted(); i++) {
+      await this.refetchOnce(acct, id, wanted)
+      if (wanted()) await new Promise((r) => setTimeout(r, (this.opts.resyncRetryMs ?? 2000) * Math.min(2 ** i, CONFLICT_MAX_WAIT)))
+    }
+    if (this.refetches.get(key) === mine) this.refetches.delete(key)
+  }
+
+  /** One read of an order that is not clear, unless it is when its turn comes. A failed one says nothing. */
+  private refetchOnce(acct: string, id: string, wanted: () => boolean): Promise<void> {
+    const store = this.store(acct)
+    const key = `${acct}|${id}`
+    const read = async () => {
       // A list may leave out many at once.
       if (this.reads.running < MAX_READS) this.reads.running++
       else await new Promise<void>((r) => this.reads.waiting.push(r))
@@ -609,9 +622,12 @@ export class Brokerage {
         if (next) next()
         else this.reads.running--
       }
-      if (wanted()) await new Promise((r) => setTimeout(r, (this.opts.resyncRetryMs ?? 2000) * Math.min(2 ** i, CONFLICT_MAX_WAIT)))
     }
-    if (this.refetches.get(key) === mine) this.refetches.delete(key)
+    const mine = read().finally(() => {
+      if (this.refetching.get(key) === mine) this.refetching.delete(key)
+    })
+    this.refetching.set(key, mine)
+    return mine
   }
 
   // ------------------------------------------------------------ lookups
@@ -745,6 +761,31 @@ export class Brokerage {
     const group = await this.need(this.api).complexOrder(acct, id)
     for (const o of group.orders) store.observeOrder(o, asOf)
     return { ...group, orders: group.orders.map((o) => store.shown(o)) }
+  }
+
+  /**
+   * The complete list of live orders, asked for now and merged into the
+   * account's record: for a send in `symbols` that depends on the other orders
+   * there. Throws unless all of it was read. The list may be behind an order
+   * just sent or changed, and leave it out: one in `symbols` that is not clear
+   * after it is asked for by itself before this returns, so that the send is
+   * held no longer than that read takes.
+   */
+  async readLiveOrders(acct: string, symbols: string[]): Promise<void> {
+    const store = this.store(acct)
+    const asOf = store.readMark
+    const { orders } = await this.need(this.api).liveOrders(acct)
+    for (const o of orders) store.observeOrder(o, asOf)
+    store.checkList(orders, asOf)
+    const unclear = new Set(symbols.flatMap((s) => store.uncertainIn(s).map((o) => o.id)))
+    const wanted = (id: string) => !this.disposed && store.unclear(id)
+    await Promise.all(
+      [...unclear].map(async (id) => {
+        await this.refetching.get(`${acct}|${id}`)
+        // That one may have been asked for before this list, and then settles nothing.
+        if (wanted(id)) await this.refetchOnce(acct, id, () => wanted(id))
+      })
+    )
   }
 
   /** Live orders and history since `startDate`, each list independently, all pages. */

@@ -783,12 +783,16 @@ describe('trade key on order intents', () => {
         const [place, change, orderId] = ready[n]
         rested()
         set({ permissions: flags(on) })
-        const orders = await Promise.all([
+        const placed = await Promise.all([
           sends('place what was reviewed', 'place_order', place),
-          call('preview_order', { accountNumber: A1, order }).then((i) => sends('review and place', 'place_order', i)),
-          sends('replace', 'replace_order', change),
-          call('cancel_order', { accountNumber: A1, orderId, requestId: crypto.randomUUID() }).then((i) => (i?.outcome === 'accepted' ? ['cancel'] : []))
+          call('preview_order', { accountNumber: A1, order }).then((i) => sends('review and place', 'place_order', i))
         ])
+        // The account has more live orders than one page lists: none may be placed while a change reads them.
+        const orders = [
+          ...placed,
+          await sends('replace', 'replace_order', change),
+          await call('cancel_order', { accountNumber: A1, orderId, requestId: crypto.randomUUID() }).then((i) => (i?.outcome === 'accepted' ? ['cancel'] : []))
+        ]
         can.set(on, orders.flat())
       }
       expect(can.get(sets.at(-1)!)).toEqual(['place what was reviewed', 'review and place', 'replace', 'cancel'])

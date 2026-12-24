@@ -1,25 +1,25 @@
-Tasty Desk 0.2.1 makes orders and cancels safer and the Mac app easier to read. Update the server and the Mac app together. The Mac app is signed with a Developer ID and notarized by Apple.
+Tasty Desk 0.2.2 checks for orders you place or change in tastytrade's own app. The Mac app is signed with a Developer ID and notarized by Apple.
 
 ## What it's for now
 
 Watching the market and your account. **Sending live orders is not approved yet.** Start the server with `tdsrv start --read-only`, and keep every device at `read` + `preview`, which is what a new device gets. Use tastytrade's own app for real orders.
 
-## New since 0.2.0
+## New since 0.2.1
 
-- **Orders stay visible.** An incomplete order still shows its number and, when tastytrade allows cancellation, Cancel. The button stays disabled in read-only mode.
-- **Orders in doubt** say “unconfirmed” while the server checks an incomplete report or an order missing from tastytrade's list of live orders.
-- **Positions after a fill.** The old position dims until the server checks it. Missing costs and fill prices show a dash, as do P&L and Greeks when the contract size is unknown.
-- **Clearer reviews.** You see which orders a cancel would end or how each leg affects your position. If the list or position changes before the server checks again, nothing is sent.
-- **Every result stays visible.** The status bar says what came of each order, change and cancel, with its account and order. Anything that didn't work stays until you dismiss it.
-- **Steadier option chain.** A click stages the option you see or nothing, the columns stay in place, and options are named in words.
-- **Close stays in view** even in a narrow panel, and prices keep their cents.
-- **Clearer charts.** Orders close together keep their own labels, and the price axis drags as on TradingView.
-- **App lock:** locking the app ends every earlier unlock.
-- **Less memory:** the strategy builder and the order ticket no longer use more and more while quotes update.
+- **Orders from tastytrade's app.** If a report gets lost, an order you place or change there usually shows up in Tasty Desk within about a minute.
+- **“Orders may not be current.”** After three failed or incomplete checks in a row, the Mac and iPhone apps show this warning and the time of the last complete check, if known.
+- **A question mark beside the count** in the option chain or on a chart's order line means an order is still unconfirmed.
+- **One more check before sending.** Right before a close, bracket or price change goes out, the server reads tastytrade's own list of open orders. If it can't read the whole list, nothing is sent.
+- **Tasty Desk reconnects on its own.** The server retries temporary sign-in failures and keeps trying to reload your account even if the outage lasts longer than 30 seconds. Paired apps try again if sign-in stalls.
 
-## Upgrading from 0.2.0
+## Upgrading from 0.2.1 or 0.2.0
 
-Update both parts. A 0.2.0 app cannot cancel orders through a 0.2.1 server, nor a 0.2.1 app through a 0.2.0 server. Your devices stay paired, and your login, watchlists, drawings and settings stay.
+- **From 0.2.1**, you can update the server or the apps first. The new warning needs both the updated server and an updated app.
+- **From 0.2.0**, update both parts. A 0.2.0 app cannot cancel orders through a 0.2.2 server, nor a 0.2.2 app through a 0.2.0 server.
+
+Update the Mac and iPhone apps as well as the server. If a connection drops silently during sign-in, an older app can keep waiting until you reopen it.
+
+Your devices stay paired, and your login, watchlists, drawings and settings stay.
 
 1. Check the running server using the commands below. If you use a custom config, pass `--config <dir>` to each command. Look for the right environment and data folder, `server running` with a PID and `readOnly on`.
 2. Download, verify and replace the binary as under *Install*. Keep the same account, config and data folder. For a foreground server, press Ctrl-C before replacing the binary.
@@ -45,8 +45,8 @@ Only older folders shared by the simulator and live server lose their pairings o
 **Server on Linux** (`tdsrv-linux-x64`, or `tdsrv-linux-arm64`):
 
 ```bash
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.1/tdsrv-linux-x64
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.1/SHA256SUMS
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/tdsrv-linux-x64
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv
 ```
@@ -54,8 +54,8 @@ sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv
 **Server on an Apple silicon Mac:**
 
 ```bash
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.1/tdsrv-darwin-arm64
-curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.1/SHA256SUMS
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/tdsrv-darwin-arm64
+curl -fLO https://github.com/wynn-dev/tasty-desk/releases/download/v0.2.2/SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
 sudo mkdir -p /usr/local/bin
 sudo install -m 755 tdsrv-darwin-arm64 /usr/local/bin/tdsrv
@@ -69,8 +69,8 @@ tdsrv login
 tdsrv start --read-only
 ```
 
-This server answers only on its own machine. To reach it from another one, add the network options from the [README](https://github.com/wynn-dev/tasty-desk/blob/v0.2.1/README.md#2-choose-how-clients-reach-it) to `init`. To keep it running in the background, use `tdsrv service install -- --read-only` instead of `tdsrv start --read-only`.
+This server answers only on its own machine. To reach it from another one, add the network options from the [README](https://github.com/wynn-dev/tasty-desk/blob/v0.2.2/README.md#2-choose-how-clients-reach-it) to `init`. To keep it running in the background, use `tdsrv service install -- --read-only` instead of `tdsrv start --read-only`.
 
 To try it without an account, use `tdsrv init --env simulator` and skip `login`.
 
-**Mac app:** open `Tasty-Desk-0.2.1-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.1-x64.dmg` (Intel) and drag Tasty Desk to Applications. For a new device, run `tdsrv pair` on the server, or `sudo -u tdsrv tdsrv pair --config /etc/tdsrv` for the system-wide Linux service. Add `--simulator` for a simulator running alongside the configured server. Paste the link into the app's **Server** dialog.
+**Mac app:** open `Tasty-Desk-0.2.2-arm64.dmg` (Apple silicon) or `Tasty-Desk-0.2.2-x64.dmg` (Intel) and drag Tasty Desk to Applications. For a new device, run `tdsrv pair` on the server, or `sudo -u tdsrv tdsrv pair --config /etc/tdsrv` for the system-wide Linux service. Add `--simulator` for a simulator running alongside the configured server. Paste the link into the app's **Server** dialog.

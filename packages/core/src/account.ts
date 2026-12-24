@@ -245,8 +245,6 @@ export interface OrderBook {
   load?(orderId: string): SavedOrder | undefined
   /** the orders that other sends may depend on, reported again or not: `uncertain`, or in a group and not ended */
   open?(): string[]
-  /** every order that took the place of another */
-  replacing?(): { id: string; replacesOrderId?: string | null }[]
 }
 
 /** A position whose latest version can't be read: shown as it last was, and marked. */
@@ -424,26 +422,14 @@ export class AccountStore {
     }
     this.listedSeq = ++this.markSeq
     this.listAsked = asOf
-    // An order that took the place of one listed as working is newer than the
-    // list: it stays as it is known, or comes back as it was saved.
-    const newer = new Set(orders.filter((o) => !isTerminal(o.status)).map((o) => o.id))
-    const replacing = [...this.orders.values(), ...(this.fills.replacing?.() ?? [])]
-    for (const id of newer) for (const r of replacing) if (r.replacesOrderId === id) newer.add(r.id)
-    for (const id of newer) {
-      const o = this.orders.has(id) ? undefined : this.mine(id)
-      // an older server saved some without what they are for (`fillRecords`)
-      if (!o?.legs.length) continue
-      this.orders.set(id, o)
-      this.dropped.delete(id)
-    }
-    // Other working orders the live list no longer has, not heard of since before
-    // the resync started, are stale; a read that came in meanwhile does not keep
+    // Working orders the live list no longer has, not heard of since before the
+    // resync started, are stale; a read that came in meanwhile does not keep
     // them. Terminal ones age out in prune().
     for (const [id, o] of this.orders) {
       if (seen.has(id) || isTerminal(o.status)) continue
       // One whose reports disagree stays until a read of it asked for now says what it is.
       if (o.uncertain) this.unclearAt.set(id, this.listedSeq)
-      else if ((this.heard.get(id) ?? 0) < asOf && !newer.has(id)) this.dropOrder(id)
+      else if ((this.heard.get(id) ?? 0) < asOf) this.dropOrder(id)
     }
   }
 
@@ -760,13 +746,11 @@ export class AccountStore {
     let terminal: Order[] = []
     // An order that is not clear stays until it is: it holds sends.
     for (const o of this.orders.values()) if (isTerminal(o.status) && !this.unclear(o.id)) terminal.push(o)
-    // Nor does one go that shows that an order still listed as working was replaced.
-    const shows = (o: Order) => !!o.replacesOrderId && (o.status !== 'Rejected' || executedOf(this.known(o)) > 0) && [...this.lineage(o.id).keys()].some((id) => id !== o.id && !isTerminal(this.orders.get(id)?.status ?? 'Cancelled'))
-    for (const o of terminal) if ((o.updatedAt ?? o.localAt ?? now) < now - KEEP_TERMINAL_MS && !shows(o)) this.dropOrder(o.id)
+    for (const o of terminal) if ((o.updatedAt ?? o.localAt ?? now) < now - KEEP_TERMINAL_MS) this.dropOrder(o.id)
     terminal = terminal.filter((o) => this.orders.has(o.id))
     if (terminal.length > MAX_TERMINAL) {
       terminal.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      for (const o of terminal.slice(MAX_TERMINAL)) if (!shows(o)) this.dropOrder(o.id)
+      for (const o of terminal.slice(MAX_TERMINAL)) this.dropOrder(o.id)
     }
     for (const [id, x] of this.dropped) if (now - x.at > KEEP_TERMINAL_MS && !this.unclear(id)) {
       this.dropped.delete(id)

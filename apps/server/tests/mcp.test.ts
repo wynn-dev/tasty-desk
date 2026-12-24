@@ -1,6 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { AccountStore, mapOrder, mapPosition } from '@tasty-desk/core'
+import { mapOrder, mapPosition } from '@tasty-desk/core'
 import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
@@ -286,55 +286,6 @@ describe('tool permissions', () => {
       const may = ended === 'Cancelled'
       expect({ cancellable: first.cancellable, editable: first.editable }).toEqual({ cancellable: may, editable: may })
     })
-
-  it('get_orders: an older list of the live orders does not bring back one that was replaced, nor hide the one in its place', async () => {
-    const c = toolContext()
-    const order = (id: string, over: Partial<Order> = {}) =>
-      ({ id, accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'GTC', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: 2, fills: [] }], cancellable: true, editable: true, ...over }) as Order
-    const lists = [[order('2', { replacesOrderId: '1' })], [order('1')]]
-    const store = new AccountStore('A1', { balances: async () => ({}), positions: async () => [], liveOrders: async () => ({ orders: lists.shift()! }) } as never, {} as never, c.ctx.session().accounts, () => {})
-    const s = c.ctx.session()
-    s.snapshot = () => store.snapshot()
-    s.todayOrders = async () => [order('1')]
-    const get = async (status: string) => json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status })).map((o: Order) => [o.id, o.status])
-    await store.resync()
-    expect(await get('working')).toEqual([['2', 'Live']])
-    await store.resync()
-    expect(await get('working')).toEqual([['2', 'Live']])
-    expect(await get('today')).toEqual([['1', 'Replaced by #2 · its end and any last fills not reported yet']])
-    store.dispose()
-  })
-
-  // What the server saved of the new order counts, also when that ended days ago or this is the first list since a restart.
-  for (const [status, days, working] of [['Live', 0, ['2']], ['Live', 2, ['2']], ['Filled', 0, []], ['Filled', 2, []], ['Rejected', 2, ['1']]] as const)
-    for (const restart of [true, false])
-      it(`get_orders: an order replaced by one that was last ${status} ${days} days ago, in an older list ${restart ? 'after a restart' : 'before that is heard'}`, async () => {
-        const c = toolContext()
-        const at = Date.now() - days * 24 * 3600_000 - 1000
-        const order = (id: string, over: Partial<Order> = {}) =>
-          ({ id, accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'GTC', updatedAt: at, legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: over.status === 'Filled' ? 0 : 2, fills: [] }], cancellable: true, editable: true, ...over }) as Order
-        const start = () => {
-          const store = new AccountStore('A1', { balances: async () => ({}), positions: async () => [], liveOrders: async () => ({ orders: [order('1', { updatedAt: at - 1000 })] }) } as never, {} as never, c.ctx.session().accounts, () => {})
-          store.fills = c.f.engine.orderBook('A1')
-          c.ctx.session().snapshot = () => store.snapshot()
-          return store
-        }
-        let store = start()
-        if (!restart) await store.resync()
-        store.upsertOrder(order('2', { replacesOrderId: '1', status }))
-        if (restart) {
-          store.dispose()
-          store = start()
-          await store.resync()
-        }
-        const get = async () => json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'working' })).map((o: Order) => o.id).sort()
-        expect(await get()).toEqual([...working])
-        // the apps get the same orders, and no rejected one of days ago comes back
-        expect(store.snapshot().orders.map((o) => o.id).sort()).toEqual(status === 'Rejected' ? ['1'] : ['1', '2'])
-        await store.resync()
-        expect(await get()).toEqual([...working])
-        store.dispose()
-      })
 
   it('re-checks on call and audits the denial', async () => {
     const c = toolContext()

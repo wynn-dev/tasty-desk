@@ -1773,8 +1773,7 @@ export class OrderEngine {
       raise: (o) => tried(`keep what filled of order ${o.id}`, false, () => this.reconciler.learn(acct, o)),
       save: (s) => tried(`save order ${s.order.id}`, undefined, () => this.intents.saveOrder(this.env, acct, s)),
       load: (id) => tried(`read what is saved of order ${id}`, undefined, () => this.intents.savedOrder(this.env, acct, id)),
-      open: () => tried('read what is saved of the orders', [], () => this.intents.openOrders(this.env, acct)),
-      replacing: () => tried('read which orders took the place of another', [], () => this.intents.ties(this.env, acct))
+      open: () => tried('read what is saved of the orders', [], () => this.intents.openOrders(this.env, acct))
     }
   }
 

@@ -1,10 +1,10 @@
 import './theme.css'
-import { One } from 'one'
 import { useEffect, useState } from 'react'
 import { watchCache } from '../lib/cache'
 import { conn, start, watchAppState } from '../lib/conn'
 import { newInstall, setNewInstall } from '../lib/install'
 import { noteActivity, watchLock } from '../lib/lock'
+import { watchLinks } from '../lib/openedLink'
 import { mark } from '../lib/perf'
 import { readJson, writeJson } from '../lib/persist'
 import { ui } from '../lib/state'
@@ -23,14 +23,13 @@ import { applyFixture } from '../lib/fixtures'
 import * as UI from 'one/ui'
 import { useDark } from './theme'
 
-export function App({ pairLink }: { pairLink?: string } = {}) {
+export function App() {
   const paired = useStore(conn, (c) => !!c.pairing)
   const tradeKey = useStore(conn, (c) => c.tradeKey)
   const isNew = useStore(newInstall)
   // an open sheet, and what it was told, belong to the server and environment they came from
   const desk = useStore(conn, (c) => `${c.pairing?.serverId} ${c.status?.env}`)
   const dark = useDark()
-  const [link, setLink] = useState<string | undefined>(pairLink)
   const [keyLater, setKeyLater] = useState(() => !!readJson<number>('td.tradekey.later'))
 
   useEffect(() => {
@@ -38,11 +37,7 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
     requestAnimationFrame(() => requestAnimationFrame(() => mark('firstContent')))
     const offs = [watchAppState(), watchLock(), watchCache()]
     void start()
-    const onUrl = (url: string | null) => {
-      if (url && url.startsWith('tastydesk://pair')) setLink(url)
-    }
-    void One.Linking.initialURL().then(onUrl)
-    offs.push(One.Linking.subscribe(onUrl))
+    watchLinks()
     return () => offs.forEach((o) => o())
   }, [])
 
@@ -51,7 +46,7 @@ export function App({ pairLink }: { pairLink?: string } = {}) {
     <TextProbe />
     <div className={dark ? 'td' : 'td td-light'} onPointerDown={noteActivity} style={{ position: 'relative' }}>
       {!paired ? (
-        <Pairing initialLink={link} />
+        <Pairing />
       ) : isNew ? (
         <NewInstallNote onDone={() => setNewInstall(false)} />
       ) : tradeKey === 'setup' && !keyLater ? (

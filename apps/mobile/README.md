@@ -141,8 +141,8 @@ To pair with a local simulator server:
 pnpm server init --env simulator --config /tmp/tdsrv --yes
 pnpm server start --simulator --config /tmp/tdsrv &
 pnpm server pair --config /tmp/tdsrv --permissions read,preview,trade,modify
-# open the printed tastydesk://pair?... link on the simulator (it pairs at once),
-# or paste it into the pairing screen
+# open the printed tastydesk://pair?... link on the simulator (the app shows the
+# server and pairs when you tap Pair), or paste it into the pairing screen
 ```
 
 On the simulator: enrol Touch ID / Face ID under Features › Touch ID / Face ID › Enrolled, or with `xcrun simctl spawn <udid> notifyutil -p com.apple.BiometricKit.enrollmentChanged`. Answer a prompt with Features › Matching Touch, or `notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match`.
@@ -156,6 +156,7 @@ The suites in `tests/*.one.test.ts` drive the real app against a real `tdsrv --s
 | Suite | What it checks |
 |---|---|
 | `pairing` | A wrong code is refused. A pairing link pairs the device (Secure Enclave key), turns on the trade key and goes live. The server lists the device with the right permissions and a trade key. |
+| `pairing` (opened links) | A link opened from outside the app shows the server's address and name and pairs only after Pair; a second link takes the place of the first, and a bad code is refused. While paired, an opened link says so, changes nothing and is not used after Unpair. Any other `tastydesk://` link leaves the app as it was, Settings still open. |
 | `lock` | Locked over the desk and over Settings: only the lock screen can be found, a cancelled or failed check keeps it up, no password field ever appears, and a passing check brings back what was open. |
 | `watchlist` | Prices stream and change. Search suggests JPM; picking it selects it, adds it to the list and goes live. Dragging the first symbol down three rows and back updates the server's saved order. |
 | `ticket` | Bid, mid and ask follow the market. Review first, then the exact send text. An edit drops the review. The send is signed with the trade key (the server's audit log says so), and there is exactly one submit. |

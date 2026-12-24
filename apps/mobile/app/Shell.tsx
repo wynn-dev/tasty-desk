@@ -18,6 +18,7 @@ import { conn } from '../lib/conn'
 import { haptic } from '../lib/haptics'
 import { arrangement, BAR, besideCorners, chooseLayout, cornerHeight, deskBar, deskWidths, dragSash, headerLines, headerRows, noticeRoom, noticesMost, spaceIn, tabText, type DeskSplit, type LayoutInput, type Rect, type Space } from '../lib/layout'
 import { TEST_HOOKS } from '../lib/hooks'
+import { opened } from '../lib/openedLink'
 import { quoteSlots, slotWidth } from '../lib/slots'
 import { screenMoved } from '../lib/orderSheet'
 import { ui, type CompactTab, type SideTab } from '../lib/state'
@@ -142,10 +143,11 @@ export function ConnBadge() {
   )
 }
 
-/** How many notices belong on every screen: a refused connection, an exit a bracket lost, and what became of an order whose ticket is gone from the screen. */
+/** How many notices belong on every screen: a refused connection, a pairing link that was not used, an exit a bracket lost, and what became of an order whose ticket is gone from the screen. */
 const useNotices = () => {
   const failed = useStore(conn, (c) => c.state === 'failed')
-  return useTold() + Number(failed)
+  const link = useStore(opened, (o) => !!o && 'unused' in o)
+  return useTold() + Number(failed) + Number(link)
 }
 
 /** Under a full screen chart the notices take the window's end, and what covers it, from the chart. */
@@ -166,6 +168,7 @@ function Banners({ left = 0, right = 0, foot = 0, height = 0, most }: { left?: n
       ) : null}
       <div className="col scroll" style={{ flex: 'none', maxHeight: most }} data-testid="notices-list">
         <FailedBanner />
+        <UnusedLink />
         {/* first, as it answers what was just done: not below any number of older notices */}
         <Answers />
         <LostExits />
@@ -180,6 +183,23 @@ function FailedBanner() {
   return (
     <div className="banner bannerErr" style={{ flex: 'none' }} data-testid="refused-banner">
       {c.closeCode === 4403 ? 'This iPhone was revoked on the server. Unpair in Settings and pair again.' : c.error ?? 'The server refused this iPhone.'}
+    </div>
+  )
+}
+
+/** A pairing link was opened while this iPhone is paired (lib/openedLink.ts): it changed nothing, and nothing of it is kept. */
+function UnusedLink() {
+  const told = useStore(opened, (o) => !!o && 'unused' in o)
+  const server = useStore(conn, (c) => c.pairing?.serverName ?? c.pairing?.url)
+  if (!told) return null
+  return (
+    <div className="banner bannerWarn" style={{ flex: 'none', padding: '4px 0 4px 12px' }} role="alert" data-testid="link-unused">
+      <span style={{ flex: 1, minWidth: 0 }}>
+        {`A pairing link was opened, but this iPhone is already paired with ${server ?? 'a server'}. Nothing was changed, and the link was not kept. To pair with another server, unpair in Settings first.`}
+      </span>
+      <button type="button" className="iconBtn" style={{ width: 44, minHeight: 44, flex: 'none' }} onClick={() => opened.set(null)} aria-label="Dismiss" data-testid="link-unused-close">
+        ✕
+      </button>
     </div>
   )
 }

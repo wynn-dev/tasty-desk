@@ -222,9 +222,9 @@ export type PriceEffect = 'Debit' | 'Credit'
 
 export interface OrderLeg {
   instrumentType: InstrumentType
-  symbol: string
+  symbol?: string
   quantity: number
-  action: LegAction
+  action?: LegAction
   remainingQuantity?: number
   /** the most of it ever seen filled, when this version shows less */
   filled?: number
@@ -232,14 +232,14 @@ export interface OrderLeg {
 }
 
 /** A leg an order has, and the most it was ever seen to be for (0: never read) and to have filled. `placed`: that is what we placed it for, so all of it. */
-export type LegKnown = Pick<OrderLeg, 'action' | 'symbol' | 'instrumentType' | 'quantity' | 'filled'> & { placed?: boolean }
+export type LegKnown = Required<Pick<OrderLeg, 'action' | 'symbol' | 'instrumentType' | 'quantity'>> & { filled?: number; placed?: boolean }
 
 export interface Order {
   id: string
   accountNumber: string
-  status: OrderStatus
-  orderType: OrderType | string
-  timeInForce: TimeInForce | string
+  status?: OrderStatus
+  orderType?: OrderType | string
+  timeInForce?: TimeInForce | string
   price?: number
   priceEffect?: PriceEffect
   stopTrigger?: number
@@ -826,7 +826,7 @@ export interface IntentPrincipal {
 export interface IntentBrokerOrder {
   id: string
   /** as tastytrade reported it when stored; as orderStatus works it out in a view */
-  status: string
+  status?: string
   /** a cancel lists what its review listed (target), and what else there is since: member (in the same group), replacement (took the place of one of them outside the group; this cancel does not reach it) */
   role?: 'order' | 'trigger' | 'exit' | 'original' | 'replacement' | 'target' | 'member'
   filledQuantity?: number

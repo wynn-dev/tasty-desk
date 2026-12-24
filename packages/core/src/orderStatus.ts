@@ -17,7 +17,7 @@ export const workingRank = (s?: string) => WORKING.get(s ?? '') ?? 0
 
 /** What there is to know of an order (`legs`) or of an intent's order row (`filledQuantity`). */
 export interface OrderVersion {
-  status: string
+  status?: string
   updatedAt?: number
   legs?: OrderLeg[]
   quantity?: number
@@ -34,8 +34,9 @@ export const filledOf = (l: OrderLeg) => (l.fills ?? []).reduce((a, f) => a + f.
 
 /** Do two actions say the same? A plain futures Buy or Sell may come back with its open/close intent. */
 export const sameAction = (a: string, b: string) => a === b || a.startsWith(`${b} to `) || b.startsWith(`${a} to `)
+export const namedLeg = (l: OrderLeg): l is LegKnown => !!l.action && !!l.symbol
 /** Do two names say the same leg? */
-export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) => a.symbol === b.symbol && sameAction(a.action, b.action)
+export const sameLeg = (a: Pick<OrderLeg, 'action' | 'symbol'>, b: Pick<OrderLeg, 'action' | 'symbol'>) => !!a.symbol && a.symbol === b.symbol && !!a.action && !!b.action && sameAction(a.action, b.action)
 
 interface Legs {
   legs: OrderLeg[]
@@ -78,7 +79,7 @@ export function executedLeg(status: string | undefined, l: OrderLeg): number {
 }
 
 /** Do a leg's listed fills add up to what it executed? tastytrade's last report can list fewer than are on record. */
-export const fillsCover = (status: string, l: OrderLeg) => filledOf(l) >= executedLeg(status, l) - QTY_EPS
+export const fillsCover = (status: string | undefined, l: OrderLeg) => filledOf(l) >= executedLeg(status, l) - QTY_EPS
 
 /**
  * The price an order filled at, undefined when it is not known: never from a part of its legs (`wholeOrder`). One leg: the
@@ -88,7 +89,7 @@ export const fillsCover = (status: string, l: OrderLeg) => filledOf(l) >= execut
  * options), on the side the order names. The clients show the number without
  * debit or credit, so a net on the other side, or of a market order, is not shown.
  */
-export function fillPrice(order: Legs & { status: string; priceEffect?: PriceEffect }): number | undefined {
+export function fillPrice(order: Legs & { status?: string; priceEffect?: PriceEffect }): number | undefined {
   const o = wholeOrder(order)
   const averages = o.legs.map((l) => {
     const quantity = filledOf(l)
@@ -103,7 +104,7 @@ export function fillPrice(order: Legs & { status: string; priceEffect?: PriceEff
   if (o.legs.length <= 1) return averages[0]
   const part = (l: OrderLeg) => filledOf(l) / l.quantity
   const whole = o.legs.every((l) => l.instrumentType === o.legs[0].instrumentType && Math.abs(part(l) - part(o.legs[0])) <= QTY_EPS)
-  const net = whole ? signedNet(o.legs, averages) : undefined
+  const net = whole && o.legs.every(namedLeg) ? signedNet(o.legs, averages) : undefined
   return net?.effect === o.priceEffect ? net?.magnitude : undefined
 }
 
@@ -118,7 +119,7 @@ export function executedOf(v: OrderVersion): number {
  * saved. An order that filled completely is Filled, whatever was reported last,
  * unless its reports disagree.
  */
-export function orderStatus(v: OrderVersion): string {
+export function orderStatus(v: OrderVersion): string | undefined {
   const whole = v.legs
     ? v.legs.length > 0 && v.legs.every((l) => l.quantity > 0 && executedLeg(v.status, l) >= l.quantity - QTY_EPS)
     : !!v.quantity && executedOf(v) >= v.quantity - QTY_EPS

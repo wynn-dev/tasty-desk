@@ -18,10 +18,9 @@ import {
   type SeriesType
 } from '@tasty-desk/charts'
 import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
-import { describeOpenOrder } from '@tasty-desk/core/orders'
+import { canChangeOrder, describeOpenOrder } from '@tasty-desk/core/orders'
 import { positionLines } from '@tasty-desk/core/pnl'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
-import { wholeOrder } from '@tasty-desk/core/orderStatus'
 import { nameOf } from '@tasty-desk/core/symbols'
 import type { Candle, Instrument } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
@@ -43,7 +42,7 @@ import { ui } from '../lib/state'
 import { useStore } from '../lib/store'
 import { useCandles, useQuoteSubs, useTicks } from '../lib/subs'
 import { leftOf, orderPrice } from '../lib/ticket'
-import { lineLabel, linePrice } from '../lib/orderRows'
+import { lineLabel, linePrice, ordersForChart } from '../lib/orderRows'
 import { snapLines } from '../lib/ticks'
 import { QuoteStats } from './QuoteStats'
 import { SymbolSearch } from './SymbolSearch'
@@ -228,14 +227,7 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   const c = useStore(conn)
   const gate = tradeGate(c)
   const { working } = useOrders()
-  const ordersHere = useMemo(
-    () =>
-      working.filter((o) => {
-        const { legs } = wholeOrder(o)
-        return legs.length === 1 && legs[0].symbol === symbol.symbol && (o.price !== undefined || o.stopTrigger !== undefined)
-      }),
-    [working, symbol.symbol]
-  )
+  const ordersHere = useMemo(() => ordersForChart(working, symbol.symbol), [working, symbol.symbol])
   const table = useTicks([symbol])
   // a dragged line stays where it was let go until its sheet closes; then the account's prices are drawn again
   const asked = useStore(orderSheet, (s) => s?.kind === 'change')
@@ -249,14 +241,14 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     engine.setPositions(positionLines(acct?.positions ?? [], symbol.symbol))
     engine.setOrders(
       ordersHere.map((o) => {
-        const [leg] = wholeOrder(o).legs
+        const [leg] = o.legs
         return {
           id: o.id,
           price: linePrice(o)!,
           quantity: leftOf(o, leg),
           side: leg.action.startsWith('Buy') ? 'buy' : 'sell',
           label: lineLabel(o),
-          draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,
+          draggable: gate.canModify && canChangeOrder(o) && snaps && orderPrice(o) !== undefined,
           cancellable: false
         }
       })

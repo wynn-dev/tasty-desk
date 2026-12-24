@@ -246,15 +246,15 @@ export function chainMarks(positions: readonly Position[], orders: readonly Orde
     const { legs } = wholeOrder(o)
     for (const l of legs) {
       const quantity = leftOf(o, l)
-      if (!isOption(l.instrumentType) || !(quantity > 0)) continue
+      if (!l.symbol || !l.action || !isOption(l.instrumentType) || !(quantity > 0)) continue
       at(l.symbol).orders.push({
         id: o.id,
         side: l.action.startsWith('Buy') ? 'buy' : 'sell',
         quantity,
         price: o.price,
         effect: o.priceEffect,
-        type: o.orderType,
-        tif: o.timeInForce,
+        type: o.orderType ?? 'Type unknown',
+        tif: o.timeInForce ?? 'TIF unknown',
         status: orderStatusText(o),
         legs: legs.length
       })

@@ -1,6 +1,8 @@
 // Change a working order's price: from its price button in Orders, or by
 // dragging its line on the chart. Reviewed on the server first; then Face ID /
 // Touch ID signs exactly the reviewed change.
+import { namedLeg } from '@tasty-desk/core/orderStatus'
+import { canChangeOrder } from '@tasty-desk/core/orders'
 import type { Order } from '@tasty-desk/core/types'
 import { One } from 'one'
 import * as UI from 'one/ui'
@@ -41,7 +43,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const next = parsePrice(text) ?? NaN
   const working = useOrders().working.some((x) => x === live)
   // an order does not carry its tick: no stepping until the server has said it
-  const inst = order.legs[0]
+  const inst = order.legs[0] && namedLeg(order.legs[0]) ? order.legs[0] : undefined
   const table = useTicks([inst])
   const sending = phase.kind === 'sending'
   const shape = useStore(windowShape)
@@ -118,7 +120,7 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
                   type="button"
                   className="btn btnPrimary"
                   style={{ flex: 2, minHeight: 48 }}
-                  disabled={!working || !gate.canPreview || !(next >= 0) || next === old || phase.kind === 'reviewing'}
+                  disabled={!working || !canChangeOrder(o) || !gate.canPreview || !(next >= 0) || next === old || phase.kind === 'reviewing'}
                   data-testid="change-review"
                   onClick={() => {
                     One.Keyboard.dismiss()

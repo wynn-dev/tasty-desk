@@ -11,6 +11,7 @@
 import { bracketExits } from '@tasty-desk/core/brackets'
 import { shownVersion } from '@tasty-desk/core/cancels'
 import { orderNow } from '@tasty-desk/core/changed'
+import { canChangeOrder } from '@tasty-desk/core/orders'
 import { isDone } from '@tasty-desk/core/orderStatus'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { AgentApproval, Order, OrderIntent, OrderType, TimeInForce } from '@tasty-desk/core/types'
@@ -324,7 +325,7 @@ export const editChange = () => changeFlow.edit()
 
 /** Have the server check and store a new price for a working order (same legs, type and time in force). */
 export async function reviewChange(o: Order, price: number): Promise<void> {
-  if (!o.editable) return changeFlow.fail(['tastytrade does not allow changing this order right now'])
+  if (!canChangeOrder(o)) return changeFlow.fail(['tastytrade does not allow changing this order right now'])
   changing = { accountNumber: o.accountNumber, id: o.id, material: materialOf(o) }
   const stop = o.orderType === 'Stop'
   await changeFlow.review(

@@ -127,7 +127,7 @@ function roleWords(o: Order): string[] {
 }
 
 /** Under a working order's legs: its number first, which alone tells two equal orders apart. "#77 · Stop loss · STOP · GTC · Live" */
-export const rowWords = (o: Order, state: string = orderStatusText(o)) => [`#${o.id}`, ...roleWords(o), o.orderType.toUpperCase(), tifWords(o), state].join(' · ')
+export const rowWords = (o: Order, state: string = orderStatusText(o)) => [`#${o.id}`, ...roleWords(o), o.orderType?.toUpperCase() ?? 'TYPE UNKNOWN', tifWords(o), state].join(' · ')
 
 /** An agent's request in words: every line the server wrote about the exact intent. */
 export const describeApproval = (a: AgentApproval) => `APPROVE on ${a.env}: ${[a.title, ...a.lines].join(' · ')}`
@@ -146,7 +146,7 @@ export function asChanged(d: TicketDraft, { order, takeProfit, stopLoss }: Chang
   // each field has the exit that is of its type now: a stop changed to a limit is no stop loss any more
   const exits =
     takeProfit || stopLoss
-      ? { takeProfit: [takeProfit, stopLoss].find((x) => x?.orderType === 'Limit')?.price, stopLoss: [stopLoss, takeProfit].find((x) => x?.orderType.startsWith('Stop'))?.stopTrigger }
+      ? { takeProfit: [takeProfit, stopLoss].find((x) => x?.orderType === 'Limit')?.price, stopLoss: [stopLoss, takeProfit].find((x) => x?.orderType?.startsWith('Stop'))?.stopTrigger }
       : d.bracket
   const next: TicketDraft = {
     ...d,

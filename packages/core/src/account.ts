@@ -47,6 +47,7 @@ export function legsOf(o: Order): LegKnown[] {
   const legs = new Map<string, LegKnown>()
   if (unreadOf(o, ['legs']).length) return []
   for (const { action, symbol, instrumentType, quantity } of o.legs) {
+    if (!action || !symbol) return []
     const same = legs.get(legName({ action, symbol }))
     legs.set(legName({ action, symbol }), { action, symbol, instrumentType, quantity: quantity + (same?.quantity ?? 0) })
   }
@@ -179,7 +180,9 @@ class OrderMemory implements OrderBook {
 
 /** An order as everyone sees it (`orderStatus`), without what only this store needs. One that filled was not rejected. */
 function shown({ localAt: _l, settled: _s, beforeUpgrade: _b, ...o }: Order): Order {
-  const status = orderStatus(o) as OrderStatus
+  // A first report may be unreadable even before there is an earlier one to disagree with.
+  if (!o.uncertain && o.legs.some((l) => !l.action || !l.symbol)) o.uncertain = "a leg's action or symbol is not known"
+  const status = orderStatus(o) as Order['status']
   return { ...o, status, rejectReason: status === 'Filled' ? undefined : o.rejectReason }
 }
 
@@ -344,7 +347,7 @@ export class AccountStore {
    * and the last read that counts towards settling it. Only mergeOrder settles
    * one: it outlives the order's removal from the list.
    */
-  private orderConflicts = new Map<string, { kept: string; other: string; read?: Order }>()
+  private orderConflicts = new Map<string, { kept?: string; other?: string; read?: Order }>()
   /** counts reads, reports, removals and complete resyncs (see readMark) */
   private markSeq = 0
   /** markSeq of the latest complete resync: a read asked for before it cannot list an order it left out */
@@ -661,7 +664,7 @@ export class AccountStore {
    * at once), or undefined.
    */
   get unavailable(): string | undefined {
-    for (const [id, c] of this.orderConflicts) return `Order ${id} was reported as both ${c.kept} and ${c.other}, and tastytrade has not settled which is right`
+    for (const [id, c] of this.orderConflicts) return `Order ${id} was reported as both ${c.kept ?? 'unknown'} and ${c.other ?? 'unknown'}, and tastytrade has not settled which is right`
     if (!this.conflicts.size) return undefined
     const keys = [...this.conflicts.keys()].map((k) => k.split('|')[1]).join(', ')
     return `Position ${keys} is ambiguous (closed and reopened without timestamps); resyncing it from tastytrade`
@@ -981,7 +984,7 @@ export class AccountStore {
    */
   private unsized(o: Order, known: readonly LegKnown[]): string | undefined {
     if (o.status === 'Filled' || this.sized.has(o.id) || known.some((l) => l.placed)) return undefined
-    return orderStatus({ ...this.known(o), uncertain: undefined }) === 'Filled' ? `one says ${o.status} with nothing left to fill` : undefined
+    return orderStatus({ ...this.known(o), uncertain: undefined }) === 'Filled' ? `one says ${o.status ?? 'status unknown'} with nothing left to fill` : undefined
   }
 
   /** An order with everything on record as executed. */
@@ -1142,4 +1145,4 @@ export class AccountStore {
   }
 }
 
-export const ORDER_STATUS_RANK = (s: OrderStatus | string) => rank(s)
+export const ORDER_STATUS_RANK = (s?: OrderStatus | string) => rank(s)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { bracketExits, sameNotice, type BracketFacts } from '../src/brackets'
-import { isDone } from '../src/orderStatus'
+import { isDone, namedLeg } from '../src/orderStatus'
 import { keepTakenOn } from '../src/replaced'
 import type { IntentBrokerOrder, Order, OrderIntent } from '../src/types'
 
@@ -257,7 +257,7 @@ describe('the exits a bracket asked for and no longer has', () => {
       const i = bracket([entry('Live'), sl('Contingent')].map(row), [{ 'order-type': 'Stop', legs: [fut('Sell')] }])
       const first = inAccount(entry('Live'), { legs: [fut('Buy to Open')] })
       const stop = inAccount(sl('Contingent'), { legs: [fut('Sell to Close')] })
-      const lacks = { ...stop, legs: [], uncertain: 'one leaves out a leg', missingLegs: stop.legs }
+      const lacks = { ...stop, legs: [], uncertain: 'one leaves out a leg', missingLegs: stop.legs.filter(namedLeg) }
       const doubt = bracketExits(i, { orders: [first, lacks], intents: [] }, undefined, LATER)
       expect(doubt.lost.map((l) => l.brief)).toEqual(['Stop loss not confirmed · #50'])
       expect(doubt.facts.entries).toEqual(['1'])

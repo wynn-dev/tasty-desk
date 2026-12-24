@@ -37,7 +37,10 @@ const CANCEL_RESULT_TEXT: Record<CancelResult, string> = {
 type BrokerOrder = NonNullable<OrderIntent['broker']>['orders'][number]
 
 /** An order of a cancel as it is: "#1000 filled 5 of 10 (Cancelled)", or "#1001 Expired" when nothing filled. */
-export const cancelledOrderText = (o: BrokerOrder) => `#${o.id} ${o.filledQuantity ? `filled ${quantityText(o.filledQuantity)}${o.quantity ? ` of ${quantityText(o.quantity)}` : ''} (${o.status})` : o.status}`
+export function cancelledOrderText(o: BrokerOrder) {
+  const status = o.status ?? 'status unknown'
+  return `#${o.id} ${o.filledQuantity ? `filled ${quantityText(o.filledQuantity)}${o.quantity ? ` of ${quantityText(o.quantity)}` : ''} (${status})` : status}`
+}
 export const hasFill = (o: BrokerOrder) => !!o.filledQuantity || o.status === 'Filled'
 
 /** What happened to the orders of a cancel: "partly filled, rest expired · #1000 filled 5 of 10 (Expired)". */
@@ -46,6 +49,6 @@ export function cancelResultText(i: OrderIntent): string {
   const result = i.broker?.cancelResult
   const check = result === 'mixed' && orders.some(hasFill) && 'check positions'
   const partly = result === 'partial' && orders.find(hasFill)
-  const rest = partly ? `, rest ${partly.status.toLowerCase()}` : ''
+  const rest = partly ? `, rest ${partly.status?.toLowerCase() ?? 'unknown'}` : ''
   return [result && `${CANCEL_RESULT_TEXT[result] ?? result}${rest}`, ...orders.map(cancelledOrderText), check].filter(Boolean).join(' · ')
 }

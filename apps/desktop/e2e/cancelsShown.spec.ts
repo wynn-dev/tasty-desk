@@ -26,7 +26,7 @@ type Phone = Awaited<ReturnType<typeof pairPhone>>
 const trader = (server: SimServer) => pairPhone(server, 'read,preview,trade,modify')
 
 /** What is working on the server, whatever this desktop shows. */
-const working = async (phone: Phone) => (await phone.call('account.snapshot', { accountNumber: ACCOUNT })).orders.filter((o) => ['Live', 'Received', 'Contingent'].includes(o.status))
+const working = async (phone: Phone) => (await phone.call('account.snapshot', { accountNumber: ACCOUNT })).orders.filter((o) => ['Live', 'Received', 'Contingent'].includes(o.status ?? ''))
 
 /** A bracket (entry, take profit, stop loss) placed on another device; its three orders by type. */
 async function bracket(phone: Phone) {

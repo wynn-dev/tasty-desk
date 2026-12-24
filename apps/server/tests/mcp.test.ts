@@ -1,5 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { legReports } from '../../../packages/core/tests/orderReports'
 import { mapOrder, mapPosition } from '@tasty-desk/core'
 import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
@@ -257,6 +258,39 @@ describe('tool permissions', () => {
     for (const key of ['multiplier', 'marketValue', 'unrealizedPnl']) expect(missing).not.toHaveProperty(key)
     expect(complete).toMatchObject({ multiplier: 100, marketValue: 19900, unrealizedPnl: -100 })
   })
+
+  it('get_orders keeps an order without a readable type cancellable alongside a complete one', async () => {
+    const { ctx } = toolContext()
+    const snapshot = ctx.session().snapshot('A1')
+    const report = (id: number, type?: unknown) => mapOrder({
+      id, 'account-number': 'A1', status: 'Live', 'order-type': type, 'time-in-force': 'Day', price: 21, 'price-effect': 'Debit',
+      cancellable: true, editable: true, legs: [{ symbol: 'AMD', 'instrument-type': 'Equity', action: 'Buy to Open', quantity: 10, 'remaining-quantity': 5 }]
+    })
+    ctx.session().snapshot = () => ({ ...snapshot, orders: [report(1), report(2, {}), report(3, 'Limit')] })
+    const [missing, unreadable, other] = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
+    for (const o of [missing, unreadable]) {
+      expect(o).not.toHaveProperty('orderType')
+      expect(o).toMatchObject({ status: 'Live', price: 21, editable: false, cancellable: true })
+      expect(o.legs[0].remainingQuantity).toBe(5)
+    }
+    expect(other).toMatchObject({ id: '3', orderType: 'Limit', editable: true, cancellable: true })
+  })
+
+  for (const { field, how, order, other } of legReports) {
+    it(`get_orders keeps both orders when ${field} is ${how}`, async () => {
+      const { ctx } = toolContext()
+      const snapshot = ctx.session().snapshot('A1')
+      const list = async (...orders: Order[]) => {
+        ctx.session().snapshot = () => ({ ...snapshot, orders })
+        return json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
+      }
+      const [incomplete, complete] = await list(order, other)
+      expect(complete).toEqual((await list(other))[0])
+      expect(incomplete).toMatchObject({ id: '81', editable: false, cancellable: true, status: expect.stringContaining('unconfirmed') })
+      expect(incomplete.legs[0].action).toBe(order.legs[0]!.action)
+      expect(incomplete.legs[0].symbol).toBe(order.legs[0]!.symbol)
+    })
+  }
 
   it('get_orders keeps the fill quantity without inventing a price', async () => {
     const { ctx } = toolContext()

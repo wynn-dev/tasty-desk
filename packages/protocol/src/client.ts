@@ -133,6 +133,7 @@ export class TastyDeskClient {
   private attempt = 0
   private stopped = true
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private lastRx = 0
   private heartbeatMs = 15_000
@@ -238,21 +239,25 @@ export class TastyDeskClient {
     this.stopped = true
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
     this.reconnectTimer = null
-    this.stopHeartbeat()
+    this.stopConnectionTimers()
+    this.closeSocket(1000, 'client closed')
+    this.failPending()
+    this.pairing?.reject(new Error('Pairing cancelled'))
+    this.pairing = null
+    this.setState('idle')
+  }
+
+  private closeSocket(code: number, reason: string) {
     const ws = this.ws
     this.ws = null
     if (ws) {
       ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
       try {
-        ws.close(1000, 'client closed')
+        ws.close(code, reason)
       } catch {
         /* already closed */
       }
     }
-    this.failPending()
-    this.pairing?.reject(new Error('Pairing cancelled'))
-    this.pairing = null
-    this.setState('idle')
   }
 
   private open() {
@@ -268,6 +273,12 @@ export class TastyDeskClient {
     }
     ws.binaryType = 'arraybuffer'
     this.ws = ws
+    // Allow time for the connection and the server's 15 s sign-in window.
+    // A silent socket may never deliver hello, ready or even a close event.
+    this.handshakeTimer = setTimeout(() => {
+      this.closeSocket(CLOSE.timeout, 'handshake timeout')
+      this.onDropped(CLOSE.timeout, 'Timed out connecting to the server')
+    }, 30_000)
     this.lastRx = Date.now()
     ws.onopen = () => {
       this.lastRx = Date.now()
@@ -303,7 +314,7 @@ export class TastyDeskClient {
   }
 
   private onDropped(code: number, reason: string) {
-    this.stopHeartbeat()
+    this.stopConnectionTimers()
     this.failPending()
     if (this.pairing) {
       const p = this.pairing
@@ -314,6 +325,8 @@ export class TastyDeskClient {
       return
     }
     if (this.stopped) return
+    // 0.2.1 used 4401 for this one timeout as well as actual refusals.
+    if (this._state === 'authenticating' && code === CLOSE.authFailed && reason === 'Authentication timed out') code = CLOSE.timeout
     if (FATAL_CLOSE_CODES.includes(code)) {
       this.stopped = true
       this.setState('failed', reason || 'The server refused this device', code)
@@ -350,20 +363,11 @@ export class TastyDeskClient {
   }
 
   private startHeartbeat() {
-    this.stopHeartbeat()
+    this.stopConnectionTimers()
     this.heartbeatTimer = setInterval(() => {
       if (Date.now() - this.lastRx > this.heartbeatMs * 2.5) {
         this.opts.log?.('server went quiet; reconnecting')
-        const ws = this.ws
-        if (ws) {
-          this.ws = null
-          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null
-          try {
-            ws.close(CLOSE.timeout, 'heartbeat timeout')
-          } catch {
-            /* ignore */
-          }
-        }
+        this.closeSocket(CLOSE.timeout, 'heartbeat timeout')
         this.onDropped(CLOSE.timeout, 'Server stopped responding')
         return
       }
@@ -371,7 +375,9 @@ export class TastyDeskClient {
     }, this.heartbeatMs)
   }
 
-  private stopHeartbeat() {
+  private stopConnectionTimers() {
+    if (this.handshakeTimer) clearTimeout(this.handshakeTimer)
+    this.handshakeTimer = null
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer)
     this.heartbeatTimer = null
   }

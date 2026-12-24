@@ -41,6 +41,8 @@ export interface Transport {
   accessToken(): Promise<string>
   /** Make sure the next mutation can go out without refreshing the token. */
   prepareMutation?(): Promise<void>
+  /** A refusal of the shared login invalidates even accounts that already loaded. */
+  readonly loginError?: ApiError | null
   close(): void
 }
 
@@ -95,13 +97,14 @@ type FetchLike = (input: string, init: RequestInit) => Promise<Response>
 export class HttpTransport implements Transport {
   private token: { value: string; expiresAt: number } | null = null
   private refreshing: Promise<string> | null = null
+  private refusal: ApiError | null = null
   private closed = false
   private fetchImpl: FetchLike
 
   constructor(
     private env: Exclude<Env, 'mock'>,
     private creds: { clientSecret: string; refreshToken: string },
-    private onAuthError: (e: Error) => void,
+    private onLoginRefused: (e: ApiError) => void,
     opts: { fetch?: FetchLike; base?: string } = {}
   ) {
     this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init))
@@ -118,7 +121,12 @@ export class HttpTransport implements Transport {
     this.closed = true
   }
 
+  get loginError() {
+    return this.refusal
+  }
+
   async accessToken(force = false, marginMs = 60_000): Promise<string> {
+    if (this.refusal) throw this.refusal
     if (!force && this.token && this.token.expiresAt - Date.now() > marginMs) return this.token.value
     if (!this.refreshing) {
       this.refreshing = this.refresh().finally(() => {
@@ -135,6 +143,15 @@ export class HttpTransport implements Transport {
   /** The current token if it has at least `marginMs` left, synchronously. */
   private readyToken(marginMs: number): string | undefined {
     return this.token && this.token.expiresAt - Date.now() > marginMs ? this.token.value : undefined
+  }
+
+  private onAuthError(err: ApiError) {
+    // Temporary failures belong to the request. The next read or heartbeat
+    // can refresh again. Only a refused login needs a new set of credentials.
+    if (err.status !== 400 && err.status !== 401) return
+    this.token = null
+    this.refusal = err
+    this.onLoginRefused(err)
   }
 
   private async refresh(): Promise<string> {

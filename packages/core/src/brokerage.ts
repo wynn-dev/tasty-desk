@@ -42,8 +42,9 @@ export interface BrokerageOptions {
   resyncRetryMs?: number
 }
 
-/** Retries of a failed post-subscription resync before the account stays unavailable (M6). */
-const RESYNC_RETRIES = 4
+// Multiples of the first retry delay (2 seconds). After the quick tries, wait a minute.
+const RESYNC_WAITS = [1, 2, 4, 8]
+const RESYNC_MAX_WAIT = 30
 /** The wait between two reads of an order that is not clear doubles up to this many times the first one (2 s to 1 min). */
 const CONFLICT_MAX_WAIT = 30
 /** Orders in doubt that are asked for at the same time. */
@@ -315,8 +316,9 @@ export class Brokerage {
   readonly epoch = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
   private stores = new Map<string, AccountStore>()
   private acctStream: AccountStreamer | null = null
-  /** accounts whose resync landed on the current stream connection; a disconnect starts a new set */
+  /** accounts whose resync landed on the current stream connection; cleared on disconnect */
   private synced = new Set<string>()
+  private retries = new Map<string, { timer?: ReturnType<typeof setTimeout>; error: string }>()
   /** the running refetch of each order in conflict; a new conflict starts a new one */
   private refetches = new Map<string, symbol>()
   /** the read of each of those that is out now */
@@ -408,6 +410,8 @@ export class Brokerage {
       }
       const results = await Promise.allSettled([...this.stores.values()].map((s) => s.resync()))
       if (this.disposed) return
+      // A refused refresh applies to every account, even if some reads already succeeded.
+      if (this.transport.loginError) throw this.transport.loginError
       // In doubt since an earlier session, and nothing told of them now.
       for (const [acct, store] of this.stores) for (const o of store.records()) if (o.uncertain && !this.refetches.has(`${acct}|${o.id}`)) void this.refetchOrder(acct, o.id)
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
@@ -431,7 +435,12 @@ export class Brokerage {
         if (orders.length) this.opts.onOrders?.(acct, orders)
       },
       (s, err) => {
-        if (s !== 'connected') this.synced = new Set()
+        if (s !== 'connected') {
+          this.synced.clear()
+          for (const retry of this.retries.values()) clearTimeout(retry.timer)
+          this.retries.clear()
+          for (const store of this.stores.values()) store.onResync = undefined
+        }
         this.accountState = s
         this.accountError = err
         this.reportAccount()
@@ -439,7 +448,7 @@ export class Brokerage {
       (accts) => {
         // Resync after every acknowledged (re)subscription: anything could
         // have happened while the stream was down.
-        for (const acct of accts) this.resyncAfterSubscribe(acct, 0)
+        accts.forEach((acct, i) => this.resyncAfterSubscribe(acct, i / accts.length))
       },
       this.opts.streamer
     )
@@ -465,9 +474,10 @@ export class Brokerage {
     if (this.disposed) return
     const stale = [...this.lists].filter(([, s]) => s.failures >= LIST_FAILURES)
     const warning = stale.length > 0 && this.accountState === 'connected'
+    const retry = this.retries.values().next().value
     this.opts.onStatus({
       account: warning ? 'error' : this.accountState,
-      accountError: this.accountError ?? (warning ? `Orders may not be current for ${stale.map(([acct]) => acct).join(', ')}` : undefined),
+      accountError: this.accountError ?? retry?.error ?? (warning ? `Orders may not be current for ${stale.map(([acct]) => acct).join(', ')}` : undefined),
       staleOrders: stale.length ? Object.fromEntries(stale.map(([acct, s]) => [acct, s.last])) : undefined
     })
   }
@@ -483,7 +493,7 @@ export class Brokerage {
       this.listIndex = (this.listIndex + 1) % this.accounts.length
       this.nextList += interval
       const store = this.store(acct)
-      // The stream can be down or its resync retries exhausted while REST works.
+      // The stream can be down or a full resync still pending while the list works.
       if (store.resyncInFlight || this.lists.get(acct)?.reading) continue
       const asOf = store.readMark
       void this.api.liveOrders(acct).then(
@@ -493,35 +503,50 @@ export class Brokerage {
     } while (now >= this.nextList)
   }
 
-  /**
-   * A resync after a (re)subscription. A failure is never swallowed: it is
-   * reported, the account stays unavailable for trading (lastError), and it
-   * is retried with backoff a bounded number of times (M6). Success counts
-   * only for the connection it was asked for (`synced`): a coalesced call
-   * resolves after the run that started after it.
-   */
-  private resyncAfterSubscribe(acct: string, attempt: number, synced = this.synced) {
+  /** Follow one full refresh at a time for the life of this subscription.
+   * A manual refresh takes over the pending retry. A disconnect detaches watch,
+   * so even a late answer cannot arm a timer or clear a newer warning. */
+  private resyncAfterSubscribe(acct: string, offset: number) {
     const store = this.stores.get(acct)
-    // A dropped connection's retries end with it: the next one resyncs itself.
-    if (!store || this.disposed || synced !== this.synced) return
-    store.resync().then(
-      () => {
-        synced.add(acct)
-        if (this.disposed) return
-        if (attempt > 0) {
-          this.accountError = undefined
+    if (!store || this.disposed) return
+    let attempt = 0
+    const watch = (run: Promise<void>) => {
+      clearTimeout(this.retries.get(acct)?.timer)
+      run.then(
+        () => {
+          if (store.onResync !== watch) return
+          attempt = 0
+          this.synced.add(acct)
+          if (this.retries.delete(acct)) this.reportAccount()
+          this.opts.onResynced?.(acct)
+        },
+        (e) => {
+          if (store.onResync !== watch) return
+          const error = `Account ${acct} did not load its latest state (${(e as Error).message})`
+          const refused = () => {
+            store.onResync = undefined
+            this.retries.set(acct, { error })
+            this.reportAccount()
+          }
+          if (this.transport.loginError) return refused()
+          // HTTP has already backed off and retried a rate-limited read.
+          if (e instanceof ApiError && e.status === 429) attempt = RESYNC_WAITS.length
+          const delay = RESYNC_WAITS[attempt++] ?? RESYNC_MAX_WAIT
+          // Stagger the accounts over the next second.
+          const timer = setTimeout(() => {
+            if (store.onResync !== watch) return
+            if (this.transport.loginError) return refused()
+            void store.resync()
+          }, (this.opts.resyncRetryMs ?? 2000) * (delay + offset / 2))
+          this.retries.set(acct, { timer, error: `${error}. Retrying.` })
           this.reportAccount()
         }
-        this.opts.onResynced?.(acct)
-      },
-      (e) => {
-        if (this.disposed) return
-        const last = attempt >= RESYNC_RETRIES
-        this.accountError = `Account ${acct} failed to resync${last ? '' : `, retrying (${attempt + 1}/${RESYNC_RETRIES})`}: ${(e as Error).message}`
-        this.reportAccount()
-        if (!last) setTimeout(() => this.resyncAfterSubscribe(acct, attempt + 1, synced), (this.opts.resyncRetryMs ?? 2000) * 2 ** attempt)
-      }
-    )
+      )
+    }
+    // A read already in flight must run again after this acknowledgement.
+    const run = store.resync()
+    store.onResync = watch
+    watch(run)
   }
 
   stop() {

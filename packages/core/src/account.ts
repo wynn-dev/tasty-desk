@@ -424,12 +424,15 @@ export class AccountStore {
     this.listAsked = asOf
     // Working orders the live list no longer has, not heard of since before the
     // resync started, are stale; a read that came in meanwhile does not keep
-    // them. Terminal ones age out in prune().
+    // them. Terminal ones age out in prune(). But a list that shows an
+    // order working whose place one of them took is older than that one.
+    const working = new Set(orders.filter((o) => !isTerminal(o.status)).map((o) => o.id))
+    const newer = (id: string) => [...this.lineage(id).keys()].some((x) => x !== id && working.has(x))
     for (const [id, o] of this.orders) {
       if (seen.has(id) || isTerminal(o.status)) continue
       // One whose reports disagree stays until a read of it asked for now says what it is.
       if (o.uncertain) this.unclearAt.set(id, this.listedSeq)
-      else if ((this.heard.get(id) ?? 0) < asOf) this.dropOrder(id)
+      else if ((this.heard.get(id) ?? 0) < asOf && !newer(id)) this.dropOrder(id)
     }
   }
 

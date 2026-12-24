@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AccountStore, compareVersions, withFills } from '../src/account'
 import { executedOf, orderStatus, orderStatusText } from '../src/orderStatus'
+import { workingOrders } from '../src/replaced'
 import type { Transport } from '../src/api/http'
 import { mapOrder, TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
@@ -551,6 +552,29 @@ describe('S5: a conflict is refetched ever more slowly and blocks the account un
     store.observeOrder(mapOrder(live), store.readMark)
     store.upsertOrder(mapOrder({ ...live, id: 10 }))
     expect(b.snapshot('A1').orders.map((o) => o.id).sort()).toEqual(['10', '7'])
+  })
+
+  it('an older list, with a replaced order back in it and without the one in its place, does not drop that one', async () => {
+    const { b, ctl, socket } = await synced()
+    const store = b.store('A1')
+    const now = Date.now()
+    // 7 was changed to 8, and 8 to 9
+    socket().order({ ...raw('Cancelled', { at: now + 200 }), id: 8, 'replaces-order-id': 7 })
+    socket().order({ ...raw('Live', { at: now + 300 }), id: 9, 'replaces-order-id': 8 })
+    // has nothing to do with them
+    socket().order({ ...raw('Live', { at: now + 300 }), id: 10 })
+    await tick(10)
+    const list = async (orders: unknown[]) => {
+      ctl.hold = true
+      const p = store.resync()
+      ctl.lives.at(-1)!.ok(orders)
+      await p
+      const { orders: sent } = b.snapshot('A1')
+      return { sent: sent.map((o) => o.id).sort(), working: workingOrders({ orders: sent, intents: [] }).map((o) => o.id) }
+    }
+    expect(await list([raw('Live', { at: now + 100 })])).toEqual({ sent: ['7', '8', '9'], working: ['9'] })
+    // that list says that 7 ended, so it is not older: 9 is gone
+    expect((await list([raw('Cancelled', { at: now + 200 })])).sent).toEqual(['7', '8'])
   })
 
   // By what was asked for and heard first, and never by the clock: that may stand still between the two, or be set back.

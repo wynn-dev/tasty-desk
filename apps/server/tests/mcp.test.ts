@@ -192,8 +192,7 @@ function toolContext(over: Partial<AgentSettings> = {}): Ctx {
     chain: async () => ({ underlying: 'X', instrumentType: 'Equity Option', sharesPerContract: 100, expirations: [] }),
     accounts: () => f.broker.accounts,
     snapshot: (a) => ({ accountNumber: a, accounts: f.broker.accounts, positions: [], orders: [] }),
-    todayOrders: async () => [],
-    orderRecords: () => []
+    todayOrders: async () => []
   }
   const ctx: ToolContext = {
     session: () => session,
@@ -288,7 +287,7 @@ describe('tool permissions', () => {
       expect({ cancellable: first.cancellable, editable: first.editable }).toEqual({ cancellable: may, editable: may })
     })
 
-  it('get_orders: an older list of the live orders does not bring back one that was replaced', async () => {
+  it('get_orders: an older list of the live orders does not bring back one that was replaced, nor hide the one in its place', async () => {
     const c = toolContext()
     const order = (id: string, over: Partial<Order> = {}) =>
       ({ id, accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'GTC', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: 2, fills: [] }], cancellable: true, editable: true, ...over }) as Order
@@ -296,14 +295,12 @@ describe('tool permissions', () => {
     const store = new AccountStore('A1', { balances: async () => ({}), positions: async () => [], liveOrders: async () => ({ orders: lists.shift()! }) } as never, {} as never, c.ctx.session().accounts, () => {})
     const s = c.ctx.session()
     s.snapshot = () => store.snapshot()
-    s.orderRecords = () => store.records()
     s.todayOrders = async () => [order('1')]
     const get = async (status: string) => json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status })).map((o: Order) => [o.id, o.status])
     await store.resync()
     expect(await get('working')).toEqual([['2', 'Live']])
     await store.resync()
-    expect(store.snapshot().orders.map((o) => o.id)).toEqual(['1'])
-    expect(await get('working')).toEqual([])
+    expect(await get('working')).toEqual([['2', 'Live']])
     expect(await get('today')).toEqual([['1', 'Replaced by #2 · its end and any last fills not reported yet']])
     store.dispose()
   })

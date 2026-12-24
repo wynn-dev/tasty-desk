@@ -8,11 +8,11 @@ import type { ChainExpiration, Instrument, OptionChain } from '@tasty-desk/core/
 import * as UI from 'one/ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { openFollowed, select, selection, spotOf, useMetrics, useSpot, useStripSamples } from '../lib/analytics'
-import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, volTools, windowIsOff } from '../lib/chain'
+import { chainHead, chainText, chainWindow, chosenColumns, expiryDate, fitColumns, HEAD, openingOf, optionDecimals, volTools, windowIsOff } from '../lib/chain'
 import { call, conn } from '../lib/conn'
 import { exactPx, px } from '../lib/format'
 import { haptic } from '../lib/haptics'
-import { STRATEGIES, buildStrategy, riskMarketOf } from '../lib/options'
+import { STRATEGIES, atmIndex, buildStrategy, riskMarketOf } from '../lib/options'
 import { useFresh } from '../lib/quotes'
 import { aside, stagedBar, stageStrategy, tapStrike, undoNewOrder, waiting } from '../lib/staging'
 import { multiLeg, settings, ticket, ui, type ChainMode, type SideTab, type VolViewId } from '../lib/state'
@@ -153,7 +153,12 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
   const top = rows.length ? rows[rows.length - 1].strike : 0
   const rowText = chainText(height, text)
   const { marks, markWidth } = useChainMarks(rows)
-  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width, Math.min(top, spot ?? top), rowText, markWidth), [chosen, width, top, spot === undefined, rowText, markWidth])
+  const decimals = optionDecimals(exp.tickSizes ?? chain.tickSizes)
+  const fit = useMemo(() => fitColumns(chosenColumns(chosen), width, Math.min(top, spot ?? top), rowText, markWidth, decimals), [chosen, width, top, spot === undefined, rowText, markWidth, decimals])
+
+  // near an end of the list some strategies have no strikes to be built from
+  const atm = atmIndex(exp.strikes, spot)
+  const buildable = useMemo(() => STRATEGIES.map((s) => ({ ...s, ok: buildStrategy(s.id, chain, exp, exp.strikes[atm]?.strike).length > 0 })), [chain, exp, atm])
 
   const onStage = useCallback(
     (inst: Instrument, side: 'buy' | 'sell') => {
@@ -231,15 +236,19 @@ function Loaded({ und, chain, width, height, mode, onTrade }: { und: Instrument;
                 <button type="button" className={multi ? 'chip chipOn' : 'chip'} onClick={() => multiLeg.set((m) => !m)} data-testid="chain-multi">
                   MULTI-LEG
                 </button>
-                {STRATEGIES.map((s) => (
+                {buildable.map((s) => (
                   <button
                     key={s.id}
                     type="button"
                     className="chip"
                     data-testid={`strategy-${s.id}`}
+                    disabled={!s.ok}
+                    aria-label={s.ok ? undefined : `${s.label}, not enough strikes`}
                     onClick={() => {
+                      const legs = buildStrategy(s.id, chain, exp, spotOf(spotSym), 1)
+                      if (!legs.length) return
                       haptic.select()
-                      stageStrategy(buildStrategy(s.id, chain, exp, spotOf(spotSym), 1))
+                      stageStrategy(legs)
                     }}
                   >
                     {s.label.toUpperCase()}

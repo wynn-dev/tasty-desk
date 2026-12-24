@@ -95,12 +95,18 @@ export function tickFor(inst: { tickSizes?: TickSize[]; tickSize?: number; instr
   return 0.01
 }
 
+/** How many decimals a number has, at most the 8 that can be sent. Never from its text: that of 0.0000005 is "5e-7". */
+export function decimalsIn(x: number): number {
+  const whole = Number(x.toFixed(8))
+  let d = 0
+  while (d < 8 && Number(x.toFixed(d)) !== whole) d++
+  return d
+}
+
 /** Round to the instrument tick (defaults to a cent). */
 export function roundToTick(price: number, tick = 0.01): number {
-  const r = Math.round(price / tick) * tick
   // Keep every decimal the tick has: 1/32 (0.03125) needs five.
-  const decimals = (String(tick).split('.')[1] ?? '').length
-  return Number(r.toFixed(Math.min(decimals, 8)))
+  return Number((Math.round(price / tick) * tick).toFixed(decimalsIn(tick)))
 }
 
 const OPTION_TYPES = new Set<InstrumentType>(['Equity Option', 'Future Option'])

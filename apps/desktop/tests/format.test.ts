@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fmtExact, fmtFill, fmtLeft, fmtPrice, fmtQty, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
+import { decimalsFor, fmtExact, fmtFill, fmtLeft, fmtPrice, fmtQty, fmtTimeET, priceDecimals } from '../src/renderer/src/format'
 import { frozenPrice } from '../src/renderer/src/orders'
 
 describe('H14: prices a trader authorizes are never rounded', () => {
@@ -65,6 +65,12 @@ describe('the size of an order', () => {
 })
 
 describe('P3: tables keep the decimals a price has', () => {
+  it('shows every decimal of a very small tick (/6J)', () => {
+    expect([undefined, 1, 0.05, 0.03125, 0.000005, 0.0000005].map((t) => decimalsFor(t))).toEqual([2, 2, 2, 5, 6, 7])
+    expect(fmtPrice(0.0000435, decimalsFor(0.0000005))).toBe('0.0000435')
+    expect([0.0000005, 0.0064235].map((v) => fmtPrice(v, priceDecimals(v, 8)))).toEqual(['0.0000005', '0.0064235'])
+  })
+
   it('priceDecimals is 2 to 4, never fewer than the price needs', () => {
     expect([690, 4.1, 265.333333, 0.0123, 6870.25, 110.015625].map((v) => fmtPrice(v, priceDecimals(v)))).toEqual(['690.00', '4.10', '265.3333', '0.0123', '6,870.25', '110.0156'])
   })

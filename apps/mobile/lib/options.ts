@@ -1,5 +1,6 @@
 // Option math for the chain and the risk graph: Black-Scholes, strategy
 // builders and P/L curves at expiry and today. Pure; unit tested.
+import { settlementTime, strategyRisk, wings, type Bound, type PayoffLeg } from '@tasty-desk/core/options'
 import { instrumentTypeOfSymbol, isOption, nameOf, parseOcc, underlyingSymbol } from '@tasty-desk/core/symbols'
 import type { ChainExpiration, ChainStrike, Instrument, OptionChain } from '@tasty-desk/core/types'
 import type { TicketLeg } from './ticket'
@@ -50,11 +51,9 @@ export function blackScholes(type: 'C' | 'P', s: number, k: number, t: number, s
   return { price, delta: normCdf(d1) - 1, gamma, theta, vega }
 }
 
-/** Years until 16:00 New York on an expiration date (yyyy-mm-dd). */
+/** Years until the close in New York on an expiration date (yyyy-mm-dd). */
 export function yearsToExpiry(date: string, now = Date.now()): number {
-  // 21:00 UTC is 16:00 EST / 17:00 EDT; close enough for a risk graph.
-  const close = Date.parse(`${date}T21:00:00Z`)
-  return Math.max(0, (close - now) / (365 * 86400_000))
+  return Math.max(0, (settlementTime(date) - now) / (365 * 86400_000))
 }
 
 // ------------------------------------------------------------------ chain helpers
@@ -111,15 +110,25 @@ export const STRATEGIES: { id: StrategyKind; label: string }[] = [
 
 /**
  * Legs for a strategy around the money. `width` is in strikes (1 = adjacent).
- * Verticals and condors place their short strikes one `width` out of the money.
+ * Verticals and condors place their short strikes one `width` out of the money,
+ * and both wings of a condor are equally wide in points, as the Mac builds it.
+ * No legs when the list has no strikes for it: another strike is another trade.
  */
 export function buildStrategy(kind: StrategyKind, chain: OptionChain, exp: ChainExpiration, spot: number | undefined, width = 1): TicketLeg[] {
   const ks = exp.strikes
   if (!ks.length) return []
   const a = atmIndex(ks, spot)
-  const at = (i: number) => ks[Math.min(ks.length - 1, Math.max(0, i))]
-  const leg = (i: number, type: 'C' | 'P', side: 'buy' | 'sell'): TicketLeg => ({ instrument: optionInstrument(chain, exp, at(i), type), side, ratio: 1 })
   const w = Math.max(1, Math.round(width))
+  const legs = strategyStrikes(kind, exp, a, w)
+  if (legs.some(([i]) => !ks[i])) return []
+  return legs.map(([i, type, side]) => ({ instrument: optionInstrument(chain, exp, ks[i], type), side, ratio: 1 }))
+}
+
+type StrikeLeg = [index: number, type: 'C' | 'P', side: 'buy' | 'sell']
+
+/** By their place in the list, which may be beyond its ends. */
+function strategyStrikes(kind: StrategyKind, exp: ChainExpiration, a: number, w: number): StrikeLeg[] {
+  const leg = (...l: StrikeLeg) => l
   switch (kind) {
     case 'long-call':
       return [leg(a, 'C', 'buy')]
@@ -138,7 +147,13 @@ export function buildStrategy(kind: StrategyKind, chain: OptionChain, exp: Chain
     case 'strangle':
       return [leg(a + w, 'C', 'buy'), leg(a - w, 'P', 'buy')]
     case 'iron-condor':
-      return [leg(a - w, 'P', 'sell'), leg(a - 2 * w, 'P', 'buy'), leg(a + w, 'C', 'sell'), leg(a + 2 * w, 'C', 'buy')]
+      try {
+        const [p, c] = wings(exp, a, a, w)
+        const [lo, hi] = wings(exp, p, c, w)
+        return [leg(p, 'P', 'sell'), leg(lo, 'P', 'buy'), leg(c, 'C', 'sell'), leg(hi, 'C', 'buy')]
+      } catch {
+        return [] // no such strikes
+      }
   }
 }
 
@@ -153,6 +168,8 @@ export interface RiskLeg {
   ratio: number
   /** option: strike/type/expiry; stock or future: undefined */
   option?: { type: 'C' | 'P'; strike: number; expiration: string }
+  /** option series: SPX and SPXW can expire on one date at different times */
+  root?: string
   /** implied vol for "today" (annualized); falls back to DEFAULT_IV */
   iv?: number
 }
@@ -167,6 +184,8 @@ export interface RiskInput {
   spot: number
   now?: number
   rate?: number
+  /** the options are known to be exercisable at any time (`OptionChain.american`) */
+  american?: boolean
 }
 
 export interface RiskCurve {
@@ -174,9 +193,9 @@ export interface RiskCurve {
   expiry: number[]
   today: number[]
   breakevens: number[]
-  /** null = unlimited within the model */
-  maxProfit: number | null
-  maxLoss: number | null
+  /** null = unlimited; undefined = not known: it depends on what a later leg is still worth */
+  maxProfit?: number | null
+  maxLoss?: number | null
 }
 
 /** What an option pays by. Undefined for anything else, and for an option whose symbol does not say. */
@@ -201,6 +220,7 @@ export interface RiskMarket {
   multiplier: number
   /** a future is worth its forward price already */
   rate?: number
+  american?: boolean
 }
 
 /**
@@ -214,9 +234,10 @@ export function riskMarketOf(legs: TicketLeg[], chains: Iterable<OptionChain>): 
     const { symbol, instrumentType, multiplier } = l.instrument
     if (!isOption(instrumentType) || !optionTerms(symbol)) return 'The risk graph shows options only.'
     if (!multiplier) return 'The contract size of these legs is not known.'
-    if (instrumentType === 'Equity Option') return { streamer: underlyingSymbol(symbol), multiplier }
+    const underlying = underlyingSymbol(symbol)
+    if (instrumentType === 'Equity Option') return { streamer: underlying, multiplier, american: all.find((c) => c.underlying === underlying)?.american }
     const streamer = all.flatMap((c) => c.expirations).find((e) => e.strikes.some((s) => s.call === symbol || s.put === symbol))?.underlyingStreamer
-    return streamer ? { streamer, multiplier, rate: 0 } : `Open the ${underlyingSymbol(symbol)} chain to see the risk of these legs.`
+    return streamer ? { streamer, multiplier, rate: 0 } : `Open the ${underlying} chain to see the risk of these legs.`
   })
   const [first] = markets
   if (first === undefined) return 'Stage legs from the chain to see the risk graph.'
@@ -228,9 +249,11 @@ export function riskMarketOf(legs: TicketLeg[], chains: Iterable<OptionChain>): 
 
 export function riskLegsOf(legs: TicketLeg[], iv: (streamer: string) => number | undefined): RiskLeg[] {
   return legs.map((l) => {
+    const words = contractWords(l.instrument.symbol)
     return {
       side: l.side,
       ratio: l.ratio,
+      root: words?.series ?? words?.root,
       option: optionTerms(l.instrument.symbol),
       iv: iv(l.instrument.streamerSymbol)
     }
@@ -249,7 +272,7 @@ export function pnlAt(input: RiskInput, s: number, when: 'expiry' | 'today'): nu
   const now = input.now ?? Date.now()
   // "At expiry" means at the first expiration; later legs keep their time value.
   const first = input.legs.reduce<string | undefined>((m, l) => (l.option && (!m || l.option.expiration < m) ? l.option.expiration : m), undefined)
-  const atFirst = first ? Date.parse(`${first}T21:00:00Z`) : now
+  const atFirst = first ? settlementTime(first) : now
   let value = 0
   for (const l of input.legs) {
     const sign = l.side === 'buy' ? 1 : -1
@@ -303,6 +326,18 @@ export function riskRange(input: RiskInput, breakevens = breakevensOf(input)): [
   return [Math.max(0, lo - pad), hi + pad]
 }
 
+/** The most the trade can make and lose, as the Mac works them out. */
+function limitsOf(input: RiskInput): Pick<RiskCurve, 'maxProfit' | 'maxLoss'> {
+  const options = input.legs.flatMap((l) => (l.option ? [{ ...l, option: l.option }] : []))
+  const legs = options.map(({ side, ratio, root, option: o }): PayoffLeg => ({ side, ratio, root, strike: o.strike, right: o.type === 'C' ? 'call' : 'put', expiration: o.expiration }))
+  // shares or a future with them pay like a call struck at zero
+  for (const l of input.legs) if (!l.option) legs.push({ ...legs[0], side: l.side, ratio: l.ratio, strike: 0, right: 'call' })
+  const risk = strategyRisk(legs, input.netPrice, input.american)
+  const dollars = (b: Bound) => (b.kind === 'amount' ? b.points * input.quantity * input.multiplier : b.kind === 'none' ? 0 : b.kind === 'unlimited' ? null : undefined)
+  const loss = dollars(risk.maxLoss)
+  return { maxProfit: dollars(risk.maxProfit), maxLoss: loss && -loss }
+}
+
 /** Sample both curves over the prices that matter for these legs. */
 export function riskCurve(input: RiskInput, samples = 121): RiskCurve {
   const breakevens = breakevensOf(input)
@@ -311,19 +346,5 @@ export function riskCurve(input: RiskInput, samples = 121): RiskCurve {
   const xs = [...new Set([...evenly(lo, hi, samples), ...strikesOf(input)])].sort((a, b) => a - b)
   const expiry = xs.map((s) => pnlAt(input, s, 'expiry'))
   const today = xs.map((s) => pnlAt(input, s, 'today'))
-  // Unbounded when the far ends are still moving (net long or short calls / stock).
-  const far = (s: number) => pnlAt(input, s, 'expiry')
-  const slopeHi = far(input.spot * 10) - far(input.spot * 9)
-  const slopeLo = far(input.spot * 0.001)
-  const top = Math.max(...expiry, slopeLo)
-  const bottom = Math.min(...expiry, slopeLo)
-  const eps = 1e-6 * Math.max(1, Math.abs(top), Math.abs(bottom))
-  return {
-    xs,
-    expiry,
-    today,
-    breakevens,
-    maxProfit: slopeHi > eps ? null : Math.max(top, far(input.spot * 10)),
-    maxLoss: slopeHi < -eps ? null : Math.min(bottom, far(input.spot * 10))
-  }
+  return { xs, expiry, today, breakevens, ...limitsOf(input) }
 }

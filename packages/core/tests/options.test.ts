@@ -77,6 +77,15 @@ describe('time to settlement (calendar days / 365)', () => {
     expect(new Date(settlementTime('2026-06-19')).toISOString()).toBe('2026-06-19T20:00:00.000Z')
   })
 
+  it('settles PM at 13:00 ET when the exchanges close early', () => {
+    const at = (date: string, settlement?: string) => new Date(settlementTime(date, settlement)).toISOString().slice(11, 16)
+    // July 3, the day after Thanksgiving, December 24
+    expect(['2028-07-03', '2026-11-27', '2024-11-29', '2026-12-24'].map((d) => at(d))).toEqual(['17:00', '18:00', '18:00', '18:00'])
+    expect(at('2026-12-24', 'AM')).toBe('14:30')
+    // a Friday before a holiday on Saturday is the holiday itself; the days beside them are whole
+    expect(['2026-07-03', '2027-12-24', '2027-07-02', '2026-11-20', '2026-12-23'].map((d) => at(d))).toEqual(['20:00', '21:00', '20:00', '21:00', '21:00'])
+  })
+
   it('counts calendar time and never returns zero', () => {
     const now = Date.parse('2026-12-11T21:00:00Z') // Friday 16:00 ET
     expect(yearsToExpiry('2026-12-18', 'PM', now)).toBeCloseTo(7 / 365, 10)

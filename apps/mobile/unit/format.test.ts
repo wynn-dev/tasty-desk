@@ -8,6 +8,8 @@ describe('format', () => {
     expect(px(undefined)).toBe('—')
     // an order's price is never rounded
     expect([117.53125, 117.5, 0.03125, 100, 277.95, 0.1 + 0.2, undefined].map(exactPx)).toEqual(['117.53125', '117.50', '0.03125', '100.00', '277.95', '0.30', '—'])
+    // nor one of a very small step (/6J)
+    expect([0.0064235, 0.0000005].map(exactPx)).toEqual(['0.0064235', '0.0000005'])
     expect(signed(-0.001)).toBe('0.00')
     expect(signed(1.5)).toBe('+1.50')
     expect(pct(-2.345)).toBe('-2.35%')

@@ -50,3 +50,23 @@ test('missing prices: positions and fills keep quantities and hide unknown price
     await server.stop()
   }
 })
+
+test('missing multiplier keeps the option mark but hides P&L and delta', async () => {
+  const server = await startSimServer({ preload: '../server/tests/missingMultiplier.ts' })
+  try {
+    const app = await launch({ server })
+    try {
+      await expectConnected(app.page)
+      await showTab(app.page, 'Positions')
+      const pos = panel(app.page, 'positions')
+      const cells = (strike: string) => pos.locator('tbody tr', { hasText: strike }).locator('td')
+      await expect(cells('675C')).toHaveText([/675C/, '2', '22.05', /\d/, /\d/, /\d/, /\d/, 'Close'])
+      await expect(cells('670C')).toHaveText([/670C/, '2', '22.05', /\d/, '—', '—', '—', 'Close'])
+      await expect(pos.locator('.totals.not-current')).toHaveAttribute('title', /670C \(contract size\)/)
+    } finally {
+      await app.close()
+    }
+  } finally {
+    await server.stop()
+  }
+})

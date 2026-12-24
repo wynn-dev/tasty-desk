@@ -657,10 +657,13 @@ export class DeskServer {
   private writeRuntime() {
     const mode = { env: this.session.env, readOnly: this.session.readOnly, readOnlyLocked: this.session.readOnlyLocked }
     this.runtimeMode = mode
+    const listener = new URL(this.server!.url)
+    if (listener.hostname === '0.0.0.0') listener.hostname = '127.0.0.1'
+    if (listener.hostname === '[::]') listener.hostname = '[::1]'
     try {
       writeSecretFile(
         join(this.opts.config.dataDir, RUNTIME_FILE),
-        JSON.stringify({ pid: process.pid, locks: true, url: this.url, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
+        JSON.stringify({ pid: process.pid, locks: true, url: this.url, listenUrl: listener.href, port: this.port, startedAt: this.startedAt, version: VERSION, ...mode, updatedAt: new Date().toISOString() })
       )
     } catch (e) {
       this.log(`could not write the runtime file: ${(e as Error).message}`)

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { positionPnl } from '../src/pnl'
 import type { Position } from '../src/types'
 
-const held = (over: Partial<Position> = {}) => ({ quantity: 2, multiplier: 100, averageOpenPrice: 3, closePrice: 4, realizedDayGain: 7, ...over }) as Position
+const held = (over: Partial<Position> = {}) => ({ quantity: 2, multiplier: 100, averageOpenPrice: 3, closePrice: 4, realizedDayGain: 7, createdAt: '2020-01-02', ...over }) as Position
 
 describe('the profit of a position', () => {
   it('counts the middle of the quote, else the last trade, else the only side, else the previous close', () => {
@@ -12,6 +12,7 @@ describe('the profit of a position', () => {
     expect(mark({ bid: 0, ask: 6 })).toBe(6)
     expect(mark({ bid: 4 })).toBe(4)
     expect(positionPnl(held(), undefined)).toEqual({ mark: 4, open: 200, day: 7, value: 800 })
+    expect(positionPnl(held({ closePrice: 0 }), { last: 5 }).day).toBeUndefined()
     expect(positionPnl(held({ closePrice: 0 }), undefined)).toEqual({ mark: undefined, open: undefined, day: undefined, value: undefined })
   })
 

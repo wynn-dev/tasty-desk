@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { TastyDeskClient } from '@tasty-desk/protocol'
@@ -154,6 +154,65 @@ function asEarlierVersion() {
   const { locks: _, ...rt } = JSON.parse(readFileSync(data(RUNTIME_FILE), 'utf8'))
   writeFileSync(data(RUNTIME_FILE), JSON.stringify(rt))
 }
+
+describe('read-only upgrades', () => {
+  it('keeps the config lock across init --force until explicitly cleared', async () => {
+    const locked = () => JSON.parse(readFileSync(join(cfg(), 'config.json'), 'utf8')).readOnly
+    await init('simulator', '--read-only')
+    const kept = await init('simulator', '--force')
+    expect(locked()).toBe(true)
+    expect(kept.out).toMatch(/readOnly +on/)
+    expect((await tdsrv('init', '--force', '--read-only', '--no-read-only')).code).toBe(2)
+    expect(locked()).toBe(true)
+    expect((await init('simulator', '--force', '--no-read-only')).out).toMatch(/readOnly +off/)
+    expect(locked()).toBe(false)
+    expect((await init('simulator', '--force')).out).toMatch(/readOnly +off/)
+  })
+
+  it('installs a locked service even with an unlocked config', async () => {
+    await init('simulator')
+    const plan = (await ok('service', 'install', '--dry-run')).out
+    expect(plan).toContain('read-only (locked)')
+    expect(plan).toContain('--read-only')
+  })
+
+  it('reports an unknown switch until the listener answers, then shows the effective mode', async () => {
+    await init('simulator', '--public-url', 'https://desk.invalid')
+    const status = async () => JSON.parse((await ok('status', '--json')).out).readOnly
+    expect(await status()).toStartWith('unknown')
+    const first = await start()
+    expect(await status()).toStartWith('off')
+    const runtime = data('simulator', RUNTIME_FILE)
+    const info = JSON.parse(readFileSync(runtime, 'utf8'))
+    writeFileSync(runtime, JSON.stringify({ ...info, listenUrl: 'http://127.0.0.1:0' }))
+    expect(await status()).toStartWith('unknown')
+    await first.end()
+    await start('--read-only')
+    expect(await status()).toStartWith('on (locked)')
+  })
+
+  it('waits for the new server after the service manager returns and fails if it never answers', async () => {
+    await init('simulator')
+    const first = await start()
+    // Stand in for the service manager. Only the test controls when the server comes up.
+    const marker = join(root, 'restarted')
+    const manager = join(root, process.platform === 'darwin' ? 'launchctl' : 'systemctl')
+    writeFileSync(manager, '#!/bin/sh\n: > "$MARKER"\n', { mode: 0o700 })
+    writeFileSync(join(cfg(), 'service.json'), JSON.stringify({ files: [], scope: 'user' }))
+    const restart = () => Bun.spawn([...CMD, '--config', cfg(), 'service', 'restart'], {
+      env: { ...env, PATH: root, MARKER: marker }, stdout: 'pipe', stderr: 'pipe'
+    })
+    const p = restart()
+    await waitFor(() => existsSync(marker), 5000, 'restart command')
+    await first.end()
+    const next = await start('--read-only')
+    expect(await p.exited).toBe(0)
+    expect(await new Response(p.stdout).text()).toContain(`running (pid ${next.pid})`)
+    const stuck = restart()
+    expect(await stuck.exited).toBe(1)
+    expect(await new Response(stuck.stderr).text()).toContain('service logs')
+  }, 15_000)
+})
 
 describe('simulator data and live data never share a store', () => {
   it('simulator then live: nothing done in the simulator is there on the next live start', async () => {

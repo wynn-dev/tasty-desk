@@ -213,9 +213,9 @@ export function riskMarketOf(legs: TicketLeg[], chains: Iterable<OptionChain>): 
   const markets = legs.map((l): RiskMarket | string => {
     const { symbol, instrumentType, multiplier } = l.instrument
     if (!isOption(instrumentType) || !optionTerms(symbol)) return 'The risk graph shows options only.'
-    if (instrumentType === 'Equity Option') return { streamer: underlyingSymbol(symbol), multiplier: multiplier ?? 100 }
-    const streamer = all.flatMap((c) => c.expirations).find((e) => e.strikes.some((s) => s.call === symbol || s.put === symbol))?.underlyingStreamer
     if (!multiplier) return 'The contract size of these legs is not known.'
+    if (instrumentType === 'Equity Option') return { streamer: underlyingSymbol(symbol), multiplier }
+    const streamer = all.flatMap((c) => c.expirations).find((e) => e.strikes.some((s) => s.call === symbol || s.put === symbol))?.underlyingStreamer
     return streamer ? { streamer, multiplier, rate: 0 } : `Open the ${underlyingSymbol(symbol)} chain to see the risk of these legs.`
   })
   const [first] = markets

@@ -40,8 +40,8 @@ Entry points: `@tasty-desk/charts` (the engine, with no DOM use at runtime), `@t
 
 ```bash
 cd packages/charts
-pnpm install --ignore-workspace   # until the repo-wide workspace lands (see "Repo notes")
-pnpm test          # vitest: 79 tests
+pnpm install       # links the whole workspace
+pnpm test          # vitest
 pnpm typecheck
 pnpm demo          # http://localhost:5199
 pnpm bench         # engine micro-benchmark (Node)
@@ -274,4 +274,4 @@ Indicators over 100k bars take 0.5–9 ms for a full compute; Ichimoku takes 27 
 
 ## Repo notes
 
-This package is self-contained and does not touch any root file. It has its own `pnpm-lock.yaml` and is installed with `--ignore-workspace`. Once the repo becomes a pnpm workspace, `packages/*` will pick it up. At that point delete the local lockfile and run `pnpm install` from the root.
+This package is part of the repo's pnpm workspace and uses its lockfile. Nothing in it depends on the other packages.

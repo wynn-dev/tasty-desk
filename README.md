@@ -2,7 +2,9 @@
 
 # Tasty Desk
 
-A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account.
+A fast, multi-monitor trading desk for [tastytrade](https://tastytrade.com). You can trade stocks, ETFs, options (single-leg and spreads) and futures. It has live quotes, charts, option chains with Greeks, time & sales, positions and orders. It is meant for personal use with your own account. Not affiliated with tastytrade, Inc. Trading involves risk.
+
+tastytrade's [API terms](https://assets.tastyworks.com/production/documents/USA/open_api_terms_and_conditions.pdf) cover using your own account with your own software; anyone else needs tastytrade's approval.
 
 > **Status: order sending is not release-ready yet.** An independent review of the order flow is still open (cross-account cancel reuse, keyboard send from the ticket, cancel/fill reconciliation and more). Until a release says otherwise, keep every device at the default `read` + `preview` permissions (do **not** run `tdsrv devices grant … trade`) and use Tasty Desk for market data, charts, analysis and order *review* only.
 
@@ -47,7 +49,7 @@ The repository is a pnpm workspace:
 
 ## Install the server
 
-Download `tdsrv` for your platform from the [latest release](../../releases/latest) (check it against `SHA256SUMS`), put it on your `PATH`, and make it executable. The rolling [edge release](../../releases/tag/edge) has the newest build of `main`.
+Download `tdsrv` for your platform from the [latest release](../../releases/latest) (check it against `SHA256SUMS`; `tdsrv-THIRD-PARTY-NOTICES.txt` has the licences of the libraries in it), put it on your `PATH`, and make it executable. The rolling [edge release](../../releases/tag/edge) has the newest build of `main`.
 
 ```bash
 sudo install -m 755 tdsrv-linux-x64 /usr/local/bin/tdsrv     # or tdsrv-linux-arm64, tdsrv-darwin-arm64
@@ -234,7 +236,7 @@ On first start it opens the **Server** dialog. It needs a server; there is no di
 
 ## Using it
 
-- **Panels:** Watchlist, Chart, Option Chain, Order Ticket, Positions, Orders, Account, Time & Sales. Add panels from the **Panels** menu (⌘1–⌘8) or the `+` on any tab strip. Drag tabs to split or stack them.
+- **Panels:** Watchlist, Chart, Option Chain, Order Ticket, Positions, Orders, Account, Time & Sales, Volatility Surface. Add panels from the **Panels** menu (⌘1–⌘9) or the `+` on any tab strip. Drag tabs to split or stack them.
 - **Multi-monitor:** `⧉` moves a panel into its own window, which you can drag to any display. Window positions and dock layouts are saved **per monitor arrangement**. When you dock the laptop or plug in the same screens again, your layout comes back.
 - **Link colors:** panels that share a color follow the same symbol. Click a watchlist row and the red chart, chain, ticket and T&S panels all switch to it.
 - **Watchlists** are kept **on your server**: the desktop and the iPhone show the same ones, and a change on one shows on the others at once. Without the server you see the last lists but cannot change them. The lists a desktop kept before this version are added to the server's the first time it connects (lists of the same name become one). **Import** adds your tastytrade watchlists.

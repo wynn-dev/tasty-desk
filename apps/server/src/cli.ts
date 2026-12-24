@@ -330,16 +330,24 @@ async function cmdInit(a: Args) {
   // Before the config names a folder it can't use.
   const store = openStore(a, server)
   let switchedOn: boolean
-  let hasLogin: boolean
+  let hasLogin = false
+  let loginUnreadable = false
+  let keyPathOut: string
   try {
     // An app's read-only switch is stored with the data, and outlives every init.
     switchedOn = !cfg.readOnly && store.getKv<boolean>('readOnly') === true
-    hasLogin = env !== 'simulator' && !!store.getSecret(`${CREDENTIALS_SECRET}:${toCoreEnv(env)}`)
+    ensureDir(configDir)
+    keyPathOut = createMasterKey(configDir)
+    // A stored login counts only when this config's master key opens it: one saved
+    // under a key that is gone (a new config folder, restored data) must be saved again.
+    try {
+      hasLogin = !!loadCredentials(store, loadMasterKey(configDir).box, toCoreEnv(env))
+    } catch {
+      loginUnreadable = !!store.getSecret(`${CREDENTIALS_SECRET}:${toCoreEnv(env)}`)
+    }
   } finally {
     store.close()
   }
-  ensureDir(configDir)
-  const keyPathOut = createMasterKey(configDir)
   saveConfig(configDir, cfg)
   out(`Config     ${join(configDir, CONFIG_FILE)}`)
   out(`Master key ${keyPathOut} (keep it out of backups of the data dir)`)
@@ -348,6 +356,7 @@ async function cmdInit(a: Args) {
   out(`readOnly   ${cfg.readOnly ? 'on (locked) (config)' : switchedOn ? 'on: an app switched it on (config: off)' : 'off (config)'}`)
   out(`Listen     ${listen.scheme}://${host}:${port}`)
   if (hasLogin) out(`Login      stored (kept)`)
+  else if (loginUnreadable) out(`Login      stored, but this master key does not open it: save it again with tdsrv login`)
   if (!listen.ok) out(`\nNote: ${listen.error}`)
   if (switchedOn) {
     out(`\nNote: read-only is still on, so no order can be sent, changed or cancelled. It was switched on in an app, and init only changes the config.`)

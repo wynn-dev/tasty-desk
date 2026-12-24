@@ -198,6 +198,13 @@ describe('init says what is so', () => {
     expect(next(out)).toEqual([expect.stringMatching(/^Next: tdsrv start --config \S+   \(orders can be sent/)])
     expect(next(out).join()).not.toContain('--read-only')
     expect(next(await init('--force'))).toEqual([`Next: ${readOnly}`])
+    // A login saved under a master key that is gone is not a login: init says so and asks for it again.
+    rmSync(join(cfg(), 'master.key'))
+    const lost = await init('--force')
+    expect(lost).not.toContain('stored (kept)')
+    expect(lost).toContain('Login      stored, but this master key does not open it: save it again with tdsrv login')
+    expect(next(lost)).toEqual([`Next: tdsrv login${folder}`, `Then: ${readOnly}`])
+    expect((await tdsrv('status')).out).toMatch(/credentials\s+unreadable/)
     // The simulator has no login.
     const sim = await tdsrv('init', '--env', 'simulator', '--config', join(root, 'sim'), '--yes')
     expect(next(sim.out)).toEqual([expect.stringMatching(/^Next: tdsrv start --read-only --config \S+   \(or: tdsrv service install --config \S+ -- --read-only\)$/)])

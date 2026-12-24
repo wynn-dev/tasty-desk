@@ -1,0 +1,248 @@
+// A tap meant for what was there a moment ago never sends, approves or
+// confirms. The real screens, with a finger that taps whatever is under it:
+// each button that acts stands where the one before it stood.
+import { createRequire } from 'node:module'
+import { createElement, type ReactNode } from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { AgentApproval, Order } from '@tasty-desk/core/types'
+import { ApprovalSheet } from '../app/Overlays'
+import { CancelReview } from '../app/CancelReview'
+import { ChangePrice } from '../app/ChangePrice'
+import { Settings } from '../app/Settings'
+import { Ticket } from '../app/Ticket'
+import { cover, covered } from '../lib/answers'
+import { account, approvals } from '../lib/data'
+import { intents } from '../lib/intents'
+import { lock } from '../lib/lock'
+import { cancelPhase, changePhase, ticketPhase } from '../lib/orders'
+import { ticket } from '../lib/state'
+import { emptyDraft } from '../lib/ticket'
+import type { Phase } from '../lib/ticketMachine'
+import { intentOf } from './intents'
+
+interface Node {
+  props: Record<string, any>
+}
+const { act, create } = createRequire(new URL('../../desktop/package.json', import.meta.url))('react-test-renderer')
+// the second flag: no word per test about the renderer's age
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true, requestAnimationFrame: () => 0 })
+
+const did = vi.hoisted(() => ({ sent: [] as string[], answered: [] as string[] }))
+const ready = vi.hoisted(() => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: { id: 'dev_1', permissions: ['read', 'preview', 'trade', 'modify'] }, status: { env: 'mock', api: 'connected', hasCredentials: true } }))
+
+// ------------------------------------------- stand-ins for the phone and the server
+
+vi.mock('one', () => ({
+  One: { AppState: { current: () => 'active', subscribe: () => () => {} }, Keyboard: { dismiss() {}, onEvent: () => () => {} } },
+  useKeyboardValues: () => ({ height: { get: () => 0 }, visible: { get: () => false } }),
+  useSystemScheme: () => 'dark',
+  getSystemScheme: () => 'dark',
+  onUserSchemeChange: () => () => {}
+}))
+vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'div', Title: 'h2' }, DateField: 'input' }))
+vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
+vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
+vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
+vi.mock('../lib/device', () => ({ biometry: () => ({ name: 'Face ID', state: 'ready' }), authenticate: async () => 'ok' }))
+vi.mock('../lib/lockWindow', () => ({ LockWindow: undefined }))
+vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, stats: {}, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/subs', () => ({ useTicks: () => undefined, useQuoteSubs() {}, useNetPrices: () => undefined }))
+vi.mock('../lib/conn', async () => {
+  const { createStore } = await import('../lib/store')
+  return { APP_VERSION: '0', conn: createStore(ready), onServer() {}, setReadOnly: async (on: boolean) => void did.sent.push(`read-only ${on}`), unpair: async () => void did.sent.push('unpair'), setUpTradeKey() {} }
+})
+vi.mock('../lib/orderSheet', () => ({ closeOrderSheet() {}, closeAnswered() {}, orderSheet: { get: () => null, subscribe: () => () => {} } }))
+vi.mock('../app/reserve', async () => ({ windowShape: (await import('../lib/store')).createStore(null) }))
+vi.mock('../app/size', () => ({ useSize: () => ({ w: 0, h: 0 }) }))
+vi.mock('../app/IntentNotice', () => ({ IntentNotice: () => null }))
+vi.mock('../lib/orders', async () => {
+  const { createStore } = await import('../lib/store')
+  const phases = { ticketPhase: createStore<Phase>({ kind: 'editing' }), changePhase: createStore<Phase>({ kind: 'editing' }), cancelPhase: createStore<Phase>({ kind: 'editing' }) }
+  // reviewed and sent at once: the fastest link there is
+  const reviewed = (of: keyof typeof phases, id: string) => () => phases[of].set({ kind: 'reviewed', intent: intentOf({ id }), label: `BUY 1 AAPL ${id}` } as Phase)
+  const send = (of: keyof typeof phases) => () => {
+    const p = phases[of].get()
+    if (p.kind !== 'reviewed') return
+    did.sent.push(p.intent.id)
+    phases[of].set({ ...p, kind: 'sending' } as Phase)
+  }
+  return {
+    ...phases,
+    review: reviewed('ticketPhase', 'order'),
+    reviewChange: reviewed('changePhase', 'change'),
+    reviewCancel: reviewed('cancelPhase', 'cancel'),
+    send: send('ticketPhase'),
+    sendChange: send('changePhase'),
+    sendCancel: send('cancelPhase'),
+    editTicket() {},
+    editChange() {},
+    newTicket() {},
+    approvalWords: (a: AgentApproval) => `Approve ${a.title}`,
+    approvalReview: () => new Promise(() => {}),
+    answerApproval: async (a: AgentApproval, yes: boolean) => void did.answered.push(`${a.id} ${yes ? 'approved' : 'rejected'}`)
+  }
+})
+
+// ------------------------------------------- the finger
+
+let screen: { root: { findAll(is: (n: Node & { type: unknown }) => boolean): Node[] }; unmount(): void } | undefined
+const show = (what: ReactNode) => act(async () => void (screen = create(what)))
+const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+/** What is under the finger: the first of these on the screen. */
+const under = (...ids: string[]) => {
+  for (const id of ids) {
+    const n = screen!.root.findAll((x) => x.type === 'button' && x.props['data-testid'] === id)[0]
+    if (n) return n
+  }
+  throw new Error(`none of ${ids} is on the screen`)
+}
+/** Down, then up 40 ms later. A click goes to the button the finger went down on, if it is still there. */
+async function tap(...ids: string[]) {
+  const n = under(...ids)
+  if (!n.props.disabled) await act(async () => n.props.onPointerDown?.({}))
+  await wait(40)
+  const up = under(...ids)
+  if (!up.props.disabled) await act(async () => up.props.onClick?.({}))
+}
+/** Two taps on one place, this far apart. */
+async function twice(gap: number, ...ids: string[]) {
+  await tap(...ids)
+  await wait(gap - 40)
+  await tap(...ids)
+}
+
+const order = { id: '31', accountNumber: 'SIM0001', status: 'Live', orderType: 'Limit', timeInForce: 'Day', price: 100, priceEffect: 'Debit', editable: true, cancellable: true, legs: [{ symbol: 'AAPL', instrumentType: 'Equity', action: 'Buy to Open', quantity: 1 }] } as unknown as Order
+const ask = (id: string): AgentApproval => ({ id, env: 'SIMULATOR', title: `order ${id}`, lines: [`BUY 1 ${id}`], accountNumber: 'SIM0001', expiresAt: Date.now() + 120_000 }) as unknown as AgentApproval
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  did.sent.length = did.answered.length = 0
+  for (const p of [ticketPhase, changePhase, cancelPhase]) p.set({ kind: 'editing' })
+  account.set({ accountNumber: 'SIM0001', accounts: [], positions: [], orders: [order] } as never)
+  ticket.set({ ...emptyDraft(), quantity: 1, limit: 100, legs: [{ side: 'buy', ratio: 1, instrument: { symbol: 'AAPL', streamerSymbol: 'AAPL', instrumentType: 'Equity' } }] } as never)
+  approvals.set([])
+  intents.set([])
+  covered.set(0)
+  lock.set({ locked: false, prompting: false })
+})
+afterEach(async () => {
+  await act(async () => screen?.unmount())
+  screen = undefined
+  vi.useRealTimers()
+})
+
+// ------------------------------------------- the taps
+
+const GAPS = [50, 300, 1000]
+const screens = {
+  ticket: { what: () => createElement(Ticket, {}), first: 'ticket-review', then: 'ticket-send', does: 'order' },
+  'price change': { what: () => createElement(ChangePrice, { order, price: 99 }), first: 'change-review', then: 'change-send', does: 'change' },
+  'read-only': { what: () => createElement(Settings, {}), first: 'readonly', then: 'readonly-confirm', does: 'read-only true' },
+  unpair: { what: () => createElement(Settings, {}), first: 'unpair', then: 'unpair-confirm', does: 'unpair' }
+}
+const each = Object.entries(screens).flatMap(([name, s]) => GAPS.map((gap) => ({ name, gap, ...s })))
+
+it.each(each)('$name: two taps $gap ms apart only bring up the question; a press after that answers it, once', async ({ gap, what, first, then, does }) => {
+  await show(what())
+  await twice(gap, then, first)
+  expect(did.sent).toEqual([])
+  await wait(1000)
+  await tap(then, first)
+  expect(did.sent).toEqual([does])
+})
+
+it.each(GAPS)('cancel: a tap up to %i ms after its review came does not confirm it', async (gap) => {
+  await show(createElement(CancelReview, { target: { accountNumber: 'SIM0001', orderId: '31' } as never }))
+  await act(async () => cancelPhase.set({ kind: 'reviewed', intent: intentOf({ id: 'cancel', operation: 'cancel' }), label: 'CANCEL' } as Phase))
+  await wait(gap - 40)
+  await tap('cancel-send')
+  expect(did.sent).toEqual([])
+  await wait(1000)
+  await tap('cancel-send')
+  expect(did.sent).toEqual(['cancel'])
+})
+
+it.each(GAPS.flatMap((gap) => ['approve', 'reject'].map((button) => ({ gap, button }))))('an agent request: a tap on $button up to $gap ms after it came up does nothing', async ({ gap, button }) => {
+  await show(createElement(ApprovalSheet))
+  await act(async () => approvals.set([ask('a')]))
+  await wait(gap - 40)
+  await tap(`approval-${button}`)
+  expect(did.answered).toEqual([])
+})
+
+it.each(GAPS)('two taps on Approve %i ms apart approve one request, and leave the next', async (gap) => {
+  await show(createElement(ApprovalSheet))
+  await act(async () => approvals.set([ask('a'), ask('b')]))
+  await wait(1500)
+  await twice(gap, 'approval-approve')
+  expect(did.answered).toEqual(['a approved'])
+  await wait(1000)
+  await tap('approval-approve')
+  expect(did.answered).toEqual(['a approved', 'b approved'])
+})
+
+it('a request that takes the place of another under the finger is not approved by it', async () => {
+  await show(createElement(ApprovalSheet))
+  await act(async () => approvals.set([ask('a'), ask('b')]))
+  await wait(1500)
+  await act(async () => under('approval-approve').props.onPointerDown?.({}))
+  // another device answered the first
+  await act(async () => approvals.set([ask('b')]))
+  await wait(30)
+  await act(async () => under('approval-approve').props.onClick?.({}))
+  expect(did.answered).toEqual([])
+})
+
+it('Approve counts from when its warnings are read, not from when the request came', async () => {
+  await show(createElement(ApprovalSheet))
+  await act(async () => approvals.set([{ ...ask('a'), intentId: 'i1' }]))
+  await wait(3000)
+  await act(async () => intents.set([intentOf({ id: 'i1' })]))
+  await wait(300)
+  await tap('approval-approve')
+  expect(did.answered).toEqual([])
+  await wait(1000)
+  await tap('approval-approve')
+  expect(did.answered).toEqual(['a approved'])
+})
+
+it('a swipe meant for the screen before does not reject a request; one after it was seen does', async () => {
+  await show(createElement(ApprovalSheet))
+  await act(async () => approvals.set([ask('a')]))
+  const swipe = () => act(async () => screen!.root.findAll((x) => x.type === 'section')[0].props.onOpenChange(false))
+  await wait(300)
+  await swipe()
+  expect(did.answered).toEqual([])
+  await wait(1000)
+  await swipe()
+  expect(did.answered).toEqual(['a rejected'])
+})
+
+it('Send under a sheet that just closed, or on a phone just unlocked, is seen anew', async () => {
+  await show(createElement(Ticket, {}))
+  await tap('ticket-review')
+  await wait(2000)
+  let close = () => {}
+  for (const [over, gone] of [
+    [() => void (close = cover()), () => close()],
+    [() => lock.set({ locked: true, prompting: false }), () => lock.set({ locked: false, prompting: false })]
+  ]) {
+    await act(async () => over())
+    await wait(2000)
+    await act(async () => gone())
+    await wait(300)
+    await tap('ticket-send')
+    expect(did.sent).toEqual([])
+  }
+  await wait(1000)
+  await tap('ticket-send')
+  expect(did.sent).toEqual(['order'])
+})
+
+it('VoiceOver presses without a finger: a second after it came up, Send takes it', async () => {
+  await show(createElement(Ticket, {}))
+  await tap('ticket-review')
+  await wait(1000)
+  await act(async () => under('ticket-send').props.onClick?.({}))
+  expect(did.sent).toEqual(['order'])
+})

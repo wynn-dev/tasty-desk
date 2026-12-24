@@ -42,6 +42,7 @@ The screenshots are from the iPhone Duo simulator, connected to `tdsrv start --s
   - It is always reviewed (dry run) first, showing the BP effect, fees and warnings.
   - The send button spells out everything the server will send, each bracket exit with its own price and time in force: `BUY 1 AAPL · LMT 277.95 · DAY · TP 290.00 GTC / SL 270.00 GTC · LIVE`. Exits are GTC, also for a DAY or GTD entry. The same words go to the biometric prompt, but Face ID may scan without showing them: the button is where to read them.
   - Send stands under the review and its warnings, in the same scroll area, so nothing is signed before it has been on screen.
+  - A tap meant for the screen before never sends. Every button that sends, approves or confirms is dim for its first second in view and takes only a press that begins after that; when what it stands for changes, the second starts again. One press answers one order or request (`app/ActButton.tsx`, `lib/press.ts`).
   - After a price change the result follows the order through every replacement: "Working · order 1000005 · changed from 1000002". The line above it says what the order is now, its new price included, and a bracket's changed exits, from the same record as Orders, also when another device changed it. It says "Cancelled" only when nothing of the order still works, and that the order was changed while the newer one is not known here yet (`packages/core/src/changed.ts`).
   - When trading is off, the ticket says why: read-only, a missing permission, or the trade key.
 - **Positions and orders.**
@@ -147,7 +148,7 @@ pnpm server pair --config /tmp/tdsrv --permissions read,preview,trade,modify
 
 On the simulator: enrol Touch ID / Face ID under Features › Touch ID / Face ID › Enrolled, or with `xcrun simctl spawn <udid> notifyutil -p com.apple.BiometricKit.enrollmentChanged`. Answer a prompt with Features › Matching Touch, or `notifyutil -p com.apple.BiometricKit_Sim.fingerTouch.match`.
 
-Pure logic has unit tests in the repo's vitest run (`unit/`): the ticket, the order flow and its state machine, accounts and intents, prices, Black-Scholes and the risk curves, the Duo layouts, formatting. How the app cancels is tested against a real simulator server, in `apps/server/tests/phoneCancels.test.ts`.
+Pure logic has unit tests in the repo's vitest run (`unit/`): the ticket, the order flow and its state machine, accounts and intents, prices, Black-Scholes and the risk curves, the Duo layouts, formatting. Double and stray taps on the screens that act are tested in `unit/doubleTap.test.ts`. How the app cancels is tested against a real simulator server, in `apps/server/tests/phoneCancels.test.ts`.
 
 ## Tests on the iOS Simulator (`one test`)
 

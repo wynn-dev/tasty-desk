@@ -19,10 +19,12 @@ import { tail } from '../lib/orderFlow'
 import { useStore } from '../lib/store'
 import { plainWords, type ShownEnv } from '../lib/ticket'
 import { pt } from '../lib/textScale'
+import { ActButton, usePress } from './ActButton'
 import { EnvTag } from './bits'
 import { CannotApprove } from './CannotApprove'
 import { Warnings } from './IntentView'
 import { SheetBody, SheetTitle } from './SheetBody'
+import { useVisible } from './visible'
 
 export function LockCover() {
   const s = useStore(lock)
@@ -90,8 +92,12 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
       answering.current = false
     }
   }
+  // All that is answered here. This sheet lies over every other one.
+  const terms = [a.id, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
+  // a tap beside it, or a swipe, rejects: that too takes a request that was seen
+  const { rule: dismiss } = usePress(terms, useVisible(Infinity) && !busy)
   return (
-    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void respond(false))}>
+    <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : dismiss.counts() && void respond(false))}>
       <UI.Sheet.Viewport>
         <UI.Sheet.Popup>
           <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
@@ -121,12 +127,12 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
             {more ? <span className="muted">+{more} more waiting</span> : null}
             {error ? <span className="down">{plainWords(error)}</span> : null}
             <div className="row" style={{ gap: 10 }}>
-              <button type="button" className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onClick={() => void respond(false)} data-testid="approval-reject">
+              <ActButton terms={terms} sheets={Infinity} className="btn btnDanger" style={{ flex: 1, minHeight: 48 }} disabled={busy} onAct={() => void respond(false)} data-testid="approval-reject">
                 Reject
-              </button>
-              <button type="button" className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onClick={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
+              </ActButton>
+              <ActButton terms={terms} sheets={Infinity} className="btn btnPrimary" style={{ flex: 2, minHeight: 48 }} disabled={busy || noApprove} onAct={() => void respond(true)} aria-label={`${approvalWords(a)} · ${biometry().name}`} data-testid="approval-approve">
                 Approve · {biometry().name}
-              </button>
+              </ActButton>
             </div>
           </SheetBody>
         </UI.Sheet.Popup>

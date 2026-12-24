@@ -1717,18 +1717,18 @@ describe('zero remaining without a status', () => {
   const accountNumber = 'A1'
   const requested = (o: ReturnType<typeof rawOrder>) => ({ data: { ...o, status: 'Cancel Requested', cancellable: false, 'updated-at': o['updated-at'] + 10 } })
 
-  it('a change made elsewhere leaves the original visible until the automatic read confirms rejection', async () => {
+  it.each([['later', 10], ['equal', 0], ['missing', undefined]] as const)('a change made elsewhere leaves the original visible until the automatic read confirms rejection (%s timestamp)', async (_when, offset) => {
     d = await desk()
     const o = rawOrder()
     const next = rawOrder({ 'replaces-order-id': o.id, status: 'Contingent' })
     d.broker.orders.push(o, next)
     d.socket().push('Order', o)
     d.socket().push('Order', next)
-    Object.assign(next, { status: 'Rejected', cancellable: false, editable: false, 'updated-at': next['updated-at'] + 10 })
+    Object.assign(next, { status: 'Rejected', cancellable: false, editable: false, 'updated-at': next['updated-at'] + (offset ?? 0) })
     next.legs[0]['remaining-quantity'] = '0'
     const id = String(next.id)
     const held = d.hold(id)
-    d.socket().push('Order', { ...next, status: undefined })
+    d.socket().push('Order', { ...next, status: undefined, 'updated-at': offset === undefined ? undefined : next['updated-at'] })
     const { orders } = d.brokerage.snapshot(accountNumber)
     const pending = replacements({ orders, intents: [] })
     const original = orders.find((x) => x.id === String(o.id))!

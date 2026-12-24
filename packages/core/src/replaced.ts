@@ -63,7 +63,7 @@ export function replacements({ orders, intents }: Seen) {
     if (!path.includes(id) && [...(after.get(key) ?? [])].some((x) => wasTakenOn(accountNumber, x, [...path, id]))) return true
     const v = states.get(key)
     if (!v) return false
-    if (workingRank(v.status) || v.status === 'Filled' || executedOf(v) > QTY_EPS) return true
+    if ((!v.uncertain && workingRank(v.status)) || v.status === 'Filled' || executedOf(v) > QTY_EPS) return true
     return v.status === 'Rejected' ? false : takenOn.has(key) || undefined
   }
 

@@ -632,8 +632,8 @@ export class AccountStore {
     // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
     const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
     const lacking = wasShort ?? short
-    // A missing status may be the last stream report. Ask for the order even when its size is known.
-    const unreadStatus = !rank(merged.status) ? "the status can't be read" : undefined
+    // The last report may lack a status even when the cached one wins a timestamp tie.
+    const unreadStatus = !past && !rank(o.status) ? "the status can't be read" : undefined
     const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? unreadStatus ?? this.unsized(merged, legs))
     if (why) merged = inDoubt(merged, why, legs)
     else if (doubt && !clears && take) merged = { ...merged, uncertain: doubt, missingLegs: prev.missingLegs }

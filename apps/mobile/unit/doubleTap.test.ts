@@ -27,6 +27,7 @@ const { act, create } = createRequire(new URL('../../desktop/package.json', impo
 // the second flag: no word per test about the renderer's age
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, IS_REACT_NATIVE_TEST_ENVIRONMENT: true, requestAnimationFrame: () => 0 })
 
+const answer = vi.hoisted(() => ({ wait: undefined as Promise<void> | undefined, done: () => {} }))
 const did = vi.hoisted(() => ({ sent: [] as string[], answered: [] as string[] }))
 const ready = vi.hoisted(() => ({ pairing: {}, state: 'ready', tradeKey: 'ready', device: { id: 'dev_1', permissions: ['read', 'preview', 'trade', 'modify'] }, status: { env: 'mock', api: 'connected', hasCredentials: true } }))
 
@@ -80,7 +81,10 @@ vi.mock('../lib/orders', async () => {
     newTicket() {},
     approvalWords: (a: AgentApproval) => `Approve ${a.title}`,
     approvalReview: () => new Promise(() => {}),
-    answerApproval: async (a: AgentApproval, yes: boolean) => void did.answered.push(`${a.id} ${yes ? 'approved' : 'rejected'}`)
+    answerApproval: async (a: AgentApproval, yes: boolean) => {
+      await answer.wait
+      did.answered.push(`${a.id} ${yes ? 'approved' : 'rejected'}`)
+    }
   }
 })
 
@@ -127,6 +131,7 @@ const order = { id: '31', accountNumber: 'SIM0001', status: 'Live', orderType: '
 const ask = (id: string): AgentApproval => ({ id, env: 'SIMULATOR', title: `order ${id}`, lines: [`BUY 1 ${id}`], accountNumber: 'SIM0001', expiresAt: Date.now() + 120_000 }) as unknown as AgentApproval
 
 beforeEach(() => {
+  answer.wait = undefined
   vi.useFakeTimers()
   did.sent.length = did.answered.length = 0
   for (const p of [ticketPhase, changePhase, cancelPhase]) p.set({ kind: 'editing' })
@@ -232,6 +237,23 @@ it('a swipe meant for the screen before does not reject a request; one after it 
   expect(did.answered).toEqual([])
   expect(under('approval-reject').props.disabled).toBe(false)
   await swipe(350)
+  expect(did.answered).toEqual(['a rejected'])
+})
+
+it('an agent request cannot be flicked away before it was seen, nor while it is answered', async () => {
+  await show(createElement(ApprovalSheet))
+  await act(async () => approvals.set([ask('a')]))
+  const held = () => screen!.root.findAll((x) => !!x.props.nativeSheet)[0].props.nativeSheet.interactiveDismissDisabled
+  expect(held()).toBe(true)
+  await wait(900)
+  expect(held()).toBe(true)
+  await wait(200)
+  expect(held()).toBe(false)
+  // the answer is under way
+  answer.wait = new Promise((done) => (answer.done = done))
+  await tap('approval-reject')
+  expect(held()).toBe(true)
+  await act(async () => answer.done())
   expect(did.answered).toEqual(['a rejected'])
 })
 

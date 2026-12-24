@@ -96,16 +96,20 @@ function Approval({ a, more }: { a: AgentApproval; more: number }) {
   // All that is answered here. This sheet lies over every other one.
   const terms = [a.id, a.env, a.title, ...a.lines, ...(intent?.warnings.map((w) => w.message) ?? [])].join('\n')
   // a tap beside it, or a swipe, rejects: that too takes a request that was seen
-  const { rule: dismiss } = usePress(terms, useVisible(Infinity) && !busy)
+  const { rule: dismiss, ready } = usePress(terms, useVisible(Infinity) && !busy)
   const dismissed = async () => {
     const at = performance.now()
     // it ends here, but counts from when the finger went down; not known: it does not count
     const age = await LockWindow?.touchAge()
     if (age !== undefined && dismiss.counts(at - age)) void respond(false)
   }
+  // Nor can it be swiped away before that. iOS drops a sheet that is flicked while
+  // it still comes up without a word, and the request would wait unseen. One hands
+  // this to the native sheet, but its type does not list it.
+  const hold = { interactiveDismissDisabled: !ready } as object
   return (
     <UI.Sheet.Root open onOpenChange={(o) => !o && !busy && (cannot ? setAside(a.id) : void dismissed())}>
-      <UI.Sheet.Viewport>
+      <UI.Sheet.Viewport nativeSheet={hold}>
         <UI.Sheet.Popup>
           <SheetBody testID="approval-sheet" style={{ padding: 16, gap: 12 }}>
             <div className="row" style={{ gap: 8 }}>

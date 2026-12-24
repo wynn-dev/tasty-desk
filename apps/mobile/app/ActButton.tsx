@@ -1,8 +1,8 @@
 // Every button that sends, approves or confirms goes through here, and takes
 // only a press that means it (lib/press.ts). Until it takes one it is off, and dim:
 // iOS makes no click of a finger that went down on a button that was off, or that
-// goes off under it. (Pointer events do not tell: after a double tap, the next
-// press's click came with the finger-down of the one before.)
+// goes off under it. (Timing the finger-down instead did not work: after a double
+// tap, the next press that meant it was ignored.)
 import type { One } from 'one'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SEEN_MS } from '../lib/answers'

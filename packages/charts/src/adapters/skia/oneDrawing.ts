@@ -84,6 +84,8 @@ export interface OneDrawing {
   Paint(): SkPaint
   PictureRecorder(): SkPictureRecorder
   PathBuilder: { Make(): SkPathBuilder }
+  /** Null when the string is not a path. */
+  Path: { MakeFromSVGString(svg: string): SkPath | null }
   ParagraphBuilder: { Make(style: { textStyle: SkTextStyle; maxLines?: number }): SkParagraphBuilder }
   Shader: {
     MakeLinearGradient(start: { x: number; y: number }, end: { x: number; y: number }, stops: SkColor[], positions: number[] | null, mode: number): SkDisposable

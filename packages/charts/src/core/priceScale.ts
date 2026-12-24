@@ -4,6 +4,9 @@
  */
 export type PriceScaleMode = 'normal' | 'log' | 'percent'
 
+/** A log range whose top is less than 1.4 times its bottom. */
+const LOG_NARROW = Math.log10(1.4)
+
 export class PriceScale {
   mode: PriceScaleMode = 'normal'
   autoScale = true
@@ -103,7 +106,8 @@ export class PriceScale {
 
   /**
    * Fill `out` with tick values (scale space) at least `minSpacing` px apart, returning
-   * the count. Log mode places ticks at rounded prices.
+   * the count. Log mode places ticks at rounded prices. When they are all close together it
+   * uses the steps of a normal scale instead, up to about a sixth closer at the top.
    */
   ticks(out: Float64Array, minSpacing: number): number {
     const span = this.max - this.min
@@ -111,6 +115,14 @@ export class PriceScale {
     const target = Math.max(2, Math.floor(this.height / minSpacing))
     if (this.mode === 'log') {
       let n = 0
+      // Two digits say too little here: from 681 to 689 there is no such price.
+      if (span < LOG_NARROW) {
+        const lo = Math.pow(10, this.min)
+        const hi = Math.pow(10, this.max)
+        const step = niceStep((hi - lo) / target)
+        for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + step * 1e-9 && n < out.length; k++) out[n++] = Math.log10(k * step)
+        return n
+      }
       let lastY = Infinity
       const step = span / target
       for (let v = Math.floor(this.min / step) * step; v <= this.max && n < out.length; v += step) {

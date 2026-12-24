@@ -461,9 +461,11 @@ for (const [width, height, where] of [[720, 480, 'desk'], [800, 560, 'desk'], [1
       await expect(orders.locator('.inflight-row')).toHaveCount(n)
       expect(await reviewFaults(at), `with ${n} unknown`).toEqual([])
     }
-    // the notices are still there, to read and to press
-    await orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' }).scrollIntoViewIfNeeded()
-    await expect(orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' })).toBeInViewport({ ratio: 1 })
+    // the notices are still there, to read and to press: scrolled to again when the first check of one makes it higher meanwhile
+    await expect(async () => {
+      await orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' }).scrollIntoViewIfNeeded()
+      await expect(orders.locator('.inflight-row').last().getByRole('button', { name: 'Recheck' })).toBeInViewport({ ratio: 1, timeout: 1000 })
+    }).toPass({ timeout: 15_000 })
     // and orders come and go
     await placeOrder(page, limit('AMD', 2) as any)
     await expect(orders.locator('tbody tr', { hasText: 'AMD' })).toHaveCount(1)

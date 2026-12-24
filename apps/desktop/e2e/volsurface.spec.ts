@@ -80,6 +80,8 @@ test('rotates the surface, reads a point, and keeps one selection across the vie
   await expect.poll(async () => (await pose()).zoom).toBeGreaterThan(1.2)
   await surface.getByRole('button', { name: 'Reset' }).click()
   expect(await pose()).toEqual(start)
+  // the pointer picks from the picture last drawn, so a point is chosen only once the reset one is there
+  await expect.poll(() => canvas.evaluate((c: any) => c.__stage.dirty as boolean)).toBe(false)
 
   // the readout gives the exact figures of the quote under the pointer, and a click selects it
   let target: { x: number; y: number; strike: number } | undefined

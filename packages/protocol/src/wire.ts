@@ -47,8 +47,9 @@ export const MIN_PROTOCOL_VERSION = 2
  * - `tradeConfirm`: biometric trade keys (`device.setTradeKey`, `devices.clearTradeKey`, `confirm` on order actions; PROTOCOL.md §2a)
  * - `watchlists`: synced lists
  * - `analytics.surface`: `analytics.surface.subscribe` / `.unsubscribe`, `surface` events
+ * - `state.parts`: `state.get {after}` answers in parts
  */
-export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface'] as const
+export const PROTOCOL_FEATURES = ['tradeConfirm', 'watchlists', 'chain.enriched', 'market.metrics', 'analytics.surface', 'state.parts'] as const
 export type ProtocolFeature = (typeof PROTOCOL_FEATURES)[number]
 
 /** WebSocket path on the server. */
@@ -238,6 +239,8 @@ export const USER_STATE_KEY_RE = /^[A-Za-z0-9._:/-]{1,128}$/
 export const USER_STATE_MAX_VALUE_BYTES = 256 * 1024
 /** Most keys a server keeps. */
 export const USER_STATE_MAX_KEYS = 5000
+/** Largest part of the saved state (serialized) that `state.get {after}` answers with. */
+export const USER_STATE_PART_BYTES = 512 * 1024
 
 // ------------------------------------------------------------------ methods
 
@@ -355,7 +358,11 @@ export interface Methods {
   'jobs.start': { params: JobStart; result: { jobId: string } }
   'jobs.cancel': { params: { jobId: string }; result: null }
   /** entries under `prefix` (or the listed `keys`); all entries when both are omitted */
-  'state.get': { params: { prefix?: string; keys?: string[] }; result: { entries: UserStateEntry[]; rev: number } }
+  /**
+   * `after` reads everything in parts, in key order: start with '' and pass
+   * each answer's `next` until there is none (feature `state.parts`).
+   */
+  'state.get': { params: { prefix?: string; keys?: string[]; after?: string }; result: { entries: UserStateEntry[]; rev: number; next?: string } }
   'state.set': { params: { key: string; value: unknown; baseRev?: number }; result: UserStateEntry }
   'state.delete': { params: { key: string }; result: UserStateEntry }
   /** register this device's biometric trade key; replacing one needs `previous`, signed by the old key */

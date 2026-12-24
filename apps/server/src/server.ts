@@ -37,6 +37,7 @@ import {
   USER_STATE_KEY_RE,
   USER_STATE_MAX_KEYS,
   USER_STATE_MAX_VALUE_BYTES,
+  USER_STATE_PART_BYTES,
   WS_PATH,
   agentContent,
   approvalContent,
@@ -85,6 +86,8 @@ const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
 const HARD_BUFFER = 8 * 1024 * 1024
 const MAX_CONNECTIONS = 256
+/** Mac apps up to 0.2.2 take frames of at most 4 MB; this leaves room for the rest of the answer */
+const OLD_MAC_MAX_STATE = 4 * 1024 * 1024 - 1024
 const MAX_QUOTE_SUBS_PER_CONN = 20_000
 const MAX_SUB_BATCH = MAX_SUBSCRIPTION_BATCH
 /** removed order methods: answered with a pointer to what took their place */
@@ -1350,7 +1353,14 @@ export class DeskServer {
       } else if (p.prefix !== undefined && p.prefix !== '') {
         if (typeof p.prefix !== 'string' || !/^[A-Za-z0-9._:/-]{1,128}$/.test(p.prefix)) throw new RpcError(ERR.badRequest, 'prefix must be 1-128 characters of letters, digits and ._:/-')
         entries = store.getState({ prefix: p.prefix })
-      } else entries = store.getState()
+      } else if (p.after !== undefined) {
+        return { ...store.getStatePart(p.after === '' ? '' : stateKey(p.after), USER_STATE_PART_BYTES), rev: store.stateRev() }
+      } else {
+        entries = store.getState()
+        // Mac apps up to 0.2.2 ask for everything at once, and drop the connection (again and again) over a frame this large.
+        if (Buffer.byteLength(JSON.stringify(entries)) > OLD_MAC_MAX_STATE)
+          throw new RpcError(ERR.badRequest, 'Too much saved state for one answer. Update the app to sync charts and settings.')
+      }
       return { entries, rev: store.stateRev() }
     },
     'state.set': (c, p) => {

@@ -236,6 +236,22 @@ describe('the exits a bracket asked for and no longer has', () => {
       expect(says(at({ ...untyped, status: 'Cancelled' }, ended, look(all).facts))).toEqual(['No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Cancelled.'])
     })
 
+    it('one whose report leaves out only its type', () => {
+      const [first, two] = [entry('Filled'), tp('Live')].map((o) => inAccount(o))
+      const untyped = (o: Is) => inAccount(o, { orderType: undefined })
+      const NO_TYPE = NOT_SURE.replace('what it is for', 'its order type')
+      const all = [entry('Filled'), tp('Live'), sl('Live')]
+      expect(says(at(untyped(all[2]!), all))).toEqual([NO_TYPE])
+      expect(says(at(untyped(all[2]!), all, look(all).facts))).toEqual([NO_TYPE])
+      expect(says(look(all, [], [first!, untyped(all[1]!), inAccount(all[2]!)]))).toEqual([NO_TYPE.replace('stop loss', 'take profit').replace('#3', '#2')])
+      // in the place of one that was the stop
+      const next = [...all.slice(0, 2), sl('Cancelled'), sl('Live', { id: '5', from: '3' })]
+      expect(says(look(next, [], [first!, two!, inAccount(next[2]!), untyped(next[3]!)]))).toEqual([`${NO_TYPE.replace('#3', '#5')} Ended: #3 Cancelled.`])
+      // it is the take profit, and the stop is known to have ended
+      const gone = [...all.slice(0, 2), sl('Rejected')]
+      expect(says(look(gone, [], [first!, untyped(gone[1]!), inAccount(gone[2]!)]))).toContain('No stop loss is working for bracket #50 (MSFT, …0001). Ended: #3 Rejected.')
+    })
+
     it('a futures stop sent as Sell and reported as Sell to Close is an exit, also when its leg is missing', () => {
       const fut = (action: string) => ({ symbol: '/ESH7', instrumentType: 'Future', quantity: 1, action })
       const i = bracket([entry('Live'), sl('Contingent')].map(row), [{ 'order-type': 'Stop', legs: [fut('Sell')] }])

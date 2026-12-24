@@ -371,17 +371,33 @@ export class Store {
    * Keep daily bars for later. Only a cache: a full disk or a damaged file
    * costs these bars, never the caller (the stream that delivered them).
    */
-  keepCandles(source: Parameters<Store['candles']>[0], key: string, candles: Parameters<CandleCache['save']>[1]) {
+  keepCandles(source: Parameters<Store['candles']>[0], key: string, candles: Parameters<CandleCache['save']>[1], fromTime?: number) {
     const name = source === 'mock' ? 'simulator' : source
     try {
       try {
-        this.candles(source).save(key, candles)
+        this.candles(source).save(key, candles, fromTime)
       } catch (e) {
         if (!damaged(e)) throw e
-        this.rebuildCandles(name, e).save(key, candles)
+        this.rebuildCandles(name, e).save(key, candles, fromTime)
       }
     } catch (e) {
       this.onCacheProblem(`candles ${name}`, `Could not save daily bars to the chart cache: ${(e as Error).message}`)
+    }
+  }
+
+  /** Daily bars kept earlier. A cache that cannot be read has none: the caller fetches them. */
+  keptCandles(source: Parameters<Store['candles']>[0], key: string, fromTime: number): ReturnType<CandleCache['load']> {
+    const name = source === 'mock' ? 'simulator' : source
+    try {
+      return this.candles(source).load(key, fromTime)
+    } catch (e) {
+      try {
+        if (damaged(e)) this.rebuildCandles(name, e)
+        else this.onCacheProblem(`candles read ${name}`, `Could not read daily bars from the chart cache: ${(e as Error).message}`)
+      } catch (again) {
+        this.onCacheProblem(`candles read ${name}`, `Could not replace the damaged chart cache: ${(again as Error).message}`)
+      }
+      return []
     }
   }
 

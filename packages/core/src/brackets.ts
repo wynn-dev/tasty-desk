@@ -4,7 +4,7 @@
 //
 // It says only what is known now: which exits work, and which orders ended.
 // Which of those was the stop, and why it ended, is left to who reads it.
-import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText, wholeOrder } from './orderStatus'
+import { QTY_EPS, executedOf, isDone, orderStatus, orderStatusText, sameAction, wholeOrder } from './orderStatus'
 import { plainWords } from './orderWords'
 import { replacements, type Successor } from './replaced'
 import { nameOf } from './symbols'
@@ -63,7 +63,7 @@ const WAIT_MS = 5000
 
 type Json = Record<string, any>
 /** What an exit is, by its type now: a stop changed to a limit is a take profit. */
-const kindOf = (type: string): ExitName | undefined => (type === 'Limit' ? 'take profit' : type.startsWith('Stop') ? 'stop loss' : undefined)
+const kindOf = (type?: string): ExitName | undefined => (type === 'Limit' ? 'take profit' : type?.startsWith('Stop') ? 'stop loss' : undefined)
 const actionsOf = (o: Json | undefined): string[] => ((o?.legs ?? []) as Json[]).flatMap((l) => l.action || [])
 /** Is this the same notice as one that was said? That an exit is lost is news after it was only unconfirmed. */
 export const sameNotice = (a: LostExit, b: LostExit) => a.exit === b.exit && !a.unconfirmed === !b.unconfirmed
@@ -138,9 +138,9 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const { successor } = replacements({ orders: account, intents: actions })
   const late = new Map<string, Successor>()
   // One whose last report leaves out what it is for is still that exit, or may be one, but nobody can rely on it.
-  const unconfirmed = new Map<string, ExitName>()
+  const inDoubt: Order[] = []
   const closers = new Set<string>()
-  const closes = (o: Order) => actionsOf(o).some((a) => closing.has(a))
+  const closes = (o: Order) => actionsOf(o).some((a) => [...closing].some((c) => sameAction(a, c)))
   for (const o of inAccount) {
     const whole = wholeOrder(o)
     if (closes(whole)) closers.add(o.id)
@@ -155,7 +155,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     const by = successor(o)
     if (by) closers.has(o.id) && late.set(o.id, by)
     else if (closes(o)) working.add(kind)
-    else if (kind && !entries.has(o.id)) unconfirmed.set(o.id, kind)
+    else if (!entries.has(o.id)) inDoubt.push(o)
   }
 
   const rows = [...all.values()]
@@ -176,13 +176,18 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   // Every order there ever was beside the entries. None filled in full, or nothing is lost.
   const were = [...new Set([...ids, ...Object.keys(kinds), ...Object.values(replacedBy).flat()])].filter((id) => !entries.has(id) && !whole.some((o) => o.id === id))
   /** cancelled from here, or another one (that is `as`) took its place */
-  const accounted = (id: string, as?: ExitName) =>
-    (cancelled.has(id) && (all.get(id)?.status ?? 'Cancelled') === 'Cancelled') || !!replacedBy[id]?.some((to) => all.get(to)?.status !== 'Rejected' && (!as || kinds[to] === as))
+  const tookPlace = (id: string, as?: ExitName) => !!replacedBy[id]?.some((to) => all.get(to)?.status !== 'Rejected' && (!as || kinds[to] === as))
+  const accounted = (id: string, as?: ExitName) => (cancelled.has(id) && (all.get(id)?.status ?? 'Cancelled') === 'Cancelled') || tookPlace(id, as)
   const allOff = heard && rows.every((o) => isDone(o) || entries.has(o.id) || late.get(o.id)?.accepted) && were.every((id) => accounted(id))
   /** the orders that were this exit, or may have been, and are not accounted for */
   const open = (exit: ExitName) => were.filter((id) => !kinds[id] || (kinds[id] === exit && !accounted(id, exit)))
   const excuses = (exit: ExitName) => !mayHaveFilled || allOff || (were.some((id) => kinds[id] === exit) && !open(exit).length)
   const wanted = new Set(asked.map((o) => kindOf(o['order-type'])))
+  /** may `o`, in doubt, be this exit? One whose type is missing too may be each that no other order is known to be, or to have been. */
+  const maybe = (o: Order, exit: ExitName) => {
+    const kind = kinds[o.id] ?? kindOf(o.orderType)
+    return kind ? kind === exit : !o.orderType && !Object.keys(kinds).some((id) => kinds[id] === exit && !tookPlace(id))
+  }
   const missing = exitFilled ? [] : EXITS.filter((x) => wanted.has(x) && !working.has(x))
 
   const leg = (i.request?.['trigger-order'] as Json | undefined)?.legs?.[0]
@@ -198,7 +203,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   const said = (exit: ExitName): LostExit => {
     const ended = open(exit)
     const at = Math.max(0, ...ended.map((id) => all.get(id)?.updatedAt ?? 0)) || i.updatedAt
-    const doubt = [...unconfirmed].flatMap(([id, kind]) => (kind === exit ? id : []))
+    const doubt = inDoubt.filter((o) => maybe(o, exit)).map((o) => o.id)
     if (doubt.length)
       return {
         exit,

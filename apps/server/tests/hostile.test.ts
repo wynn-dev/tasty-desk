@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { CandleUpdate } from '@tasty-desk/core/types'
 import { CLOSE, PROTOCOL_VERSION, challengePayload, toBase64Url, type DeviceSigner } from '@tasty-desk/protocol'
+import { dailyCandles } from '../src/jobs/runner'
 import { makeSigner, newClient, pairClient, startServer, waitFor, type Harness } from './helpers'
 
 // Nothing a peer sends, and no write that only keeps a record, may end the
@@ -252,5 +253,37 @@ describe('writes that only keep a record', () => {
     expect(existsSync(`${file}.damaged`)).toBe(true)
     expect(h.store.candles('mock').load('SPY{=1d}', bars[0].time)).toHaveLength(1)
     expect(lines.filter((l) => /chart cache .* was damaged/.test(l))).toHaveLength(1)
+  })
+
+  it('the volatility jobs get their daily bars while the chart cache is full, damaged or unreadable', async () => {
+    await start()
+    const ctx = { session: h.server.session, store: h.store }
+    const corrupt = () => {
+      throw Object.assign(new Error('database disk image is malformed'), { code: 'SQLITE_CORRUPT' })
+    }
+    const file = join(h.config.dataDir, 'candles-simulator.db')
+    const since = Math.floor(Date.now() / 1000) - 50 * 86400
+
+    // Full: the bars are fetched and returned, only not kept.
+    h.store.candles('mock').save = full
+    expect((await dailyCandles(ctx, 'SPY', 60)).length).toBeGreaterThan(30)
+
+    // Found damaged while the bars are saved: replaced, and the job's own save goes to the new cache.
+    h.store.candles('mock').save = corrupt
+    expect((await dailyCandles(ctx, 'SPY', 60)).length).toBeGreaterThan(30)
+    expect(existsSync(`${file}.damaged`)).toBe(true)
+    expect(h.store.candles('mock').load('SPY{=1d}', since).length).toBeGreaterThan(30)
+
+    // Found damaged while read: replaced, and the bars fetched.
+    h.store.candles('mock').load = corrupt
+    expect((await dailyCandles(ctx, 'AAPL', 60)).length).toBeGreaterThan(30)
+    expect(h.store.candles('mock').load('AAPL{=1d}', since).length).toBeGreaterThan(30)
+
+    // Unreadable for another reason: the bars are fetched.
+    h.store.candles('mock').load = () => {
+      throw Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' })
+    }
+    expect((await dailyCandles(ctx, 'QQQ', 60)).length).toBeGreaterThan(30)
+    expect(lines.filter((l) => /Could not read daily bars.*disk I\/O error/.test(l))).toHaveLength(1)
   })
 })

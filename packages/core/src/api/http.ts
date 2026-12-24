@@ -186,8 +186,8 @@ export class HttpTransport implements Transport {
 
   /**
    * One read. A connection that says nothing may be dead, or tastytrade is
-   * slow: ask once more on a new connection and take whichever answers first,
-   * so a slow answer still counts. Answered means with the whole body.
+   * slow: ask once more on a new connection, and still take the slow answer if
+   * it comes first. Answered means with the whole body.
    */
   private async read(url: string, init: RequestInit): Promise<{ res: Response; text: string }> {
     const over = new AbortController()
@@ -203,18 +203,11 @@ export class HttpTransport implements Transport {
       const quick = await Promise.race([first, new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), QUIET_MS)))])
       if (quick) return quick
       this.newConnectionsUntil = Date.now() + NEW_CONNECTIONS_MS
-      const both = [first, ask({ keepalive: false })]
-      // A "try again" (429, 5xx, 401) never beats the other's answer, which may still come.
-      const settled = both.map(async (x) => {
-        const { status } = (await x).res
-        if (status === 401 || status === 429 || status >= 500) throw new Error(`HTTP ${status}`)
-        return x
-      })
-      return await Promise.any(settled)
-        .catch(() => Promise.any(both))
-        .catch((e: AggregateError) => {
-          throw e.errors[0]
-        })
+      // The first request decides, whatever comes of it, as if it were the only
+      // one. The other counts only with an answer, not with a "try again".
+      const usable = ({ res: { status } }: { res: Response }) => status !== 401 && status !== 429 && status < 500
+      const other = ask({ keepalive: false }).then((x) => (usable(x) ? x : first), () => first)
+      return await Promise.race([first, other])
     } finally {
       clearTimeout(timer)
       over.abort()

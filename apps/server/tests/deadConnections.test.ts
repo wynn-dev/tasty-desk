@@ -97,6 +97,22 @@ for (const fault of ['429 Too Many Requests', '503 Service Unavailable', '401 Un
     expect(requests.at(-1)!.auth).toBe(`Bearer ${token}`)
   })
 
+for (const seconds of [1, 2])
+  it(`a cancel goes through right after the pause when every open connection is silent and the first new one gets a 429 with Retry-After ${seconds}`, async () => {
+    const { t, requests, state } = await broker()
+    state.silent = state.sockets
+    state.fault = `429 Too Many Requests\r\nRetry-After: ${seconds}`
+    const t0 = Date.now()
+    await t.request('GET', '/accounts/A/orders/1')
+    await t.prepareMutation()
+    await t.request('GET', '/accounts/A/orders/1')
+    await t.request('DELETE', '/accounts/A/orders/1', { prepared: true })
+    const ms = Date.now() - t0 - 3000 - seconds * 1000
+    expect(ms).toBeGreaterThan(-50)
+    expect(ms).toBeLessThan(1000)
+    expect(requests.map((r) => r.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'DELETE'])
+  })
+
 it('the extra read is not repeated while tastytrade asks for a longer wait', async () => {
   const { t, requests, state } = await broker()
   state.answerMs = 4500

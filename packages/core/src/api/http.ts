@@ -217,10 +217,10 @@ export class HttpTransport implements Transport {
     let headers = init.headers
     let renewed = false
     for (let attempt = 0; attempt < 3 && !over.aborted && !this.closed; attempt++) {
-      const wait = backoff(attempt)
       const x = await ask({ keepalive: false, headers }).catch(() => undefined)
       const status = x?.res.status ?? 0
       if (x && status !== 401 && status !== 429 && status < 500) return x
+      if (x && status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(x.res))
       if (over.aborted) return
       if (status === 401) {
         if (renewed) return
@@ -228,8 +228,7 @@ export class HttpTransport implements Transport {
         const token = await this.accessToken(true).catch(() => undefined)
         if (!token) return
         headers = { ...(headers as Record<string, string>), Authorization: `Bearer ${token}` }
-      } else if (x && status === 429 && retryAfter(x.res) > Date.now() + wait) return
-      else if (attempt < 2) await sleep(wait)
+      } else if (attempt === 2 || !(await this.pause(status, attempt))) return
     }
   }
 

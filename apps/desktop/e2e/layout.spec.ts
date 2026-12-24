@@ -1000,6 +1000,8 @@ const sweep = (box: Locator, width: number, heights: number[], step: number) =>
           wrong.push(`${at}: has no room`)
           break
         }
+        // A spot tick can move the opening row just before this check. Compare it with its own paint.
+        if (!grid.still()) await frames(1)
         look()
         await frames(1)
         clear()

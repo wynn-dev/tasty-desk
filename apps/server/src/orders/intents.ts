@@ -304,6 +304,9 @@ const UNRESOLVED = `(dispatch = 'dispatching'
   OR (dispatch = 'unknown' AND (operation != 'cancel' OR COALESCE(json_extract(broker, '$.cancelResult'), 'requested') = 'requested'))
   OR (dispatch = 'acknowledged' AND operation = 'cancel' AND json_extract(broker, '$.cancelResult') IS NULL))`
 
+/** An order with an unknown outcome that may still close a position, for the server: until a device that may trade acknowledged it. */
+export const stillCounts = (r: Pick<IntentRow, 'operation' | 'dispatch' | 'ackAt'>): boolean => r.operation !== 'cancel' && r.dispatch === 'unknown' && !r.ackAt
+
 /** What another cancel of an order needs to be able to read of it. */
 export const CANCEL_AGAIN = [...PROGRESS, 'cancellable'] as const
 

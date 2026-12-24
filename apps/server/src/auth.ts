@@ -55,6 +55,9 @@ export const powerToSend = (operation: IntentOperation): OrderPower => (operatio
 /** The permission a device still needs for this, if any. The one rule for allowing it, and for whether a grant hands it on. */
 export const lacks = (held: readonly DevicePermission[], power: OrderPower): DevicePermission | undefined => ORDER_POWERS[power].find((p) => !hasPermission(held, p))
 
+/** Could this device send an order itself right now? A phone signs each with its trade key, so not without one. */
+export const mayTrade = (d: DeviceRecord | undefined): boolean => !!d && !d.revokedAt && !lacks(d.permissions, 'place') && (!d.needsTradeKey || !!d.tradeKeyPublic)
+
 /** Could a device do anything with orders after this change that it could not do before? */
 export const gainsPower = (before: readonly DevicePermission[], after: readonly DevicePermission[]) =>
   (Object.keys(ORDER_POWERS) as OrderPower[]).some((p) => lacks(before, p) && !lacks(after, p))

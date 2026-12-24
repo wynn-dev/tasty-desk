@@ -280,6 +280,7 @@ export function fixture(reconcile = { fastMs: 30, slowMs: 200, fastForMs: 5000 }
         if (readOnly.on) throw new Error('Read-only mode is on.')
       },
       publish: (v) => published.push(v),
+      mayTrade: () => true,
       alarm: (a) => alarms.push(a),
       audit: (r) => audits.push(r),
       reconcile

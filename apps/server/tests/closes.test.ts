@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { acknowledgement, shownVersion } from '@tasty-desk/core/cancels'
 import { ApiError, instrumentTypeOfSymbol, isTerminal, mapOrder } from '@tasty-desk/core'
 import { closedToday } from '@tasty-desk/core/pnl'
 import { intentContent } from '@tasty-desk/protocol'
@@ -98,32 +99,85 @@ it('a position closed today counts in the day and still makes a second close ref
   expect(sim.mutations).toHaveLength(sent)
 }, 30_000)
 
-it('only a device that may send the close lifts the block of an unknown one, for everyone and for good (simulator)', async () => {
+/** A desk that holds 1 /ES, and whose close of it got no answer: `lost`. `trader` sent it. */
+async function lostClose() {
   h = await startServer()
   const { session } = h.server
   const accountNumber = '5WT00002'
   await new Promise<void>((r) => session.on({ status() {}, account() {}, resynced: (a: string) => a === accountNumber && r() } as never))
-  const { client: trader } = await pairClient(h, ['read', 'preview', 'trade'])
-  const { client: other, deviceId } = await pairClient(h, ['read', 'preview', 'trade'])
+  const { client: trader, deviceId: traderId } = await pairClient(h, ['read', 'preview', 'trade'])
   const market = (action: LegAction): OrderRequest => ({ orderType: 'Market', timeInForce: 'Day', legs: [{ instrumentType: 'Future', symbol: '/ES', quantity: 1, action }] })
-  const submit = async (o: OrderRequest, closes?: boolean) => trader.submitIntent({ accountNumber, intentId: (await trader.preview({ accountNumber, order: o, closes })).id })
+  const submit = async (o: OrderRequest, closes?: boolean, by = trader) => by.submitIntent({ accountNumber, intentId: (await by.preview({ accountNumber, order: o, closes })).id })
   const bought = await submit(market('Buy'))
   await waitFor(() => session.brokerage!.store(accountNumber).order(bought.broker!.orderId!)?.status === 'Filled')
 
   session.sim!.faults.push({ on: 'submit', kind: 'fail-before' })
   const lost = await submit(market('Sell'), true)
   expect(lost.outcome).toBe('unknown')
+  const close = (by = trader) => submit(market('Sell'), true, by)
+  /** as both apps dismiss it */
+  const dismiss = (by: typeof trader, i = lost) => by.call('intents.acknowledge', { intentId: i.id, seen: shownVersion(i), outcome: i.outcome })
+  return { trader, traderId, lost, close, dismiss, blocked: /an order whose outcome is unknown .* may already close 1/ }
+}
+
+it('only a device that may send the close lifts the block of an unknown one, for everyone and for good (simulator)', async () => {
+  const { lost, close, dismiss, blocked } = await lostClose()
+  const { client: other, deviceId } = await pairClient(h!, ['read', 'preview', 'trade'])
   for (const permissions of [['read'], ['read', 'preview'], ['read', 'trade']] as const) {
-    const { client, deviceId: by } = await pairClient(h, [...permissions])
-    const seen = await client.call('intents.acknowledge', { intentId: lost.id, seen: 0, outcome: 'unknown' })
-    expect(seen.acknowledgements).toContainEqual(expect.objectContaining({ by }))
-    await expect(submit(market('Sell'), true)).rejects.toThrow(/an order whose outcome is unknown .* may already close 1/)
+    const { client, deviceId: by } = await pairClient(h!, [...permissions])
+    const seen = await dismiss(client)
+    expect(seen).toMatchObject({ stillCounts: true })
+    expect(acknowledgement(seen, by)).toBeDefined()
+    await expect(close()).rejects.toThrow(blocked)
   }
-  await other.call('intents.acknowledge', { intentId: lost.id, seen: 0, outcome: 'unknown' })
+  // A phone sends nothing without its trade key, whatever it is allowed to: it only hides the warning there.
+  const phone = await pairClient(h!, ['read', 'preview', 'trade'], 'ios')
+  expect(acknowledgement(await dismiss(phone.client), phone.deviceId)).toBeDefined()
+  await expect(close()).rejects.toThrow(blocked)
+  h!.store.setTradeKey(phone.deviceId, 'a key')
+  expect(acknowledgement(await phone.client.call('intents.get', { intentId: lost.id }), phone.deviceId)).toBeUndefined()
+
+  expect((await dismiss(other)).stillCounts).toBeUndefined()
   // What it may do later changes nothing, nor does it when it says so again without `trade`.
-  h.store.setPermissions(deviceId, ['read'])
-  await other.call('intents.acknowledge', { intentId: lost.id, seen: 0, outcome: 'unknown' })
-  expect((await submit(market('Sell'), true)).outcome).toBe('accepted')
+  h!.store.setPermissions(deviceId, ['read'])
+  await dismiss(other)
+  expect((await close()).outcome).toBe('accepted')
+}, 30_000)
+
+it('a device that dismissed an unknown close before it might trade is shown it again once it may, and lifts the block then (simulator)', async () => {
+  const { trader, traderId, lost, close, dismiss, blocked } = await lostClose()
+  h!.store.setPermissions(traderId, ['read', 'preview'])
+  expect(acknowledgement(await dismiss(trader), traderId)).toBeDefined()
+
+  const told: OrderIntent[] = []
+  trader.on('intent', (i) => told.push(i))
+  h!.store.setPermissions(traderId, ['read', 'preview', 'trade'])
+  await waitFor(() => told.some((i) => i.id === lost.id))
+  expect(told.at(-1)).toMatchObject({ id: lost.id, outcome: 'unknown', stillCounts: true })
+  expect(acknowledgement(told.at(-1)!, traderId)).toBeUndefined()
+  const [listed] = await trader.call('intents.list', { unresolved: true })
+  expect(acknowledgement(listed, traderId)).toBeUndefined()
+  // to be allowed to trade alone lifts nothing
+  await expect(close()).rejects.toThrow(blocked)
+
+  const lifted = await dismiss(trader, listed)
+  expect(lifted.stillCounts).toBeUndefined()
+  expect(acknowledgement(lifted, traderId)).toBeDefined()
+  expect((await close()).outcome).toBe('accepted')
+}, 30_000)
+
+it('paired again after it dismissed an unknown close as a reader, the computer is shown it and lifts the block (simulator)', async () => {
+  const { trader, traderId, close, dismiss, blocked } = await lostClose()
+  h!.store.setPermissions(traderId, ['read', 'preview'])
+  await dismiss(trader)
+  h!.store.revokeDevice(traderId)
+  const { client, deviceId } = await pairClient(h!, ['read', 'preview', 'trade'])
+  const [listed] = await client.call('intents.list', { unresolved: true })
+  expect(listed).toMatchObject({ outcome: 'unknown', stillCounts: true })
+  expect(acknowledgement(listed, deviceId)).toBeUndefined()
+  await expect(close(client)).rejects.toThrow(blocked)
+  await dismiss(client, listed)
+  expect((await close(client)).outcome).toBe('accepted')
 }, 30_000)
 
 describe('the server holds a close to the position it closes', () => {
@@ -325,7 +379,7 @@ describe('the server holds a close to the position it closes', () => {
     const lost = await send(await close())
     expect(lost.outcome).toBe('unknown')
     await expect(close()).rejects.toThrow(/an order whose outcome is unknown \(.*acknowledge it\) may already close 1/)
-    f.engine.acknowledge(lost.id, 'dev_a', 0, 'unknown', true)
+    f.engine.acknowledge(lost.id, 'dev_a', 0)
     f.broker.script = null
     expect((await send(await close())).outcome).toBe('accepted')
   })
@@ -839,7 +893,7 @@ describe('a close leaves what other orders and the exits of a half-filled bracke
       expect(lost.outcome).toBe('unknown')
       held(1)
       await refused(1, /how much of an entry whose outcome is unknown \(.*acknowledge it\) has filled/)
-      f.engine.acknowledge(lost.id, 'dev_a', 0, 'unknown', true)
+      f.engine.acknowledge(lost.id, 'dev_a', 0)
       f.broker.script = null
       expect((await send(await review(1))).outcome).toBe('accepted')
     })

@@ -93,6 +93,14 @@ describe('intents', () => {
     expect(isOpen(intentOf({ outcome: 'accepted' }), 'dev_1')).toBe(false)
   })
 
+  it('is open again once this phone may trade: the server then leaves out that it was hidden here, and still counts it', () => {
+    const hidden = intentOf({ outcome: 'unknown', stillCounts: true, acknowledgements: [{ by: 'dev_1', at: 1, seen: 0, outcome: 'unknown' }] })
+    putIntents(hidden)
+    expect(isOpen(intents.get()[0], 'dev_1')).toBe(false)
+    putIntents({ ...hidden, acknowledgements: [] })
+    expect(isOpen(intents.get()[0], 'dev_1')).toBe(true)
+  })
+
   it('drops old settled ones, never an unknown one', () => {
     putIntents(intentOf({ id: 'old', outcome: 'unknown', createdAt: 1 }), ...Array.from({ length: 250 }, (_, n) => intentOf({ id: `n${n}`, outcome: 'accepted', createdAt: 100 + n })))
     expect(intents.get()).toHaveLength(201)

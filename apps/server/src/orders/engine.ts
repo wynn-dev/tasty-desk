@@ -26,7 +26,7 @@ import type {
 import type { AuditRow } from '../db'
 import { isDiskFull } from '../reserve'
 import { bracketRole, bracketsOver, closingLegs, effectOf, effectWords, isOpeningEffect, isPlain, mayHaveFilled, mayOpen, mayWork, opensInstead, otherCloses, reservedBy, taken, type OtherClose } from './effects'
-import { CANCEL_AGAIN, IntentStore, isUnresolved, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
+import { CANCEL_AGAIN, IntentStore, isUnresolved, isWorking, outcomeOf, stillCounts, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 
 // The order engine. Every state-changing order action goes through here, for
@@ -190,6 +190,8 @@ export interface EngineOptions {
   /** throws when trading is blocked (read-only, locked or not) */
   guardTrading(): void
   publish(v: OrderIntent): void
+  /** could this device send an order itself right now? */
+  mayTrade(deviceId: string): boolean
   alarm(a: Omit<ServerAlarm, 'time'>): void
   audit(row: AuditRow): void
   /** reviewed intents expire after this (default 120 s) */
@@ -808,7 +810,9 @@ export class OrderEngine {
   }
 
   private toView(r: IntentRow): OrderIntent {
-    return toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl))
+    const v = toView(r, this.intents.cancelsAgain(r, Date.now() - this.ttl))
+    // Whoever may trade now is still to acknowledge it: what they hid before they could lifts nothing.
+    return stillCounts(r) ? { ...v, stillCounts: true, acknowledgements: v.acknowledgements?.filter((a) => !this.opts.mayTrade(a.by)) } : v
   }
 
   /**
@@ -1218,7 +1222,7 @@ export class OrderEngine {
   /** What else closes the position a leg closes. For the change of an order (`changed`) that is only what brackets hold, other than its own. */
   private otherCloses(port: BrokerPort, account: string, leg: Parameters<typeof otherCloses>[0], brackets: Brackets, changed?: string): OtherClose[] {
     const store = port.store(account)
-    const sends = [...this.intents.inFlight(this.opts.env, account).filter((r) => r.dispatch !== 'unknown' || !r.ackAt), ...this.intents.accepted(this.opts.env, account)]
+    const sends = [...this.intents.inFlight(this.opts.env, account).filter((r) => r.dispatch !== 'unknown' || stillCounts(r)), ...this.intents.accepted(this.opts.env, account)]
     const own = changed && store.groupIdOf(changed)
     const reserved = (id: string) => {
       if (id === own) return 0
@@ -1781,11 +1785,11 @@ export class OrderEngine {
     return this.view(id)!
   }
 
-  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. `mayTrade`: the device may send orders itself right now. */
-  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome, mayTrade = false): OrderIntent {
+  /** `seen`: the `broker.updatedAt` the device was shown (0 without one); undefined from a client that does not say. */
+  acknowledge(id: string, by: string, seen?: number, outcome?: IntentOutcome): OrderIntent {
     const r = this.intents.get(id)
     if (!r || r.env !== this.opts.env) throw new OrderError('not_found', 'No such order intent')
-    this.intents.acknowledge(id, by, seen, outcome, mayTrade)
+    this.intents.acknowledge(id, by, seen, outcome, this.opts.mayTrade(by))
     return this.publishById(id)!
   }
 

@@ -717,6 +717,14 @@ describe('user state', () => {
     await expect(desk.client.call('state.set', { key: 'big', value: 'x'.repeat(300 * 1024) })).rejects.toThrow(/larger than/)
     await expect(desk.client.call('state.set', { key: 'k' } as never)).rejects.toThrow(/value is required/)
     await expect(desk.client.call('state.get', { prefix: '%' })).rejects.toThrow(/prefix must be/)
+    await expect(desk.client.call('state.get', { after: '%' })).rejects.toThrow(/key must be/)
+
+    // Everything in parts: three of the largest values never share one.
+    for (const key of ['big/1', 'big/2', 'big/3']) await phone.client.call('state.set', { key, value: 'x'.repeat(256 * 1024 - 2) })
+    const parts = [await desk.client.call('state.get', { after: '' })]
+    while (parts.at(-1)!.next) parts.push(await desk.client.call('state.get', { after: parts.at(-1)!.next }))
+    expect(parts.map((p) => p.entries.map((e) => e.key))).toEqual([['big/1'], ['big/2'], ['big/3', 'chart/SPY', 'prefs/theme']])
+    expect(parts.flatMap((p) => p.entries)).toEqual((await desk.client.call('state.get', {})).entries)
     for (const c of [desk.client, phone.client, desk2]) c.close()
   })
 })

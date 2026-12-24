@@ -124,7 +124,7 @@ Each device has a subset of `read`, `preview`, `trade`, `modify`, `admin` (ortho
 | `jobs.kinds` | – | read |
 | `jobs.start` | `{kind, params}` → `{jobId}` | read |
 | `jobs.cancel` | `{jobId}` | read |
-| `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}` (all entries when both are omitted) | read |
+| `state.get` | `{prefix?}` or `{keys?}` → `{entries: UserStateEntry[], rev}`; `{after}` → one part of everything, `{entries, rev, next?}`; `{}` → everything in one answer, refused (`bad_request`) above 4 MB | read |
 | `state.set` | `{key, value, baseRev?}` → `UserStateEntry` | read |
 | `state.delete` | `{key}` → `UserStateEntry` (`deleted: true`) | read |
 | `device.setTradeKey` | `{publicKey, proof, previous?}` (see §2a) | read |
@@ -152,6 +152,7 @@ interface UserStateEntry { key: string; value: unknown; rev: number; updatedAt: 
 - Both apps use this check for `chart/<symbol>` and merge drawings by ID. The phone changes only `drawings` and keeps its chart settings local.
 - Every write is pushed as a `userState` event to **every other** connection (other devices and the writer's other connections), not back to the connection that wrote it.
 - Clients that were offline call `state.get` again after reconnecting.
+- To read everything, use parts (feature `state.parts`): `{after: ''}`, then `{after: next}` until an answer has no `next`. Parts are in key order and at most 512 KiB each. Another device can write between two parts: its `userState` event counts, and a part never replaces a newer `rev` or brings back a key deleted at a newer `rev`. A key you hold that is in no part was deleted if its `rev` is not above the **first** part's `rev`.
 
 ### Options analytics
 

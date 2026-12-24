@@ -6,6 +6,12 @@ import { main } from '../src/cli'
 import { configPath, defaultConfig, loadConfig, saveConfig } from '../src/config'
 import { runDoctor } from '../src/doctor'
 import { createMasterKey } from '../src/secrets'
+import { VERSION } from '../src/version'
+
+it('prints its version for --version', () => {
+  const run = Bun.spawnSync([process.execPath, join(import.meta.dir, '../src/cli.ts'), '--version'])
+  expect(run.stdout.toString()).toBe(`${VERSION}\n`)
+})
 
 describe('server setup diagnostics', () => {
   it('names the config file and invalid field before resolving paths', () => {

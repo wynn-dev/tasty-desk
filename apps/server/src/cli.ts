@@ -827,6 +827,7 @@ function cmdUpdate() {
 export async function main(argv: string[]) {
   const a = parseArgs(argv)
   const cmd = a._[0]
+  if (!cmd && has(a, 'version')) return out(VERSION)
   if (!cmd || cmd === 'help' || (has(a, 'help') && !cmd)) return out(HELP)
   if (has(a, 'help')) return out(HELP)
   checkArgs(a)

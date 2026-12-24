@@ -130,6 +130,8 @@ test(
     await app.clock.advance(3000)
     expect(await layoutMode(app)).toBe('compact')
     await until(app, async () => (await layoutMode(app)) === 'desk-3', 'unfolded')
+    // a tap in the same instant as the unfold is lost: the sheet is still moving to its new place
+    await app.clock.advance(1000)
     await app.getByText('DONE').tap()
     await app.clock.advance(1000)
     await until(app, exists(app, 'answer'), 'the answer, without the ticket on the screen')

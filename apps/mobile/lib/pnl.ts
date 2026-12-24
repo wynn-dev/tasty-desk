@@ -1,7 +1,7 @@
 // Cached figures stay visible until every mark in them is current.
-import { positionGreeks, positionPnl } from '@tasty-desk/core/pnl'
+import { closedToday, positionGreeks, positionPnl } from '@tasty-desk/core/pnl'
 import { isOption, parseFutureContract } from '@tasty-desk/core/symbols'
-import type { Instrument, Position, Quote } from '@tasty-desk/core/types'
+import type { AccountSnapshot, Instrument, Position, Quote } from '@tasty-desk/core/types'
 
 export interface PositionView {
   p: Position
@@ -18,13 +18,14 @@ export function viewOf(p: Position, q: Quote | undefined, fresh: boolean): Posit
   return { p, mark, open, day, stale: !fresh || !!p.stale, ...positionGreeks(p, q) }
 }
 
-/** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. */
-export function totals(rows: PositionView[]) {
-  let day: number | undefined
+/** Count every priced position. An incomplete subtotal is stale, and no price at all is a dash. `closed`: the account's, for its whole day. */
+export function totals(rows: PositionView[], closed?: AccountSnapshot['closedToday']) {
+  const { gain, known } = closedToday(closed)
+  let day = gain || undefined
   let open: number | undefined
   let delta: number | undefined = 0
   let theta: number | undefined = 0
-  let stale = false
+  let stale = !known
   for (const v of rows) {
     stale ||= v.stale || v.day === undefined || v.open === undefined
     if (v.day !== undefined) day = (day ?? 0) + v.day

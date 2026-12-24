@@ -75,6 +75,14 @@ describe('position totals', () => {
     expect(totals([shares, missing])).toMatchObject({ day: 50, open: 100, stale: true })
   })
 
+  it('keeps what a position closed today realized, and dims the day while that is not known', () => {
+    const gains = [{ symbol: 'MSFT', realizedDayGain: 40 }]
+    expect(totals([shares], { gains, complete: true })).toMatchObject({ day: 90, open: 100, stale: false })
+    expect(totals([], { gains, complete: true })).toMatchObject({ day: 40, stale: false })
+    expect(totals([shares], { gains: [], complete: false })).toMatchObject({ day: 50, stale: true })
+    expect(totals([], { gains: [], complete: false })).toMatchObject({ day: undefined, stale: true })
+  })
+
   it('uses the previous close like the Mac and dims the result', () => {
     const atClose = viewOf({ ...p, realizedDayGain: 7 }, undefined, false)
     expect(atClose).toMatchObject({ mark: 4, open: 100, day: 7, stale: true })

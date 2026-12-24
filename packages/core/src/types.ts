@@ -184,7 +184,12 @@ export interface Position {
   closePrice?: number
   /** Dollars per point, when reported or verified for this contract. */
   multiplier?: number
+  /** What it realized on `realizedDayGainDate`; what counts today is `realizedToday` in pnl.ts. */
   realizedDayGain?: number
+  /** YYYY-MM-DD, or as tastytrade sent it when it is no date */
+  realizedDayGainDate?: string
+  /** What the day's P/L is measured from, for all of the position. */
+  dayOpenPrice?: number
   createdAt?: string
   /** ms epoch from `updated-at`, when tastytrade sends it */
   updatedAt?: number
@@ -285,6 +290,9 @@ export interface Order {
   missingLegs?: LegKnown[]
 }
 
+/** What a closed position realized. */
+export type ClosedGain = Pick<Position, 'symbol' | 'realizedDayGain' | 'realizedDayGainDate'>
+
 /**
  * State of ONE account. Protocol v2: the server pushes one of these per
  * account; which account a client shows is the client's own view state.
@@ -298,6 +306,12 @@ export interface AccountSnapshot {
   selected?: string
   balances?: Balances
   positions: Position[]
+  /**
+   * What positions closed today realized, for the day's P/L only: they are never
+   * in `positions`. `complete`: false while some may be missing. An older server
+   * leaves it out.
+   */
+  closedToday?: { gains: ClosedGain[]; complete: boolean }
   orders: Order[]
   /**
    * The brokerage session that produced `seq` and `generation` (unique per

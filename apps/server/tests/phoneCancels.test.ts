@@ -1235,8 +1235,8 @@ describe('a position on the phone after its order filled', () => {
     await waitFor(() => app.account.get()!.orders.some((o) => o.id === w.target.orderId && o.status === 'Live'), 3000, 'the order')
     const { push, request } = s
     let reads = 0
-    s.request = function (m: string, path: string, ...rest: unknown[]) {
-      if (path.endsWith('/positions')) reads++
+    s.request = function (m: string, path: string, ...rest: any[]) {
+      if (path.endsWith('/positions') && !rest[0]?.query?.['include-closed-positions']) reads++
       return request.call(this, m, path, ...rest)
     }
     try {

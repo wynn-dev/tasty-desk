@@ -364,7 +364,7 @@ server → {"t":"evt","name":"account","data":{AccountSnapshot}}
 | Name | Data | Sent to |
 | --- | --- | --- |
 | `status` | `ConnectionStatus` | everyone |
-| `account` | `AccountSnapshot` of **one** account (`accountNumber`; `epoch` identifies the server's tastytrade session; `seq` bumps per change and `generation` per REST resync, both comparable only within one `epoch`; `loaded`) | everyone; clients show the account they selected. A client's cached copy never outranks the first snapshot from the server |
+| `account` | `AccountSnapshot` of **one** account (`accountNumber`; `epoch` identifies the server's tastytrade session; `seq` bumps per change and `generation` per REST resync, both comparable only within one `epoch`; `loaded`; `closedToday`: what positions closed today realized, for the day's P/L only, never in `positions`) | everyone; clients show the account they selected. A client's cached copy never outranks the first snapshot from the server |
 | `intent` | `OrderIntent` whenever it changes | everyone |
 | `alarm` | `ServerAlarm` (`level`, `message`, `intentId?`) | everyone |
 | `candles` | `{key, snapshot, candles, partial?}`; `partial`: the history may be incomplete (truncated, or cut off by a quiet period rather than an explicit end) | subscribers (`key` = `SYM{=5m}` or `SYM{=5m,tho=true}`) |

@@ -4,6 +4,19 @@ Tasty Desk 0.2.2 checks for orders you place or change in tastytrade's own app. 
 
 Watching the market and your account. **Sending live orders is not approved yet.** Start the server with `tdsrv start --read-only`, and keep every device at `read` + `preview`, which is what a new device gets. Use tastytrade's own app for real orders.
 
+## New since 0.2.2
+
+- **Charts show the right dates.** Daily, weekly and monthly bars no longer show the day before, and the 1st of a month counts in its own month. Your drawings stay where they are.
+- **Bars missed during an outage** now appear on the open chart, without a reload.
+- **Log scale** shows prices on short-term charts too.
+- **Your desk keeps its shape (Mac).** Moving a tab no longer squeezes the chart or the ticket to a strip. Plug the same screens in again and your saved layout comes back, with the panels and windows closed since.
+- **Balances tastytrade doesn't send show a dash**, not $0.00.
+- **Large saved data loads (Mac).** With more than 4 MB of drawings and settings, the Mac app now connects and loads it all. Update both the server and the Mac app. Until then, chart changes made offline on that Mac may not reach your other devices.
+- **iPhone charts:** charts with many indicators are drawn with far less work, stay where you scrolled, and ask before removing all drawings.
+- **iPhone options:** strategy buttons near the end of the strike list are greyed out instead of using the same strike twice. The largest loss of a short put is right, and strategies whose risk can't be worked out show a dash.
+- **iPhone, also:** Settings says "Unknown" about tastytrade while the server isn't connected, closing the search drops its look-up, the open watchlist's name scrolls into view, and VoiceOver reads chain prices with their strike.
+- **Licences of the libraries inside** come with the Mac app and next to the server downloads. `tdsrv --version` prints the version.
+
 ## New since 0.2.1
 
 - **Orders from tastytrade's app.** If a report gets lost, an order you place or change there usually shows up in Tasty Desk within about a minute.

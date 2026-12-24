@@ -1762,12 +1762,23 @@ export class OrderEngine {
 
   /**
    * Net premium of an intent in dollars: |net price per unit| × units ×
-   * multiplier. Market orders need a fresh executable side (ask to buy, bid
-   * to sell); otherwise this refuses. This is a premium cap, not a risk
-   * bound: it does not bound short-option or stop/market execution risk.
+   * multiplier, at the price the order can fill at. That is the price written
+   * on it (its limit, a stop's trigger) or, when the market is already past
+   * that price, the market's: each buy at a fresh ask, each sell at a fresh bid.
+   * - A market order fills at the market.
+   * - A sell limit below the bid brings the bid, and a buy stop whose trigger is
+   *   below the ask costs the ask.
+   * - A spread fills at the market when its limit is at or through it.
+   * - A buy with a limit never costs more than that limit, and a sell stop only
+   *   triggers once the market is at or below its trigger: neither needs a quote.
+   * - A short bracket's stop-loss buys: it costs the ask when its trigger is
+   *   below it, whatever the entry brought.
+   * Without the fresh quote it needs this refuses, and names the symbols to
+   * fetch (`quotes`). This is a premium cap, not a risk bound: it does not
+   * bound short-option risk, or what a stop or market order fills at later.
    * `exits` is the same value for each exit order of a bracket.
    */
-  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number; exits?: number[] } | { error: string } {
+  premium(intentId: string): { premium: number; price: number; units: number; multiplier: number; exits?: number[] } | { error: string; quotes?: string[] } {
     const r = this.intents.get(intentId)
     if (!r) return { error: 'No such intent' }
     if (r.operation === 'cancel') return { premium: 0, price: 0, units: 0, multiplier: 0 }
@@ -1778,29 +1789,58 @@ export class OrderEngine {
     if ('error' in m) return m
     const body = r.operation === 'bracket' ? (r.request?.['trigger-order'] as Record<string, unknown>) : r.request
     const type = String(body?.['order-type'] ?? r.context.orderType)
-    let price: number | undefined
-    if (type === 'Limit') price = Number(body?.price)
-    else if (type === 'Stop Limit') price = Math.max(Number(body?.price), Number(body?.['stop-trigger']))
-    else if (type === 'Stop') price = Number(body?.['stop-trigger'])
-    else if (type === 'Market') {
-      if (legs.length !== 1) return { error: 'Market orders must be single-leg' }
-      const action = legs[0].action as OrderRequest['legs'][number]['action']
-      const buy = isBuy(action)
-      const q = this.opts.quotes.executable(legs[0].streamerSymbol, buy ? 'ask' : 'bid', this.quoteMaxAge)
-      if (q.price === undefined) return { error: `No fresh ${buy ? 'ask' : 'bid'} for ${legs[0].symbol} (${q.reason}${q.ageMs !== undefined ? `, ${Math.round(q.ageMs / 1000)} s old` : ''}); a market order cannot be valued` }
-      price = signedNet([{ action, quantity: legs[0].quantity }], [q.price])?.magnitude
+    if (type === 'Market' && legs.length !== 1) return { error: 'Market orders must be single-leg' }
+    const [limit, trigger] = [Number(body?.price), Number(body?.['stop-trigger'])]
+    let price = type === 'Limit' ? limit : type === 'Stop Limit' ? Math.max(limit, trigger) : type === 'Stop' ? trigger : type === 'Market' ? 0 : undefined
+    const actions = legs.map((l) => ({ action: l.action as OrderRequest['legs'][number]['action'], quantity: l.quantity }))
+    const buy = isBuy(actions[0].action)
+    if (type === 'Market' || legs.length > 1 || (type === 'Limit' && !buy) || (type === 'Stop' && buy)) {
+      const quoted: number[] = []
+      for (const [i, leg] of legs.entries()) {
+        const q = this.marketSide(leg, isBuy(actions[i].action) ? 'ask' : 'bid', type === 'Market' ? undefined : 'this order')
+        if ('error' in q) return { ...q, quotes: legs.map((l) => l.streamerSymbol) }
+        quoted.push(q.price)
+      }
+      const market = signedNet(actions, quoted)
+      // A limit short of the market waits for it, and fills at the limit.
+      const waits = type === 'Limit' && market !== undefined && market.net > (body?.['price-effect'] === 'Credit' ? -limit : limit) + 1e-9
+      if (!waits) price = market && price !== undefined ? Math.max(price, market.magnitude) : undefined
     }
     if (price === undefined || !Number.isFinite(price)) return { error: 'Cannot determine a price for this order, so its value cannot be checked' }
     const value = { premium: premiumDollars(price, u.units, m.multiplier), price, units: u.units, multiplier: m.multiplier }
     if (r.operation !== 'bracket') return value
     // Exits close the entry's symbol, so its multiplier holds for them too.
-    const exits = ((r.request?.orders ?? []) as Record<string, unknown>[]).map((x) => {
-      const units = spreadUnits(((x.legs ?? []) as { quantity: unknown }[]).map((l) => ({ quantity: Number(l.quantity) })))
-      const at = x['order-type'] === 'Limit' ? Number(x.price) : x['order-type'] === 'Stop' ? Number(x['stop-trigger']) : NaN
-      return 'error' in units ? NaN : premiumDollars(at, units.units, m.multiplier)
-    })
+    const exits: number[] = []
+    for (const x of (r.request?.orders ?? []) as Record<string, unknown>[]) {
+      const xl = (x.legs ?? []) as { quantity: unknown; action?: unknown }[]
+      const units = spreadUnits(xl.map((l) => ({ quantity: Number(l.quantity) })))
+      let at = x['order-type'] === 'Limit' ? Number(x.price) : x['order-type'] === 'Stop' ? Number(x['stop-trigger']) : NaN
+      // A short entry's stop-loss buys: with its trigger below the ask it costs the ask as soon as the entry fills.
+      if (x['order-type'] === 'Stop' && String(xl[0]?.action).startsWith('Buy')) {
+        const q = this.marketSide(legs[0], 'ask', "this bracket's stop-loss")
+        if ('error' in q) return { ...q, quotes: [legs[0].streamerSymbol] }
+        at = Math.max(at, q.price)
+      }
+      exits.push('error' in units ? NaN : premiumDollars(at, units.units, m.multiplier))
+    }
     if (!exits.length || !exits.every(Number.isFinite)) return { error: 'Cannot determine a price for every exit of this bracket, so its value cannot be checked' }
     return { ...value, exits }
+  }
+
+  /**
+   * The side of the market an order would trade at, for `premium`. A market
+   * order has no other price, so it takes the guarded quote only. Any other has
+   * a price written on it and only needs to know whether the market is past it:
+   * when the feed gives its quotes no exchange time, the side as it arrived on
+   * this connection within the max age counts for those. `priced` names such
+   * an order in the refusal; without it this is a market order.
+   */
+  private marketSide(leg: { symbol: string; streamerSymbol: string }, side: 'bid' | 'ask', priced?: string): { price: number } | { error: string } {
+    const q = this.opts.quotes.executable(leg.streamerSymbol, side, this.quoteMaxAge)
+    const price = q.price ?? (priced ? q.arrived?.price : undefined)
+    if (price !== undefined) return { price }
+    const why = `${q.reason}${q.ageMs !== undefined ? `, ${Math.round(q.ageMs / 1000)} s old` : ''}`
+    return { error: `No fresh ${side} for ${leg.symbol} (${why}); ${priced ? `${priced} can fill at the market, so without that price it cannot be valued. Try again while the market quotes it` : 'a market order cannot be valued'}` }
   }
 
   /** Why trading is blocked right now (read-only), for an early answer; dispatch re-checks anyway. */

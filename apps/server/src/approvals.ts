@@ -29,6 +29,8 @@ interface Pending {
 }
 
 export const APPROVAL_TIMEOUT_MS = 60_000
+/** Requests an agent may have waiting on the owner's devices at once: each covers the app until it is answered. */
+export const MAX_OPEN_APPROVALS = 3
 
 const mayAnswer = (t: ApprovalTarget, need: ApprovalAsk['permission']) => !lacks(t.permissions(), `approve:${need}`)
 

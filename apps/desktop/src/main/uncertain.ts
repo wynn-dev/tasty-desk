@@ -1,4 +1,4 @@
-import { sameNotice, type BracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
+import { sameNotice, wasSeen, withSeen, type BracketExits, type BracketFacts, type ExitName, type LostExit } from '@tasty-desk/core/brackets'
 import { ERR, RpcError, workingOrder } from '@tasty-desk/protocol'
 import { acknowledgement, cancelWaiting, neverSent, unseenCancelResult, unseenFailure, type CancelTarget } from '@shared/cancels'
 import { lostId, type OrderResult } from '@shared/results'
@@ -155,8 +155,7 @@ export const resultSeen = (i: OrderIntent) => !['reviewed', 'pending', 'unknown'
  */
 export function followed(a: SentAction, x: BracketExits, sure: boolean, now = Date.now()): SentAction | undefined {
   const said = (l: LostExit) => !!a.lost?.some((y) => sameNotice(y, l))
-  const seen = (l: LostExit) => !!a.lostSeen?.[l.exit] && l.ended.every((id) => a.lostSeen![l.exit]!.includes(id))
-  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !seen(l))), ...x.excused.filter(said)]
+  const lost = [...x.lost.filter((l) => said(l) || (!x.wait && !wasSeen(a.lostSeen, l))), ...x.excused.filter(said)]
   const over = x.over && !x.wait && !lost.length && !a.failed
   const endedAt = over && !x.filled ? (a.endedAt ?? now) : undefined
   if (over && sure && (x.filled || now - endedAt! > FORGET_MS)) return undefined
@@ -166,7 +165,7 @@ export function followed(a: SentAction, x: BracketExits, sure: boolean, now = Da
 /** These losses were seen, as they were said then. */
 export const seenLost = (a: SentAction, ids: string[]): SentAction => {
   const seen = (a.lost ?? []).filter((x) => ids.includes(lostId(a.id, x)))
-  return seen.length ? { ...a, lost: a.lost!.filter((x) => !seen.includes(x)), lostSeen: { ...a.lostSeen, ...Object.fromEntries(seen.map((x) => [x.exit, x.ended])) } } : a
+  return seen.length ? { ...a, lost: a.lost!.filter((x) => !seen.includes(x)), lostSeen: seen.reduce(withSeen, a.lostSeen ?? {}) } : a
 }
 
 /** What is stored of a send of the reviewed intent `i`, sent as `deviceId`. */

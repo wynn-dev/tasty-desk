@@ -122,7 +122,7 @@ interface Phone {
   closeOrderSheet(): void
   closeAnswered(): void
   screenMoved(): void
-  brackets: { get(): { id: string; lost: { exit: string; text: string; ended: string[] }[] }[] }
+  brackets: { get(): { id: string; lost: { exit: string; text: string; ended: string[]; brief: string; unconfirmed?: true }[] }[] }
   dismissLost(id: string, l: object): void
   unseen: { get(): { words: string; intent: OrderIntent; notSent?: string }[] }
   showInTicket(p: Phase): () => void
@@ -1322,6 +1322,31 @@ describe('an order reported without some of its legs, as the iPhone tells it', (
     })
     await waitFor(() => !order(String(stop.id))?.uncertain && !lost(id).length, 5000, 'the whole report')
   }, 15_000)
+
+  it.each([false, true])('a take profit that reads as filled for 4 of 10 keeps the bracket followed until it is known what closed (dismissed meanwhile: %s)', async (dismissed) => {
+    const id = await sent({ quantity: 10, limit: 220, legs: [leg('AMD', 'buy')], bracket: { takeProfit: 5000, stopLoss: 0.5 } })
+    const group = known(id).broker!.complexOrderId
+    const [entry, profit, stop] = sim().allOrders().filter((o) => String(o['complex-order-id']) === group)
+    const said = () => app.brackets.get().find((b) => b.id === id)?.lost ?? []
+    sim().fillNow(entry.id)
+    await waitFor(() => order(String(profit.id))?.status === 'Live', 3000, 'the exits to work')
+    sim().setStatus(stop, 'Cancelled')
+    sim().fillNow(profit.id, 0.4)
+    await waitFor(() => order(String(stop.id))?.status === 'Cancelled' && order(String(profit.id))?.legs[0]?.remainingQuantity === 6, 3000, 'six left')
+    const four = (o: any) => {
+      o.status = 'Filled'
+      o.legs[0].quantity = '4'
+      o.legs[0]['remaining-quantity'] = '0'
+      o['updated-at']--
+    }
+    await reportedWithout((o) => o.id === profit.id, four, () => sim().setStatus(profit, 'Cancelled'), async () => {
+      await waitFor(() => order(String(profit.id))?.uncertain && said().length === 2, 8000, 'both to be in doubt')
+      expect(said().map((l) => l.brief)).toEqual([`Take profit not confirmed · #${group}`, `Stop loss not confirmed · #${group}`])
+      if (dismissed) for (const l of said()) app.dismissLost(id, l)
+    })
+    await waitFor(() => order(String(profit.id))?.status === 'Cancelled' && !order(String(profit.id))?.uncertain && said().every((l) => !l.unconfirmed) && said().length === 2, 12_000, 'the correction')
+    expect(said().map((l) => l.brief)).toEqual([`No take profit working · #${group}`, `No stop loss working · #${group}`])
+  }, 30_000)
 
   const SPREAD = { quantity: 2, limit: 4.99, priceEffect: 'Credit', legs: [leg('SPY   270115C00660000', 'sell'), leg('SPY   270115C00665000', 'buy')] }
   /** What the ticket and its row on the Orders screen say. */

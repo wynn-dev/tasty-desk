@@ -1,7 +1,7 @@
 import { toApiBracket, toApiOrder } from '@tasty-desk/core/orders'
 import type { Instrument, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it } from 'vitest'
-import { bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
+import { asChanged, bracketWords, buildBracket, buildOrder, cancelHeadline, changeHeadline, describeApproval, describeIntent, describeOrder, describeSummary, donePrice, dropLeg, emptyDraft, flipLeg, intentPrice, rowWords, stageLeg, strategyOf, tifLabel, typeLabel, validateDraft, withOrderType, type TicketDraft, type TicketLeg } from '../lib/ticket'
 import { px } from '../lib/format'
 import { intentOf } from './intents'
 
@@ -111,6 +111,21 @@ describe('ticket', () => {
     // other legs instead of these are a new order: 3 contracts are not 3 of the next one
     expect(stageLeg(priced, C605, 'sell', false)).toEqual({ ...emptyDraft(), legs: [{ instrument: C605, side: 'sell', ratio: 1 }] })
     expect(dropLeg(priced, 0)).toEqual(emptyDraft())
+  })
+
+  it('keeps the ticket editable when a replacement omits its type, time in force or size', () => {
+    const draft = draftWith(AAPL, { quantity: 10, limit: 150 })
+    const { legs } = buildOrder(draft, flat)
+    const changed = asChanged(draft, { order: { legs, price: 151 } })
+    expect(buildOrder(changed, flat)).toMatchObject({ orderType: 'Limit', timeInForce: 'Day', price: 151 })
+    expect(validateDraft(withOrderType(changed, 'Market'), flat)).toEqual([])
+
+    const market = asChanged(draft, { order: { orderType: 'Market', legs } })
+    expect(validateDraft(market, flat)).toEqual([])
+    expect(buildOrder(market, flat)).toMatchObject({ orderType: 'Market', timeInForce: 'Day' })
+
+    const unsized = asChanged(draft, { order: { timeInForce: 'GTC', price: 151, legs: [{ ...legs[0], quantity: 0 }] } })
+    expect(unsized).toMatchObject({ orderType: 'Limit', tif: 'GTC', quantity: 10 })
   })
 
   it('takes the exits off a market order, which cannot have any', () => {

@@ -57,7 +57,7 @@ for (const quick of [false, true])
     await expect(ticket.locator('.error-box')).toContainText(/Not sent: .*You now hold 0 \/ES\w+, so this would open a short/)
     expect(await held()).toEqual([])
     // the other device's, and none of this one
-    expect((await phone.call('account.snapshot', { accountNumber })).orders.filter((o) => o.legs[0]!.symbol.startsWith('/ES'))).toHaveLength(1)
+    expect((await phone.call('account.snapshot', { accountNumber })).orders.filter((o) => o.legs[0]?.symbol?.startsWith('/ES'))).toHaveLength(1)
     await phone.close()
   })
 

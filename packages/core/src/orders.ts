@@ -1,4 +1,4 @@
-import { executedLeg, orderStatusText, wholeOrder } from './orderStatus'
+import { executedLeg, namedLeg, orderStatusText, wholeOrder } from './orderStatus'
 import { midNet, toSigned } from './pricing'
 import { nameOf } from './symbols'
 import type {
@@ -236,22 +236,25 @@ export function toApiSingle(o: OrderRequest, externalIdentifier?: string): Recor
  */
 export const exactPrice = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 8 })}`
 
+// The broker can mark a report editable while leaving out terms a change needs.
+export const canChangeOrder = (o: Order) => o.editable && !!o.status && !!o.orderType && !!o.timeInForce && o.legs.length > 0 && o.legs.every(namedLeg)
+
 /** Type, prices and time in force: "Stop Limit $12.32 debit, trigger $12.34, GTD until 2027-01-15". A missing price says so. */
 export function orderTerms(o: Pick<Order, 'orderType' | 'price' | 'priceEffect' | 'stopTrigger' | 'timeInForce' | 'gtcDate'>): string {
   const price = (x: number | undefined) => (x === undefined ? '(price unknown)' : exactPrice(x))
   // A type we do not know shows whatever prices it has.
-  const other = !['Limit', 'Market', 'Stop', 'Stop Limit'].includes(o.orderType)
+  const other = !['Limit', 'Market', 'Stop', 'Stop Limit'].includes(o.orderType ?? '')
   const limit = o.orderType === 'Limit' || o.orderType === 'Stop Limit' || (other && o.price !== undefined)
   const stop = o.orderType === 'Stop' || o.orderType === 'Stop Limit' || (other && o.stopTrigger !== undefined)
-  const type = [o.orderType, ...(limit ? [price(o.price), o.priceEffect?.toLowerCase()] : [])].filter(Boolean).join(' ')
+  const type = [o.orderType ?? '(type unknown)', ...(limit ? [price(o.price), o.priceEffect?.toLowerCase()] : [])].filter(Boolean).join(' ')
   const until = o.gtcDate ? ` until ${o.gtcDate}` : o.timeInForce === 'GTD' ? ' (date unknown)' : ''
-  return [type, ...(stop ? [`trigger ${price(o.stopTrigger)}`] : []), `${o.timeInForce}${until}`].join(', ')
+  return [type, ...(stop ? [`trigger ${price(o.stopTrigger)}`] : []), `${o.timeInForce ?? '(time in force unknown)'}${until}`].join(', ')
 }
 
 /** The order of a group whose fill makes the position the others are for: by its tag, or by its legs when it has none. */
-export function isEntry(o: { complexOrderTag?: string | null; legs: readonly { action: LegAction }[] }): boolean {
+export function isEntry(o: { complexOrderTag?: string | null; legs: readonly { action?: LegAction }[] }): boolean {
   const part = o.complexOrderTag?.split('::')[1]
-  return part ? part === 'trigger-order' : o.legs.some((l) => isOpening(l.action))
+  return part ? part === 'trigger-order' : o.legs.some((l) => l.action && isOpening(l.action))
 }
 
 /** What an order does in its group, as far as its tag and legs show it. */
@@ -259,7 +262,7 @@ export function orderRole(o: Order): 'entry' | 'take profit' | 'stop loss' | 'ex
   const [type, part] = o.complexOrderTag?.split('::') ?? []
   const { legs } = wholeOrder(o)
   const closing = legs.length > 0 && legs.every((l) => (l.action?.endsWith(' to Close') ? true : !!l.action && !isOpening(l.action) && !!type?.startsWith('OTO')))
-  return part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType.startsWith('Stop') ? 'stop loss' : 'exit'
+  return part === 'trigger-order' ? 'entry' : !closing ? 'part' : o.orderType === 'Limit' ? 'take profit' : o.orderType?.startsWith('Stop') ? 'stop loss' : 'exit'
 }
 
 /** "stop loss of OTOCO 88" */
@@ -274,7 +277,9 @@ const groupRole = (o: Order) => `${orderRole(o)} of ${o.complexOrderTag?.split('
 export function describeOpenOrder(o: Order): string {
   const legs = o.legs.map((l) => {
     const left = Number(Math.max(0, l.quantity - executedLeg(o.status, l)).toFixed(8))
-    return `${l.action || '(action unknown)'} ${left === l.quantity ? `${left} ${nameOf(l.symbol, l.instrumentType)}` : `${left} of ${l.quantity} ${nameOf(l.symbol, l.instrumentType)} remaining`}`
+    const name = l.symbol ? nameOf(l.symbol, l.instrumentType) : 'another leg'
+    const action = l.action || (l.unrecognizedAction ? `(unrecognized action: ${l.unrecognizedAction})` : '(action unknown)')
+    return `${action} ${left === l.quantity ? `${left} ${name}` : `${left} of ${l.quantity} ${name} remaining`}`
   })
   for (const l of o.missingLegs ?? []) legs.push(`${l.symbol ? `${l.action} ${nameOf(l.symbol, l.instrumentType)}` : 'another leg'} (missing from tastytrade's last report)`)
   return `#${o.id} ${o.complexOrderId ? `${groupRole(o)}: ` : ''}${[legs.join(' / ') || '(legs unknown)', orderTerms(o), orderStatusText(o)].join(' · ')}`

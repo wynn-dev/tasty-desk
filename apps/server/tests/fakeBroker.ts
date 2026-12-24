@@ -38,7 +38,7 @@ class FakeStore {
   positions = new Map<string, number>()
   orders = new Map<string, Order>()
   workingOrders(): Order[] {
-    return [...this.orders.values()].filter((o) => !['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status))
+    return [...this.orders.values()].filter((o) => !['Filled', 'Cancelled', 'Rejected', 'Expired'].includes(o.status ?? ''))
   }
   openOrders() {
     return this.workingOrders()

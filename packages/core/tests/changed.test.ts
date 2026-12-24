@@ -179,6 +179,11 @@ describe('the ticket lines of the exits of a bracket', () => {
   const entry = order('1', 'Filled', 277, { filled: 1, complexOrderId: '9', complexOrderTag: 'OTOCO::trigger-order' })
   const exits = (orders: Order[], intents: OrderIntent[] = []) => changedExits(bracket, { orders: [entry, ...orders], intents }).map((x) => x.text)
 
+  it('a live exit without a type leaves the other exit on the ticket', () => {
+    const changed = [exit('2', 'Cancelled', 300), exit('4', 'Live', 305, { replacesOrderId: '2' })]
+    expect(exits([...changed, stop('3', 'Live', 250, { orderType: undefined })])).toEqual(['Take profit: Changed to 305.00 · Live · order #4, was #2'])
+  })
+
   it('say what a changed exit is now, while the entry keeps its own result', () => {
     const orders = [exit('2', 'Cancelled', 300), stop('3', 'Live', 250), exit('4', 'Live', 305, { replacesOrderId: '2' })]
     expect(line([entry, ...orders], [], bracket)).toBeUndefined()

@@ -20,7 +20,7 @@ export function effectOf(leg: Pick<Leg, 'action' | 'quantity'>, held: number): L
 export const isOpeningEffect = (effect: LegEffect['effect']) => effect === 'opens' || effect === 'adds'
 
 /** A future's plain Buy or Sell: the action does not tell tastytrade whether it opens or closes, so only the position does. */
-export const isPlain = (l: Pick<Leg, 'action'>) => l.action === 'Buy' || l.action === 'Sell'
+export const isPlain = (l: Pick<Side, 'action'>) => l.action === 'Buy' || l.action === 'Sell'
 
 /** Which part of a bracket an order is, by its tag: one order triggers the others. The two of a plain OCO say nothing about a position. */
 export function bracketRole(o: Order): 'entry' | 'exit' | undefined {
@@ -72,10 +72,10 @@ interface OrderBook {
   groupIdOf(id: string): string | undefined
   findOrderByExternalId(ext: string): Order[]
 }
-type Side = { symbol: string; action: LegAction }
-const sameSide = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && isBuy(l.action) === isBuy(leg.action) && !l.action.endsWith('to Open')
+type Side = { symbol?: string; action?: LegAction }
+const sameSide = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && !!l.action && isBuy(l.action) === isBuy(leg.action) && !l.action.endsWith('to Open')
 /** What a bracket's entry does to the position a leg closes. */
-const makesIt = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && isBuy(l.action) !== isBuy(leg.action)
+const makesIt = (leg: Leg) => (l: Side) => l.symbol === leg.symbol && !!l.action && isBuy(l.action) !== isBuy(leg.action)
 
 /**
  * The brackets in whose position a leg closes, while their entry works or their exits wait for it: once live, an

@@ -93,14 +93,17 @@ function mapLeg(leg: any, notional: boolean, cannot: (field: string) => void): O
     cannot(field)
     return undefined
   }
-  if (!text(l.symbol) || !ACTIONS.has(l.action)) cannot('legs')
+  const action = ACTIONS.has(l.action) ? l.action : undefined
+  if (!text(l.symbol) || !action) cannot('legs')
   if (l.fills !== undefined && !Array.isArray(l.fills)) cannot('fills')
   return {
-    instrumentType: l['instrument-type'],
-    symbol: spell(l.symbol),
+    // The leg record uses an empty string for a type that was never read.
+    instrumentType: text(l['instrument-type']) ? l['instrument-type'] as InstrumentType : '',
+    symbol: text(l.symbol) ? spell(l.symbol) : undefined,
     // An order for an amount of money may name no quantity.
     quantity: (notional && l.quantity === undefined ? undefined : size('quantity', l.quantity)) ?? 0,
-    action: l.action,
+    action,
+    ...(!action && text(l.action) && { unrecognizedAction: l.action }),
     remainingQuantity: l['remaining-quantity'] === undefined ? undefined : size('remaining-quantity', l['remaining-quantity']),
     fills: Array.isArray(l.fills) ? l.fills.map((f: any) => ({ price: readNumber(f?.['fill-price']), quantity: size('fills', f?.quantity) ?? 0, time: f?.['filled-at'] })) : []
   }
@@ -111,7 +114,9 @@ export function mapOrder(order: any): Order {
   const d = said(order)
   const unread = new Set<string>()
   const cannot = (field: string) => void unread.add(field)
-  const type = d['order-type']
+  const words = (field: string) => (text(d[field]) ? d[field] : undefined)
+  const id = (field: string) => (typeof d[field] === 'number' ? String(d[field]) : words(field))
+  const type = words('order-type')
   // Orders of another type have no such price.
   const price = (field: string, needed: boolean) => {
     const x = readNumber(d[field])
@@ -125,29 +130,31 @@ export function mapOrder(order: any): Order {
   const legs: any[] = Array.isArray(d.legs) ? d.legs : []
   if (!legs.length) cannot('legs')
   const limit = price('price', type === 'Limit' || type === 'Stop Limit')
-  if (limit && d['price-effect'] !== 'Debit' && d['price-effect'] !== 'Credit') cannot('price-effect')
+  const effect = d['price-effect']
+  const priceEffect = effect === 'Debit' || effect === 'Credit' ? effect : undefined
+  if (limit && !priceEffect) cannot('price-effect')
   return {
     id: String(d.id),
     accountNumber: d['account-number'],
-    status: d.status,
-    orderType: d['order-type'],
-    timeInForce: d['time-in-force'],
+    status: words('status') as Order['status'],
+    orderType: type,
+    timeInForce: words('time-in-force'),
     price: limit,
-    priceEffect: d['price-effect'],
+    priceEffect,
     stopTrigger: price('stop-trigger', type === 'Stop' || type === 'Stop Limit'),
-    gtcDate: d['gtc-date'],
-    underlying: d['underlying-symbol'] ?? d.legs?.[0]?.symbol ?? '',
+    gtcDate: words('gtc-date'),
+    underlying: words('underlying-symbol') ?? (text(legs[0]?.symbol) ? legs[0].symbol : ''),
     legs: legs.map((l) => mapLeg(l, type === 'Notional Market', cannot)),
     cancellable: d.cancellable === true,
     editable: d.editable === true,
-    complexOrderId: d['complex-order-id'] !== undefined ? String(d['complex-order-id']) : undefined,
-    complexOrderTag: d['complex-order-tag'],
-    replacesOrderId: d['replaces-order-id'] !== undefined ? String(d['replaces-order-id']) : undefined,
-    externalIdentifier: d['external-identifier'],
-    receivedAt: d['received-at'],
+    complexOrderId: id('complex-order-id'),
+    complexOrderTag: words('complex-order-tag'),
+    replacesOrderId: id('replaces-order-id'),
+    externalIdentifier: words('external-identifier'),
+    receivedAt: words('received-at'),
     updatedAt: time(d['updated-at']),
-    terminalAt: d['terminal-at'],
-    rejectReason: d['reject-reason'],
+    terminalAt: words('terminal-at'),
+    rejectReason: words('reject-reason'),
     ...(unread.size ? { [UNREAD]: [...unread] } : {})
   }
 }

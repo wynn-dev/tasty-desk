@@ -36,13 +36,14 @@ describe('M20: the Fill column', () => {
 })
 
 describe('an order whose last report leaves out a leg', () => {
-  const at = (price: number, action: string, over: object = {}) => ({ symbol: 'SPY', action, quantity: 2, remainingQuantity: 0, fills: [{ price, quantity: 2 }], ...over })
+  const at = (price: number, action: string, over: object = {}) => ({ symbol: 'SPY', instrumentType: 'Equity', action, quantity: 2, remainingQuantity: 0, fills: [{ price, quantity: 2 }], ...over })
   const [sell, buy] = [at(8, 'Sell to Open'), at(5, 'Buy to Open')]
   const missing = { uncertain: 'one leaves out a leg', missingLegs: [{ symbol: 'SPY 665C', action: 'Buy to Open', quantity: 2 }] }
 
   it('has no fill price, not the one of the leg that is there', () => {
     const fill = (o: object) => fmtFill({ status: 'Filled', priceEffect: 'Credit', legs: [sell, buy], ...o } as never)
     expect([fill({}), fill({ ...missing, legs: [sell] }), fill({ ...missing, legs: [] })]).toEqual(['3.00', '—', '—'])
+    expect(fill({ legs: [sell, buy].map((l) => ({ ...l, instrumentType: '' })) })).toBe('—')
     // one that ended: whether the missing leg filled is not known; of a whole report it is
     const none = { ...sell, fills: [] }
     expect([fill({ status: 'Cancelled', legs: [none] }), fill({ ...missing, status: 'Cancelled', legs: [none] })]).toEqual(['', '—'])

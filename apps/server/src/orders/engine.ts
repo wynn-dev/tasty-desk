@@ -1,3 +1,4 @@
+import { namedLeg } from '@tasty-desk/core/orderStatus'
 import { ApiError, asSent, bracketAsSent, closesStrictly, closingAction, describeOpenOrder, easternDate, exactPrice, executedLeg, isBuy, isDone, isEntry, isTerminal, orderStatus, orderStatusText, orderTerms, positionIn, PROGRESS, QTY_EPS, toApiBracket, toApiOrder, toApiSingle, unreadOf, validateBracket, validateOrder, withFills } from '@tasty-desk/core'
 import { commonMultiplier, premiumDollars, signedNet, spreadUnits } from '@tasty-desk/core/pricing'
 import type { ExecutableQuote, OrderBook, ScanResult, TransmitOp, TransmitResult } from '@tasty-desk/core'
@@ -291,7 +292,7 @@ function unreadable(orders: Order[], fields?: readonly string[]): string | undef
  */
 function meaningOf(o: Order) {
   const now = orderStatus(o)
-  const status = (REPLACEABLE.has(now) || now === 'Filled' ? 'Live' : now) as Order['status']
+  const status = (REPLACEABLE.has(now ?? '') || now === 'Filled' ? 'Live' : now) as Order['status']
   const whole = { ...o, status, legs: o.legs.map((l) => ({ ...l, fills: [], filled: undefined, remainingQuantity: undefined })) }
   return { line: describeOpenOrder(whole), uncertain: o.uncertain, types: legTypes([o]), ...materialOf(o) }
 }
@@ -558,6 +559,7 @@ export class OrderEngine {
         throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
       if (reviewed.orders[0].filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
         throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
+      if (!original.legs.every(namedLeg)) throw new OrderError('bad_request', 'Cannot change an order with an unknown leg')
       const c = params.changes
       const req: OrderRequest = {
         orderType: c.orderType,
@@ -786,7 +788,7 @@ export class OrderEngine {
       return stopped.length ? `Another cancel can be sent only for orders tastytrade shows working right now: ${stopped.join(', ')}. Nothing was sent. Recheck the earlier cancel (intent ${first.id}).` : undefined
     }
     const what = (id?: string) => (id ?? first.targetOrderId ? `order #${id ?? first.targetOrderId}` : `complex order ${first.targetComplexId}`)
-    const now = first.broker?.orders.map((o) => `#${o.id} is ${o.status}`).join(', ')
+    const now = first.broker?.orders.map((o) => `#${o.id} is ${o.status ?? 'of unknown status'}`).join(', ')
     return `Another cancel of ${what(named)} can be sent only while the outcome of the earlier one is unknown and the last complete recheck shows every open order of it working, with nothing newer that says otherwise (intent ${first.id}). Now ${now}. Nothing was sent. ${choices.length ? `What can be cancelled again: ${choices.map((c) => what(c.orderId)).join(' or ')}.` : 'Recheck it.'}`
   }
 
@@ -1097,7 +1099,7 @@ export class OrderEngine {
     const sent = this.intents.touching(this.opts.env, o.accountNumber, [o]).filter((r) => r.operation !== 'cancel')
     const [own] = sent.filter((r) => r.broker?.orderId === o.id || (r.operation !== 'bracket' && r.externalId === o.externalIdentifier)).sort((a, b) => b.createdAt - a.createdAt)
     const role = bracketRole(o) ?? (own ? (isEntryIntent(own) ? 'entry' : undefined) : sent.some((r) => r.operation === 'bracket' && r.broker?.orders.some((x) => x.id === o.id && x.role === 'exit')) ? 'exit' : undefined)
-    if (role) return { entry: role === 'entry', closes: role === 'exit' ? o.legs.filter(isPlain).map((l) => l.symbol) : [] }
+    if (role) return { entry: role === 'entry', closes: role === 'exit' ? o.legs.flatMap((l) => isPlain(l) && l.symbol ? [l.symbol] : []) : [] }
     // changed somewhere else: still what the order before it was for
     // (once the account forgot that one, the intents still know it by its id)
     if (!own && o.replacesOrderId) return this.purposeOf(port, port.store(o.accountNumber).recordOf(o.replacesOrderId) ?? { ...o, id: o.replacesOrderId, replacesOrderId: undefined })
@@ -1321,7 +1323,7 @@ export class OrderEngine {
         if (!store.order(r.targetOrderId!)) throw new Error(`Order ${r.targetOrderId} is not among tastytrade's current orders; nothing was sent`)
         const cannot = unchangeable([o])
         if (cannot) throw new Error(`${cannot}; the change was not sent. Review it again.`)
-        if (isDone(o) || !o.editable || !REPLACEABLE.has(o.status)) throw new Error(`Order ${o.id} is now ${orderStatus(o)}${isDone(o) || o.editable ? '' : ' and cannot be changed'}; the change was not sent. Review it again.`)
+        if (isDone(o) || !o.editable || !REPLACEABLE.has(o.status ?? '')) throw new Error(`Order ${o.id} is now ${orderStatus(o) ?? 'of unknown status'}${isDone(o) || o.editable ? '' : ' and cannot be changed'}; the change was not sent. Review it again.`)
         const filled = (x?: { filled: number[] }) => (x?.filled ?? []).reduce((a, n) => a + n, 0)
         if (Math.abs(filled(now.reviewed.orders[0]) - filled(r.context.orders?.[0])) > QTY_EPS) throw new Error(`Order ${o.id} filled (partly) since the change was reviewed; nothing was sent. Review it again.`)
         const unclear = uncertain([o])
@@ -1388,7 +1390,7 @@ export class OrderEngine {
   private sameReview(r: IntentRow, { orders, others, reviewed }: ReturnType<OrderEngine['look']>, port: BrokerPort) {
     const was = { read: [], orders: [], members: [], entries: [], ...r.context } satisfies Partial<Reviewed>
     const before = (id: string) => was.orders.find((x) => x.id === id)
-    const isNew = (o: Order) => `#${o.id} ${o.status} ${o.replacesOrderId ? `took the place of #${o.replacesOrderId}` : 'was not there'}`
+    const isNew = (o: Order) => `#${o.id} ${o.status ?? 'status unknown'} ${o.replacesOrderId ? `took the place of #${o.replacesOrderId}` : 'was not there'}`
     const around = [
       ...(reviewed.group !== was.group || reviewed.around !== was.around ? [`#${r.targetOrderId} is part of complex order ${reviewed.around} now`] : []),
       ...others.filter((o) => !was.members.includes(o.id)).map(isNew)
@@ -1408,7 +1410,7 @@ export class OrderEngine {
     const changed = [
       ...[...new Set([...reviewed.entries, ...was.entries].map((x) => x.id))].flatMap(entry),
       ...added.map(was.listed ? describeOpenOrder : isNew),
-      ...moved.map((o) => (!was.listed ? `#${o.id} ${o.status}` : isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
+      ...moved.map((o) => (!was.listed ? `#${o.id} ${o.status ?? 'status unknown'}` : isDone(o) ? `#${o.id} is ${orderStatusText(o)}` : describeOpenOrder(o))),
       // One that ended is not asked for again.
       ...was.read.filter((id) => !reviewed.read.includes(id) && !ended(id)).map((id) => `#${id} not found at tastytrade`)
     ]

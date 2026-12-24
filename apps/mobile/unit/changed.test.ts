@@ -1,7 +1,7 @@
 // The result of an order that was changed after it was sent: it follows every
 // change of it, and never says more than is known.
 import { orderNow } from '@tasty-desk/core/changed'
-import type { AccountSnapshot, Order, OrderIntent } from '@tasty-desk/core/types'
+import type { AccountSnapshot, Order, OrderIntent, OrderRequest } from '@tasty-desk/core/types'
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson: () => {}, load: () => undefined, save: () => {} }))
@@ -186,7 +186,7 @@ describe('the ticket of an order that was changed', () => {
   const old = works('1000002', 4.1, { status: 'Cancelled' })
 
   it('credit spread with one omitted price effect after a fill', () => {
-    const legs: Order['legs'] = [
+    const legs: OrderRequest['legs'] = [
       { symbol: 'SPY   270115C00660000', instrumentType: 'Equity Option', quantity: 2, action: 'Sell to Open' },
       { symbol: 'SPY   270115C00665000', instrumentType: 'Equity Option', quantity: 2, action: 'Buy to Open' }
     ]

@@ -72,7 +72,7 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
   const { successor } = replacements({ orders, intents: mine })
   const replaced = (x: string) => !!successor({ accountNumber, id: x })?.accepted
   const unconfirmed = (x: string) => works(x) && successor({ accountNumber, id: x })?.accepted === false
-  const last = (is: (status: string) => boolean) =>
+  const last = (is: (status?: string) => boolean) =>
     all.filter((x) => {
       const v = stateOf(x)
       return !!v && is(orderStatus(v)) && (isDone(v) || !replaced(x))

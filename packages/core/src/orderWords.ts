@@ -1,7 +1,7 @@
 // Orders in words: what every client shows before something is sent or
 // cancelled, and what Touch ID / Face ID says when it is signed. Pure.
 import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
-import { executedLeg, isDone, wholeOrder } from './orderStatus'
+import { executedLeg, isDone, namedLeg, wholeOrder } from './orderStatus'
 import { nameOf, parseOcc } from './symbols'
 import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
 
@@ -12,8 +12,8 @@ export const ORDER_TYPES: { id: OrderType; label: string }[] = [
   { id: 'Stop Limit', label: 'STP LMT' }
 ]
 
-export const typeLabel = (t: OrderType | string) => ORDER_TYPES.find((o) => o.id === t)?.label ?? String(t).toUpperCase()
-export const tifLabel = (t: TimeInForce | string) => t.toUpperCase()
+export const typeLabel = (t?: OrderType | string) => ORDER_TYPES.find((o) => o.id === t)?.label ?? t?.toUpperCase() ?? 'TYPE UNKNOWN'
+export const tifLabel = (t?: TimeInForce | string) => t?.toUpperCase() ?? 'TIF UNKNOWN'
 
 /** `unknown`: the server has not said which tastytrade environment it uses. */
 export type ShownEnv = Env | 'unknown' | undefined
@@ -81,8 +81,9 @@ const verb = (a: LegAction) => `${isBuy(a) ? 'BUY' : 'SELL'}${/to Close/.test(a)
 
 const uniq = (xs: string[]) => [...new Set(xs)]
 
-function legsWords(o: OrderRequest): string {
-  if (!o.legs.length) return ''
+function legsWords(o: Terms): string {
+  if (!o.legs.length) return '(legs unknown)'
+  if (!o.legs.every(namedLeg)) return o.legs.map((l) => `${l.action ? verb(l.action) : '?'} ${l.quantity || '?'} ${contractOf(l)}`).join(' / ')
   const units = unitsOf(o.legs.map((l) => l.quantity))
   const strategy = strategyOf(o.legs.map((l) => ({ instrument: { symbol: l.symbol }, side: isBuy(l.action) ? 'buy' : 'sell', ratio: l.quantity / units })))
   const closing = o.legs.filter((l) => /to Close/.test(l.action)).length
@@ -119,7 +120,7 @@ export function priceText(v: number): string {
 
 /** The prices an order of this type has. A type we do not know has whatever it came with. */
 function pricesFor(o: Priced): ('stop' | 'limit' | 'price')[] {
-  if (/\bMarket$/.test(o.orderType)) return []
+  if (/\bMarket$/.test(o.orderType ?? '')) return []
   if (o.orderType === 'Limit') return ['limit']
   if (o.orderType === 'Stop') return ['stop']
   if (o.orderType === 'Stop Limit') return ['stop', 'limit']
@@ -153,6 +154,7 @@ const px = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? p
 /** Every price of an order: a stop limit has two, and a spread's net price is paid (DB) or received (CR). */
 export function pricesOf(o: Priced, net: boolean): string {
   const limit = `${px(o.price)}${net ? spreadEffect(o.priceEffect) : ''}`
+  if (!o.orderType && o.stopTrigger !== undefined) return `stop ${px(o.stopTrigger)}${o.price === undefined ? '' : `/${limit}`}`
   return o.orderType === 'Market' ? '' : o.orderType === 'Stop' ? px(o.stopTrigger) : o.orderType === 'Stop Limit' ? `${px(o.stopTrigger)}/${limit}` : limit
 }
 
@@ -160,7 +162,7 @@ export function pricesOf(o: Priced, net: boolean): string {
 export const priceWords = (o: Priced, net: boolean) => `${typeLabel(o.orderType)} ${pricesOf(o, net)}`.trim()
 
 /** "DAY", "GTC", "GTD 2026-12-24" */
-export const tifWords = (o: { timeInForce: string; gtcDate?: string }) => (o.timeInForce === 'GTD' ? `GTD ${o.gtcDate ?? '?'}` : tifLabel(o.timeInForce))
+export const tifWords = (o: { timeInForce?: string; gtcDate?: string }) => (o.timeInForce === 'GTD' ? `GTD ${o.gtcDate ?? '?'}` : tifLabel(o.timeInForce))
 
 /** One exit of a bracket, with its own price and time in force. TP and SL mean "close what the entry opens"; an exit that does anything else names its legs. */
 function exitWords(x: OrderRequest, entry: OrderRequest): string {
@@ -176,7 +178,7 @@ function exitWords(x: OrderRequest, entry: OrderRequest): string {
  * "BUY 1 AAPL · LMT 277.95 · DAY · TP 300.00 GTC / SL 260.00 GTC · LIVE"
  * "SELL 2 SPY 12/19/26 590/600P VERTICAL · LMT 1.25 CR · GTC · SIM"
  */
-function inWords(o: OrderRequest, env: ShownEnv, exits: string[] = []): string {
+function inWords(o: Terms, env: ShownEnv, exits: string[] = []): string {
   return [legsWords(o), priceWords(o, o.legs.length > 1), tifWords(o), ...(exits.length ? [exits.join(' / ')] : []), envLabel(env)].join(' · ')
 }
 
@@ -247,7 +249,7 @@ export function changedTerms(i: OrderIntent, report?: Order): Terms | undefined 
 /** A sent order in the same words, on the terms it has `now`, after a change of it. */
 export function describeChanged(i: OrderIntent, now: Changed): string {
   const { order, exits } = partsOf(i)
-  const terms = (now.order ?? order) as OrderRequest
+  const terms = now.order ?? order
   const exit = (x: OrderRequest) => exitWords({ ...x, ...(x.orderType === 'Limit' ? now.takeProfit : now.stopLoss), legs: x.legs } as OrderRequest, order)
   const { legs } = wholeOrder({ ...terms, missingLegs: now.order?.missingLegs })
   // a leg without its name or size is said as it was sent
@@ -268,8 +270,8 @@ export const contractOf = (l: Pick<OrderLeg, 'symbol' | 'instrumentType'>) => (l
 /** An order's legs in words, each with the size it goes by (`leftOf`). */
 export function orderWords(o: Order): string {
   return wholeOrder(o)
-    .legs.map((l) => `${l.action.replace(' to ', ' ').toUpperCase()} ${l.quantity ? leftOf(o, l) : '?'} ${contractOf(l)}`.trim())
-    .join(' / ')
+    .legs.map((l) => `${l.action?.replace(' to ', ' ').toUpperCase() ?? '?'} ${l.quantity ? leftOf(o, l) : '?'} ${contractOf(l)}`.trim())
+    .join(' / ') || '(legs unknown)'
 }
 
 /** The price a change moves: the trigger of a stop, else the limit. */

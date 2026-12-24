@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { canChangeOrder } from '@tasty-desk/core/orders'
 import { contractOf, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { intentTerms } from '@shared/terms'
@@ -23,18 +24,20 @@ export interface OrdersParams extends BaseParams {
 
 function legText(o: Order) {
   return wholeOrder(o)
-    .legs.map((l) => `${l.action} ${fmtLeft(o, l)} ${contractOf(l)}`.trim())
-    .join(' / ')
+    .legs.map((l) => `${l.action ?? '?'} ${fmtLeft(o, l)} ${contractOf(l)}`.trim())
+    .join(' / ') || '(legs unknown)'
 }
 
 /** The same words, where a narrow panel breaks them: before a quantity, and after it only where it does not fit beside its symbol. */
 function Legs({ o }: { o: Order }) {
-  return wholeOrder(o).legs.map((l, i) => {
+  const { legs } = wholeOrder(o)
+  if (!legs.length) return '(legs unknown)'
+  return legs.map((l, i) => {
     const [symbol, ...rest] = contractOf(l).split(' ')
     return (
       <Fragment key={i}>
         {i > 0 && ' / '}
-        <span className="whole">{l.action}</span> <span className="what"><span className="whole">{`${fmtLeft(o, l)} ${symbol}`}</span>{rest.map((w) => ` ${w}`).join('')}</span>
+        <span className="whole">{l.action ?? '?'}</span> <span className="what"><span className="whole">{`${fmtLeft(o, l)} ${symbol}`}</span>{rest.map((w) => ` ${w}`).join('')}</span>
       </Fragment>
     )
   })
@@ -98,6 +101,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   const shown = withKnownEffect(o, useIntents().values())
   const prices = orderPrices(shown)
   const working = !isDone(o) && !replacedBy
+  const editable = working && canChangeOrder(o)
   const noChanges = useNoChanges()
   /** bumps whenever a review becomes outdated: an answer for an older token is dropped */
   const reviewToken = useRef(0)
@@ -120,11 +124,11 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
   }, [material])
   // one that ended or was replaced cannot be changed; what is on its way is answered first
   useEffect(() => {
-    if (working || busy) return
+    if (editable || busy) return
     if (!change) setErr(null)
     setChange(null)
     setEditing(false)
-  }, [working, busy])
+  }, [editable, busy])
 
   const startEdit = () => {
     setPrice(String((isStop ? o.stopTrigger : o.price) ?? ''))
@@ -192,13 +196,15 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
     }
   }
 
-  const time = o.receivedAt ? fmtTimeET(Date.parse(o.receivedAt)) : ''
-  const editable = o.editable && working && !noChanges
+  const received = Date.parse(o.receivedAt ?? '')
+  const time = Number.isFinite(received) ? fmtTimeET(received) : ''
+  const changeAllowed = editable && !noChanges
   return (
     <>
     <tr className={working ? '' : 'dim'} title={o.rejectReason ?? err ?? (time ? `Received ${time} ET` : undefined)}>
       <td className="muted">{time}</td>
       <td className="sym wrap">
+        <span className="muted">#{o.id}</span>{' '}
         {link === 'none' ? (
           <Legs o={o} />
         ) : (
@@ -207,7 +213,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
           </span>
         )}
       </td>
-      <td>{o.orderType}</td>
+      <td>{o.orderType ?? 'Unknown'}</td>
       <td className="num wrap">
         {editing ? (
           change ? (
@@ -228,7 +234,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
             />
           )
         ) : (
-          <span className={editable ? 'clickable' : ''} onClick={() => editable && startEdit()} title={editable ? `Click to change the ${priceName}` : o.editable && working ? noChanges : undefined}>
+          <span className={changeAllowed ? 'clickable' : ''} onClick={() => changeAllowed && startEdit()} title={changeAllowed ? `Click to change the ${priceName}` : editable ? noChanges : undefined}>
             {prices.map((p, i) => (
               <Fragment key={i}>
                 {i > 0 && ' / '}
@@ -238,7 +244,7 @@ const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Or
           </span>
         )}
       </td>
-      <td className="wrap">{o.timeInForce} {o.timeInForce === 'GTD' && <span className="whole">{o.gtcDate?.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$2/$3/$1') ?? '?'}</span>}</td>
+      <td className="wrap">{o.timeInForce ?? 'Unknown'} {o.timeInForce === 'GTD' && <span className="whole">{o.gtcDate?.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$2/$3/$1') ?? '?'}</span>}</td>
       <td className={replacedBy || unsure || typeof o.status !== 'string' || !o.status ? 'status' : `status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
         {replacedBy ? replacedText(o, replacedBy) : (unsure ?? orderStatusText(o))}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}

@@ -546,6 +546,7 @@ export function endedDifferently(orders: IntentBrokerOrder[]): string {
 
 /** Why a cancel is not done: an order its review did not list still works. */
 function stillOpen(o: IntentBrokerOrder): string {
+  if (!o.status) return `The status of order #${o.id} is unknown. Checking; the cancel will NOT be resent.`
   return o.role === 'replacement'
     ? `Order #${o.id} took the place of an order of this cancel and is still working (${o.status}). This cancel does not reach it: cancel order #${o.id} by itself.`
     : `Order #${o.id} is in this group and still working (${o.status}); it was not there when the cancel was reviewed. Checking; the cancel will NOT be resent.`
@@ -650,7 +651,7 @@ export function fold(r: IntentRow, orders: Order[], known: (o: IntentBrokerOrder
       broker.inferred = undefined
     }
     if (unknown && targets.length) {
-      const affirmative = r.targetComplexId ? targets.every((t) => CANCEL_EVIDENCE.has(orderStatus(t))) : targets.some((t) => t.id === r.targetOrderId && CANCEL_EVIDENCE.has(orderStatus(t)))
+      const affirmative = r.targetComplexId ? targets.every((t) => CANCEL_EVIDENCE.has(orderStatus(t) ?? '')) : targets.some((t) => t.id === r.targetOrderId && CANCEL_EVIDENCE.has(orderStatus(t) ?? ''))
       if (affirmative && !open && !others.some(hasFill)) {
         dispatch = 'acknowledged'
         broker.inferred = true

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cancelHeadline, describeChanged, describeIntent, describeRequest, describeSummary, leftOf, orderPrices, orderWords, plainWords, priceText, unknownPrices, withKnownEffect, workingWords } from '../src/orderWords'
+import { cancelHeadline, describeChanged, describeIntent, describeRequest, describeSummary, leftOf, orderPrices, orderWords, plainWords, pricesOf, priceText, unknownPrices, withKnownEffect, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
 
@@ -15,6 +15,11 @@ const entry: OrderRequest = {
 const bracket: BracketRequest = { entry, takeProfit: 110.0625, stopLoss: 95.5, exitTif: 'GTC' }
 
 describe('an order in words', () => {
+  it('keeps the stop trigger when the report leaves out the type', () => {
+    expect(pricesOf({ stopTrigger: 95 }, false)).toBe('stop 95.00')
+    expect(pricesOf({ stopTrigger: 95, price: 94.5 }, false)).toBe('stop 95.00/94.50')
+  })
+
   it('says a bracket with both prices and the date of its entry, and each exit with its price and time in force', () => {
     const words = 'BUY 2 AAPL · STP LMT 101.00/101.23456789 · GTD 2026-12-31 · TP 110.0625 GTC / SL 95.50 GTC · SIM'
     expect(describeRequest(bracket, 'mock')).toBe(words)

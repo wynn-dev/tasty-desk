@@ -1383,12 +1383,12 @@ describe('S4 and S5 together: any interleaving', () => {
       fill ||= d.heard.some((x) => x.status === 'Filled')
       const now = d.engine.view(i.id)!
       // A fill beats a rejection at every moment, also over a restart and while versions disagree.
-      if (fill && (cancel ? now.broker?.cancelResult !== 'filled' && now.broker?.orders.every((x) => ['Filled', 'Cancelled'].includes(x.status)) : now.outcome !== 'accepted' || now.error || now.broker?.rejectReason || now.broker?.status === 'Rejected'))
+      if (fill && (cancel ? now.broker?.cancelResult !== 'filled' && now.broker?.orders.every((x) => ['Filled', 'Cancelled'].includes(x.status ?? '')) : now.outcome !== 'accepted' || now.error || now.broker?.rejectReason || now.broker?.status === 'Rejected'))
         throw new Error(`seed ${seed}: filled, but reported as ${JSON.stringify(now.broker)} ${now.outcome} ${now.error}\n${trace.join('\n')}`)
       // A new process no longer knows which versions disagreed, so below holds within one run only.
       if (restarted) continue
       const shown = d.brokerage.store('A1').order(String(o.id))
-      if (!shown || !['Filled', 'Cancelled', 'Rejected'].includes(shown.status) || d.brokerage.accountUnavailable('A1')) continue
+      if (!shown || !['Filled', 'Cancelled', 'Rejected'].includes(shown.status ?? '') || d.brokerage.accountUnavailable('A1')) continue
       settled++
       const { outcome, error, broker } = now
       const got = { outcome, error: error ?? null, reason: broker?.rejectReason ?? null, status: broker?.status }
@@ -3634,7 +3634,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
   const HELD = 4
   const ENDED = ['Filled', 'Cancelled', 'Expired']
   const executed = (raw: Raw, l: Raw) => (raw.status === 'Filled' ? Number(l.quantity) : (l.fills ?? []).reduce((a: number, f: Raw) => a + Number(f.quantity), 0))
-  const legKey = (l: { action: string; symbol: string }) => `${l.action} ${l.symbol.replace(/ +/, '  ')}`
+  const legKey = (l: { action?: string; symbol?: string }) => `${l.action} ${l.symbol?.replace(/ +/, '  ')}`
 
   async function history(seed: number, count: (what: string) => void) {
     const random = seeded(seed)
@@ -4166,7 +4166,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
           // While its call is out an intent still has what was reviewed, and after a
           // change was accepted its order is on its way out until tastytrade says how it is.
           for (const i of d!.engine.list().filter((i) => gone.has(i.id) && d!.engine.row(i.id)!.dispatch !== 'dispatching'))
-            for (const o of i.broker?.orders ?? []) if (o.id === id && o.status !== is && !ENDED.includes(o.status) && !(o.role === 'original' && o.status === 'Replace Requested')) fail(`#${id} is ${is}, and ${o.status} in ${i.operation} ${i.id.slice(0, 4)}`)
+            for (const o of i.broker?.orders ?? []) if (o.id === id && o.status !== is && !ENDED.includes(o.status ?? '') && !(o.role === 'original' && o.status === 'Replace Requested')) fail(`#${id} is ${is}, and ${o.status} in ${i.operation} ${i.id.slice(0, 4)}`)
         // Without the restart it would still be what it was.
         if (had && is !== had.status) fail(`#${id} is ${is}, and was ${had.status} when the session began`)
         for (const [i, status] of had?.by ?? []) {
@@ -4361,7 +4361,7 @@ describe('whatever happens at tastytrade and however it is told', () => {
     await until(() => ![...truth.keys()].some((id) => store().unclear(id)), 4000, `all to be clear`).catch((e) => fail(e.message))
     for (const i of d.engine.list().filter((i) => i.outcome === 'unknown')) await d.engine.recheck(i.id)
     await settle()
-    const terms = (o: { legs: { symbol: string; action: string; quantity: unknown }[] }, filled: (l: any) => number) => o.legs.map((l) => `${legKey(l)} ${filled(l)}/${l.quantity}`).sort()
+    const terms = (o: { legs: { symbol?: string; action?: string; quantity: unknown }[] }, filled: (l: any) => number) => o.legs.map((l) => `${legKey(l)} ${filled(l)}/${l.quantity}`).sort()
     for (const id of truth.keys()) {
       const raw = now(id)
       const o = store().record({ id, legs: [] } as unknown as Order)

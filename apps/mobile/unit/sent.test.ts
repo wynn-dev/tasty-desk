@@ -110,6 +110,11 @@ const heard = async (x: Partial<OrderIntent>) => {
 }
 const order = (status: string, filledQuantity?: number) => ({ id: '7', status, quantity: 10, filledQuantity }) as never
 const broker = (x: Partial<IntentBroker>) => ({ orderId: '7', updatedAt: 5000, orders: [], ...x }) as IntentBroker
+const workingOrder: Order = {
+  id: '7', accountNumber: 'SIM0001', status: 'Live', editable: true, cancellable: true,
+  orderType: 'Limit', timeInForce: 'Day', price: 1, priceEffect: 'Debit', underlying: 'AAPL',
+  legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 10, remainingQuantity: 10 }]
+}
 
 /** A cancel, or a price change, reviewed and signed, whose answer never arrives. */
 async function sendAndLose(operation: 'cancel' | 'replace' = 'cancel') {
@@ -121,7 +126,7 @@ async function sendAndLose(operation: 'cancel' | 'replace' = 'cancel') {
     await app.reviewCancel({ accountNumber: 'SIM0001', orderId: '7' })
     await app.sendCancel()
   } else {
-    await app.reviewChange({ id: '7', accountNumber: 'SIM0001', editable: true, orderType: 'Limit', legs: [] } as never, 2)
+    await app.reviewChange(workingOrder, 2)
     await app.sendChange()
   }
   await settle()
@@ -137,7 +142,7 @@ async function confirm(operation: Operation, answer: Partial<OrderIntent>, durin
     await app.reviewCancel({ accountNumber: 'SIM0001', orderId: '7' })
     await app.sendCancel()
   } else if (operation === 'replace') {
-    await app.reviewChange({ id: '7', accountNumber: 'SIM0001', editable: true, orderType: 'Limit', legs: [] } as never, 2)
+    await app.reviewChange(workingOrder, 2)
     await app.sendChange()
   } else {
     const request = { 'order-type': 'Limit', 'time-in-force': 'Day', price: '1', 'price-effect': 'Debit', legs: [{ 'instrument-type': 'Equity', symbol: 'AAPL', quantity: 1, action: 'Buy to Open' }] }

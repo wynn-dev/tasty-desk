@@ -1,7 +1,9 @@
+import { namedLeg } from '@tasty-desk/core/orderStatus'
 import type { Order, OrderIntent, OrderRequest, OrderType, TimeInForce } from '@shared/types'
 
 /** The replacement for `o` at a new price: the stop trigger for stops, the limit otherwise. */
 export function replaceRequest(o: Order, price: number): OrderRequest {
+  if (!o.legs.every(namedLeg)) throw new Error('Cannot change an order with an unknown leg')
   const stop = o.orderType === 'Stop'
   return {
     orderType: o.orderType as OrderType,

@@ -241,7 +241,7 @@ test('Cancel all where one order went and a bracket changed: the dialog says bot
   await expect(dialog.locator('.error-box')).not.toContainText(`#${single}`)
   await dialog.getByRole('button', { name: 'Keep the rest' }).click()
   await expect(dialog).toHaveCount(0)
-  expect((await all()).filter((o) => ['Live', 'Received', 'Contingent'].includes(o.status))).toHaveLength(3)
+  expect((await all()).filter((o) => ['Live', 'Received', 'Contingent'].includes(o.status ?? ''))).toHaveLength(3)
   phone.close()
 })
 
@@ -984,7 +984,7 @@ test('a bracket whose exits were changed and cancelled from here lost none, also
       const seen: string[] = ((window as any).problems = [])
       new MutationObserver(() => document.querySelectorAll('.results-bar .result-bad .verdict').forEach((x) => seen.push(x.textContent ?? ''))).observe(document.querySelector('.order-results')!, { subtree: true, childList: true, characterData: true })
     })
-    const exits = () => a.page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.filter((o) => ['Live', 'Contingent'].includes(o.status)).map((o) => ({ id: o.id, type: o.orderType })))
+    const exits = () => a.page.evaluate(async () => (await window.tasty.accountSnapshot()).orders.filter((o) => ['Live', 'Contingent'].includes(o.status ?? '')).map((o) => ({ id: o.id, type: o.orderType })))
     await expect.poll(async () => (await exits()).length).toBe(2)
     const stop = (await exits()).find((o) => o.type === 'Stop')!.id
     await a.page.evaluate(async (orderId) => {

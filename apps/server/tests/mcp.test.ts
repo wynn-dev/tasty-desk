@@ -1,5 +1,6 @@
 import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { noLegReports, legReports } from '../../../packages/core/tests/orderReports'
 import { mapOrder, mapPosition } from '@tasty-desk/core'
 import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
@@ -258,6 +259,63 @@ describe('tool permissions', () => {
     expect(complete).toMatchObject({ multiplier: 100, marketValue: 19900, unrealizedPnl: -100 })
   })
 
+  it('get_orders keeps an order without a readable type cancellable alongside a complete one', async () => {
+    const { ctx } = toolContext()
+    const snapshot = ctx.session().snapshot('A1')
+    const report = (id: number, type?: unknown) => mapOrder({
+      id, 'account-number': 'A1', status: 'Live', 'order-type': type, 'time-in-force': 'Day', price: 21, 'price-effect': 'Debit',
+      cancellable: true, editable: true, legs: [{ symbol: 'AMD', 'instrument-type': 'Equity', action: 'Buy to Open', quantity: 10, 'remaining-quantity': 5 }]
+    })
+    ctx.session().snapshot = () => ({ ...snapshot, orders: [report(1), report(2, {}), report(3, 'Limit')] })
+    const [missing, unreadable, other] = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
+    for (const o of [missing, unreadable]) {
+      expect(o).not.toHaveProperty('orderType')
+      expect(o).toMatchObject({ status: 'Live', price: 21, editable: false, cancellable: true })
+      expect(o.legs[0].remainingQuantity).toBe(5)
+    }
+    expect(other).toMatchObject({ id: '3', orderType: 'Limit', editable: true, cancellable: true })
+  })
+
+  for (const { how, replacement, order, other } of noLegReports) {
+    it(`get_orders keeps both cancels with legs ${how}, replacement ${replacement}`, async () => {
+      const { ctx } = toolContext()
+      const snapshot = ctx.session().snapshot('A1')
+      ctx.session().snapshot = () => ({ ...snapshot, orders: [order, other] })
+      expect(json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))).toMatchObject([
+        { id: '81', legs: [], uncertain: 'legs unknown', status: 'Live, unconfirmed', editable: false, cancellable: true },
+        { id: '80', status: replacement ? expect.stringContaining('change #81 unconfirmed') : 'Live', cancellable: true }
+      ])
+    })
+  }
+
+  it('saves both legs even when the first instrument type is missing or unreadable', () => {
+    const { f } = toolContext()
+    const leg = { action: 'Buy to Open', quantity: 1 }
+    for (const [id, type] of [[83, undefined], [84, {}]] as const) {
+      const o = mapOrder({ id, 'account-number': 'A1', status: 'Live', legs: [
+        { ...leg, symbol: 'AMD', 'instrument-type': type }, { ...leg, symbol: 'INTC', 'instrument-type': 'Equity' }
+      ] })
+      f.engine.reconciler.learn('A1', o)
+      expect(f.engine.intents.legs('mock', 'A1', o.id)).toMatchObject([{ symbol: 'AMD', instrumentType: '' }, { symbol: 'INTC', instrumentType: 'Equity' }])
+    }
+  })
+
+  for (const { field, how, order, other } of legReports) {
+    it(`get_orders keeps both orders when ${field} is ${how}`, async () => {
+      const { ctx } = toolContext()
+      const snapshot = ctx.session().snapshot('A1')
+      const list = async (...orders: Order[]) => {
+        ctx.session().snapshot = () => ({ ...snapshot, orders })
+        return json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
+      }
+      const [incomplete, complete] = await list(order, other)
+      expect(complete).toEqual((await list(other))[0])
+      expect(incomplete).toMatchObject({ id: '81', editable: false, cancellable: true, status: expect.stringContaining('unconfirmed') })
+      expect(incomplete.legs[0].action).toBe(order.legs[0]!.action)
+      expect(incomplete.legs[0].symbol).toBe(order.legs[0]!.symbol)
+    })
+  }
+
   it('get_orders keeps the fill quantity without inventing a price', async () => {
     const { ctx } = toolContext()
     ctx.session().todayOrders = async () => [mapOrder({ id: 1, status: 'Filled', legs: [{ symbol: 'AMD', quantity: 10, fills: [{ quantity: 10 }] }] })]
@@ -274,6 +332,16 @@ describe('tool permissions', () => {
     expect(aapl.fillsNote).toMatch(/^Partial fill prices: the fills listed cover 1 of the 2 filled/)
     expect(aapl.fills).toEqual([{ price: 100, quantity: 1 }])
     expect(msft.fillsNote).toBeUndefined()
+  })
+
+  it('get_orders keeps the original when a replacement has no status and does not say the change ended', async () => {
+    const { ctx } = toolContext()
+    const snapshot = ctx.session().snapshot('A1')
+    const original: Order = { ...limit(1), id: '1', accountNumber: 'A1', underlying: 'AAPL', status: 'Live', cancellable: true, editable: true }
+    const change = { ...original, id: '2', replacesOrderId: '1', status: undefined }
+    ctx.session().snapshot = () => ({ ...snapshot, orders: [original, change] })
+    const orders = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
+    expect(orders).toMatchObject([{ id: '1', status: 'Not known whether it still works · change #2 unconfirmed' }, { id: '2', status: 'Status unknown' }])
   })
 
   for (const ended of ['Live', 'Filled', 'Cancelled'] as const)

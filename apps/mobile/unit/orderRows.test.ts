@@ -56,7 +56,7 @@ describe('order rows', () => {
 
   it('a spread whose report leaves out a leg keeps both strikes, and has no price of the other leg alone', () => {
     const at = (price: number) => ({ quantity: 2, remainingQuantity: 0, fills: [{ price, quantity: 2 } as never] })
-    const strike = (k: number, action: 'Buy to Open' | 'Sell to Open') => leg({ instrumentType: 'Equity Option', symbol: `SPY   270115C00${k}000`, action, quantity: 2 })
+    const strike = (k: number, action: 'Buy to Open' | 'Sell to Open') => ({ instrumentType: 'Equity Option' as const, symbol: `SPY   270115C00${k}000`, action, quantity: 2 })
     const [sell, buy] = [strike(660, 'Sell to Open'), strike(665, 'Buy to Open')]
     const row = (x: Partial<Order>) => {
       const o = order({ status: 'Filled', price: 2.95, priceEffect: 'Credit', ...x })

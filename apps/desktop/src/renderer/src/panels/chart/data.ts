@@ -1,6 +1,7 @@
 import type { ChartState, OrderLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order } from '@shared/types'
 import { isDone, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { canChangeOrder } from '@tasty-desk/core/orders'
 import { leftOf, unknownPrices } from '@tasty-desk/core/orderWords'
 
 /** Chart intervals (the engine's notation) and what is asked from the server for each. */
@@ -133,16 +134,20 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
     const { legs } = wholeOrder(o)
     if (isDone(o) || legs.length !== 1) continue
     const leg = legs[0]!
-    if (leg.symbol !== symbol) continue
+    if (leg.symbol !== symbol || !leg.action) continue
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'
     const quantity = leftOf(o, leg)
     const base = { quantity, side, cancellable: may && o.cancellable } as const
-    if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: 'STP', draggable: may && o.editable })
-    else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: 'LMT', draggable: may && o.editable })
+    if (o.orderType === 'Stop' && o.stopTrigger !== undefined) out.push({ ...base, id: o.id, price: o.stopTrigger, label: 'STP', draggable: may && canChangeOrder(o) })
+    else if (o.orderType === 'Limit' && o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: 'LMT', draggable: may && canChangeOrder(o) })
     else if (o.orderType === 'Stop Limit' && (o.price ?? o.stopTrigger) !== undefined) {
       out.push({ ...base, id: o.id, price: (o.price ?? o.stopTrigger)!, label: ['STP LMT', ...unknownPrices(o)].join(', '), draggable: false })
       if (o.price !== undefined && o.stopTrigger !== undefined) out.push({ ...base, id: `${o.id}:stop`, order: o.id, price: o.stopTrigger, label: 'STP', draggable: false, cancellable: false })
-    } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: ORDER_LABEL[o.orderType] ?? o.orderType, draggable: false })
+    } else if (o.price !== undefined) out.push({ ...base, id: o.id, price: o.price, label: o.orderType ? ORDER_LABEL[o.orderType] ?? o.orderType : 'Type unknown', draggable: false })
+    if (!o.orderType && o.stopTrigger !== undefined) {
+      const trigger = o.price === undefined ? { id: o.id } : { id: `${o.id}:stop`, order: o.id, cancellable: false }
+      out.push({ ...base, ...trigger, price: o.stopTrigger, label: 'Type unknown, stop', draggable: false })
+    }
   }
   return out
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { legReports, option } from './orderReports'
 import { chainMarks } from '../src/options/chainView'
 import { describeOpenOrder, orderRole } from '../src/orders'
 import { filledNothing, fillPrice, orderStatusText, wholeOrder } from '../src/orderStatus'
@@ -8,7 +9,7 @@ import type { LegKnown, Order, OrderLeg } from '../src/types'
 // What an order is, says and filled at when its last report leaves out some of its legs.
 const SHORT = 'SPY   270115C00660000'
 const LONG = 'SPY   270115C00665000'
-const leg = (symbol: string, action: OrderLeg['action'], quantity: number): OrderLeg => ({ symbol, action, quantity, instrumentType: symbol === 'AMD' ? 'Equity' : 'Equity Option' })
+const leg = (symbol: string, action: LegKnown['action'], quantity: number): LegKnown => ({ symbol, action, quantity, instrumentType: symbol === 'AMD' ? 'Equity' : 'Equity Option' })
 
 const KINDS = {
   single: { order: { orderType: 'Limit', price: 100, priceEffect: 'Debit' }, legs: [leg('AMD', 'Buy to Open', 10)], at: [99] },
@@ -71,13 +72,13 @@ describe('an order is all the legs it is known to have', () => {
     const o = order('spread', 'working', 'none')
     const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
     expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known }).legs).toHaveLength(2)
-    expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined as never }] }).legs).toHaveLength(2)
+    expect(wholeOrder({ ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined }] }).legs).toHaveLength(2)
   })
 
   it('a leg whose action cannot be read has the one it is known to have, and keeps what it filled', () => {
     const o = order('spread', 'working', 'none')
     const known: LegKnown[] = [{ ...KINDS.spread.legs[1] }]
-    const unread = { ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined as never, remainingQuantity: 1 }] }
+    const unread = { ...o, uncertain: 'x', missingLegs: known, legs: [o.legs[0]!, { ...o.legs[1]!, action: undefined, remainingQuantity: 1 }] }
     expect(orderWords(unread)).toBe('SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 1 SPY 01/15/27 665C')
     expect(chainMarks([], [unread]).get(LONG)!.orders).toMatchObject([{ side: 'buy', quantity: 1, legs: 2, status: 'Live, unconfirmed' }])
     // the most that is on record of it, too
@@ -102,4 +103,13 @@ describe('an order is all the legs it is known to have', () => {
       "#3 stop loss of OTOCO 50: Buy to Close SPY 01/15/27 660C (missing from tastytrade's last report) / Sell to Close SPY 01/15/27 665C (missing from tastytrade's last report) · Stop Limit $4.50 debit, trigger $4.00, GTC · Live, unconfirmed"
     )
   })
+})
+
+it.each(legReports)('first report with $field $how leaves the other option mark alone', ({ order, other }) => {
+  expect(order.uncertain).toBeTruthy()
+  expect(describeOpenOrder(order)).not.toMatch(/undefined|NaN|Sell/)
+  expect(chainMarks([], [order, other])).toEqual(chainMarks([], [other]))
+  expect(chainMarks([], [other]).get(option)?.orders).toMatchObject([{ id: '80', side: 'buy' }])
+  const spread = { ...order, status: 'Filled', legs: [...order.legs, ...other.legs].map((l) => ({ ...l, fills: [{ quantity: 2, price: 1 }] })) }
+  expect(fillPrice(spread)).toBeUndefined()
 })

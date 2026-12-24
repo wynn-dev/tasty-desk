@@ -750,6 +750,12 @@ table.grid {
     padding-inline: 2px;
   }
 }
+/* At the smallest size the order number takes a fifth line in the 63px list. */
+@container panel (max-height: 110px) and (max-width: 220px) {
+  .grid.orders.stacked td:not(.actions) {
+    line-height: 1;
+  }
+}
 /* and with room for one row only, one line where it fits */
 @container (max-height: 190px) and (max-width: 640px) {
   .grid.orders.stacked td.sym {

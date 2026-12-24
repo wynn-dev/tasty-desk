@@ -231,8 +231,8 @@ export interface OrderLeg {
   fills?: { price?: number; quantity: number; time?: string }[]
 }
 
-/** A leg an order has, and the most it was ever seen to be for (0: never read). `placed`: that is what we placed it for, so all of it. */
-export type LegKnown = Pick<OrderLeg, 'action' | 'symbol' | 'instrumentType' | 'quantity'> & { placed?: boolean }
+/** A leg an order has, and the most it was ever seen to be for (0: never read) and to have filled. `placed`: that is what we placed it for, so all of it. */
+export type LegKnown = Pick<OrderLeg, 'action' | 'symbol' | 'instrumentType' | 'quantity' | 'filled'> & { placed?: boolean }
 
 export interface Order {
   id: string
@@ -273,7 +273,7 @@ export interface Order {
    * ended counts all the same.
    */
   uncertain?: string
-  /** the legs it is known to have and the report shown leaves out */
+  /** the legs it is known to have and the report shown leaves out, or has as another type: `wholeOrder` has them all */
   missingLegs?: LegKnown[]
 }
 

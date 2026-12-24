@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { executedLeg, filledOf, fillsCover, orderStatusText } from '@tasty-desk/core'
+import { executedLeg, filledOf, fillsCover, orderStatusText, wholeOrder } from '@tasty-desk/core'
 import { replacedText, replacements, unsureText } from '@tasty-desk/core/replaced'
 import type {
   Account,
@@ -547,15 +547,17 @@ export const TOOLS: ToolDef[] = [
         priceEffect: o.priceEffect,
         stopTrigger: o.stopTrigger,
         underlying: o.underlying,
-        legs: o.legs.map((l) => ({
+        // with the legs that its last report leaves out
+        legs: wholeOrder(o).legs.map((l) => ({
           symbol: l.symbol,
           instrumentType: l.instrumentType,
           action: l.action,
           quantity: l.quantity,
           remainingQuantity: l.remainingQuantity,
           fills: l.fills,
+          filled: o.legs.includes(l) ? undefined : (l.filled ?? 0),
           // absent when the list is whole
-          fillsNote: fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
+          fillsNote: !o.legs.includes(l) ? "Tastytrade's last report of this order leaves this leg out: its fill prices are not known, nor whether more of it filled than `filled` says." : fillsCover(o.status, l) ? undefined : `Partial fill prices: the fills listed cover ${filledOf(l)} of the ${executedLeg(o.status, l)} filled, so the average fill price is not known.`
         })),
         cancellable: o.cancellable && !replacedBy(o),
         editable: o.editable && !replacedBy(o),

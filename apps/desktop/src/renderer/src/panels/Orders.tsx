@@ -1,10 +1,9 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
-import { orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import { isDone, orderStatus, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
+import { contractOf, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
-import { nameOf } from '@shared/symbols'
 import { shownVersion, type CancelTarget } from '@shared/cancels'
 import type { LinkColor, Order, OrderIntent, OrderType, TimeInForce } from '@shared/types'
 import { tasty } from '../api'
@@ -23,15 +22,15 @@ export interface OrdersParams extends BaseParams {
 }
 
 function legText(o: Order) {
-  return o.legs
-    .map((l) => `${l.action} ${fmtLeft(o, l)} ${nameOf(l.symbol, l.instrumentType)}`)
+  return wholeOrder(o)
+    .legs.map((l) => `${l.action} ${fmtLeft(o, l)} ${contractOf(l)}`.trim())
     .join(' / ')
 }
 
 /** The same words, where a narrow panel breaks them: before a quantity, and after it only where it does not fit beside its symbol. */
 function Legs({ o }: { o: Order }) {
-  return o.legs.map((l, i) => {
-    const [symbol, ...rest] = nameOf(l.symbol, l.instrumentType).split(' ')
+  return wholeOrder(o).legs.map((l, i) => {
+    const [symbol, ...rest] = contractOf(l).split(' ')
     return (
       <Fragment key={i}>
         {i > 0 && ' / '}

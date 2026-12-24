@@ -21,6 +21,7 @@ import { SkiaChartSurface, chartGesturePlan } from '@tasty-desk/charts/skia'
 import { describeOpenOrder } from '@tasty-desk/core/orders'
 import { positionLines } from '@tasty-desk/core/pnl'
 import { candleKey } from '@tasty-desk/core/quoteCodec'
+import { wholeOrder } from '@tasty-desk/core/orderStatus'
 import { nameOf } from '@tasty-desk/core/symbols'
 import type { Candle, Instrument } from '@tasty-desk/core/types'
 import { Gestures, useGesture } from 'one/gestures'
@@ -228,7 +229,11 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
   const gate = tradeGate(c)
   const { working } = useOrders()
   const ordersHere = useMemo(
-    () => working.filter((o) => o.legs.length === 1 && o.legs[0].symbol === symbol.symbol && (o.price !== undefined || o.stopTrigger !== undefined)),
+    () =>
+      working.filter((o) => {
+        const { legs } = wholeOrder(o)
+        return legs.length === 1 && legs[0].symbol === symbol.symbol && (o.price !== undefined || o.stopTrigger !== undefined)
+      }),
     [working, symbol.symbol]
   )
   const table = useTicks([symbol])
@@ -243,15 +248,18 @@ export function ChartPanel({ compact, space, corner, testID = 'chart' }: { compa
     const snaps = snapLines(engine, symbol, table)
     engine.setPositions(positionLines(acct?.positions ?? [], symbol.symbol))
     engine.setOrders(
-      ordersHere.map((o) => ({
-        id: o.id,
-        price: linePrice(o)!,
-        quantity: leftOf(o, o.legs[0]),
-        side: o.legs[0].action.startsWith('Buy') ? 'buy' : 'sell',
-        label: lineLabel(o),
-        draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,
-        cancellable: false
-      }))
+      ordersHere.map((o) => {
+        const [leg] = wholeOrder(o).legs
+        return {
+          id: o.id,
+          price: linePrice(o)!,
+          quantity: leftOf(o, leg),
+          side: leg.action.startsWith('Buy') ? 'buy' : 'sell',
+          label: lineLabel(o),
+          draggable: gate.canModify && o.editable && snaps && orderPrice(o) !== undefined,
+          cancellable: false
+        }
+      })
     )
   }, [engine, acct, ordersHere, symbol, table, gate.canModify, redraw])
 

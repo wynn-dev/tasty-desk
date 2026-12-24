@@ -54,6 +54,23 @@ describe('order rows', () => {
     expect(donePrice(o)).toBe('1.25 DB')
   })
 
+  it('a spread whose report leaves out a leg keeps both strikes, and has no price of the other leg alone', () => {
+    const at = (price: number) => ({ quantity: 2, remainingQuantity: 0, fills: [{ price, quantity: 2 } as never] })
+    const strike = (k: number, action: 'Buy to Open' | 'Sell to Open') => leg({ instrumentType: 'Equity Option', symbol: `SPY   270115C00${k}000`, action, quantity: 2 })
+    const [sell, buy] = [strike(660, 'Sell to Open'), strike(665, 'Buy to Open')]
+    const row = (x: Partial<Order>) => {
+      const o = order({ status: 'Filled', price: 2.95, priceEffect: 'Credit', ...x })
+      return [orderWords(o), doneStatus(o), donePrice(o)]
+    }
+    const words = 'SELL OPEN 2 SPY 01/15/27 660C / BUY OPEN 2 SPY 01/15/27 665C'
+    const uncertain = 'one leaves out a leg'
+    expect(row({ legs: [{ ...sell, ...at(8) }, { ...buy, ...at(5) }] })).toEqual([words, 'Filled', '3.00 CR'])
+    expect(row({ legs: [{ ...sell, ...at(8) }], missingLegs: [buy], uncertain })).toEqual([words, 'Filled, unconfirmed', '—'])
+    expect(row({ legs: [], missingLegs: [sell, buy], uncertain })).toEqual([words, 'Filled, unconfirmed', '—'])
+    // while it works, its price is still that of a spread
+    expect(priceOf(order({ price: 2.95, priceEffect: undefined, legs: [sell], missingLegs: [buy], uncertain }))).toBe(priceOf(order({ price: 2.95, priceEffect: undefined, legs: [sell, buy] })))
+  })
+
   it('gives both exits of a bracket names that differ, with side, size, symbol, type and price', () => {
     const exit = { legs: [leg({ quantity: 4, remainingQuantity: 3, action: 'Sell to Close' })], timeInForce: 'GTC', priceEffect: 'Credit' as const }
     expect(priceName(order({ ...exit, orderType: 'Stop', price: undefined, stopTrigger: 290 }))).toBe('Change price, SELL CLOSE 3 JPM, Stop 290.00 CR, GTC')

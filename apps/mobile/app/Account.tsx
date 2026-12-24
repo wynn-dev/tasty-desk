@@ -2,7 +2,7 @@
 // orders (alarms and unresolved actions first, working with swipe-to-cancel and
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
-import { executedOf, orderStatus } from '@tasty-desk/core/orderStatus'
+import { filledNothing, orderStatus } from '@tasty-desk/core/orderStatus'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
@@ -398,7 +398,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
             <CancelState order={o} />
           </div>
           <span className={orderStatus(o) === 'Filled' ? 'strong' : 'muted'} style={{ flex: 'none', maxWidth: '50%', fontSize: pt(12) }}>
-            {replacement ? `${executedOf(o) ? 'Fill' : 'Was'} ${donePrice(o, known)}` : donePrice(o, known)}
+            {replacement ? `${filledNothing(o) ? 'Was' : 'Fill'} ${donePrice(o, known)}` : donePrice(o, known)}
           </span>
         </div>
       ))}

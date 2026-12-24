@@ -1,6 +1,6 @@
 import type { ChartState, OrderLine, SymbolChartState } from '@tasty-desk/charts'
 import type { Candle, Order } from '@shared/types'
-import { isDone } from '@tasty-desk/core/orderStatus'
+import { isDone, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { leftOf, unknownPrices } from '@tasty-desk/core/orderWords'
 
 /** Chart intervals (the engine's notation) and what is asked from the server for each. */
@@ -130,8 +130,9 @@ export function orderLines(orders: Order[], symbol: string | undefined, rights: 
   const may = rights.canModify && !rights.readOnly && !rights.locked
   const out: OrderLine[] = []
   for (const o of orders) {
-    if (isDone(o) || o.legs.length !== 1) continue
-    const leg = o.legs[0]!
+    const { legs } = wholeOrder(o)
+    if (isDone(o) || legs.length !== 1) continue
+    const leg = legs[0]!
     if (leg.symbol !== symbol) continue
     const side = /^Buy/.test(leg.action) ? 'buy' : 'sell'
     const quantity = leftOf(o, leg)

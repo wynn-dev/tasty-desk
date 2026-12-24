@@ -66,8 +66,8 @@ export function ChangePrice({ order, price }: { order: Order; price?: number }) 
   const shown = canSend(phase) || sending ? phase.intent : undefined
   // From the review on, everything here is what the server stored: this phone's copy of the order can be behind it.
   const stored = shown ?? (phase.kind === 'sent' ? phase.intent : undefined)
-  // a review needs `preview` too
-  const why = gate.modifyReason ?? (stored ? undefined : gate.previewReason)
+  // until there is a review, what keeps it off comes first
+  const why = (stored ? undefined : gate.previewReason) ?? gate.modifyReason
 
   // with large text the box takes a line of its own, and the steps stand under it, both whole
   const large = useTextScale() > 1.3

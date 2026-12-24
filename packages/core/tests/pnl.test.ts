@@ -48,6 +48,13 @@ describe('the day of a position that changed today', () => {
     }
   })
 
+  it('knows the day of shares without a cost from the day basis, and not without either', () => {
+    const bare = { 'average-open-price': undefined, 'created-at': '2026-12-22T15:00:00Z' }
+    const r = positionPnl(report({ ...bare, 'average-daily-market-close-price': '272' }), { bid: 277, ask: 277 }, now)
+    expect(r).toMatchObject({ day: 10, open: undefined })
+    expect(day(bare)).toBeUndefined()
+  })
+
   it("counts a realized gain on New York's date of it only", () => {
     const gain = { 'realized-day-gain': '25', 'realized-day-gain-effect': 'Credit' }
     expect(day({ ...gain, 'realized-day-gain-date': '2026-12-21' })).toBe(20)

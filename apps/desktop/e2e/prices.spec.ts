@@ -12,7 +12,9 @@ test('missing prices: positions and fills keep quantities and hide unknown price
       await showTab(page, 'Positions')
       const pos = panel(page, 'positions')
       const cells = (symbol: string) => pos.locator('tbody tr', { hasText: symbol }).locator('td')
-      await expect(cells('AAPL')).toHaveText(['AAPL', '100', '—', /\d+\.\d\d/, '—', '—', '100', 'Close'])
+      // Its day is known from tastytrade's own day basis, without what was paid.
+      await expect(cells('AAPL')).toHaveText(['AAPL', '100', '—', /\d+\.\d\d/, /\d\.\d\d$/, '—', '100', 'Close'])
+      await expect(cells('NVDA')).toHaveText([/NVDA/, '-2', '—', /\d+\.\d\d/, '—', '—', /\d/, 'Close'])
       await expect(cells('SPY').nth(2)).toHaveText('690.00')
       await expect(cells('SPY').nth(5)).toHaveText(/\d/)
       await expect(pos.locator('.totals.not-current')).toHaveAttribute('title', /AAPL \(average cost\)/)

@@ -9,7 +9,8 @@ import { Ticket } from '../app/Ticket'
 import { account } from '../lib/data'
 import { changePhase, ticketPhase } from '../lib/orders'
 import { ticket } from '../lib/state'
-import { emptyDraft } from '../lib/ticket'
+import { tapStrike, undoNewOrder } from '../lib/staging'
+import { emptyDraft, validateDraft } from '../lib/ticket'
 import type { Phase } from '../lib/ticketMachine'
 import { ticks, type Ticked } from '../lib/ticks'
 
@@ -35,7 +36,7 @@ vi.mock('one/ui', () => ({ Sheet: { Root: 'section', Viewport: 'div', Popup: 'di
 vi.mock('one/values', () => ({ Values: { create: () => ({ get: () => 0, set() {} }) }, useValue: () => ({}) }))
 vi.mock('../lib/persist', () => ({ readJson: () => undefined, writeJson() {}, stored: (k: string) => k }))
 vi.mock('../lib/haptics', () => ({ haptic: { tap() {}, warn() {}, success() {}, error() {}, select() {} } }))
-vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, stats: {}, quoteTick: {}, freshTick: {} }))
+vi.mock('../lib/quotes', () => ({ useQuote: () => undefined, useFresh: () => true, isFresh: () => false, stats: {}, quoteTick: {}, freshTick: {} }))
 vi.mock('../lib/subs', async () => {
   const { ticks } = await import('../lib/ticks')
   const { useStore } = await import('../lib/store')
@@ -55,6 +56,7 @@ vi.mock('../lib/orders', async () => {
     cancelPhase: createStore<Phase>({ kind: 'editing' }),
     editTicket: (fn: (d: never) => never) => ticket.set(fn as never),
     reviewChange: (_: Order, price: number) => void reviewed.push(price),
+    wasSent: () => false,
     editChange() {},
     newTicket() {},
     review() {},
@@ -126,29 +128,67 @@ describe.each(Object.entries(boxes))('%s', (id, price) => {
   })
 })
 
-it('a refused price and its reason are still there after another tab', async () => {
+it('a refused price is an empty box after another tab, and still no price', async () => {
   stage('AAPL', 'Equity')
   await show(createElement(Ticket, {}))
   for (const id of Object.keys(boxes)) await type(id, '1,234')
   await act(async () => screen!.unmount())
+  const before = ticket.get()
   await show(createElement(Ticket, {}))
+  expect(ticket.get()).toBe(before)
   for (const [id, price] of Object.entries(boxes)) {
-    expect(byId('input', id).props.value).toBe('1,234')
+    expect(byId('input', id).props.value).toBe('')
     expect(price()).toBeNaN()
+    // not one of them is taken as left out
+    const others = { limit: 10, stop: 11, bracket: { takeProfit: 9, stopLoss: 12 } }
+    const only = { ...before, ...others, ...(id === 'ticket-limit' ? { limit: NaN } : id === 'ticket-stop' ? { stop: NaN } : { bracket: { ...others.bracket, [id === 'ticket-tp' ? 'takeProfit' : 'stopLoss']: NaN } }) }
+    expect(validateDraft(only as never, () => 0), id).not.toEqual([])
   }
-  expect(says('Use a point for decimals')).toBe(true)
-  // and it can be corrected
   await type('ticket-limit', '1234')
   expect(ticket.get().limit).toBe(1234)
 })
 
-it('a price typed before its steps were known is read again once they are', async () => {
+const CALL = { symbol: 'AAPL  270115C00280000', streamerSymbol: '.AAPL270115C280', instrumentType: 'Equity Option', tickSize: 0.01, multiplier: 100 } as const
+
+describe.each([true, false])('Undo and another order, ticket on the screen all the time: %s', (beside) => {
+  const tapped = (what: () => void) =>
+    act(async () => {
+      what()
+    })
+  const away = async () => void (beside || (await act(async () => screen!.unmount())))
+  const back = async () => void (beside || (await show(createElement(Ticket, {}))))
+
+  it.each(Object.entries(boxes))('%s: a price typed for one order never gets into the other', async (id, price) => {
+    const full = () => ticket.set((d) => ({ ...d, orderType: 'Stop Limit', bracket: {} }))
+    await tapped(() => (tapStrike(CALL, 'sell', false), full()))
+    await show(createElement(Ticket, {}))
+    await type(id, '1,234')
+    for (const typed of ['2.50', '3,456']) {
+      await away()
+      await tapped(() => (tapStrike(CALL, 'buy', false), full()))
+      await back()
+      expect(byId('input', id).props.value).toBe('')
+      await type(id, typed)
+      await away()
+      await tapped(undoNewOrder)
+      await back()
+      expect(ticket.get().legs[0].side).toBe('sell')
+      expect(price()).toBeNaN()
+      expect(byId('input', id).props.value).toBe('')
+      expect(says('Use a point for decimals')).toBe(false)
+    }
+  })
+})
+
+it('only typing writes a price: steps that come later change nothing by themselves', async () => {
   ticks.set(new Map())
   stage('/6EH7', 'Future')
   await show(createElement(Ticket, {}))
   await type('ticket-limit', '1,085')
-  expect(ticket.get().limit).toBeNaN()
   await act(async () => ticks.set(new Map([[EURO.symbol, EURO]])))
+  expect(ticket.get().limit).toBeNaN()
+  expect(says('Use a point for decimals')).toBe(true)
+  await type('ticket-limit', '1,085')
   expect(ticket.get().limit).toBe(1.085)
 })
 

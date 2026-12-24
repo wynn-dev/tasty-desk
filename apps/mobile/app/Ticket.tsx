@@ -71,6 +71,8 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
   useTicks([symbol]) // BUY and SELL fill in its mid
   const single = d.legs.length === 1
   const locked = phase.kind === 'sending'
+  // the price boxes of another order start from its own prices
+  const order = d.legs.map((l) => `${l.side} ${l.instrument.symbol}`).join()
   const isOpt = d.legs.some((l) => isOption(l.instrument.instrumentType))
 
   // live summary for the button text while editing
@@ -184,7 +186,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               />
             ) : null}
           </div>
-          <PriceFields draft={d} disabled={locked} onChange={set} />
+          <PriceFields key={`fields ${order}`} draft={d} disabled={locked} onChange={set} />
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <Seg<TimeInForce>
               value={d.tif}
@@ -196,7 +198,7 @@ export function Ticket({ testID = 'ticket' }: { testID?: string }) {
               <GtdDate draft={d} disabled={locked} onChange={(gtdDate) => set((x) => ({ ...x, gtdDate }))} />
             ) : null}
           </div>
-          {single && d.orderType !== 'Market' ? <Bracket draft={d} disabled={locked} onChange={set} /> : null}
+          {single && d.orderType !== 'Market' ? <Bracket key={`bracket ${order}`} draft={d} disabled={locked} onChange={set} /> : null}
         </div>
 
         <div ref={answer}>
@@ -387,26 +389,17 @@ function PriceFields({ draft, disabled, onChange }: { draft: TicketDraft; disabl
   )
 }
 
-/** What was typed last, by contract and box: a refused price is NaN in the draft, and its text is still here after another tab. */
-const typedText = new Map<string, string>()
-
-/** `inst`: whose price steps the price has; a spread's are those of its first leg. */
+/** `inst`: whose price steps the price has; a spread's are those of its first leg. Only typing writes a price into the draft. */
 function PriceInput({ inst, label, value, disabled, onChange, testID }: { inst: Ticked; label: string; value?: number; disabled: boolean; onChange: (v: number | undefined) => void; testID: string }) {
-  const box = `${inst.symbol} ${testID}`
-  const textOf = (v: number | undefined) => (v === undefined ? '' : Number.isNaN(v) ? (typedText.get(box) ?? '') : String(v))
-  const [text, setText] = useState(() => textOf(value))
+  // a price that was refused is NaN in the draft: another ticket, tab or Undo brings it back as an empty box
+  const textOf = (v: number | undefined) => (v === undefined || Number.isNaN(v) ? '' : String(v))
+  const [text, setText] = useState(textOf(value))
   const table = useStore(ticks) // learnt by `useNetPrices`, beside every price box
   const read = (t: string) => parsePrice(t, (p) => tickAt(inst, p, table))
-  const typed = read(text)
   useEffect(() => {
-    if (!Object.is(typed, value)) setText(textOf(value))
+    if (!Object.is(read(text), value)) setText(textOf(value))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
-  // the steps came after the price was typed: what it says now
-  useEffect(() => {
-    if (Number.isNaN(value) && !Number.isNaN(typed)) onChange(typed)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [typed])
   return (
     <div className="field" style={{ flex: `1 1 ${pt(100)}` }}>
       <span className="lbl">{label}</span>
@@ -418,11 +411,10 @@ function PriceInput({ inst, label, value, disabled, onChange, testID }: { inst: 
         placeholder="0.00"
         onChange={(t) => {
           setText(t)
-          typedText.set(box, t)
           onChange(read(t))
         }}
       />
-      {commaRefused(text, typed) ? <span className="down">{USE_POINT}</span> : null}
+      {commaRefused(text, value) ? <span className="down">{USE_POINT}</span> : null}
     </div>
   )
 }

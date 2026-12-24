@@ -1,10 +1,12 @@
 // Number formatting for dense tables. Pure; shared by text rows and canvas grids.
 
+import { decimalsIn } from '@tasty-desk/core/orders'
+
 const finite = (v: number | undefined): v is number => v !== undefined && Number.isFinite(v)
 
 /** Decimals a price needs: 2 normally, 4 under a dollar, at least the tick's. */
 export function priceDecimals(v: number, tick?: number): number {
-  const fromTick = tick ? Math.min(6, (String(tick).split('.')[1] ?? '').length) : 0
+  const fromTick = tick ? Math.min(6, decimalsIn(tick)) : 0
   const base = Math.abs(v) < 1 && v !== 0 ? 4 : 2
   return Math.max(base, fromTick)
 }
@@ -18,7 +20,7 @@ export function px(v: number | undefined, tick?: number): string {
 export function exactPx(v: number | undefined): string {
   if (!finite(v)) return '—'
   const n = Number(v.toFixed(8))
-  return n.toFixed(Math.max(2, (String(n).split('.')[1] ?? '').length))
+  return n.toFixed(Math.max(2, decimalsIn(n)))
 }
 
 export function fixed(v: number | undefined, d = 2): string {

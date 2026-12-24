@@ -15,6 +15,8 @@ import { usePalette } from './theme'
 import type { SkContext } from './grid/CanvasGrid'
 import { textCache, type GridPalette } from './grid/textCache'
 
+const limit = (v?: number | null) => (v === null ? 'Unlimited' : v === undefined ? '—' : pnl(v, 0))
+
 export function RiskGraph({ draft, spot, market }: { draft: TicketDraft; spot?: number; market: RiskMarket }) {
   const pal = usePalette()
   const k = barText(useTextScale())
@@ -28,7 +30,7 @@ export function RiskGraph({ draft, spot, market }: { draft: TicketDraft; spot?: 
     if (unit === undefined) return null
     const effect = draft.legs.length > 1 ? (draft.priceEffect ?? n?.mid.effect ?? 'Debit') : draft.legs[0].side === 'buy' ? 'Debit' : 'Credit'
     const legs = riskLegsOf(draft.legs, (s) => getQuote(s)?.iv)
-    return riskCurve({ legs, quantity: draft.quantity, multiplier: market.multiplier, rate: market.rate, netPrice: effect === 'Debit' ? unit : -unit, spot })
+    return riskCurve({ legs, quantity: draft.quantity, multiplier: market.multiplier, rate: market.rate, american: market.american, netPrice: effect === 'Debit' ? unit : -unit, spot })
   }, [draft, spot, market])
 
   if (!curve || spot === undefined) return <Empty>Waiting for prices.</Empty>
@@ -41,8 +43,8 @@ export function RiskGraph({ draft, spot, market }: { draft: TicketDraft; spot?: 
         <span className="lbl">┄ today</span>
       </div>
       <div className="stats">
-        <Stat k="Max profit" v={curve.maxProfit === null ? 'Unlimited' : pnl(curve.maxProfit, 0)} cls="up" />
-        <Stat k="Max loss" v={curve.maxLoss === null ? 'Unlimited' : pnl(curve.maxLoss, 0)} cls="down" />
+        <Stat k="Max profit" v={limit(curve.maxProfit)} cls="up" />
+        <Stat k="Max loss" v={limit(curve.maxLoss)} cls="down" />
         <Stat k="Breakeven" v={curve.breakevens.map((b) => px(b)).join(' / ') || '—'} />
         <Stat k="Spot" v={px(spot)} />
       </div>

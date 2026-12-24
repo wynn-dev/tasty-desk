@@ -27,15 +27,16 @@ const enc = encodeURIComponent
 // ----------------------------------------------------------------- mappers
 
 export function mapBalances(d: any): Balances {
+  const pending = readNumber(d['pending-cash'])
   return {
-    netLiq: n(d['net-liquidating-value']),
-    cash: n(d['cash-balance']),
-    equityBp: n(d['equity-buying-power']),
-    derivativeBp: n(d['derivative-buying-power']),
-    dayTradingBp: n(d['day-trading-buying-power']),
-    maintenanceReq: n(d['maintenance-requirement']),
-    maintenanceExcess: n(d['maintenance-excess']),
-    pendingCash: n(d['pending-cash']) * (d['pending-cash-effect'] === 'Debit' ? -1 : 1),
+    netLiq: readNumber(d['net-liquidating-value']),
+    cash: readNumber(d['cash-balance']),
+    equityBp: readNumber(d['equity-buying-power']),
+    derivativeBp: readNumber(d['derivative-buying-power']),
+    dayTradingBp: readNumber(d['day-trading-buying-power']),
+    maintenanceReq: readNumber(d['maintenance-requirement']),
+    maintenanceExcess: readNumber(d['maintenance-excess']),
+    pendingCash: pending && d['pending-cash-effect'] === 'Debit' ? -pending : pending,
     updatedAt: d['updated-at']
   }
 }

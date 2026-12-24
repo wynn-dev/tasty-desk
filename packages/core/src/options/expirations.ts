@@ -2,9 +2,9 @@
 //
 // Day count: calendar time / 365 days, measured to the settlement moment on
 // the expiration date: 09:30 America/New_York for AM-settled options (the
-// opening print), 16:00 for PM-settled ones. Using calendar rather than
-// trading days matches how tastytrade and most desks quote expected moves;
-// weekends therefore carry (calendar) variance, which slightly overstates
+// opening print), the close for PM-settled ones (16:00, or 13:00 on an
+// early-close day). Using calendar rather than trading days matches how
+// tastytrade and most desks quote expected moves; weekends therefore carry (calendar) variance, which slightly overstates
 // moves over a weekend and is the convention traders expect.
 
 import type { ChainExpiration, ExpirationKind, MarketMetrics, OptionChain } from '../types'
@@ -46,13 +46,20 @@ export function easternDateOf(utcMs: number): string {
   return new Date(utcMs + easternOffsetMinutes(utcMs) * 60_000).toISOString().slice(0, 10)
 }
 
-/** ms epoch of settlement: 09:30 ET (AM) or 16:00 ET (PM, the default) on `date`. */
+/** The exchanges close at 13:00 ET: July 3 and December 24 from Monday to Thursday (on a Friday the holiday is observed), and the day after Thanksgiving. */
+function closesEarly(y: number, m: number, d: number): boolean {
+  if (m === 11) return d === nthWeekday(y, 10, 4, 4) + 1
+  const weekday = new Date(Date.UTC(y, m - 1, d)).getUTCDay()
+  return ((m === 7 && d === 3) || (m === 12 && d === 24)) && weekday >= 1 && weekday <= 4
+}
+
+/** ms epoch of settlement on `date`: 09:30 ET (AM) or the close (PM, the default), 16:00 ET or 13:00 on an early-close day. */
 export function settlementTime(date: string, settlement?: string): number {
   const [y, m, d] = date.split('-').map(Number)
   const am = (settlement ?? '').toUpperCase() === 'AM'
-  const hh = am ? 9 : 16
+  const hh = am ? 9 : closesEarly(y, m, d) ? 13 : 16
   const mm = am ? 30 : 0
-  // Local ET wall time → UTC: try the offset at noon UTC that day (DST never switches at 09:30/16:00).
+  // Local ET wall time → UTC: try the offset at noon UTC that day (DST never switches at these times).
   const noon = Date.UTC(y, m - 1, d, 12)
   return Date.UTC(y, m - 1, d, hh, mm) - easternOffsetMinutes(noon) * 60_000
 }

@@ -169,6 +169,11 @@ describe('columns that suit the width', () => {
       expect(f.strikeWidth + 2 * f.side.reduce((s, c) => s + c.width, 0)).toBeCloseTo(w, 6)
     }
     expect(ids(402, 6900).length).toBeLessThanOrEqual(ids(402, 180).length)
+    // and so do the seven decimals of a yen option
+    for (const w of [340, 402, 466, 611, 951]) {
+      const bid = fitColumns(chosenColumns(DEFAULT_CHAIN_COLUMNS), w, 0.0095, 1, 0, 7).side.find((c) => c.id === 'bid')!
+      expect(bid.width).toBeGreaterThan(9 * 6)
+    }
   })
 
   it('shows the column chosen last first, in the chain\u2019s own order', () => {
@@ -200,6 +205,8 @@ describe('cells', () => {
   it('writes prices to the tick and greeks short', () => {
     expect(optionPx(0.05)).toBe('0.05')
     expect(optionPx(0.015625, [{ value: 0.015625 }] as never)).toBe('0.0156')
+    // four would be 0.0000
+    expect(optionPx(0.0000435, [{ value: 0.0000005 }] as never)).toBe('0.0000435')
     expect(cellText('bid', q, c)).toBe('0.35')
     expect(cellText('spread', q, c)).toBe('0.05')
     expect(cellText('iv', q, c)).toBe('45.7')

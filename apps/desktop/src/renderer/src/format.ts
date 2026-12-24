@@ -1,4 +1,5 @@
 import { filledNothing, fillPrice } from '@tasty-desk/core/orderStatus'
+import { decimalsIn } from '@tasty-desk/core/orders'
 import { leftOf } from '@tasty-desk/core/orderWords'
 import type { Order, OrderLeg } from '@shared/types'
 
@@ -15,11 +16,7 @@ function fmtFixed(v: number, decimals: number): string {
 }
 
 export function decimalsFor(tick?: number, price?: number): number {
-  if (tick && tick > 0) {
-    const s = String(tick)
-    const d = s.includes('.') ? s.split('.')[1].length : 0
-    return Math.min(Math.max(d, 2), 5)
-  }
+  if (tick && tick > 0) return Math.max(decimalsIn(tick), 2)
   if (price !== undefined && Math.abs(price) > 0 && Math.abs(price) < 1) return 4
   return 2
 }
@@ -59,8 +56,7 @@ export function fmtLeft(o: Order, l: OrderLeg): string {
 /** Decimals to show `v` with: at least 2, and at most `max` when it has more (sub-cent prices, 1/32 ticks, averages). */
 export function priceDecimals(v: number | undefined, max = 4): number {
   if (v === undefined) return 2
-  const s = String(Number(v.toFixed(max)))
-  return Math.max(2, s.includes('.') ? s.length - s.indexOf('.') - 1 : 0)
+  return Math.max(2, decimalsIn(Number(v.toFixed(max))))
 }
 
 export function fmtSigned(v: number | undefined, decimals = 2): string {

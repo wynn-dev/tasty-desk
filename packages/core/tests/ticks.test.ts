@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseTickSizes, roundToTick, tickFor } from '../src/orders'
+import { decimalsIn, parseTickSizes, roundToTick, tickFor } from '../src/orders'
 import { futureOptionMultiplier } from '../src/api/tasty'
 
 // Tables as returned by production on 2026-12-21.
@@ -43,6 +43,16 @@ describe('tick tables', () => {
     expect(roundToTick(441.3, 0.5)).toBe(441.5)
     expect(roundToTick(1.23, 0.05)).toBe(1.25)
     expect(roundToTick(0.12345, 0.0001)).toBe(0.1235)
+  })
+
+  it('keeps every decimal of a very small tick (/6J)', () => {
+    expect(roundToTick(0.0064235, 0.0000005)).toBe(0.0064235)
+    expect(roundToTick(0.0064237, 0.0000005)).toBe(0.0064235)
+    expect(roundToTick(0.0000009, 0.0000005)).toBe(0.000001)
+    expect(roundToTick(0.0064235, 0.000001)).toBe(0.006424)
+    expect(roundToTick(0.0064235, 0.000005)).toBe(0.006425)
+    expect(roundToTick(100_000_000.114, 0.01)).toBe(100_000_000.11)
+    expect([1, 0.25, 0.03125, 0.015625, 0.0000005, 0.1 + 0.2, 0].map(decimalsIn)).toEqual([0, 2, 5, 6, 7, 1, 0])
   })
 })
 

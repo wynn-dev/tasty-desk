@@ -1,6 +1,7 @@
 import type { OptionChain } from '@tasty-desk/core/types'
+import { strategyRisk } from '@tasty-desk/core/options'
 import { describe, expect, it } from 'vitest'
-import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, riskRange, type RiskInput } from '../lib/options'
+import { atmIndex, blackScholes, buildStrategy, normCdf, pnlAt, riskCurve, riskLegsOf, riskMarketOf, riskRange, STRATEGIES, type RiskInput, type StrategyKind } from '../lib/options'
 
 const strikes = [580, 585, 590, 595, 600, 605, 610, 615, 620].map((k) => ({
   strike: k,
@@ -41,6 +42,28 @@ describe('strategies', () => {
       'buy C610'
     ])
     expect(ic[0].instrument.multiplier).toBe(100)
+  })
+
+  const listing = (...ks: number[]): OptionChain => ({
+    ...chain,
+    expirations: [{ ...chain.expirations[0], strikes: ks.map((k) => ({ strike: k, call: `C${k}`, callStreamer: `.C${k}`, put: `P${k}`, putStreamer: `.P${k}` })) }]
+  })
+  const build = (kind: StrategyKind, spot: number, ...ks: number[]) => {
+    const c = listing(...ks)
+    return buildStrategy(kind, c, c.expirations[0], spot).map((l) => `${l.side} ${l.instrument.symbol}`)
+  }
+
+  it('builds nothing where the list has no strikes for it, never the same strike twice', () => {
+    const at = (spot: number) => STRATEGIES.map((s) => s.id).filter((id) => !build(id, spot, 90, 95, 100).length)
+    expect(at(100)).toEqual(['call-vertical', 'call-credit', 'strangle', 'iron-condor'])
+    expect(at(90)).toEqual(['put-vertical', 'put-credit', 'strangle', 'iron-condor'])
+    expect(at(95)).toEqual(['put-credit', 'call-credit', 'iron-condor'])
+    expect(build('put-credit', 100, 90, 95, 100)).toEqual(['sell P95', 'buy P90'])
+  })
+
+  it('a condor has wings of one width where the strikes are uneven, or is not built', () => {
+    expect(build('iron-condor', 100, 95, 97.5, 100, 105, 110)).toEqual([])
+    expect(build('iron-condor', 100, 90, 95, 97.5, 100, 105, 110)).toEqual(['sell P95', 'buy P90', 'sell C105', 'buy C110'])
   })
 })
 
@@ -125,7 +148,9 @@ describe('risk graph', () => {
     })
     expect(r.breakevens).toHaveLength(1)
     expect(r.breakevens[0]).toBeGreaterThan(690)
-    expect(r.maxLoss).toBeGreaterThan(-1221)
+    // what the February put is still worth in January is not known today
+    expect(r.maxLoss).toBeUndefined()
+    expect(r.maxProfit).toBeUndefined()
     expect(r.xs[0]).toBeGreaterThan(600)
   })
 
@@ -135,6 +160,54 @@ describe('risk graph', () => {
     expect(riskCurve(long).maxLoss).toBeCloseTo(-1000, 6)
     const short: RiskInput = { ...long, legs: [{ ...vertical.legs[0], side: 'sell' }], netPrice: -10 }
     expect(riskCurve(short).maxLoss).toBeNull()
+  })
+
+  it('gives the most a trade can lose down to a price of zero, as the Mac does', () => {
+    const one = (side: 'buy' | 'sell', type: 'C' | 'P', strike: number, netPrice: number, spot = strike): RiskInput => ({
+      ...vertical,
+      netPrice,
+      spot,
+      legs: [{ side, ratio: 1, option: { type, strike, expiration: '2026-12-18' }, iv: 0.2 }]
+    })
+    const limits = (i: RiskInput) => [riskCurve(i).maxProfit, riskCurve(i).maxLoss]
+    expect(limits(one('sell', 'P', 100, -3))).toEqual([300, -9700])
+    expect(limits(one('sell', 'P', 6000, -50))).toEqual([5000, -595000])
+    expect(limits(one('buy', 'P', 100, 3))).toEqual([9700, -300])
+    // far out of the money: ten times the price is still below the strike
+    expect(limits(one('sell', 'C', 5, -0.05, 0.4))).toEqual([5, null])
+    expect(limits(one('buy', 'C', 5, 0.05, 0.4))).toEqual([null, -5])
+    const mac = strategyRisk([{ side: 'sell', right: 'put', strike: 100, ratio: 1, expiration: '2026-12-18' }], -3)
+    expect(mac.maxLoss).toMatchObject({ kind: 'amount', points: 97 })
+  })
+
+  it('limits a calendar to the debit only where the options are known to be American', () => {
+    const calendar: RiskInput = {
+      ...vertical,
+      legs: [
+        { side: 'sell', ratio: 1, option: { type: 'C', strike: 600, expiration: '2026-12-18' }, iv: 0.2 },
+        { side: 'buy', ratio: 1, option: { type: 'C', strike: 600, expiration: '2027-01-15' }, iv: 0.2 }
+      ]
+    }
+    expect(riskCurve({ ...calendar, american: true }).maxLoss).toBe(-200)
+    expect(riskCurve(calendar).maxLoss).toBeUndefined()
+    const spy = buildStrategy('long-call', chain, chain.expirations[0], 600)
+    expect(riskMarketOf(spy, [{ ...chain, american: true }])).toMatchObject({ american: true })
+  })
+
+  it('knows SPX and SPXW on one date as two expirations', () => {
+    const leg = (root: string, side: 'buy' | 'sell') => ({ side, ratio: 1, instrument: { symbol: `${root.padEnd(6)}261218C06000000`, streamerSymbol: '', instrumentType: 'Equity Option' as const } })
+    const legs = riskLegsOf([leg('SPX', 'sell'), leg('SPXW', 'buy')], () => 0.2)
+    expect(riskCurve({ ...vertical, spot: 6000, legs }).maxLoss).toBeUndefined()
+  })
+
+  it("prices today's curve to the close in New York, in summer as in winter and on short days", () => {
+    const call = (expiration: string, now: string) =>
+      pnlAt({ legs: [{ side: 'buy', ratio: 1, option: { type: 'C', strike: 600, expiration }, iv: 0.15 }], quantity: 1, multiplier: 1, netPrice: 0, spot: 600, now: Date.parse(now) }, 600, 'today')
+    const hour = call('2027-01-15', '2027-01-15T20:00:00Z')
+    expect(hour).toBeCloseTo(0.385, 2)
+    expect(call('2026-07-17', '2026-07-17T19:00:00Z')).toBeCloseTo(hour, 6)
+    expect(call('2026-11-27', '2026-11-27T17:00:00Z')).toBeCloseTo(hour, 6)
+    expect(call('2026-07-17', '2026-07-17T20:00:00Z')).toBe(0)
   })
 
   it('finds both breakevens of a straddle', () => {

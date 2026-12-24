@@ -393,7 +393,8 @@
   color: var(--down);
 }
 .btn:disabled,
-.iconBtn:disabled {
+.iconBtn:disabled,
+.chip:disabled {
   opacity: 0.38;
 }
 .iconBtn {

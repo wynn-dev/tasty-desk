@@ -23,6 +23,8 @@ import {
   type Interval,
   intervalSeconds,
   isIntraday,
+  monthIndex,
+  monthStart,
   parseInterval,
   type SessionSpec,
   TimeZone,
@@ -138,6 +140,10 @@ export function newId(prefix = 'd'): string {
 }
 
 const tickValues = new Float64Array(64)
+const UTC = new TimeZone('UTC')
+/** The latest a month's first trading day comes after its 1st: a weekend and a holiday. */
+const MONTH_OPEN = 5 * 86400
+const LONGEST_MONTH = 31 * 86400
 const timeTicks = new Int32Array(96)
 const timeTickX = new Float64Array(96)
 const range = new Int32Array(2)
@@ -231,9 +237,9 @@ export class ChartEngine {
     this.now = options.now ?? Date.now
     const self = this
     this.coords = {
-      x: (t) => self.timeScale.x(self.series.timeToIndex(t, self.step)),
+      x: (t) => self.timeScale.x(self.indexOf(t)),
       y: (p) => self.mainScale.toY(p),
-      bars: (t0, t1) => self.series.timeToIndex(t1, self.step) - self.series.timeToIndex(t0, self.step),
+      bars: (t0, t1) => self.indexOf(t1) - self.indexOf(t0),
       left: 0,
       right: 0,
       top: 0,
@@ -276,6 +282,40 @@ export class ChartEngine {
   /** True while interactive overlay elements (crosshair, drag, drawing creation) are active. */
   get hasActiveOverlay(): boolean {
     return this.crosshair.visible || this.drag !== null || this.creating !== null
+  }
+
+  /** Where a bar's date is read: a bar of a day or longer is stamped 00:00 UTC of its date, whatever the session's zone. */
+  private get barZone(): TimeZone {
+    return isIntraday(this.interval) ? this.tz : UTC
+  }
+
+  /**
+   * Logical index of a time. Months differ in length, and a month's bar can be
+   * stamped with its 1st or with its first trading day (the Mac app once used the
+   * second day), so on a monthly chart a time in the first days of a month is on
+   * that month's bar: drawings stay on it.
+   */
+  private indexOf(t: number): number {
+    const s = this.series
+    if (this.interval.unit !== 'M' || s.length === 0) return s.timeToIndex(t, this.step)
+    const last = s.length - 1
+    const month = monthIndex(t)
+    const start = monthStart(month)
+    const ahead = month - monthIndex(s.time[last]!)
+    if (ahead > 0) return last + (ahead + (t - start <= MONTH_OPEN ? 0 : (t - start) / LONGEST_MONTH)) / this.interval.count
+    const i = s.lowerBound(start)
+    if (i <= last && monthIndex(s.time[i]!) === month && Math.abs(t - s.time[i]!) <= MONTH_OPEN) return i
+    return s.timeToIndex(t, this.step)
+  }
+
+  /** Inverse of indexOf: past the last bar of a monthly chart come calendar months. */
+  private timeAt(index: number): number {
+    const s = this.series
+    const last = s.length - 1
+    const months = (index - last) * this.interval.count
+    const whole = Math.floor(months)
+    if (this.interval.unit !== 'M' || last < 0 || whole < 1) return s.indexToTime(index, this.step)
+    return monthStart(monthIndex(s.time[last]!) + whole) + (months - whole) * LONGEST_MONTH
   }
 
   // -------------------------------------------------------------------------
@@ -327,7 +367,7 @@ export class ChartEngine {
   setSession(session: SessionSpec | null): void {
     this.session = session
     this.tz = new TimeZone(session?.timeZone ?? 'UTC')
-    this.series.computeMeta(this.tz, session, true)
+    this.series.computeMeta(this.barZone, session, true)
     for (const ind of this.indicators) ind.valid = 0
     this.invalidate(LAYER_ALL)
   }
@@ -605,6 +645,7 @@ export class ChartEngine {
       this.intervalText = s.interval
       this.interval = parseInterval(s.interval)
       this.step = intervalSeconds(this.interval)
+      this.series.computeMeta(this.barZone, this.session, true)
     }
     if (s.indicators) {
       this.indicators = []
@@ -737,7 +778,7 @@ export class ChartEngine {
     const s = this.series
     if (s.dirtyFrom < s.length || s.length === 0) {
       const from = s.dirtyFrom
-      s.computeMeta(this.tz, this.session)
+      s.computeMeta(this.barZone, this.session)
       if (this.seriesType === 'heikin-ashi') heikinAshi(s, this.ha, from)
       for (const ind of this.indicators) ind.update(s, s.flags, from)
       if (this.compare) this.compare.aligned = new Float64Array(0)
@@ -1011,7 +1052,7 @@ export class ChartEngine {
       const wgt = bars.weight[i]!
       p.setFillColor(wgt >= W_DAY ? t.textStrong : t.text)
       p.setFont(t.fontSize, wgt >= W_DAY ? 600 : 400)
-      p.fillText(formatTickLabel(this.tz.local(bars.time[i]!), wgt), timeTickX[k]!, tyMid, 'center', 'middle')
+      p.fillText(formatTickLabel(this.barZone.local(bars.time[i]!), wgt), timeTickX[k]!, tyMid, 'center', 'middle')
     }
 
     // grow/shrink the axis to fit labels (takes effect next frame)
@@ -1488,8 +1529,8 @@ export class ChartEngine {
       this.axisTag(p, cy, this.formatAxis(pane, v), t.labelBackground, t.labelText)
       // time label
       if (cx >= 0 && cx <= plotW && this.series.length > 0) {
-        const time = this.series.indexToTime(idx, this.step)
-        const text = formatCrosshairTime(this.tz.local(time), this.interval)
+        const time = this.timeAt(idx)
+        const text = formatCrosshairTime(this.barZone.local(time), this.interval)
         p.setFont(t.fontSize, 500)
         const w = p.measureText(text) + 14
         const left = Math.max(0, Math.min(plotW - w, cx - w / 2))
@@ -1718,7 +1759,7 @@ export class ChartEngine {
   /** Snapped data point under (x, y) for drawing tools. */
   pointAt(x: number, y: number, magnet = this.magnet): DrawingPoint {
     const idx = Math.round(this.timeScale.indexAt(x))
-    const time = this.series.indexToTime(idx, this.step)
+    const time = this.timeAt(idx)
     let price = this.mainScale.fromY(y)
     if (magnet !== 'off' && idx >= 0 && idx < this.series.length) {
       const d = this.display
@@ -1759,7 +1800,7 @@ export class ChartEngine {
           x,
           y,
           index: idx,
-          time: this.series.indexToTime(idx, this.step),
+          time: this.timeAt(idx),
           price: (this.panes[ch.pane] ?? this.mainPane).scale.fromY(y),
           pane: ch.pane
         } satisfies CrosshairInfo)
@@ -1986,7 +2027,7 @@ export class ChartEngine {
           const dp = this.mainScale.fromY(y) - d.startPrice
           for (let k = 0; k < dr.points.length; k++) {
             const o = d.orig[k]!
-            dr.points[k]!.time = this.series.indexToTime(this.series.timeToIndex(o.time, this.step) + di, this.step)
+            dr.points[k]!.time = this.timeAt(this.indexOf(o.time) + di)
             dr.points[k]!.price = o.price + dp
           }
         }
@@ -2155,7 +2196,7 @@ export class ChartEngine {
         const sc = this.mainScale
         const risk = Math.abs(sc.fromY(sc.top + sc.height * 0.45) - sc.fromY(sc.top + sc.height * 0.55))
         const dir = tool === 'long' ? 1 : -1
-        const end = this.series.indexToTime(this.series.timeToIndex(pt.time, this.step) + 24, this.step)
+        const end = this.timeAt(this.indexOf(pt.time) + 24)
         d.points = [
           { ...pt },
           { time: end, price: pt.price + dir * risk * 2 },

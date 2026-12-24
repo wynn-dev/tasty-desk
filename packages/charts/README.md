@@ -59,7 +59,7 @@ import { US_EQUITY_SESSION } from '@tasty-desk/charts'
 const { engine, destroy } = createDomChart(hostDiv, {
   symbol: 'SPY',
   interval: '5m',
-  session: US_EQUITY_SESSION,           // axis time zone, ETH shading, VWAP anchor
+  session: US_EQUITY_SESSION,           // axis time zone (bars under a day), ETH shading, VWAP anchor
   tickSize: 0.01,
   // app decides; engine never sends orders. Several orders drawn at one spot all come, topmost first: ask which
   onOrderDrag: (id, price, at) => at.length > 1 ? app.askWhich(at, price) : app.replaceOrderPrice(id, price),

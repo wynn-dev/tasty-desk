@@ -331,7 +331,6 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
     const key = candleKey(streamer, period, rth)
     const months = interval === '1M' ? new MonthBuilder() : null
     setLoading(true)
-    let last = 0
     const pendingBars = new Map<number, import('@shared/types').Candle>()
     const flushBars = () => {
       if (!pendingBars.size) return
@@ -343,21 +342,14 @@ export function Chart({ params, update, setTitle }: PanelProps<ChartParams>) {
       if (u.snapshot) {
         pendingBars.clear()
         cancelTrailingFlush(flushBars)
-        const bars = months ? months.set(u.candles) : u.candles
-        engine.setBars(bars)
-        last = bars.at(-1)?.time ?? 0
+        engine.setBars(months ? months.set(u.candles) : u.candles)
         setLoading(false)
         setStaleBars(!!u.stale)
         return
       }
-      let added = false
-      for (const b of months ? months.update(u.candles) : u.candles) {
-        if (b.time < last) continue
-        pendingBars.set(b.time, b)
-        last = b.time
-        added = true
-      }
-      if (added) scheduleTrailingFlush(flushBars)
+      // Older bars count too: missed ones after an outage, and corrections.
+      for (const b of months ? months.update(u.candles) : u.candles) pendingBars.set(b.time, b)
+      if (pendingBars.size) scheduleTrailingFlush(flushBars)
     })
     tasty.subscribeCandles(streamer, period, lookbackFrom(interval), rth)
     return () => {

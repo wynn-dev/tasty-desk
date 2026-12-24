@@ -21,7 +21,7 @@ export interface Harness {
 }
 
 /** A simulator server on a random loopback port with a throwaway config dir. */
-export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; surface?: import('../src/analytics/surface').SurfaceOptions } = {}): Promise<Harness> {
+export async function startServer(patch: Partial<ServerConfig> = {}, opts: { forceReadOnly?: boolean; heartbeatMs?: number; devicePollMs?: number; surface?: import('../src/analytics/surface').SurfaceOptions; log?: (line: string) => void } = {}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'tdsrv-test-'))
   const configDir = join(root, 'cfg')
   ensureDir(configDir)
@@ -36,7 +36,7 @@ export async function startServer(patch: Partial<ServerConfig> = {}, opts: { for
       store,
       box: loadMasterKey(configDir).box,
       forceReadOnly: !!opts.forceReadOnly,
-      log: () => {},
+      log: opts.log ?? (() => {}),
       devicePollMs: opts.devicePollMs ?? 100,
       heartbeatMs: opts.heartbeatMs,
       surface: opts.surface

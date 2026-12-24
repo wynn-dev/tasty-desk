@@ -1,15 +1,15 @@
 name: check
 
-# Every pull request (docs-only ones too: no path filter, so there is always a
-# result) runs the same checks as `edge` on main. Nothing is packaged or
-# published here, and the token can only read.
+# Every pull request runs the Linux checks. Edge calls this workflow for
+# those same checks on main. Only pull requests need the Mac screen tests.
 
 on:
   pull_request:
+  workflow_call:
 
-# A newer push to the same pull request replaces its older run.
+# Replace older runs of the same pull request. Edge handles its own queue.
 concurrency:
-  group: check-${{ github.event.pull_request.number }}
+  group: check-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -51,6 +51,7 @@ jobs:
 
   changes:
     name: changes
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -64,8 +65,7 @@ jobs:
       - id: diff
         run: git diff --quiet HEAD^1 HEAD -- apps/desktop packages pnpm-lock.yaml .github || echo "desktop=true" >> "$GITHUB_OUTPUT"
 
-  # What `edge` runs on main: the same image, tests and retries, so a failure
-  # only a Mac shows (its font, scroll bars and window sizes) is seen before the merge.
+  # Catch Mac-specific font, scroll bar and window size issues before the merge.
   mac:
     name: mac ${{ matrix.shard }}/3
     needs: changes
@@ -96,7 +96,7 @@ jobs:
   e2e-mac:
     name: e2e-mac
     needs: [changes, mac]
-    if: always()
+    if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

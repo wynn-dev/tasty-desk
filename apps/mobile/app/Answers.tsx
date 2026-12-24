@@ -2,6 +2,7 @@
 // more: told on whichever screen is, until it was seen (lib/answers.ts). After a
 // restart that is every send still saved without a result that was seen
 // (lib/sent.ts).
+import type { OrderIntent } from '@tasty-desk/core/types'
 import type { ReactNode } from 'react'
 import { answerSeen, inTicket, ticketShown, unseen, type Answer } from '../lib/answers'
 import { brackets, dismissLost, type SentBracket } from '../lib/brackets'
@@ -13,7 +14,7 @@ import { orderSheet } from '../lib/orderSheet'
 import { noteTold, sent, sentTo } from '../lib/sent'
 import { useStore } from '../lib/store'
 import { pt } from '../lib/textScale'
-import { describeSummary, plainWords } from '../lib/ticket'
+import { cancelHeadline, changeHeadline, describeIntent, describeSummary, plainWords } from '../lib/ticket'
 import { sentWords, UnansweredOutcome } from './IntentNotice'
 import { IntentOutcome } from './IntentView'
 
@@ -23,6 +24,13 @@ function useAnswers(): Answer[] {
   const shown = useStore(ticketShown)
   const sheet = useStore(orderSheet, (s) => !!s)
   return list.filter((a) => !(a.sheet ? sheet : shown && inTicket(a, phase)))
+}
+
+/** What was sent, as short as the ticket and the sheets say it: the outcome under it stays in view. */
+function asked(i: OrderIntent): string {
+  if (i.operation === 'cancel') return cancelHeadline(i)
+  if (!i.request) return describeSummary(i)
+  return i.operation === 'replace' ? changeHeadline(i) : describeIntent(i)
 }
 
 function useUntold(): Untold[] {
@@ -49,7 +57,7 @@ export const Answers = () => (
       <AnswerStrip key={a.intent.id} answer={a} />
     ))}
     {useUntold().map(({ sent: a, intent: i, state }) => (
-      <Strip key={a.id} words={i ? `${describeSummary(i)} · account ${tail(i.accountNumber)}` : sentWords(a)} onClose={() => noteTold(a.id, state)}>
+      <Strip key={a.id} words={i ? `${asked(i)} · account ${tail(i.accountNumber)}` : sentWords(a)} onClose={() => noteTold(a.id, state)}>
         {i ? <IntentOutcome intent={i} /> : <UnansweredOutcome sent={a} />}
       </Strip>
     ))}

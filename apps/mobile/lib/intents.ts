@@ -112,7 +112,7 @@ export const unanswered = (sends: SentAction[], known: OrderIntent[], serverId: 
   sentTo(sends, serverId, env).filter((a) => !a.settledAt && sentEarlier(a.id) && !known.some((i) => i.id === a.id))
 
 /** What is known of a send, as far as having seen it goes: another outcome is news again. */
-const stateOf = (i: OrderIntent) => (i.gone ? 'gone' : unresolved(i) || i.outcome === 'reviewed' ? 'unknown' : [i.outcome, i.broker?.cancelResult].filter(Boolean).join(' '))
+export const stateOf = (i: OrderIntent) => (i.gone ? 'gone' : i.outcome === 'pending' ? 'pending' : unresolved(i) || i.outcome === 'reviewed' ? 'unknown' : [i.outcome, i.broker?.cancelResult].filter(Boolean).join(' '))
 
 export interface Untold {
   sent: SentAction
@@ -131,8 +131,8 @@ export const untold = (sends: SentAction[], known: OrderIntent[], lost: readonly
     const intent = known.find((i) => i.id === a.id)
     if (!sentEarlier(a.id) || (intent ? !isOpen(intent, deviceId) : a.settledAt)) return []
     const state = intent ? stateOf(intent) : a.notSent ? 'refused' : lost.includes(a.id) ? 'gone' : 'unknown'
-    // not heard from the server since the restart: nothing is newer than what was closed
-    const old = !intent && a.told && state !== 'gone'
+    // not heard from the server since the restart, or it is still sending what was closed as unknown: that is no news
+    const old = (!intent && a.told && state !== 'gone') || (a.told === 'unknown' && state === 'pending')
     return old || a.told === state ? [] : [{ sent: a, intent, state }]
   })
 

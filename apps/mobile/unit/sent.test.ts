@@ -365,6 +365,35 @@ describe('the strip on every screen after the app was killed', () => {
     expect(strips()).toEqual([['i1', 'Rejected: No buying power']])
   })
 
+  it('closed while it was being sent: that its outcome is unknown is told', async () => {
+    await killMidSend({ outcome: 'pending' })
+    await forceQuit()
+    expect(strips()).toEqual([['i1', 'Sending…']])
+    await closeStrips()
+    await heard({ outcome: 'pending' })
+    expect(strips()).toEqual([])
+    await heard({ outcome: 'unknown' })
+    expect(strips()).toEqual([['i1', CHECKED]])
+    // the other way round there is nothing new
+    await closeStrips()
+    await heard({ outcome: 'pending' })
+    expect(strips()).toEqual([])
+  })
+
+  it('hidden in Orders while unknown: not here either, also on the next start without the server', async () => {
+    await killMidSend({ outcome: 'unknown' })
+    await forceQuit()
+    await app.acknowledge(app.intents.get()[0])
+    await settle()
+    world.server.down = true
+    await forceQuit()
+    expect(strips()).toEqual([])
+    world.server.down = false
+    await connect()
+    await heard({ outcome: 'rejected', error: 'No buying power' })
+    expect(strips()).toEqual([['i1', 'Rejected: No buying power']])
+  })
+
   it('hidden in Orders, it goes here too', async () => {
     await killMidSend({ outcome: 'rejected', error: 'No buying power' })
     await forceQuit()

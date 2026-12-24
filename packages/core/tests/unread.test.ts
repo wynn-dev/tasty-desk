@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mapOrder, mapPosition, mapPositions } from '../src/api/tasty'
+import { canChangeOrder, describeOpenOrder } from '../src/orders'
 import { unreadOf } from '../src/unread'
 
 // What tastytrade sent and can't be read is marked, so that a decision to send
@@ -36,6 +37,14 @@ describe('orders', () => {
     ['a stop with its trigger', order({ 'order-type': 'Stop', price: undefined, 'price-effect': undefined, 'stop-trigger': '3' })],
     ['an amount of money without a quantity', order({ 'order-type': 'Notional Market', price: undefined, 'price-effect': undefined }, { quantity: undefined, 'remaining-quantity': undefined })]
   ])('reads %s', (_what, raw) => expect(unreadOf(mapOrder(raw))).toEqual([]))
+
+  it('quotes an unrecognized action in a cancel review without assigning a side', () => {
+    const o = mapOrder(order({}, { action: 'Sell Short' }))
+    expect(unreadOf(o)).toContain('legs')
+    expect(o.legs[0]!.action).toBeUndefined()
+    expect(canChangeOrder(o)).toBe(false)
+    expect(describeOpenOrder(o)).toContain('(unrecognized action: Sell Short)')
+  })
 
   const cases: [string, unknown[], (v: unknown) => object][] = [
     ['quantity', [undefined, ...BAD], (v) => order({}, { quantity: v })],

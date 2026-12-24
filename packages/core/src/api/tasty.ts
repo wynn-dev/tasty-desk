@@ -93,14 +93,16 @@ function mapLeg(leg: any, notional: boolean, cannot: (field: string) => void): O
     cannot(field)
     return undefined
   }
-  if (!text(l.symbol) || !ACTIONS.has(l.action)) cannot('legs')
+  const action = ACTIONS.has(l.action) ? l.action : undefined
+  if (!text(l.symbol) || !action) cannot('legs')
   if (l.fills !== undefined && !Array.isArray(l.fills)) cannot('fills')
   return {
     instrumentType: l['instrument-type'],
     symbol: text(l.symbol) ? spell(l.symbol) : undefined,
     // An order for an amount of money may name no quantity.
     quantity: (notional && l.quantity === undefined ? undefined : size('quantity', l.quantity)) ?? 0,
-    action: ACTIONS.has(l.action) ? l.action : undefined,
+    action,
+    ...(!action && text(l.action) && { unrecognizedAction: l.action }),
     remainingQuantity: l['remaining-quantity'] === undefined ? undefined : size('remaining-quantity', l['remaining-quantity']),
     fills: Array.isArray(l.fills) ? l.fills.map((f: any) => ({ price: readNumber(f?.['fill-price']), quantity: size('fills', f?.quantity) ?? 0, time: f?.['filled-at'] })) : []
   }

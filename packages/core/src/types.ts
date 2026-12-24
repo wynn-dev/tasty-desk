@@ -225,6 +225,8 @@ export interface OrderLeg {
   symbol?: string
   quantity: number
   action?: LegAction
+  /** Broker wording kept for cancel reviews only. It establishes no side. */
+  unrecognizedAction?: string
   remainingQuantity?: number
   /** the most of it ever seen filled, when this version shows less */
   filled?: number

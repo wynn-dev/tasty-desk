@@ -2,7 +2,7 @@
 // sent and signed is worded in lib/ticket.ts.
 import { filledNothing, fillPrice, namedLeg, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
-import { orderPrices, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import { doubtText, orderPrices, plainWords, spreadEffect, unknownPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import type { LegKnown, Order, OrderIntent } from '@tasty-desk/core/types'
 import { exactPx } from './format'
 import { orderPrice, orderWords, tifWords } from './ticket'
@@ -44,8 +44,8 @@ export const orderActions = (o: Order, canModify: boolean) => ({
   bracket: o.complexOrderId ? (canModify ? ('on' as const) : ('off' as const)) : undefined
 })
 
-/** "Filled", "Cancelled, 1 of 2 filled" */
-export const doneStatus = (o: Order) => orderStatusText(o)
+/** Under a done order's legs: "Filled", "Cancelled, 1 of 2 filled", or what took its place (`now`); then why it was rejected, and what its reports disagree in. */
+export const doneStatus = (o: Order, now = orderStatusText(o)) => [now, o.rejectReason && plainWords(o.rejectReason), doubtText(o)].filter(Boolean).join(' · ')
 
 const decimals = (v: number) => (String(Number(v.toFixed(8))).split('.')[1] ?? '').length
 

@@ -84,7 +84,7 @@ describe('the result of an order that was changed', () => {
 
   it('says all of it filled only when it did', () => {
     const [quantity, filled] = [1.0000004, 1]
-    const reported = { orderId: '1000002', status: 'Live', orders: [{ ...order('1000002', 'Live'), quantity, filledQuantity: filled }] } as unknown as OrderIntent['broker']
+    const reported = { orderId: '1000002', status: 'Live', orders: [{ id: '1000002', status: 'Live', quantity, filledQuantity: filled }] } as unknown as OrderIntent['broker']
     expect(outcomeOf(sent({ broker: reported })).text).toBe('1 of 1.0000004 filled · order 1000002')
     const changed = [order('1000002', 'Cancelled', { quantity, filled }), order('1000005', 'Live', { quantity, filled, replacesOrderId: '1000002' })]
     expect(text(changed)).toBe('Working, 1 of 1.0000004 filled · order 1000005 · changed from 1000002 (1 of 1.0000004 filled)')

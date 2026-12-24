@@ -114,3 +114,14 @@ describe('the order of results', () => {
     expect(ids(order({ id: 'r', ...failed, createdAt: 5, updatedAt: 30 }), unknown)).toEqual(['r', 'u'])
   })
 })
+
+it('a sent order whose reports disagree is no success: it stays until they agree, and says so', () => {
+  const at = (x: object, operation: 'place' | 'replace' = 'place') => order({ operation, broker: { orderId: '7', orders: [{ id: '7', status: 'Live', ...x }] } } as Partial<OrderIntent>)
+  const line = (i: OrderIntent, r = {}) => orderResults([{ id: 'a', at: 20, accountNumber: 'A1', intent: i, ...r }], new Map([[i.id, i]])).map(({ kind, text, fadeAt }) => [kind, text, fadeAt])
+  const uncertain = 'the price is 850 in the last one'
+  expect(line(at({}))).toEqual([['ok', 'Sent #7', 4020]])
+  expect(line(at({ uncertain }))).toEqual([['warn', 'Sent #7 · Live, unconfirmed', undefined]])
+  expect(line(at({ uncertain }), { unlockedAt: 30 })).toEqual([['warn', 'Sent #7 · Live, unconfirmed', undefined]])
+  expect(line(at({ uncertain, status: 'Cancelled', filledQuantity: 4 }))).toEqual([['warn', 'Sent #7 · Cancelled, 4 filled, unconfirmed', undefined]])
+  expect(line(at({ uncertain }, 'replace'))).toEqual([['warn', 'Change sent · Live, unconfirmed', undefined]])
+})

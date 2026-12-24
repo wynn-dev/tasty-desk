@@ -34,6 +34,9 @@ const CONTRACT = /\.\/[A-Z0-9]+\s+[A-Z0-9]+\s+\d{6}[CP]\d+(?:\.\d+)?|\b[A-Z0-9][
  */
 export const plainWords = (text: string) => text.replace(CONTRACT, (code) => nameOf(code, code.startsWith('.') ? 'Future Option' : 'Equity Option'))
 
+/** On the row of an order whose reports disagree: in what. Undefined for any other. */
+export const doubtText = (o: Pick<Order, 'uncertain'>) => (o.uncertain ? `Tastytrade's reports of it disagree: ${plainWords(o.uncertain)}` : undefined)
+
 /**
  * The name of an option strategy, and whether it is bought or sold. Only when
  * the legs prove it: one option root, and the strikes, expirations, sides and

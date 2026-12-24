@@ -210,3 +210,14 @@ describe('the ticket lines of the exits of a bracket', () => {
     expect(of(exit('2', 'Filled', 300), { ...loss, status: 'Cancelled' }, refused)).toEqual([{ text: 'Stop loss: Sent #3 · Cancelled · change #4 Rejected', tone: 'ok' }])
   })
 })
+
+it('an order in doubt is no success after a change either, and one that ended is still none', () => {
+  const uncertain = 'the price is 850 in the last one'
+  const now = (status: string, x = {}) => [old, order('2', status, 277.1, { replacesOrderId: '1', ...x })]
+  const both = (orders: Order[]) => [line(orders), tone(orders), followed('SIM0001', '1', { orders, intents: [] })?.tone]
+  expect(both(now('Live'))).toEqual(['Changed to 277.10 · Live · order #2, was #1', 'ok', 'ok'])
+  expect(both(now('Live', { uncertain }))).toEqual(['Changed to 277.10 · Live, unconfirmed · order #2, was #1', 'wait', 'wait'])
+  expect(both(now('Filled'))).toEqual(['Changed to 277.10 · Filled · order #2, was #1', 'ok', 'ok'])
+  expect(both(now('Filled', { uncertain }))).toEqual(['Changed to 277.10 · Filled, unconfirmed · order #2, was #1', 'wait', 'wait'])
+  expect(both(now('Cancelled', { uncertain, quantity: 10, filled: 4 }))).toEqual(['Changed to 277.10 · Cancelled, 4 of 10 filled, unconfirmed · order #2, was #1', 'bad', 'bad'])
+})

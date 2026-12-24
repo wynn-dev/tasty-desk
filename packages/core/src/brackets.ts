@@ -30,7 +30,7 @@ export interface BracketFacts {
 /** An exit the bracket asked for, and no order of it is known to work now. */
 export interface LostExit {
   exit: ExitName
-  /** one of its orders may work: its last report leaves out what it is for. Not said as a loss, and no part of one */
+  /** one of its orders may work, and is in doubt: its reports disagree, or leave out what it is. Not said as a loss, and no part of one */
   unconfirmed?: true
   complexOrderId?: string
   at: number
@@ -99,14 +99,15 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     for (const x of actions) if (x.operation === 'replace' && x.outcome === 'accepted' && x.broker?.orderId && ids.has(x.targetOrderId ?? '')) ids.add(x.broker.orderId)
   }
   const inAccount = account.filter((o) => ids.has(o.id))
-  /** what is known of an order from two places: an end and a fill are never taken back */
+  const listed = new Map(inAccount.map((o) => [o.id, o]))
+  /** what is known of an order from two places: an end and a fill are never taken back. Whether it is in doubt is for the account to say. */
   const add = (o: IntentBrokerOrder) => {
     const was = all.get(o.id)
     const last = was && (isDone(was) || !isDone(o)) ? was : o
-    all.set(o.id, was ? { ...last, quantity: was.quantity ?? o.quantity, filledQuantity: Math.max(executedOf(was), executedOf(o)), rejectReason: last.rejectReason ?? o.rejectReason } : o)
+    all.set(o.id, was ? { ...last, quantity: was.quantity ?? o.quantity, filledQuantity: Math.max(executedOf(was), executedOf(o)), rejectReason: last.rejectReason ?? o.rejectReason, uncertain: (listed.get(o.id) ?? last).uncertain } : o)
   }
   for (const o of inAccount.map(wholeOrder)) {
-    add({ id: o.id, status: o.status, quantity: o.legs.reduce((sum, l) => sum + l.quantity, 0), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt })
+    add({ id: o.id, status: o.status, quantity: o.legs.reduce((sum, l) => sum + l.quantity, 0), filledQuantity: executedOf(o), rejectReason: o.rejectReason, updatedAt: o.updatedAt, uncertain: o.uncertain })
     if (o.replacesOrderId) replace(o.replacesOrderId, o.id)
   }
   const ended = (id: string) => all.has(id) && isDone(all.get(id)!)
@@ -137,7 +138,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
   // One that was replaced protects nothing, whatever it still reads. Nor is one relied on of which that is unknown.
   const { successor } = replacements({ orders: account, intents: actions })
   const late = new Map<string, Successor>()
-  // One whose last report leaves out what it is for, or its type, is still that exit, or may be one, but nobody can rely on it.
+  // One whose reports disagree or leave out what it is is still that exit, or may be one, but nobody can rely on it.
   const inDoubt: Order[] = []
   const closers = new Set<string>()
   const closes = (o: Order) => actionsOf(o).some((a) => [...closing].some((c) => sameAction(a, c)))
@@ -154,7 +155,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     if (ended(o.id)) continue
     const by = successor(o)
     if (by) closers.has(o.id) && late.set(o.id, by)
-    else if (closes(o) && o.orderType) working.add(kind)
+    else if (closes(o) && o.orderType && !o.uncertain) working.add(kind)
     else if (!entries.has(o.id)) inDoubt.push(o)
   }
 
@@ -188,6 +189,8 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
     const kind = kinds[o.id] ?? kindOf(o.orderType)
     return kind ? kind === exit : !o.orderType && !Object.keys(kinds).some((id) => kinds[id] === exit && !tookPlace(id))
   }
+  const doubtOf = (o: Order) =>
+    !closes(o) ? `tastytrade's last report of #${o.id} leaves out what it is for` : o.uncertain ? `tastytrade's reports of #${o.id} disagree: ${plainWords(o.uncertain)}` : `tastytrade's last report of #${o.id} leaves out its order type`
   const missing = exitFilled ? [] : EXITS.filter((x) => wanted.has(x) && !working.has(x))
 
   const leg = (i.request?.['trigger-order'] as Json | undefined)?.legs?.[0]
@@ -211,7 +214,7 @@ export function bracketExits(i: OrderIntent, known: { orders: readonly Order[]; 
         complexOrderId: group,
         at,
         ended: ended.map((id) => (doubt.some((o) => o.id === id) ? `${id} unconfirmed` : id)),
-        text: `It is not confirmed that a ${exit} is working for bracket #${group ?? '?'} (${about}): ${doubt.map((o) => `tastytrade's last report of #${o.id} leaves out ${closes(o) ? 'its order type' : 'what it is for'}`).join('; ')}.${list ? ` Ended: ${list}.` : ''}${unsure}`,
+        text: `It is not confirmed that a ${exit} is working for bracket #${group ?? '?'} (${about}): ${doubt.map(doubtOf).join('; ')}.${list ? ` Ended: ${list}.` : ''}${unsure}`,
         brief: `${exit[0].toUpperCase()}${exit.slice(1)} not confirmed · #${group ?? '?'}`
       }
     return {

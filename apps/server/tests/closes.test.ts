@@ -194,6 +194,18 @@ describe('the server holds a close to the position it closes', () => {
     expect((await send(await close())).outcome).toBe('accepted')
   })
 
+  it('an order and its replacement count once, and the old one until its end is reported: it may have filled more than is known', async () => {
+    hold(4)
+    const old = working({}, 'Sell', 2)
+    const next = working({ 'replaces-order-id': old.id }, 'Sell', 2)
+    expect((await close(order('Sell', 2))).review).toBe('reviewed')
+    f.broker.store('A1').orders.set(String(next.id), mapOrder({ ...next, status: 'Filled', legs: [{ ...next.legs[0], 'remaining-quantity': '0' }] }))
+    hold(2)
+    await expect(close()).rejects.toThrow(`You hold 2 ${ES} and order #${old.id} may already close 2, so this could open a short`)
+    f.broker.store('A1').orders.set(String(old.id), mapOrder({ ...old, status: 'Cancelled' }))
+    expect((await close(order('Sell', 2))).review).toBe('reviewed')
+  })
+
   it('two devices closing the same position at once send one close', async () => {
     hold(1)
     const phone = device('dev_b')

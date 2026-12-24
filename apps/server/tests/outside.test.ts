@@ -204,6 +204,24 @@ describe('the list of live orders before a send', () => {
       expect(d.asked).toEqual(['orders/live', `orders/${id}`, 'orders/live', `orders/${id}`])
     })
 
+  for (const [now, does] of [
+    ['is partially filled', (d: Desk, id: string) => d.sim.fillNow(Number(id), 0.5)],
+    ['is Cancelled', (d: Desk, id: string) => d.sim.setStatus(d.sim.allOrders().find((o: any) => String(o.id) === id), 'Cancelled')]
+  ] as const)
+    for (const reported of [true, false])
+      it(`a change is not offered for an order that ${now} when the review reads the list, ${reported ? 'reported' : 'never reported'}`, async () => {
+        const d = await boot()
+        const id = (await d.send(await d.review({ order: { ...buyAAPL.order, legs: [{ ...buyAAPL.order.legs[0], quantity: 2 }] } }))).broker!.orderId!
+        d.intercept((m, p, go) => {
+          if (m !== 'GET' || p !== 'orders/live') return undefined
+          if (!reported) d.sim.push = () => {}
+          does(d, id)
+          return go()
+        })
+        await expect(d.review({ operation: 'replace', orderId: id, changes: { orderType: 'Limit', timeInForce: 'Day', price: 2, priceEffect: 'Debit' } })).rejects.toThrow(`Order ${id} ${now}`)
+        expect(d.sim.mutations).toHaveLength(1)
+      })
+
   it('a close in another symbol does not wait for that read', async () => {
     const d = await boot()
     const id = await resting(d)

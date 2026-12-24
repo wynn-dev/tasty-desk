@@ -555,14 +555,19 @@ export class OrderEngine {
       const answer = await this.ask(port, target).catch((e) => {
         throw new OrderError('bad_request', `Could not load order ${targetOrderId}: ${(e as Error).message}`)
       })
-      const { orders, reviewed } = this.look(port, target, answer)
-      const [original] = orders
-      const cannot = unchangeable([original]) ?? uncertain([original])
-      if (cannot) throw new OrderError('bad_request', `${cannot}; it cannot be changed now`)
-      if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
-        throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
-      if (reviewed.orders[0].filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
-        throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
+      const changeable = (listed?: boolean) => {
+        const { orders, reviewed } = this.look(port, target, answer)
+        const [original] = orders
+        // A doubt that the list raises is a warning of the review.
+        const cannot = unchangeable([original]) ?? (listed ? undefined : uncertain([original]))
+        if (cannot) throw new OrderError('bad_request', `${cannot}; it cannot be changed now`)
+        if (isTerminal(original.status) || !original.editable || original.status === 'Cancel Requested' || original.status === 'Replace Requested')
+          throw new OrderError('bad_request', `Order ${original.id} is ${original.status} and cannot be changed`)
+        if (reviewed.orders[0].filled.some((x) => x > 0) || original.legs.some((l) => l.remainingQuantity !== undefined && l.remainingQuantity !== l.quantity))
+          throw new OrderError('bad_request', `Order ${original.id} is partially filled; cancel it and enter a new order instead of changing it`)
+        return { original, reviewed }
+      }
+      const { original, reviewed } = changeable()
       if (!original.legs.every(namedLeg)) throw new OrderError('bad_request', 'Cannot change an order with an unknown leg')
       const c = params.changes
       const req: OrderRequest = {
@@ -586,6 +591,8 @@ export class OrderEngine {
         original.status === 'Contingent'
           ? { effects: undefined, lines: [] }
           : await this.reviewEffects(port, acct.accountNumber, f.legs, { entry, keeps: closes, changed: original.id }, warnings)
+      // The list just read may tell of a fill or an end of it.
+      changeable(true)
       const refused = entry && effects && this.notAnEntry(port, acct.accountNumber, effects, original)
       if (refused) throw new OrderError('bad_request', `${refused}. Order #${original.id} is the entry of a bracket; it can be cancelled instead.`)
       summary = [`Change order #${original.id} (${original.status}, ${orderTerms(original)}) to:`, ...describeOrder(f.order), ...lines]

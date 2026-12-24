@@ -100,7 +100,8 @@ describe('the cap holds for what an order fills at', () => {
   })
 
   it("a change of the owner's resting sell to a price below the market is refused, with only Change and cancel on", async () => {
-    const resting = await owner.client.preview({ accountNumber: A1, order: sell(100, 900) })
+    // A review is refused while the fill of the test before is still arriving: ask again.
+    const resting = await waitFor(() => owner.client.preview({ accountNumber: A1, order: sell(100, 900) }).catch(() => undefined), 5000, "the owner's review")
     const placed = await owner.client.submitIntent({ intentId: resting.id, accountNumber: A1 })
     const orderId = placed.broker?.orderId
     expect(orderId).toBeTruthy()
@@ -133,6 +134,40 @@ describe('the cap holds for what an order fills at', () => {
       { instrumentType: 'Equity Option', symbol: high.symbol, quantity: 1, action: 'Buy to Open' }
     ]
     for (const priceEffect of ['Credit', 'Debit'] as const) expectRefused(await attempt({ orderType: 'Limit', timeInForce: 'Day', price: 0.01, priceEffect, legs }))
+  })
+
+  it("a short bracket's stop-loss below the market is worth the ask, whatever its entry brings", async () => {
+    interface Quoted {
+      symbol: string
+      bid: number
+      ask: number
+    }
+    const { expirations } = (await tool('get_option_chain', { symbol: 'AAPL' })).json
+    const options = async (): Promise<Quoted[]> => {
+      const chains = await Promise.all(expirations.slice(0, 4).map((e: { date: string }) => tool('get_option_chain', { symbol: 'AAPL', expiration: e.date, strikes: 15 })))
+      return chains.flatMap((c) => c.json.strikes.flatMap((s: { call: Quoted; put: Quoted }) => [s.call, s.put]))
+    }
+    // As many as the cap allows at the bid: the same number costs more than the cap at the ask.
+    const quantity = (o: Quoted) => Math.floor(CAP / (o.bid * 100))
+    const atAsk = (o: Quoted) => quantity(o) * o.ask * 100
+    const tried = new Set<string>()
+    for (let i = 0; ; i++) {
+      const [o] = (await options()).filter((x) => x.bid >= 0.02 && !tried.has(x.symbol) && atAsk(x) > CAP * 1.1).sort((x, y) => atAsk(y) - atAsk(x))
+      expect(o).toBeTruthy()
+      tried.add(o.symbol)
+      const entry: OrderRequest = { orderType: 'Limit', timeInForce: 'Day', price: 0.01, priceEffect: 'Credit', legs: [{ instrumentType: 'Equity Option', symbol: o.symbol, quantity: quantity(o), action: 'Sell to Open' }] }
+      const before = sent()
+      const review = await tool('preview_order', { accountNumber: A1, bracket: { entry, stopLoss: 0.02, exitTif: 'GTC' } })
+      const send = await tool('place_order', { intentId: review.json.intentId, accountNumber: A1 })
+      // A quote that moved under the attempt proves nothing: take another option.
+      const now = (await options()).find((x) => x.symbol === o.symbol)
+      if (i < 4 && (now?.bid !== o.bid || now?.ask !== o.ask)) continue
+      expect(review.json.agentLimits).toMatchObject({ ok: false, reason: expect.stringMatching(/above the \$1000\.00 cap/) })
+      expect(send.isError).toBe(true)
+      expect(send.text).toMatch(/above the \$1000\.00 cap/)
+      expect(sent()).toBe(before)
+      break
+    }
   })
 
   it('the approval shows the owner the value at the market', async () => {
@@ -179,5 +214,32 @@ describe('orders that cannot fill beyond the price on them are valued as before'
     expect(small.limits.netPremium).toBeGreaterThan(bid * 0.98)
     expect(small.send.isError).toBe(false)
     expect(small.sent).toBe(1)
+  })
+})
+
+describe('a feed that gives its quotes no exchange time', () => {
+  const market = equity('Buy to Open', 1, { orderType: 'Market' })
+  const review = async (order: OrderRequest) => (await tool('preview_order', { accountNumber: A1, order })).json?.agentLimits as { ok: boolean; netPremium?: number; reason?: string } | undefined
+
+  it('still lets an agent sell at a limit, valued at the bid that just arrived; a market order stays refused', async () => {
+    const feed = h.server.session.sim!.server
+    feed.quoteTimes = false
+    try {
+      // Until the quote of an earlier test is replaced by one without a time.
+      await waitFor(async () => /No fresh ask for AAPL \(no_timestamp\); a market order cannot be valued/.test((await review(market))?.reason ?? ''), 8000, 'a quote without a time')
+      const { bid } = await aapl()
+      const high = await attempt(sell(1, 900))
+      expect(high.limits).toMatchObject({ ok: true, netPremium: 900 })
+      expect(high.send.isError).toBe(false)
+      const low = await attempt(sell(1, 0.01))
+      expect(low.limits.ok).toBe(true)
+      expect(low.limits.netPremium).toBeGreaterThan(bid * 0.98)
+      expect(low.send.isError).toBe(false)
+      expectRefused(await attempt(sell(5000, 0.01)))
+      expectRefused(await attempt(equity('Buy to Open', 5000, { orderType: 'Stop', stopTrigger: 0.01 })))
+      expect((await review(market))?.reason).toMatch(/\(no_timestamp\); a market order cannot be valued/)
+    } finally {
+      feed.quoteTimes = true
+    }
   })
 })

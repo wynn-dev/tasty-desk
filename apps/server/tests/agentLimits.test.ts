@@ -320,9 +320,29 @@ describe('A5: the premium cap and the action limit cover everything that is sent
     setup()
     const entry: OrderRequest = { ...limitBuy('AAPL', 100, 9), priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 100, action: 'Sell to Open' }] }
     f.quotes.set('AAPL:bid', { price: 8.9, ageMs: 10 })
+    f.quotes.set('AAPL:ask', { price: 9, ageMs: 10 })
     const { r } = await send({ entry, exitTif: 'GTC', stopLoss: 11 })
     expect(r.text).toMatch(/\$1100\.00/)
     expect(f.broker.transmits).toHaveLength(0)
+  })
+
+  it("values a short bracket's stop-loss at the ask when its trigger is below it, and refuses it without a fresh ask", async () => {
+    setup()
+    // Written for $1 with a stop at $2, in a market of 9 at 12: the entry brings $900, the stop then costs $1,200.
+    const entry: OrderRequest = { ...limitBuy('AAPL', 100, 1), priceEffect: 'Credit', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', quantity: 100, action: 'Sell to Open' }] }
+    f.quotes.set('AAPL:bid', { price: 9, ageMs: 10 })
+    const none = await send({ entry, exitTif: 'GTC', stopLoss: 2 })
+    expect(none.p.agentLimits.reason).toMatch(/No fresh ask for AAPL \(missing\); this bracket's stop-loss can fill at the market/)
+    expect(none.r.isError).toBe(true)
+    f.quotes.set('AAPL:ask', { price: 12, ageMs: 10 })
+    const over = await send({ entry, exitTif: 'GTC', stopLoss: 2 })
+    expect(over.p.agentLimits).toMatchObject({ ok: false, reason: expect.stringMatching(/Net premium \$1200\.00 is above the \$1000\.00 cap/) })
+    expect(over.r.text).toMatch(/\$1200\.00/)
+    f.quotes.set('AAPL:ask', { price: 9.5, ageMs: 10 })
+    const within = await send({ entry, exitTif: 'GTC', stopLoss: 2 })
+    expect(within.p.agentLimits).toMatchObject({ ok: true, netPremium: 900 })
+    expect(within.r.json.outcome).toBe('accepted')
+    expect(f.broker.transmits).toHaveLength(1)
   })
 
   it('caps each order on its own, never their sum', async () => {
@@ -812,6 +832,23 @@ describe('an order that can fill at the market is valued there, on a fresh quote
     f.quotes.set('AAPL:bid', { price: 4, ageMs: 10 })
     expect((await place(p.intentId)).json.outcome).toBe('accepted')
     expect((await preview(limitBuy('MSFT', 10, 5))).agentLimits).toMatchObject({ ok: true, netPremium: 50 })
+  })
+
+  it('a quote the feed gave no exchange time counts from when it arrived, but not for a market order', async () => {
+    setup()
+    f.quotes.set('AAPL:bid', { reason: 'no_timestamp', arrived: { price: 4, ageMs: 10 } })
+    const p = await preview(sellAt(5))
+    expect(p.agentLimits).toMatchObject({ ok: true, netPremium: 50 })
+    expect((await place(p.intentId)).json.outcome).toBe('accepted')
+    f.quotes.set('AAPL:bid', { reason: 'no_timestamp', arrived: { price: 200, ageMs: 10 } })
+    expect((await preview(sellAt(5))).agentLimits).toMatchObject({ ok: false, reason: expect.stringMatching(/Net premium \$2000\.00 is above the \$1000\.00 cap/) })
+    // arrived too long ago, or from a crossed book: the feed says nothing usable
+    f.quotes.set('AAPL:bid', { reason: 'no_timestamp' })
+    expect((await preview(sellAt(5))).agentLimits.reason).toMatch(/No fresh bid for AAPL \(no_timestamp\)/)
+    f.quotes.set('AAPL:ask', { reason: 'no_timestamp', arrived: { price: 4, ageMs: 10 } })
+    const market = await preview({ orderType: 'Market', timeInForce: 'Day', legs: limitBuy('AAPL', 5).legs })
+    expect(market.agentLimits.reason).toMatch(/No fresh ask for AAPL \(no_timestamp\); a market order cannot be valued/)
+    expect(f.broker.transmits).toHaveLength(1)
   })
 
   for (const [what, quote, why] of [

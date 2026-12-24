@@ -95,6 +95,14 @@ export interface ExecutableQuote {
   reason?: 'disconnected' | 'missing' | 'stale' | 'delayed' | 'no_timestamp' | 'crossed'
   /** age of the side in ms, when present */
   ageMs?: number
+  /**
+   * With no_timestamp, when the feed gave this side no exchange time at all:
+   * the side as it arrived on this connection, no longer ago than the max age,
+   * from a book that is not crossed. Not an executable price by the rule of
+   * `executable`; for a caller that has a price already and only needs to
+   * know whether the market is past it.
+   */
+  arrived?: { price: number; ageMs: number }
 }
 
 /** A quote-token entitlement level that is real-time (anything not marked delayed; unknown is not). */
@@ -198,11 +206,13 @@ export class MarketDataHub {
     const at = side === 'bid' ? st.bidAt : st.askAt
     const ex = side === 'bid' ? st.bidEx : st.askEx
     if (!at) return { reason: 'missing' }
-    if (!(ex > 0) || ex > now + FUTURE_SKEW_MS) return { reason: 'no_timestamp' }
     const bid = q?.bid
     const ask = q?.ask
     // A crossed book (bid above ask) prices nothing; a one-sided book cannot be crossed.
-    if (bid !== undefined && ask !== undefined && bid > 0 && ask > 0 && bid > ask) return { reason: 'crossed' }
+    const crossed = bid !== undefined && ask !== undefined && bid > 0 && ask > 0 && bid > ask
+    if (ex > now + FUTURE_SKEW_MS) return { reason: 'no_timestamp' }
+    if (!(ex > 0)) return crossed || now - at > maxAgeMs ? { reason: 'no_timestamp' } : { reason: 'no_timestamp', arrived: { price, ageMs: Math.max(0, now - at) } }
+    if (crossed) return { reason: 'crossed' }
     // Exchange time, but never older than when it reached us.
     const age = now - Math.min(ex, at)
     if (age > maxAgeMs) return { reason: 'stale', ageMs: age }

@@ -11,7 +11,7 @@ afterEach(() => server?.close())
 
 async function broker() {
   const requests: { method: string; path: string; socket: number }[] = []
-  const state = { sockets: 0, silent: 0, cutOff: 0, answerMs: 20, limit: Infinity }
+  const state = { sockets: 0, silent: 0, cutOff: 0, answerMs: 20, limit: Infinity, outageUntil: 0 }
   server = createServer((s) => {
     const socket = ++state.sockets
     s.on('error', () => {})
@@ -22,6 +22,7 @@ async function broker() {
       const body = path === '/oauth/token' ? '{"access_token":"sim","expires_in":900}' : '{"data":{}}'
       const answer = (status: string, text = body) => s.write(`HTTP/1.1 ${status}\r\nConnection: keep-alive\r\nContent-Length: ${body.length}\r\n\r\n${text}`)
       if (requests.length > state.limit) return void answer('429 Too Many Requests')
+      if (Date.now() < state.outageUntil) return void setTimeout(() => answer('504 Gateway Timeout'), 5000)
       if (socket <= state.cutOff) return void answer('200 OK', body.slice(0, 1))
       setTimeout(() => answer('200 OK'), state.answerMs)
     })
@@ -68,6 +69,19 @@ it('a slow answer still counts when asking again is refused with "too many reque
   expect(Date.now() - t0).toBeLessThan(5000)
   expect(requests).toHaveLength(6)
 })
+
+it('a cancel does not wait for the extra read once the first one failed for a gateway outage', async () => {
+  const { t, requests, state } = await broker()
+  const t0 = Date.now()
+  // Everything asked in the first five seconds gets a 504 after five seconds.
+  state.outageUntil = t0 + 5000
+  await t.request('GET', '/accounts/A/orders/1')
+  await t.prepareMutation()
+  await t.request('GET', '/accounts/A/orders/1')
+  await t.request('DELETE', '/accounts/A/orders/1', { prepared: true })
+  expect(Date.now() - t0).toBeLessThan(6500)
+  expect(requests.map((r) => r.method)).toEqual(['GET', 'GET', 'GET', 'GET', 'DELETE'])
+}, 15_000)
 
 it('a token refresh does not wait on a silent connection', async () => {
   const { t, state } = await broker()

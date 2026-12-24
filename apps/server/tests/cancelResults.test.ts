@@ -442,6 +442,54 @@ describe('one record of what executed, whoever was watching when it was seen', (
     store.dispose()
   })
 
+  it('a first report without the instrument type still says which leg it is: what filled counts and is shown, unconfirmed, and holds back sends', async () => {
+    f = fixture()
+    const store = realStore()
+    const [held, sent] = [f.broker.hold('A1', { legs: [{ ...legs(10, 4, 6)[0], 'instrument-type': undefined }] }), await place()]
+    store.observeOrder(mapOrder(held))
+    const o = store.shown(mapOrder(held))
+    expect([filledText(o), orderStatusText(o)]).toEqual(['6 filled', 'Live, unconfirmed'])
+    expect(f.engine.knownFills('A1', o.id)).toEqual([{ leg: 'Buy to Open AAPL', filled: 6 }])
+    expect((await told(o)).legs[0]).toMatchObject({ remainingQuantity: 4, fills: [{ price: 1, quantity: 6 }] })
+    expect(await submit(sent)).toMatchObject({ outcome: 'refused', error: expect.stringContaining(`reports of order #${o.id} disagree: one can't be read (instrument-type)`) })
+    expect(f.broker.transmits).toEqual([])
+    store.dispose()
+  })
+
+  /** What a report can lack or say wrongly, in the order or in the leg it names. */
+  const UNREADABLE: Record<string, { order?: object; leg?: object }> = {
+    'instrument type': { leg: { 'instrument-type': undefined } },
+    action: { leg: { action: undefined } },
+    symbol: { leg: { symbol: undefined } },
+    'remaining quantity': { leg: { 'remaining-quantity': 'x' } },
+    fills: { leg: { fills: 'x' } },
+    price: { order: { price: undefined } },
+    'order type': { order: { 'order-type': undefined } },
+    'time in force': { order: { 'time-in-force': undefined } },
+    'cancellable flag': { order: { cancellable: 'x' } }
+  }
+  it.each(['nothing', ...Object.keys(UNREADABLE)])('4 of 10 filled on each of two legs, then Filled with one leg only, whose %s cannot be read: the other leg filled too only if all of the report could be read', (field) => {
+    f = fixture()
+    const store = realStore()
+    const both = (left: string) => [CALL, PUT].map((symbol) => ({ 'instrument-type': 'Equity Option', symbol, action: 'Buy to Open', quantity: '10', 'remaining-quantity': left }))
+    const held = f.broker.hold('A1', { legs: both('6') })
+    const see = (later: number, over: object, mark?: number) => store.observeOrder(mapOrder({ ...held, 'updated-at': held['updated-at'] + later, ...over }), mark)
+    const o = () => store.shown(mapOrder(held))
+    /** what is on record of the call and the put, and what is shown of both */
+    const filled = () => [...[CALL, PUT].map((s) => f.engine.reconciler.executed('A1', s)), executedOf(wholeOrder(o()))]
+    see(0, {})
+    expect(filled()).toEqual([4, 4, 8])
+    const { order, leg } = UNREADABLE[field] ?? {}
+    // Without its symbol the leg can be either of the two, so not even what it says itself counts.
+    see(1, { status: 'Filled', legs: [{ ...both('0')[0], ...leg }], ...order })
+    expect(filled()).toEqual(field === 'nothing' ? [10, 10, 20] : field === 'symbol' ? [4, 4, 8] : [10, 4, 14])
+    expect(orderStatusText(o())).toBe('Filled, unconfirmed')
+    see(2, { status: 'Filled', legs: both('0') }, store.readMark)
+    expect(filled()).toEqual([10, 10, 20])
+    expect(orderStatusText(o())).toBe('Filled')
+    store.dispose()
+  })
+
   it('a leg that was identified still holds back sends in every symbol, as its report does not say which one it is in', () => {
     f = fixture()
     const store = realStore()

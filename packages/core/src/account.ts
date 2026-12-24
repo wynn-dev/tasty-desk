@@ -58,7 +58,7 @@ export function legsOf(o: Order): LegKnown[] {
  * A report with every leg it leaves without an action, symbol or instrument type
  * under its full name: an order's legs never change, so it is the one known leg that the report
  * doesn't name and that fits what it does say. If several fit, or none is known,
- * it stays unnamed, and nothing it says executed counts (`executedLeg`). The
+ * one without its action or symbol stays unnamed, and nothing it says executed counts (`executedLeg`). The
  * order stays in doubt either way: what could not be read is still marked.
  */
 function identified(o: Order, known: readonly LegKnown[]): Order {

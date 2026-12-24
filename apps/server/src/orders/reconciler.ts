@@ -1,4 +1,4 @@
-import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, isUnconfirmed, legName, legsOf, orderStatus, QTY_EPS, sameLeg, spell, unconfirmedText, type LegKnown } from '@tasty-desk/core'
+import { compareVersions, doubtOf, easternDate, executedLeg, executedLegs, isDone, isTerminal, isUnconfirmed, legName, legsOf, orderStatus, QTY_EPS, sameLeg, spell, unconfirmedText, unreadOf, type LegKnown } from '@tasty-desk/core'
 import type { CancelResult, Env, IntentBroker, IntentBrokerOrder, IntentDispatch, LegAction, Order, ServerAlarm } from '@tasty-desk/core/types'
 import type { BrokerPort } from './engine'
 import { cancelResultOf, hasFill, isOther, isUnresolved, isWorking, needsWatching, outcomeOf, primaryOrder, type IntentRow, type IntentStore, type LegFill } from './intents'
@@ -220,11 +220,13 @@ export class Reconciler {
 
   /**
    * The known legs that a report of a filled order leaves out: they filled too.
-   * That is only implied, so it counts for good only from a report whose own
-   * legs are all fully named and for all that is known of them. Any other is in
-   * doubt until the full answer: of it only what it says itself is taken in.
+   * That is only implied, so it counts for good only from a report that could be
+   * read in full, whichever field it is, and whose own legs are for all that is
+   * known of them. Any other is in doubt until the full answer: of it only what
+   * it says itself is taken in.
    */
   private implied(account: string, o: Order): { leg: string; filled: number }[] {
+    if (unreadOf(o).length) return []
     const known = this.legs(account, o).filter((k) => k.symbol)
     const legs = legsOf(o)
     const whole = legs.length > 0 && known.every((k) => {

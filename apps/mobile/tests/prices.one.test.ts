@@ -25,3 +25,17 @@ test(
   },
   { targets: ['ios'] }
 )
+
+test(
+  'missing multiplier keeps the option mark but hides P&L and delta',
+  async () => {
+    const s = await start('../server/tests/missingMultiplier.ts')
+    const app = await fixture({ reset: '1', canvas: '0', lock: '0', later: '1', pose: 'closed', tab: 'account', pair: s.pairLink(['read']) })
+    const text = (id: string) => app.getByTestId(id).text()
+    await until(app, async () => (await text('held-SPY-1')).includes('$'), 'complete call')
+    expect(/675C .*avg 22.05 Δ \d+/.test(await text('held-SPY-1'))).toBe(true)
+    expect(/670C \d+\.\d+ avg 22.05 Δ — — —$/.test(await text('held-SPY-0'))).toBe(true)
+    expect(await exists(app, 'day-pl-stale')()).toBe(true)
+  },
+  { targets: ['ios'] }
+)

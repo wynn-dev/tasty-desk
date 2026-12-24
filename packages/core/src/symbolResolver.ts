@@ -1,4 +1,5 @@
 import { classifyInput, isOption, occToStreamer, spell, underlyingSymbol } from './symbols'
+import { readNumber } from './unread'
 import type { Instrument, InstrumentType } from './types'
 import { parseTickSizes } from './orders'
 import type { TickSize } from './types'
@@ -16,7 +17,7 @@ function futureInstrument(f: any): Instrument {
     streamerSymbol: f['streamer-symbol'] ?? f.symbol,
     description: f['future-product']?.description ?? f['product-code'],
     underlying: `/${f['product-code']}`,
-    multiplier: n(f['notional-multiplier']),
+    multiplier: readNumber(f['notional-multiplier']),
     tickSize: n(f['tick-size']),
     tickSizes: parseTickSizes(f['tick-sizes'])
   }

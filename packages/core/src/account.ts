@@ -409,7 +409,7 @@ export class AccountStore {
         next.set(p.key, prev)
         continue
       }
-      p.streamerSymbol = prev?.streamerSymbol
+      this.keepContract(p, prev)
       next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : p)
     }
     // Positions the stream opened after the REST request started survive.
@@ -461,13 +461,28 @@ export class AccountStore {
     return `Position ${keys} is ambiguous (closed and reopened without timestamps); resyncing it from tastytrade`
   }
 
+  /** A reported size belongs to this exact contract, never to its underlying or another strike. */
+  private keepContract(p: Position, prev: Position | undefined) {
+    if (prev && prev.instrumentType === p.instrumentType) {
+      p.streamerSymbol = prev.streamerSymbol
+      p.multiplier ??= prev.multiplier
+    }
+    p.multiplier ??= this.lastRead?.positions.find((r) => r.key === p.key && r.instrumentType === p.instrumentType)?.multiplier
+  }
+
   /** Attach streamer symbols so clients can subscribe marks. */
   private async annotate(ps: Position[]) {
     await Promise.all(
       ps.map(async (p) => {
         if (p.streamerSymbol) return
         try {
-          p.streamerSymbol = (await this.resolver.resolveTyped(p.symbol, p.instrumentType)).streamerSymbol
+          const inst = await this.resolver.resolveTyped(p.symbol, p.instrumentType)
+          p.streamerSymbol = inst.streamerSymbol
+          // The equity option resolver assumes 100. Only futures look up actual contract terms.
+          if (p.instrumentType !== 'Future' && p.instrumentType !== 'Future Option') return
+          if (inst.symbol !== p.symbol || inst.instrumentType !== p.instrumentType) return
+          const size = inst.multiplier
+          if (size !== undefined && Number.isFinite(size) && size > 0) p.multiplier ??= size
         } catch {
           p.streamerSymbol = p.symbol
         }
@@ -517,7 +532,7 @@ export class AccountStore {
         }
         if (this.deadByTombstone(p)) return false
         this.tombstones.delete(p.key)
-        p.streamerSymbol = prev?.streamerSymbol
+        this.keepContract(p, prev)
         this.positions.set(p.key, p)
         if (!p.streamerSymbol) void this.annotate([p]).then(() => this.emit())
         return true
@@ -704,7 +719,15 @@ export class AccountStore {
   askPositions(): (positions: Position[]) => void {
     const asked = ++this.positionsAsked
     return (positions) => {
-      if (asked > (this.lastRead?.asked ?? 0)) this.lastRead = { asked, positions }
+      if (asked <= (this.lastRead?.asked ?? 0)) return
+      this.lastRead = { asked, positions }
+      for (const r of positions) {
+        const p = this.positions.get(r.key)
+        if (p && p.instrumentType === r.instrumentType && p.multiplier === undefined && r.multiplier !== undefined) {
+          p.multiplier = r.multiplier
+          this.emit()
+        }
+      }
     }
   }
 

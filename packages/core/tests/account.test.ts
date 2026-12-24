@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AccountStore, compareOrder } from '../src/account'
-import { mapOrder, TastyApi } from '../src/api/tasty'
+import { mapOrder, mapPosition, TastyApi } from '../src/api/tasty'
 import { Brokerage, classifyAck, mapDryRun } from '../src/brokerage'
 import type { Transport } from '../src/api/http'
 import type { Order } from '../src/types'
@@ -125,6 +125,35 @@ describe('AccountStore resync (finding #8)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('uses only reported sizes or exact futures terms across position updates and reads', async () => {
+    const call = { ...rawPos('A1', 'SPY   270115C00670000', 2), 'instrument-type': 'Equity Option', multiplier: undefined }
+    const next = { ...call, symbol: 'SPY   270115C00675000' }
+    const future = { ...call, symbol: '/ESH7', 'instrument-type': 'Future' }
+    const items = [call, next, future, { ...future, symbol: '/ESM7' }]
+    const t = scripted({
+      'GET /accounts/A1/balances': () => ({ data: {} }),
+      'GET /accounts/A1/positions': () => ({ data: { items } }),
+      'GET /accounts/A1/orders/live': () => ({ data: { items: [] } })
+    })
+    const resolveTyped = async (symbol: string, instrumentType: string) => ({
+      symbol: symbol.startsWith('/') ? '/ESH7' : symbol, instrumentType, streamerSymbol: symbol,
+      multiplier: instrumentType === 'Future' ? 50 : 100
+    })
+    const store = new AccountStore('A1', new TastyApi(t), { resolveTyped } as never, () => [], () => {})
+    const sizes = () => store.snapshot().positions.map((p) => p.multiplier)
+    await store.resync()
+    expect(sizes()).toEqual([undefined, undefined, 50, undefined])
+    store.apply({ type: 'CurrentPosition', data: { ...call, multiplier: '25' } })
+    store.apply({ type: 'CurrentPosition', data: { ...call, multiplier: 'bad' } })
+    expect(sizes()).toEqual([25, undefined, 50, undefined])
+    store.askPositions()([mapPosition({ ...next, multiplier: 10, quantity: 3 })])
+    expect(sizes()).toEqual([25, 10, 50, undefined])
+    expect(store.positionClaims(next.symbol)).toEqual([2, 3])
+    await store.resync()
+    expect(sizes()).toEqual([25, 10, 50, undefined])
+    store.dispose()
   })
 
   it('a deleted position stays deleted against an older REST snapshot (tombstone)', async () => {

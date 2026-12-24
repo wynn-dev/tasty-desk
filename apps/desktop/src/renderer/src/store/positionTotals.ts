@@ -13,8 +13,10 @@ export function positionTotals(positions: Position[]) {
     const r = positionPnl(p, getQuote(p.streamerSymbol))
     if (r.day !== undefined) day = (day ?? 0) + r.day
     if (r.open !== undefined) open = (open ?? 0) + r.open
-    if (p.averageOpenPrice === undefined) old.push(`${nameOf(p.symbol, p.instrumentType)} (average cost)`)
+    if (p.multiplier === undefined) old.push(`${nameOf(p.symbol, p.instrumentType)} (contract size)`)
+    else if (p.averageOpenPrice === undefined) old.push(`${nameOf(p.symbol, p.instrumentType)} (average cost)`)
     else if (!isLiveQuote(p.streamerSymbol)) old.push(nameOf(p.symbol, p.instrumentType))
+    else if (r.day === undefined) old.push(`${nameOf(p.symbol, p.instrumentType)} (day P/L)`)
   }
   const waiting = old.length ? `Not current: waiting for the price of ${old.slice(0, 3).join(', ')}${old.length > 3 ? ` and ${old.length - 3} more` : ''}` : undefined
   return { day, open, waiting }

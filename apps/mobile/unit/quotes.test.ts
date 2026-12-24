@@ -11,7 +11,7 @@ const symbol = '/ESH27:XCME'
 const tick = () => applyBatch({ defs: [[1, symbol]], ts: Date.now(), data: Float64Array.of(1, QF_LAST | QF_TS, 6800) })
 
 it('shows cached P/L on the first frame and keeps the last live figure dimmed on disconnect', () => {
-  const p = { quantity: 1, multiplier: 50, averageOpenPrice: 6830, closePrice: 6820 } as Position
+  const p = { quantity: 1, multiplier: 50, averageOpenPrice: 6830, closePrice: 6820, realizedDayGain: 0, createdAt: '2020-01-02' } as Position
   const view = () => viewOf(p, getQuote(symbol), isFresh(symbol))
   seedQuotes({ [symbol]: { bid: 6809, ask: 6811 } })
   expect(view()).toMatchObject({ mark: 6810, day: -500, open: -1000, stale: true })

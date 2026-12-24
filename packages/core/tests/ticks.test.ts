@@ -50,6 +50,12 @@ describe('futures option multiplier', () => {
   it('uses the underlying future notional multiplier', () => {
     expect(futureOptionMultiplier({ 'notional-value': '0.5', 'display-factor': '0.01' }, { 'notional-multiplier': '50.0' })).toBe(50)
   })
+  it('does not trust another contract or coerce malformed sizes', () => {
+    const opt = { 'underlying-symbol': '/ESH7', 'notional-value': '0.5', 'display-factor': '0.01' }
+    expect(futureOptionMultiplier(opt, { symbol: '/ESM7', 'notional-multiplier': 50 })).toBeUndefined()
+    expect(futureOptionMultiplier(opt, { symbol: '/ESH7', 'notional-multiplier': true })).toBeUndefined()
+    expect(futureOptionMultiplier({ ...opt, 'display-factor': [1] })).toBeUndefined()
+  })
   it('falls back to notional-value / display-factor', () => {
     expect(futureOptionMultiplier({ 'notional-value': '0.5', 'display-factor': '0.01' })).toBe(50)
     expect(futureOptionMultiplier({})).toBeUndefined()

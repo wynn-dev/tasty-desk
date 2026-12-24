@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { EVT } from '../src/shared/ipc'
 import { startSimServer, type SimServer } from '../scripts/sim-server.mjs'
 import { expectConnected, launch, pairPhone, panel, showTab, type Launched } from './app'
 
@@ -19,6 +20,7 @@ test.afterEach(async () => {
 
 const list = () => panel(a.page, 'positions')
 const box = () => list().locator('.scroll')
+const focused = () => a.page.evaluate(() => document.activeElement?.closest('tr')?.querySelector('td')?.textContent)
 const row = (symbol: string) => list().locator('tbody tr:not(.group-row)').filter({ has: a.page.locator('td.sym', { hasText: new RegExp(`^${symbol}$`) }) })
 const scrollTo = (top: number) => box().evaluate((el, top) => new Promise<void>((ok) => ((el.scrollTop = top), requestAnimationFrame(() => requestAnimationFrame(() => ok())))), top)
 /** another device trades: the account changes, not this window */
@@ -60,6 +62,9 @@ function walk() {
 }
 
 test('a long list draws only what is in view, and every row is there, in order and right, when scrolled to', async () => {
+  // every price is there and the columns fit them, at most 300 ms later: until then they widen, scrolled or not
+  await expect(list().locator('.totals')).not.toHaveClass(/not-current/)
+  await a.page.waitForTimeout(500)
   const drawn = () => list().locator('tbody tr').count()
   expect(await drawn()).toBeLessThan(60)
   const want = await a.page.evaluate(async () => {
@@ -163,7 +168,6 @@ test('scroll place and focus survive an update, and a scroll away from the focus
   const mine = row('QAZ')
   await mine.scrollIntoViewIfNeeded()
   await mine.getByRole('button', { name: 'Close' }).focus()
-  const focused = () => a.page.evaluate(() => document.activeElement?.closest('tr')?.querySelector('td')?.textContent)
   const y = async () => (await mine.boundingBox())!.y
   const before = await y()
   // one comes at the top and another goes
@@ -197,4 +201,38 @@ test('scroll place and focus survive an update, and a scroll away from the focus
   })
   expect(at).toBeGreaterThan(0)
   await expect(list().locator('button:focus')).toBeInViewport()
+})
+
+test('Tab goes to the next position over a heading and over one that cannot be closed, also when scrolled away', async () => {
+  const { page } = a
+  const tab = async (key: 'Tab' | 'Shift+Tab') => {
+    await scrollTo(100000)
+    await page.keyboard.press(key)
+    return focused()
+  }
+  await scrollTo(3000)
+  await list().locator('.link-picker > button').focus()
+  await page.keyboard.press('Tab')
+  expect(await focused()).toBe('QAA')
+
+  // the last of a group, the heading of the next, and its first
+  await scrollTo(3000)
+  const names = await box().evaluate((el) => [...el.querySelectorAll<HTMLTableRowElement>('tbody tr')].map((tr) => [tr.className, tr.cells[0].textContent!]))
+  const heading = names.findIndex(([c], i) => i > 12 && c === 'group-row')
+  const [last, first] = [names[heading - 1][1], names[heading + 1][1]]
+  await row(last).getByRole('button', { name: 'Close' }).focus()
+  expect(await tab('Tab')).toBe(first)
+  expect(await tab('Shift+Tab')).toBe(last)
+
+  // that first one and the one after it get an unconfirmed count: their Close is off
+  const snapshot = await page.evaluate(() => window.tasty.accountSnapshot())
+  const [stock, call, next] = snapshot.positions.filter((p) => p.underlying === first)
+  const positions = snapshot.positions.map((p) => (p === stock || p === call ? { ...p, stale: true } : p))
+  const win = await a.app.browserWindow(page)
+  await win.evaluate((w, { channel, data }) => w.webContents.send(channel, data), { channel: EVT.account, data: { ...snapshot, positions } })
+  await row(last).scrollIntoViewIfNeeded()
+  await expect(row(first).getByRole('button', { name: 'Close' })).toBeDisabled()
+  await tab('Tab')
+  await expect(list().locator('tr:has(button:focus) td').nth(1)).toHaveText(String(next.quantity))
+  expect(await tab('Shift+Tab')).toBe(last)
 })

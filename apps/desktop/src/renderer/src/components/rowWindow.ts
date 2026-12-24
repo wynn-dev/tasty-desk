@@ -11,9 +11,10 @@ export type Drawn = { at: number } | { after: string; height: number }
 
 /**
  * Which rows of a long table to draw: those in view and a few around them.
- * Also always the first and the last, and the one with the focus with its
- * neighbours, so that Tab goes from row to row as if all were drawn and the
- * focus survives a scroll.
+ * Also always the one with the focus, and the rows Tab can go to next: the
+ * nearest before and after it, and the first and the last of all. So Tab goes
+ * from row to row as if all were drawn, and the focus survives a scroll.
+ * `stops` says whether Tab stops in a row: not at a heading, or where the button is off.
  *
  * `box` scrolls the table, and draws one `tr` for each of what this returns,
  * in this order, in its first `tbody`. Give each row its key, and a gap one made
@@ -21,7 +22,7 @@ export type Drawn = { at: number } | { after: string; height: number }
  * Rows can differ in height: they are measured, one not drawn yet counts as
  * high as the first. The browser keeps what is in view in place when that was wrong.
  */
-export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[]): { rows: Drawn[]; all: boolean } {
+export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[], stops: (at: number) => boolean): { rows: Drawn[]; all: boolean } {
   /** `first` is the key of row `from`: when rows come or go above it, the same ones stay drawn. */
   const [view, setView] = useState({ from: 0, to: ALL, first: '', focused: '' })
   const heights = useRef(new Map<string, number>())
@@ -33,11 +34,17 @@ export function useRowWindow(box: RefObject<HTMLElement | null>, keys: string[])
   const from = moved < 0 ? view.from : moved
   const to = view.to + from - view.from
   const focus = view.focused ? keys.indexOf(view.focused) : -1
+  const stop = (i: number, step: 1 | -1) => {
+    while (keys[i] && !stops(i)) i += step
+    return i
+  }
+  const always = new Set([0, keys.length - 1, stop(0, 1), stop(keys.length - 1, -1)])
+  if (focus >= 0) for (const i of [focus, stop(focus - 1, -1), stop(focus + 1, 1)]) always.add(i)
   const rows: Drawn[] = []
   let last = ''
   let left = 0
   for (let i = 0; i < keys.length; i++) {
-    const drawn = all || i === 0 || i === keys.length - 1 || (i >= from && i < to) || (focus >= 0 && Math.abs(i - focus) <= 1)
+    const drawn = all || (i >= from && i < to) || always.has(i)
     if (!drawn) {
       left += heightOf(i)
       continue

@@ -183,7 +183,8 @@ export function Positions({ params, update }: PanelProps) {
     return { lines, keys: lines.map((l) => (typeof l === 'string' ? `group:${l}` : `${params.link}:${l.accountNumber}:${l.key}`)) }
   }, [positions, params.link])
   const list = useRef<HTMLDivElement>(null)
-  const { rows, all } = useRowWindow(list, keys)
+  const canClose = (l: string | Position) => typeof l !== 'string' && live && !l.stale
+  const { rows, all } = useRowWindow(list, keys, (at) => canClose(lines[at]))
 
   // The same functions until what they do changes, so that only the rows that changed redraw.
   const select = useCallback((p: Position) => linkTo(params.link, p.underlying), [params.link])
@@ -255,7 +256,7 @@ export function Positions({ params, update }: PanelProps) {
                     <td colSpan={8}>{l}</td>
                   </tr>
                 ) : (
-                  <Row key={keys[r.at]} p={l} onClose={close} onSelect={select} live={live && !l.stale} />
+                  <Row key={keys[r.at]} p={l} onClose={close} onSelect={select} live={canClose(l)} />
                 )
               })}
             </tbody>

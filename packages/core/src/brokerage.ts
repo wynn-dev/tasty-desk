@@ -406,6 +406,8 @@ export class Brokerage {
       }
       const results = await Promise.allSettled([...this.stores.values()].map((s) => s.resync()))
       if (this.disposed) return
+      // A refused refresh applies to every account, even if some reads already succeeded.
+      if (this.transport.loginError) throw this.transport.loginError
       // In doubt since an earlier session, and nothing told of them now.
       for (const [acct, store] of this.stores) for (const o of store.records()) if (o.uncertain && !this.refetches.has(`${acct}|${o.id}`)) void this.refetchOrder(acct, o.id)
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]

@@ -62,7 +62,7 @@ function fakeLogin() {
   const stub = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'))
   vi.useFakeTimers()
   return {
-    session, stub,
+    session, stub, store, box,
     close() {
       session.stop()
       vi.useRealTimers()
@@ -94,6 +94,39 @@ for (const { status, refresh } of [{ status: 400 }, { status: 401 }, { status: 4
     }
   })
 }
+
+it('a refused refresh overrides a partly loaded account list until the login changes', async () => {
+  const { session, stub, store, box, close } = fakeLogin()
+  let logins = 0
+  stub.mockImplementation((async (input, init) => {
+    const path = new URL(String(input)).pathname
+    if (path === '/oauth/token') {
+      logins++
+      if (logins === 1 || JSON.parse(String(init?.body)).refresh_token === 'new')
+        return Response.json({ access_token: 'fake' })
+      return Response.json({ error: { message: 'Credentials rejected' } }, { status: 401 })
+    }
+    if (path === '/accounts/A2/positions' && logins === 1) return Response.json({}, { status: 401 })
+    const items = path === '/customers/me/accounts' ? ['A1', 'A2'].map((n) => ({ account: { 'account-number': n } })) : []
+    return Response.json({ data: { items } })
+  }) as typeof fetch)
+  try {
+    await session.start()
+    expect(session.status).toMatchObject({ api: 'error', apiError: 'Credentials rejected' })
+    expect(session.brokerage?.isReady).toBe(false)
+    vi.advanceTimersByTime(90_000)
+    expect(logins).toBe(2)
+
+    saveCredentials(store, box, 'sandbox', { clientSecret: 'fake', refreshToken: 'new' })
+    await session.restart()
+    expect(session.status.api).toBe('connected')
+    expect(session.status.apiError).toBeUndefined()
+    expect(session.need().accounts).toHaveLength(2)
+    expect(logins).toBe(3)
+  } finally {
+    close()
+  }
+})
 
 for (const status of [503, 401]) {
   it(`a mid-session token failure (HTTP ${status}) ${status === 503 ? 'recovers on the next read' : 'stops further logins'}`, async () => {

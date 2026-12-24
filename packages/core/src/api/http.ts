@@ -41,6 +41,8 @@ export interface Transport {
   accessToken(): Promise<string>
   /** Make sure the next mutation can go out without refreshing the token. */
   prepareMutation?(): Promise<void>
+  /** A refusal of the shared login invalidates even accounts that already loaded. */
+  readonly loginError?: ApiError | null
   close(): void
 }
 
@@ -117,6 +119,10 @@ export class HttpTransport implements Transport {
 
   close() {
     this.closed = true
+  }
+
+  get loginError() {
+    return this.refusal
   }
 
   async accessToken(force = false, marginMs = 60_000): Promise<string> {

@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, isDone, isTerminal, orderStatus, QTY_EPS, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, isDone, isTerminal, orderStatus, QTY_EPS, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
@@ -13,16 +13,7 @@ const TOMBSTONE_MS = 15 * 60_000
 /** Stream messages held while a REST resync is in flight; overflow forces another resync. */
 const MAX_BUFFER = 5000
 
-const RANK: Record<string, number> = {
-  Received: 1,
-  Routed: 2,
-  'In Flight': 3,
-  Contingent: 3,
-  Live: 4,
-  'Replace Requested': 5,
-  'Cancel Requested': 5
-}
-const rank = (s: string) => (isTerminal(s) ? 10 : (RANK[s] ?? 0))
+const rank = (s?: string) => (isTerminal(s) ? 10 : workingRank(s))
 
 const ts = (v: unknown): number | undefined => {
   if (typeof v === 'number' && Number.isFinite(v)) return v
@@ -628,7 +619,7 @@ export class AccountStore {
     const doubt = prev?.uncertain
     const short = lacks(o, legs)
     const wasShort = prev && lacks(prev, legs)
-    const full = !short && !unreadOf(o).length
+    const full = !short && rank(o.status) > 0 && !unreadOf(o).length
     if (!short && !unreadOf(o, ['legs', 'quantity']).length && (fresh || o.status === 'Filled')) this.sized.add(o.id)
     // The answer that ends a doubt.
     const clears = !!doubt && fresh && full && verdict !== 'conflict'
@@ -641,7 +632,9 @@ export class AccountStore {
     // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
     const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
     const lacking = wasShort ?? short
-    const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? this.unsized(merged, legs))
+    // The last report may lack a status even when the cached one wins a timestamp tie.
+    const unreadStatus = !past && !rank(o.status) ? "the status can't be read" : undefined
+    const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? unreadStatus ?? this.unsized(merged, legs))
     if (why) merged = inDoubt(merged, why, legs)
     else if (doubt && !clears && take) merged = { ...merged, uncertain: doubt, missingLegs: prev.missingLegs }
     let settled = false
@@ -674,7 +667,7 @@ export class AccountStore {
     if (settled) merged = { ...merged, settled: true }
     else if (merged.settled && this.orderConflicts.has(o.id)) merged = { ...merged, settled: undefined }
     // The apps get only how an order is now: that a change's new order was taken on, and so ended the old one, stays on it.
-    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v?.status && !isDone(v)))) merged = { ...merged, takenOn: true }
+    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v && workingRank(v.status) && !isDone(v)))) merged = { ...merged, takenOn: true }
     // An order that is not listed gets there only by news: the stream, or a read
     // asked for since it left and since the last resync, and once it left only by
     // a version that is not older. Tastytrade's answer to our own request always

@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isDone, orderStatus, orderStatusText } from '@tasty-desk/core/orderStatus'
 import { orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
-import { replacedText, replacements, unsureText } from '@tasty-desk/core/replaced'
+import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
 import { nameOf } from '@shared/symbols'
@@ -86,8 +86,8 @@ function intoView(row: Element | null) {
   box.scrollTop += Math.max(0, Math.min(order.bottom - row.getBoundingClientRect().top, order.top - top))
 }
 
-/** `replacedBy`: the order in its place, while its own end is not reported yet; `maybeBy`: the one of which that is not known. */
-const Row = memo(function Row({ o, replacedBy, maybeBy, link, onCancel }: { o: Order; replacedBy?: string; maybeBy?: string; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
+/** `replacedBy`: the order in its place, while its own end is not reported yet; `unsure`: what to show while that is not known. */
+const Row = memo(function Row({ o, replacedBy, unsure, link, onCancel }: { o: Order; replacedBy?: string; unsure?: string; link: LinkColor; onCancel: (t: CancelTarget[]) => void }) {
   const [editing, setEditing] = useState(false)
   const [price, setPrice] = useState('')
   /** the one price a change edits: the trigger of a stop, the limit of anything else */
@@ -240,8 +240,8 @@ const Row = memo(function Row({ o, replacedBy, maybeBy, link, onCancel }: { o: O
         )}
       </td>
       <td className="wrap">{o.timeInForce} {o.timeInForce === 'GTD' && <span className="whole">{o.gtcDate?.replace(/^\d\d(\d\d)-(\d\d)-(\d\d)$/, '$2/$3/$1') ?? '?'}</span>}</td>
-      <td className={replacedBy || maybeBy ? 'status' : `status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
-        {replacedBy ? replacedText(o, replacedBy) : maybeBy ? unsureText(maybeBy) : orderStatusText(o)}
+      <td className={replacedBy || unsure || typeof o.status !== 'string' || !o.status ? 'status' : `status status-${o.status.replace(/\s/g, '-').toLowerCase()}`}>
+        {replacedBy ? replacedText(o, replacedBy) : (unsure ?? orderStatusText(o))}
         {o.complexOrderTag ? <span className="muted"> · {o.complexOrderTag.split('::')[0]}</span> : null}
         {err && !(editing && !change) ? <span className="down"> · {err}</span> : null}
       </td>
@@ -464,7 +464,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const account = accountNumber ?? selected
   const filter = params.filter ?? 'working'
   const intents = useIntents()
-  const { replacedBy, maybeReplacedBy, works } = useMemo(() => replacements({ orders, intents: [...intents.values()] }), [orders, intents])
+  const { replacedBy, maybeReplacedText, works } = useMemo(() => replacements({ orders, intents: [...intents.values()] }), [orders, intents])
   /** what the cancel dialog asks about */
   const [asking, setAsking] = useState<CancelTarget[] | null>(null)
   const shown = orders.filter((o) => (filter === 'all' ? true : filter === 'working' ? works(o) : orderStatus(o) === 'Filled'))
@@ -528,7 +528,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
             </thead>
             <tbody>
               {shown.map((o) => (
-                <Row key={`${o.accountNumber}:${o.id}`} o={o} replacedBy={replacedBy(o)} maybeBy={maybeReplacedBy(o)} link={params.link} onCancel={setAsking} />
+                <Row key={`${o.accountNumber}:${o.id}`} o={o} replacedBy={replacedBy(o)} unsure={maybeReplacedText(o)} link={params.link} onCancel={setAsking} />
               ))}
             </tbody>
           </table>

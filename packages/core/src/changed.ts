@@ -71,6 +71,7 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
   }
   const { successor } = replacements({ orders, intents: mine })
   const replaced = (x: string) => !!successor({ accountNumber, id: x })?.accepted
+  const unconfirmed = (x: string) => works(x) && successor({ accountNumber, id: x })?.accepted === false
   const last = (is: (status: string) => boolean) =>
     all.filter((x) => {
       const v = stateOf(x)
@@ -79,10 +80,11 @@ function chainOf(accountNumber: string, id: string, seen: Seen) {
   // A change can end while the order it was for works on, or after that order
   // filled; one that was rejected never took its place, and one that tastytrade
   // took on did, whatever is still said of the order before it.
-  const shown = works(newest) || !stateOf(newest) ? newest : (last((s) => !isTerminal(s)) ?? last((s) => s === 'Filled') ?? last((s) => s !== 'Rejected') ?? newest)
-
-  /** its change ended, and nobody knows whether that one ever took its place */
-  const unsure = works(shown) && successor({ accountNumber, id: shown })?.accepted === false
+  const prior = before.get(newest)
+  const shown = works(newest) || !stateOf(newest)
+    ? (prior && unconfirmed(prior) ? prior : newest)
+    : (last((s) => !isTerminal(s)) ?? last((s) => s === 'Filled') ?? last((s) => s !== 'Rejected') ?? newest)
+  const unsure = unconfirmed(shown)
 
   return { orders, changes, targetOf, stateOf, before, all, shown, unsure }
 }

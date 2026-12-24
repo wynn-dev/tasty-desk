@@ -188,6 +188,21 @@ test('an old order is not said to be live when its change ended and nobody saw t
     await working(both)
   }))
 
+test('a change with no status keeps the original and its Cancel button in Working and All', () =>
+  withLateReports(async ({ happens }) => {
+    await sent()
+    await happens('refuse Limit incomplete')
+    await expect(says()).toContainText('Not known whether it still works')
+    for (const filter of ['Working', 'All'] as const) {
+      const rows = await ordersOf(a.page, filter)
+      await expect(rows.filter({ hasText: 'Status unknown' })).toBeVisible()
+      const original = rows.filter({ hasText: 'Not known whether it still works' })
+      await expect(original).not.toContainText('which ended')
+      await expect(original.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled()
+      await picture(`missing-status-${filter}`)
+    }
+  }))
+
 test('a price being changed in All is closed when its order is replaced elsewhere', () =>
   withLateReports(async ({ happens }) => {
     await sent()

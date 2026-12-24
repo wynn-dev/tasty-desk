@@ -28,6 +28,13 @@ describe('the orders that work', () => {
     expect(working(...lists)).toEqual([])
     expect(working(...lists, [order('1', 'Cancelled'), order('2', 'Cancelled', '1')])).toEqual([])
   })
+  it('keep the original until a change with an unreadable status is confirmed', () => {
+    const next = order('2', 'Unrecognized', '1')
+    expect(working([live, next])).toEqual(['1', '2'])
+    expect(working([live, next], [live, order('2', 'Cancelled', '1')])).toEqual(['1'])
+    expect(working([live, next], [live, order('2', 'Live', '1')])).toEqual(['2'])
+    expect(working([live, order('2', 'Unrecognized', '1', { filled: 1 })])).toEqual(['2'])
+  })
   it('keep it while nothing is loaded, and when the app starts again with the orders it had', () => {
     const ended = [live, order('2', 'Cancelled', '1')]
     expect(working([live, order('2', 'Live', '1')], [], ended)).toEqual([])

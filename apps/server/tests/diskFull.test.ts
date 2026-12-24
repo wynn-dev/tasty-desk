@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { ServerAlarm } from '@tasty-desk/core/types'
+import { Store } from '../src/db'
+import { DB_FILE, RESERVE_FILE } from '../src/paths'
+import { RESERVE_BYTES } from '../src/reserve'
+import { device, fixture, limitBuy, rawOrder } from './fakeBroker'
+import { cancelOrder, pairClient, startServer, waitFor, type Harness, type TestClient } from './helpers'
+
+// On a really full disk: this file runs itself again with its temporary folder
+// on a small one, ext4 where it may mount that (as on CI), else in memory.
+
+const disk = process.env.TD_SMALL_DISK
+const run = (...cmd: string[]) => {
+  const r = Bun.spawnSync(cmd, { stderr: 'pipe' })
+  return { ok: r.exitCode === 0, out: `${r.stdout}${r.stderr}` }
+}
+
+if (!disk)
+  it.skipIf(process.platform !== 'linux')('on a small full disk', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'td-disk-'))
+    const at = join(dir, 'disk')
+    const test = ['env', `TD_SMALL_DISK=${at}`, `TMPDIR=${at}`, process.execPath, 'test', '--timeout', '30000', import.meta.path]
+    mkdirSync(at)
+    const root = ['sudo', '-n']
+    const image = join(dir, 'image')
+    const ext4 = run(...root, 'true').ok && run('truncate', '-s', '48M', image).ok && run('mkfs.ext4', '-q', '-m', '0', image).ok && run(...root, 'mount', '-o', 'loop', image, at).ok
+    try {
+      if (ext4) run(...root, 'chown', String(process.getuid!()), at)
+      const r = ext4 ? run(...test) : run('unshare', '-rm', 'sh', '-c', 'mount -t tmpfs -o size=40m small "$0" && exec "$@"', at, ...test)
+      console.log(`small disk: ${ext4 ? 'ext4' : 'tmpfs'}\n${r.out}`)
+      expect(r.ok).toBe(true)
+    } finally {
+      if (ext4) run(...root, 'umount', at)
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 120_000)
+else
+  describe('small disk', () => {
+    const A1 = '5WT00001'
+    const junk = join(disk, 'junk')
+    /** Take every byte that is free. */
+    const fill = () => {
+      const fd = openSync(junk, 'a')
+      for (let size = 1 << 20; size; size >>= 1)
+        try {
+          for (;;) writeSync(fd, crypto.getRandomValues(new Uint8Array(Math.min(size, 65536))))
+        } catch {
+          /* no room for that much */
+        }
+      closeSync(fd)
+    }
+    const held = (dataDir: string) => statSync(join(dataDir, RESERVE_FILE)).size
+    const id = () => crypto.randomUUID()
+
+    let h: Harness | undefined
+    let t: TestClient
+    let alarms: ServerAlarm[]
+    const start = async () => {
+      h = await startServer({ limits: { authPerMinute: 1000, orderActionsPerMinute: 1000, cancelsPerMinute: 1000 } as never }, { diskPollMs: 100 })
+      await waitFor(() => h!.server.session.brokerage?.isReady && !h!.server.session.brokerage.accountUnavailable(A1))
+      h.server.session.sim!.matching = false
+      t = await pairClient(h, ['read', 'preview', 'trade', 'modify'])
+      alarms = []
+      t.client.on('alarm', (a) => alarms.push(a))
+    }
+    const place = async () => {
+      const i = await t.client.preview({ accountNumber: A1, order: limitBuy() })
+      return (await t.client.submitIntent({ accountNumber: A1, intentId: i.id })).broker!.orderId!
+    }
+    const cancel = (orderId: string) => cancelOrder(t.client, { accountNumber: A1, orderId, clientRequestId: id() })
+    const sent = () => h!.server.session.sim!.mutations.map((m) => m.method)
+
+    beforeEach(() => rmSync(junk, { force: true }))
+    afterEach(async () => {
+      rmSync(junk, { force: true })
+      t?.client.close()
+      await h?.close()
+      h = undefined
+    })
+
+    it('a cancel is saved and sent, orders and changes are refused in words, until there is room again', async () => {
+      await start()
+      const orderId = await place()
+      const reviewed = await t.client.preview({ accountNumber: A1, order: limitBuy() })
+      fill()
+      const refused = { message: "The server's disk is full: nothing was sent, since every order is saved there first. Free some space on the server and try again. Cancels still work." }
+      await expect(t.client.submitIntent({ accountNumber: A1, intentId: reviewed.id })).rejects.toMatchObject(refused)
+      expect((await cancel(orderId)).outcome).toBe('accepted')
+      const kept = held(h!.config.dataDir)
+      expect(kept).toBeLessThan(RESERVE_BYTES)
+      // What the cancel left of it is not for these, though there is room by now.
+      await expect(t.client.submitIntent({ accountNumber: A1, intentId: reviewed.id })).rejects.toMatchObject(refused)
+      await expect(t.client.preview({ accountNumber: A1, order: limitBuy() })).rejects.toMatchObject(refused)
+      await expect(t.client.preview({ accountNumber: A1, operation: 'replace', orderId, changes: { orderType: 'Limit', timeInForce: 'Day', price: 2 } })).rejects.toMatchObject(refused)
+      expect(sent()).toEqual(['POST', 'DELETE'])
+      expect(h!.store.recentAudit('device', 10).find((e) => e.tool === 'orders.cancel')?.outcome).toBe('ok')
+
+      rmSync(junk)
+      await waitFor(() => held(h!.config.dataDir) === RESERVE_BYTES)
+      expect((await t.client.submitIntent({ accountNumber: A1, intentId: reviewed.id })).outcome).toBe('accepted')
+    })
+
+    it('every device hears once that the disk is almost full, also one that connects later', async () => {
+      await start()
+      await waitFor(() => alarms.length)
+      const later = await pairClient(h!, ['read'])
+      const heard: ServerAlarm[] = []
+      later.client.on('alarm', (a) => heard.push(a))
+      await waitFor(() => heard.length)
+      await Bun.sleep(350)
+      for (const list of [alarms, heard]) {
+        expect(list).toHaveLength(1)
+        expect(list[0]).toMatchObject({ level: 'warning', message: expect.stringMatching(/^The server's disk is almost full: \d+ MB left\. /) })
+      }
+      later.client.close()
+    })
+
+    it('another cancel after one whose outcome is unknown, on a full disk all the time', async () => {
+      const f = fixture()
+      const engine = f.restart(f.store)
+      try {
+        engine.reconciler.stop()
+        f.store.reserve.fill()
+        const raw = f.broker.hold('A1', rawOrder())
+        f.broker.prepare = async () => fill()
+        f.broker.script = () => (fill(), { kind: 'unknown', reason: 'HTTP 503' })
+        const first = await engine.cancel(device(), { accountNumber: 'A1', orderId: String(raw.id), clientRequestId: id() })
+        expect(first.outcome).toBe('unknown')
+        f.broker.script = null
+        fill()
+        expect((await engine.recheck(first.id)).cancelAgain).toBeDefined()
+        const next = await engine.prepareCancelAgain(device(), { accountNumber: 'A1', intentId: first.id, clientRequestId: id() })
+        expect((await engine.submit(device(), { accountNumber: 'A1', intentId: next.id })).outcome).toBe('accepted')
+        // Once the space for cancels is used up too, they say so.
+        const last = String(f.broker.hold('A1', rawOrder()).id)
+        rmSync(join(f.store.dataDir, RESERVE_FILE))
+        fill()
+        await expect(engine.cancel(device(), { accountNumber: 'A1', orderId: last, clientRequestId: id() })).rejects.toThrow(/disk is full, and so is the space it keeps for cancels: nothing was sent/)
+        expect(f.broker.transmits).toHaveLength(2)
+      } finally {
+        rmSync(junk, { force: true })
+        f.close()
+      }
+    })
+
+    // The simulator forgets its orders in a restart, so these use the fake broker.
+    for (const crash of [false, true])
+      it(`50 cancels and five restarts on a full disk, where something else takes every byte that comes free, after ${crash ? 'a crash, on SQLite\'s side files' : 'a clean stop, when SQLite has to make its side files again'}`, async () => {
+        const f = fixture()
+        const dir = f.store.dataDir
+        f.store.reserve.fill()
+        const orders = Array.from({ length: 50 }, () => String(f.broker.hold('A1', rawOrder()).id))
+        f.engine.stop()
+        if (crash) {
+          // Another process has it open and dies, so nothing tidies up.
+          const other = Bun.spawn([process.execPath, '-e', `const { Store } = await import(${JSON.stringify(join(import.meta.dir, '../src/db'))}); const s = new Store(${JSON.stringify(dir)}); s.setKv('x', 'y'); console.log('open'); setInterval(() => s, 1000)`], { stdout: 'pipe' })
+          await other.stdout.getReader().read()
+          f.store.close()
+          other.kill('SIGKILL')
+          await other.exited
+        } else f.store.close()
+        expect(readdirSync(dir).includes(`${DB_FILE}-wal`)).toBe(crash)
+        fill()
+        // It takes them after the review and after the send too.
+        f.broker.prepare = async () => fill()
+        f.broker.script = (op, b) => (fill(), b.accept(op))
+        let store: Store | undefined
+        try {
+          for (let from = 0; from < orders.length; from += 10) {
+            store = new Store(dir)
+            const engine = f.restart(store)
+            for (const orderId of orders.slice(from, from + 10)) {
+              fill()
+              expect((await engine.cancel(device(), { accountNumber: 'A1', orderId, clientRequestId: id() })).outcome).toBe('accepted')
+            }
+            await expect(engine.preview(device(), { accountNumber: 'A1', order: limitBuy() })).rejects.toThrow('disk is full')
+            engine.stop()
+            store.close()
+            fill()
+          }
+          console.log(`took ${(RESERVE_BYTES - held(dir)) / 1024} KB of ${RESERVE_BYTES / 1024} KB`)
+          expect(f.broker.transmits.map((x) => x.kind)).toEqual(orders.map(() => 'cancel'))
+        } finally {
+          store?.close()
+          f.close()
+        }
+      })
+  })

@@ -7,6 +7,7 @@ import { DEVICE_PERMISSIONS } from '@tasty-desk/core/types'
 import { ensureDir } from './config'
 import { IntentStore } from './orders/intents'
 import { DB_FILE } from './paths'
+import { DiskReserve } from './reserve'
 
 // All server state lives in one SQLite file (WAL mode, so the CLI and a
 // running server can share it). The server polls `meta.devices_rev` and
@@ -254,11 +255,14 @@ type World = 'live' | 'simulator'
 
 export class Store {
   readonly db: Database
+  readonly reserve: DiskReserve
   private candleCaches = new Map<string, CandleCache>()
 
   /** `world`: who opens it, when it must be allowed to (see `refuseOther`) before anything in it changes. */
   constructor(readonly dataDir: string, world?: World) {
     ensureDir(dataDir)
+    this.reserve = new DiskReserve(dataDir)
+    this.reserve.makeRoomToOpen()
     const path = join(dataDir, DB_FILE)
     const fresh = !existsSync(path)
     this.db = new Database(path, { create: true })

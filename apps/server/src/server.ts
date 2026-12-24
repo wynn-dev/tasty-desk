@@ -80,6 +80,8 @@ import { loadTls, type TlsInfo } from './tls'
 import { VERSION } from './version'
 
 const AUTH_TIMEOUT_MS = 15_000
+/** The disk is almost full below this. */
+const DISK_LOW = 500 * 1024 * 1024
 /** above this many buffered bytes a connection counts as congested (quotes coalesce) */
 const SOFT_BUFFER = 256 * 1024
 /** hard cap: Bun closes the socket (client reconnects and resubscribes) */
@@ -122,6 +124,8 @@ export interface DeskServerOptions {
   log?: (line: string) => void
   heartbeatMs?: number
   devicePollMs?: number
+  /** how often the disk is looked at (tests shorten it) */
+  diskPollMs?: number
   /** volatility-surface sampler tuning (tests) */
   surface?: SurfaceOptions
 }
@@ -374,6 +378,8 @@ export class DeskServer {
   private orderLimiter: KeyedRateLimiter
   private cancelLimiter: KeyedRateLimiter
   private timers: ReturnType<typeof setInterval>[] = []
+  /** when each device (and the log) was told that the disk is almost full */
+  private toldDisk = new Map<string, number>()
   private devicesRev = 0
   private secretsRev = 0
   private credBlob: string | undefined
@@ -405,7 +411,7 @@ export class DeskServer {
     // Cancels get their own capacity: a flood of placements never blocks getting out.
     this.cancelLimiter = new KeyedRateLimiter(() => cfg.limits.cancelsPerMinute ?? 120)
     this.engine = new OrderEngine({
-      intents: new IntentStore(opts.store.db),
+      intents: new IntentStore(opts.store.db, opts.store.reserve),
       env: this.session.env,
       broker: () => {
         const b = this.session.brokerage
@@ -444,6 +450,26 @@ export class DeskServer {
       orderBook: (acct) => this.engine.orderBook(acct),
       resynced: (acct) => this.engine.onResynced(acct)
     })
+  }
+
+  /** Keep the space for cancels, and say well before the disk is full that it soon will be: to every device, once a day until there is room. */
+  private checkDisk() {
+    const { reserve } = this.opts.store
+    reserve.fill()
+    const free = reserve.free()
+    if (free > 1.2 * DISK_LOW) this.toldDisk.clear()
+    if (free >= DISK_LOW) return
+    const now = Date.now()
+    const due = (who: string) => now - (this.toldDisk.get(who) ?? 0) >= 86_400_000
+    const alarm: ServerAlarm = {
+      level: 'warning',
+      message: `The server's disk is almost full: ${Math.floor(free / 1024 / 1024)} MB left. Free some space on it: once it is full, new orders and changes are refused and only cancels still work.`,
+      time: now
+    }
+    const to = [...this.conns.values()].filter((c) => c.hears('alarm') && due(c.deviceId))
+    for (const c of to) c.push('alarm', alarm)
+    if (due('log')) this.log(`ALARM (${alarm.level}) ${alarm.message}`)
+    for (const who of ['log', ...to.map((c) => c.deviceId)]) if (due(who)) this.toldDisk.set(who, now)
   }
 
   /** Operator alarm: pushed to every device, logged, audited (best effort). */
@@ -647,6 +673,8 @@ export class DeskServer {
         }
       }, 3600_000)
     )
+    this.checkDisk()
+    this.timers.push(setInterval(() => this.checkDisk(), this.opts.diskPollMs ?? 30_000))
     void this.session.start().catch(() => {})
   }
 

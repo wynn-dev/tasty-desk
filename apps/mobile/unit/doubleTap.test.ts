@@ -96,13 +96,24 @@ const under = (...ids: string[]) => {
   }
   throw new Error(`none of ${ids} is on the screen`)
 }
-/** Down, then up 40 ms later. A click goes to the button the finger went down on, if it is still there. */
+/**
+ * Down, then up `ms` later, with `during` in between. As iOS does it: a click
+ * goes to the button the finger went down on, if that is still there, was on
+ * then and has not been off since.
+ */
 async function tap(...ids: string[]) {
-  const n = under(...ids)
-  if (!n.props.disabled) await act(async () => n.props.onPointerDown?.({}))
-  await wait(40)
+  await hold(40, async () => {}, ...ids)
+}
+async function hold(ms: number, during: () => Promise<unknown>, ...ids: string[]) {
+  const id = under(...ids).props['data-testid']
+  let on = !under(...ids).props.disabled
+  await during()
+  for (let t = 0; t < ms; t += 10) {
+    on &&= !under(...ids).props.disabled
+    await wait(10)
+  }
   const up = under(...ids)
-  if (!up.props.disabled) await act(async () => up.props.onClick?.({}))
+  if (on && !up.props.disabled && up.props['data-testid'] === id) await act(async () => up.props.onClick?.({}))
 }
 /** Two taps on one place, this far apart. */
 async function twice(gap: number, ...ids: string[]) {
@@ -185,11 +196,8 @@ it('a request that takes the place of another under the finger is not approved b
   await show(createElement(ApprovalSheet))
   await act(async () => approvals.set([ask('a'), ask('b')]))
   await wait(1500)
-  await act(async () => under('approval-approve').props.onPointerDown?.({}))
-  // another device answered the first
-  await act(async () => approvals.set([ask('b')]))
-  await wait(30)
-  await act(async () => under('approval-approve').props.onClick?.({}))
+  // another device answered the first; the finger is lifted long after
+  await hold(3000, () => act(async () => approvals.set([ask('b')])), 'approval-approve')
   expect(did.answered).toEqual([])
 })
 
@@ -235,6 +243,22 @@ it('Send under a sheet that just closed, or on a phone just unlocked, is seen an
     expect(did.sent).toEqual([])
   }
   await wait(1000)
+  await tap('ticket-send')
+  expect(did.sent).toEqual(['order'])
+})
+
+it('a finger that went down on Send in its first second does not send, however late it is lifted', async () => {
+  await show(createElement(Ticket, {}))
+  await tap('ticket-review')
+  await wait(900)
+  await hold(3000, async () => {}, 'ticket-send')
+  expect(did.sent).toEqual([])
+})
+
+it.each(GAPS)('after a double tap of %i ms, the first press that means it sends', async (gap) => {
+  await show(createElement(Ticket, {}))
+  await twice(gap, 'ticket-send', 'ticket-review')
+  await wait(2000)
   await tap('ticket-send')
   expect(did.sent).toEqual(['order'])
 })

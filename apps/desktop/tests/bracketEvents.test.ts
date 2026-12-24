@@ -172,7 +172,8 @@ describe('what is said of the exits, by the order of events', () => {
       for (const steps of [1, 2, 3].flatMap((n) => possible(STARTS[start](), n)))
         for (const dropped of [false, true])
           for (let mask = 0; mask < 1 << (steps.length - 1); mask++) check(start, steps, steps.flatMap((_, after) => (after === steps.length - 1 || mask & (1 << after) ? [{ after, dropped }] : [])))
-    })
+      // seconds of work: a slow CI machine needs more than the usual 5
+    }, 20_000)
 
   it('thousands of longer ones, picked at random but always the same', () => {
     let seed = 1

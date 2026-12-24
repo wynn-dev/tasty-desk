@@ -88,7 +88,7 @@ for (const { status, refresh } of [{ status: 400 }, { status: 401 }, { status: 4
       vi.advanceTimersByTime(90_000)
       expect(stub).toHaveBeenCalledTimes(refresh ? 3 : 1)
       expect(String(stub.mock.calls.at(-1)![0])).toEndWith('/oauth/token')
-      expect(session.status).toMatchObject({ api: 'error', apiError: 'Credentials rejected' })
+      expect(session.status).toMatchObject({ api: 'error', apiError: 'tastytrade refused the stored login (Credentials rejected). Run `tdsrv login` on the server.' })
     } finally {
       close()
     }
@@ -112,7 +112,7 @@ it('a refused refresh overrides a partly loaded account list until the login cha
   }) as typeof fetch)
   try {
     await session.start()
-    expect(session.status).toMatchObject({ api: 'error', apiError: 'Credentials rejected' })
+    expect(session.status).toMatchObject({ api: 'error', apiError: 'tastytrade refused the stored login (Credentials rejected). Run `tdsrv login` on the server.' })
     expect(session.brokerage?.isReady).toBe(false)
     vi.advanceTimersByTime(90_000)
     expect(logins).toBe(2)
@@ -159,7 +159,7 @@ for (const status of [503, 401]) {
       } else {
         await expect(api.accounts()).rejects.toThrow('HTTP 401')
         expect(stub).toHaveBeenCalledTimes(3)
-        expect(session.status).toMatchObject({ api: 'error', apiError: 'HTTP 401' })
+        expect(session.status).toMatchObject({ api: 'error', apiError: 'tastytrade refused the stored login (HTTP 401). Run `tdsrv login` on the server.' })
       }
     } finally {
       close()

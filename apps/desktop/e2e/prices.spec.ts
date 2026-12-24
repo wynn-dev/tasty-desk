@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { startSimServer } from '../scripts/sim-server.mjs'
-import { expectConnected, launch, panel, pickSymbol, showTab } from './app'
+import { expectConnected, launch, panel, pickSymbol, showTab, type Launched } from './app'
 
 test('missing prices: positions and fills keep quantities and hide unknown prices', async () => {
   const server = await startSimServer({ preload: '../server/tests/missingPrices.ts' })
@@ -69,4 +69,71 @@ test('missing multiplier keeps the option mark but hides P&L and delta', async (
   } finally {
     await server.stop()
   }
+})
+
+test.describe('ticket prices', () => {
+  let a: Launched
+  test.afterEach(() => a.close())
+
+  test('Limit price: a space is empty, and zero or text that is no plain price is refused, never guessed', async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    const ticket = panel(page, 'ticket')
+    await pickSymbol(ticket, 'AAPL')
+    const price = ticket.locator('.price-row input')
+    const action = ticket.locator('.ticket-actions button')
+    await expect(price).toHaveAttribute('placeholder', /[1-9]/)
+    await ticket.getByRole('button', { name: 'Sell', exact: true }).click()
+    await price.click()
+    await page.keyboard.type(' ')
+    await expect(action).toContainText(/LMT [1-9]/)
+    await page.keyboard.press('Enter')
+    await expect(ticket.getByRole('button', { name: /^Send/ })).toContainText(/LMT [1-9]/)
+    await expect(price).toHaveValue(/^[1-9]/)
+    for (const bad of ['0', '0.00', '1e3', '0x10', '-5', '+5', '1 2', '.']) {
+      await price.fill(bad)
+      await expect(action, bad).toBeDisabled()
+      await expect(action, bad).toContainText('Enter a valid limit price')
+    }
+    // a comma is the decimal sign, and is shown as the point it is read as, like on the iPhone
+    await price.click()
+    await page.keyboard.type('279,5')
+    await expect(price).toHaveValue('279.5')
+    await expect(action).toContainText('LMT 279.50')
+  })
+
+  test('Bid and Ask on a spread: Bid is the lower price and Ask the higher, for a debit and for a credit', async () => {
+    a = await launch()
+    const { page } = a
+    await expectConnected(page)
+    const ticket = panel(page, 'ticket')
+    const price = ticket.locator('.price-row input')
+    const action = ticket.locator('.ticket-actions button')
+    for (const side of ['buy', 'sell'] as const) {
+      await page.evaluate(async (side) => {
+        const t = (window as any).tasty
+        const chain = await t.chain(await t.resolve('SPY'))
+        const exp = chain.expirations[1]
+        // one leg deep in the money: its quote is wide, so Bid and Ask are more than a tick apart
+      const at = Math.floor(exp.strikes.length / 2)
+        const leg = (n: number, side: string) => ({ instrument: { symbol: exp.strikes[n].call, streamerSymbol: exp.strikes[n].callStreamer, instrumentType: chain.instrumentType, underlying: 'SPY', tickSizes: exp.tickSizes ?? chain.tickSizes, multiplier: 100 }, side, ratio: 1 })
+        t.stage({ color: 'red', replace: true, legs: [leg(at - 15, side), leg(at, side === 'buy' ? 'sell' : 'buy')] })
+      }, side)
+      await expect(action).toContainText(side === 'buy' ? ' DB · ' : ' CR · ')
+      await expect(price).not.toHaveAttribute('placeholder', '0.00')
+      // both read off one set of quotes: they move between two clicks otherwise
+      const [bid, ask] = await ticket.evaluate(async (el) => {
+        const press = async (name: string) => {
+          ;[...el.querySelectorAll<HTMLElement>('.chips button')].find((b) => b.textContent === name)!.click()
+          await new Promise((r) => requestAnimationFrame(() => r(null)))
+          return Number(el.querySelector<HTMLInputElement>('.price-row input')!.value)
+        }
+        return [await press('Bid'), await press('Ask')]
+      })
+      expect(bid, side).toBeGreaterThan(0)
+      expect(ask, side).toBeGreaterThan(bid!)
+      await expect(action).toContainText(side === 'buy' ? ' DB · ' : ' CR · ')
+    }
+  })
 })

@@ -2,7 +2,7 @@ import { request } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { noLegReports, legReports } from '../../../packages/core/tests/orderReports'
 import { mapOrder, mapPosition } from '@tasty-desk/core'
-import type { AgentAuditEntry, AgentSettings, Order, OrderRequest, Quote } from '@tasty-desk/core/types'
+import type { AgentAuditEntry, AgentSettings, Order, OrderIntent, OrderRequest, Quote } from '@tasty-desk/core/types'
 import { checkBearer, checkHost, checkOrigin, gateRequest, generateToken, loopbackHosts, maskToken } from '../src/mcp/security'
 import { RateLimiter, checkInstrumentTypes, checkPremium } from '../src/mcp/guards'
 import { callTool, listTools, type AgentEngine, type ApprovalAsk, type ToolContext, type TradingSession } from '../src/mcp/tools'
@@ -334,14 +334,19 @@ describe('tool permissions', () => {
     expect(msft.fillsNote).toBeUndefined()
   })
 
-  it('get_orders keeps the original when a replacement has no status and does not say the change ended', async () => {
+  it.each([false, true])('get_orders keeps the original when a replacement has no status and does not say the change ended (changed by this agent: %s)', async (own) => {
     const { ctx } = toolContext()
+    const uncertain = 'one has no status'
     const snapshot = ctx.session().snapshot('A1')
     const original: Order = { ...limit(1), id: '1', accountNumber: 'A1', underlying: 'AAPL', status: 'Live', cancellable: true, editable: true }
-    const change = { ...original, id: '2', replacesOrderId: '1', status: undefined }
+    const change = { ...original, id: '2', replacesOrderId: '1', status: undefined, uncertain, cancellable: false, editable: false }
     ctx.session().snapshot = () => ({ ...snapshot, orders: [original, change] })
-    const orders = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1' }))
-    expect(orders).toMatchObject([{ id: '1', status: 'Not known whether it still works · change #2 unconfirmed' }, { id: '2', status: 'Status unknown' }])
+    ctx.session().todayOrders = async () => [original, change]
+    if (own) ctx.engine().list = () => [{ id: 'c', accountNumber: 'A1', operation: 'replace', outcome: 'accepted', targetOrderId: '1', broker: { orderId: '2', orders: [{ id: '2', uncertain }] } } as unknown as OrderIntent]
+    for (const status of ['working', 'today']) {
+      const orders = json(await callTool(ctx, 'get_orders', { accountNumber: 'A1', status }))
+      expect(orders).toMatchObject([{ id: '1', status: 'Not known whether it still works · change #2 unconfirmed', cancellable: true }, { id: '2', status: 'Status unknown, unconfirmed' }])
+    }
   })
 
   for (const ended of ['Live', 'Filled', 'Cancelled'] as const)

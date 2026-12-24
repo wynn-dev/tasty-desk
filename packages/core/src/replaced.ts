@@ -2,7 +2,7 @@
 // its place it works no longer, whatever its own last report says. That it was
 // cancelled can be reported long after the new order was, even after that one
 // ended. One place for every list, ticket and check in every app.
-import { QTY_EPS, executedOf, isDone, quantityText, wholeOrder, workingRank, type OrderVersion } from './orderStatus'
+import { QTY_EPS, executedOf, isDone, isTerminal, quantityText, wholeOrder, workingRank, type OrderVersion } from './orderStatus'
 import type { Order, OrderIntent } from './types'
 
 /** What an app knows to follow an order with: every account's orders, and every order action. */
@@ -30,11 +30,14 @@ const keyOf = (accountNumber: string, id: string) => `${accountNumber}:${id}`
 
 /**
  * What took the place of each order. Only a report of the new order counts, not
- * the change that was sent for it, and not one that was rejected.
+ * the change that was sent for it, and not one that was rejected. That
+ * tastytrade accepted a change from here says that the new order was taken on
+ * only once that order has a status we know and its reports are not in doubt.
  */
 export function replacements({ orders, intents }: Seen) {
   const states = new Map<string, OrderVersion>()
   const takenOn = new Set<string>()
+  const accepted = new Set<string>()
   const after = new Map<string, Set<string>>()
   const see = (key: string, v: OrderVersion) => states.set(key, later(states.get(key), v)!)
   const link = (accountNumber: string, from: string, to: string) => {
@@ -53,7 +56,7 @@ export function replacements({ orders, intents }: Seen) {
     const to = i.broker?.orderId
     if (i.operation !== 'replace' || i.outcome !== 'accepted' || !from || !to) continue
     link(i.accountNumber, from, to)
-    takenOn.add(keyOf(i.accountNumber, to))
+    accepted.add(keyOf(i.accountNumber, to))
   }
 
   /** Was this order taken on? Undefined when that is unknown. */
@@ -64,7 +67,8 @@ export function replacements({ orders, intents }: Seen) {
     const v = states.get(key)
     if (!v) return false
     if ((!v.uncertain && !v.notFound && workingRank(v.status)) || v.status === 'Filled' || executedOf(v) > QTY_EPS) return true
-    return v.status === 'Rejected' || v.notFound ? false : takenOn.has(key) || undefined
+    if (v.status === 'Rejected' || v.notFound) return false
+    return takenOn.has(key) || (accepted.has(key) && !v.uncertain && isTerminal(v.status)) || undefined
   }
 
   const successor = ({ accountNumber, id }: OrderId): Successor | undefined => {

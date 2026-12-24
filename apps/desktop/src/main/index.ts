@@ -151,10 +151,12 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   const prev = intents.get(raw.id)
   if (prev && prev.updatedAt > raw.updatedAt) return prev
   const i = { ...shownIntent(prev, raw, me, sentHere().find((a) => a.id === raw.id)), stopped: givenUp.has(raw.id) || undefined }
-  // Not sent so far, but that is certain only once the review has expired.
-  if (i.outcome === 'unknown' && raw.outcome === 'reviewed') askLater(i)
   if (i.own) store.updateSent(i.id, (a) => keptSend(a, i, store.server?.serverId))
   intents.set(i.id, i)
+  if (i.outcome === 'unknown' && raw.outcome === 'reviewed') {
+    unsettled.add(i.id)
+    askAgain()
+  } else unsettled.delete(i.id)
   if (intents.size > MAX_INTENTS) {
     const oldest = [...intents.values()]
       .filter((x) => !unresolved(x))
@@ -168,16 +170,25 @@ function noteIntent(raw: OrderIntent): OrderIntent {
   return i
 }
 
-const later = new Map<string, NodeJS.Timeout>()
-/** Look a send whose answer was lost up again when its review has expired. Offline, the next connection does. */
-function askLater(i: OrderIntent) {
-  clearTimeout(later.get(i.id))
-  const at = setTimeout(() => {
-    later.delete(i.id)
+/** Lost sends of which the server has only the review: not sent so far, but until the server says that it expired they still may be. */
+const unsettled = new Set<string>()
+const ASK_AGAIN_MS = 5000
+let askTimer: NodeJS.Timeout | undefined
+/** Read them again every few seconds until the server settles each. Not while locked or offline: unlocking and the next connection go on with it. */
+function askAgain() {
+  if (askTimer || !unsettled.size || lock.isLocked || link.client?.state !== 'ready') return
+  askTimer = setTimeout(async () => {
+    askTimer = undefined
     const c = link.client
-    if (c?.state === 'ready' && intents.get(i.id)?.outcome === 'unknown') void ask(c, i.id, 'intents.get').catch(() => {})
-  }, Math.max(1000, i.expiresAt - Date.now() + 500))
-  later.set(i.id, at)
+    if (lock.isLocked || c?.state !== 'ready') return
+    const ids = [...unsettled].filter((id) => intents.get(id)?.outcome === 'unknown')
+    // what is still not settled comes back with its answer
+    unsettled.clear()
+    await fourAtATime(ids, async (id) => {
+      await ask(c, id, 'intents.get').catch(() => unsettled.add(id))
+    })
+    askAgain()
+  }, ASK_AGAIN_MS)
 }
 
 /** Has everything the server knows of the actions so far arrived on this connection? */
@@ -415,6 +426,7 @@ const lock = new AppLock(
       const visible = results.filter((r) => (resultFadeAt(r) ?? 0) > start)
       for (const r of visible) r.unlockedAt = unlockedAt
       if (visible.length) broadcast(EVT.results, resultsHere())
+      askAgain()
     }
     for (const item of deskCommands) item.enabled = !s.locked
     broadcast(EVT.lock, s)
@@ -655,6 +667,7 @@ function setupLink() {
       for (const i of [...intents.values()])
         if (i.outcome === 'unknown' || i.outcome === 'pending' || (i.operation === 'cancel' && cancelWaiting(i)) || unseenFailure(i) || ((ownWorkingOrder(i) || (i.followed && i.operation === 'bracket')) && !tracked.has(i.id)))
           void ask(c, i.id, 'intents.get').catch(() => {})
+      askAgain()
       pushStatus()
     })
     c.on('account', (a) => c === link.client && noteAccount(a))

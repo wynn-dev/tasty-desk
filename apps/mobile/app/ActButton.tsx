@@ -1,6 +1,7 @@
 // Every button that sends, approves or confirms goes through here, and takes
 // only a press that means it (lib/press.ts). Dim until it takes one.
-import { useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
+import type { One } from 'one'
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SEEN_MS } from '../lib/answers'
 import { pressRule } from '../lib/press'
 import { useVisible } from './visible'
@@ -22,10 +23,16 @@ export function usePress(terms: string, on: boolean) {
   return { rule, ready }
 }
 
-type Props = Omit<ComponentProps<'button'>, 'type' | 'onClick' | 'onPointerDown' | 'onPointerCancel'> & {
+interface Props {
   terms: string
   /** how many of the open sheets it stands on or under without being covered (`useVisible`) */
   sheets?: number
+  className: string
+  style?: One.CSSProperties
+  disabled?: boolean
+  children: ReactNode
+  'data-testid': string
+  'aria-label'?: string
   onAct: () => void
 }
 

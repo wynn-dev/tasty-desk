@@ -9,7 +9,7 @@ import type { Order } from '../src/shared/types'
 let orders: Order[]
 vi.hoisted(() => vi.stubGlobal('window', { addEventListener: () => {}, tasty: { on: () => {} } }))
 vi.mock('../src/renderer/src/store/app', () => ({
-  useAccount: () => ({ orders }), useIntents: () => new Map(), useSettings: () => ({}), useLacks: () => false
+  useAccount: () => ({ orders }), useStatus: () => null, useIntents: () => new Map(), useSettings: () => ({}), useLacks: () => false
 }))
 
 function rows(...list: Order[]): string[] {

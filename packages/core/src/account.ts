@@ -481,15 +481,21 @@ export class AccountStore {
   private install(balances: Balances, positions: Position[], orders: Order[], asOf: number) {
     if (!this.balances || (ts(balances.updatedAt) ?? Infinity) >= (ts(this.balances.updatedAt) ?? 0)) this.balances = balances
     this.installPositions(positions, asOf)
-    const seen = new Set<string>()
+    this.installOrders(orders, asOf, true)
+  }
+
+  /** A complete live list. Only a full account resync invalidates outstanding reads. */
+  installOrders(orders: Order[], asOf: number, resync = false) {
+    if (this.disposed) return
     for (const o of orders) {
-      seen.add(o.id)
-      this.mergeOrder(o, 'rest', asOf)
+      if (this.mergeOrder(o, 'rest', asOf) && !resync) this.emit()
     }
-    // The first list of a session is asked about all that was working in the one before, too.
-    if (!this.listedSeq) for (const id of this.fills.open?.() ?? []) this.relist(id)
-    this.listedSeq = ++this.markSeq
-    this.listAsked = asOf
+    if (resync) {
+      // The first list of a session is asked about all that was working in the one before, too.
+      if (!this.listedSeq) for (const id of this.fills.open?.() ?? []) this.relist(id)
+      this.listedSeq = ++this.markSeq
+      this.listAsked = asOf
+    }
     this.checkList(orders, asOf)
   }
 

@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isDone, isUnconfirmed, orderStatus, orderStatusText, wholeOrder } from '@tasty-desk/core/orderStatus'
 import { canChangeOrder } from '@tasty-desk/core/orders'
-import { contractOf, doubtText, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
+import { contractOf, doubtText, orderListNotice, orderPrices, withKnownEffect } from '@tasty-desk/core/orderWords'
 import { replacedText, replacements } from '@tasty-desk/core/replaced'
 import { intentTerms } from '@shared/terms'
 import { noticeWords } from '@shared/results'
@@ -15,7 +15,7 @@ import { Confirm } from '../components/Confirm'
 import { cleanError, Empty, LinkPicker, Seg, Toolbar } from '../components/common'
 import { fmtExact, fmtFill, fmtLeft, fmtTimeET } from '../format'
 import { ENV_NAME, frozenPrice, mayBeOut } from '../orders'
-import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings } from '../store/app'
+import { linkTo, putIntent, useAccount, useIntents, useLacks, useSettings, useStatus } from '../store/app'
 import type { BaseParams, PanelProps } from './types'
 
 export interface OrdersParams extends BaseParams {
@@ -467,6 +467,7 @@ function InFlight({ account }: { account?: string }) {
 export function Orders({ params, update }: PanelProps<OrdersParams>) {
   const { orders, accountNumber, selected } = useAccount()
   const account = accountNumber ?? selected
+  const warning = orderListNotice(useStatus(), account)
   const filter = params.filter ?? 'working'
   const intents = useIntents()
   const { replacedBy, maybeReplacedText, works } = useMemo(() => replacements({ orders, intents: [...intents.values()] }), [orders, intents])
@@ -511,6 +512,7 @@ export function Orders({ params, update }: PanelProps<OrdersParams>) {
         </button>
       </Toolbar>
       <div className="notices">
+        {warning && <div className="warn-box">{warning}</div>}
         <InFlight account={account} />
       </div>
       {asking && <CancelDialog targets={asking} onClose={() => setAsking(null)} />}

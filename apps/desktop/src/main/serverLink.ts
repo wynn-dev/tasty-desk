@@ -236,6 +236,7 @@ export class ServerLink {
       marketDataError: connected ? s?.marketDataError : undefined,
       account: connected ? (s?.account ?? 'disconnected') : 'disconnected',
       accountError: connected ? s?.accountError : undefined,
+      staleOrders: s?.staleOrders,
       server
     }
   }

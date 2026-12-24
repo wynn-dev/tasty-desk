@@ -280,7 +280,7 @@ export class ServerSession {
     this.retryTimer = null
     this.brokerage?.stop()
     this.brokerage = null
-    this.setStatus({ api: 'disconnected', account: 'disconnected', apiError: undefined, accountError: undefined })
+    this.setStatus({ api: 'disconnected', account: 'disconnected', apiError: undefined, accountError: undefined, staleOrders: undefined })
     if (this.stopped) return
     await this.launch()
   }

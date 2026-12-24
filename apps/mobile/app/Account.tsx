@@ -3,6 +3,7 @@
 // change-price, then filled today).
 import { nameOf } from '@tasty-desk/core/symbols'
 import { filledNothing, isUnconfirmed, orderStatus } from '@tasty-desk/core/orderStatus'
+import { orderListNotice } from '@tasty-desk/core/orderWords'
 import { replacements } from '@tasty-desk/core/replaced'
 import type { Instrument, Order, Position } from '@tasty-desk/core/types'
 import * as UI from 'one/ui'
@@ -294,6 +295,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const a = useStore(account)
   const c = useStore(conn)
   const gate = tradeGate(c)
+  const warning = orderListNotice(c.status, a?.accountNumber)
   /** the working order opened in place, by a tap */
   const [opened, setOpened] = useState<string>()
   const known = useStore(intents)
@@ -303,6 +305,7 @@ export function Orders({ testID = 'orders' }: { testID?: string }) {
   const done = over.slice(0, 50).map((o) => ({ o, replacement: replacementOf(o, { orders, intents: known }) }))
   return (
     <div className="col scroll grow" data-testid={testID}>
+      {warning ? <div className="banner bannerWarn">{warning}</div> : null}
       <Unresolved />
       {!gate.canModify && gate.reason && working.length ? <div className="banner bannerWarn">{gate.reason}</div> : null}
       <span className="lbl" style={{ padding: '10px 12px 4px' }}>

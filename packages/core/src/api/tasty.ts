@@ -252,7 +252,7 @@ const MAX_PAGES = 50
 // ----------------------------------------------------------------- service
 
 export class TastyApi {
-  constructor(readonly t: Transport) {}
+  constructor(readonly t: Transport, private onLiveRead?: (acct: string) => (complete: boolean) => void) {}
 
   async accounts(): Promise<Account[]> {
     const r = await this.t.request('GET', '/customers/me/accounts')
@@ -282,6 +282,17 @@ export class TastyApi {
    * and makes the list incomplete.
    */
   async orderPages(acct: string, list: 'orders' | 'orders/live', query: Record<string, string | number> = {}): Promise<ScanResult> {
+    const done = list === 'orders/live' ? this.onLiveRead?.(acct) : undefined
+    let result: ScanResult | undefined
+    try {
+      result = await this.pages(acct, list, query)
+      return result
+    } finally {
+      done?.(result?.complete ?? false)
+    }
+  }
+
+  private async pages(acct: string, list: string, query: Record<string, string | number>): Promise<ScanResult> {
     const path = `/accounts/${enc(acct)}/${list}`
     const orders: Order[] = []
     const seen = new Set<string>()

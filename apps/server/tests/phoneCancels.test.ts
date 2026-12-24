@@ -450,7 +450,7 @@ for (const [target, place] of Object.entries({ 'an order': single, 'a bracket': 
   })
 
 it('an order that filled completely is not offered for cancel, whatever status it still has', () => {
-  const o = (id: string, status: string, remainingQuantity: number) => ({ id, status, accountNumber: A1, complexOrderId: '9', legs: [{ quantity: 10, remainingQuantity }] }) as Order
+  const o = (id: string, status: string, remainingQuantity: number) => ({ id, status, accountNumber: A1, complexOrderId: '9', legs: [{ symbol: 'AAPL', action: 'Buy to Open', quantity: 10, remainingQuantity }] }) as Order
   const orders = [o('1', 'Live', 0), o('2', 'Live', 6), o('3', 'Contingent', 10), o('4', 'Cancelled', 10)]
   expect(orders.filter(app.isWorking).map((x) => x.id)).toEqual(['2', '3'])
   expect(app.bracketMates(orders[1], orders).map((x) => x.id)).toEqual(['3'])
@@ -1449,11 +1449,9 @@ describe('one report of an exit that reads as filled, then the full answer', () 
   const EXITS = { 'one leg': [leg('AAPL', 'Equity')], 'two legs': [leg('AAPL', 'Equity'), leg('AAPL  270115P00100000', 'Equity Option')] }
   const without = (...fields: string[]) => ([first, ...rest]: RawLeg[]) => [Object.fromEntries(Object.entries(first).filter(([k]) => !fields.includes(k))), ...rest]
   const LACKS = { nothing: without(), 'the action': without('action'), 'the symbol': without('symbol'), 'the action and the symbol': without('action', 'symbol'), 'a whole leg': (legs: RawLeg[]) => legs.slice(1) }
-  /** It says itself that all 10 filled, and the full answer says 6: what a report says filled is never taken back, so this much still counts. */
-  const STAYS: Record<string, number> = { 'one leg, nothing': 10, 'one leg, the action': 10, 'one leg, the symbol': 10, 'one leg, the action and the symbol': 10, 'two legs, nothing': 20, 'two legs, the action': 20, 'two legs, the symbol': 16, 'two legs, the action and the symbol': 16, 'two legs, a whole leg': 20 }
   const CASES = Object.entries(EXITS).flatMap(([size, exit]) => Object.entries(LACKS).flatMap(([lacks, omit]) => [10, 6].flatMap((said) => ['Cancelled', 'Filled'].map((so) => ({ size, exit, lacks, omit, said, so })))))
 
-  it.each(CASES)('$size, Filled for $said of 10, lacking $lacks: then it is $so', async ({ size, exit, lacks, omit, said, so }) => {
+  it.each(CASES)('$size, Filled for $said of 10, lacking $lacks: then it is $so', async ({ exit, lacks, omit, said, so }) => {
     const [{ bracketExits }, mac, phone] = [await import('@tasty-desk/core/brackets'), await import(join(import.meta.dir, '../../desktop/src/main/uncertain.ts')), await load('brackets')]
     const f = fixture()
     const store = new AccountStore('A1', null as never, null as never, () => [], () => {})
@@ -1493,7 +1491,8 @@ describe('one report of an exit that reads as filled, then the full answer', () 
 
       store.observeOrder(report(profit, 3, { status: so, legs: of(so === 'Filled' ? 0 : 4) }), store.readMark)
       const all = 10 * exit.length
-      const filled = so === 'Filled' ? all : ((said === 10 && STAYS[`${size}, ${lacks}`]) || 6 * exit.length)
+      // A report that itself lists a leg with all 10 filled is never taken back, also where it doesn't name the leg: the order does.
+      const filled = so === 'Filled' || (said === 10 && omit(of(0)).length) ? all : 6 * exit.length
       expect(now().uncertain).toBeUndefined()
       expect(now().legs.reduce((a, l) => a + l.quantity - l.remainingQuantity!, 0)).toBe(filled)
       const row = intent().broker!.orders.find((o) => o.id === String(profit.id))!

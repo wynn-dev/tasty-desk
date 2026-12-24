@@ -369,7 +369,7 @@ async function cmdInit(a: Args) {
   if (env !== 'simulator' && !hasLogin) out(`Next: tdsrv login${configFlag(a)}`)
   const then = env !== 'simulator' && !hasLogin ? 'Then' : 'Next'
   if (has(a, 'no-read-only')) out(`${then}: tdsrv start${configFlag(a)}   (${switchedOn ? 'read-only stays on until it is switched off in the app' : 'orders can be sent by devices with the trade permission'})`)
-  else out(`${then}: tdsrv start --read-only   (or: tdsrv service install -- --read-only)`)
+  else out(`${then}: tdsrv start --read-only${configFlag(a)}   (or: tdsrv service install${configFlag(a)} -- --read-only)`)
 }
 
 async function readSecret(file: string | undefined, prompt: string): Promise<string> {

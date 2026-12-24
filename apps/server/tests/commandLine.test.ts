@@ -187,17 +187,20 @@ describe('init says what is so', () => {
   const next = (out: string) => out.split('\n').filter((l) => /^(Next|Then): /.test(l))
 
   it('names the steps that are left: a login only when none is stored, and no --read-only after --no-read-only', async () => {
-    expect(next(await init())).toEqual([expect.stringMatching(/^Next: tdsrv login/), expect.stringMatching(/^Then: tdsrv start --read-only /)])
+    // Each line names the folder that was just set up, so following it doesn't start the default folder's server.
+    const folder = ` --config ${JSON.stringify(cfg())}`
+    const readOnly = `tdsrv start --read-only${folder}   (or: tdsrv service install${folder} -- --read-only)`
+    expect(next(await init())).toEqual([`Next: tdsrv login${folder}`, `Then: ${readOnly}`])
     expect(next(await init('--force', '--no-read-only'))).toEqual([expect.stringMatching(/^Next: tdsrv login/), expect.stringMatching(/^Then: tdsrv start --config \S+   \(orders can be sent/)])
     await login()
     const out = await init('--force', '--no-read-only')
     expect(out).toContain('Login      stored (kept)')
     expect(next(out)).toEqual([expect.stringMatching(/^Next: tdsrv start --config \S+   \(orders can be sent/)])
     expect(next(out).join()).not.toContain('--read-only')
-    expect(next(await init('--force'))).toEqual([expect.stringMatching(/^Next: tdsrv start --read-only /)])
+    expect(next(await init('--force'))).toEqual([`Next: ${readOnly}`])
     // The simulator has no login.
     const sim = await tdsrv('init', '--env', 'simulator', '--config', join(root, 'sim'), '--yes')
-    expect(next(sim.out)).toEqual([expect.stringMatching(/^Next: tdsrv start --read-only /)])
+    expect(next(sim.out)).toEqual([expect.stringMatching(/^Next: tdsrv start --read-only --config \S+   \(or: tdsrv service install --config \S+ -- --read-only\)$/)])
   })
 
   it('--no-read-only says that read-only is still on when an app switched it on, and how to turn it off', async () => {

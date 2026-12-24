@@ -66,7 +66,8 @@ function retryAfter(res: Response): number {
   if (!value) return 0
   return (/^\d+$/.test(value) ? Date.now() + Number(value) * 1000 : Date.parse(value)) || 0
 }
-const backoff = (attempt: number) => Math.min(8000, 300 * 2 ** attempt) * (0.5 + Math.random())
+const MAX_BACKOFF_MS = 8000
+const backoff = (attempt: number) => Math.min(MAX_BACKOFF_MS, 300 * 2 ** attempt) * (0.5 + Math.random())
 
 function parseError(status: number, body: any): ApiError {
   const err = body?.error ?? body
@@ -124,6 +125,17 @@ export class HttpTransport implements Transport {
 
   get base() {
     return this.baseOverride ?? HOSTS[this.env].api
+  }
+
+  /**
+   * Wait before asking again after a 429 or 5xx. False when tastytrade asked
+   * for a longer wait than that: asking sooner would only make it longer.
+   */
+  private async pause(status: number, attempt: number): Promise<boolean> {
+    const asked = status === 429 ? this.retryAt - Date.now() : 0
+    if (asked > MAX_BACKOFF_MS) return false
+    await sleep(Math.max(asked, backoff(attempt)))
+    return true
   }
 
   close() {
@@ -193,10 +205,7 @@ export class HttpTransport implements Transport {
         this.token = { value: body.access_token, expiresAt: Date.now() + (Number.isFinite(ttl) && ttl > 0 ? ttl : 900_000) }
         return body.access_token
       }
-      if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed) {
-        await sleep(backoff(attempt))
-        continue
-      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed && (await this.pause(res.status, attempt))) continue
       // 400/401 here means the refresh token or secret is bad. Do not loop:
       // repeated failed logins get the IP blocked for hours.
       const err = parseError(res.status, body)
@@ -278,10 +287,7 @@ export class HttpTransport implements Transport {
         }
         return body as T
       }
-      if (idempotent && (res.status === 429 || res.status >= 500) && attempt < 4 && !this.closed) {
-        await sleep(backoff(attempt))
-        continue
-      }
+      if (idempotent && (res.status === 429 || res.status >= 500) && attempt < 4 && !this.closed && (await this.pause(res.status, attempt))) continue
       const err = parseError(res.status, body)
       if (!idempotent && (res.status >= 500 || res.status === 408))
         throw new ApiError(err.message, err.status, err.code, err.errors, true, body)

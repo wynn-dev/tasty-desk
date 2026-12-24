@@ -6,7 +6,7 @@
 //   fill [type]                    it fills
 //   part [type]                    four tenths of it fill
 //   change <type> <new type> <price>   it is changed on tastytrade's own site
-//   refuse [type]                  a change of it made there is rejected
+//   refuse [type] [incomplete]     a change is rejected, optionally with its status missing
 //   end [type]                     it is cancelled there
 //   lose                           the next change sent from an app gets no answer, and never arrives
 //   hold                           the report of the next cancelled order is held back
@@ -42,10 +42,16 @@ try {
       const body = { 'order-type': to, 'time-in-force': o['time-in-force'], ...(to === 'Stop' ? { 'stop-trigger': price } : { price, 'price-effect': o.legs[0].action.startsWith('Buy') ? 'Debit' : 'Credit' }) }
       return sim.request('PUT', `/accounts/${ACCOUNT}/orders/${o.id}`, { body })
     },
-    refuse: (type) => {
+    refuse: (type, incomplete) => {
       const o = works(type)
       const id = sim.number('order', 1000)
       const refused = { ...o, id, 'external-identifier': undefined, status: 'Rejected', 'reject-reason': 'Exchange closed', 'replaces-order-id': o.id, 'updated-at': Date.now() + 1 }
+      if (incomplete) {
+        delete refused.status
+        delete refused['reject-reason']
+        refused.cancellable = refused.editable = false
+        refused.legs = o.legs.map((l) => ({ ...l, 'remaining-quantity': '0' }))
+      }
       sim.orders.set(id, refused)
       push('Order', refused)
     },

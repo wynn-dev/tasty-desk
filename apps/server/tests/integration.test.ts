@@ -334,7 +334,7 @@ describe('orders, permissions and read-only (protocol v2)', () => {
           'replaces-order-id': original.id, status, editable: false, cancellable: false, legs: [{ ...leg, 'remaining-quantity': '0', fills: [] }]
         })
         next.status = 'Rejected'
-        await session.brokerage!.getOrder(A1, String(next.id))
+        await waitFor(() => session.brokerage!.store(A1).order(String(next.id))?.status === 'Rejected', 5000, 'automatic read of the rejected change')
         const orders = await client.call('account.todayOrders', { accountNumber: A1 })
         expect(workingOrders({ orders, intents: [] }).map((o) => o.id)).toContain(String(original.id))
         expect(orders.find((o) => o.id === String(next.id))?.status).toBe('Rejected')

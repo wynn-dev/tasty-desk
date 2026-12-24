@@ -619,7 +619,7 @@ export class AccountStore {
     const doubt = prev?.uncertain
     const short = lacks(o, legs)
     const wasShort = prev && lacks(prev, legs)
-    const full = !short && !unreadOf(o).length
+    const full = !short && rank(o.status) > 0 && !unreadOf(o).length
     if (!short && !unreadOf(o, ['legs', 'quantity']).length && (fresh || o.status === 'Filled')) this.sized.add(o.id)
     // The answer that ends a doubt.
     const clears = !!doubt && fresh && full && verdict !== 'conflict'
@@ -632,7 +632,9 @@ export class AccountStore {
     // The report that has the legs stays the record. What a later one says otherwise is named: a cancel's review compares this text.
     const later = prev && !past && !take ? (Object.keys(TERMS) as (keyof typeof TERMS)[]).filter((f) => (o[f] ?? prev[f]) !== prev[f]).map((f) => `, and ${TERMS[f]} is ${o[f]} in the last one`) : []
     const lacking = wasShort ?? short
-    const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? this.unsized(merged, legs))
+    // A missing status may be the last stream report. Ask for the order even when its size is known.
+    const unreadStatus = !rank(merged.status) ? "the status can't be read" : undefined
+    const why = clears ? undefined : lacking ? lacking + later.join('') : ((past ? behind : tied ? differ(prev, o) : undefined) ?? unreadStatus ?? this.unsized(merged, legs))
     if (why) merged = inDoubt(merged, why, legs)
     else if (doubt && !clears && take) merged = { ...merged, uncertain: doubt, missingLegs: prev.missingLegs }
     let settled = false
@@ -665,7 +667,7 @@ export class AccountStore {
     if (settled) merged = { ...merged, settled: true }
     else if (merged.settled && this.orderConflicts.has(o.id)) merged = { ...merged, settled: undefined }
     // The apps get only how an order is now: that a change's new order was taken on, and so ended the old one, stays on it.
-    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v?.status && !isDone(v)))) merged = { ...merged, takenOn: true }
+    if (merged.replacesOrderId && !merged.takenOn && isDone(merged) && (prev?.takenOn || [prev, o].some((v) => v && workingRank(v.status) && !isDone(v)))) merged = { ...merged, takenOn: true }
     // An order that is not listed gets there only by news: the stream, or a read
     // asked for since it left and since the last resync, and once it left only by
     // a version that is not older. Tastytrade's answer to our own request always

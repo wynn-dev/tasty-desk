@@ -1717,6 +1717,41 @@ describe('zero remaining without a status', () => {
   const accountNumber = 'A1'
   const requested = (o: ReturnType<typeof rawOrder>) => ({ data: { ...o, status: 'Cancel Requested', cancellable: false, 'updated-at': o['updated-at'] + 10 } })
 
+  it('a change made elsewhere leaves the original visible until the automatic read confirms rejection', async () => {
+    d = await desk()
+    const o = rawOrder()
+    const next = rawOrder({ 'replaces-order-id': o.id, status: 'Contingent' })
+    d.broker.orders.push(o, next)
+    d.socket().push('Order', o)
+    d.socket().push('Order', next)
+    Object.assign(next, { status: 'Rejected', cancellable: false, editable: false, 'updated-at': next['updated-at'] + 10 })
+    next.legs[0]['remaining-quantity'] = '0'
+    const id = String(next.id)
+    const held = d.hold(id)
+    d.socket().push('Order', { ...next, status: undefined })
+    const { orders } = d.brokerage.snapshot(accountNumber)
+    const pending = replacements({ orders, intents: [] })
+    const original = orders.find((x) => x.id === String(o.id))!
+    expect(pending.works(original)).toBe(true)
+    expect(pending.maybeReplacedBy(original)).toBe(id)
+    expect(d.calls).toContain(`GET orders/${id}`)
+    held.release()
+    const store = d.brokerage.store(accountNumber)
+    await until(() => store.order(id)?.status === 'Rejected' && !store.unclear(id))
+    const settled = d.brokerage.snapshot(accountNumber).orders
+    expect(settled.filter(replacements({ orders: settled, intents: [] }).works).map((x) => x.id)).toEqual([original.id])
+  })
+
+  it('a cancellation elsewhere is read automatically so a close can be reviewed', async () => {
+    d = await desk([], undefined, [long(10)])
+    const o = rawOrder({ status: 'Cancelled', cancellable: false, editable: false })
+    o.legs[0]['remaining-quantity'] = '0'
+    d.broker.orders.push(o)
+    d.socket().push('Order', { ...o, status: undefined })
+    await until(() => d!.brokerage.store(accountNumber).order(String(o.id))?.status === 'Cancelled')
+    expect((await d.engine.preview(device(), close())).review).toBe('reviewed')
+  })
+
   for (const omit of [false, true]) {
     const report = (o: ReturnType<typeof rawOrder>) => d!.socket().push('Order', omit ? { ...o, status: undefined } : o)
     const how = omit ? 'status omitted' : 'status present'
@@ -1740,7 +1775,7 @@ describe('zero remaining without a status', () => {
         expect(d!.engine.view(review.id)?.broker?.status).toBe('Cancelled')
         expect(d!.engine.view(cancel.id)).toMatchObject({ outcome: 'accepted', broker: { cancelResult: 'cancelled' } })
       }
-      await d.brokerage.getOrder(accountNumber, orderId)
+      await until(() => d!.brokerage.store(accountNumber).order(orderId)?.status === 'Cancelled')
       check()
       await restart([o])
       check()
@@ -1757,8 +1792,7 @@ describe('zero remaining without a status', () => {
       Object.assign(next, { status: 'Rejected', 'reject-reason': 'exchange rejected change', cancellable: false, editable: false, 'updated-at': next['updated-at'] + 10 })
       next.legs[0]['remaining-quantity'] = '0'
       report(next)
-      await d.brokerage.getOrder(accountNumber, String(next.id))
-      await d.brokerage.getOrder(accountNumber, String(o.id))
+      await until(() => d!.brokerage.store(accountNumber).order(String(next.id))?.status === 'Rejected')
       const { orders } = d.brokerage.snapshot(accountNumber)
       expect(orders.filter(replacements({ orders, intents: d.engine.list() }).works).map((x) => x.id)).toContain(String(o.id))
       expect(d.engine.view(review.id)).toMatchObject({ outcome: 'rejected', broker: { status: 'Rejected' } })
@@ -1774,7 +1808,7 @@ describe('zero remaining without a status', () => {
         const other = rawOrder({ status: 'Cancelled', cancellable: false, editable: false, legs: [{ ...target.legs[0], quantity: '10', 'remaining-quantity': '0' }] })
         d.broker.orders.push(other)
         report(other)
-        await d.brokerage.getOrder(accountNumber, String(other.id))
+        await until(() => d!.brokerage.store(accountNumber).order(String(other.id))?.status === 'Cancelled')
         intercept((m, p) => m === 'DELETE' && d!.sent.push(`${m} ${p}`) && requested(target))
         expect((await sendNow(review)).outcome).toBe('accepted')
         expect(d.sent).toHaveLength(1)

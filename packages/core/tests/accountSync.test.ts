@@ -666,6 +666,23 @@ describe('an order whose reports disagree is uncertain until a full read asked f
     }
   }
 
+  it('asks once for a previously read order whose last stream report omitted its status', () => {
+    const { s, asked, tell, read } = store()
+    read(both())
+    const end = both({ status: undefined, 'updated-at': 200, legs: [leg('AAPL', { 'remaining-quantity': '0' }), leg(OPTION, { 'remaining-quantity': '0' })] })
+    tell(end)
+    tell(end)
+    const [pending] = JSON.parse(JSON.stringify(s.snapshot().orders))
+    expect(pending.status).toBeUndefined()
+    expect(orderStatusText(pending)).toBe('Status unknown, unconfirmed')
+    expect(executedOf(pending)).toBe(0)
+    expect(asked).toEqual(['7'])
+    read({ ...end, status: 'Cancelled' })
+    expect(s.unclear('7')).toBe(false)
+    expect(s.order('7')?.status).toBe('Cancelled')
+    s.dispose()
+  })
+
   it.each([
     ['leaves out a leg', { 'updated-at': 200, legs: [leg('AAPL')] }, `one leaves out Buy to Open ${OPTION}`],
     ['is for less of a leg', { 'updated-at': 200, legs: [leg('AAPL', { quantity: '0.5', 'remaining-quantity': '0.5' }), leg(OPTION)] }, 'Buy to Open AAPL is for 0.5 in one and 1 in another'],

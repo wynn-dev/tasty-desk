@@ -95,8 +95,8 @@ export const quantityText = (x: number) => x.toFixed(8).replace(/\.?0+$/, '')
 
 /** `orderStatus` in words: a finished order that filled in part says so ("Rejected, 1 of 2 filled"), and one whose reports disagree ("Live, unconfirmed"). */
 export function orderStatusText(v: OrderVersion): string {
-  if (v.uncertain) return `${orderStatus(v)}, unconfirmed`
-  const status = orderStatus(v)
+  const status = orderStatus(v) || 'Status unknown'
+  if (v.uncertain) return `${status}, unconfirmed`
   const filled = executedOf(v)
   if (status === 'Filled' || !isTerminal(status) || filled <= QTY_EPS) return status
   const total = v.legs ? v.legs.reduce((a, l) => a + l.quantity, 0) : v.quantity

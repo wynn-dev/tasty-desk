@@ -19,6 +19,7 @@ import type {
   OrderIntent,
   PriceEffect
 } from '@tasty-desk/core/types'
+import type { DiskReserve } from '../reserve'
 
 // Persistence for reviewed order intents. Rows are written before anything
 // is sent; the dispatch claim is a conditional UPDATE so exactly one caller
@@ -378,7 +379,15 @@ export class IntentStore {
    */
   private working = new Map<string, { account: string; ids: string[] }>()
 
-  constructor(private db: Database) {}
+  constructor(
+    private db: Database,
+    readonly reserve?: DiskReserve
+  ) {}
+
+  /** Save something of an intent. Only a cancel gets the space kept for a full disk. */
+  saving<T>(op: IntentOperation, fn: () => T): T {
+    return op === 'cancel' && this.reserve ? this.reserve.forCancel(fn) : fn()
+  }
 
   insert(r: IntentRow) {
     this.db
@@ -715,10 +724,12 @@ export class IntentStore {
   /** Record what happened to a claimed intent, if it still is as `from` was read. */
   finish(from: IntentRow, dispatch: IntentDispatch, broker: IntentBroker | undefined, error: string | undefined): boolean {
     this.stillWorking(from, { dispatch, broker })
-    return (
-      this.db
-        .query('UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ? WHERE id = ? AND dispatch IS ? AND broker IS ?')
-        .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, Date.now(), from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null).changes === 1
+    return this.saving(
+      from.operation,
+      () =>
+        this.db
+          .query('UPDATE intents SET dispatch = ?, broker = ?, error = ?, updated_at = ? WHERE id = ? AND dispatch IS ? AND broker IS ?')
+          .run(dispatch, broker ? JSON.stringify(broker) : null, error ?? null, Date.now(), from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null).changes === 1
     )
   }
 
@@ -735,7 +746,7 @@ export class IntentStore {
     if (dispatch) sets.push('dispatch = ?'), args.push(dispatch)
     if (error !== undefined) sets.push('error = ?'), args.push(error)
     args.push(from.id, from.dispatch ?? null, from.broker ? JSON.stringify(from.broker) : null)
-    return this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ? AND dispatch IS ? AND broker IS ?`).run(...args).changes === 1
+    return this.saving(from.operation, () => this.db.query(`UPDATE intents SET ${sets.join(', ')} WHERE id = ? AND dispatch IS ? AND broker IS ?`).run(...args).changes === 1)
   }
 
   markChecked(id: string, complete: boolean) {

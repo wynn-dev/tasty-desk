@@ -141,10 +141,12 @@ else
       expect(sent()).toEqual(['POST', 'DELETE'])
     })
 
-    /** Try to sign in or pair; the code the server closed that connection with. */
+    const fullPairing = "The server's disk is full. Free some space, then try again with a new pairing code."
+
+    /** Try to sign in or pair; the code the server closed that connection with, and what it said. */
     const refused = async (client: TestClient['client'], code?: string) => {
-      let closed: number | undefined
-      client.on('state', (s) => (closed ??= s.closeCode))
+      let closed: [code: number, reason?: string] | undefined
+      client.on('state', (s) => s.closeCode && (closed ??= [s.closeCode, s.error]))
       try {
         if (code) await client.pair(code, 'New device').catch(() => {})
         else client.connect()
@@ -163,12 +165,12 @@ else
       const code = createPairingCode(h!.store, { ttlMs: 60_000, permissions: ['read'] })
       const devices = h!.store.devices().length
       fill()
-      expect(await refused(newClient(h!.url, revoked.signer, revoked.deviceId))).toBe(CLOSE.revoked)
-      expect(await refused(newClient(h!.url, revoked.signer, t.deviceId))).toBe(CLOSE.authFailed)
-      expect(await refused(newClient(h!.url, await makeSigner()), code)).toBe(CLOSE.internal)
+      expect(await refused(newClient(h!.url, revoked.signer, revoked.deviceId))).toEqual([CLOSE.revoked, expect.any(String)])
+      expect(await refused(newClient(h!.url, revoked.signer, t.deviceId))).toEqual([CLOSE.authFailed, expect.any(String)])
+      expect(await refused(newClient(h!.url, await makeSigner()), code)).toEqual([CLOSE.internal, fullPairing])
       expect(h!.store.devices()).toHaveLength(devices)
       h!.config.limits.authPerMinute = 1
-      expect(await refused(newClient(h!.url, t.signer, t.deviceId))).toBe(CLOSE.rateLimited)
+      expect(await refused(newClient(h!.url, t.signer, t.deviceId))).toEqual([CLOSE.rateLimited, expect.any(String)])
       expect(held(h!.config.dataDir)).toBe(RESERVE_BYTES)
       expect(t.client.state).toBe('ready')
       expect((await cancel(orderId)).outcome).toBe('accepted')
@@ -189,6 +191,22 @@ else
       expect((await cancel(orderId)).outcome).toBe('accepted')
     })
 
+    it('a phone that was saved, but not that it needs a trade key, is told to free space and pair with a new code', async () => {
+      await start()
+      const code = createPairingCode(h!.store, { ttlMs: 60_000, permissions: ['read', 'modify'] })
+      clearInterval(poll)
+      rmSync(join(h!.config.dataDir, RESERVE_FILE))
+      const add = h!.store.addDevice.bind(h!.store)
+      h!.store.addDevice = (d) => {
+        const device = add(d)
+        fill()
+        return device
+      }
+      expect(await refused(newClient(h!.url, await makeSigner(), undefined, 'ios'), code)).toEqual([CLOSE.internal, fullPairing])
+      expect(h!.store.activePairingCodes()).toBe(0)
+      expect(t.client.state).toBe('ready')
+    })
+
     it('a phone whose need of a trade key cannot be saved, with no space left for cancels either, is not let in, and the others stay', async () => {
       await start()
       const orderId = await place()
@@ -199,7 +217,7 @@ else
       rmSync(join(h!.config.dataDir, RESERVE_FILE))
       fill()
       const again = () => newClient(h!.url, phone.signer, phone.deviceId, 'ios')
-      expect(await refused(again())).toBe(CLOSE.internal)
+      expect(await refused(again())).toEqual([CLOSE.internal, "The server's disk is full. Free some space, then try again."])
       expect([...(h!.server as any).conns.values()].map((c) => c.device?.id)).toEqual([t.deviceId])
       expect(t.client.state).toBe('ready')
       rmSync(junk)

@@ -5,7 +5,7 @@ import { TastyApi } from '../src/api/tasty'
 import { Brokerage } from '../src/brokerage'
 import { DxLinkClient } from '../src/stream/dxlink'
 import { MarketDataHub, type MarketSink } from '../src/stream/marketData'
-import type { CandleUpdate } from '../src/types'
+import type { CandleUpdate, ConnectionStatus } from '../src/types'
 
 // Regression tests for the order-safety re-review (core): position
 // tombstones (H12) and pagination consistency (M3).
@@ -250,6 +250,53 @@ describe('M6: a failed resync after a (re)subscription is surfaced and retried, 
     expect(b.accountUnavailable('A1')).toMatch(/did not load/)
     b.stop()
   })
+})
+
+it.each(['stream', 'balances', 'orders/live'])('the minute read still updates Working without enabling trading after %s fails', async (fault) => {
+  let socket: AckSocket
+  let failing = false
+  let outside = false
+  const status: Partial<ConnectionStatus> = {}
+  const b = new Brokerage({
+    env: 'mock',
+    transport: routes({
+      'GET /customers/me/accounts': () => ({ data: { items: [{ account: { 'account-number': 'A1' } }] } }),
+      'GET /accounts/A1/balances': () => {
+        if (failing && fault === 'balances') throw new Error('HTTP 503')
+        return { data: {} }
+      },
+      'GET /accounts/A1/positions': () => ({ data: { items: [] } }),
+      'GET /accounts/A1/orders/live': () => {
+        if (failing && fault === 'orders/live') throw new Error('HTTP 503')
+        return { data: { items: outside ? [{ ...rawOrder(1), status: 'Live' }] : [] } }
+      }
+    }),
+    streamerUrl: 'ws://fake',
+    streamer: { createSocket: () => (socket = new AckSocket()) as unknown as WebSocket },
+    resyncRetryMs: 1,
+    onStatus: (s) => Object.assign(status, s),
+    onAccount: () => {}
+  })
+  try {
+    await b.start()
+    if (fault === 'stream') {
+      await until(() => !b.accountUnavailable('A1'))
+      socket!.onclose?.({})
+    } else {
+      failing = true
+      await until(() => !!status.accountError?.includes('failed to resync:'))
+      if (fault === 'orders/live') expect(status.staleOrders?.A1).toBeTypeOf('number')
+      failing = false
+    }
+    outside = true
+    b.pollLiveOrders(Date.now() + 60_000)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(b.store('A1').workingOrders().map((o) => o.id)).toEqual(['1'])
+    expect(status.staleOrders).toBeUndefined()
+    expect(b.accountUnavailable('A1')).toMatch(fault === 'stream' ? /not connected/ : /did not load/)
+  } finally {
+    b.stop()
+  }
 })
 
 describe('M4: an overlapping DXLink restart never restores the old connection', () => {

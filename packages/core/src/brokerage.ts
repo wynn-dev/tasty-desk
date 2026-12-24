@@ -481,7 +481,8 @@ export class Brokerage {
       this.listIndex = (this.listIndex + 1) % this.accounts.length
       this.nextList += interval
       const store = this.store(acct)
-      if (!this.synced.has(acct) || store.resyncInFlight || this.lists.get(acct)?.reading) continue
+      // The stream can be down or its resync retries exhausted while REST works.
+      if (store.resyncInFlight || this.lists.get(acct)?.reading) continue
       const asOf = store.readMark
       void this.api.liveOrders(acct).then(
         ({ orders }) => store.installOrders(orders, asOf),

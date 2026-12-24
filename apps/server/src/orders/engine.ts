@@ -46,6 +46,7 @@ import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
 export interface BrokerPort {
   readonly env: Env
   readonly isReady: boolean
+  pollLiveOrders?(now: number): void
   account(acct: string): Account | undefined
   resolve(input: string): Promise<Instrument>
   store(acct: string): {

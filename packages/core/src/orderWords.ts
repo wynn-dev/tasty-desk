@@ -3,7 +3,18 @@
 import { asSent, bracketAsSent, closingAction, isBuy, orderTerms } from './orders'
 import { executedLeg, isDone, namedLeg, wholeOrder } from './orderStatus'
 import { nameOf, parseOcc } from './symbols'
-import type { BracketRequest, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
+import type { BracketRequest, ConnectionStatus, Env, InstrumentType, LegAction, Order, OrderIntent, OrderLeg, OrderRequest, OrderType, PriceEffect, TimeInForce } from './types'
+
+export function orderListNotice(status: Pick<ConnectionStatus, 'staleOrders'> | null | undefined, account?: string): string | undefined {
+  if (!account) return
+  const at = status?.staleOrders?.[account]
+  if (at === undefined) return
+  const warning = 'Orders may not be current.'
+  if (at === null) return warning
+  const date = new Date(at)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${warning} Last checked ${two(date.getHours())}:${two(date.getMinutes())}.`
+}
 
 export const ORDER_TYPES: { id: OrderType; label: string }[] = [
   { id: 'Limit', label: 'LMT' },

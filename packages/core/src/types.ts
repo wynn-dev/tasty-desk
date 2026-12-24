@@ -138,6 +138,8 @@ export interface ConnectionStatus {
   marketDataError?: string
   account: ConnState
   accountError?: string
+  /** Accounts whose live order list keeps failing, with the time of the last complete read (null if none). */
+  staleOrders?: Record<string, number | null>
   /** clients only: their link to the Tasty Desk server */
   server?: ServerLinkStatus
 }

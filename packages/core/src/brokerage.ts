@@ -48,6 +48,8 @@ const RESYNC_RETRIES = 4
 const CONFLICT_MAX_WAIT = 30
 /** Orders in doubt that are asked for at the same time. */
 const MAX_READS = 4
+const LIST_INTERVAL = 60_000
+const LIST_FAILURES = 3
 
 /**
  * The orders of account `acct` in a broker payload: a list, one order, or, for
@@ -321,10 +323,15 @@ export class Brokerage {
   private reads = { running: 0, waiting: [] as (() => void)[] }
   private disposed = false
   private ready = false
+  private nextList = 0
+  private listIndex = 0
+  private lists = new Map<string, { reading: number; failures: number; last: number | null }>()
+  private accountState: ConnectionStatus['account'] = 'disconnected'
+  private accountError?: string
 
   constructor(private opts: BrokerageOptions) {
     this.env = opts.env
-    this.api = new TastyApi(watched(opts.transport, this.asking))
+    this.api = new TastyApi(watched(opts.transport, this.asking), (acct) => this.startList(acct))
     this.resolver = new SymbolResolver(this.api)
   }
 
@@ -404,6 +411,7 @@ export class Brokerage {
       const failed = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[]
       if (failed.length && failed.length === results.length) throw failed[0].reason
       this.ready = true
+      this.nextList = Date.now() + LIST_INTERVAL / this.accounts.length
       this.opts.onStatus({ api: 'connected', apiError: failed.length ? `Some accounts failed to load: ${(failed[0].reason as Error).message}` : undefined })
     } catch (e) {
       this.opts.onStatus({ api: 'error', apiError: (e as Error).message })
@@ -422,7 +430,9 @@ export class Brokerage {
       },
       (s, err) => {
         if (s !== 'connected') this.synced = new Set()
-        if (!this.disposed) this.opts.onStatus({ account: s, accountError: err })
+        this.accountState = s
+        this.accountError = err
+        this.reportAccount()
       },
       (accts) => {
         // Resync after every acknowledged (re)subscription: anything could
@@ -432,6 +442,52 @@ export class Brokerage {
       this.opts.streamer
     )
     this.acctStream.start(this.accounts.map((a) => a.accountNumber))
+  }
+
+  /** Count whole lists, including resyncs and reconciliation, never individual pages. */
+  private startList(acct: string) {
+    const state = this.lists.get(acct) ?? { reading: 0, failures: 0, last: null }
+    this.lists.set(acct, state)
+    state.reading++
+    return (complete: boolean) => {
+      state.reading--
+      const stale = state.failures >= LIST_FAILURES
+      state.failures = complete ? 0 : state.failures + 1
+      if (complete) state.last = Date.now()
+      if (stale !== (state.failures >= LIST_FAILURES)) this.reportAccount()
+    }
+  }
+
+  /** A list warning is for display only. Keep the stream's own state for recovery. */
+  private reportAccount() {
+    if (this.disposed) return
+    const stale = [...this.lists].filter(([, s]) => s.failures >= LIST_FAILURES)
+    const warning = stale.length > 0 && this.accountState === 'connected'
+    this.opts.onStatus({
+      account: warning ? 'error' : this.accountState,
+      accountError: this.accountError ?? (warning ? `Orders may not be current for ${stale.map(([acct]) => acct).join(', ')}` : undefined),
+      staleOrders: stale.length ? Object.fromEntries(stale.map(([acct, s]) => [acct, s.last])) : undefined
+    })
+  }
+
+  /** The reconciler clock also covers accounts with no local orders. Spread them over the minute. */
+  pollLiveOrders(now: number) {
+    if (!this.isReady || !this.accounts.length || now < this.nextList) return
+    const interval = LIST_INTERVAL / this.accounts.length
+    // Keep the cadence across tick rounding, without a burst after a pause.
+    this.nextList = Math.max(this.nextList, now - 1000)
+    do {
+      const acct = this.accounts[this.listIndex].accountNumber
+      this.listIndex = (this.listIndex + 1) % this.accounts.length
+      this.nextList += interval
+      const store = this.store(acct)
+      if (!this.synced.has(acct) || store.resyncInFlight || this.lists.get(acct)?.reading) continue
+      const asOf = store.readMark
+      void this.api.liveOrders(acct).then(
+        ({ orders }) => store.installOrders(orders, asOf),
+        () => {} // startList counts incomplete reads and reports persistent failures
+      )
+    } while (now >= this.nextList)
   }
 
   /**
@@ -449,13 +505,17 @@ export class Brokerage {
       () => {
         synced.add(acct)
         if (this.disposed) return
-        if (attempt > 0) this.opts.onStatus({ accountError: undefined })
+        if (attempt > 0) {
+          this.accountError = undefined
+          this.reportAccount()
+        }
         this.opts.onResynced?.(acct)
       },
       (e) => {
         if (this.disposed) return
         const last = attempt >= RESYNC_RETRIES
-        this.opts.onStatus({ accountError: `Account ${acct} failed to resync${last ? '' : `, retrying (${attempt + 1}/${RESYNC_RETRIES})`}: ${(e as Error).message}` })
+        this.accountError = `Account ${acct} failed to resync${last ? '' : `, retrying (${attempt + 1}/${RESYNC_RETRIES})`}: ${(e as Error).message}`
+        this.reportAccount()
         if (!last) setTimeout(() => this.resyncAfterSubscribe(acct, attempt + 1, synced), (this.opts.resyncRetryMs ?? 2000) * 2 ** attempt)
       }
     )

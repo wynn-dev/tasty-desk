@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { cancelHeadline, describeChanged, describeIntent, describeRequest, describeSummary, leftOf, orderPrices, orderWords, plainWords, pricesOf, priceText, unknownPrices, withKnownEffect, workingWords } from '../src/orderWords'
+import { cancelHeadline, describeChanged, describeIntent, describeRequest, describeSummary, leftOf, orderListNotice, orderPrices, orderWords, plainWords, pricesOf, priceText, unknownPrices, withKnownEffect, workingWords } from '../src/orderWords'
 import { bracketAsSent, toApiBracket } from '../src/orders'
 import type { BracketRequest, Order, OrderIntent, OrderRequest } from '../src/types'
+
+it('warns only for the selected account and gives the local time of its last complete list if known', () => {
+  const status = { staleOrders: { A: new Date(2026, 11, 24, 9, 5).getTime(), B: null } }
+  expect(orderListNotice(status, 'A')).toBe('Orders may not be current. Last checked 09:05.')
+  expect(orderListNotice(status, 'B')).toBe('Orders may not be current.')
+  expect(orderListNotice(status, 'C')).toBeUndefined()
+  expect(orderListNotice({}, 'A')).toBeUndefined()
+})
 
 const entry: OrderRequest = {
   orderType: 'Stop Limit',

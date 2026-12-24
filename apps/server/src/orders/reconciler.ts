@@ -150,13 +150,13 @@ export class Reconciler {
     }
   }
 
-  private tick() {
+  private tick(now = Date.now()) {
     this.publish(this.saveFills())
-    const now = Date.now()
     if (now - this.lastRefill > this.slowMs) this.refill()
     const due = new Set<string>()
     for (const t of this.tracked.values()) if (t.nextAt <= now) due.add(t.account)
     for (const acct of due) void this.scan(acct)
+    this.d.broker()?.pollLiveOrders?.(now)
   }
 
   private schedule(t: Tracked, unknown: boolean) {

@@ -12,11 +12,12 @@ import { DEFAULT_PORT, defaultConfig, ensureDir, ENV_LABEL, loadConfig, saveConf
 import { Store } from './db'
 import { runDoctor } from './doctor'
 import { checkListen } from './listen'
-import { refuseUnlockedServer } from './lock'
+import { lockDataDir, refuseUnlockedServer } from './lock'
 import { agentTokenBlob, agentTokenMayBeKnownTo, newAgentToken } from './mcp/token'
 import { CONFIG_FILE, defaultConfigDir, defaultDataDir, RUNTIME_FILE } from './paths'
 import { ask, confirm, isInteractive } from './prompt'
 import { terminalQr } from './qr'
+import { DiskReserve } from './reserve'
 import { createMasterKey, loadMasterKey } from './secrets'
 import { DeskServer } from './server'
 import { installService, planService, readManifest, uninstallService, type ServiceManifest, type ServiceSpec } from './service'
@@ -199,6 +200,8 @@ const pairAgain = (a: Args) =>
 function openStore(a: Args, cfg: ServerConfig) {
   const world = cfg.env === 'simulator' ? 'simulator' : 'live'
   let store: Store
+  // Taking the lock and giving it back throws when a server runs on this folder already.
+  if (a._[0] === 'start') new DiskReserve(cfg.dataDir).makeRoomToOpen(() => lockDataDir(cfg.dataDir)())
   try {
     store = new Store(cfg.dataDir, world)
   } catch (e) {

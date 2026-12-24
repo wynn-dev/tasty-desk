@@ -32,6 +32,8 @@ export const MASTER_KEY_FILE = 'master.key'
 export const DB_FILE = 'tdsrv.db'
 /** the simulator's own data folder, inside the data folder */
 export const SIMULATOR_DIR = 'simulator'
+/** space kept for cancels on a full disk */
+export const RESERVE_FILE = 'disk-reserve'
 /** locked by the one server running on a data folder */
 export const LOCK_FILE = 'server.lock'
 /** written by a running server: pid and the URL it actually listens on */

@@ -24,6 +24,7 @@ import type {
   TimeInForce
 } from '@tasty-desk/core/types'
 import type { AuditRow } from '../db'
+import { isDiskFull } from '../reserve'
 import { bracketRole, bracketsOver, closingLegs, effectOf, effectWords, isOpeningEffect, isPlain, mayHaveFilled, mayOpen, mayWork, opensInstead, otherCloses, reservedBy, taken, type OtherClose } from './effects'
 import { CANCEL_AGAIN, IntentStore, isWorking, outcomeOf, toView, type IntentApproval, type IntentContext, type IntentRow, type Reviewed } from './intents'
 import { Reconciler, brokerOrder, putOrder, related } from './reconciler'
@@ -436,10 +437,34 @@ export class OrderEngine {
 
   private safeAudit(row: AuditRow) {
     try {
-      this.opts.audit(row)
+      this.intents.saving(row.action === 'orders.cancel' ? 'cancel' : 'place', () => this.opts.audit(row))
     } catch (e) {
       this.opts.alarm({ level: 'warning', message: `Could not write the audit log: ${(e as Error).message}` })
     }
+  }
+
+  /** Save what must be on disk before anything goes out. On a full disk that works for cancels only; anything else is refused in words. */
+  private saving<T>(op: IntentOperation, fn: () => T): T {
+    try {
+      return this.intents.saving(op, fn)
+    } catch (e) {
+      throw isDiskFull(e) ? this.diskFull(op) : e
+    }
+  }
+
+  private diskFull(op: IntentOperation) {
+    const why = "The server's disk is full"
+    return new OrderError(
+      'internal',
+      op === 'cancel'
+        ? `${why}, and so is the space it keeps for cancels: nothing was sent. Cancel at tastytrade, or free some space on the server and try again.`
+        : `${why}: nothing was sent, since every order is saved there first. Free some space on the server and try again.${this.intents.reserve?.held ? ' Cancels still work.' : ''}`
+    )
+  }
+
+  /** Nothing but a cancel may use the space kept for cancels: refused until all of it is kept again. */
+  private needDisk(op: IntentOperation) {
+    if (op !== 'cancel' && this.intents.reserve?.fill() === false) throw this.diskFull(op)
   }
 
   private auditActor(p: IntentPrincipal): Pick<AuditRow, 'actor' | 'deviceId'> {
@@ -500,6 +525,7 @@ export class OrderEngine {
       const existing = this.existingRequest(p, params.clientRequestId, fingerprint)
       if (existing) return this.toView(existing)
     }
+    this.needDisk(operation)
     const { port, gen } = this.port()
     const acct = this.account(port, params.accountNumber)
     const id = crypto.randomUUID()
@@ -670,7 +696,7 @@ export class OrderEngine {
   /** Insert a new intent; if a concurrent call stored the same key first, validate and return that one. */
   private insertOrJoin(p: EnginePrincipal, row: IntentRow): IntentRow {
     try {
-      this.intents.insert(row)
+      this.saving(row.operation, () => this.intents.insert(row))
       return row
     } catch (e) {
       if (row.clientRequestId && /UNIQUE/i.test((e as Error).message)) {
@@ -833,7 +859,7 @@ export class OrderEngine {
             return false
           }
           const approval: IntentApproval = { approvalId: r.approvalId ?? '', deviceId: r.deviceId, tradeKey: r.tradeKey, at: Date.now() }
-          return this.intents.setReview(row.id, ['reviewed'], 'approved', { approval }) || this.intents.get(row.id)?.review === 'approved'
+          return this.saving(row.operation, () => this.intents.setReview(row.id, ['reviewed'], 'approved', { approval })) || this.intents.get(row.id)?.review === 'approved'
         })
         .finally(() => this.approving.delete(row.id))
       this.approving.set(row.id, p)
@@ -903,9 +929,10 @@ export class OrderEngine {
     let claimed: boolean
     let held = undefined as string | undefined
     let refusal: Error | undefined
-    let passed: string[] = []
+    let passed: string[] | undefined
+    this.needDisk(fresh.operation)
     try {
-      claimed = this.intents.claim(fresh.id, () => {
+      const authorize = () => {
         // Getting the write lock can take seconds: whatever changed meanwhile counts.
         try {
           const go = this.decide(p, row.id, facts, hooks)
@@ -916,6 +943,8 @@ export class OrderEngine {
           return false
         }
         if (fresh.operation !== 'cancel') return true
+        // Saving it failed on a full disk and is tried again (`saving`), still in the same turn: these were settled.
+        if (passed) return true
         // One DELETE per target (M1): whoever claims first sends it.
         const ids = fresh.context.components ?? []
         const sent = this.intents.sentCancels(fresh, Date.now() - this.ttl)
@@ -924,8 +953,10 @@ export class OrderEngine {
         // What the recheck showed of these orders is used up, for every cancel about them: yet another needs its own.
         passed = this.reconciler.cancelling(fresh.account, ids)
         return true
-      })
+      }
+      claimed = this.saving(fresh.operation, () => this.intents.claim(fresh.id, authorize))
     } catch (e) {
+      if (e instanceof OrderError) throw e
       this.opts.alarm({ level: 'critical', intentId: fresh.id, accountNumber: fresh.account, message: `Could not record intent ${fresh.id} before sending it: ${(e as Error).message}. Nothing was sent.` })
       throw new OrderError('internal', `Could not record the order before sending it, so nothing was sent: ${(e as Error).message}`)
     }
@@ -942,7 +973,7 @@ export class OrderEngine {
       sending = Promise.resolve({ kind: 'unknown', reason: (e as Error).message })
     }
     this.publishSafely(fresh.id)
-    for (const id of passed) this.publishSafely(id)
+    for (const id of passed ?? []) this.publishSafely(id)
     let res: TransmitResult
     try {
       res = await sending
@@ -1473,7 +1504,7 @@ export class OrderEngine {
   }
 
   private refuseRow(row: IntentRow, p: EnginePrincipal, message: string): OrderIntent {
-    this.intents.refuse(row.id, message)
+    this.saving(row.operation, () => this.intents.refuse(row.id, message))
     this.safeAudit({ ...this.auditActor(p.ref), action: `orders.${row.operation === 'cancel' ? 'cancel' : 'submit'}`, args: row.id, outcome: 'denied', detail: message })
     return this.publishById(row.id) ?? this.toView(row)
   }

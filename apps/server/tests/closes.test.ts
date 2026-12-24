@@ -206,6 +206,18 @@ describe('the server holds a close to the position it closes', () => {
     await expect(close()).rejects.toThrow(/may already close 1/)
   })
 
+  it('a waiting OCO replacement without its group ID counts once with its original', async () => {
+    hold(2)
+    const pair = { 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' }
+    working(pair, 'Buy')
+    const original = working({ ...pair, status: 'Replace Requested' })
+    const reviewed = await close()
+    working({ status: 'Contingent', 'replaces-order-id': original.id })
+    expect((await close()).review).toBe('reviewed')
+    await expect(close(order('Sell', 2))).rejects.toThrow(/may already close 1/)
+    expect((await send(reviewed)).outcome).toBe('accepted')
+  })
+
   it('the exits of one group count once, waiting exits and orders the other way not at all', async () => {
     hold(2)
     working({ 'complex-order-id': 9, 'complex-order-tag': 'OCO::order' })
@@ -522,6 +534,16 @@ describe('a close leaves what other orders and the exits of a half-filled bracke
           else expect((await send(await review(2))).outcome).toBe('accepted')
           expect(f.broker.transmits).toHaveLength(status === 'Live' ? 0 : 1)
         })
+
+    it(`${side}: a waiting exit without its tag reserves only what the bracket entry filled`, async () => {
+      const entry = there(part('trigger-order'), enter, 2, 1)
+      const sibling = there({ ...part('order'), status: 'Contingent' }, exit, 2)
+      const untagged = there({ 'complex-order-id': 88, status: 'Contingent' }, exit, 2)
+      f.engine.onOrders('A1', [entry, sibling, untagged].map(mapOrder))
+      held(3)
+      await refused(3, exitsHold)
+      expect((await send(await review(2))).outcome).toBe('accepted')
+    })
 
     it(`${side}: a waiting replacement still belongs to the bracket even when only the original names it`, async () => {
       const { exits } = bracket(1)

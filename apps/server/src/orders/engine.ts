@@ -55,7 +55,7 @@ export interface BrokerPort {
     positionClaims(symbol: string): (number | undefined)[]
     /** orders that are or may be in a symbol, whose latest version can't be read where it matters */
     unreadIn(symbol: string): Order[]
-    observeOrder(o: Order, asOf?: number): void
+    observeOrder(o: Order, asOf?: number, row?: boolean): void
     /** taken before a request and passed to observeOrder with its answer: which conflicts, removals, resyncs and other answers it is newer than */
     readonly readMark?: number
     /** bumps every time a REST snapshot of the account is installed */

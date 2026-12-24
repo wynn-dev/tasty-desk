@@ -152,11 +152,15 @@ INSERT INTO order_fills VALUES ('mock', 'A1', '7', 'Buy to Open AAPL', 2);`)
       expect(intents.openOrders('mock', 'A1')).toEqual(['7'])
       for (const [env, account, id] of [['production', 'A1', '7'], ['mock', 'B2', '7'], ['mock', 'A1', '8']] as const) expect([intents.legs(env, account, id), intents.savedOrder(env, account, id)]).toEqual([[], undefined])
       for (const [env, account] of [['production', 'A1'], ['mock', 'B2']] as const) expect(intents.openOrders(env, account)).toEqual([])
-      // Open: each in a group that had not ended.
-      for (const o of [{ ...order, status: 'Cancelled' as const }, { ...order, complexOrderId: undefined }]) {
+      // Open: each that had not ended, in a group or not.
+      for (const [o, open] of [[{ ...order, status: 'Cancelled' as const }, []], [{ ...order, complexOrderId: undefined }, ['7']]] as const) {
         intents.saveOrder('mock', 'A1', { order: o })
-        expect([intents.savedOrder('mock', 'A1', '7')?.order.status, intents.openOrders('mock', 'A1')]).toEqual([o.status, []])
+        expect([intents.savedOrder('mock', 'A1', '7')?.order.status, intents.openOrders('mock', 'A1')]).toEqual([o.status, open] as never)
       }
+      // One saved before that counted, and reported again the same.
+      s.db.run('UPDATE order_records SET open = 0')
+      intents.saveOrder('mock', 'A1', { order: { ...order, complexOrderId: undefined } })
+      expect(intents.openOrders('mock', 'A1')).toEqual(['7'])
       intents.forgetSimulator()
       expect([intents.legs('mock', 'A1', '7'), intents.savedOrder('mock', 'A1', '7')]).toEqual([[], undefined])
     })

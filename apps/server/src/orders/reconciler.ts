@@ -401,7 +401,8 @@ export class Reconciler {
       else if (v === 'conflict') conflicted = true
     }
     // The store merges by the same policy, and keeps the fills of the losing versions too.
-    for (const o of [...history.orders, ...live.orders]) store.observeOrder(o, asOf)
+    for (const o of history.orders) store.observeOrder(o, asOf, true)
+    for (const o of live.orders) store.observeOrder(o, asOf, !live.complete)
     const all = [...byId.values()].map((o) => this.record(acct, o))
     const complete = live.complete && history.complete && !conflicted
     const checked: string[] = []
@@ -554,7 +555,7 @@ function stillOpen(o: IntentBrokerOrder): string {
 export function brokerOrder(o: Order, role: IntentBrokerOrder['role']): IntentBrokerOrder {
   const filledQuantity = o.legs.reduce((a, l) => a + executedLeg(o.status, l), 0) || undefined
   const quantity = o.uncertain ? undefined : o.legs.reduce((a, l) => a + l.quantity, 0) || undefined
-  return { id: o.id, status: o.status, role, filledQuantity, quantity, rejectReason: o.rejectReason, updatedAt: o.updatedAt, cancellable: isTerminal(o.status) || o.cancellable ? undefined : false, uncertain: o.uncertain }
+  return { id: o.id, status: o.status, role, filledQuantity, quantity, rejectReason: o.rejectReason, updatedAt: o.updatedAt, cancellable: isTerminal(o.status) || o.cancellable ? undefined : false, uncertain: o.uncertain, notFound: o.notFound }
 }
 
 /**
@@ -571,7 +572,7 @@ export function putOrder(orders: IntentBrokerOrder[], next: IntentBrokerOrder) {
   const prev = orders[i]
   // It is for no less than any report said, unless they disagree.
   const quantity = next.uncertain ? undefined : Math.max(prev.quantity ?? 0, next.quantity ?? 0) || undefined
-  orders[i] = { ...(next.status ? next : prev), role: prev.role ?? next.role, filledQuantity: next.filledQuantity ?? prev.filledQuantity, quantity, uncertain: next.uncertain }
+  orders[i] = { ...(next.status ? next : prev), role: prev.role ?? next.role, filledQuantity: next.filledQuantity ?? prev.filledQuantity, quantity, uncertain: next.uncertain, notFound: next.notFound }
 }
 
 /**

@@ -46,6 +46,8 @@ export interface BrokerageOptions {
 const RESYNC_RETRIES = 4
 /** The wait between two reads of an order that is not clear doubles up to this many times the first one (2 s to 1 min). */
 const CONFLICT_MAX_WAIT = 30
+/** Orders in doubt that are asked for at the same time. */
+const MAX_READS = 4
 
 /**
  * The orders of account `acct` in a broker payload: a list, one order, or, for
@@ -315,6 +317,8 @@ export class Brokerage {
   private synced = new Set<string>()
   /** the running refetch of each order in conflict; a new conflict starts a new one */
   private refetches = new Map<string, symbol>()
+  /** those out now, and those waiting for one to end */
+  private reads = { running: 0, waiting: [] as (() => void)[] }
   private disposed = false
   private ready = false
 
@@ -389,6 +393,7 @@ export class Brokerage {
       for (const a of this.accounts) {
         const store = this.newStore(a.accountNumber)
         store.onOrder = (o, source) => !this.disposed && this.opts.onOrder?.(a.accountNumber, o, source)
+        store.onList = (o) => !this.disposed && this.opts.onOrders?.(a.accountNumber, [o])
         store.onUnclear = (id) => void this.refetchOrder(a.accountNumber, id)
         this.stores.set(a.accountNumber, store)
       }
@@ -529,11 +534,19 @@ export class Brokerage {
     this.refetches.set(key, mine)
     const wanted = () => !this.disposed && this.refetches.get(key) === mine && store.unclear(id)
     for (let i = 0; wanted(); i++) {
+      // A list may leave out many at once.
+      if (this.reads.running < MAX_READS) this.reads.running++
+      else await new Promise<void>((r) => this.reads.waiting.push(r))
       const asOf = store.readMark
       try {
-        store.observeOrder(await this.api.order(acct, id), asOf)
-      } catch {
-        /* read again */
+        if (wanted()) store.observeOrder(await this.api.order(acct, id), asOf)
+      } catch (e) {
+        // Anything else is read again.
+        if (e instanceof ApiError && e.status === 404) store.notFound(id, asOf)
+      } finally {
+        const next = this.reads.waiting.shift()
+        if (next) next()
+        else this.reads.running--
       }
       if (wanted()) await new Promise((r) => setTimeout(r, (this.opts.resyncRetryMs ?? 2000) * Math.min(2 ** i, CONFLICT_MAX_WAIT)))
     }
@@ -583,7 +596,7 @@ export class Brokerage {
     const asOf = store.readMark
     const r = await this.need(this.api).ordersSince(acct, easternDate())
     if (!r.complete) throw new Error(`Could not load every order for today: ${r.error ?? 'incomplete'}`)
-    for (const o of r.orders) store.observeOrder(o, asOf)
+    for (const o of r.orders) store.observeOrder(o, asOf, true)
     return r.orders.map((o) => store.shown(o))
   }
 
@@ -675,12 +688,14 @@ export class Brokerage {
 
   /** Live orders and history since `startDate`, each list independently, all pages. */
   async scanOrders(acct: string, startDate: string): Promise<{ live: ScanResult; history: ScanResult }> {
-    this.store(acct)
+    const store = this.store(acct)
+    const asOf = store.readMark
     const api = this.need(this.api)
     const [live, history] = await Promise.all([
       api.orderPages(acct, 'orders/live'),
       api.ordersSince(acct, startDate)
     ])
+    if (live.complete) store.checkList(live.orders, asOf)
     return { live, history }
   }
 }

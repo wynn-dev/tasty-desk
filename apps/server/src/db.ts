@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS order_legs (
   quantity REAL NOT NULL,
   PRIMARY KEY (env, account, order_id, action, symbol)
 ) WITHOUT ROWID;
--- A copy of what the account's state holds of each order (JSON: SavedOrder in packages/core). To find it: its group, the order it took the place of, and whether by it other sends depend on it (it was uncertain, or in a group and had not ended). A database from before this table gets them from its intents, once (IntentStore.fillRecords).
+-- A copy of what the account's state holds of each order (JSON: SavedOrder in packages/core). To find it: its group, the order it took the place of, and whether by it other sends depend on it (it was uncertain or had not ended). A database from before this table gets them from its intents, once (IntentStore.fillRecords).
 CREATE TABLE IF NOT EXISTS order_records (
   env TEXT NOT NULL,
   account TEXT NOT NULL,

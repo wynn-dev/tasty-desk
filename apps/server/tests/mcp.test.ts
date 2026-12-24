@@ -321,6 +321,17 @@ describe('tool permissions', () => {
     expect(json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'today' }))[0].legs).toEqual([{ ...listed, action: 'Buy to Open' }])
   })
 
+  it('get_orders: beside a replacement that is unconfirmed, the order before it is listed, and not said to be replaced by one that ended', async () => {
+    const c = toolContext()
+    const order = (id: string, over: Partial<Order> = {}) =>
+      ({ id, accountNumber: 'A1', status: 'Live', orderType: 'Limit', timeInForce: 'Day', legs: [{ instrumentType: 'Equity', symbol: 'AAPL', action: 'Buy to Open', quantity: 2, remainingQuantity: 2, fills: [] }], cancellable: true, editable: true, ...over }) as Order
+    const s = c.ctx.session()
+    const snapshot = s.snapshot
+    s.snapshot = (a) => ({ ...snapshot(a), orders: [order('1'), order('2', { replacesOrderId: '1', uncertain: 'the last list of live orders leaves it out' })] })
+    const listed = json(await callTool(c.ctx, 'get_orders', { accountNumber: 'A1', status: 'working' }))
+    expect(listed.map((o: Order) => o.status)).toEqual(['Not known whether it still works · change #2 unconfirmed', 'Live, unconfirmed'])
+  })
+
   it('re-checks on call and audits the denial', async () => {
     const c = toolContext()
     const r = await callTool(c.ctx, 'place_order', { intentId: 'x', accountNumber: 'A1' })

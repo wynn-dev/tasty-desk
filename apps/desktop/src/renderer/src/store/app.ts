@@ -294,3 +294,8 @@ export function useLacks(p: DevicePermission): boolean {
 export function positionQty(symbol: string): number {
   return accountBox.get().positions.find((p) => p.symbol === symbol)?.quantity ?? 0
 }
+
+/** Whether that quantity may be old: an order filled in it, and the server is reading it again. */
+export function positionStale(symbol: string): boolean {
+  return !!accountBox.get().positions.find((p) => p.symbol === symbol)?.stale
+}

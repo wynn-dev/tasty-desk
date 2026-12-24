@@ -1,6 +1,6 @@
 import type { Account, AccountSnapshot, Balances, LegKnown, Order, OrderLeg, OrderStatus, Position } from './types'
 import { mapBalances, mapOrder, mapPosition, type TastyApi } from './api/tasty'
-import { executedLeg, executedOf, isDone, isTerminal, orderStatus, QTY_EPS, workingRank, type OrderVersion } from './orderStatus'
+import { executedLeg, executedOf, fillsCover, isDone, isTerminal, orderStatus, QTY_EPS, workingRank, type OrderVersion } from './orderStatus'
 import type { AccountMessage } from './stream/accountStreamer'
 import type { SymbolResolver } from './symbolResolver'
 import { PROGRESS, UNREAD, unreadOf } from './unread'
@@ -12,6 +12,12 @@ const MAX_TERMINAL = 500
 const TOMBSTONE_MS = 15 * 60_000
 /** Stream messages held while a REST resync is in flight; overflow forces another resync. */
 const MAX_BUFFER = 5000
+/** How long a position report may take to follow the fill it is about, before the positions are read; fills in that time share one read. */
+const POSITION_WAIT_MS = 1000
+/** The wait after a read that settled nothing doubles from the first to the second. */
+const REREAD_MS = [2000, 60_000]
+/** A read that dates a position before its fill, or contradicts its last report, is not believed until this long after the fill, or after the first that did. */
+const POSITION_LAG_MS = 60_000
 
 const rank = (s?: string) => (isTerminal(s) ? 10 : workingRank(s))
 
@@ -247,6 +253,28 @@ export function positionIn(positions: Position[], symbol: string): number | unde
   return positions.find((p) => p.symbol === symbol)?.quantity ?? 0
 }
 
+/** Why a position may not be what it is shown as: more executed in it, or its last report can't be read. */
+interface Doubt {
+  /** a report of the position dated then or later has it right; undefined: only a read settles it */
+  by?: number
+  /** when the last fill was */
+  filledAt?: number
+  /** markSeq and the time it was heard: a read asked for before settles nothing */
+  mark: number
+  heard: number
+}
+
+/** The last report of a position that counted. */
+interface PositionReport {
+  /** markSeq when it came */
+  heard: number
+  version?: number
+  /** 0: closed; undefined: it did not say */
+  quantity?: number
+  /** when the reads that contradict it began to */
+  against?: number
+}
+
 interface Tomb {
   at: number
   /** updated-at of the deleting message */
@@ -276,6 +304,18 @@ export class AccountStore {
   private positionsAsked = 0
   /** the answer to the latest of them that was answered */
   private lastRead: { asked: number; positions: Position[] } | undefined
+  /** the readMark of the read that the positions are from */
+  private positionsAt = 0
+  /** what the stream last said of each position, by symbol, until a read that has it otherwise is believed */
+  private reports = new Map<string, PositionReport>()
+  /** positions, by symbol, that are not current until a newer report or a read says what they are */
+  private doubts = new Map<string, Doubt>()
+  /** the latest fill heard of in each symbol, and the order it was of */
+  private lastFills = new Map<string, { order: string; at: number }>()
+  private nextReread: { at: number; timer: ReturnType<typeof setTimeout> } | undefined
+  private rereading = false
+  /** reads since the last doubt that did not settle everything */
+  private rereads = 0
   /** positions whose stream history is ambiguous (closed, then reopened without timestamps): key -> when */
   private conflicts = new Map<string, number>()
   /** Tastytrade's own last report of each order. What executed is `fills`: read an order with `known`. */
@@ -367,14 +407,14 @@ export class AccountStore {
       if (this.disposed) return
       const buffered = this.buffer
       this.buffer = null
-      this.install(balances, positions, orders.orders, started, asOf)
+      this.install(balances, positions, orders.orders, asOf)
       // Conflicts seen before this snapshot was requested are settled by it.
       for (const [k, at] of this.conflicts) if (at <= started) this.conflicts.delete(k)
       // Stream messages that arrived while REST was in flight were applied
       // already; replay them over the fresh snapshot so none is lost. Not the
       // orders: the snapshot was merged into those, and a version heard twice
-      // would count as new evidence in a conflict.
-      for (const m of buffered) if (m.type !== 'Order') this.applyNow(m)
+      // would count as new evidence in a conflict. Nor the positions: those reported since stayed.
+      for (const m of buffered) if (m.type !== 'Order' && m.type !== 'CurrentPosition') this.applyNow(m)
       this.generation++
       this.loaded = true
       this.lastError = undefined
@@ -388,24 +428,9 @@ export class AccountStore {
     }
   }
 
-  private install(balances: Balances, positions: Position[], orders: Order[], started: number, asOf: number) {
+  private install(balances: Balances, positions: Position[], orders: Order[], asOf: number) {
     if (!this.balances || (ts(balances.updatedAt) ?? Infinity) >= (ts(this.balances.updatedAt) ?? 0)) this.balances = balances
-    const next = new Map<string, Position>()
-    for (const p of positions) {
-      // Only a deletion seen while this snapshot was in flight can outrank it;
-      // an older one is already reflected in it (REST is authoritative).
-      if (this.deadByTombstone(p, started)) continue
-      const prev = this.positions.get(p.key)
-      if (prev && (prev.updatedAt ?? 0) > (p.updatedAt ?? 0)) {
-        next.set(p.key, prev)
-        continue
-      }
-      this.keepContract(p, prev)
-      next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : p)
-    }
-    // Positions the stream opened after the REST request started survive.
-    for (const [k, p] of this.positions) if (!next.has(k) && (p.updatedAt ?? 0) > started) next.set(k, p)
-    this.positions = next
+    this.installPositions(positions, asOf)
     const seen = new Set<string>()
     for (const o of orders) {
       seen.add(o.id)
@@ -424,15 +449,140 @@ export class AccountStore {
     }
   }
 
+  /** Take in a read of the positions, unless they are from one asked for later. */
+  private installPositions(positions: Position[], asOf: number) {
+    if (asOf < this.positionsAt) return
+    this.positionsAt = asOf
+    this.unconfirmed()
+    const stays = new Set([...this.reports.keys()].filter((symbol) => this.reportStays(symbol, positions, asOf)))
+    const next = new Map([...this.positions].filter(([, p]) => stays.has(p.symbol)))
+    for (const p of positions) {
+      const prev = this.positions.get(p.key)
+      if (stays.has(p.symbol)) {
+        // Still where a size its report left out comes from.
+        if (prev && prev.instrumentType === p.instrumentType) prev.multiplier ??= p.multiplier
+        continue
+      }
+      // Only a read with a date can be earlier.
+      if (prev?.updatedAt !== undefined && p.updatedAt !== undefined && prev.updatedAt > p.updatedAt) {
+        next.set(p.key, prev)
+        continue
+      }
+      // A deletion heard before it was asked for is in it (REST is authoritative).
+      this.tombstones.delete(p.key)
+      this.keepContract(p, prev)
+      next.set(p.key, p[UNREAD] ? cannotRead(p, prev) : { ...p, updatedAt: p.updatedAt ?? prev?.updatedAt })
+      if (p[UNREAD] && !this.doubts.has(p.symbol)) this.doubtPosition(p.symbol, { by: p.updatedAt })
+    }
+    this.positions = next
+    for (const [symbol, d] of this.doubts) {
+      if (d.mark > asOf || stays.has(symbol) || next.get(`${this.accountNumber}|${symbol}`)?.[UNREAD] || positionIn(positions, symbol) === undefined) continue
+      const at = positions.find((p) => p.symbol === symbol)?.updatedAt
+      if (at === undefined || at >= (d.filledAt ?? 0) || Date.now() - d.heard > POSITION_LAG_MS) this.doubts.delete(symbol)
+    }
+  }
+
   /**
-   * Is this position version older than a deletion we saw? With `since`
-   * (a REST snapshot requested then), only deletions seen after it count.
+   * Does a position stay as last reported, whatever this read says? Yes if the
+   * read was asked for before. Yes, in doubt, if it contradicts the report and
+   * isn't later (without the position: no later fill is known), until the
+   * reads have done so for POSITION_LAG_MS: what they still say then is so.
+   */
+  private reportStays(symbol: string, positions: Position[], asOf: number): boolean {
+    const report = this.reports.get(symbol)!
+    const says = positionIn(positions, symbol)
+    if (says === report.quantity) report.against = undefined
+    if (says === report.quantity || says === undefined || report.quantity === undefined) return report.heard > asOf
+    if (report.heard <= asOf) {
+      const read = positions.find((p) => p.symbol === symbol)
+      const at = read ? read.updatedAt : this.lastFills.get(symbol)?.at
+      const later = at !== undefined && report.version !== undefined && at > report.version
+      if (later || Date.now() - (report.against ??= Date.now()) > POSITION_LAG_MS) return !this.reports.delete(symbol)
+    }
+    if (!this.doubts.has(symbol)) this.doubtPosition(symbol, {})
+    return true
+  }
+
+  /** An order executed more than was known: each position it is in is in doubt until a report newer than the fill, or a read asked for since, has it. */
+  private executedMore(o: Order, legs: readonly LegKnown[]) {
+    const filled = this.fills.of(o.id)
+    for (const symbol of new Set(legs.filter((k) => k.symbol && filled.some((f) => f.leg === legName(k) && f.filled > QTY_EPS)).map((k) => k.symbol))) {
+      const said = o.legs.filter((l) => l.symbol === symbol)
+      const times = said.flatMap((l) => (l.fills ?? []).map((f) => ts(f.time) ?? NaN))
+      // NaN when a fill has no time. One the report does not list may be later than the others.
+      const last = said.every((l) => fillsCover(o.status, l)) ? Math.max(...times) : NaN
+      const filledAt = Number.isFinite(last) ? last : undefined
+      // A report is dated when tastytrade made it, somewhat after its fill: with another fill close by, of this
+      // order or of another one, it may have only the first of them. Then only a read settles it.
+      const near = (t: number) => Math.abs(last - t) < POSITION_WAIT_MS
+      const before = this.lastFills.get(symbol)
+      const alone = times.filter(near).length === 1 && !(before && before.order !== o.id && near(before.at))
+      if (filledAt !== undefined && !(before && before.at > filledAt)) this.lastFills.set(symbol, { order: o.id, at: filledAt })
+      this.doubtPosition(symbol, { filledAt, by: alone ? filledAt : undefined })
+    }
+  }
+
+  private doubtPosition(symbol: string, d: Pick<Doubt, 'by' | 'filledAt'>) {
+    const was = this.doubts.get(symbol)
+    this.doubts.set(symbol, {
+      by: d.by === undefined || (was && was.by === undefined) ? undefined : Math.max(d.by, was?.by ?? 0),
+      filledAt: Math.max(d.filledAt ?? 0, was?.filledAt ?? 0) || undefined,
+      mark: ++this.markSeq,
+      heard: Date.now()
+    })
+    this.rereads = 0
+    this.rereadIn(POSITION_WAIT_MS)
+    if (this.positions.has(`${this.accountNumber}|${symbol}`)) this.emit()
+  }
+
+  /** The positions still in doubt, once the reports that came in are counted. */
+  private unconfirmed(): Map<string, Doubt> {
+    for (const [symbol, { by }] of this.doubts) {
+      const key = `${this.accountNumber}|${symbol}`
+      const p = this.positions.get(key)
+      const at = p ? p.updatedAt : this.tombstones.get(key)?.version
+      if (!p?.[UNREAD] && by !== undefined && at !== undefined && at >= by) this.doubts.delete(symbol)
+    }
+    return this.doubts
+  }
+
+  private rereadIn(wait: number) {
+    const at = Date.now() + wait
+    if (this.disposed || this.rereading || (this.nextReread && this.nextReread.at <= at)) return
+    clearTimeout(this.nextReread?.timer)
+    this.nextReread = { at, timer: setTimeout(() => void this.reread(), wait) }
+  }
+
+  /** Read the positions again while any is in doubt. A read that fails changes nothing. */
+  private async reread() {
+    this.nextReread = undefined
+    if (!this.unconfirmed().size) return
+    this.rereading = true
+    this.rereads++
+    const asOf = ++this.markSeq
+    try {
+      const positions = await this.api.positions(this.accountNumber)
+      if (this.disposed) return
+      if (positions.some((p) => p.accountNumber !== this.accountNumber)) throw new Error('positions of another account')
+      this.installPositions(positions, asOf)
+      await this.annotate([...this.positions.values()])
+      this.emit()
+    } catch {
+      /* read again */
+    } finally {
+      this.rereading = false
+    }
+    if (this.unconfirmed().size) this.rereadIn(this.rereads ? Math.min(REREAD_MS[0] * 2 ** (this.rereads - 1), REREAD_MS[1]) : POSITION_WAIT_MS)
+  }
+
+  /**
+   * Is this position version older than a deletion we saw?
    * Callers handle the ambiguous case (no versions to compare) themselves.
    */
-  private deadByTombstone(p: Position, since?: number): boolean {
+  private deadByTombstone(p: Position): boolean {
     const t = this.tombstones.get(p.key)
     if (!t) return false
-    if (Date.now() - t.at > TOMBSTONE_MS || (since !== undefined && t.at < since)) {
+    if (Date.now() - t.at > TOMBSTONE_MS) {
       this.tombstones.delete(p.key)
       return false
     }
@@ -501,14 +651,18 @@ export class AccountStore {
         const p = mapPosition(m.data)
         const prev = this.positions.get(p.key)
         if (prev && prev.updatedAt !== undefined && p.updatedAt !== undefined && p.updatedAt < prev.updatedAt) return false
+        const says = (quantity?: number) => this.reports.set(p.symbol, { heard: ++this.markSeq, version: p.updatedAt, quantity })
         if (p[UNREAD]) {
           // Neither closed nor what it was. Ask tastytrade (REST) which.
+          says()
           this.positions.set(p.key, cannotRead(p, prev))
+          this.doubtPosition(p.symbol, { by: p.updatedAt })
           void this.resync().catch(() => {})
           return true
         }
         if (p.quantity === 0) {
           this.tombstones.set(p.key, { at: Date.now(), version: p.updatedAt })
+          says(0)
           return this.positions.delete(p.key)
         }
         const t = this.tombstones.get(p.key)
@@ -517,12 +671,14 @@ export class AccountStore {
           // version can be trusted. Ask tastytrade (REST) at once; until it
           // answers, the account is unavailable for trading (H12).
           this.conflicts.set(p.key, Date.now())
+          says()
           this.tombstones.delete(p.key)
           void this.resync().catch(() => {})
           return true
         }
         if (this.deadByTombstone(p)) return false
         this.tombstones.delete(p.key)
+        says(p.quantity)
         this.keepContract(p, prev)
         this.positions.set(p.key, p)
         if (!p.streamerSymbol) void this.annotate([p]).then(() => this.emit())
@@ -590,6 +746,7 @@ export class AccountStore {
     const o = withFacts(report, prev)
     const legs = [...this.fills.legs(o), ...(prev ? legsOf(prev) : []), ...legsOf(o)]
     const grew = this.fills.raise(o)
+    if (grew) this.executedMore(o, legs)
     // One of the two says that the order ended: that is so, whichever is older or lists more.
     const final = !!prev && isTerminal(prev.status) !== isTerminal(o.status)
     const late = final && isTerminal(prev.status)
@@ -782,6 +939,7 @@ export class AccountStore {
 
   snapshot(): AccountSnapshot {
     this.prune()
+    const doubts = this.unconfirmed()
     const orders = [...this.orders.values()].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || Number(b.id) - Number(a.id))
     return {
       accountNumber: this.accountNumber,
@@ -789,7 +947,7 @@ export class AccountStore {
       accounts: this.accountsList(),
       balances: this.balances,
       // One never read yet has nothing to show.
-      positions: [...this.positions.values()].filter((p) => p.quantity !== 0),
+      positions: [...this.positions.values()].filter((p) => p.quantity !== 0).map((p) => (doubts.has(p.symbol) ? { ...p, stale: true } : p)),
       orders: orders.map((o) => shown(this.known(o))),
       epoch: this.epoch || undefined,
       seq: this.seq,
@@ -905,6 +1063,7 @@ export class AccountStore {
   dispose() {
     this.disposed = true
     if (this.emitTimer) clearTimeout(this.emitTimer)
+    clearTimeout(this.nextReread?.timer)
   }
 }
 

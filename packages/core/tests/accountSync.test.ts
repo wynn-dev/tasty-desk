@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AccountStore, compareVersions, withFills } from '../src/account'
+import { AccountStore, compareVersions, withFills, type OrderBook } from '../src/account'
 import { executedOf, orderStatus, orderStatusText } from '../src/orderStatus'
 import type { Transport } from '../src/api/http'
 import { mapOrder, TastyApi } from '../src/api/tasty'
@@ -884,5 +884,543 @@ describe('an order whose reports disagree is uncertain until a full read asked f
     tell(both({ 'updated-at': 200, price: '2' }))
     expect([why(), asked, s.order('7')!.price, s.order('7')!.complexOrderId]).toEqual([undefined, [], 2, '5'])
     s.dispose()
+  })
+})
+
+describe.each(['with a date', 'without one'])('a position is not current after a fill until a newer report or a read (%s) has it', (reads) => {
+  const T0 = Date.parse('2026-12-23T15:00:00Z')
+  const iso = (s: number) => new Date(T0 + s * 1000).toISOString()
+  const position = (symbol: string, quantity: unknown, at: number, over = {}) => ({ 'account-number': 'A1', symbol, 'instrument-type': 'Equity', quantity, 'quantity-direction': 'Long', multiplier: 1, 'close-price': '10', 'updated-at': iso(at), ...over })
+  /** Sells to close, `filled` as [quantity, seconds], of 100 of each symbol. */
+  const sale = (filled: [number, number][], symbols = ['AAPL'], id = 7) => {
+    const left = 100 - filled.reduce((a, [q]) => a + q, 0)
+    const fills = filled.map(([q, at]) => ({ 'fill-price': '10', quantity: String(q), 'filled-at': iso(at) }))
+    return {
+      ...raw(left ? 'Live' : 'Filled', { at: T0 + (filled.at(-1)?.[1] ?? 0) * 1000 }),
+      id,
+      legs: symbols.map((symbol) => ({ 'instrument-type': 'Equity', symbol, quantity: '100', 'remaining-quantity': String(left), action: 'Sell to Close', fills }))
+    }
+  }
+
+  /** 100 AAPL and 100 MSFT, read ten seconds before any fill. `broker.items` is what a read answers. */
+  async function holding(fills?: OrderBook) {
+    vi.useFakeTimers({ now: T0 - 10_000 })
+    const broker = { items: [position('AAPL', '100', -60), position('MSFT', '100', -60)] as unknown[], orders: [] as unknown[], reads: 0, read: undefined as undefined | (() => Promise<unknown>) }
+    const t = {
+      async request(_m: string, path: string) {
+        if (path.endsWith('/orders/live')) return { data: { items: broker.orders } }
+        if (!path.endsWith('/positions')) return { data: {} }
+        broker.reads++
+        const answer = (await (broker.read ? broker.read() : { data: { items: broker.items } })) as { data: { items?: Record<string, unknown>[] } }
+        return reads === 'with a date' ? answer : { data: { items: answer.data.items?.map((p) => ({ ...p, 'updated-at': undefined })) } }
+      }
+    } as unknown as Transport
+    const published: string[] = []
+    const says = (s: { positions: { symbol: string; quantity: number; stale?: boolean }[] }) => s.positions.map((p) => `${p.quantity} ${p.symbol}${p.stale ? ' stale' : ''}`).join(', ')
+    const store = new AccountStore('A1', new TastyApi(t), { resolveTyped: async (s: string) => ({ streamerSymbol: s }) } as any, () => [], (s) => published.push(says(s)))
+    if (fills) store.fills = fills
+    await store.resync()
+    await vi.advanceTimersByTimeAsync(10_000)
+    broker.reads = 0
+    const order = (o: unknown) => store.apply({ type: 'Order', data: o as any })
+    const reports = (p: unknown) => store.apply({ type: 'CurrentPosition', data: p as any })
+    return { store, broker, order, reports, published, shows: () => says(store.snapshot()) }
+  }
+  afterEach(() => vi.useRealTimers())
+
+  it('goes away when the report that it closed is missed', async () => {
+    const { broker, order, published, shows } = await holding()
+    broker.items = [position('MSFT', '100', -60)]
+    order(sale([[100, 0]]))
+    expect(shows()).toBe('100 AAPL stale, 100 MSFT')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(published).toEqual(['100 AAPL, 100 MSFT', '100 AAPL stale, 100 MSFT', '100 MSFT'])
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(broker.reads).toBe(1)
+  })
+
+  it('is not read again when its report comes, before the fill or after it', async () => {
+    for (const first of ['position', 'order']) for (const [quantity, left] of [['0', '100 MSFT'], ['40', '40 AAPL, 100 MSFT']]) {
+      const { broker, order, reports, shows } = await holding()
+      const both = [() => reports(position('AAPL', quantity, 0)), () => order(sale([[quantity === '0' ? 100 : 60, 0]]))]
+      for (const f of first === 'order' ? both.reverse() : both) f()
+      expect(shows()).toBe(left)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect([shows(), broker.reads]).toEqual([left, 0])
+    }
+  })
+
+  it('a read that is behind the report that it closed does not bring it back', async () => {
+    const { broker, order, reports, shows } = await holding()
+    order(sale([[60, 0], [40, 0.01]]))
+    reports(position('AAPL', '40', 0.02))
+    reports(position('AAPL', '0', 0.03))
+    expect(shows()).toBe('100 MSFT')
+    broker.items = [position('AAPL', '40', 0.02), position('MSFT', '100', -60)] // the first read is behind
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([shows(), broker.reads]).toEqual(['100 MSFT', 1])
+    broker.items = [position('MSFT', '100', -60)]
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['100 MSFT', 2])
+  })
+
+  it.each([
+    [40, '100 MSFT', '100 MSFT'],
+    [20, '20 AAPL stale, 100 MSFT', '20 AAPL, 100 MSFT']
+  ])('nor does one that has the first of two fills of one moment undo the second, of %i', async (last, first, then) => {
+    const { broker, order, reports, shows } = await holding()
+    const left = String(40 - last)
+    order(sale([[60, 0], [last, 0]]))
+    reports(position('AAPL', '40', 0))
+    reports(position('AAPL', left, 0))
+    broker.items = [position('AAPL', '40', 0), position('MSFT', '100', -60)]
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([shows(), broker.reads]).toEqual([first, 1])
+    broker.items = [...(last === 40 ? [] : [position('AAPL', left, 0)]), position('MSFT', '100', -60)]
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual([then, 2])
+  })
+
+  it.each([
+    [40, '100 MSFT', ''],
+    [20, '20 AAPL, 100 MSFT', '20 AAPL']
+  ])('nor does the first read to do so more than a minute after the report, of %i', async (last, first, then) => {
+    const { broker, order, reports, shows } = await holding()
+    const left = last === 40 ? [] : [position('AAPL', '20', 0)]
+    order(sale([[60, 0], [last, 0]]))
+    reports(position('AAPL', '40', 0))
+    reports(position('AAPL', String(40 - last), 0))
+    broker.items = [...left, position('MSFT', '100', -60)]
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect([shows(), broker.reads]).toEqual([first, 1])
+    order(sale([[60, 60], [40, 60]], ['MSFT'], 8))
+    reports(position('MSFT', '40', 60))
+    reports(position('MSFT', '0', 60))
+    broker.items = [position('AAPL', '40', 0)]
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([shows(), broker.reads]).toEqual([then && `${then} stale`, 2])
+    broker.items = left
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual([then, 3])
+  })
+
+  it('one just opened in two fills stays when the first read does not have it yet', async () => {
+    const { broker, order, reports, shows } = await holding()
+    order(sale([[60, 0], [40, 0]], ['TSLA']))
+    reports(position('TSLA', '60', 0))
+    reports(position('TSLA', '100', 0))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([shows(), broker.reads]).toEqual(['100 TSLA stale, 100 AAPL, 100 MSFT', 1])
+    broker.items = [...broker.items, position('TSLA', '100', 0)]
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['100 AAPL, 100 MSFT, 100 TSLA', 2])
+  })
+
+  it('nor does one for a fill in another symbol', async () => {
+    const { broker, order, reports, shows } = await holding()
+    order(sale([[100, 0]]))
+    reports(position('AAPL', '0', 0.02))
+    order(sale([[60, 0.1]], ['MSFT'], 8)) // its report is missed
+    broker.items = [position('AAPL', '100', -60), position('MSFT', '40', 0.1)]
+    await vi.advanceTimersByTimeAsync(1500)
+    expect([shows(), broker.reads]).toEqual(['40 MSFT', 1])
+    broker.items = [position('MSFT', '40', 0.1)]
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['40 MSFT', 2])
+  })
+
+  it.each([
+    ['held', position('AAPL', '40', 0.95), '40 AAPL stale, 100 MSFT', '40 AAPL, 100 MSFT'],
+    ['closed', position('AAPL', '0', 0.95), '100 MSFT', '100 MSFT'],
+    ['just opened', position('TSLA', '100', 0.95), '100 AAPL, 100 MSFT, 100 TSLA stale', '100 AAPL, 100 MSFT, 100 TSLA']
+  ])('stays %s as reported right before a read for another symbol that does not have it yet', async (_name, report, first, then) => {
+    const { broker, order, reports, shows } = await holding()
+    const sorted = () => shows().split(', ').sort((a, b) => a.split(' ')[1]!.localeCompare(b.split(' ')[1]!)).join(', ')
+    order(sale([[60, 0]], ['MSFT'], 8))
+    await vi.advanceTimersByTimeAsync(950)
+    reports(report)
+    // The one before, dated as the report: only when it was heard tells them apart.
+    broker.items = [position('AAPL', '100', 0.95), position('MSFT', '100', 0.1)]
+    await vi.advanceTimersByTimeAsync(100)
+    expect([sorted(), broker.reads]).toEqual([first, 1])
+    broker.items = [...(report.symbol === 'AAPL' ? [] : [position('AAPL', '100', -60)]), ...(report.quantity === '0' ? [] : [report]), position('MSFT', '100', 0.1)]
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([sorted(), broker.reads]).toEqual([then, 2])
+  })
+
+  it('whose report can not be read is what the first read of that same version says', async () => {
+    for (const over of [{ quantity: undefined }, { 'quantity-direction': undefined }]) {
+      const { store, broker, reports, shows } = await holding()
+      broker.items = [position('AAPL', '40', 0), position('MSFT', '100', -60)]
+      reports(position('AAPL', '100', -1)) // also with a readable one right before it
+      reports(position('AAPL', '40', 0, over))
+      await vi.advanceTimersByTimeAsync(500)
+      expect([shows(), store.positionClaims('AAPL'), broker.reads]).toEqual(['40 AAPL, 100 MSFT', [40], 1])
+    }
+  })
+
+  /**
+   * 100 were held when the last report of them came. What a read then does, by one rule: when it contradicts the last
+   * readable report (another quantity, or the position left out with no later fill known) and isn't dated later, what was
+   * reported stays, not current, and is read again; what the reads still say a minute after the first that did is believed.
+   * How soon after the report it was asked for makes no difference. A read without a date is as one dated the same.
+   * An unreadable report is never the one compared with: the first full read settles it. Chosen, both as before this rule:
+   * A. a read dated before a held one never replaces it, as the later date is the better word: after the minute only the mark goes;
+   * B. a read dated before an unreadable report does not settle it: that would let a send through on an older position.
+   */
+  it.each(
+    `report     | asked for | dated  | says | at once   | 30 s on   | 10 min on
+     40         | within 1s | before | 40   | 40        | 40        | 40
+     40         | within 1s | before | 100  | 40 stale  | 40 stale  | 40          (A)
+     40         | within 1s | same   | 40   | 40        | 40        | 40
+     40         | within 1s | same   | 100  | 40 stale  | 40 stale  | 100
+     40         | within 1s | after  | 40   | 40        | 40        | 40
+     40         | within 1s | after  | 100  | 100       | 100       | 100
+     40         | within 1s | -      | none | 40 stale  | 40 stale  | none
+     40         | later     | before | 40   | 40        | 40        | 40
+     40         | later     | before | 100  | 40 stale  | 40 stale  | 40          (A)
+     40         | later     | same   | 40   | 40        | 40        | 40
+     40         | later     | same   | 100  | 40 stale  | 40 stale  | 100
+     40         | later     | after  | 40   | 40        | 40        | 40
+     40         | later     | after  | 100  | 100       | 100       | 100
+     40         | later     | -      | none | 40 stale  | 40 stale  | none
+     closed     | within 1s | before | 100  | none      | none      | 100
+     closed     | within 1s | same   | 100  | none      | none      | 100
+     closed     | within 1s | after  | 100  | 100       | 100       | 100
+     closed     | within 1s | -      | none | none      | none      | none
+     closed     | later     | before | 100  | none      | none      | 100
+     closed     | later     | same   | 100  | none      | none      | 100
+     closed     | later     | after  | 100  | 100       | 100       | 100
+     closed     | later     | -      | none | none      | none      | none
+     unreadable | within 1s | before | 100  | 100 stale | 100 stale | 100 stale   (B)
+     unreadable | within 1s | before | 40   | 100 stale | 100 stale | 100 stale   (B)
+     unreadable | within 1s | same   | 100  | 100       | 100       | 100
+     unreadable | within 1s | same   | 40   | 40        | 40        | 40
+     unreadable | within 1s | after  | 100  | 100       | 100       | 100
+     unreadable | within 1s | after  | 40   | 40        | 40        | 40
+     unreadable | within 1s | -      | none | none      | none      | none
+     unreadable | later     | before | 100  | 100 stale | 100 stale | 100 stale   (B)
+     unreadable | later     | before | 40   | 100 stale | 100 stale | 100 stale   (B)
+     unreadable | later     | same   | 100  | 100       | 100       | 100
+     unreadable | later     | same   | 40   | 40        | 40        | 40
+     unreadable | later     | after  | 100  | 100       | 100       | 100
+     unreadable | later     | after  | 40   | 40        | 40        | 40
+     unreadable | later     | -      | none | none      | none      | none`
+      .split('\n')
+      .slice(1)
+      .map((row) => row.replace(/\(.\)/, '').split('|').map((c) => c.trim()))
+      .filter(([, , dated]) => reads === 'with a date' || (dated !== 'before' && dated !== 'after'))
+  )('last report %s, read asked for %s, dated %s, says %s: shows %s, then %s, then %s', async (report, asked, dated, says, ...expected) => {
+    const { store, broker, reports, shows } = await holding()
+    const aapl = () => (shows().includes('AAPL') ? shows().split(' AAPL')[0] + (shows().includes('AAPL stale') ? ' stale' : '') : 'none')
+    broker.read = async () => Promise.reject(new Error('HTTP 503')) // until the read of this row
+    reports(position('AAPL', report === 'closed' ? '0' : report === 'unreadable' ? undefined : report, 0))
+    await vi.advanceTimersByTimeAsync(asked === 'later' ? 1200 : 500)
+    broker.read = undefined
+    broker.items = [...(says === 'none' ? [] : [position('AAPL', says, { before: -1, same: 0, after: 1 }[dated!]!)]), position('MSFT', '100', -60)]
+    await store.resync()
+    broker.reads = 0
+    const seen = [aapl()]
+    await vi.advanceTimersByTimeAsync(30_000)
+    seen.push(aapl())
+    await vi.advanceTimersByTimeAsync(570_000)
+    seen.push(aapl())
+    expect(seen).toEqual(expected)
+    // Settled at once: nothing more to ask.
+    if (new Set(expected).size === 1 && !expected[0]!.includes('stale')) expect(broker.reads).toBe(0)
+  })
+
+  it('shows once it is opened again, by its report or, when that is missed, by a read', async () => {
+    for (const missed of [false, true]) {
+      const { broker, order, reports, shows } = await holding()
+      order(sale([[100, 0]]))
+      reports(position('AAPL', '0', 0.02))
+      await vi.advanceTimersByTimeAsync(300)
+      broker.items = [position('AAPL', '50', 0.32), position('MSFT', '100', -60)]
+      order(sale([[50, 0.3]], ['AAPL'], 8))
+      if (!missed) reports(position('AAPL', '50', 0.32))
+      await vi.advanceTimersByTimeAsync(1000)
+      // Without a date the read may be from before it was closed: that takes the minute.
+      const waits = missed && reads === 'without one'
+      expect(shows().includes('50 AAPL')).toBe(!waits)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect([shows().split(', ').sort(), broker.reads]).toEqual([['100 MSFT', '50 AAPL'], waits ? 6 : 1])
+    }
+  })
+
+  it('is settled while another symbol keeps filling, and that one once it stops', async () => {
+    const { broker, order, reports, shows } = await holding()
+    order(sale([[100, 0]], ['MSFT'], 8)) // its report is missed
+    const fills: [number, number][] = []
+    for (let i = 0; i < 20; i++) {
+      fills.push([2, i * 0.3])
+      order(sale(fills))
+      reports(position('AAPL', String(98 - 2 * i), i * 0.3))
+      broker.items = [position('AAPL', String(98 - 2 * i), i * 0.3)]
+      await vi.advanceTimersByTimeAsync(300)
+      if (i === 3) expect([shows(), broker.reads]).toEqual(['92 AAPL', 1])
+    }
+    // Once a second at most, for 20 fills in six seconds.
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['60 AAPL', 5])
+  })
+
+  it('comes back when the reads still list it a minute after the report that it closed', async () => {
+    const { broker, order, reports, shows } = await holding()
+    order(sale([[60, 0], [40, 0.01]]))
+    reports(position('AAPL', '0', 0.03))
+    broker.items = [position('AAPL', '40', 0.02), position('MSFT', '100', -60)]
+    await vi.advanceTimersByTimeAsync(50_000)
+    expect(shows()).toBe('100 MSFT')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(shows()).toBe('40 AAPL, 100 MSFT')
+  })
+
+  it('is not settled by a report from before the fill, nor by one of the moment of two fills', async () => {
+    const { broker, order, reports, shows } = await holding()
+    broker.items = []
+    order(sale([[60, 0], [40, 0]]))
+    reports(position('AAPL', '100', -1))
+    expect(shows()).toBe('100 AAPL stale, 100 MSFT')
+    reports(position('AAPL', '40', 0))
+    expect(shows()).toBe('40 AAPL stale, 100 MSFT')
+    // That report may be the later word: the reads have to say so for a minute.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(shows()).toBe('40 AAPL stale')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(shows()).toBe('')
+  })
+
+  it('is not settled by a report of the first of two fills made just after the second', async () => {
+    // One order that fills twice 10 ms apart, or two orders that fill in the same millisecond; the report that it closed is missed.
+    for (const [second, later, id] of [[[[60, 0], [40, 0.01]], 0.02, 7], [[[40, 0]], 0, 8]] as [[number, number][], number, number][]) {
+      const { broker, order, reports, shows } = await holding()
+      broker.items = [position('MSFT', '100', -60)]
+      order(sale([[60, 0]]))
+      reports(position('AAPL', '40', later))
+      expect(shows()).toBe('40 AAPL, 100 MSFT')
+      order(sale(second, ['AAPL'], id))
+      expect(shows()).toBe('40 AAPL stale, 100 MSFT')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(shows()).toBe('40 AAPL stale, 100 MSFT')
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect([shows(), broker.reads]).toEqual(['100 MSFT', 6])
+    }
+  })
+
+  it('is settled by the report of the last fill when the one before was well earlier', async () => {
+    const { broker, order, reports, shows } = await holding()
+    order(sale([[60, 0]]))
+    reports(position('AAPL', '40', 0.02))
+    order(sale([[60, 0], [40, 5]]))
+    expect(shows()).toBe('40 AAPL stale, 100 MSFT')
+    reports(position('AAPL', '0', 5.02))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['100 MSFT', 0])
+  })
+
+  it('is not settled by a read asked for before the fill, and that one does not bring it back later', async () => {
+    const { store, broker, order, shows } = await holding()
+    let answer!: (d: unknown) => void
+    broker.read = () => new Promise((r) => (answer = r))
+    const before = broker.items
+    const resync = store.resync()
+    order(sale([[100, 0]]))
+    broker.read = undefined
+    broker.items = [position('MSFT', '100', -60)]
+    const late = answer
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(shows()).toBe('100 MSFT')
+    late({ data: { items: before } })
+    await resync
+    expect(shows()).toBe('100 MSFT')
+
+    const b = await holding()
+    b.broker.read = () => new Promise((r) => (answer = r))
+    const read = b.store.resync()
+    b.order(sale([[100, 0]]))
+    answer({ data: { items: b.broker.items } })
+    await read
+    expect(b.shows()).toBe('100 AAPL stale, 100 MSFT')
+  })
+
+  it.each([[60, '40 AAPL', '40'], [100, '', undefined]])('of which only the reports have a date, not the reads, is what the reads say after a minute (%s of 100 sold, its report missed)', async (sold, left, read) => {
+    const { broker, order, reports, shows } = await holding()
+    reports(position('AAPL', '100', -5))
+    broker.items = read ? [position('AAPL', read, 0, { 'updated-at': undefined })] : []
+    // The close is later than the report by its fill, so the read without it is the news.
+    order(sale([[sold, 0]]))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(shows()).toBe(read ? '100 AAPL stale' : '')
+    if (read) await vi.advanceTimersByTimeAsync(58_000)
+    expect(shows()).toBe(read ? '100 AAPL stale' : '')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual([left, read ? 6 : 1])
+  })
+
+  it('is not what an older report says that comes after a read', async () => {
+    const { store, broker, order, reports, shows } = await holding()
+    broker.items = [position('AAPL', '40', 0.1)]
+    order(sale([[60, 0]]))
+    reports(position('AAPL', '40', 0.1))
+    await store.resync()
+    reports(position('AAPL', '100', -5))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(shows()).toBe('40 AAPL')
+  })
+
+  it('nor what the first report of two close fills says, that late', async () => {
+    const { broker, order, reports, shows } = await holding()
+    broker.items = [position('AAPL', '40', 0.6)]
+    order(sale([[30, 0], [30, 0.5]]))
+    reports(position('AAPL', '40', 0.6))
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(shows()).toBe('40 AAPL')
+    reports(position('AAPL', '70', 0.1))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 1])
+  })
+
+  it('nor what that one says when it is repeated', async () => {
+    const { broker, order, reports, shows } = await holding()
+    reports(position('AAPL', '100', -5))
+    order(sale([[20, -0.3], [40, -0.1]]))
+    reports(position('AAPL', '80', -0.2))
+    reports(position('AAPL', '40', 0))
+    broker.items = [position('AAPL', '40', 0)]
+    await vi.advanceTimersByTimeAsync(2000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 1])
+    reports(position('AAPL', '80', -0.2))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 1])
+  })
+
+  it('is what the reads without a date say after a minute, also when it filled again meanwhile', async () => {
+    const { broker, order, reports, shows } = await holding()
+    reports(position('AAPL', '100', -5))
+    order(sale([[60, 0]]))
+    broker.items = [position('AAPL', '40', 0, { 'updated-at': undefined })]
+    await vi.advanceTimersByTimeAsync(40_000)
+    order(sale([[60, 0], [20, 40]]))
+    broker.items = [position('AAPL', '20', 40, { 'updated-at': undefined })]
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(shows()).toBe('100 AAPL stale')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(shows()).toBe('20 AAPL')
+  })
+
+  it('one reported without its contract size while a read is out gets the size from that read', async () => {
+    const { store, broker, reports } = await holding()
+    const call = (over = {}) => position('SPY   270115C00670000', '2', 0, { 'instrument-type': 'Equity Option', multiplier: undefined, ...over })
+    let answer!: (d: unknown) => void
+    broker.read = () => new Promise((r) => (answer = r))
+    const resync = store.resync()
+    reports(call())
+    answer({ data: { items: [...broker.items, call({ multiplier: 100 })] } })
+    await resync
+    expect(store.snapshot().positions.map((p) => [p.quantity, p.multiplier])).toContainEqual([2, 100])
+  })
+
+  it('is read again, ever more slowly, while a read fails or dates it before the fill, which never clears it', async () => {
+    const { broker, order, shows } = await holding()
+    const bad: (() => Promise<unknown>)[] = [async () => Promise.reject(new Error('HTTP 503')), async () => ({ data: {} }), async () => ({ data: { items: [{ ...position('AAPL', '5', 9), 'account-number': 'B2' }] } }), async () => ({ data: { items: [position('AAPL', '100', -60), position('MSFT', '100', -60)] } })]
+    order(sale([[60, 0]]))
+    if (reads === 'without one') bad[3] = bad[0]! // it can't say it is from before
+    for (const [i, wait] of [1000, 2000, 4000, 8000].entries()) {
+      broker.read = bad[i]
+      await vi.advanceTimersByTimeAsync(wait)
+      expect([shows(), broker.reads]).toEqual(['100 AAPL stale, 100 MSFT', i + 1])
+    }
+    broker.read = undefined
+    broker.items = [position('AAPL', '40', 0)]
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', 5])
+  })
+
+  it('is taken as read a minute after the fill, also when tastytrade never dates it later', async () => {
+    const { broker, order, shows } = await holding()
+    broker.items = [position('AAPL', '40', -60)]
+    order(sale([[60, 0]]))
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['40 AAPL', reads === 'with a date' ? 6 : 1])
+  })
+
+  it('takes one read for several fills, also of the legs of a spread and of the orders of a bracket', async () => {
+    const { broker, order, shows } = await holding()
+    broker.items = []
+    order(sale([[30, 0]]))
+    await vi.advanceTimersByTimeAsync(300)
+    order(sale([[30, 0], [70, 0.3]]))
+    order({ ...sale([[50, 0.3]], ['MSFT', 'AAPL'], 8), 'complex-order-id': 9 })
+    order({ ...sale([[50, 0.3]], ['MSFT'], 10), 'complex-order-id': 9 })
+    expect(shows()).toBe('100 AAPL stale, 100 MSFT stale')
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect([shows(), broker.reads]).toEqual(['', 1])
+  })
+
+  it('counts a fill first seen in the answer to our own send, in a read of the order or in a list', async () => {
+    for (const how of ['ack', 'read', 'list']) {
+      const { store, broker, shows } = await holding()
+      const o = mapOrder(sale([[100, 0]]))
+      if (how === 'ack') store.upsertOrder(o)
+      else if (how === 'read') store.observeOrder(o, store.readMark)
+      else {
+        broker.orders = [sale([[100, 0]])]
+        await store.resync()
+      }
+      expect([how, shows()]).toEqual([how, '100 AAPL stale, 100 MSFT'])
+      broker.items = [position('MSFT', '100', -60)]
+      await vi.advanceTimersByTimeAsync(1000)
+      expect([how, shows()]).toEqual([how, '100 MSFT'])
+    }
+  })
+
+  it('after a restart: a fill from while the server was down counts, one it knew of is in the first read', async () => {
+    const { store, order } = await holding()
+    order(sale([[60, 0]]))
+    const again = async (orders: unknown[]) => {
+      const x = await holding(store.fills)
+      x.broker.orders = orders
+      await x.store.resync()
+      x.broker.reads = 0
+      return x
+    }
+    const known = await again([sale([[60, 0]])])
+    expect(known.shows()).toBe('100 AAPL, 100 MSFT')
+    const missed = await again([sale([[60, 0], [40, 5]])])
+    expect(missed.shows()).toBe('100 AAPL stale, 100 MSFT')
+    missed.broker.items = []
+    await vi.advanceTimersByTimeAsync(1000)
+    expect([missed.shows(), missed.broker.reads]).toEqual(['', 1])
+  })
+
+  it('says so of one whose report has no readable quantity or direction, and reads until it knows', async () => {
+    for (const over of [{ quantity: undefined }, { quantity: 'n/a' }, { 'quantity-direction': undefined }]) {
+      const { broker, reports, shows } = await holding()
+      broker.read = async () => Promise.reject(new Error('HTTP 503'))
+      reports(position('AAPL', '40', 0, over))
+      expect(shows()).toBe('100 AAPL stale, 100 MSFT')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(shows()).toBe('100 AAPL stale, 100 MSFT')
+      broker.read = undefined
+      broker.items = [position('AAPL', undefined, 0)]
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(shows()).toBe('100 AAPL stale')
+      broker.items = []
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(shows()).toBe('')
+    }
+    const { reports, shows } = await holding()
+    reports(position('AAPL', 'n/a', 0))
+    reports(position('AAPL', '40', 1))
+    expect(shows()).toBe('40 AAPL, 100 MSFT')
+  })
+
+  it('stops reading once the session ends', async () => {
+    const { store, broker, order } = await holding()
+    order(sale([[100, 0]]))
+    store.dispose()
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(broker.reads).toBe(0)
   })
 })

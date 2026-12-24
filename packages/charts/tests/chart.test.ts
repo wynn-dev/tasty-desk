@@ -78,6 +78,17 @@ describe('ChartEngine rendering', () => {
     chart.render(p)
     expect(p.main.texts()).toContain('SPY   +30.00')
   })
+  it('draws a position that is not known to be current without the colour of its direction', () => {
+    const { chart, p } = makeChart()
+    const t = chart.theme
+    const colors = (stale?: boolean) => {
+      chart.setPositions([{ id: 'p', price: chart.series.close[499]!, quantity: 100, stale }])
+      chart.render(p)
+      const at = p.main.ops.findIndex((o) => o.op === 'text' && o.text.startsWith('LONG 100'))
+      return p.main.ops.slice(0, at).filter((o) => o.op === 'fillRect').map((o) => (o as { color: string }).color).at(-1)
+    }
+    expect([colors(), colors(true)]).toEqual([t.up, t.text])
+  })
   it('no price tag on the axis covers another, whatever is near the last price', () => {
     const { chart, p } = makeChart()
     const last = chart.series.close[499]!

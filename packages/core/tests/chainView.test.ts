@@ -186,6 +186,11 @@ describe('marks on strikes', () => {
     expect(m.get('A P95')!.orders).toMatchObject([{ id: '3', side: 'sell', quantity: 2, legs: 1 }])
   })
 
+  it('says of a position that is being read again that it is not current', () => {
+    const m = chainMarks([{ ...pos('A C100', -2), stale: true }, pos('A P90', 1)], [])
+    expect([m.get('A C100')!.stale, m.get('A P90')!.stale]).toEqual([true, undefined])
+  })
+
   it('says what is left of an order whose report lacks the remaining quantity, and nothing of one that filled', () => {
     const filled = (id: string, quantity: number) => {
       const o = order(id, 'Live', [['A C100', 'Buy to Open', 10]])

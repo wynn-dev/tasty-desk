@@ -36,7 +36,7 @@ export function positionLines(positions: Position[], symbol: string | undefined,
   if (!symbol && !streamer) return []
   return positions.flatMap((p) => {
     if (p.averageOpenPrice === undefined || !(p.symbol === symbol || (streamer && p.streamerSymbol === streamer))) return []
-    return [{ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier }]
+    return [{ id: p.key, price: p.averageOpenPrice, quantity: p.quantity, multiplier: p.multiplier, stale: p.stale }]
   })
 }
 

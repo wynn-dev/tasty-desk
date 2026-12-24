@@ -23,6 +23,8 @@ export interface PositionLine {
   /** Contract multiplier for the P&L label (100 for equity options). */
   multiplier?: number
   label?: string
+  /** Not known to be current: drawn in the muted colour. */
+  stale?: boolean
 }
 
 /** A working order. The engine only displays it and reports drags; it never sends orders. */

@@ -10,7 +10,7 @@ import * as UI from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { showInTicket, unseen } from '../lib/answers'
 import { conn } from '../lib/conn'
-import { account, everyOrder, positionQty } from '../lib/data'
+import { account, everyOrder, positionQty, positionStale } from '../lib/data'
 import { exactPx, px } from '../lib/format'
 import { tradeGate, type Gate } from '../lib/gate'
 import { dateToDay, dayToDate, gtdDefault, gtdRange } from '../lib/gtd'
@@ -329,7 +329,7 @@ function LegRow({
           {px(q?.last)}
         </span>
         {pos ? (
-          <span className="accent" style={{ fontSize: pt(12) }}>
+          <span className={positionStale(l.instrument.symbol) ? 'stale' : 'accent'} style={{ fontSize: pt(12) }}>
             pos {pos > 0 ? '+' : ''}
             {pos}
           </span>

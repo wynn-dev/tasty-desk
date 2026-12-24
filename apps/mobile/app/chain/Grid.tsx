@@ -223,7 +223,7 @@ function paintMark(c: SkContext, m: ChainMark | undefined, x: number, y: number,
     label(c, text, x0 + w / 2, y + 6, ink, 9, 'center', 700)
     at += side === 'left' ? w + 1 : -(w + 1)
   }
-  if (m.quantity) draw(signedCount(m.quantity), pal.panel, m.quantity > 0 ? pal.up : pal.down)
+  if (m.quantity) draw(signedCount(m.quantity), pal.panel, m.stale ? pal.stale : m.quantity > 0 ? pal.up : pal.down)
   const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
   if (m.orders.length) draw(signedCount(working), working >= 0 ? pal.up : pal.down, pal.panel2, working >= 0 ? pal.up : pal.down)
 }
@@ -358,7 +358,7 @@ function TextMark({ m }: { m?: ChainMark }) {
   const working = m.orders.reduce((n, o) => n + (o.side === 'buy' ? o.quantity : -o.quantity), 0)
   return (
     <span className="row" style={{ gap: 2 }}>
-      {m.quantity ? <span className={m.quantity > 0 ? 'chainMark up' : 'chainMark down'}>{signedCount(m.quantity)}</span> : null}
+      {m.quantity ? <span className={m.stale ? 'chainMark stale' : m.quantity > 0 ? 'chainMark up' : 'chainMark down'}>{signedCount(m.quantity)}</span> : null}
       {m.orders.length ? <span className={working >= 0 ? 'chainMark chainOrder up' : 'chainMark chainOrder down'}>{signedCount(working)}</span> : null}
     </span>
   )

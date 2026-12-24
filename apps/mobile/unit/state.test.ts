@@ -1,6 +1,6 @@
 import type { AccountSnapshot, Order, Quote } from '@tasty-desk/core/types'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { account, accountLive, applyAccount, applyAccounts, chooseAccount, clearAccounts, everyOrder, hasAccount, markAccountsStale, positionQty, seedAccount } from '../lib/data'
+import { account, accountLive, applyAccount, applyAccounts, chooseAccount, clearAccounts, everyOrder, hasAccount, markAccountsStale, positionQty, positionStale, seedAccount } from '../lib/data'
 import { cancelOf, clearIntents, intents, isOpen, outcomeOf, putIntents, putLost } from '../lib/intents'
 import { atPrice, effectOf, netPrices, pinEffect, withMid } from '../lib/pricing'
 import { emptyDraft, type TicketDraft } from '../lib/ticket'
@@ -25,6 +25,11 @@ describe('accounts', () => {
     expect(account.get()?.accountNumber).toBe('B')
     chooseAccount('A')
     expect(account.get()).toMatchObject({ accountNumber: 'A', seq: 2 })
+  })
+
+  it('says of a quantity that is being read again that it is not current', () => {
+    applyAccounts([snap('A', { positions: [{ ...holding('SPY', 5)[0], stale: true }, ...holding('QQQ', 1)] })], 'A')
+    expect(['SPY', 'QQQ', 'IWM'].map((s) => [positionQty(s), positionStale(s)])).toEqual([[5, true], [1, false], [0, false]])
   })
 
   it('knows the orders of every account: a result on screen can be about another one than is shown', () => {

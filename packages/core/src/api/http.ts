@@ -1,4 +1,4 @@
-import { holdSecret } from '../blank'
+import { blankSecretsIn, holdSecret } from '../blank'
 import type { Env } from '../types'
 
 export const USER_AGENT = 'tasty-desk/0.1.0'
@@ -128,7 +128,7 @@ export class HttpTransport implements Transport {
     opts: { fetch?: FetchLike; base?: string } = {}
   ) {
     this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init))
-    // An error can repeat the request it answers: see blank.ts.
+    // An error can repeat the request it answers: see `hide` and blank.ts.
     holdSecret('client secret', creds.clientSecret)
     holdSecret('refresh token', creds.refreshToken)
     if (opts.base) this.baseOverride = opts.base
@@ -177,6 +177,22 @@ export class HttpTransport implements Transport {
   /** The current token if it has at least `marginMs` left, synchronously. */
   private readyToken(marginMs: number): string | undefined {
     return this.token && this.token.expiresAt - Date.now() > marginMs ? this.token.value : undefined
+  }
+
+  /**
+   * What an error answer said, without the secrets this transport sends: the
+   * login, its current token and the token of that very request. tastytrade
+   * words its errors itself and one can repeat the request, and an error's
+   * text is saved with the order and shown later, when nothing remembers the
+   * token any more. Only the place of a secret changes: the rest of the text,
+   * the status and the code stay as they came.
+   */
+  private hide<T>(said: T, token?: string): T {
+    holdSecret('client secret', this.creds.clientSecret)
+    holdSecret('refresh token', this.creds.refreshToken)
+    holdSecret('access token', this.token?.value)
+    holdSecret('access token', token)
+    return blankSecretsIn(said)
   }
 
   private onAuthError(err: ApiError) {
@@ -261,7 +277,7 @@ export class HttpTransport implements Transport {
           await sleep(backoff(attempt))
           continue
         }
-        throw new ApiError(`Token refresh failed: ${(e as Error).message}`, 0)
+        throw new ApiError(`Token refresh failed: ${this.hide((e as Error).message)}`, 0)
       }
       if (res.ok && typeof body?.access_token === 'string' && body.access_token) {
         holdSecret('access token', body.access_token)
@@ -270,6 +286,7 @@ export class HttpTransport implements Transport {
         return body.access_token
       }
       if ((res.status === 429 || res.status >= 500) && attempt < 3 && !this.closed && (await this.pause(res.status, attempt))) continue
+      body = this.hide(body)
       // 400/401 here means the refresh token or secret is bad. Do not loop:
       // repeated failed logins get the IP blocked for hours.
       let err = parseError(res.status, body)
@@ -323,7 +340,7 @@ export class HttpTransport implements Transport {
         const limited = idempotent && this.retryAt > Date.now()
         if (idempotent && attempt < 3 && !this.closed && (await this.pause(limited ? 429 : 0, attempt))) continue
         if (limited) throw new ApiError(`Too many requests: tastytrade asked for a wait, ${Math.ceil((this.retryAt - Date.now()) / 1000)} more seconds`, 429)
-        throw new ApiError(`Network error: ${(e as Error).message}`, 0, 'network', [], !idempotent)
+        throw new ApiError(`Network error: ${this.hide((e as Error).message, token)}`, 0, 'network', [], !idempotent)
       }
       if (res.status === 429) this.retryAt = Math.max(this.retryAt, retryAfter(res))
       if (res.status >= 300 && res.status < 400) {
@@ -354,11 +371,12 @@ export class HttpTransport implements Transport {
             await sleep(backoff(attempt))
             continue
           }
-          throw new ApiError(`Malformed response from ${path}`, res.status, 'malformed_response', [], !idempotent, text.slice(0, 500))
+          throw new ApiError(`Malformed response from ${path}`, res.status, 'malformed_response', [], !idempotent, this.hide(text, token).slice(0, 500))
         }
         return body as T
       }
       if (idempotent && (res.status === 429 || res.status >= 500) && attempt < 4 && !this.closed && (await this.pause(res.status, attempt))) continue
+      body = this.hide(body, token)
       const err = parseError(res.status, body)
       if (!idempotent && (res.status >= 500 || res.status === 408))
         throw new ApiError(err.message, err.status, err.code, err.errors, true, body)

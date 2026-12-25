@@ -10,6 +10,7 @@ import { useAlerts, useLock } from '../store/app'
 import { Box } from '../store/box'
 import { useQuote } from '../store/quotes'
 import { cleanError, Icon, SymbolInput } from './common'
+import { inMenu } from './ContextMenu'
 import { NumberField } from './NumberField'
 
 type On = Pick<Instrument, 'symbol' | 'instrumentType' | 'streamerSymbol' | 'tickSize' | 'tickSizes'>
@@ -59,13 +60,17 @@ export function AlertOn({ on }: { on: On | undefined }) {
 }
 
 const WIDTH = 372
-/** Under what was pressed, or over it in the lower half of the window; always whole within it. */
+/** room for a new one and a few that wait */
+const ROOM = 240
+/** Under what was pressed, or over it in the lower half of the window; always whole within it, also where that fills the window. */
 function place(by: Element | null): CSSProperties {
   const r = by?.isConnected ? by.getBoundingClientRect() : undefined
   // the status bar hides its button when it has more to say
   const at = r?.width ? r : { left: innerWidth, top: innerHeight - 26, bottom: innerHeight }
   const left = `clamp(8px, ${Math.round(at.left)}px, calc(100vw - ${WIDTH + 8}px))`
-  return at.top > innerHeight / 2 ? { left, bottom: innerHeight - at.top + 5, maxHeight: at.top - 13 } : { left, top: at.bottom + 5, maxHeight: innerHeight - at.bottom - 13 }
+  if (at.top > innerHeight / 2) return { left, bottom: innerHeight - at.top + 5, maxHeight: at.top - 13 }
+  const top = Math.min(at.bottom + 5, Math.max(8, innerHeight - ROOM - 8))
+  return { left, top, maxHeight: innerHeight - top - 8 }
 }
 
 /** The one list of price alerts. It knows no order and leads to none. */
@@ -101,7 +106,7 @@ function AlertList({ open }: { open: NonNullable<ReturnType<typeof openBox.get>>
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const at = e.target as Element
-      if (box.current?.contains(at) || at.closest('[data-alerts], .modal')) return
+      if (box.current?.contains(at) || at.closest('[data-alerts], .modal') || inMenu(at)) return
       // a price being typed in the list is taken, as when its field is left
       if (box.current?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur()
       close()

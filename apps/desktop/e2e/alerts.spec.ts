@@ -206,3 +206,101 @@ test('on the chart: set at the pointer by the bell and by keyboard, dragged, als
   await expect(list().getByLabel('Alert price', { exact: true })).toBeFocused()
   await expect(list()).toContainText('MSFT last traded at')
 })
+
+test('a letter typed with the list open stays there', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const chart = panel(page, 'chart')
+  await pickSymbol(chart, 'MSFT')
+  await bell().click()
+  // on the list itself, as after a click on a reached one or a removal
+  await list().evaluate((el) => el.focus())
+  await page.keyboard.type('nv/')
+  await expect(list()).toBeFocused()
+  await expect(chart.locator('.symbol-input input')).toHaveValue('MSFT')
+})
+
+test('Cut, Copy and Paste work in the fields of the list, and in those of the indicators', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  const menu = page.getByRole('menu')
+  const filter = panel(page, 'chart').locator('.ind-filter')
+  await panel(page, 'chart').locator('.ind-btn').click()
+  await filter.fill('SMA')
+  await filter.selectText()
+  await filter.click({ button: 'right' })
+  await menu.locator('.ctx-item', { hasText: 'Cut' }).click()
+  await expect.soft(filter).toHaveValue('', { timeout: 3000 })
+  await page.keyboard.press('Escape')
+  await expect(filter).toHaveCount(0)
+  await page.waitForTimeout(400)
+
+  await bell().click()
+  const price = list().getByLabel('Alert price', { exact: true })
+  const pick = async (name: string) => {
+    await price.click({ button: 'right' })
+    await menu.locator('.ctx-item', { hasText: name }).click()
+    await expect(menu).toHaveCount(0)
+    await expect(price).toBeFocused()
+    await page.waitForTimeout(400) // presses are held back until then
+  }
+  await price.fill('480')
+  await price.selectText()
+  await pick('Cut')
+  await expect(price).toHaveValue('')
+  await pick('Paste')
+  await expect(price).toHaveValue('480')
+  await price.fill('490')
+  await price.selectText()
+  await pick('Copy')
+  await price.fill('')
+  await pick('Paste')
+  await expect(price).toHaveValue('490')
+  // a press beside the menu closes only the menu; the next one beside the list closes that
+  await price.click({ button: 'right' })
+  await page.mouse.click(5, 300)
+  await expect(menu).toHaveCount(0)
+  await expect(list()).toBeVisible()
+  await page.waitForTimeout(400)
+  await page.locator('.statusbar').click({ position: { x: 2, y: 2 } })
+  await expect(list()).toHaveCount(0)
+})
+
+test('the list is whole in the window where the chart fills it, also in one of its own', async () => {
+  a = await launch()
+  const { page } = a
+  await expectConnected(page)
+  await pickSymbol(panel(page, 'chart'), 'MSFT')
+  const opensWhole = async (page: Page) => {
+    const chart = panel(page, 'chart')
+    await expect(chart.locator('.overlay-note')).toHaveCount(0)
+    await expect.poll(() => chart.locator('.chart-canvas').evaluate((el: any) => (el.__engine.hitTest(0, 0), el.__engine.series.length))).toBeGreaterThan(50)
+    await chart.locator('.tdc-chart').focus()
+    await page.locator('.statusbar').hover({ position: { x: 2, y: 2 } })
+    await page.keyboard.press('Shift+F10')
+    await page.getByRole('menu').getByText('Price alert…').click()
+    const list = page.getByRole('dialog', { name: 'Price alerts' })
+    await expect(list.getByLabel('Alert price', { exact: true })).toBeFocused()
+    for (const el of [list, list.getByLabel('Alert price', { exact: true }), list.locator('.alert-words'), list.locator('.alert-note')]) await expect(el).toBeInViewport({ ratio: 1 })
+    const whole = await list.evaluate((el) => el.scrollHeight <= el.clientHeight)
+    expect(whole).toBe(true)
+    await page.keyboard.press('Escape')
+    await expect(list).toHaveCount(0)
+  }
+  await panel(page, 'chart').locator('.tdc-chart').focus()
+  await page.keyboard.press('Alt+Enter')
+  await expect(panel(page, 'watchlist')).toBeHidden()
+  await opensWhole(page)
+  await page.keyboard.press('Alt+Enter')
+
+  const group = page.locator('.dv-groupview').filter({ has: panel(page, 'chart') })
+  const [pop] = await Promise.all([a.app.waitForEvent('window'), group.getByRole('button', { name: 'Move to a new window' }).click()])
+  await opensWhole(pop)
+  // at the least size such a window has
+  const height = await pop.evaluate(() => innerHeight)
+  await a.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.getMinimumSize()[0]! < 720 && w.setSize(480, 380)))
+  await expect.poll(() => pop.evaluate(() => innerHeight)).toBeLessThan(height)
+  await opensWhole(pop)
+})

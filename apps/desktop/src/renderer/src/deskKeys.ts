@@ -11,7 +11,7 @@ export const covered = () => !!document.querySelector<HTMLElement>('.desk')?.ine
 
 const FIELDS = 'input, select, textarea, [contenteditable]'
 /** whatever is open over a panel and has keys of its own */
-const MENUS = '[role="menu"], .link-menu, .ind-menu, .col-menu, .results-list'
+const MENUS = '[role="menu"], .link-menu, .ind-menu, .col-menu, .results-list, .alert-list'
 
 export const kindOf = (p: Panel) => p.api.component as PanelKind
 

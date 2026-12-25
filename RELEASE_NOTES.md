@@ -27,6 +27,7 @@ Watching the market and your account. **Sending live orders is not approved yet.
 
 ## Upgrading from 0.2.2, 0.2.1 or 0.2.0
 
+- **Before you give any device `trade`**, update the server, the Mac app and the iPhone app to 0.2.3, all of them. With an older one among them, hiding an order with an unknown outcome on the iPhone can let a second close go out.
 - **From 0.2.2 or 0.2.1**, you can update the server or the apps first. The “Orders may not be current” warning needs both the updated server and an updated app.
 - **From 0.2.0**, update both parts. A 0.2.0 app cannot cancel orders through a 0.2.3 server, nor a 0.2.3 app through a 0.2.0 server.
 

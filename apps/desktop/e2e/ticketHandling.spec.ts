@@ -368,12 +368,22 @@ test('take profit and stop loss are not offered on an order that closes, and nev
   await panel(page, 'positions').locator('tbody tr', { hasText: /^AAPL/ }).first().getByRole('button', { name: 'Close' }).click()
   await expect(t.review).toContainText('SELL TO CLOSE 100 AAPL')
   await expect(t.bracket).toBeDisabled()
-  await expect(t.ticket).toContainText('Take-profit / stop-loss: only when opening')
-  // it keeps its row: Review and Send stay where they are when a close becomes an open
-  const at = await t.review.boundingBox()
+  await expect(t.bracket).toHaveAccessibleName('Take-profit / stop-loss: opening only')
+  // it keeps its row: Review and Send stay where they are when a close becomes an open, in a ticket of any width
+  const heights = async () => {
+    const at: number[] = []
+    for (let width = 200; width <= 320; width += 4) {
+      await t.ticket.evaluate((el, w) => ((el as HTMLElement).style.width = w + 'px'), width)
+      at.push((await t.review.boundingBox())!.y)
+    }
+    return at
+  }
+  const closing = await heights()
   await t.side('Buy').click()
   await expect(t.bracket).toBeEnabled()
-  expect((await t.review.boundingBox())!.y).toBe(at!.y)
+  await expect(t.bracket).toHaveAccessibleName('Attach take-profit / stop-loss (OTOCO)')
+  expect(await heights()).toEqual(closing)
+  await t.ticket.evaluate((el) => ((el as HTMLElement).style.width = ''))
   // set for a buy, then turned into a close: gone from the order
   await t.bracket.check()
   await t.price.fill('200')
@@ -391,7 +401,7 @@ test('take profit and stop loss are not offered on an order that closes, and nev
   // a future's bracket opens from flat only: one /ES is held
   await pick(t, '/ES')
   await expect(t.bracket).toBeDisabled()
-  await expect(t.ticket).toContainText('Take-profit / stop-loss: only from flat')
+  await expect(t.bracket).toHaveAccessibleName('Take-profit / stop-loss: from flat only')
 })
 
 test('each exit keeps its line and its box, with a worth or without, narrow and wide', async () => {

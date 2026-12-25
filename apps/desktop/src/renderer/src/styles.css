@@ -1836,6 +1836,15 @@ select.sell,
   color: var(--text);
   gap: 6px;
 }
+.either {
+  display: grid;
+}
+.either > * {
+  grid-area: 1 / 1;
+}
+.either > .unseen {
+  visibility: hidden;
+}
 /* one exit a line: its name, its box, what it is worth */
 .form-grid.exits {
   grid-template-columns: max-content minmax(64px, 96px) minmax(0, 1fr);

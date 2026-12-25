@@ -969,7 +969,11 @@ export function OrderTicket({ params, update, setTitle }: PanelProps) {
               {/* The row keeps its place on a close: a fill elsewhere can turn one into the other, and must not move Send under the pointer. */}
               <label className="check">
                 <input type="checkbox" checked={useBracket} disabled={!opens} onChange={(e) => setBracket(e.target.checked)} />
-                {opens ? 'Attach take-profit / stop-loss (OTOCO)' : `Take-profit / stop-loss: only ${legs[0].instrument.instrumentType === 'Future' ? 'from flat' : 'when opening'}`}
+                {/* both in one place, the one that isn't meant unseen: neither may take a line more than the other */}
+                <span className="either">
+                  <span className={opens ? '' : 'unseen'}>Attach take-profit / stop-loss (OTOCO)</span>
+                  <span className={opens ? 'unseen' : ''}>Take-profit / stop-loss: {legs[0].instrument.instrumentType === 'Future' ? 'from flat' : 'opening'} only</span>
+                </span>
               </label>
               {useBracket && (
                 <div className="form-grid exits">

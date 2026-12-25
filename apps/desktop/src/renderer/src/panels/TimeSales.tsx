@@ -4,7 +4,7 @@ import { bare, copyItem, fillTicket, showItems, watchItem } from '../actions'
 import { tasty } from '../api'
 import { COLOR_DOWN, COLOR_TEXT, COLOR_UP, drawNumericRight, getGridTheme, headText, snapH, tryGetNumericAtlas, type NumericAtlas } from '../components/canvasGrid'
 import { Empty, LinkPicker, SymbolInput, Toolbar } from '../components/common'
-import { menuPlace, openMenu } from '../components/ContextMenu'
+import { atMenuPlace, menuPlace, openMenu } from '../components/ContextMenu'
 import { fmtPrice, fmtTimeET, priceDecimals } from '../format'
 import { NumberField } from '../components/NumberField'
 import { useLook } from '../look'
@@ -49,8 +49,8 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
   const scheduleRef = useRef<() => void>(() => {})
   /** What is on the screen: the newest prints and scroll come a frame later. */
   const drawn = useRef<{ rows: readonly Print[]; top: number }>({ rows: [], top: 0 })
-  /** the row of the screen the arrow keys are on, for the menu key */
-  const keyRow = useRef(-1)
+  /** the print the arrow keys are on, for the menu key: not its place, as new ones move it down */
+  const keyAt = useRef<Print | undefined>(undefined)
 
   useEffect(() => setTitle(symbol ? `T&S · ${symbol}` : 'Time & Sales'), [symbol, setTitle])
 
@@ -120,17 +120,20 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     let destroyed = false
     let lastSpacerH = 0
 
+    /** Room to scroll to all `n` prints. */
+    const fit = (n: number) => {
+      const wantH = HEADER_H + n * ROW_H > h ? HEADER_H + n * ROW_H : 0
+      if (wantH === lastSpacerH) return
+      lastSpacerH = wantH
+      spacer.style.height = `${wantH}px`
+    }
     const paint = () => {
       raf = 0
       if (destroyed || w <= 0 || h <= 0) return
       const rows = tape.current!.shown
       const n = rows.length
       drawn.current = { rows, top: scrollTop }
-      const wantH = HEADER_H + n * ROW_H > h ? HEADER_H + n * ROW_H : 0
-      if (wantH !== lastSpacerH) {
-        lastSpacerH = wantH
-        spacer.style.height = `${wantH}px`
-      }
+      fit(n)
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       ctx.fillStyle = theme.panel
@@ -152,7 +155,7 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       const bodyH = Math.max(0, h - HEADER_H)
       const firstRow = Math.max(0, Math.floor(scrollTop / ROW_H))
       const lastRow = Math.min(n - 1, Math.ceil((scrollTop + bodyH) / ROW_H))
-      const marked = keyRow.current < 0 || document.activeElement !== scrollEl ? -1 : keyed()
+      const marked = document.activeElement === scrollEl ? keyRow() : -1
 
       ctx.save()
       ctx.beginPath()
@@ -264,7 +267,11 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
     }
 
     const onScroll = () => {
+      const was = scrollTop
       scrollTop = scrollEl.scrollTop
+      // scrolled away from the mark: the keys go on from what is in view
+      const y = keyRow() * ROW_H - scrollTop
+      if (scrollTop !== was && (y <= -ROW_H || y >= h - HEADER_H)) keyAt.current = undefined
       const t = tape.current!
       if (scrollTop > 0 !== t.reading) {
         if (scrollTop > 0) t.hold()
@@ -279,47 +286,51 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
       rows: () => tape.current!.shown,
       top: () => tape.current!.shown[Math.floor(scrollTop / ROW_H)]
     }
-    /** the print the keys are on, or the first one all in view */
-    const keyed = () => (keyRow.current < 0 ? Math.ceil(scrollTop / ROW_H) : Math.floor(scrollTop / ROW_H + keyRow.current + 0.5))
-    /** Marks print `i`, or the nearest there is, and scrolls until all of it is in view. */
-    const markKey = (i: number) => {
-      const y = Math.max(0, Math.min(tape.current!.shown.length - 1, i)) * ROW_H
+    /** The row of the marked print now. One that is no longer listed has no mark. */
+    const keyRow = () => {
+      const i = keyAt.current ? tape.current!.shown.indexOf(keyAt.current) : -1
+      if (i < 0) keyAt.current = undefined
+      return i
+    }
+    /** Marks print `i`, or the nearest there is (without one: the first that is all in view), and scrolls until all of it is in view. */
+    const markKey = (i = Math.ceil(scrollTop / ROW_H)) => {
+      const { shown } = tape.current!
+      i = Math.max(0, Math.min(shown.length - 1, i))
+      fit(shown.length) // also those not painted yet
+      const y = i * ROW_H
       const top = Math.max(y + ROW_H - (h - HEADER_H), Math.min(y, scrollTop))
       if (top !== scrollTop) {
         scrollEl.scrollTop = top
         onScroll() // now, so no new trade moves the list in between
       }
-      keyRow.current = Math.max(0, (y - scrollTop) / ROW_H)
+      keyAt.current = shown[i]
       schedule()
     }
     /** ↑ and ↓ go from print to print, and scroll at the edge. */
     const onKey = (e: KeyboardEvent) => {
       if ((e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
       e.preventDefault()
-      markKey(keyed() + (keyRow.current < 0 ? 0 : e.key === 'ArrowDown' ? 1 : -1))
+      const i = keyRow()
+      markKey(i < 0 ? undefined : i + (e.key === 'ArrowDown' ? 1 : -1))
     }
     const onFocus = () => {
-      if (keyRow.current < 0 && scrollEl.matches(':focus-visible')) keyRow.current = 0
+      if (keyRow() < 0 && scrollEl.matches(':focus-visible')) markKey()
       schedule()
     }
     scrollEl.addEventListener('keydown', onKey)
     scrollEl.addEventListener('focus', onFocus)
     scrollEl.addEventListener('blur', schedule)
     menuPlace(scrollEl, canvas, (pointer) => {
-      if (keyRow.current < 0 && pointer) return
-      markKey(keyed())
-      // the menu is about what is drawn
-      if (drawn.current.top !== scrollTop) {
-        cancelAnimationFrame(raf)
-        paint()
-      }
+      const i = keyRow()
+      if (i < 0 && pointer) return
+      markKey(i < 0 ? undefined : i)
       const box = canvas.getBoundingClientRect()
-      return { x: box.left + PAD_X, y: box.top + HEADER_H + (keyRow.current + 0.5) * ROW_H }
+      return { x: box.left + PAD_X, y: box.top + HEADER_H + (keyRow() + 0.5) * ROW_H - scrollTop }
     })
     // a hand on the mouse again: what it points at is meant
     const onPointer = (e: PointerEvent) => {
-      if (keyRow.current < 0 || !(e.movementX || e.movementY)) return
-      keyRow.current = -1
+      if (!keyAt.current || !(e.movementX || e.movementY)) return
+      keyAt.current = undefined
       schedule()
     }
     canvas.addEventListener('pointermove', onPointer)
@@ -343,11 +354,11 @@ export function TimeSales({ params, update, setTitle }: PanelProps<BaseParams & 
 
   const now = useRef(symbol)
   now.current = symbol
-  /** The print under the pointer keeps being the one the menu is about, however far the tape has moved on. */
+  /** The marked print, or the one under the pointer, keeps being the one the menu is about, however far the tape has moved on. */
   const onMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const { tapeRow, head } = getGridTheme()
     const y = e.clientY - e.currentTarget.getBoundingClientRect().top - head
-    const print = y < 0 ? undefined : drawn.current.rows[Math.floor((y + drawn.current.top) / tapeRow)]
+    const print = atMenuPlace() ? keyAt.current : y < 0 ? undefined : drawn.current.rows[Math.floor((y + drawn.current.top) / tapeRow)]
     if (!print || !symbol) return
     // as exact as the ticket will have it
     const price = fmtPrice(print.price, priceDecimals(print.price, 8))

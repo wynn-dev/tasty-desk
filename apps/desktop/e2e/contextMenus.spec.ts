@@ -17,6 +17,15 @@ async function open(opts: Parameters<typeof launch>[0] = {}): Promise<Page> {
   return a.page
 }
 
+/** The mouse off every panel; the screen's own pointer too, which the browser reports when a menu closes over it. */
+const mouseAway = async (page: Page) => {
+  await a.app.evaluate(({ BrowserWindow, screen }) => {
+    const at = screen.getCursorScreenPoint()
+    BrowserWindow.getAllWindows()[0]!.setPosition(at.x + 2, at.y + 2)
+  })
+  await page.mouse.move(2, 2)
+}
+
 const menu = (page: Page) => page.getByRole('menu')
 /** exactly that item, whatever its hint */
 const item = (page: Page, name: string) => menu(page).locator('.ctx-item').filter({ has: page.getByText(name, { exact: true }) })
@@ -438,35 +447,123 @@ test('a print goes into the ticket at the exact price its menu names, and is one
   await expect(panel(page, 'ticket').getByLabel('Limit price')).toHaveValue('123.4567')
 })
 
-test('the strike marked by keyboard stays marked while its menu is open and the price moves away', async () => {
+test('the contract marked by keyboard stays the marked one while the price moves, and no other takes its place', async () => {
   const page = await open()
   await add(page, 'SPY', 'Option Chain')
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   const grid = panel(page, 'chain').locator('canvas.grid-canvas')
   await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && el.__grid.levels().spot > 0)).toBe(true)
   await a.server.stop()
   const scroll = panel(page, 'chain').locator('.grid-scroll')
   const title = menu(page).locator('.ctx-title b')
+  const spot = () => grid.evaluate((el: any) => el.__grid.levels().price as number)
+  /** the strikes there are now: the window of them follows the price */
+  const listed = () => grid.evaluate((el: any) => Array.from({ length: el.__grid.rowCount() }, (_, r) => el.__grid.getRow(r).strike as number))
+  const start = await spot()
+  const priceAt = async (p: number) => {
+    await a.app.evaluate(({ BrowserWindow }, q) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:quotes', q), { defs: [[99_999, 'SPY']], ts: Date.now(), data: [99_999, QF_BID | QF_ASK, p, p] })
+    await expect.poll(spot).toBe(p)
+    await page.waitForTimeout(150)
+  }
+  /** opens the menu by key and reads what it is about */
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    return title.innerText()
+  }
   await scroll.focus()
   await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('Shift+F10')
-  const named = await title.innerText()
-  const spot = () => grid.evaluate((el: any) => el.__grid.levels().price as number)
-  const far = (await spot()) + 30
-  await a.app.evaluate(({ BrowserWindow }, q) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:quotes', q), { defs: [[99_999, 'SPY']], ts: Date.now(), data: [99_999, QF_BID | QF_ASK, far, far] })
-  await expect.poll(spot).toBe(far)
-  await page.waitForTimeout(200)
+  const marked = await named()
+  const strike = Number(marked.match(/([\d.]+)C$/)![1])
+
+  // with its menu open, and between two menus
+  for (const [far, open] of [[30, true], [-30, true], [30, false], [10, true], [-20, false], [0, true]] as const) {
+    const before = await listed()
+    if (!open) await page.keyboard.press('Escape')
+    await priceAt(start + far)
+    if (far === 30) expect(await listed()).not.toEqual(before)
+    // an open menu keeps its contract
+    if (open) {
+      await expect(title).toHaveText(marked)
+      await page.keyboard.press('Escape')
+    }
+    await expect(scroll).toBeFocused()
+    expect(await listed()).toContain(strike)
+    expect(await named(), `${far} away`).toBe(marked)
+  }
   await page.keyboard.press('Escape')
-  await expect(scroll).toBeFocused()
-  await page.keyboard.press('Shift+F10')
-  await expect(title).toHaveText(named)
+
+  // An arrow goes on from the contract, wherever it is drawn now.
+  await priceAt(start + 30)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  expect(await named()).toBe(marked.replace(/C$/, 'P'))
+
+  // Gone from the list, its mark goes too: the keys start anew, in the middle of what is in view, not at the strike in its place.
+  await priceAt(start + 200)
+  await page.keyboard.press('Escape')
+  const now = await listed()
+  expect(now).not.toContain(strike)
+  const [first, last] = await grid.evaluate((el: any) => el.__grid.visibleRows() as [number, number])
+  const row = now.indexOf(Number((await named()).match(/([\d.]+)C$/)![1]))
+  expect(Math.abs(row - (first + last) / 2)).toBeLessThanOrEqual(1)
+  await page.keyboard.press('Escape')
+  await priceAt(start)
+  expect(await listed()).toContain(strike)
+})
+
+test('the print marked by keyboard stays the marked one while new ones come in', async () => {
+  const page = await open()
+  await add(page, 'SPY', 'Time & Sales')
+  const tape = panel(page, 'timesales')
+  await pickSymbol(tape, 'SPY')
+  await expect(tape.locator('canvas.grid-canvas')).toBeVisible({ timeout: 20_000 })
+  await a.server.stop()
+  let price = 100
+  const prints = async (count: number) => {
+    const items = Array.from({ length: count }, () => ({ time: Date.now(), price: price++, size: 5, bid: 1, ask: 1, side: 'BUY', exchange: 'Q' }))
+    await a.app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows()[0]!.webContents.send('md:ts', u), { symbol: 'SPY', items })
+    await page.waitForTimeout(150)
+  }
+  const scroll = tape.locator('.grid-scroll')
+  const title = menu(page).locator('.ctx-title b')
+  const named = async () => {
+    await page.keyboard.press('Shift+F10')
+    return title.innerText()
+  }
+  await mouseAway(page)
+  await prints(10)
+  await scroll.focus()
+  await page.keyboard.press('ArrowDown')
+  await prints(1)
+  expect(await named()).toBe('SPY 108.00')
+  await prints(3)
+  await expect(title).toHaveText('SPY 108.00')
+  await page.keyboard.press('Escape')
+  // far below what is in view by now, on a tape not drawn that long yet
+  await page.evaluate(() => {
+    const off = (window as any).tasty.on('timesales', () => {
+      off()
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, cancelable: true }))
+    })
+  })
+  await prints(60)
+  await expect(title).toHaveText('SPY 108.00')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ArrowUp')
+  expect(await named()).toBe('SPY 109.00')
+  await page.keyboard.press('Escape')
+  // No longer listed: the keys start at the first one in view.
+  await tape.getByTitle('Back to the newest trade (Home)').click()
+  await prints(300)
+  await mouseAway(page)
+  expect(await named()).toBe(`SPY ${price - 1}.00`)
 })
 
 test('by keyboard alone: the chart, a contract, a print and a row of the account have their menus', async () => {
   const page = await open()
   const chart = await chartReady(page, 'SPY')
   // away from every panel that has the focus here
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   const last = await chart.evaluate((el: any) => el.__engine.series.close.at(-1) as number)
   await chart.locator('.tdc-chart').focus()
   await page.keyboard.press('Shift+F10')
@@ -478,7 +575,7 @@ test('by keyboard alone: the chart, a contract, a print and a row of the account
   await expect(chart.locator('.tdc-chart')).toBeFocused()
 
   await add(page, 'SPY', 'Option Chain')
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   const grid = panel(page, 'chain').locator('canvas.grid-canvas')
   await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && !!el.__grid.getRow(0)?.strike)).toBe(true)
   const scroll = panel(page, 'chain').locator('.grid-scroll')
@@ -514,7 +611,7 @@ test('by keyboard alone: the chart, a contract, a print and a row of the account
   await add(page, 'Chain', 'Time & Sales')
   await pickSymbol(panel(page, 'timesales'), 'SPY')
   await expect(panel(page, 'timesales').locator('canvas.grid-canvas')).toBeVisible({ timeout: 20_000 })
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   await panel(page, 'timesales').locator('.grid-scroll').focus()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Shift+F10')
@@ -522,7 +619,7 @@ test('by keyboard alone: the chart, a contract, a print and a row of the account
   await page.keyboard.press('Escape')
 
   await showTab(page, 'Account')
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   await panel(page, 'account').locator('table').focus()
   // out of the table and back in: Tab lands on its first row
   await page.keyboard.press('Shift+Tab')
@@ -571,7 +668,7 @@ test('by keyboard in a narrow option chain: the side the arrows go to scrolls in
   await expect.poll(() => grid.evaluate((el: any) => el.__grid?.still() && !!el.__grid.getRow(0)?.strike)).toBe(true)
   await scroll.evaluate((el) => void (el.style.width = '190px'))
   await expect.poll(() => grid.evaluate((el: any) => el.__grid.still() && el.clientWidth <= 190 && el.__grid.roomy())).toBe(true)
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   await scroll.focus()
   const named = async () => {
     await page.keyboard.press('Shift+F10')
@@ -619,7 +716,7 @@ test('by keyboard, the arrows reach the last print of the tape at any height, an
     await page.keyboard.press('Escape')
     return t
   }
-  await page.mouse.move(2, 2)
+  await mouseAway(page)
   // every way the last row can be cut
   for (const px of [176, 180, 185, 190]) {
     await height(px)

@@ -35,7 +35,7 @@ import {
   type NumericAtlas
 } from '../../components/canvasGrid'
 import { bindCanvasPress } from '../../components/canvasPress'
-import { menuPlace } from '../../components/ContextMenu'
+import { atMenuPlace, menuPlace } from '../../components/ContextMenu'
 import { fmtExact, fmtInt, fmtPrice } from '../../format'
 import { useLook } from '../../look'
 import { getQuote, onQuoteFlush, release, retain, subscribeQuote } from '../../store/quotes'
@@ -191,8 +191,8 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
   const place = useRef<{ expKey: string; moved: boolean; topStrike?: number; offset: number }>({ expKey: '', moved: false, offset: 0 })
   /** Where on the screen the pointer is, while it is over the grid: it stays there when the grid is built anew. */
   const pointer = useRef<{ x: number; y: number } | null>(null)
-  /** Arrow keys move the pointer too: to this row of the screen, on the calls (-1), the strikes or the puts (1). */
-  const keyAt = useRef<{ row: number; side: number } | null>(null)
+  /** What the arrow keys are on: the contracts of this call's strike, on the calls (-1), the strike itself or the puts (1). Never a place, as rows move. */
+  const keyAt = useRef<{ call: string; side: number } | null>(null)
 
   // Marks, legs and the σ move only repaint: they never rebuild the grid.
   useLayoutEffect(() => redraw.current(), [props.marks, props.legs, props.sigma, props.t, props.spotHint])
@@ -385,7 +385,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       // Time value is measured from spot: look at those cells again, whatever their own quotes do.
       if (spot !== wasSpot && layout.calls.some((c) => c.id === 'extrinsic')) for (let r = firstRow(); r <= lastRow(); r++) touch(r, 3)
       // Follow the money only once it nears the edge, and never under the pointer once the grid has opened at it.
-      if (levels && (!pointer.current || !was) && levels.spot !== was?.spot) {
+      if (levels && ((!pointer.current && keyed() < 0) || !was) && levels.spot !== was?.spot) {
         const y = rowY(levels.spot) - HEADER_H
         const body = h - HEADER_H
         if (y < body * 0.25 || y > body * 0.75) centre()
@@ -849,11 +849,6 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       scrollTop = scrollEl.scrollTop
     }
 
-    /** The reader has a place here: the grid no longer follows the money. */
-    const stay = () => {
-      const r = firstRow()
-      place.current = { expKey, moved: true, topStrike: strikes[r]?.strike, offset: scrollTop - r * ROW_H }
-    }
     const onScroll = () => {
       // Whatever the grid did itself is in `scrolledTo` already.
       if (Math.abs(scrollEl.scrollLeft - scrolledTo) >= 1) {
@@ -868,19 +863,38 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       if (Math.abs(scrollEl.scrollTop - scrollTop) < 1) return
       const was = firstRow()
       scrollTop = scrollEl.scrollTop
-      stay()
-      if (firstRow() === was) return
+      const r = firstRow()
+      place.current = { expKey, moved: true, topStrike: strikes[r]?.strike, offset: scrollTop - r * ROW_H }
+      // scrolled away from the mark: the keys go on from what is in view
+      const marked = keyRow()
+      if (marked < r || marked >= r + rowsShown()) keyAt.current = null
+      if (r === was) return
       fullDirty = true
       schedule()
     }
 
-    const NOTHING = { r: -1, col: null, strike: false, head: null, spot: false }
-    /** What is under the pointer, by where it was last: all that is shown of it and done with it comes from here. */
-    const hit = (): { r: number; col: Col | null; strike: boolean; head: Col | null; spot: boolean } => {
-      if (!roomy || !pointer.current) return NOTHING
+    /** The row of the marked strike now. One that is no longer here has no mark. */
+    const keyRow = () => {
+      const r = keyAt.current ? strikes.findIndex((s) => s.call === keyAt.current!.call) : -1
+      if (r < 0) keyAt.current = null
+      return r
+    }
+    /** The same, while the keys are the grid's. */
+    const keyed = () => (document.activeElement === scrollEl ? keyRow() : -1)
+    const keyPoint = () => {
       const box = canvas.getBoundingClientRect()
-      const x = pointer.current.x - box.left + scrollLeft
-      const y = pointer.current.y - box.top
+      return { x: box.left + strikeLeft() - scrollLeft + layout.strikeW / 2 + keyAt.current!.side * (layout.strikeW / 2 + 8), y: box.top + rowY(keyRow()) + ROW_H / 2 }
+    }
+
+    const NOTHING = { r: -1, col: null, strike: false, head: null, spot: false }
+    /** What is marked by the keys, or else under the pointer, by where it was last: all that is shown of it and done with it comes from here. */
+    const hit = (): { r: number; col: Col | null; strike: boolean; head: Col | null; spot: boolean } => {
+      const marked = keyed()
+      const at = marked < 0 ? pointer.current : keyPoint()
+      if (!roomy || !at || (marked >= 0 && (marked < firstRow() || marked > lastRow()))) return NOTHING
+      const box = canvas.getBoundingClientRect()
+      const x = at.x - box.left + scrollLeft
+      const y = at.y - box.top
       if (x < scrollLeft || x >= scrollLeft + panelW || y < 0 || y >= h) return NOTHING
       const { calls, puts, strikeW } = layout
       const strike = x >= strikeLeft() && x < strikeLeft() + strikeW
@@ -929,6 +943,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       return at
     }
     const onMove = (e: MouseEvent) => {
+      keyAt.current = null
       pointer.current = { x: e.clientX, y: e.clientY }
       return lookAt()
     }
@@ -943,59 +958,52 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
       if (e.type === 'mouseleave') onLeave()
       else onMove(e)
     }
-    const keyPoint = () => {
-      const { row, side } = keyAt.current!
-      const box = canvas.getBoundingClientRect()
-      return { x: box.left + strikeLeft() - scrollLeft + layout.strikeW / 2 + side * (layout.strikeW / 2 + 8), y: box.top + HEADER_H + (row + 0.5) * ROW_H }
-    }
-    /** The marked cell is one that can be seen: in a narrow grid its side scrolls into view. */
+    /** Scrolls until the marked cell can be seen: also sideways, in a narrow grid. */
     const showKey = () => {
+      const r = keyRow()
+      if (r < firstRow()) scrollEl.scrollTop = r * ROW_H
+      else if (r >= firstRow() + rowsShown()) scrollEl.scrollTop = (r - rowsShown() + 1) * ROW_H
       const at = keyAt.current!
-      at.row = Math.min(at.row, rowsShown() - 1)
+      const { side } = at
       const [call, put] = [layout.calls.at(-1)!, layout.puts[0]]
       const room = strikeLeft() - scrollLeft
-      if (at.side < 0 && room < call.w) scrollEl.scrollLeft = call.x
-      if (at.side > 0 && panelW - room - layout.strikeW < put.w) scrollEl.scrollLeft = put.x + put.w - panelW
+      if (side < 0 && room < call.w) scrollEl.scrollLeft = call.x
+      if (side > 0 && panelW - room - layout.strikeW < put.w) scrollEl.scrollLeft = put.x + put.w - panelW
       onScroll()
+      keyAt.current = at // that scroll was not the reader's
     }
-    const rowsShown = () => Math.max(1, Math.min(n - firstRow(), Math.floor((h - HEADER_H) / ROW_H)))
+    /** rows that are all in view */
+    const rowsShown = () => Math.max(1, Math.floor((h - HEADER_H) / ROW_H))
     /** The keys start at the money, or in the middle when that is out of view. */
     const startKeys = () => {
-      const row = levels ? levels.spot - firstRow() : -1
-      keyAt.current = { row: row >= 0 && row < rowsShown() ? row : Math.floor(rowsShown() / 2), side: -1 }
+      const [first, end] = [firstRow(), Math.min(n, firstRow() + rowsShown())]
+      const money = levels?.spot ?? -1
+      keyAt.current = { call: strikes[money >= first && money < end ? money : Math.floor((first + end) / 2)].call, side: -1 }
     }
     const onKey = (e: KeyboardEvent) => {
       const down = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
       const right = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
       if ((!down && !right) || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !roomy) return
       e.preventDefault()
-      if (!keyAt.current) startKeys()
-      else {
-        const { row, side } = keyAt.current
-        const to = row + down
-        if (to < 0 || to >= rowsShown()) scrollEl.scrollTop += down * ROW_H
-        keyAt.current = { row: Math.max(0, Math.min(rowsShown() - 1, to)), side: Math.max(-1, Math.min(1, side + right)) }
-      }
+      const r = keyRow()
+      if (r < 0) startKeys()
+      else keyAt.current = { call: strikes[Math.max(0, Math.min(n - 1, r + down))].call, side: Math.max(-1, Math.min(1, keyAt.current!.side + right)) }
       showKey()
-      stay()
-      pointer.current = keyPoint()
       lookAt()
-      schedule()
     }
     const onFocus = () => {
-      if (!roomy || (!keyAt.current && !scrollEl.matches(':focus-visible'))) return
-      if (!keyAt.current) startKeys()
+      const r = keyRow()
+      if (!roomy || (r < 0 && !scrollEl.matches(':focus-visible'))) return
+      if (r < 0) startKeys()
       showKey()
-      pointer.current = keyPoint()
       lookAt()
-      schedule()
     }
     const onBlur = () => keyAt.current && onLeave()
     menuPlace(scrollEl, canvas, (pointer) => {
-      if (!roomy || (!keyAt.current && pointer)) return
-      if (!keyAt.current) startKeys()
+      const r = keyRow()
+      if (!roomy || (r < 0 && pointer)) return
+      if (r < 0) startKeys()
       showKey()
-      stay() // the mark is a place on the screen: it would be on another strike
       return keyPoint()
     })
     const pick = (e: MouseEvent) => {
@@ -1019,6 +1027,7 @@ export const ChainGrid = memo(function ChainGrid(props: ChainGridProps) {
 
     // What is pressed in a menu is what the menu names, so it can open on a grid that still moves.
     const onContextMenu = (e: MouseEvent) => {
+      if (atMenuPlace()) return live.current.onMenu?.(e, { strike: strikes[keyRow()], right: (['call', undefined, 'put'] as const)[keyAt.current!.side + 1] })
       const { r, strike, head } = onMove(e)
       const y = e.clientY - canvas.getBoundingClientRect().top
       if (!roomy || (r < 0 && y >= HEADER_H)) return

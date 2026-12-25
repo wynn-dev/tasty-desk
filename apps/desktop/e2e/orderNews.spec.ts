@@ -195,6 +195,8 @@ const faultsAt = (width: number) => {
   })
   const firm = [...bar.querySelectorAll('.env, .agents-btn, .badge.warn, .lock-btn, .results-bar :is(.outcome, .ghost)')]
   for (const el of firm) if (cut(el) || !el.checkVisibility()) faults.push(`${el.className} is cut`)
+  // beside a result a light that is fine may go (styles.css); beside news alone it may not
+  if (!bar.querySelector('.order-results.some')) for (const el of bar.querySelectorAll('.conn')) if (cut(el) || !el.checkVisibility()) faults.push(`the light "${el.textContent}" is cut`)
   if (bar.querySelector('.acct-select')!.getBoundingClientRect().width < 24) faults.push('no account')
   // a part is whole or out of sight; the words may end in "…"
   const parts = bar.querySelector('.news-parts')!

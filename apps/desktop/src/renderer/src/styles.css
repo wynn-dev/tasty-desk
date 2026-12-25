@@ -2530,6 +2530,12 @@ body:has(.app.locked) .modal-backdrop {
     }
   }
 }
+/* READ-ONLY beside a result keeps its room before the order sound's button does */
+@media (max-width: 1200px) {
+  .statusbar:has(.order-results.some):has(> .badge.warn) .sound-btn {
+    display: none;
+  }
+}
 /* nothing is sent while OFFLINE, READ-ONLY or not */
 @media (max-width: 800px) {
   .statusbar.offline:has(.order-results.some) > .badge.warn {

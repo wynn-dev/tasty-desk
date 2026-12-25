@@ -356,6 +356,7 @@ const ICONS: Record<string, string> = {
   stop: 'M4 4h8v8H4z',
   lock: 'M4 7.5h8v6H4zM5.75 7.5V5.25a2.25 2.25 0 0 1 4.5 0V7.5',
   // chart tools
+  latest: 'M3.5 4l4 4-4 4M8.5 4l4 4-4 4',
   cursor: 'M4.5 2.5v10l2.6-2.4 1.8 4 1.5-.7-1.8-3.9h3.4z',
   trend: 'M4 12l8-8M2.5 11.5h2v2h-2zM11.5 2.5h2v2h-2z',
   ray: 'M4 12l9.5-9.5M2.5 11.5h2v2h-2z',

@@ -23,6 +23,7 @@ import { returnTo } from './dockLayout'
 import { lockBox, setLinked, useFreshness, useLinked, useLock, useStatus, useUnsaved, useWatchlists, wasPicked } from './store/app'
 import { Account } from './panels/Account'
 import { Chart } from './panels/Chart'
+import { lastSetup } from './panels/chart/setup'
 import { OptionChain } from './panels/OptionChain'
 import { Orders } from './panels/Orders'
 import { OrderTicket } from './panels/OrderTicket'
@@ -119,11 +120,13 @@ let panelSeq = 0
 const newPanelId = (kind: string) => `${kind}-${Date.now().toString(36)}-${(panelSeq++).toString(36)}`
 
 function addPanel(api: DockviewApi, seed: PanelSeed, position?: Parameters<DockviewApi['addPanel']>[0]['position']) {
+  // a panel from another window brings its params, `kind` with them; a new chart is set up as the last one was
+  const fresh = seed.component === 'chart' && !seed.params?.kind ? { setup: lastSetup.current } : undefined
   return api.addPanel({
     id: newPanelId(seed.component),
     component: seed.component,
     title: seed.title ?? PANELS[seed.component].title,
-    params: { link: 'red', ...seed.params, kind: seed.component },
+    params: { link: 'red', ...fresh, ...seed.params, kind: seed.component },
     position
   })
 }

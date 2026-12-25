@@ -1142,6 +1142,17 @@ const PANEL_MENU: [PanelKind, string, string][] = [
 // The menu is shared by every window, just like the app lock.
 let deskCommands: Electron.MenuItem[] = []
 
+/** In a text field this takes back typing, elsewhere what the selected panel takes back (the renderer's undo.ts). */
+const undoItem = (what: 'undo' | 'redo', label: string, accelerator: string): MenuItemConstructorOptions => ({
+  label,
+  accelerator,
+  click: (_item, win) => {
+    if (!(win instanceof BrowserWindow)) return
+    win.webContents[what]()
+    win.webContents.send(EVT.undo, what)
+  }
+})
+
 function buildMenu() {
   const dev: MenuItemConstructorOptions[] = app.isPackaged ? [] : [
     { role: 'reload' }, { role: 'forceReload' }, { role: 'toggleDevTools' }, { type: 'separator' }
@@ -1158,7 +1169,15 @@ function buildMenu() {
         { role: 'close' }
       ]
     },
-    { role: 'editMenu' },
+    {
+      label: 'Edit',
+      submenu: [
+        undoItem('undo', 'Undo', 'CmdOrCtrl+Z'),
+        undoItem('redo', 'Redo', 'Shift+CmdOrCtrl+Z'),
+        { type: 'separator' },
+        { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }
+      ]
+    },
     {
       id: 'panels',
       label: 'Panels',

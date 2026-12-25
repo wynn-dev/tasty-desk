@@ -21,14 +21,20 @@ const openColumns = async (page: Page, kind: string) => {
 const drawn = (page: Page) => panel(page, 'watchlist').locator('canvas.grid-canvas').evaluate((el: any) => el.__grid.columns() as { id: string; x: number; w: number }[])
 const ids = async (page: Page) => (await drawn(page)).map((c) => c.id)
 
-/** The same width on every screen: how wide a panel starts depends on it. */
-const setWidth = (page: Page, kind: string, px: number) => panel(page, kind).locator('.panel').evaluate((el, px) => (el.style.width = `${px}px`), px)
+/**
+ * The same width on every screen: how wide a panel starts depends on it. Back once the panel is drawn at it: it is
+ * measured with one frame and drawn with the next, and on a busy Mac a single frame can take more than 100 ms.
+ */
+const setWidth = (page: Page, kind: string, px: number) =>
+  panel(page, kind).locator('.panel').evaluate(async (el, px) => {
+    el.style.width = `${px}px`
+    for (let frame = 0; frame < 3; frame++) await new Promise((ok) => requestAnimationFrame(ok))
+  }, px)
 
 /** Narrow the watchlist until `gone` has no room, and say what is still drawn. Where that is depends on the font: a Mac's is wider. */
 async function narrowUntil(page: Page, gone: string) {
   for (let px = 500; px > 100; px -= 10) {
     await setWidth(page, 'watchlist', px)
-    await page.waitForTimeout(60)
     const left = await ids(page)
     if (!left.includes(gone)) return left
   }
@@ -152,7 +158,6 @@ test('with more columns than fit, the symbol and Close stay in view and only who
   const hidden = () => pos.locator('th').evaluateAll((all) => all.filter((th) => th.classList.contains('under') || getComputedStyle(th).visibility !== 'visible').map((th) => th.textContent))
   for (const px of [780, 770, 760, 750]) {
     await setWidth(page, 'positions', px)
-    await page.waitForTimeout(100)
     expect(await hidden(), `${px} px`).toEqual([])
   }
   await expect(menu.getByText('no room')).toHaveCount(0)
@@ -215,7 +220,6 @@ test("the watchlist shows the chosen columns, says which have no room, and a cli
 
   // all of it in view: the panel itself is about this wide on the smallest screen
   await setWidth(page, 'watchlist', 270)
-  await page.waitForTimeout(100)
   const canvas = wl.locator('canvas.grid-canvas')
   const rows = () => canvas.evaluate((el: any) => el.__grid.rowCount() as number)
   const symbol = await canvas.evaluate((el: any) => el.__grid.getRow(2).symbol as string)
